@@ -55,6 +55,7 @@ TRUSTED_PUBLISHER = "modulo-merge-bot"
 MERGE_BOT_GIT_NAME = "modulo-merge-bot"
 MERGE_BOT_GIT_EMAIL = "bot@farna.dev"
 GIT_TIMEOUT_SECONDS = 120
+DEV_NULL = "/dev/null"
 
 #: Output keys that would claim or request authority the repair agent does not
 #: have. Presence of any of these is refused before the patch is even applied.
@@ -199,11 +200,11 @@ def _declared_patch_paths(patch: str) -> list[str]:
             paths.add(git_paths[1])
             continue
         minus = MINUS_PATH_RE.match(line)
-        if minus and minus.group(1) != "/dev/null":
+        if minus and minus.group(1) != DEV_NULL:
             paths.add(minus.group(1))
             continue
         plus = PLUS_PATH_RE.match(line)
-        if plus and plus.group(1) != "/dev/null":
+        if plus and plus.group(1) != DEV_NULL:
             paths.add(plus.group(1))
     return sorted(paths)
 
@@ -247,9 +248,9 @@ def _parse_diff_section(section: Sequence[str]) -> dict[str, Any]:
         elif line.startswith("rename to "):
             info["rename_to"] = line.removeprefix("rename to ").strip()
         elif line == "--- /dev/null":
-            info["minus_path"] = "/dev/null"
+            info["minus_path"] = DEV_NULL
         elif line == "+++ /dev/null":
-            info["plus_path"] = "/dev/null"
+            info["plus_path"] = DEV_NULL
         elif minus_match := MINUS_PATH_RE.match(line):
             info["minus_path"] = minus_match.group(1)
         elif plus_match := PLUS_PATH_RE.match(line):
@@ -257,27 +258,40 @@ def _parse_diff_section(section: Sequence[str]) -> dict[str, Any]:
     return info
 
 
+def _deleted_test_candidates(info: Mapping[str, Any]) -> list[str]:
+    if not (info["deleted"] or info["plus_path"] == DEV_NULL):
+        return []
+    candidates = (info["left"], info["right"], info["rename_from"], info["minus_path"])
+    return [path for path in candidates if isinstance(path, str) and path != DEV_NULL]
+
+
+def _validate_no_deleted_test_files(info: Mapping[str, Any]) -> None:
+    for path in _deleted_test_candidates(info):
+        if _path_is_test(path):
+            raise RepairPublicationError(f"repair patch may not delete test file: {path}")
+
+
+def _validate_no_renamed_test_files(info: Mapping[str, Any]) -> None:
+    left = info["left"]
+    right = info["right"]
+    rename_from = info["rename_from"]
+    rename_to = info["rename_to"]
+    minus_path = info["minus_path"]
+    plus_path = info["plus_path"]
+    if isinstance(rename_from, str) and _path_is_test(rename_from):
+        raise RepairPublicationError(f"repair patch may not rename test file: {rename_from} -> {rename_to or right or 'unknown'}")
+    if not isinstance(rename_from, str) and isinstance(left, str) and isinstance(right, str) and left != right and _path_is_test(left):
+        raise RepairPublicationError(f"repair patch may not rename test file: {left} -> {right}")
+    if isinstance(minus_path, str) and isinstance(plus_path, str) and minus_path not in (plus_path, DEV_NULL) and _path_is_test(minus_path):
+        raise RepairPublicationError(f"repair patch may not rename test file: {minus_path} -> {plus_path}")
+
+
 def _validate_no_test_removal(patch: str) -> None:
     """Refuse any diff section that deletes or renames away a test file."""
     for section in _diff_sections(patch):
         info = _parse_diff_section(section)
-        left = info["left"]
-        right = info["right"]
-        rename_from = info["rename_from"]
-        rename_to = info["rename_to"]
-        minus_path = info["minus_path"]
-        plus_path = info["plus_path"]
-        if info["deleted"] or plus_path == "/dev/null":
-            removed = [path for path in (left, right, rename_from, minus_path) if isinstance(path, str) and path != "/dev/null"]
-            for path in removed:
-                if _path_is_test(path):
-                    raise RepairPublicationError(f"repair patch may not delete test file: {path}")
-        if isinstance(rename_from, str) and _path_is_test(rename_from):
-            raise RepairPublicationError(f"repair patch may not rename test file: {rename_from} -> {rename_to or right or 'unknown'}")
-        if not isinstance(rename_from, str) and isinstance(left, str) and isinstance(right, str) and left != right and _path_is_test(left):
-            raise RepairPublicationError(f"repair patch may not rename test file: {left} -> {right}")
-        if isinstance(minus_path, str) and isinstance(plus_path, str) and minus_path not in (plus_path, "/dev/null") and _path_is_test(minus_path):
-            raise RepairPublicationError(f"repair patch may not rename test file: {minus_path} -> {plus_path}")
+        _validate_no_deleted_test_files(info)
+        _validate_no_renamed_test_files(info)
 
 
 def _validate_patch_text(patch: object, declared_files: Sequence[str]) -> list[str]:

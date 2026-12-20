@@ -2064,6 +2064,46 @@ def record_review_decision(state: dict[str, Any], batch_id: str, **kwargs: Any) 
     return record_reviewer_decision(state, batch_id, **kwargs)
 
 
+def _require_repairable_batch(working: dict[str, Any], batch_id: str) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch["status"] != BATCH_ACTIVE:
+        raise BatchStateError(f"cannot record a repair validation run for batch {batch_id!r} in status {batch['status']!r}")
+    if batch.get("repair_commit") is None or batch["batch_head"] is None:
+        raise BatchStateError(f"cannot record a repair validation run for batch {batch_id!r} before its repair commit")
+    return batch
+
+
+def _validate_repair_validation_binding(batch: dict[str, Any], validated: dict[str, Any]) -> None:
+    if validated["repair_commit"] != batch.get("repair_commit"):
+        raise BatchStateError(f"repair validation binds repair commit {validated['repair_commit']}, not {batch.get('repair_commit')}")
+    if validated["head_sha"] != batch["batch_head"] or validated["batch_head"] != batch["batch_head"]:
+        raise BatchStateError(f"repair validation binds head {validated['head_sha']}, not the exact repaired head {batch['batch_head']}")
+    proof = batch.get("repair_proof")
+    if proof is not None and validated["composition_fingerprint"] != proof["composition_fingerprint"]:
+        raise BatchStateError("stale repair validation: composition_fingerprint does not match the repair proof")
+    if validated["outcome"] == "success" and validated["failed_jobs"]:
+        raise BatchStateError("a successful repair validation run cannot record failed jobs")
+
+
+def _existing_repair_validation_result(batch: dict[str, Any], batch_id: str, validated: dict[str, Any]) -> dict[str, Any] | None:
+    existing = batch.get("repair_validation")
+    if existing is None:
+        return None
+    if existing == validated:
+        return {"changed": False, "batch_id": batch_id, "repair_validation": validated}
+    same_binding = all(existing[field] == validated[field] for field in ("batch_head", "head_sha", "repair_commit", "composition_fingerprint"))
+    # A flaky/infrastructure failure is not a verdict on the repaired head:
+    # allow a later green revalidation to replace it once, bound to the
+    # same repaired head, repair commit and composition fingerprint. A
+    # green run is never rewritten and a changed head/evidence is refused.
+    if same_binding and existing["outcome"] == "failure" and validated["outcome"] == "success":
+        batch["repair_validation"] = validated
+        return {"changed": True, "batch_id": batch_id, "repair_validation": validated}
+    if same_binding and existing["outcome"] == "success":
+        raise BatchStateError(f"batch {batch_id!r} already carries a different repair validation run; refusing to overwrite successful validation evidence")
+    raise BatchStateError(f"batch {batch_id!r} already carries a different repair validation run; refusing to rewrite it")
+
+
 def _record_repair_validation_impl(
     working: dict[str, Any],
     batch_id: str,
@@ -2077,11 +2117,7 @@ def _record_repair_validation_impl(
     failed_jobs: Sequence[str],
     completed_at: str,
 ) -> dict[str, Any]:
-    batch = _get_batch(working, batch_id)
-    if batch["status"] != BATCH_ACTIVE:
-        raise BatchStateError(f"cannot record a repair validation run for batch {batch_id!r} in status {batch['status']!r}")
-    if batch.get("repair_commit") is None or batch["batch_head"] is None:
-        raise BatchStateError(f"cannot record a repair validation run for batch {batch_id!r} before its repair commit")
+    batch = _require_repairable_batch(working, batch_id)
     normalised = {
         "batch_head": batch["batch_head"],
         "repair_commit": repair_commit,
@@ -2094,30 +2130,10 @@ def _record_repair_validation_impl(
         "completed_at": completed_at,
     }
     validated = _validate_repair_validation(normalised, "repair_validation")
-    if validated["repair_commit"] != batch.get("repair_commit"):
-        raise BatchStateError(f"repair validation binds repair commit {validated['repair_commit']}, not {batch.get('repair_commit')}")
-    if validated["head_sha"] != batch["batch_head"] or validated["batch_head"] != batch["batch_head"]:
-        raise BatchStateError(f"repair validation binds head {validated['head_sha']}, not the exact repaired head {batch['batch_head']}")
-    proof = batch.get("repair_proof")
-    if proof is not None and validated["composition_fingerprint"] != proof["composition_fingerprint"]:
-        raise BatchStateError("stale repair validation: composition_fingerprint does not match the repair proof")
-    if validated["outcome"] == "success" and validated["failed_jobs"]:
-        raise BatchStateError("a successful repair validation run cannot record failed jobs")
-    existing = batch.get("repair_validation")
-    if existing is not None:
-        if existing == validated:
-            return {"changed": False, "batch_id": batch_id, "repair_validation": validated}
-        same_binding = all(existing[field] == validated[field] for field in ("batch_head", "head_sha", "repair_commit", "composition_fingerprint"))
-        # A flaky/infrastructure failure is not a verdict on the repaired head:
-        # allow a later green revalidation to replace it once, bound to the
-        # same repaired head, repair commit and composition fingerprint. A
-        # green run is never rewritten and a changed head/evidence is refused.
-        if same_binding and existing["outcome"] == "failure" and validated["outcome"] == "success":
-            batch["repair_validation"] = validated
-            return {"changed": True, "batch_id": batch_id, "repair_validation": validated}
-        if same_binding and existing["outcome"] == "success":
-            raise BatchStateError(f"batch {batch_id!r} already carries a different repair validation run; refusing to overwrite successful validation evidence")
-        raise BatchStateError(f"batch {batch_id!r} already carries a different repair validation run; refusing to rewrite it")
+    _validate_repair_validation_binding(batch, validated)
+    existing_result = _existing_repair_validation_result(batch, batch_id, validated)
+    if existing_result is not None:
+        return existing_result
     batch["repair_validation"] = validated
     return {"changed": True, "batch_id": batch_id, "repair_validation": validated}
 
