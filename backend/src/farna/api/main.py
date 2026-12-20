@@ -158,6 +158,7 @@ from farna.api.routes.webhooks import router as webhooks_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
 from farna.auth.sso import SsoCallbackError
+from farna.core import boot_timing
 from farna.core.events.event_bus import configure_event_bus
 from farna.core.events.listeners import register_listeners
 from farna.core.graceful_shutdown import ShutdownManager, ShutdownMiddleware
@@ -338,17 +339,18 @@ async def _run_bootstrap(settings: Settings) -> None:
     from farna.db.bootstrap_role import bootstrap_roles
 
     admin_url = os.environ.get("DATABASE_ADMIN_URL") or settings.database_url
-    try:
-        await bootstrap_roles(admin_url, settings.database_url)
-    except Exception as exc:
-        if "Break-glass role posture assertion FAILED" in str(exc):
-            # Non-fatal until DATABASE_ADMIN_URL + non-superuser app role are
-            # provisioned on all envs (staging + prod both have superuser app
-            # roles from the legacy setup; the fatal assertion blocks every
-            # deploy). The DDL migrations still enforce the boundary.
-            logger.warning("startup.break_glass_role_posture_failed %s", exc)
-        else:
-            logger.warning("startup.role_bootstrap_failed", exc_info=True)
+    with boot_timing.timing_phase("role_bootstrap"):
+        try:
+            await bootstrap_roles(admin_url, settings.database_url)
+        except Exception as exc:
+            if "Break-glass role posture assertion FAILED" in str(exc):
+                # Non-fatal until DATABASE_ADMIN_URL + non-superuser app role are
+                # provisioned on all envs (staging + prod both have superuser app
+                # roles from the legacy setup; the fatal assertion blocks every
+                # deploy). The DDL migrations still enforce the boundary.
+                logger.warning("startup.break_glass_role_posture_failed %s", exc)
+            else:
+                logger.warning("startup.role_bootstrap_failed", exc_info=True)
 
 
 async def _run_break_glass_watchdog(settings: Settings) -> None:  # NOSONAR S7503 - async lifespan seam
@@ -485,54 +487,55 @@ async def _run_migrations(settings: Settings) -> None:
     # exist — and before the head fast-path so warm boots reconcile too.
     await _run_bootstrap(settings)
 
-    # FAR-3349 / ADR 072 Decision 3: single migration owner. The Helm chart's
-    # migration Job owns the schema and sets FARNA_CONTROL_SKIP_BOOT_MIGRATION
-    # on every workload; the entrypoint already skipped, so the lifespan must
-    # never migrate on the pod's behalf. A database AHEAD of this image (a
-    # rollback, or an N-1 image during a rolling upgrade) must also skip the
-    # migration it does not own and serve the existing schema. Migrate as
-    # before when at head or behind; unreadable state fails open in
-    # evaluate_alignment (STATE_OK), so the migration runner reports the real
-    # fault (ADR 072 Decision 6).
-    if await _boot_migration_must_be_skipped(settings):
-        return
+    with boot_timing.timing_phase("migrations"):
+        # FAR-3349 / ADR 072 Decision 3: single migration owner. The Helm chart's
+        # migration Job owns the schema and sets FARNA_CONTROL_SKIP_BOOT_MIGRATION
+        # on every workload; the entrypoint already skipped, so the lifespan must
+        # never migrate on the pod's behalf. A database AHEAD of this image (a
+        # rollback, or an N-1 image during a rolling upgrade) must also skip the
+        # migration it does not own and serve the existing schema. Migrate as
+        # before when at head or behind; unreadable state fails open in
+        # evaluate_alignment (STATE_OK), so the migration runner reports the real
+        # fault (ADR 072 Decision 6).
+        if await _boot_migration_must_be_skipped(settings):
+            return
 
-    if await _db_is_at_migration_head(settings):
-        logger.info("startup.migrations_already_at_head -- skipping migration run")
-        return
+        if await _db_is_at_migration_head(settings):
+            logger.info("startup.migrations_already_at_head -- skipping migration run")
+            return
 
-    for attempt in range(1, _MIGRATION_MAX_ATTEMPTS + 1):
-        try:
-            async with _migration_advisory_lock(settings) as acquired:
-                if not acquired:
-                    raise _MigrationLockTimeoutError("Timed out waiting for the migration advisory lock")
-                config = Config(str(alembic_ini))
-                config.set_main_option("script_location", str(resolve_migration_script_location(alembic_ini)))
-                # Keep the app's structured logging intact — env.py skips
-                # fileConfig when config_file_name is None.
-                config.config_file_name = None
-                config.set_main_option("sqlalchemy.url", _to_sync_url(settings.database_url))
-                await asyncio.to_thread(command.upgrade, config, "heads")
-            logger.info("startup.migrations_complete")
-            break
-        except asyncio.CancelledError:
-            raise
-        except (SQLAlchemyError, _MigrationLockTimeoutError) as exc:
-            last_error = exc
-            logger.warning(
-                "startup.migrations_retry",
-                extra={"attempt": attempt, "max_attempts": _MIGRATION_MAX_ATTEMPTS, "error": str(exc)},
-                exc_info=True,
-            )
-            if attempt < _MIGRATION_MAX_ATTEMPTS:
-                await asyncio.sleep(_MIGRATION_BACKOFF_SECONDS * attempt)
-        except Exception as exc:
-            logger.exception(
-                "infra_blocked=migration_failed",
-                extra={"attempt": attempt, "error": str(exc)},
-            )
-            last_error = exc
-            break
+        for attempt in range(1, _MIGRATION_MAX_ATTEMPTS + 1):
+            try:
+                async with _migration_advisory_lock(settings) as acquired:
+                    if not acquired:
+                        raise _MigrationLockTimeoutError("Timed out waiting for the migration advisory lock")
+                    config = Config(str(alembic_ini))
+                    config.set_main_option("script_location", str(resolve_migration_script_location(alembic_ini)))
+                    # Keep the app's structured logging intact — env.py skips
+                    # fileConfig when config_file_name is None.
+                    config.config_file_name = None
+                    config.set_main_option("sqlalchemy.url", _to_sync_url(settings.database_url))
+                    await asyncio.to_thread(command.upgrade, config, "heads")
+                logger.info("startup.migrations_complete")
+                break
+            except asyncio.CancelledError:
+                raise
+            except (SQLAlchemyError, _MigrationLockTimeoutError) as exc:
+                last_error = exc
+                logger.warning(
+                    "startup.migrations_retry",
+                    extra={"attempt": attempt, "max_attempts": _MIGRATION_MAX_ATTEMPTS, "error": str(exc)},
+                    exc_info=True,
+                )
+                if attempt < _MIGRATION_MAX_ATTEMPTS:
+                    await asyncio.sleep(_MIGRATION_BACKOFF_SECONDS * attempt)
+            except Exception as exc:
+                logger.exception(
+                    "infra_blocked=migration_failed",
+                    extra={"attempt": attempt, "error": str(exc)},
+                )
+                last_error = exc
+                break
 
     if last_error is None:
         # Re-apply the allow-list + grants AFTER alembic on the same boot.
@@ -1012,6 +1015,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # SECRET_KEY or FERNET_KEY are missing, too short, or a known placeholder,
     # the validator raises and the process exits before accepting requests.
     settings = get_settings()
+    boot_timing.mark_config_ready()
 
     # FAR-3233: an enabled SCIM surface refuses a weak shared bearer at startup —
     # a loud failure before the app serves requests, not a silently guessable
@@ -1057,6 +1061,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # failure in licence restore or background-task wiring still fails the
     # detached handshake closed.
     _signal_startup_ready()
+    boot_timing.emit_total(trigger="lifespan_ready")
 
     try:
         yield
@@ -1135,6 +1140,13 @@ def _discover_plugins(settings: Settings) -> None:
 
 async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     """Verify DB connectivity, run migrations, and execute all boot-time guards and seeds."""
+    # FAR-3028: reconcile DB role credentials BEFORE the connectivity probe.
+    # On a native first boot the app role does not exist yet, so probing as the
+    # app role failed three times through the ~19s retry backoff and only then
+    # did _run_migrations bootstrap the roles. bootstrap is idempotent and
+    # fail-open, so running it first is safe and removes that wasted window.
+    await _run_bootstrap(settings)
+
     # Verify the database is reachable before accepting requests.
     await _verify_db_connectivity(settings)
 
@@ -1162,61 +1174,63 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     except SQLAlchemyError:
         logger.warning("startup.owner_rows_check_db_error", exc_info=True)
 
-    # Ensure at least one organisation exists before seeding users.
-    # Non-fatal: if the organisations table doesn't exist (migration state
-    # mismatch), the app starts without an org and retries on next restart.
-    try:
-        await _ensure_default_org(settings)
-    except Exception:
-        logger.warning("startup.default_org_failed", exc_info=True)
+    with boot_timing.timing_phase("seeds"):
+        # Ensure at least one organisation exists before seeding users.
+        # Non-fatal: if the organisations table doesn't exist (migration state
+        # mismatch), the app starts without an org and retries on next restart.
+        try:
+            await _ensure_default_org(settings)
+        except Exception:
+            logger.warning("startup.default_org_failed", exc_info=True)
 
-    # Seed FARNA_CONTROL_USERS env var entries into the user table (idempotent).
-    # Non-fatal: if tables are missing, seeding is retried on next restart.
-    await _boot_seed("users", _seed_modulo_users(settings))
+        # Seed FARNA_CONTROL_USERS env var entries into the user table (idempotent).
+        # Non-fatal: if tables are missing, seeding is retried on next restart.
+        await _boot_seed("users", _seed_modulo_users(settings))
 
-    # FAR-3080: a fresh install with the browser setup flag off and no human
-    # account has no bootstrap at all. Warn loudly (never crash); the operator
-    # gets both remedies named. Runs after the user seed so a seeded account is
-    # already present.
-    await _warn_if_first_run_setup_unavailable(settings)
+        # FAR-3080: a fresh install with the browser setup flag off and no human
+        # account has no bootstrap at all. Warn loudly (never crash); the operator
+        # gets both remedies named. Runs after the user seed so a seeded account is
+        # already present.
+        await _warn_if_first_run_setup_unavailable(settings)
 
-    # Seed SSO providers from deprecated env vars into the DB table (idempotent).
-    await _boot_seed("sso_providers", _seed_sso_providers(settings))
+        # Seed SSO providers from deprecated env vars into the DB table (idempotent).
+        await _boot_seed("sso_providers", _seed_sso_providers(settings))
 
-    # Seed system schemas for all existing organisations (idempotent).
-    await _boot_seed("system_schemas", _seed_system_schemas(settings))
+        # Seed system schemas for all existing organisations (idempotent).
+        await _boot_seed("system_schemas", _seed_system_schemas(settings))
 
-    # Seed the shipped "Bundled Runner (Docker)" EnvironmentProfile for the
-    # tenant org (FAR-2803: same template the org-creation hook seeds).
-    await _boot_seed("environment_profiles", _seed_environment_profiles(settings))
+        # Seed the shipped "Bundled Runner (Docker)" EnvironmentProfile for the
+        # tenant org (FAR-2803: same template the org-creation hook seeds).
+        await _boot_seed("environment_profiles", _seed_environment_profiles(settings))
 
-    # Seed the tier catalog and feature flag definitions (idempotent).
-    await _boot_seed("tier_catalog", _seed_tier_catalog())
+        # Seed the tier catalog and feature flag definitions (idempotent).
+        await _boot_seed("tier_catalog", _seed_tier_catalog())
 
-    # Seed the default cost components for every org (idempotent; system-
-    # context org enumeration, per-org set_rls_org on the inserts).
-    await _boot_seed("cost_components", _seed_cost_components(settings))
+        # Seed the default cost components for every org (idempotent; system-
+        # context org enumeration, per-org set_rls_org on the inserts).
+        await _boot_seed("cost_components", _seed_cost_components(settings))
 
-    # Gated demo-org seed framework (FAR-450). Disabled unless
-    # FARNA_CONTROL_SEED_DEMO_ORGS is set; DEMO_ORGS is empty by default so nothing
-    # seeds until follow-up tickets populate it. Non-fatal like the rest.
-    if settings.seed_demo_orgs:
-        await _boot_seed("demo_orgs", _seed_demo_orgs(settings))
+        # Gated demo-org seed framework (FAR-450). Disabled unless
+        # FARNA_CONTROL_SEED_DEMO_ORGS is set; DEMO_ORGS is empty by default so nothing
+        # seeds until follow-up tickets populate it. Non-fatal like the rest.
+        if settings.seed_demo_orgs:
+            await _boot_seed("demo_orgs", _seed_demo_orgs(settings))
 
-    # Demo auto-login experience (FAR-535). Fires only when FARNA_CONTROL_DEMO_ENABLED
-    # is truthy AND FARNA_CONTROL_DEMO_USER/FARNA_CONTROL_DEMO_PASSWORD are set — otherwise the
-    # seed is a no-op and the default release path behaviour is unchanged.
-    await _boot_seed("demo_user", _seed_demo_login(settings))
+        # Demo auto-login experience (FAR-535). Fires only when FARNA_CONTROL_DEMO_ENABLED
+        # is truthy AND FARNA_CONTROL_DEMO_USER/FARNA_CONTROL_DEMO_PASSWORD are set — otherwise the
+        # seed is a no-op and the default release path behaviour is unchanged.
+        await _boot_seed("demo_user", _seed_demo_login(settings))
 
     # Initialise the LangGraph checkpointer schema (langgraph.* tables).
-    try:
-        await _init_checkpointer(
-            pg_connection_string(settings.database_url),
-            settings.fernet_key,
-            fernet_key_old=settings.fernet_key_old,
-        )
-    except Exception:
-        logger.warning("startup.checkpointer_init_failed_during_lifespan", exc_info=True)
+    with boot_timing.timing_phase("checkpointer"):
+        try:
+            await _init_checkpointer(
+                pg_connection_string(settings.database_url),
+                settings.fernet_key,
+                fernet_key_old=settings.fernet_key_old,
+            )
+        except Exception:
+            logger.warning("startup.checkpointer_init_failed_during_lifespan", exc_info=True)
 
     # Initialise the runtime-config store so it captures env-var state at boot.
     from farna.core.runtime_config.store import get_runtime_config_store
