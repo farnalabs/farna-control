@@ -55,19 +55,28 @@ def _write_evidence(directory: Path, shard: str, tests: list[dict[str, Any]], pa
     (directory / f"{shard}.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
-def _four_unit_shards(directory: Path, failing_file: str) -> None:
-    for shard in range(1, 5):
+def _unit_shards(directory: Path, failing_file: str) -> None:
+    for shard in range(1, 7):
         tests = [{"file": "backend/tests/unit/test_ok.py", "seconds": 0.1, "outcome": "passed"}]
         if shard == 1:
             tests.append({"file": failing_file, "seconds": 0.2, "outcome": "failed"})
         _write_evidence(directory, f"backend-unit-shard-{shard}", tests)
 
 
+def _frontend_shards(directory: Path, outcome: str) -> None:
+    for shard in range(1, 3):
+        _write_evidence(
+            directory,
+            f"frontend-shard-{shard}",
+            [{"file": "frontend/src/__tests__/App.spec.ts", "seconds": 0.1, "outcome": outcome}],
+        )
+
+
 def test_conclusive_when_every_failing_file_is_touched_by_an_admitted_pr(tmp_path: Path) -> None:
     """All unit shards present + attributed file -> conclusive implicated subset."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _unit_shards(evidence, "backend/tests/unit/test_a.py")
     decision = triage.decide(
         report_dir=evidence,
         pr_files={"12": ["backend/tests/unit/test_a.py"], "13": ["backend/src/unrelated.py"]},
@@ -86,7 +95,7 @@ def test_partial_match_is_inconclusive_and_notifies_everyone(tmp_path: Path) -> 
     """One attributed file plus one unattributed file notifies all, blames none."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _unit_shards(evidence, "backend/tests/unit/test_a.py")
     with (evidence / "backend-unit-shard-2.json").open("r", encoding="utf-8") as handle:
         payload = json.load(handle)
     payload["tests"].append({"file": "backend/tests/unit/test_other.py", "seconds": 0.1, "outcome": "error"})
@@ -134,7 +143,7 @@ def test_parse_errors_and_empty_reports_are_inconclusive(tmp_path: Path) -> None
     """Parse errors (including missing files) and empty reports are never conclusive."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _unit_shards(evidence, "backend/tests/unit/test_a.py")
     _write_evidence(evidence, "backend-unit-shard-2", [], parse_errors=["missing report: unit-shard-2.xml"])
     parsed = triage.decide(
         report_dir=evidence,
@@ -161,7 +170,7 @@ def test_empty_failed_jobs_is_inconclusive(tmp_path: Path) -> None:
     """An empty failed job list never yields a conclusive attribution."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _unit_shards(evidence, "backend/tests/unit/test_a.py")
     decision = triage.decide(
         report_dir=evidence,
         pr_files={"12": ["backend/tests/unit/test_a.py"]},
@@ -217,7 +226,7 @@ def test_cli_writes_decision_file(tmp_path: Path) -> None:
     """The CLI writes the decision JSON consumed by the workflow."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _unit_shards(evidence, "backend/tests/unit/test_a.py")
     pr_files = tmp_path / "pr_files.json"
     pr_files.write_text(json.dumps({"12": ["backend/tests/unit/test_a.py"]}), encoding="utf-8")
     out = tmp_path / "decision.json"
@@ -307,12 +316,8 @@ def test_every_failed_job_must_record_a_failure_outcome(tmp_path: Path) -> None:
     """A failed job whose report is non-empty but all-passing keeps attribution inconclusive."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
-    _write_evidence(
-        evidence,
-        "frontend",
-        [{"file": "frontend/src/__tests__/App.spec.ts", "seconds": 0.1, "outcome": "passed"}],
-    )
+    _unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _frontend_shards(evidence, "passed")
     decision = triage.decide(
         report_dir=evidence,
         pr_files={"12": ["backend/tests/unit/test_a.py"], "13": ["frontend/src/__tests__/App.spec.ts"]},
@@ -331,12 +336,8 @@ def test_mixed_failed_jobs_are_conclusive_when_each_has_failure_evidence(tmp_pat
     """Every failed job recording a failure outcome still allows conclusive attribution."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
-    _write_evidence(
-        evidence,
-        "frontend",
-        [{"file": "frontend/src/__tests__/App.spec.ts", "seconds": 0.1, "outcome": "error"}],
-    )
+    _unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _frontend_shards(evidence, "error")
     decision = triage.decide(
         report_dir=evidence,
         pr_files={
@@ -545,7 +546,7 @@ def test_unknown_changed_files_is_inconclusive_and_notifies_whole_batch(tmp_path
     """A null, malformed, missing or non-list entry is unknown, never 'no files'."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _unit_shards(evidence, "backend/tests/unit/test_a.py")
     bad_values: list[Any] = [None, "unknown", {"files": []}, [123]]
     for bad in bad_values:
         decision = triage.decide(
@@ -578,7 +579,7 @@ def test_genuinely_empty_changed_files_array_is_preserved(tmp_path: Path) -> Non
     """A real empty files array is a valid list and does not poison attribution."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _unit_shards(evidence, "backend/tests/unit/test_a.py")
     decision = triage.decide(
         report_dir=evidence,
         pr_files={"12": [], "13": ["backend/tests/unit/test_a.py"]},
@@ -595,7 +596,7 @@ def test_workflow_fetch_failure_forces_whole_batch_unknown_decision(tmp_path: Pa
     """Execute the real workflow fetch shell + triage helper on API failure, empty, blank and malformed output."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _unit_shards(evidence, "backend/tests/unit/test_a.py")
     expected_reasons = {"fail": "HTTP 500", "empty": "empty response", "blank": "parse", "malformed": "parse"}
     for mode, expected_reason in expected_reasons.items():
         case_dir = tmp_path / mode
@@ -654,7 +655,7 @@ def test_workflow_fetch_preserves_a_genuine_empty_files_array(tmp_path: Path) ->
     """A successful fetch returning [] stays [] and attribution remains conclusive."""
     evidence = tmp_path / "evidence"
     evidence.mkdir()
-    _four_unit_shards(evidence, "backend/tests/unit/test_a.py")
+    _unit_shards(evidence, "backend/tests/unit/test_a.py")
     payload = _run_fetch_block(
         tmp_path,
         modes={"12": "valid", "13": "valid"},
@@ -762,7 +763,7 @@ def test_reliability_is_false_for_infrastructure_missing_and_unreliable_evidence
 
     parse_error_dir = tmp_path / "parse_error"
     parse_error_dir.mkdir()
-    _four_unit_shards(parse_error_dir, "backend/tests/unit/test_a.py")
+    _unit_shards(parse_error_dir, "backend/tests/unit/test_a.py")
     _write_evidence(parse_error_dir, "backend-unit-shard-2", [], parse_errors=["missing report: unit-shard-2.xml"])
     parse_error = triage.decide(
         report_dir=parse_error_dir,
@@ -775,7 +776,7 @@ def test_reliability_is_false_for_infrastructure_missing_and_unreliable_evidence
 
     empty_report_dir = tmp_path / "empty_report"
     empty_report_dir.mkdir()
-    _four_unit_shards(empty_report_dir, "backend/tests/unit/test_a.py")
+    _unit_shards(empty_report_dir, "backend/tests/unit/test_a.py")
     _write_evidence(empty_report_dir, "backend-unit-shard-2", [])
     empty_report = triage.decide(
         report_dir=empty_report_dir,
@@ -790,7 +791,7 @@ def test_reliability_is_false_for_infrastructure_missing_and_unreliable_evidence
     # test evidence) is infrastructure/unexplained, not a reliable test failure.
     non_test_dir = tmp_path / "non_test_job"
     non_test_dir.mkdir()
-    _four_unit_shards(non_test_dir, "backend/tests/unit/test_a.py")
+    _unit_shards(non_test_dir, "backend/tests/unit/test_a.py")
     non_test = triage.decide(
         report_dir=non_test_dir,
         pr_files={"12": ["backend/tests/unit/test_a.py"]},
@@ -804,12 +805,8 @@ def test_reliability_is_false_for_infrastructure_missing_and_unreliable_evidence
     # A failed test job whose report has no failed/error outcome is unexplained.
     no_failure_dir = tmp_path / "no_failure_outcome"
     no_failure_dir.mkdir()
-    _four_unit_shards(no_failure_dir, "backend/tests/unit/test_a.py")
-    _write_evidence(
-        no_failure_dir,
-        "frontend",
-        [{"file": "frontend/src/__tests__/App.spec.ts", "seconds": 0.1, "outcome": "passed"}],
-    )
+    _unit_shards(no_failure_dir, "backend/tests/unit/test_a.py")
+    _frontend_shards(no_failure_dir, "passed")
     no_failure = triage.decide(
         report_dir=no_failure_dir,
         pr_files={"12": ["backend/tests/unit/test_a.py"], "13": ["frontend/src/__tests__/App.spec.ts"]},
