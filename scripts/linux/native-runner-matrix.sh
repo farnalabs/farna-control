@@ -85,9 +85,10 @@ unset XDG_DATA_HOME FARNA_CONTROL_INSTALL_ROOT FARNA_CONTROL_BIN_DIR FARNA_CONTR
   FARNA_CONTROL_MAX_LOCAL_CONCURRENCY RUNNER_CAPACITY_GATE_ENABLED \
   DATABASE_URL REDIS_URL SECRET_KEY FERNET_KEY \
   SAQ_AUTH_USERNAME SAQ_AUTH_PASSWORD
-# Shorten the capacity-denial recovery window so a parked run is re-dispatched
-# by the next shipped dispatcher_reconcile tick (60s) instead of waiting out the
-# 600s production window. The recovery mechanism itself is unchanged.
+# Shorten the re-enqueue age window so that once the finished SAQ job record
+# expires the next shipped dispatcher_reconcile tick (every 60s) can
+# re-dispatch a capacity-parked run immediately. The finished job record's own
+# 300s TTL still bounds recovery, exactly as it does in production.
 export SAQ_REENQUEUE_WINDOW=5
 export SAQ_RUN_RETRIES=20
 
