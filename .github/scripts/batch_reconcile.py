@@ -21,7 +21,12 @@ batch lands this module performs the idempotent, crash-recoverable bookkeeping:
   their FAR ids, closing each target at most once;
 * recovers from a crash between the protected merge and this bookkeeping by
   observing the merged batch PR, verifying its landing tree and recording the
-  landing before reconciling - so no second merge is ever needed or attempted.
+  landing before reconciling - so no second merge is ever needed or attempted;
+* defers a pre-manifest landed base record that records no batch-PR artefact
+  with an explicit ``legacy_unreconcilable`` state marker (never a fabricated
+  PR number or delivery evidence) so rollout compatibility does not block every
+  merge-train admission, while a current-format landed batch missing its
+  required metadata still fails closed.
 
 It is standard-library only (plus ``gh``/``git`` subprocesses) and never merges.
 """
@@ -518,13 +523,90 @@ def _reconcile_linear_ticket(
 # ---------------------------------------------------------------------------
 
 
+def _batch_artefacts(manifest: Mapping[str, Any], batch_id: str) -> list[Mapping[str, Any]]:
+    return [artefact for artefact in manifest["artefacts"].values() if isinstance(artefact, Mapping) and artefact.get("batch_id") == batch_id]
+
+
 def _batch_pr_number(manifest: Mapping[str, Any], batch_id: str) -> int | None:
-    artefacts = [artefact for artefact in manifest["artefacts"].values() if isinstance(artefact, Mapping) and artefact.get("batch_id") == batch_id]
+    artefacts = _batch_artefacts(manifest, batch_id)
     if not artefacts:
         return None
     if len(artefacts) > 1:
         raise ReconciliationError(f"batch {batch_id!r} has multiple recorded artefacts; refusing ambiguous batch PR identity")
     return int(artefacts[0]["number"])
+
+
+def _is_legacy_unreconcilable_base(batch: Mapping[str, Any]) -> bool:
+    """True for a pre-manifest landed base record with no batch-PR metadata.
+
+    A FAR-3472 promotion always records an authority transfer bound to the batch
+    head before landing, and a current-format batch has a recorded batch-PR
+    artefact. With no recorded batch-PR artefact, absence of the authority
+    transfer marks a record written before the batch-artefact/delivery schema
+    existed (an approval alone is not a format marker: pre-FAR-3472 landings
+    could already record an approver). A current-format batch that lost its
+    required artefact still carries the authority transfer, so it keeps failing
+    closed rather than being misclassified as legacy.
+    """
+    if batch["status"] not in batch_state.DELIVERY_BATCH_STATUSES:
+        return False
+    if batch.get("delivery") is not None:
+        return False
+    return batch.get("authority_transfer") is None
+
+
+def _legacy_unreconcilable_reason(batch_id: str, batch: Mapping[str, Any]) -> str:
+    return (
+        f"legacy_unreconcilable: batch {batch_id!r} ({batch['status']}) predates the batch-artefact/delivery manifest and records no batch PR metadata (landing_commit={batch.get('landing_commit')}, batch_head={batch.get('batch_head')}); delivery reconciliation deferred without fabricating evidence"
+    )[: batch_state.MAX_REASON_LENGTH]
+
+
+def _deferred_report(
+    *,
+    batch_id: str,
+    batch: Mapping[str, Any],
+    deferral: Mapping[str, Any],
+    deferred_recorded: bool,
+) -> dict[str, Any]:
+    return {
+        "batch_id": batch_id,
+        "batch_pr_number": None,
+        "landing_commit": batch.get("landing_commit"),
+        "validation_run": "",
+        "closed_source_prs": [],
+        "preserved_source_prs": [],
+        "closed_github_issues": [],
+        "partial_github_issues": [],
+        "closed_linear_tickets": [],
+        "partial_linear_tickets": [],
+        "changelog_labels": [],
+        "delivery_recorded": False,
+        "delivery": None,
+        "skipped": True,
+        "skip_reason": deferral["status"],
+        "reason": deferral["reason"],
+        "deferred_at": deferral["recorded_at"],
+        "deferred_recorded": deferred_recorded,
+    }
+
+
+def _deferred_batches_summary(manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
+    summary: list[dict[str, Any]] = []
+    for batch_id in sorted(manifest["batches"]):
+        batch = manifest["batches"][batch_id]
+        deferral = batch.get("delivery_deferral")
+        if not isinstance(deferral, Mapping):
+            continue
+        summary.append(
+            {
+                "batch_id": batch_id,
+                "landing_commit": batch.get("landing_commit"),
+                "skip_reason": deferral["status"],
+                "reason": deferral["reason"],
+                "deferred_at": deferral["recorded_at"],
+            }
+        )
+    return summary
 
 
 def _validation_run(batch: Mapping[str, Any], override: str) -> str:
@@ -936,6 +1018,44 @@ def _reconcile_landed_batch(
     if status not in batch_state.DELIVERY_BATCH_STATUSES:
         raise ReconciliationError(f"batch {batch_id!r} is not landed (status {status!r}); refusing delivery reconciliation")
     batch_pr = batch_pr_override if batch_pr_override is not None else _batch_pr_number(manifest, batch_id)
+    deferral = batch.get("delivery_deferral")
+    if deferral is not None:
+        if batch_pr is not None:
+            raise ReconciliationError(f"batch {batch_id!r} carries a recorded {deferral['status']} delivery deferral but now records batch PR metadata; refusing contradictory state")
+        current_ref = batch_state.read_state_ref(ref_path) or ""
+        return manifest, _deferred_report(batch_id=batch_id, batch=batch, deferral=deferral, deferred_recorded=False), current_ref
+    if batch_pr is None and _is_legacy_unreconcilable_base(batch):
+        reason = _legacy_unreconcilable_reason(batch_id, batch)
+        recorded_at = _now_iso()
+
+        def defer(working: dict[str, Any]) -> dict[str, Any]:
+            result: Any = batch_state.record_delivery_deferral(
+                working,
+                batch_id,
+                status=batch_state.LEGACY_UNRECONCILABLE,
+                reason=reason,
+                recorded_at=recorded_at,
+            )
+            return cast(dict[str, Any], result)
+
+        manifest, defer_result, new_ref = _apply_transition(
+            state_path=state_path,
+            ref_path=ref_path,
+            repo_root=repo_root,
+            remote=remote,
+            state_branch=state_branch,
+            path_in_branch=path_in_branch,
+            operation=defer,
+            message=f"batch_state: defer legacy delivery reconciliation for {batch_id}",
+        )
+        stored = manifest["batches"][batch_id]["delivery_deferral"]
+        report = _deferred_report(
+            batch_id=batch_id,
+            batch=manifest["batches"][batch_id],
+            deferral=stored,
+            deferred_recorded=bool(defer_result.get("changed")),
+        )
+        return manifest, report, new_ref
     if batch_pr is None:
         raise ReconciliationError(f"batch {batch_id!r} has no recorded batch PR number")
     batch_head = batch.get("batch_head")
@@ -1040,7 +1160,7 @@ def _target_batch_ids(
         # silently succeeding with no work done.
         return [batch_id]
     deliverable = batch_state.DELIVERY_BATCH_STATUSES
-    return [candidate for candidate in candidate_ids if manifest["batches"][candidate]["status"] in deliverable and manifest["batches"][candidate].get("delivery") is None]
+    return [candidate for candidate in candidate_ids if manifest["batches"][candidate]["status"] in deliverable and manifest["batches"][candidate].get("delivery") is None and manifest["batches"][candidate].get("delivery_deferral") is None]
 
 
 def reconcile(
@@ -1091,6 +1211,7 @@ def reconcile(
         new_ref = detected_ref
     target_ids = _target_batch_ids(manifest, batch_id, candidate_ids)
     reports: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
     changed = detection_changed
     for target in target_ids:
         manifest, report, reconciled_ref = _reconcile_landed_batch(
@@ -1107,10 +1228,16 @@ def reconcile(
             validation_run_override=validation_run,
         )
         new_ref = reconciled_ref
-        changed = changed or bool(report["delivery_recorded"])
-        reports.append(report)
+        if report.get("skipped"):
+            changed = changed or bool(report.get("deferred_recorded"))
+            skipped.append(report)
+        else:
+            changed = changed or bool(report["delivery_recorded"])
+            reports.append(report)
     return {
         "reconciled_batches": reports,
+        "skipped_batches": skipped,
+        "deferred_batches": _deferred_batches_summary(manifest),
         "changed": changed,
         "state_ref": new_ref,
     }
@@ -1140,6 +1267,19 @@ def _format_report_markdown(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_deferred_markdown(report: Mapping[str, Any]) -> str:
+    lines = [
+        "### Merge-train delivery reconciliation deferred",
+        "",
+        f"- Batch: `{report['batch_id']}`",
+        f"- Status: `{report['skip_reason']}`",
+        f"- Landing commit: `{report['landing_commit']}`",
+        f"- Reason: {report['reason']}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def _write_github_output(path: str, pairs: Sequence[tuple[str, str]]) -> None:
     if not path:
         return
@@ -1161,6 +1301,14 @@ def _append_step_summary(report: Mapping[str, Any]) -> None:
         handle.write(_format_report_markdown(report) + "\n")
 
 
+def _append_deferred_step_summary(report: Mapping[str, Any]) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if not summary_path:
+        return
+    with Path(summary_path).open("a", encoding="utf-8") as handle:
+        handle.write(_format_deferred_markdown(report) + "\n")
+
+
 def _cmd_reconcile(args: argparse.Namespace) -> int:
     result = reconcile(
         repo=args.repo,
@@ -1175,6 +1323,8 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
         validation_run=args.validation_run,
     )
     reports = result["reconciled_batches"]
+    skipped = result["skipped_batches"]
+    deferred = result["deferred_batches"]
     for report in reports:
         print(
             "batch_reconcile: batch={batch_id} batch_pr={batch_pr_number} closed_sources={closed} preserved_sources={preserved} closed_issues={issues} closed_linear={linear} recorded={recorded}".format(
@@ -1188,12 +1338,26 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
             )
         )
         _append_step_summary(report)
+    for report in skipped:
+        print(
+            "batch_reconcile: batch={batch_id} skipped={skip_reason} recorded={recorded} reason={reason}".format(
+                batch_id=report["batch_id"],
+                skip_reason=report["skip_reason"],
+                recorded=report["deferred_recorded"],
+                reason=report["reason"],
+            )
+        )
+        _append_deferred_step_summary(report)
     _write_report_file(args.report_file, result)
     _write_github_output(
         args.github_output,
         [
             ("reconciled_batches", ",".join(str(report["batch_id"]) for report in reports)),
             ("reconciled_count", str(len(reports))),
+            ("skipped_batches", ",".join(str(report["batch_id"]) for report in skipped)),
+            ("skipped_count", str(len(skipped))),
+            ("deferred_batches", ",".join(str(item["batch_id"]) for item in deferred)),
+            ("deferred_count", str(len(deferred))),
             ("changed", "true" if result["changed"] else "false"),
             ("state_ref", str(result["state_ref"])),
             (

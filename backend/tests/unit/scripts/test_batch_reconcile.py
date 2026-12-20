@@ -46,6 +46,7 @@ def _load(script_name: str) -> Any:
 batch_reconcile = _load("batch_reconcile.py")
 batch_state = batch_reconcile.batch_state
 batch_promotion = _load("batch_promotion.py")
+eligibility = _load("merge_train_eligibility.py")
 
 
 def _sha(char: str) -> str:
@@ -61,6 +62,12 @@ REPO = "owner/name"
 BRANCH = "merge-train-reconcile-1"
 BATCH_ID = "reconcile-1"
 BATCH_PR = 900
+LEGACY_BATCH_ID = "merge-train-50572254385"
+LEGACY_SOURCE = 4487
+LEGACY_SOURCE_HEAD = _sha("4")
+LEGACY_SQUASH = _sha("5")
+LEGACY_BATCH_HEAD = _sha("6")
+LEGACY_LANDING = _sha("7")
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -133,6 +140,46 @@ def _landed_state(
     elif land:
         batch_state.record_landing(state, BATCH_ID, landing_commit=landing)
     return state
+
+
+def _add_legacy_landed_batch(state: dict[str, Any], *, base: str, partial: bool = False) -> None:
+    """Add a pre-manifest record shaped like the live legacy batch."""
+    state["revision"] = max(int(state.get("revision", 0)), 15)
+    sources = [
+        {
+            "number": LEGACY_SOURCE,
+            "head_sha": LEGACY_SOURCE_HEAD,
+            "squash_commit": LEGACY_SQUASH,
+            "state": batch_state.SOURCE_LANDED,
+        }
+    ]
+    if partial:
+        sources.append(
+            {
+                "number": LEGACY_SOURCE + 1,
+                "head_sha": _sha("8"),
+                "squash_commit": None,
+                "state": batch_state.SOURCE_RELEASED,
+            }
+        )
+    state["batches"][LEGACY_BATCH_ID] = {
+        "batch_id": LEGACY_BATCH_ID,
+        "status": batch_state.BATCH_PARTIALLY_LANDED if partial else batch_state.BATCH_LANDED,
+        "base_sha": base,
+        "sources": sources,
+        "batch_head": LEGACY_BATCH_HEAD,
+        "validation_attempts": [
+            {
+                "attempt_key": "run-50572254385-attempt-1",
+                "head_sha": LEGACY_BATCH_HEAD,
+                "outcome": batch_state.ATTEMPT_STARTED,
+            }
+        ],
+        "approval": None,
+        "landing_commit": LEGACY_LANDING,
+        "reason": "partial landing" if partial else "",
+        "created_revision": 15,
+    }
 
 
 def _seed_state(repo: Path, state: dict[str, Any]) -> None:
@@ -327,9 +374,17 @@ def _setup(
     crashed: bool = False,
     mismatch_tree: bool = False,
     linear_configured: bool = True,
+    with_legacy_batch: bool = False,
+    partial_legacy_batch: bool = False,
+    include_current: bool = True,
+    strip_artefacts: bool = False,
 ) -> tuple[Path, str, str, str, dict[str, Any], FakeGh, FakeLinear, Path, Path]:
     repo, _remote, base, batch_head, landing = _repo_with_batch_landed(tmp_path, mismatch_tree=mismatch_tree)
-    state = _landed_state(base, batch_head, landing, entries=entries, land=land, partial_merged=partial_merged)
+    state = _landed_state(base, batch_head, landing, entries=entries, land=land, partial_merged=partial_merged) if include_current else batch_state.initial_manifest()
+    if with_legacy_batch:
+        _add_legacy_landed_batch(state, base=base, partial=partial_legacy_batch)
+    if strip_artefacts:
+        state["artefacts"] = {}
     _seed_state(repo, state)
     fake_gh = FakeGh()
     if land or crashed:
@@ -917,3 +972,231 @@ def test_cli_rejects_unknown_batch_and_malformed_arguments(
     assert batch_reconcile.main([*base_args, "--repo", "not a repo"]) == 1
     captured = capsys.readouterr()
     assert "::error::batch_reconcile:" in captured.err
+
+
+# --- legacy pre-manifest base records (rollout compatibility) ---------------
+
+
+def test_legacy_pre_manifest_batch_is_deferred_idempotently_without_github_calls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _base, _head, _landing, _state, fake_gh, _fake_linear, state_path, ref_path = _setup(
+        tmp_path,
+        monkeypatch,
+        include_current=False,
+        with_legacy_batch=True,
+    )
+
+    first = _reconcile(repo, state_path, ref_path, batch_id=None)
+
+    assert not first["reconciled_batches"]
+    assert len(first["skipped_batches"]) == 1
+    skipped = first["skipped_batches"][0]
+    assert skipped["batch_id"] == LEGACY_BATCH_ID
+    assert skipped["skip_reason"] == batch_state.LEGACY_UNRECONCILABLE
+    assert skipped["batch_pr_number"] is None
+    assert skipped["delivery_recorded"] is False
+    assert skipped["deferred_recorded"] is True
+    assert "no batch PR metadata" in skipped["reason"]
+    assert first["changed"] is True
+    manifest, first_ref = batch_state.fetch_state_from_git(repo, remote="origin", branch="merge-train-state")
+    legacy = manifest["batches"][LEGACY_BATCH_ID]
+    assert legacy["delivery"] is None
+    assert legacy["delivery_deferral"]["status"] == batch_state.LEGACY_UNRECONCILABLE
+    assert legacy["delivery_deferral"]["reason"] == skipped["reason"]
+    assert not manifest["artefacts"]
+    assert not fake_gh.calls
+
+    second = _reconcile(repo, state_path, ref_path, batch_id=None)
+
+    assert second["changed"] is False
+    assert not second["reconciled_batches"]
+    assert not second["skipped_batches"]
+    assert len(second["deferred_batches"]) == 1
+    assert second["deferred_batches"][0]["batch_id"] == LEGACY_BATCH_ID
+    manifest_after, second_ref = batch_state.fetch_state_from_git(repo, remote="origin", branch="merge-train-state")
+    assert manifest_after["revision"] == manifest["revision"]
+    assert second_ref == first_ref
+    assert not fake_gh.calls
+
+    explicit = _reconcile(repo, state_path, ref_path, batch_id=LEGACY_BATCH_ID)
+
+    assert explicit["changed"] is False
+    assert not explicit["reconciled_batches"]
+    assert len(explicit["skipped_batches"]) == 1
+    assert explicit["skipped_batches"][0]["deferred_recorded"] is False
+    assert not fake_gh.calls
+    with pytest.raises(batch_reconcile.ReconciliationError, match="contradictory state"):
+        batch_reconcile.reconcile(
+            repo=REPO,
+            state_path=state_path,
+            ref_path=ref_path,
+            repo_root=repo,
+            remote="origin",
+            state_branch="merge-train-state",
+            path_in_branch="batch_state.json",
+            batch_id=LEGACY_BATCH_ID,
+            batch_pr_number=BATCH_PR,
+        )
+
+
+def test_legacy_pre_manifest_partially_landed_batch_is_deferred(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _base, _head, _landing, _state, fake_gh, _fake_linear, state_path, ref_path = _setup(
+        tmp_path,
+        monkeypatch,
+        include_current=False,
+        with_legacy_batch=True,
+        partial_legacy_batch=True,
+    )
+
+    result = _reconcile(repo, state_path, ref_path, batch_id=None)
+
+    assert not result["reconciled_batches"]
+    assert len(result["skipped_batches"]) == 1
+    assert result["skipped_batches"][0]["batch_id"] == LEGACY_BATCH_ID
+    assert result["skipped_batches"][0]["skip_reason"] == batch_state.LEGACY_UNRECONCILABLE
+    assert not fake_gh.calls
+    manifest, _ref = batch_state.fetch_state_from_git(repo, remote="origin", branch="merge-train-state")
+    legacy = manifest["batches"][LEGACY_BATCH_ID]
+    assert legacy["status"] == batch_state.BATCH_PARTIALLY_LANDED
+    assert legacy["delivery"] is None
+    assert legacy["delivery_deferral"]["status"] == batch_state.LEGACY_UNRECONCILABLE
+
+
+def test_legacy_deferral_does_not_block_current_batch_reconcile_or_eligibility(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _base, _head, _landing, _state, fake_gh, _fake_linear, state_path, ref_path = _setup(
+        tmp_path,
+        monkeypatch,
+        with_legacy_batch=True,
+    )
+    fake_gh.add_pull(101, head_sha=S1, title="feat: source one", body="")
+    fake_gh.add_pull(102, head_sha=S2, title="fix: source two", body="")
+
+    result = _reconcile(repo, state_path, ref_path, batch_id=None)
+
+    assert len(result["skipped_batches"]) == 1
+    assert result["skipped_batches"][0]["batch_id"] == LEGACY_BATCH_ID
+    assert len(result["reconciled_batches"]) == 1
+    current_report = result["reconciled_batches"][0]
+    assert current_report["batch_id"] == BATCH_ID
+    assert current_report["delivery_recorded"] is True
+    assert current_report["batch_pr_number"] == BATCH_PR
+    assert result["changed"] is True
+    manifest, _ref = batch_state.fetch_state_from_git(repo, remote="origin", branch="merge-train-state")
+    assert manifest["batches"][BATCH_ID]["delivery"]["batch_pr_number"] == BATCH_PR
+    assert manifest["batches"][LEGACY_BATCH_ID]["delivery"] is None
+    assert manifest["batches"][LEGACY_BATCH_ID]["delivery_deferral"]["status"] == batch_state.LEGACY_UNRECONCILABLE
+    assert LEGACY_SOURCE not in fake_gh.pulls
+
+    output = tmp_path / "eligibility.out"
+    monkeypatch.setenv("BATCH_STATE_PATH", str(state_path))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.delenv("NOMINATED_PRS", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    eligible_pr = {
+        "number": 500,
+        "isDraft": False,
+        "reviewDecision": "APPROVED",
+        "labels": [],
+        "statusCheckRollup": [
+            {
+                "__typename": "CheckRun",
+                "name": "Lint (Backend)",
+                "workflowName": eligibility.FAST_TIER_WORKFLOW,
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+            }
+        ],
+    }
+    monkeypatch.setattr(eligibility, "_gh_json", lambda *_args: [eligible_pr])
+
+    assert eligibility.main() == 0
+
+    written = output.read_text(encoding="utf-8")
+    assert "eligible=true" in written
+    assert "eligible_count=1" in written
+    assert "unresolved_batches=false" in written
+
+
+def test_current_format_landed_batch_missing_artefact_fails_strictly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _base, _head, _landing, _state, fake_gh, _fake_linear, state_path, ref_path = _setup(
+        tmp_path,
+        monkeypatch,
+        strip_artefacts=True,
+    )
+    fake_gh.add_pull(101, head_sha=S1, title="feat: source one", body="")
+    fake_gh.add_pull(102, head_sha=S2, title="fix: source two", body="")
+
+    with pytest.raises(batch_reconcile.ReconciliationError, match="has no recorded batch PR number"):
+        _reconcile(repo, state_path, ref_path, batch_id=None)
+
+    manifest, _ref = batch_state.fetch_state_from_git(repo, remote="origin", branch="merge-train-state")
+    assert manifest["batches"][BATCH_ID]["delivery"] is None
+    assert manifest["batches"][BATCH_ID].get("delivery_deferral") is None
+    assert not fake_gh.calls
+
+
+def test_cli_reports_deferred_legacy_batch_and_exits_zero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, _base, _head, _landing, _state, _fake_gh, _fake_linear, state_path, ref_path = _setup(
+        tmp_path,
+        monkeypatch,
+        include_current=False,
+        with_legacy_batch=True,
+    )
+    report_file = tmp_path / "report.json"
+    github_output = tmp_path / "out.txt"
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    args = [
+        "reconcile",
+        "--state",
+        str(state_path),
+        "--ref-file",
+        str(ref_path),
+        "--repo-root",
+        str(repo),
+        "--remote",
+        "origin",
+        "--branch",
+        "merge-train-state",
+        "--path-in-branch",
+        "batch_state.json",
+        "--repo",
+        REPO,
+        "--report-file",
+        str(report_file),
+        "--github-output",
+        str(github_output),
+    ]
+
+    assert batch_reconcile.main(args) == 0
+
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert len(report["skipped_batches"]) == 1
+    assert report["skipped_batches"][0]["batch_id"] == LEGACY_BATCH_ID
+    assert not report["reconciled_batches"]
+    outputs = github_output.read_text(encoding="utf-8")
+    assert "reconciled_count=0" in outputs
+    assert "skipped_count=1" in outputs
+    assert "deferred_count=1" in outputs
+    summary_text = summary.read_text(encoding="utf-8")
+    assert "Merge-train delivery reconciliation deferred" in summary_text
+    assert batch_state.LEGACY_UNRECONCILABLE in summary_text
+    captured = capsys.readouterr()
+    assert f"skipped={batch_state.LEGACY_UNRECONCILABLE}" in captured.out
+    assert "recorded=True" in captured.out
