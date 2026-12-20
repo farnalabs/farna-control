@@ -653,7 +653,11 @@ jobs:
       # issues: read reads the admitted PRs' comments for recorded failure
       # fingerprints (the bounded revalidation guard). Read-only.
       issues: read
-      actions: read
+      # actions: write dispatches the real Prove the fix marker check and the
+      # independent PR review for the reserved batch PR (FAR-3472): the batch
+      # PR is created with GITHUB_TOKEN, so GitHub emits no pull_request event
+      # and neither workflow starts on its own.
+      actions: write
     outputs:
       branch_ref: ${{ steps.build.outputs.branch_ref }}
       should_validate: ${{ steps.build.outputs.should_validate }}
@@ -918,6 +922,62 @@ jobs:
             --repo "${{ github.repository }}" \
             --github-output "$GITHUB_OUTPUT"
 
+      # FAR-3472: wire real producers for the two required promotion gates.
+      # The reserved batch PR was created with GITHUB_TOKEN, so GitHub emits no
+      # pull_request event and neither the marker workflow nor the reviewer
+      # workflow runs automatically. Dispatch prove-the-fix against the batch branch at its
+      # exact head (the batch body carries Proves: references derived from the
+      # reserved source PRs) so the real checker produces the `Prove the fix
+      # marker` check run on the combined batch head.
+      - name: Dispatch the Prove the fix marker check for the batch PR
+        id: prove_dispatch
+        if: always() && steps.build.outputs.should_validate == 'true' && steps.fingerprint_guard.outputs.blocked != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.batch_pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.batch_pr.outputs.head_sha }}
+          BRANCH_REF: ${{ steps.build.outputs.branch_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$PR_NUMBER" ] || [ -z "$HEAD_SHA" ]; then
+            echo "::error::Could not read the reserved batch PR number/head - refusing to skip the Prove the fix marker producer."
+            exit 1
+          fi
+          gh workflow run prove-the-fix.yml --ref "$BRANCH_REF" \
+            -f pr_number="$PR_NUMBER" -f head_sha="$HEAD_SHA"
+          echo "Dispatched prove-the-fix.yml for batch PR #${PR_NUMBER} at ${HEAD_SHA}."
+
+      # FAR-3472: request the independent review for the reserved batch PR via
+      # a repository_dispatch event (type batch-review) that the review
+      # workflow accepts. The reviewer identity posts a fresh
+      # APPROVED/CHANGES_REQUESTED review bound to the exact batch head; the
+      # promotion gate requires an independent APPROVED review at that head.
+      # This is an explicit dispatch, never a CI gate: merge-queue never
+      # consults or references the reviewer workflow as a check.
+      - name: Dispatch the independent review for the batch PR
+        id: review_dispatch
+        if: always() && steps.build.outputs.should_validate == 'true' && steps.fingerprint_guard.outputs.blocked != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.batch_pr.outputs.pr_number }}
+          HEAD_SHA: ${{ steps.batch_pr.outputs.head_sha }}
+          BRANCH_REF: ${{ steps.build.outputs.branch_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$PR_NUMBER" ] || [ -z "$HEAD_SHA" ]; then
+            echo "::error::Could not read the reserved batch PR number/head - refusing to skip the independent review producer."
+            exit 1
+          fi
+          gh api --method POST "repos/${REPO}/dispatches" \
+            -f event_type=batch-review \
+            -f "client_payload[pr_number]=$PR_NUMBER" \
+            -f "client_payload[head_sha]=$HEAD_SHA" \
+            -f "client_payload[head_branch]=$BRANCH_REF" > /dev/null
+          echo "Dispatched batch-review for batch PR #${PR_NUMBER} at ${HEAD_SHA}."
+
   preflight:
     name: "Merge train: targeted preflight"
     # FAR-3469: run ONLY the previously failing test selection against the
@@ -1010,6 +1070,11 @@ jobs:
       pull-requests: write
       actions: write
       issues: write
+      # Reads the required check runs on the exact batch head (Prove the fix
+      # marker; GET /repos/{owner}/{repo}/commits/{sha}/check-runs) in the
+      # protected promotion module. Without checks: read the check-run listing
+      # is refused and promotion cannot verify its own required gates.
+      checks: read
       # Posts the `merge-gate/verified` commit status on the exact batch head
       # (POST /repos/{owner}/{repo}/statuses/{sha}) from the protected promotion
       # module. This is the workflow's only merge-to-main path, so the status is
@@ -2425,6 +2490,32 @@ jobs:
               echo "ghmerge outcome was \`${GHMERGE_OUTCOME:-unknown}\` and no confirmed merged-PR list was produced, so batch \`${MERGE_BATCH_ID}\` stays active for reconciliation instead of a confirmed abort. No reservation was released."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # FAR-3472: once the batch is the single landing unit the source PRs are
+      # never natively merged and the batch PR body carries no closing keywords,
+      # so explicitly close the exact landed source PRs and clean up their
+      # merged branches from the durable manifest. A source with newer commits
+      # than its pinned landed head stays open and its branch is preserved; a
+      # partial landing closes only its landed sources; a stacked-PR base branch
+      # is kept. Idempotent; FAR-3473 extends this delivery record rather than
+      # replacing the closure.
+      - name: Close landed source PRs and clean up their branches
+        id: source_closure
+        if: always() && steps.batch_outcome.outputs.landed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_promotion.py close-landed-sources \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --state-branch merge-train-state \
+            --batch-id "$MERGE_BATCH_ID" \
+            --repo "${{ github.repository }}" \
+            --github-output "$GITHUB_OUTPUT"
 
       # FAR-3471: clean up the temporary batch PR and branch. Idempotent on a
       # landed or confirmed-aborted batch; unknown/active/partial state fails

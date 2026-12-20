@@ -19,6 +19,10 @@ The manifest is strict JSON:
       "artefacts": { "<pr_number>": { ...batch-artefact record... } }
     }
 
+``artefacts`` is additive and optional: a legacy schema_version-1 manifest
+written before batch artefacts existed (the live merge-train-state manifest)
+validates with an empty artefact map and is materialised on its next write.
+
 A batch record holds the base main SHA, 1..8 admitted source revisions pinned
 to their reviewed commit SHAs (``head_sha``), each source's squash commit, the
 combined batch head, bounded validation attempts, the approval binding the
@@ -150,7 +154,14 @@ _STATE_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 _REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
-MANIFEST_KEYS = frozenset({"schema_version", "revision", "batches", "artefacts"})
+MANIFEST_KEYS = frozenset({"schema_version", "revision", "batches"})
+#: Additive optional manifest field (FAR-3471/FAR-3472). The live
+#: ``merge-train-state`` manifest (schema_version 1, revision 4) was written
+#: before the batch-artefact schema existed and carries only
+#: batches/revision/schema_version; an absent ``artefacts`` map normalises to an
+#: empty one rather than wedging eligibility and admission. A present value is
+#: still validated strictly.
+MANIFEST_OPTIONAL_KEYS = frozenset({"artefacts"})
 BATCH_KEYS = frozenset(
     {
         "batch_id",
@@ -211,7 +222,7 @@ def _require_exact_keys(
 ) -> None:
     actual = set(obj.keys())
     allowed = expected | optional
-    if actual < expected or actual > allowed:
+    if not expected <= actual or not actual <= allowed:
         missing = sorted(expected - actual)
         extra = sorted(actual - allowed)
         parts: list[str] = []
@@ -673,9 +684,16 @@ def _check_artefact_invariants(
 
 
 def validate_manifest(manifest: object) -> dict[str, Any]:
-    """Strictly validate a manifest; raise ``ManifestInvalidError`` on any defect."""
+    """Strictly validate a manifest; raise ``ManifestInvalidError`` on any defect.
+
+    ``artefacts`` is additive and optional: a legacy schema_version-1 manifest
+    written before batch artefacts existed (the live ``merge-train-state``
+    manifest is one) validates with an empty artefact map. The returned mapping
+    is the canonical validated form, which always carries ``artefacts`` (and the
+    optional batch fields) so a transition persists the migrated shape.
+    """
     data = _require_dict(manifest, "manifest")
-    _require_exact_keys(data, MANIFEST_KEYS, "manifest")
+    _require_exact_keys(data, MANIFEST_KEYS, "manifest", optional=MANIFEST_OPTIONAL_KEYS)
     schema_version = data["schema_version"]
     if not _is_int(schema_version) or schema_version != SCHEMA_VERSION:
         raise ManifestInvalidError(f"manifest schema_version must be {SCHEMA_VERSION}, got {schema_version!r}")
@@ -683,7 +701,7 @@ def validate_manifest(manifest: object) -> dict[str, Any]:
     if not _is_int(revision) or revision < 0:
         raise ManifestInvalidError("manifest revision must be a non-negative integer")
     batches = _validate_batches(data["batches"])
-    artefacts_raw = _require_dict(data["artefacts"], "artefacts")
+    artefacts_raw = _require_dict(data.get("artefacts", {}), "artefacts")
     if len(artefacts_raw) > MAX_ARTEFACTS:
         raise ManifestInvalidError(f"manifest carries more than {MAX_ARTEFACTS} artefacts")
     artefacts: dict[str, Any] = {}
@@ -699,7 +717,12 @@ def validate_manifest(manifest: object) -> dict[str, Any]:
     unresolved_owner: dict[int, str] = {}
     source_numbers = _check_source_invariants(batches, seen_heads, unresolved_owner)
     _check_artefact_invariants(artefacts, batches, seen_heads, source_numbers)
-    return data
+    return {
+        "schema_version": schema_version,
+        "revision": revision,
+        "batches": batches,
+        "artefacts": artefacts,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -925,8 +948,7 @@ def _prune_terminal_batches(working: dict[str, Any]) -> None:
 
 def _apply_transition(state: dict[str, Any], operation: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
     """Apply one transition atomically in memory; leave ``state`` untouched on error."""
-    validate_manifest(state)
-    working = copy.deepcopy(state)
+    working = copy.deepcopy(validate_manifest(state))
     result = operation(working)
     changed = bool(result.get("changed"))
     if changed:

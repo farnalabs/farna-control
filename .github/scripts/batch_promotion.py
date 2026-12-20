@@ -19,12 +19,26 @@ decision and the one merge call:
   checks (``merge-gate/verified`` posted on that exact head and
   ``Prove the fix marker`` passing), strict up-to-date ``main`` (``main`` equals
   the recorded batch base), a verified batch PR/branch at the recorded head and
-  an acceptable mergeability state.
+  an acceptable mergeability state. Because the batch PR is opened with
+  GITHUB_TOKEN (no ``pull_request`` workflow events), the merge train's build
+  job explicitly dispatches the real producers for those gates: prove-the-fix
+  against the batch branch/head (the batch body carries ``Proves:`` references
+  derived by ``batch_pr.py`` from the reserved source PRs) and the independent
+  review pipeline via repository_dispatch type ``batch-review``. Promotion waits
+  (bounded) for the Prove the fix marker check on the batch head and fails
+  closed when either producer has not produced a passing result.
 * **One merge call.** The batch PR is landed with a single protected squash
   merge carrying the expected batch-head SHA precondition
   (``--match-head-commit``) so a branch push between the check and the merge is
   refused. No administrator bypass flag is used anywhere. Unknown, malformed,
   uncertain or conflicting state fails closed and never merges.
+
+* **Post-landing source closure.** ``close_landed_source_prs`` closes the exact
+  landed source PRs and deletes their merged branches from the durable manifest
+  (the batch PR carries no closing keywords; a source with newer commits stays
+  open and its branch is preserved; a partial landing closes only its landed
+  sources; stacked-PR base branches are kept). Idempotent; the future delivery
+  record reconciliation extends this closure instead of replacing it.
 
 The module is standard-library only and loads the sibling ``batch_state`` and
 ``merge-queue-approve-guard`` modules directly, so its pure decision helpers are
@@ -50,6 +64,7 @@ from typing import Any, cast
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 
 MERGE_GATE_CONTEXT = "merge-gate/verified"
 PROVE_FIX_CHECK_NAME = "Prove the fix marker"
@@ -62,6 +77,9 @@ MERGE_ATTEMPTS = 5
 MERGE_RETRY_SLEEP_SECONDS = 5
 MERGEABILITY_POLL_ATTEMPTS = 6
 MERGEABILITY_POLL_SLEEP_SECONDS = 5
+PROVE_CHECK_WAIT_ATTEMPTS = 30
+PROVE_CHECK_WAIT_SLEEP_SECONDS = 10
+CHECK_PENDING_STATES = frozenset({"", "pending", "queued", "in_progress", "waiting", "requested", "expected"})
 ACCEPTABLE_MERGE_STATES = frozenset({"CLEAN", "HAS_HOOKS", "UNSTABLE"})
 CONFLICTING_MERGE_STATES = frozenset({"DIRTY", "BEHIND"})
 TRANSIENT_MERGE_REFUSAL_RE = re.compile(r"base branch policy prohibits the merge|not mergeable", re.IGNORECASE)
@@ -1247,33 +1265,6 @@ def _handle_late_events(
     return late_events, alerts, state_ref
 
 
-def _repair_commit_author_identities(repo: str, batch: Mapping[str, Any]) -> list[str]:
-    repair_commit = batch.get("repair_commit")
-    if isinstance(repair_commit, str) and repair_commit:
-        return _repair_commit_authors(repo, repair_commit)
-    return []
-
-
-def _batch_independent_approval(
-    *,
-    repo: str,
-    batch: Mapping[str, Any],
-    batch_head: str,
-    batch_pr: int,
-    pull: Mapping[str, Any],
-    observed_sources: Mapping[int, Mapping[str, Any]],
-) -> dict[str, Any]:
-    source_authors = [str(observation["author_login"]) for observation in observed_sources.values()]
-    return evaluate_independent_approval(
-        batch_head=batch_head,
-        reviews=get_reviews(repo, batch_pr),
-        review_decision=get_review_decision(repo, batch_pr),
-        batch_author=pull["author_login"],
-        source_authors=source_authors,
-        repair_authors=_repair_commit_author_identities(repo, batch),
-    )
-
-
 def _record_batch_approval(
     *,
     batch_id: str,
@@ -1316,23 +1307,25 @@ def _require_pre_merge_checks(repo: str, batch_pr: int, batch_head: str, workflo
     return workflows_changed
 
 
-def _verify_post_merge_gates(repo: str, batch_pr: int, batch_head: str, batch_id: str) -> None:
-    try:
-        mergeability = _observe_mergeability(repo, batch_pr)
-        if _mergeability_conflicting(mergeability):
-            raise PromotionBlockedError(f"batch PR #{batch_pr} has a merge conflict (mergeable={mergeability['mergeable']}, state={mergeability['merge_state_status']}); refusing to merge")
-        if not _mergeability_acceptable(mergeability):
-            raise PromotionBlockedError(f"batch PR #{batch_pr} mergeability is uncertain ({mergeability['mergeable']}/{mergeability['merge_state_status']}); failing closed")
-        checks = read_required_check_states(repo, batch_head, REQUIRED_CHECKS)
-        check_problems = required_check_problems(checks)
-        if check_problems:
-            raise PromotionBlockedError("required checks gate failed after merge-gate post: " + "; ".join(check_problems))
-    except BatchPromotionError:
-        try:
-            _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "failure", f"Merge queue refused promotion of batch {batch_id}")
-        except BatchPromotionError as revert_exc:
-            print(f"::warning::batch_promotion: could not clear merge-gate/verified success on {batch_head}: {revert_exc}", file=sys.stderr)
-        raise
+def wait_for_prove_fix_check(repo: str, batch_head: str) -> dict[str, Any]:
+    """Wait (bounded) for the Prove the fix marker check run on the batch head.
+
+    The batch PR is opened with GITHUB_TOKEN so no pull_request workflow fires;
+    the merge train dispatches ``prove-the-fix.yml`` for the batch head after
+    opening it. The check may still be queued/running when promotion starts, so
+    poll its state a bounded number of times and return the last observed state;
+    the caller's required-checks gate then fails closed unless it is success.
+    """
+    last_state = ""
+    for attempt in range(1, PROVE_CHECK_WAIT_ATTEMPTS + 1):
+        checks = read_required_check_states(repo, batch_head, (PROVE_FIX_CHECK_NAME,))
+        raw_state = checks.get(PROVE_FIX_CHECK_NAME)
+        last_state = "" if raw_state is None else str(raw_state).strip().lower()
+        if last_state not in CHECK_PENDING_STATES:
+            return {"state": last_state, "attempts": attempt}
+        if attempt < PROVE_CHECK_WAIT_ATTEMPTS:
+            _sleep(PROVE_CHECK_WAIT_SLEEP_SECONDS)
+    return {"state": last_state, "attempts": PROVE_CHECK_WAIT_ATTEMPTS}
 
 
 def _landed_batch_result(
@@ -1414,13 +1407,16 @@ def promote_batch(
     if freeze_observation.get("verdict") != "open":
         raise PromotionBlockedError(f"release freeze verdict is {freeze_observation.get('verdict')!r}; refusing to promote")
 
-    decision = _batch_independent_approval(
-        repo=repo,
-        batch=batch,
+    source_authors = [str(observation["author_login"]) for observation in observed_sources.values()]
+    repair_commit = batch.get("repair_commit")
+    repair_authors = _repair_commit_authors(repo, repair_commit) if isinstance(repair_commit, str) and repair_commit else []
+    decision = evaluate_independent_approval(
         batch_head=batch_head,
-        batch_pr=batch_pr,
-        pull=pull,
-        observed_sources=observed_sources,
+        reviews=get_reviews(repo, batch_pr),
+        review_decision=get_review_decision(repo, batch_pr),
+        batch_author=pull["author_login"],
+        source_authors=source_authors,
+        repair_authors=repair_authors,
     )
     if not decision["ok"]:
         raise PromotionBlockedError("fresh independent approval gate failed: " + "; ".join(decision["problems"]))
@@ -1440,12 +1436,27 @@ def promote_batch(
     if main_problems:
         raise PromotionBlockedError("strict up-to-date main gate failed: " + "; ".join(main_problems))
 
+    wait_for_prove_fix_check(repo, batch_head)
     workflows_changed = _require_pre_merge_checks(repo, batch_pr, batch_head, workflow_pat)
     _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success", f"Merge queue verified batch {batch_id}")
-    _verify_post_merge_gates(repo, batch_pr, batch_head, batch_id)
-
-    merge_token = workflow_pat.strip() if workflows_changed else None
-    merge_result = execute_merge(repo=repo, pr_number=batch_pr, batch_head=batch_head, token=merge_token)
+    try:
+        mergeability = _observe_mergeability(repo, batch_pr)
+        if _mergeability_conflicting(mergeability):
+            raise PromotionBlockedError(f"batch PR #{batch_pr} has a merge conflict (mergeable={mergeability['mergeable']}, state={mergeability['merge_state_status']}); refusing to merge")
+        if not _mergeability_acceptable(mergeability):
+            raise PromotionBlockedError(f"batch PR #{batch_pr} mergeability is uncertain ({mergeability['mergeable']}/{mergeability['merge_state_status']}); failing closed")
+        checks = read_required_check_states(repo, batch_head, REQUIRED_CHECKS)
+        check_problems = required_check_problems(checks)
+        if check_problems:
+            raise PromotionBlockedError("required checks gate failed after merge-gate post: " + "; ".join(check_problems))
+        merge_token = workflow_pat.strip() if workflows_changed else None
+        merge_result = execute_merge(repo=repo, pr_number=batch_pr, batch_head=batch_head, token=merge_token)
+    except BatchPromotionError:
+        try:
+            _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "failure", f"Merge queue refused promotion of batch {batch_id}")
+        except BatchPromotionError as revert_exc:
+            print(f"::warning::batch_promotion: could not clear merge-gate/verified success on {batch_head}: {revert_exc}", file=sys.stderr)
+        raise
     landing_commit = _current_main_sha(repo_root, remote)
     return {
         "batch_id": batch_id,
@@ -1538,6 +1549,224 @@ def _cmd_promote(args: argparse.Namespace) -> int:
     return 0
 
 
+def _open_pull_refs(repo: str) -> list[tuple[int, str, str]]:
+    """Read open pull requests as ``(number, head_ref, base_ref)`` entries."""
+    raw = _gh("api", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100")
+    docs = _parse_json_stream(raw)
+    entries: list[Mapping[str, Any]] = []
+    for doc in docs:
+        if isinstance(doc, list):
+            entries.extend(entry for entry in doc if isinstance(entry, Mapping))
+        elif isinstance(doc, Mapping):
+            entries.append(doc)
+    refs: list[tuple[int, str, str]] = []
+    for entry in entries:
+        number = _validate_pr_number(entry.get("number"), "open pull number")
+        head = entry.get("head")
+        base = entry.get("base")
+        if not isinstance(head, Mapping) or not isinstance(base, Mapping):
+            raise BatchPromotionError(f"open pull request #{number} response is missing head/base")
+        head_ref = head.get("ref")
+        base_ref = base.get("ref")
+        if not isinstance(head_ref, str) or not isinstance(base_ref, str):
+            raise BatchPromotionError(f"open pull request #{number} response has malformed head/base refs")
+        refs.append((number, head_ref, base_ref))
+    return refs
+
+
+def _already_has_delivery_comment(repo: str, number: int, marker: str) -> bool:
+    raw = _gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100")
+    docs = _parse_json_stream(raw)
+    for doc in docs:
+        items: Sequence[Any] = doc if isinstance(doc, list) else [doc]
+        for item in items:
+            if isinstance(item, Mapping):
+                body = item.get("body")
+                if isinstance(body, str) and marker in body:
+                    return True
+    return False
+
+
+def _validate_source_branch(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not BRANCH_REF_RE.match(value)
+        or value.startswith("-")
+        or ".." in value
+        or value == "main"
+        or value == batch_state.STATE_BRANCH_NAME
+        or value.startswith(batch_state.BATCH_BRANCH_PREFIX)
+    ):
+        raise BatchPromotionError(f"refusing to clean up source branch {value!r}: not a safe source branch name")
+    return value
+
+
+def _delete_source_branch(repo_root: str | Path, remote: str, head_ref: str) -> None:
+    root = Path(repo_root).resolve()
+    try:
+        _git(root, "push", remote, "--delete", f"refs/heads/{head_ref}")
+    except BatchPromotionError:
+        if _remote_branch_head(root, remote, head_ref) is not None:
+            raise
+
+
+def _source_delivery_marker(batch_id: str, batch_pr_number: int, landing_commit: str) -> str:
+    return f"Merge-train delivery: batch {batch_id} (batch PR #{batch_pr_number}, landing commit {landing_commit})"
+
+
+def close_landed_source_prs(
+    *,
+    repo: str,
+    batch_id: str,
+    state_path: str | Path,
+    ref_path: str | Path,
+    repo_root: str | Path,
+    remote: str = "origin",
+    state_branch: str = batch_state.STATE_BRANCH_NAME,
+    path_in_branch: str = batch_state.STATE_BRANCH_FILE,
+) -> dict[str, Any]:
+    """Close the exact landed source PRs and delete their merged branches.
+
+    ADR 074 decision 8: the batch is the single landing unit, so a source PR is
+    never merged natively and the batch PR body deliberately carries no closing
+    keywords. This is the post-landing closure driven by the durable manifest:
+    only a source whose recorded state is ``landed`` (a partial landing leaves
+    the released sources open) is closed, only when its PR is still open with
+    its head unchanged at the pinned reviewed commit and its remote branch head
+    still that commit. Any newer source commits are preserved: the PR stays open
+    and its branch is not deleted. A branch that is the base of another open
+    stacked PR is also preserved. Idempotent: already-closed PRs are skipped,
+    and the delivery comment carries a stable marker that is not duplicated.
+
+    FAR-3473 extends the delivery record (Linear/GitHub issue reconciliation,
+    release notes, reporting) on top of this durable manifest; keep this
+    closure when that reconciliation lands rather than dropping it.
+    """
+    repo = validate_repo(repo)
+    remote = _validate_remote(remote)
+    batch_id = batch_state._validate_batch_id(batch_id, "batch_id")
+    manifest, state_ref = _load_state(
+        state_path=state_path,
+        ref_path=ref_path,
+        repo_root=repo_root,
+        remote=remote,
+        state_branch=state_branch,
+        path_in_branch=path_in_branch,
+    )
+    batch = manifest["batches"].get(batch_id)
+    if batch is None:
+        raise PromotionBlockedError(f"unknown batch {batch_id!r}: refusing source closure")
+    status = batch["status"]
+    if status not in (batch_state.BATCH_LANDED, batch_state.BATCH_PARTIALLY_LANDED):
+        raise PromotionBlockedError(f"batch {batch_id!r} is in status {status!r}; source closure requires a landed batch")
+    landing_commit = batch.get("landing_commit")
+    if not isinstance(landing_commit, str) or not landing_commit:
+        raise PromotionBlockedError(f"batch {batch_id!r} has no recorded landing commit; refusing source closure")
+    artefacts = [artefact for artefact in manifest.get("artefacts", {}).values() if artefact.get("batch_id") == batch_id]
+    if len(artefacts) != 1:
+        raise PromotionBlockedError(f"batch {batch_id!r} has {len(artefacts)} recorded batch artefacts; exactly one is required for source closure")
+    batch_pr_number = _validate_pr_number(artefacts[0].get("number"), "batch artefact PR number")
+    marker = _source_delivery_marker(batch_id, batch_pr_number, landing_commit)
+    open_refs = _open_pull_refs(repo)
+    closed: list[int] = []
+    preserved: list[dict[str, Any]] = []
+    already_closed: list[int] = []
+    deleted_branches: list[str] = []
+    for source in batch["sources"]:
+        if source["state"] != batch_state.SOURCE_LANDED:
+            continue
+        number = _validate_pr_number(source["number"], SOURCE_NUMBER_FIELD)
+        pinned_head = _validate_sha(source["head_sha"], f"source #{number}.head_sha")
+        pull = get_pull(repo, number)
+        head_ref = _validate_source_branch(pull["head_ref"])
+        remote_head = _remote_branch_head(repo_root, remote, head_ref)
+        if pull["state"] != "open":
+            already_closed.append(number)
+            # A retry after a partial run (PR already closed, branch delete did
+            # not complete) still cleans up a branch whose head is the pinned
+            # landed commit; never touch a branch that gained newer commits.
+            if remote_head is None or remote_head != pinned_head:
+                continue
+            stacked = any(base_ref == head_ref and other_number != number for other_number, _head_ref, base_ref in open_refs)
+            if stacked:
+                preserved.append({"number": number, "reason": f"branch {head_ref!r} is the base of an open stacked PR; branch kept"})
+                continue
+            _delete_source_branch(repo_root, remote, head_ref)
+            deleted_branches.append(head_ref)
+            continue
+        if pull["base_ref"] != "main":
+            preserved.append({"number": number, "reason": f"base is {pull['base_ref']!r}, not 'main'"})
+            continue
+        if pull["head_sha"] != pinned_head:
+            preserved.append(
+                {"number": number, "reason": f"head {pull['head_sha']} has newer commits than the landed pinned commit {pinned_head}"}
+            )
+            continue
+        if remote_head is not None and remote_head != pinned_head:
+            preserved.append(
+                {"number": number, "reason": f"branch {head_ref!r} head {remote_head} has newer commits than the landed pinned commit {pinned_head}"}
+            )
+            continue
+        if not _already_has_delivery_comment(repo, number, marker):
+            comment = (
+                f"{marker}\n\n"
+                f"The merge train squash-merged this source PR's pinned reviewed commit `{pinned_head}` as part of the validated batch. "
+                "The source PR is closed; newer commits on this branch, if ever pushed, are preserved separately."
+            )
+            _gh("pr", "comment", str(number), "--repo", repo, "--body", comment)
+        _gh("pr", "close", str(number), "--repo", repo)
+        closed.append(number)
+        if remote_head is None:
+            continue
+        stacked = any(base_ref == head_ref and other_number != number for other_number, _head_ref, base_ref in open_refs)
+        if stacked:
+            preserved.append({"number": number, "reason": f"branch {head_ref!r} is the base of an open stacked PR; branch kept"})
+            continue
+        _delete_source_branch(repo_root, remote, head_ref)
+        deleted_branches.append(head_ref)
+    return {
+        "batch_id": batch_id,
+        "landing_commit": landing_commit,
+        "batch_pr_number": batch_pr_number,
+        "closed_prs": closed,
+        "preserved_prs": preserved,
+        "already_closed_prs": already_closed,
+        "deleted_branches": deleted_branches,
+        "state_ref": state_ref,
+    }
+
+
+def _cmd_close_sources(args: argparse.Namespace) -> int:
+    result = close_landed_source_prs(
+        repo=args.repo,
+        batch_id=args.batch_id,
+        state_path=args.state,
+        ref_path=args.ref_file,
+        repo_root=args.repo_root,
+        remote=args.remote,
+        state_branch=args.state_branch,
+        path_in_branch=args.path_in_branch,
+    )
+    closed = " ".join(str(number) for number in result["closed_prs"])
+    preserved = " ".join(str(item["number"]) for item in result["preserved_prs"])
+    deleted = " ".join(result["deleted_branches"])
+    _write_github_output(
+        args.github_output,
+        [
+            ("closed_prs", closed),
+            ("preserved_prs", preserved),
+            ("deleted_branches", deleted),
+            ("state_ref", str(result["state_ref"])),
+        ],
+    )
+    print(
+        f"batch_promotion: closed {len(result['closed_prs'])} landed source PR(s) ({closed or 'none'}), "
+        f"preserved {len(result['preserved_prs'])} ({preserved or 'none'}), "
+        f"deleted {len(result['deleted_branches'])} branch(es) ({deleted or 'none'})"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Protected single batch promotion with final authority transfer (FAR-3472)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1549,6 +1778,10 @@ def build_parser() -> argparse.ArgumentParser:
     promote_parser = sub.add_parser("promote", help="Authorise and execute the single protected batch merge")
     _add_state_args(promote_parser)
     promote_parser.set_defaults(func=_cmd_promote)
+
+    close_parser = sub.add_parser("close-landed-sources", help="Close landed source PRs and clean up their merged branches")
+    _add_state_args(close_parser)
+    close_parser.set_defaults(func=_cmd_close_sources)
     return parser
 
 
