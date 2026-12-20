@@ -659,6 +659,7 @@ def test_workflow_job_with_empty_steps_is_a_blocker(tmp_path):
 
 
 def test_workflow_reusable_workflow_job_without_steps_passes(tmp_path):
+    _write(tmp_path, ".github/workflows/other.yml", "jobs:\n  nested:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n")
     rel = ".github/workflows/check.yml"
     _write(tmp_path, rel, "jobs:\n  call:\n    uses: ./.github/workflows/other.yml\n")
     report = _report(tmp_path)
@@ -666,6 +667,45 @@ def test_workflow_reusable_workflow_job_without_steps_passes(tmp_path):
     mod.check_workflow_contracts(tmp_path, [rel], report)
 
     assert not report.blockers
+
+
+def test_workflow_reusable_workflow_job_referencing_missing_local_workflow_is_a_blocker(tmp_path):
+    rel = ".github/workflows/check.yml"
+    _write(tmp_path, rel, "jobs:\n  call:\n    uses: ./.github/workflows/missing.yml\n")
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert any("missing local action/workflow" in str(blocker["message"]) for blocker in report.blockers)
+
+
+def test_workflow_uses_reference_without_ref_is_a_blocker(tmp_path):
+    rel = ".github/workflows/check.yml"
+    _write(
+        tmp_path,
+        rel,
+        "jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert any("must be owner/repo@ref" in str(blocker["message"]) for blocker in report.blockers)
+
+
+def test_workflow_step_with_both_uses_and_run_is_a_blocker(tmp_path):
+    _write(tmp_path, ".github/actions/demo/action.yml", "name: Demo\n")
+    rel = ".github/workflows/check.yml"
+    _write(
+        tmp_path,
+        rel,
+        "jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/demo\n        run: echo nope\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_workflow_contracts(tmp_path, [rel], report)
+
+    assert any("both uses and run" in str(blocker["message"]) for blocker in report.blockers)
 
 
 def test_workflow_ci_pytest_paths_are_not_mistaken_for_repo_scripts(tmp_path):
@@ -1417,3 +1457,360 @@ def test_verify_file_rejects_an_unsafe_test_path(tmp_path):
 
     assert code == 2
     assert "invalid verify test path" in tail
+
+
+# ---------------------------------------------------------------------------
+# Static preflight: migration heads/cycles, additive classifier, ratchets,
+# architecture contracts, test-style scanner and deferred suites
+# ---------------------------------------------------------------------------
+
+
+def test_migration_multiple_heads_introduced_by_changed_migration_is_a_blocker(tmp_path):
+    _write_migration(tmp_path, "0001_base.py", "0001", None)
+    _write_migration(tmp_path, "0002_a.py", "0002", "0001")
+    _write_migration(tmp_path, "0003_b.py", "0003", "0001")
+    merge = f"{mod.MIGRATIONS_PREFIX}0004_merge.py"
+    _write(tmp_path, merge, 'revision: str = "0004"\ndown_revision: tuple[str, str] | None = (\n    "0002",\n    "0003",\n)\n')
+    branch = _write_migration(tmp_path, "0005_branch.py", "0005", "0002")
+    report = _report(tmp_path)
+
+    mod.check_migration(tmp_path, [branch], report)
+
+    assert any("migration heads" in str(blocker["message"]) for blocker in report.blockers)
+
+
+def test_migration_cycle_reachable_from_changed_migration_is_a_blocker(tmp_path):
+    _write_migration(tmp_path, "0001_base.py", "0001", None)
+    cycle_a = _write_migration(tmp_path, "0002_a.py", "0002", "0003")
+    _write_migration(tmp_path, "0003_b.py", "0003", "0002")
+    report = _report(tmp_path)
+
+    mod.check_migration(tmp_path, [cycle_a], report)
+
+    assert any("cycle" in str(blocker["message"]) for blocker in report.blockers)
+
+
+class _FakeViolation:
+    def render(self) -> str:
+        return "0999_bad.py [0999] alter_column\n  detail: renames a column\n  remedy: keep expansion additive"
+
+
+class _FakeGate:
+    def __init__(self, violations: list[_FakeViolation]) -> None:
+        self.violations = violations
+
+    def classify_file(self, _path: Path) -> list[_FakeViolation]:
+        return list(self.violations)
+
+
+def _write_changed_migration_with_upgrade(tmp_path: Path) -> str:
+    _write_migration(tmp_path, "0001_base.py", "0001", None)
+    rel = f"{mod.MIGRATIONS_PREFIX}0002_change.py"
+    _write(
+        tmp_path,
+        rel,
+        'from alembic import op\n\nrevision: str = "0002"\ndown_revision = "0001"\n\n\ndef upgrade() -> None:\n    op.execute("SELECT 1")\n',
+    )
+    return rel
+
+
+def test_migration_additive_classifier_blocks_contraction(tmp_path, monkeypatch):
+    rel = _write_changed_migration_with_upgrade(tmp_path)
+    monkeypatch.setattr(mod, "_migration_gate_dependencies_available", lambda: True)
+    monkeypatch.setattr(mod, "_load_migration_gate", lambda _repo: _FakeGate([_FakeViolation()]))
+    report = _report(tmp_path)
+
+    mod.check_migration(tmp_path, [rel], report)
+
+    assert any(entry["check"] == "migration-gate" for entry in report.blockers)
+    assert any(entry["name"] == "migration-gate" and entry["status"] == "blocker" for entry in report.static_checks)
+
+
+def test_migration_additive_classifier_passes_clean_migration(tmp_path, monkeypatch):
+    rel = _write_changed_migration_with_upgrade(tmp_path)
+    monkeypatch.setattr(mod, "_migration_gate_dependencies_available", lambda: True)
+    monkeypatch.setattr(mod, "_load_migration_gate", lambda _repo: _FakeGate([]))
+    report = _report(tmp_path)
+
+    mod.check_migration(tmp_path, [rel], report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "migration-gate" and entry["status"] == "pass" for entry in report.static_checks)
+
+
+def test_migration_additive_classifier_defers_without_backend_dependencies(tmp_path, monkeypatch):
+    rel = _write_changed_migration_with_upgrade(tmp_path)
+    monkeypatch.setattr(mod, "_migration_gate_dependencies_available", lambda: False)
+    report = _report(tmp_path)
+
+    mod.check_migration(tmp_path, [rel], report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "migration-gate" and entry["status"] == "deferred" for entry in report.static_checks)
+    assert any(entry["check"] == "migration-gate" and entry.get("reason") for entry in report.deferred)
+
+
+def test_migration_additive_classifier_defers_when_no_upgrade_function(tmp_path):
+    _write_migration(tmp_path, "0001_base.py", "0001", None)
+    child = _write_migration(tmp_path, "0002_child.py", "0002", "0001")
+    report = _report(tmp_path)
+
+    mod.check_migration(tmp_path, [child], report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "migration-gate" and entry["status"] == "deferred" for entry in report.static_checks)
+
+
+def test_ratchet_guard_passes_against_selected_base(tmp_path):
+    _write(
+        tmp_path,
+        "scripts/run_check_ratchet_baseline.py",
+        "import sys\nprint('ratchet-baseline guard: OK - none is loosened', file=sys.stderr)\nsys.exit(0)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_ratchet_baselines(tmp_path, "origin/main", report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "ratchet-baselines" and entry["status"] == "pass" for entry in report.static_checks)
+
+
+def test_ratchet_guard_blocker_reports_only_actionable_failure_lines(tmp_path):
+    _write(
+        tmp_path,
+        "scripts/run_check_ratchet_baseline.py",
+        "import sys\n"
+        "print('ratchet-baseline guard: OK - [brand] is not loosened against origin/main.', file=sys.stderr)\n"
+        "print('ratchet-baseline guard: 1 ratchet(s) LOOSENED against origin/main (explicit --base):', file=sys.stderr)\n"
+        "print('  [brand-consistency] baseline - added entry', file=sys.stderr)\n"
+        "print('  ADDED   src/new.py: not in the base baseline', file=sys.stderr)\n"
+        "sys.exit(1)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_ratchet_baselines(tmp_path, "origin/main", report)
+
+    assert any(entry["check"] == "ratchet-baselines" for entry in report.blockers)
+    message = str(report.blockers[0]["message"])
+    assert "LOOSENED against origin/main" in message
+    assert "ADDED   src/new.py" in message
+    assert "OK - [brand]" not in message
+
+
+def test_ratchet_guard_missing_script_is_deferred(tmp_path):
+    report = _report(tmp_path)
+
+    mod.check_ratchet_baselines(tmp_path, "origin/main", report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "ratchet-baselines" and entry["status"] == "deferred" for entry in report.static_checks)
+    assert any(entry["check"] == "ratchet-baselines" and entry.get("reason") for entry in report.deferred)
+
+
+def test_ratchet_guard_dependency_error_is_deferred_not_a_blocker(tmp_path):
+    _write(
+        tmp_path,
+        "scripts/run_check_ratchet_baseline.py",
+        "import sys\nprint('ModuleNotFoundError: No module named tomllib', file=sys.stderr)\nsys.exit(1)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_ratchet_baselines(tmp_path, "origin/main", report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "ratchet-baselines" and entry["status"] == "deferred" for entry in report.static_checks)
+
+
+def test_architecture_contract_script_runs_for_triggering_change(tmp_path):
+    _write(tmp_path, mod.MANIFEST, "routes: {}\nsidebar_groups: {}\n")
+    _write(
+        tmp_path,
+        "scripts/run_validate_nav_config.py",
+        "import sys\nprint('run_validate_nav_config: OK', file=sys.stderr)\nsys.exit(0)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_architecture_contracts(tmp_path, [mod.MANIFEST], report)
+
+    assert any(entry["name"] == "nav-config" and entry["status"] == "pass" for entry in report.static_checks)
+    assert any(entry["name"] == "translations" and entry["status"] == "deferred" for entry in report.static_checks)
+    assert any(entry["name"] == "graph-schema" and entry["status"] == "skipped" for entry in report.static_checks)
+
+
+def test_architecture_contract_script_failure_is_a_blocker(tmp_path):
+    _write(tmp_path, mod.MANIFEST, "routes: {}\nsidebar_groups: {}\n")
+    _write(
+        tmp_path,
+        "scripts/run_validate_nav_config.py",
+        "import sys\nprint('run_validate_nav_config: FAILED - broken nav', file=sys.stderr)\nsys.exit(1)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_architecture_contracts(tmp_path, [mod.MANIFEST], report)
+
+    assert any(entry["check"] == "nav-config" for entry in report.blockers)
+    assert any(entry["name"] == "nav-config" and entry["status"] == "blocker" for entry in report.static_checks)
+
+
+def test_architecture_contract_graph_schema_receives_changed_files(tmp_path):
+    _write(
+        tmp_path,
+        "scripts/run_validate_graph_schema.py",
+        "import sys\nargs = sys.argv[1:]\nif '--' not in args or 'frontend/src/views/Foo.vue' not in args:\n    print('bad args: ' + repr(args), file=sys.stderr)\n    sys.exit(1)\nprint('Graph schema validation passed', file=sys.stderr)\nsys.exit(0)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_architecture_contracts(tmp_path, ["frontend/src/views/Foo.vue"], report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "graph-schema" and entry["status"] == "pass" for entry in report.static_checks)
+
+
+def test_architecture_contract_missing_script_is_deferred_with_reason(tmp_path):
+    report = _report(tmp_path)
+
+    mod.check_architecture_contracts(tmp_path, [".github/workflows/ci.yml"], report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "workflow-ascii" and entry["status"] == "deferred" for entry in report.static_checks)
+    deferred = [entry for entry in report.deferred if entry["check"] == "workflow-ascii"]
+    assert deferred
+    assert deferred[0].get("reason")
+
+
+def test_test_style_scanner_runs_for_changed_test_file(tmp_path):
+    _init_repo(tmp_path)
+    rel = "backend/tests/unit/test_widget.py"
+    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 1\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "add test")
+    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 2\n")
+    _write(
+        tmp_path,
+        "scripts/run_test_suite_quality.py",
+        "import sys\nprint('Scoped to 1 changed test file(s)', file=sys.stderr)\nsys.exit(0)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_test_style(tmp_path, [rel], "HEAD", report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "test-style" and entry["status"] == "pass" for entry in report.static_checks)
+
+
+def test_test_style_scanner_failure_is_a_blocker(tmp_path):
+    _init_repo(tmp_path)
+    rel = "backend/tests/unit/test_widget.py"
+    _write(tmp_path, rel, "def test_widget():\n    assert True\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "add test")
+    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 1\n")
+    _write(
+        tmp_path,
+        "scripts/run_test_suite_quality.py",
+        "import sys\nprint('Found 1 compound boolean assertion(s)', file=sys.stderr)\nsys.exit(1)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_test_style(tmp_path, [rel], "HEAD", report)
+
+    assert any(entry["check"] == "test-style" for entry in report.blockers)
+    assert any(entry["name"] == "test-style" and entry["status"] == "blocker" for entry in report.static_checks)
+
+
+def test_test_style_scanner_dependency_error_is_deferred(tmp_path):
+    _init_repo(tmp_path)
+    rel = "backend/tests/unit/test_widget.py"
+    _write(tmp_path, rel, "def test_widget():\n    assert True\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "add test")
+    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 1\n")
+    _write(
+        tmp_path,
+        "scripts/run_test_suite_quality.py",
+        "import sys\nprint('No module named pytest', file=sys.stderr)\nsys.exit(1)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_test_style(tmp_path, [rel], "HEAD", report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "test-style" and entry["status"] == "deferred" for entry in report.static_checks)
+
+
+def test_test_style_scanner_defers_untracked_test_files(tmp_path):
+    _init_repo(tmp_path)
+    rel = "backend/tests/unit/test_new.py"
+    _write(tmp_path, rel, "def test_new():\n    assert 1 == 1\n")
+    _write(
+        tmp_path,
+        "scripts/run_test_suite_quality.py",
+        "import sys\nprint('scanner should not run for untracked-only changes', file=sys.stderr)\nsys.exit(1)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_test_style(tmp_path, [rel], "HEAD", report)
+
+    assert not report.blockers
+    assert any(entry["name"] == "test-style" and entry["status"] == "deferred" for entry in report.static_checks)
+    assert any(entry["check"] == "test-style" and entry.get("reason") for entry in report.deferred)
+
+
+def test_static_checks_and_suite_deferrals_render_in_text_and_json(tmp_path, capsys):
+    _init_repo(tmp_path)
+
+    code = mod.main(["--repo", str(tmp_path), "--base", "HEAD", "--json"])
+    output = json.loads(capsys.readouterr().out)
+
+    assert code == 0
+    names = {entry["name"] for entry in output["static_checks"]}
+    assert "coverage" in names
+    assert "slow-suites" in names
+    coverage = next(entry for entry in output["static_checks"] if entry["name"] == "coverage")
+    slow = next(entry for entry in output["static_checks"] if entry["name"] == "slow-suites")
+    assert coverage["status"] == "deferred"
+    assert slow["status"] == "deferred"
+    assert coverage.get("reason")
+    assert slow.get("reason")
+    deferred_checks = {entry["check"] for entry in output["deferred"]}
+    assert "coverage" in deferred_checks
+    assert "slow-suites" in deferred_checks
+
+    code_text = mod.main(["--repo", str(tmp_path), "--base", "HEAD"])
+    text = capsys.readouterr().out
+
+    assert code_text == 0
+    assert "static checks:" in text
+    assert "coverage" in text
+    assert "slow-suites" in text
+
+
+def test_architecture_contract_semgrep_rule_shape_runs_for_changed_rule(tmp_path):
+    _write(
+        tmp_path,
+        "scripts/run_validate_semgrep_rules.py",
+        "import sys\nprint('checked=1 failed=0')\nsys.exit(0)\n",
+    )
+    report = _report(tmp_path)
+
+    mod.check_architecture_contracts(tmp_path, [".semgrep/test-rule.yml"], report)
+
+    assert any(entry["name"] == "semgrep-rules" and entry["status"] == "pass" for entry in report.static_checks)
+
+
+def test_build_report_exposes_new_static_checks_in_json(tmp_path, capsys):
+    _init_repo(tmp_path)
+    _write(tmp_path, "docs/changed.md", "changed\n")
+
+    code = mod.main(["--repo", str(tmp_path), "--base", "HEAD", "--allow-dirty", "--json"])
+    output = json.loads(capsys.readouterr().out)
+
+    assert code == 0
+    names = {entry["name"] for entry in output["static_checks"]}
+    assert "ratchet-baselines" in names
+    assert "test-style" in names
+    assert "nav-config" in names
+    assert "workflow-ascii" in names
+    ratchet = next(entry for entry in output["static_checks"] if entry["name"] == "ratchet-baselines")
+    assert ratchet["status"] == "deferred"
+    assert ratchet.get("reason")

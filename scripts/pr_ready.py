@@ -44,7 +44,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from importlib.machinery import SourceFileLoader
-from importlib.util import module_from_spec, spec_from_loader
+from importlib.util import find_spec, module_from_spec, spec_from_loader
 from pathlib import Path
 from types import ModuleType
 from typing import Any, NoReturn
@@ -54,6 +54,8 @@ DEFAULT_BASE = "origin/main"
 DEFAULT_MAX_FILES = 40
 DEFAULT_TIME_BUDGET_SECONDS = 600
 DEFAULT_PER_FILE_TIMEOUT = 120
+DEFAULT_STATIC_TOOL_TIMEOUT = 60
+DEFAULT_TEST_STYLE_TIMEOUT = 180
 
 BACKEND_SRC_PREFIX = "backend/src/"
 FRONTEND_SRC_PREFIX = "frontend/src/"
@@ -63,6 +65,7 @@ MIGRATIONS_PREFIX = "backend/src/farna/db/migrations/versions/"
 SCHEMA_TS = "frontend/src/lib/api/schema.ts"
 MANIFEST = "frontend/src/manifest.yaml"
 LOCALE_FILE = "frontend/src/locales/en-US.js"
+NAV_TS = "frontend/src/config/navigation.ts"
 
 #: Vitest owns specs under frontend/src (``vitest run src``); Playwright owns
 #: frontend/tests/e2e.  The vitest spec suffixes mirror the repo's actual specs.
@@ -131,6 +134,7 @@ class Report:
         self.advice: list[dict[str, Any]] = []
         self.deferred: list[dict[str, Any]] = []
         self.checks: list[dict[str, Any]] = []
+        self.static_checks: list[dict[str, Any]] = []
         self.changed: list[str] = []
         self.dirty = False
         self.selected_tests: list[str] = []
@@ -138,28 +142,33 @@ class Report:
         self.verify: dict[str, Any] = {"requested": False, "ran": [], "deferred": []}
         self.scope_unknown = False
 
-    def add(self, bucket: str, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None) -> None:
+    def add(self, bucket: str, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None, reason: str | None = None) -> None:
         entry: dict[str, Any] = {"check": check, "message": message}
         if files:
             entry["files"] = sorted(files)
         if suggestion:
             entry["suggestion"] = suggestion
+        if reason:
+            entry["reason"] = reason
         getattr(self, bucket).append(entry)
 
-    def blocker(self, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None) -> None:
-        self.add("blockers", check, message, files, suggestion)
+    def blocker(self, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None, reason: str | None = None) -> None:
+        self.add("blockers", check, message, files, suggestion, reason)
 
-    def advise(self, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None) -> None:
-        self.add("advice", check, message, files, suggestion)
+    def advise(self, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None, reason: str | None = None) -> None:
+        self.add("advice", check, message, files, suggestion, reason)
 
-    def defer(self, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None) -> None:
-        self.add("deferred", check, message, files, suggestion)
+    def defer(self, check: str, message: str, files: list[str] | None = None, suggestion: str | None = None, reason: str | None = None) -> None:
+        self.add("deferred", check, message, files, suggestion, reason)
 
-    def check(self, name: str, status: str, detail: str = "") -> None:
+    def check(self, name: str, status: str, detail: str = "", reason: str | None = None) -> None:
         entry: dict[str, Any] = {"name": name, "status": status}
         if detail:
             entry["detail"] = detail
+        if reason:
+            entry["reason"] = reason
         self.checks.append(entry)
+        self.static_checks.append(entry)
 
     def as_dict(self, status: str) -> dict[str, Any]:
         return {
@@ -174,6 +183,7 @@ class Report:
             "advice": self.advice,
             "deferred": self.deferred,
             "checks": self.checks,
+            "static_checks": self.static_checks,
             "selected_tests": self.selected_tests,
             "history_recommendations": self.history_recommendations,
             "verify": self.verify,
@@ -1322,36 +1332,158 @@ def _chain_messages(rel: str, info: dict[str, Any], existing: dict[str, dict[str
     return messages
 
 
+def _migration_graph_messages(changed_infos: dict[str, dict[str, Any]], existing: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
+    """Head-uniqueness and cycle checks on the migration graph.
+
+    Collision (duplicate prefix/revision/down_revision), second-root and
+    dangling-parent rules stay delegated to ``run_check_migration_heads.py`` and
+    ``_chain_messages``; this adds the single-head and cycle invariants the
+    changed migration must not break.
+    """
+    messages: dict[str, list[str]] = {rel: [] for rel in changed_infos}
+    parents_by_revision: dict[str, tuple[str, ...]] = {}
+    for source in (existing, changed_infos):
+        for info in source.values():
+            parents_by_revision[info["revision"]] = tuple(parent for parent in info["parents"] if parent is not None)
+    revisions = set(parents_by_revision)
+    all_parents = {parent for parents in parents_by_revision.values() for parent in parents}
+    heads = sorted(revisions - all_parents)
+    if len(heads) > 1:
+        changed_heads = sorted(rel for rel, info in changed_infos.items() if info["revision"] in heads)
+        for rel in changed_heads:
+            messages[rel].append(f"leaves {len(heads)} migration heads ({', '.join(heads)}); the graph must have a single head")
+    for rel, info in sorted(changed_infos.items()):
+        cycle = _revision_cycle(info["revision"], parents_by_revision)
+        if cycle is not None:
+            messages[rel].append("migration chain contains a cycle: " + " -> ".join(cycle))
+    return messages
+
+
+def _revision_cycle(start: str, parents_by_revision: dict[str, tuple[str, ...]]) -> list[str] | None:
+    """Return one revision cycle reachable from *start*, or ``None``."""
+    path = [start]
+    on_path = {start}
+    stack: list[tuple[str, Iterator[str]]] = [(start, iter(parents_by_revision.get(start, ())))]
+    while stack:
+        revision, parents = stack[-1]
+        try:
+            parent = next(parents)
+        except StopIteration:
+            stack.pop()
+            on_path.discard(revision)
+            path.pop()
+            continue
+        if parent not in parents_by_revision:
+            continue
+        if parent in on_path:
+            return [*path[path.index(parent) :], parent]
+        path.append(parent)
+        on_path.add(parent)
+        stack.append((parent, iter(parents_by_revision.get(parent, ()))))
+    return None
+
+
+def _module_available(name: str) -> bool:
+    try:
+        return find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _migration_gate_dependencies_available() -> bool:
+    return _module_available("alembic") and _module_available("sqlalchemy")
+
+
+def _load_migration_gate(repo: Path) -> ModuleType | None:
+    return _load_script(repo, "migration_gate.py", "pr_ready_migration_gate")
+
+
+def _classify_changed_migrations(repo: Path, migrating: list[str], changed_infos: dict[str, dict[str, Any]], report: Report) -> None:
+    """Classify changed migration bodies with the shipped expand-only gate."""
+    candidates = [rel for rel in migrating if rel in changed_infos and changed_infos[rel].get("has_upgrade")]
+    if not candidates:
+        reason = "no changed migration defines upgrade() to classify"
+        report.defer("migration-gate", reason, migrating, reason=reason)
+        report.check("migration-gate", "deferred", reason, reason=reason)
+        return
+    if not _migration_gate_dependencies_available():
+        reason = "backend dependencies (alembic/sqlalchemy) are unavailable in this interpreter"
+        report.defer(
+            "migration-gate",
+            f"changed migration expand-only classification deferred: {reason}",
+            candidates,
+            "Run pr_ready under the backend environment (uv run --project backend) or let CI run scripts/migration_gate.py.",
+            reason=reason,
+        )
+        report.check("migration-gate", "deferred", "classifier dependencies unavailable", reason=reason)
+        return
+    classifier = _load_migration_gate(repo)
+    if classifier is None:
+        reason = "scripts/migration_gate.py could not be loaded"
+        report.defer("migration-gate", f"migration-gate classification deferred: {reason}", candidates, reason=reason)
+        report.check("migration-gate", "deferred", reason, reason=reason)
+        return
+    violations: list[tuple[str, str]] = []
+    for rel in candidates:
+        path = repo / rel
+        try:
+            file_violations = classifier.classify_file(path)
+        except Exception as exc:  # tool failure must defer, not fail silently
+            reason = f"classifier failed for {rel}: {type(exc).__name__}: {exc}"
+            report.defer("migration-gate", reason, [rel], reason=reason)
+            report.check("migration-gate", "deferred", reason, reason=reason)
+            return
+        violations.extend((rel, violation.render().strip()) for violation in file_violations)
+    if violations:
+        for rel, rendered in violations:
+            report.blocker(
+                "migration-gate",
+                f"{rel}: {rendered}",
+                [rel],
+                "Keep changed migrations expand-only (additive only); contraction belongs behind a declared upgrade stop. Run scripts/migration_gate.py for the full verdict.",
+            )
+        report.check("migration-gate", "blocker", f"{len(violations)} expand-only violation(s)")
+        return
+    report.check("migration-gate", "pass", f"{len(candidates)} changed migration(s) are expand-only")
+
+
 def check_migration(repo: Path, changed: list[str], report: Report) -> None:
-    """Detect migration collisions and chain breaks introduced by changed migrations.
+    """Detect migration collisions, chain breaks, heads and contraction.
 
     Collision detection delegates to ``scripts/run_check_migration_heads.py`` so
     the pre-commit gate and pr-ready apply the same rules, including its
-    intentional-fork exemption for merge-parent revisions.
+    intentional-fork exemption for merge-parent revisions.  Expand-only
+    classification delegates to the shipped ``farna.migration_gate`` core via
+    ``scripts/migration_gate.py``; it never runs a test suite.
     """
     migrating = [path for path in changed if path.startswith(MIGRATIONS_PREFIX) and path.endswith(".py")]
     if not migrating:
         report.check("migration", "pass", "no migration changed")
+        report.check("migration-gate", "pass", "no migration changed")
         return
     checker = _load_script(repo, "run_check_migration_heads.py", "pr_ready_migration_heads")
-    if checker is None:
-        report.defer("migration", "scripts/run_check_migration_heads.py could not be loaded; migration collision check deferred", migrating)
-        report.check("migration", "deferred", "checker unavailable")
-        return
     existing = _load_existing_migrations(repo)
     changed_infos, problems = _changed_migrations(repo, migrating, report)
     known_revisions = {info["revision"] for info in existing.values()} | {info["revision"] for info in changed_infos.values()}
     for rel, info in changed_infos.items():
         problems.extend((rel, message) for message in _chain_messages(rel, info, existing, changed_infos, known_revisions))
-    changed_names = [Path(path).name for path in migrating]
-    for name, message in checker.collision_problems(repo / MIGRATIONS_PREFIX, changed_names):
-        problems.append((f"{MIGRATIONS_PREFIX}{name}", message))
+    for rel, messages in _migration_graph_messages(changed_infos, existing).items():
+        problems.extend((rel, message) for message in messages)
+    if checker is None:
+        reason = "scripts/run_check_migration_heads.py could not be loaded"
+        report.defer("migration", f"migration collision check deferred: {reason}", migrating, reason=reason)
+        report.check("migration", "deferred", "checker unavailable", reason=reason)
+    else:
+        changed_names = [Path(path).name for path in migrating]
+        for name, message in checker.collision_problems(repo / MIGRATIONS_PREFIX, changed_names):
+            problems.append((f"{MIGRATIONS_PREFIX}{name}", message))
     if problems:
         for rel, problem in problems:
             report.blocker("migration", f"{rel}: {problem}", [rel], "Renumber the migration to the next free prefix and point down_revision at the current head; run scripts/run_check_migration_heads.py.")
-        report.check("migration", "blocker", "migration collision")
-        return
-    report.check("migration", "pass", "no migration collision")
+        report.check("migration", "blocker", "migration collision or chain break")
+    elif checker is not None:
+        report.check("migration", "pass", "no migration collision, chain break or extra head")
+    _classify_changed_migrations(repo, migrating, changed_infos, report)
 
 
 def _assigned_migration_field(node: ast.stmt) -> tuple[str | None, ast.expr | None]:
@@ -1406,7 +1538,14 @@ def _migration_info(text: str, name: str) -> dict[str, Any] | None:
         return None
     parents, parent = parsed
     prefix_match = re.match(r"^(\d{4})_", name)
-    return {"revision": revision, "parent": parent, "parents": parents, "prefix": prefix_match.group(1) if prefix_match else None}
+    has_upgrade = any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "upgrade" for node in ast.walk(tree))
+    return {
+        "revision": revision,
+        "parent": parent,
+        "parents": parents,
+        "prefix": prefix_match.group(1) if prefix_match else None,
+        "has_upgrade": has_upgrade,
+    }
 
 
 def _default_working_directory(defaults: object) -> str | None:
@@ -1464,12 +1603,35 @@ def _script_reference_exists(repo: Path, token: str, working_directory: str) -> 
     return (repo / normalized).is_file()
 
 
+def _uses_problems(repo: Path, label: str, uses: object) -> list[str]:
+    """Validate an action/workflow ``uses`` reference shape and local path."""
+    if not isinstance(uses, str) or not uses.strip():
+        return [f"{label} has an invalid uses reference"]
+    value = uses.strip()
+    if "${{" in value:
+        return []
+    if value.startswith(("./", "../")):
+        normalized = posixpath.normpath(value)
+        if normalized in {"..", "."} or normalized.startswith("../"):
+            return [f"{label} references a local action/workflow outside the repository: {value}"]
+        if not (repo / normalized).exists():
+            return [f"{label} references missing local action/workflow {value}"]
+        return []
+    if "@" not in value or value.startswith("@") or value.endswith("@"):
+        return [f"{label} uses reference {value!r} must be owner/repo@ref or a local ./ path"]
+    return []
+
+
 def _step_problems(repo: Path, job_id: str, step: object, job_cwd: str | None = "") -> list[str]:
     if not isinstance(step, dict):
         return [f"job {job_id!r} has a non-mapping step"]
     problems: list[str] = []
     if "uses" not in step and "run" not in step:
         problems.append(f"job {job_id!r} has a step with neither uses nor run")
+    if "uses" in step and "run" in step:
+        problems.append(f"job {job_id!r} has a step with both uses and run")
+    if "uses" in step:
+        problems.extend(_uses_problems(repo, f"job {job_id!r} step", step.get("uses")))
     working_directory = _step_working_directory(step, job_cwd)
     run = str(step.get("run", ""))
     tokens = _script_candidates(run, working_directory)
@@ -1484,6 +1646,7 @@ def _job_problems(repo: Path, job_id: str, job: object, workflow_cwd: str | None
     if "runs-on" not in job and "uses" not in job:
         problems.append(f"job {job_id!r} has neither runs-on nor uses")
     if "uses" in job:
+        problems.extend(_uses_problems(repo, f"job {job_id!r}", job.get("uses")))
         return problems
     steps = job.get("steps")
     if not isinstance(steps, list) or not steps:
@@ -1529,8 +1692,9 @@ def check_workflow_contracts(repo: Path, changed: list[str], report: Report) -> 
     try:
         import yaml
     except ImportError:
-        report.defer("workflow", "PyYAML is unavailable; workflow contract checks deferred to CI")
-        report.check("workflow", "deferred", "yaml unavailable")
+        reason = "PyYAML is unavailable in this interpreter"
+        report.defer("workflow", f"workflow contract checks deferred: {reason}", workflows, reason=reason)
+        report.check("workflow", "deferred", "yaml unavailable", reason=reason)
         return
     problems: list[tuple[str, str]] = []
     for rel in workflows:
@@ -1540,7 +1704,256 @@ def check_workflow_contracts(repo: Path, changed: list[str], report: Report) -> 
             report.blocker("workflow", f"{rel}: {problem}", [rel], "Keep needs:, step order, dispatch inputs and CI commands in parity with the workflow contract.")
         report.check("workflow", "blocker", "workflow contract violation")
         return
-    report.check("workflow", "pass", "workflow parses and local scripts exist")
+    report.check("workflow", "pass", "workflow parses, references local actions/scripts that exist")
+
+
+_STATIC_TOOL_DEPENDENCY_MARKERS = (
+    "ModuleNotFoundError",
+    "No module named",
+    "ImportError:",
+    "command not found",
+    "is not recognized as an internal or external command",
+    "cannot import name",
+)
+
+
+def _static_tool_dependency_missing(output: str) -> bool:
+    return any(marker in output for marker in _STATIC_TOOL_DEPENDENCY_MARKERS)
+
+
+def _last_output_line(output: str) -> str:
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
+def _run_static_command(repo: Path, command: list[str], *, timeout: int, cwd: Path | None = None, env: dict[str, str] | None = None) -> tuple[int | None, str]:
+    """Run one bounded local static command; return ``(exit_code, output)``.
+
+    ``None`` means the command could not complete (timeout or spawn failure).
+    No shell is used.
+    """
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=str(cwd or repo),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"timed out after {timeout}s"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"could not run: {exc}"
+    output = "\n".join(part for part in ((completed.stderr or "").strip(), (completed.stdout or "").strip()) if part).strip()
+    return int(completed.returncode), output
+
+
+def _run_repo_script(repo: Path, rel_script: str, args: list[str], *, timeout: int, cwd: Path | None = None) -> tuple[str, str]:
+    """Run a repo static script and classify the outcome without false passes."""
+    script = repo / rel_script
+    if not script.is_file():
+        return "deferred", f"{rel_script} is unavailable in this repository"
+    try:
+        safe_script = _sanitize_argv_path(script, rel_script)
+    except ValueError as exc:
+        return "deferred", str(exc)
+    code, output = _run_static_command(repo, [sys.executable, safe_script, *args], timeout=timeout, cwd=cwd)
+    if code is None:
+        return "deferred", output
+    if code == 0:
+        return "pass", _last_output_line(output) or "clean"
+    if _static_tool_dependency_missing(output):
+        dependency_line = next(
+            (line.strip() for line in output.splitlines() if any(marker in line for marker in _STATIC_TOOL_DEPENDENCY_MARKERS)),
+            "",
+        )
+        return "deferred", dependency_line or _last_output_line(output) or f"exit {code}"
+    return "blocker", output[-4000:] if output else f"exit {code}"
+
+
+def check_ratchet_baselines(repo: Path, base: str, report: Report) -> None:
+    """Run the real shrink-only ratchet guard against the selected base."""
+    try:
+        safe_base = _sanitize_git_ref(base)
+    except ValueError as exc:
+        report.defer("ratchet-baselines", f"ratchet guard not run: {exc}", reason=str(exc))
+        report.check("ratchet-baselines", "deferred", str(exc), reason=str(exc))
+        return
+    status, detail = _run_repo_script(repo, "scripts/run_check_ratchet_baseline.py", ["--base", safe_base], timeout=DEFAULT_STATIC_TOOL_TIMEOUT)
+    if status == "pass":
+        report.check("ratchet-baselines", "pass", f"no ratchet loosened against {safe_base}")
+        return
+    if status == "deferred":
+        report.defer(
+            "ratchet-baselines",
+            f"ratchet baseline guard not run locally: {detail}",
+            reason=detail,
+            suggestion="Run python scripts/run_check_ratchet_baseline.py --base <base> under the backend environment or let CI's workflow-contract job run it.",
+        )
+        report.check("ratchet-baselines", "deferred", detail, reason=detail)
+        return
+    excerpt = _ratchet_failure_excerpt(detail)
+    report.blocker(
+        "ratchet-baselines",
+        f"the real ratchet guard reports a loosening against {safe_base}: {excerpt}",
+        suggestion="A shrink-only ratchet may only tighten. Fix the drift or get a human decision; run python scripts/run_check_ratchet_baseline.py --base <base> for details.",
+    )
+    report.check("ratchet-baselines", "blocker", f"ratchet loosened against {safe_base}")
+
+
+def _ratchet_failure_excerpt(output: str) -> str:
+    """Keep only the actionable failure lines from the ratchet guard output."""
+    lines = [line.rstrip() for line in output.splitlines() if line.strip()]
+    start = next((index for index, line in enumerate(lines) if "LOOSENED against" in line or "FAILED CLOSED" in line), None)
+    selected = lines[start:] if start is not None else lines
+    filtered = [line for line in selected if "ratchet-baseline guard: OK" not in line and "ratchet-baseline guard: WARNING" not in line and not line.lstrip().startswith("A shrink-only ratchet may only")]
+    return "\n".join(filtered[:20]) or _last_output_line(output)
+
+
+def _record_static_script_result(report: Report, name: str, rel_script: str, status: str, detail: str, target_files: list[str], suggestion: str) -> None:
+    if status == "blocker":
+        report.check(name, "blocker", _last_output_line(detail) or "blocker")
+        report.blocker(name, f"{rel_script} reported a blocker: {detail}", target_files, suggestion)
+        return
+    report.check(name, status, detail, reason=detail if status == "deferred" else None)
+    if status == "deferred":
+        report.defer(name, f"{name} static check deferred: {detail}", target_files, suggestion, reason=detail)
+
+
+def _frontend_graph_sources(changed: list[str]) -> list[str]:
+    return [path for path in changed if path.startswith(FRONTEND_SRC_PREFIX) and path.endswith(_FRONTEND_SOURCE_SUFFIXES) and not _is_vitest_spec(path) and _is_safe_repo_relative(path) and not path.startswith("-")]
+
+
+def _changed_workflows(changed: list[str]) -> list[str]:
+    return [path for path in changed if path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))]
+
+
+def check_architecture_contracts(repo: Path, changed: list[str], report: Report) -> None:
+    """Run cheap existing architecture-contract scripts keyed to changed files."""
+    nav_note = "not applicable to the changed files"
+    nav_trigger = any(path in {MANIFEST, NAV_TS} for path in changed)
+    if nav_trigger:
+        status, detail = _run_repo_script(repo, "scripts/run_validate_nav_config.py", [], timeout=DEFAULT_STATIC_TOOL_TIMEOUT)
+        _record_static_script_result(report, "nav-config", "scripts/run_validate_nav_config.py", status, detail, [MANIFEST, NAV_TS], "Run python scripts/run_validate_nav_config.py and fix the manifest/navigation structure.")
+    else:
+        report.check("nav-config", "skipped", nav_note, reason=nav_note)
+
+    translations_trigger = any(path in {MANIFEST, NAV_TS, LOCALE_FILE} for path in changed)
+    if translations_trigger:
+        status, detail = _run_repo_script(repo, "scripts/run_validate_translations.py", [], timeout=DEFAULT_STATIC_TOOL_TIMEOUT)
+        _record_static_script_result(report, "translations", "scripts/run_validate_translations.py", status, detail, [MANIFEST, NAV_TS, LOCALE_FILE], "Run python scripts/run_validate_translations.py and restore the sidebar nav locale keys.")
+    else:
+        report.check("translations", "skipped", nav_note, reason=nav_note)
+
+    frontend_sources = _frontend_graph_sources(changed)
+    if frontend_sources:
+        args = ["--", *frontend_sources]
+        status, detail = _run_repo_script(repo, "scripts/run_validate_graph_schema.py", args, timeout=DEFAULT_STATIC_TOOL_TIMEOUT)
+        _record_static_script_result(report, "graph-schema", "scripts/run_validate_graph_schema.py", status, detail, frontend_sources, "Run python scripts/run_validate_graph_schema.py <changed frontend files> and use the canonical graph schema helper.")
+    else:
+        report.check("graph-schema", "skipped", nav_note, reason=nav_note)
+
+    workflows = _changed_workflows(changed)
+    if workflows:
+        status, detail = _run_repo_script(repo, "scripts/run_check_c1_chars.py", [], timeout=DEFAULT_STATIC_TOOL_TIMEOUT)
+        _record_static_script_result(report, "workflow-ascii", "scripts/run_check_c1_chars.py", status, detail, workflows, "Run python scripts/run_check_c1_chars.py and remove the BOM/C1/non-ASCII workflow character.")
+    else:
+        report.check("workflow-ascii", "skipped", nav_note, reason=nav_note)
+
+    production = [path for path in changed if path.startswith(PRODUCT_PREFIXES)]
+    if production:
+        status, detail = _run_repo_script(repo, "scripts/run_check_ticket_id_comments.py", [], timeout=DEFAULT_STATIC_TOOL_TIMEOUT)
+        _record_static_script_result(report, "ticket-id-comments", "scripts/run_check_ticket_id_comments.py", status, detail, production, "Remove the new bracketed ticket id from production comments/docstrings (the ratchet only shrinks).")
+    else:
+        report.check("ticket-id-comments", "skipped", nav_note, reason=nav_note)
+
+    semgrep_rules = [path for path in changed if path.startswith(".semgrep/") and path.endswith((".yml", ".yaml"))]
+    if semgrep_rules:
+        status, detail = _run_repo_script(repo, "scripts/run_validate_semgrep_rules.py", [], timeout=DEFAULT_STATIC_TOOL_TIMEOUT)
+        _record_static_script_result(report, "semgrep-rules", "scripts/run_validate_semgrep_rules.py", status, detail, semgrep_rules, "Run python scripts/run_validate_semgrep_rules.py and fix the rule-file shape (no BOM, top-level rules:).")
+    else:
+        report.check("semgrep-rules", "skipped", nav_note, reason=nav_note)
+
+    e2e_trigger_files = frozenset({"scripts/run_check_e2e_route_methods.py", ".github/workflows/ci.yml"})
+    e2e_trigger = any(path.startswith(("frontend/tests/e2e/", "backend/src/farna/api/")) or path in e2e_trigger_files for path in changed)
+    if e2e_trigger:
+        status, detail = _run_repo_script(repo, "scripts/run_check_e2e_route_methods.py", [], timeout=DEFAULT_STATIC_TOOL_TIMEOUT, cwd=repo / "backend")
+        _record_static_script_result(
+            report,
+            "e2e-route-methods",
+            "scripts/run_check_e2e_route_methods.py",
+            status,
+            detail,
+            [path for path in changed if path.startswith(("frontend/tests/e2e/", "backend/src/farna/api/"))],
+            "Run python scripts/run_check_e2e_route_methods.py from backend/ and align the E2E methods with the live API routes.",
+        )
+    else:
+        report.check("e2e-route-methods", "skipped", nav_note, reason=nav_note)
+
+
+def check_test_style(repo: Path, changed: list[str], base: str, report: Report) -> None:
+    """Run the existing changed-test AST/style scanner without a full suite."""
+    test_files = [path for path in changed if path.startswith(BACKEND_TESTS_PREFIX) and path.endswith(".py")]
+    if not test_files:
+        report.check("test-style", "skipped", "no changed backend test files", reason="no changed backend test files")
+        return
+    try:
+        safe_base = _sanitize_git_ref(base)
+    except ValueError as exc:
+        report.defer("test-style", f"changed test-style scanner deferred: {exc}", test_files, reason=str(exc))
+        report.check("test-style", "deferred", str(exc), reason=str(exc))
+        return
+    script_rel = "scripts/run_test_suite_quality.py"
+    if not (repo / script_rel).is_file():
+        reason = f"{script_rel} is unavailable in this repository"
+        report.defer("test-style", f"changed test-style scanner deferred: {reason}", test_files, reason=reason)
+        report.check("test-style", "deferred", reason, reason=reason)
+        return
+    tracked = [path for path in test_files if _run_git(repo, "ls-files", "--error-unmatch", "--", path) is not None]
+    untracked = [path for path in test_files if path not in tracked]
+    if not tracked:
+        reason = "changed test files are untracked or not visible to the git diff the scanner reads"
+        report.defer(
+            "test-style",
+            f"changed test-style scanner deferred: {reason}",
+            untracked,
+            "Commit or stage the test files, or run python scripts/run_test_suite_quality.py --changed-files <base> after staging.",
+            reason=reason,
+        )
+        report.check("test-style", "deferred", reason, reason=reason)
+        return
+    status, detail = _run_repo_script(repo, script_rel, ["--changed-files", safe_base], timeout=DEFAULT_TEST_STYLE_TIMEOUT)
+    if untracked:
+        reason = "untracked test files are outside the git diff the scanner reads"
+        report.defer("test-style", f"some changed test files were not scanned: {reason}", untracked, "Commit or stage them before relying on the scanner.", reason=reason)
+    if status == "pass":
+        detail = f"{len(tracked)} changed test file(s) scanned"
+    _record_static_script_result(report, "test-style", script_rel, status, detail, tracked, "Fix the reported test-style violations in place (never suppress or delete tests); rerun python scripts/run_test_suite_quality.py --changed-files <base>.")
+
+
+def record_static_deferrals(report: Report) -> None:
+    """State explicitly that coverage and slow suites are intentionally not run here."""
+    names = {str(entry.get("name")) for entry in report.checks}
+    if "coverage" not in names:
+        coverage_reason = "coverage measurement is CI-only; static preflight never runs pytest coverage reports"
+        report.check("coverage", "deferred", "changed-lines coverage intentionally not run locally", reason=coverage_reason)
+        report.defer(
+            "coverage",
+            "changed-lines coverage is intentionally not run locally by pr_ready",
+            reason=coverage_reason,
+            suggestion="CI runs the changed-lines coverage gate; run scripts/check_changed_coverage.py manually if needed.",
+        )
+    if "slow-suites" not in names:
+        slow_reason = "slow or environment-dependent suites are intentionally not run locally by static preflight"
+        report.check("slow-suites", "deferred", "unit, integration, BDD, E2E, mutation and Docker suites deferred to CI", reason=slow_reason)
+        report.defer(
+            "slow-suites",
+            "backend unit/integration/BDD, frontend Vitest/Playwright, mutation and Docker suites are intentionally not run locally",
+            reason=slow_reason,
+            suggestion="CI runs the merge-train suites; --verify only runs bounded selected backend files when explicitly requested.",
+        )
 
 
 def _validate_history_paths(index: int, entry: object) -> tuple[str, str]:
@@ -1866,6 +2279,7 @@ def build_report(repo: Path, base: str, pr_body: str | None, history_path: str |
     report.changed = scope.changed
     report.dirty = scope.dirty
     report.check("scope", "pass", f"{len(scope.changed)} changed file(s); merge-base {scope.merge_base[:12]}")
+    record_static_deferrals(report)
     if scope.dirty and not allow_dirty:
         report.blocker("scope", "the worktree is dirty; uncommitted work would be left out of the PR", suggestion="Commit or stash the work, or pass --allow-dirty to analyse it deliberately.")
     elif scope.dirty:
@@ -1905,6 +2319,9 @@ def build_report(repo: Path, base: str, pr_body: str | None, history_path: str |
     check_testids(repo, scope.changed, report, merge_base=scope.merge_base)
     check_migration(repo, scope.changed, report)
     check_workflow_contracts(repo, scope.changed, report)
+    check_architecture_contracts(repo, scope.changed, report)
+    check_ratchet_baselines(repo, base, report)
+    check_test_style(repo, scope.changed, base, report)
 
     _apply_history(report, history_path, repo, scope.changed)
 
@@ -1931,6 +2348,21 @@ def _print_entries(title: str, entries: list[dict[str, Any]]) -> None:
         suggestion = entry.get("suggestion")
         if suggestion:
             print(f"    fix: {suggestion}")
+
+
+def _print_static_checks(report: Report) -> None:
+    if not report.checks:
+        return
+    print("\nstatic checks:")
+    for entry in report.checks:
+        line = f"  - [{entry['name']}] {entry['status']}"
+        detail = entry.get("detail")
+        if detail:
+            line += f": {detail}"
+        reason = entry.get("reason")
+        if reason and reason != detail:
+            line += f" (reason: {reason})"
+        print(line)
 
 
 def _print_selected_tests(report: Report) -> None:
@@ -1966,6 +2398,7 @@ def render_text(report: Report) -> None:
     print(f"changed: {len(report.changed)} file(s); dirty: {'yes' if report.dirty else 'no'}")
     for title, entries in (("BLOCKERS", report.blockers), ("ADVICE", report.advice), ("DEFERRED", report.deferred)):
         _print_entries(title, entries)
+    _print_static_checks(report)
     _print_selected_tests(report)
     _print_history_recommendations(report)
     _print_verify(report)
