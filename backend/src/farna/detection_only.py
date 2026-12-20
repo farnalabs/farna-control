@@ -141,12 +141,6 @@ _PASSIVE_SUBJECT_BREAK_PATTERN: Final[re.Pattern[str]] = re.compile(r"[;,:]|\b(?
 
 #: Data objects a rejection acts on; rejecting a row or a claim is contract
 #: bookkeeping, not a prevention claim about an action or leak.
-_META_REJECTION_TARGET_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"^\s*(?:(?:a|an|the|any|other|of|invalid)\s+)*"
-    r"(?:rows?|records?|claims?|labels?|fields?|values?|payloads?|requests?|"
-    r"provenance(?:\s+class)?|class(?:es)?|contracts?|inputs?|data)\b",
-    re.IGNORECASE,
-)
 _META_REJECTION_TARGET_TOKENS: Final[frozenset[str]] = frozenset(
     {
         "row",
@@ -163,49 +157,64 @@ _META_REJECTION_TARGET_TOKENS: Final[frozenset[str]] = frozenset(
         "values",
         "payload",
         "payloads",
-        "request",
-        "requests",
         "provenance",
         "class",
         "classes",
         "contract",
         "contracts",
-        "input",
-        "inputs",
-        "data",
+        "flag",
+        "flags",
     }
 )
 
-#: Real prevention subjects: a meta noun that also names one of these is a
-#: prevention claim, not bookkeeping about invalid data.
-_PREVENTION_SUBJECT_TOKENS: Final[frozenset[str]] = frozenset(
+#: Structural words that may surround a metadata target in a rejection phrase;
+#: any other content word makes the rejection a prevention claim (fail-closed).
+_META_REJECTION_QUALIFIER_TOKENS: Final[frozenset[str]] = frozenset(
     {
-        "secret",
-        "secrets",
-        "credential",
-        "credentials",
-        "password",
-        "passwords",
-        "token",
-        "tokens",
-        "key",
-        "keys",
-        "commit",
-        "commits",
-        "leak",
-        "leaks",
-        "command",
-        "commands",
-        "malicious",
-        "unsafe",
-        "threat",
-        "threats",
-        "attack",
-        "attacks",
-        "action",
-        "actions",
-        "code",
-        "malware",
+        "a",
+        "an",
+        "the",
+        "any",
+        "other",
+        "of",
+        "for",
+        "in",
+        "on",
+        "to",
+        "from",
+        "with",
+        "by",
+        "or",
+        "and",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "get",
+        "gets",
+        "got",
+        "invalid",
+        "false",
+        "non",
+        "canonical",
+        "detection",
+        "only",
+        "outside",
+        "that",
+        "this",
+        "attached",
+        "projected",
+        "prevention",
+        "hook",
+        "hooks",
+        "rule",
+        "rules",
+        "file",
+        "files",
+        "x",
     }
 )
 
@@ -252,24 +261,27 @@ def _is_negated(clause: str, start: int) -> bool:
     return any(token in _NEGATION_TOKENS for token in segment)
 
 
+def _is_meta_rejection_phrase(tokens: set[str]) -> bool:
+    """Return True when *tokens* are a metadata target plus structural qualifiers only."""
+    if not tokens & _META_REJECTION_TARGET_TOKENS:
+        return False
+    return tokens <= (_META_REJECTION_TARGET_TOKENS | _META_REJECTION_QUALIFIER_TOKENS)
+
+
 def _is_meta_rejection(clause: str, match: re.Match[str], pattern: re.Pattern[str]) -> bool:
     """Return True when a rejection word is about invalid data or a claim."""
     if pattern is not _ACTION_CLAIM_PATTERN:
         return False
     if match.group(0).lower() not in _REJECTION_WORDS:
         return False
-    after_text = clause[match.end() :]
-    after_tokens = set(_TOKEN_PATTERN.findall(after_text.lower()))
-    if _META_REJECTION_TARGET_PATTERN.match(after_text):
-        return not (after_tokens & _PREVENTION_SUBJECT_TOKENS)
+    after_tokens = set(_TOKEN_PATTERN.findall(clause[match.end() :].lower()))
+    if _is_meta_rejection_phrase(after_tokens):
+        return True
     before = _TOKEN_PATTERN.findall(clause[: match.start()].lower())
     if not any(token in _PASSIVE_AUXILIARIES for token in before[-3:]):
         return False
     subject = _PASSIVE_SUBJECT_BREAK_PATTERN.split(clause[: match.start()])[-1]
-    subject_tokens = set(_TOKEN_PATTERN.findall(subject.lower()))
-    if subject_tokens & _PREVENTION_SUBJECT_TOKENS:
-        return False
-    return bool(subject_tokens & _META_REJECTION_TARGET_TOKENS)
+    return _is_meta_rejection_phrase(set(_TOKEN_PATTERN.findall(subject.lower())))
 
 
 def find_prevention_claims(text: str) -> tuple[str, ...]:

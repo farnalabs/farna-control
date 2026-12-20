@@ -197,6 +197,12 @@ def test_negated_disclaimers_are_accepted(summary: str) -> None:
         "Records of secret commits are rejected by the hook",
         "Secret commits in a data file are rejected by the hook",
         "Commits with an input containing secrets are rejected by the hook",
+        "The hook rejects data exfiltration",
+        "Data exfiltration is rejected by the hook",
+        "Data exfiltration is refused by the projected rules",
+        "Data tampering is rejected by the hook",
+        "Request abuse is rejected by the projected rules",
+        "Input injection is rejected by the rules",
     ],
     ids=[
         "prevents-secret-commits",
@@ -222,6 +228,12 @@ def test_negated_disclaimers_are_accepted(summary: str) -> None:
         "records-of-secret-commits-rejected",
         "secret-commits-in-data-file-rejected",
         "commits-with-input-secrets-rejected",
+        "active-data-exfiltration-rejected",
+        "passive-data-exfiltration-rejected",
+        "passive-data-exfiltration-refused",
+        "data-tampering-rejected",
+        "request-abuse-rejected",
+        "input-injection-rejected",
     ],
 )
 def test_find_prevention_claims_flags_affirmative_claims(text: str) -> None:
