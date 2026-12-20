@@ -1313,6 +1313,17 @@ async def _check_dispatcher_reconcile() -> CheckResult:
     sweep must degrade the health REPORT, not take down prod routing (that
     was the outage mechanism). Only "never ran" / truly stale (>300s) stays
     "unavailable" (gating).
+
+    FAR-3482 first-boot tolerance: within ``_FLEET_BOOT_GRACE_SECONDS`` (120s)
+    of process start the gating tiers ("never run" / stale >300s) report "ok"
+    with a boot-grace detail instead of "unavailable". The system worker's
+    reconcile ticks every 60s, so on a fresh install the first tick may not
+    have run when the API starts serving — a 503 during that warm-up makes a
+    fixed-time readiness consumer see a non-ready API on first boot. After the
+    grace the same missing/stale conditions still return "unavailable": a key
+    that has never appeared or is stale past 300s then means the reconcile is
+    genuinely dead. The degraded tiers, fresh-ok path and Redis fail-open are
+    unchanged.
     """
     settings = get_settings()
     r: aioredis.Redis | None = None
@@ -1330,20 +1341,20 @@ async def _check_dispatcher_reconcile() -> CheckResult:
                 await r.aclose()
 
     if not stats or stats.get("last_run_at") is None:
-        return CheckResult(
-            status="unavailable",
-            detail="dispatcher_reconcile has never run (system worker cron dead or stats persistence failing)",
-        )
+        reason = "dispatcher_reconcile has never run (system worker cron dead or stats persistence failing)"
+        if _in_fleet_boot_grace():
+            return CheckResult(status="ok", detail=f"{reason} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
+        return CheckResult(status="unavailable", detail=reason)
     try:
         last_run = datetime.fromisoformat(stats["last_run_at"])
     except (ValueError, TypeError):
         return CheckResult(status="degraded", detail="dispatcher_reconcile last_run_at unparsable")
     stale_seconds = (datetime.now(UTC) - last_run).total_seconds()
     if stale_seconds > _RECONCILE_UNAVAILABLE_SECONDS:
-        return CheckResult(
-            status="unavailable",
-            detail=(f"dispatcher_reconcile stale ({stale_seconds:.0f}s since last run, last_run_at={stats['last_run_at']}); {_format_reconcile_detail(stats)}"),
-        )
+        reason = f"dispatcher_reconcile stale ({stale_seconds:.0f}s since last run, last_run_at={stats['last_run_at']}); {_format_reconcile_detail(stats)}"
+        if _in_fleet_boot_grace():
+            return CheckResult(status="ok", detail=f"{reason} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
+        return CheckResult(status="unavailable", detail=reason)
     if stale_seconds > _RECONCILE_STALE_SECONDS:
         return CheckResult(
             status="degraded",
@@ -1482,7 +1493,8 @@ def _sweep_missing_key_result(stale_seconds: int, not_applicable: str | None) ->
     dead-sweep signal is unchanged. (Note: _check_dispatcher_reconcile
     deliberately does NOT share this reader — its missing-key tier is the
     readiness-GATING "unavailable" designed in FAR-199, not this advisory
-    degraded.)
+    degraded; it gets its own FAR-3482 first-boot tolerance via
+    ``_in_fleet_boot_grace``.)
     """
     if not_applicable is not None:
         return CheckResult(status="ok", detail=f"not applicable on this deployment: {not_applicable}")

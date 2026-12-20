@@ -548,6 +548,92 @@ class TestCheckDispatcherReconcile:
         assert result.status == "ok"
 
 
+class TestDispatcherReconcileBootGrace:
+    """FAR-3482: the gating tiers ("never run" / stale >300s) report ok within
+    the 120s fleet boot grace, so a fresh first boot does not serve a non-ready
+    /healthz/ready while the system worker's first 60s reconcile tick has yet
+    to run. Outside the grace the same conditions still gate as unavailable;
+    the degraded, fresh-failure and fresh-ok tiers are unaffected."""
+
+    async def _run_check(self, *, blob: bytes | None, started: datetime) -> Any:
+        fake = _FakeStatsRedis(blob=blob)
+        with (
+            patch.object(health_mod, "_START_TIME", started),
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+        ):
+            return await _check_dispatcher_reconcile()
+
+    @pytest.mark.asyncio
+    async def test_missing_stats_inside_boot_grace_ok(self) -> None:
+        result = await self._run_check(blob=None, started=datetime.now(UTC))
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "has never run" in result.detail
+        assert "within 120s boot grace" in result.detail
+
+    @pytest.mark.asyncio
+    async def test_missing_stats_outside_boot_grace_unavailable(self) -> None:
+        result = await self._run_check(blob=None, started=datetime.now(UTC) - timedelta(hours=1))
+        assert result.status == "unavailable"
+        assert result.detail is not None
+        assert "has never run" in result.detail
+        assert "boot grace" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_stale_beyond_unavailable_inside_boot_grace_ok(self) -> None:
+        stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=360)).isoformat())
+        result = await self._run_check(blob=stale.encode(), started=datetime.now(UTC))
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "stale" in result.detail
+        assert "within 120s boot grace" in result.detail
+
+    @pytest.mark.asyncio
+    async def test_stale_beyond_unavailable_outside_boot_grace_unavailable(self) -> None:
+        stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=360)).isoformat())
+        result = await self._run_check(blob=stale.encode(), started=datetime.now(UTC) - timedelta(hours=1))
+        assert result.status == "unavailable"
+        assert result.detail is not None
+        assert "stale" in result.detail
+        assert "boot grace" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_stale_degraded_tier_unaffected_inside_boot_grace(self) -> None:
+        stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=181)).isoformat())
+        result = await self._run_check(blob=stale.encode(), started=datetime.now(UTC))
+        assert result.status == "degraded"
+        assert result.detail is not None
+        assert "stale" in result.detail
+        assert "boot grace" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_fresh_timeout_status_unaffected_inside_boot_grace(self) -> None:
+        fresh = _fresh_payload(status="timeout", last_error="TimeoutError: ...")
+        result = await self._run_check(blob=fresh.encode(), started=datetime.now(UTC))
+        assert result.status == "degraded"
+        assert result.detail is not None
+        assert "status=timeout" in result.detail
+        assert "boot grace" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_fresh_failed_status_unaffected_inside_boot_grace(self) -> None:
+        fresh = _fresh_payload(status="failed", last_error="RuntimeError: boom")
+        result = await self._run_check(blob=fresh.encode(), started=datetime.now(UTC))
+        assert result.status == "degraded"
+        assert result.detail is not None
+        assert "status=failed" in result.detail
+        assert "boot grace" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_fresh_ok_unaffected_inside_boot_grace(self) -> None:
+        result = await self._run_check(blob=_fresh_payload().encode(), started=datetime.now(UTC))
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "scanned=3" in result.detail
+        assert "boot grace" not in result.detail
+
+
 def _srr_payload(**overrides: Any) -> str:
     payload: dict[str, Any] = {
         "last_run_at": datetime.now(UTC).isoformat(),
