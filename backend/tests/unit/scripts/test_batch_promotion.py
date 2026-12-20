@@ -1398,3 +1398,107 @@ def test_promote_lands_repaired_batch_with_complete_green_evidence(tmp_path: Pat
     result = _promote(tmp_path, repo)
     assert result["batch_head"] == head
     assert len(fake.merge_calls) == 1
+
+
+def _excluded_source_state(base_sha: str, *, head: str) -> dict[str, Any]:
+    state = batch_state.initial_manifest()
+    bad_head = _sha("3")
+    sources = [{"number": 101, "head_sha": S1}, {"number": 102, "head_sha": S2}, {"number": 103, "head_sha": bad_head}]
+    batch_state.reserve_sources(state, BATCH_ID, base_sha=base_sha, sources=sources)
+    batch_state.record_build_sources(
+        state,
+        BATCH_ID,
+        merged_prs=[101, 102],
+        squash_commits={101: _sha("5"), 102: _sha("6")},
+    )
+    batch_state.record_validation_attempt(state, BATCH_ID, "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=head)
+    batch_state.register_artefact(state, BATCH_PR, head_sha=head, batch_id=BATCH_ID)
+    return state
+
+
+def test_transfer_and_promote_ignore_a_build_excluded_released_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, _remote, base_sha = _repo_with_remote(tmp_path)
+    head = _make_batch_branch(repo, base_sha=base_sha, numbers=(101, 102))
+    state = _excluded_source_state(base_sha, head=head)
+    assert [source["state"] for source in state["batches"][BATCH_ID]["sources"]] == [
+        batch_state.SOURCE_VALIDATING,
+        batch_state.SOURCE_VALIDATING,
+        batch_state.SOURCE_RELEASED,
+    ]
+    _seed_state(repo, state)
+    fake = _default_fake(head=head)
+    assert 103 not in fake.pulls
+    main_holder = {"sha": base_sha}
+    _patch_env(monkeypatch, fake, main_holder=main_holder, now="2026-12-19T12:00:00Z")
+    transferred = _transfer(tmp_path, repo)
+    assert transferred["transferred"] is True
+    manifest = batch_state.load_manifest(_state_paths(tmp_path)[0])
+    transfer = manifest["batches"][BATCH_ID]["authority_transfer"]
+    assert transfer["sources"] == [{"number": 101, "head_sha": S1}, {"number": 102, "head_sha": S2}]
+    _patch_env(monkeypatch, fake, main_holder=main_holder, now="2026-12-19T12:40:00Z")
+    fake.on_merge = lambda: main_holder.__setitem__("sha", LANDING)
+    result = _promote(tmp_path, repo)
+    assert result["merged_source_numbers"] == [101, 102]
+    assert len(fake.merge_calls) == 1
+    assert not any("103" in " ".join(call) for call in fake.calls)
+    state_path, _ref = _state_paths(tmp_path)
+    manifest = batch_state.load_manifest(state_path)
+    batch_state.record_landing(manifest, BATCH_ID, landing_commit=LANDING)
+    batch_state.save_manifest(state_path, manifest)
+    repeat = _promote(tmp_path, repo)
+    assert repeat["already_landed"] is True
+    assert repeat["merged_source_numbers"] == [101, 102]
+    assert len(fake.merge_calls) == 1
+
+
+def test_close_landed_source_prs_leaves_build_excluded_released_source_open(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _remote, base_sha = _repo_with_remote(tmp_path)
+    sha1 = _commit_on_branch(repo, base_sha, "feature/one", "one.txt", "one\n", "one")
+    sha2 = _commit_on_branch(repo, base_sha, "feature/two", "two.txt", "two\n", "two")
+    sha3 = _commit_on_branch(repo, base_sha, "feature/three", "three.txt", "three\n", "three")
+    state = batch_state.initial_manifest()
+    batch_state.reserve_sources(
+        state,
+        BATCH_ID,
+        base_sha=base_sha,
+        sources=[
+            {"number": 101, "head_sha": sha1},
+            {"number": 102, "head_sha": sha2},
+            {"number": 103, "head_sha": sha3},
+        ],
+    )
+    batch_state.record_build_sources(
+        state,
+        BATCH_ID,
+        merged_prs=[101, 102],
+        squash_commits={101: _sha("5"), 102: _sha("6")},
+    )
+    batch_state.record_validation_attempt(state, BATCH_ID, "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.register_artefact(state, BATCH_PR, head_sha=BATCH_HEAD, batch_id=BATCH_ID)
+    batch_state.record_landing(state, BATCH_ID, landing_commit=LANDING, approver="merge-queue")
+    _seed_state(repo, state)
+    fake = FakeGh()
+    fake.add_pull(101, author_login="author-one", head_ref="feature/one", head_sha=sha1)
+    fake.add_pull(102, author_login="author-two", head_ref="feature/two", head_sha=sha2)
+    fake.add_pull(103, author_login="author-three", head_ref="feature/three", head_sha=sha3)
+    fake.add_pull(BATCH_PR, head_sha=BATCH_HEAD)
+    monkeypatch.setattr(batch_promotion, "_gh", fake)
+
+    result = _close_sources(tmp_path, repo)
+    assert result["closed_prs"] == [101, 102]
+    assert fake.pulls[103]["state"] == "open"
+    assert fake.close_calls == [101, 102]
+    assert not any("103" in " ".join(call) for call in fake.calls)
+
+
+def test_source_eligibility_rejects_a_batch_with_no_included_sources() -> None:
+    batch = {
+        "sources": [
+            {"number": 103, "head_sha": _sha("3"), "squash_commit": None, "state": batch_state.SOURCE_RELEASED},
+        ]
+    }
+    problems = batch_promotion.source_eligibility_problems(batch, {}, freeze_verdict="open")
+    assert any("no included source PRs" in problem for problem in problems)
