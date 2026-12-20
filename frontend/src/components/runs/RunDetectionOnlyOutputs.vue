@@ -18,10 +18,14 @@
       {{ $t('components.RunDetectionOnlyOutputs.loading') }}
     </p>
 
-    <div
+    <Notice
       v-else-if="unavailable"
       data-testid="run-detection-only-outputs-unavailable"
-      class="mt-3 rounded-md border border-border bg-muted/30 p-3 text-sm text-muted-foreground"
+      variant="info"
+      :icon="false"
+      padding="sm"
+      radius="md"
+      class="mt-3 text-sm"
     >
       <p>{{ $t('components.RunDetectionOnlyOutputs.unavailable') }}</p>
       <Button
@@ -33,7 +37,7 @@
       >
         {{ $t('components.RunDetectionOnlyOutputs.retry') }}
       </Button>
-    </div>
+    </Notice>
 
     <p v-else-if="outputs.length === 0" data-testid="run-detection-only-outputs-empty" class="mt-3 text-sm text-muted-foreground">
       {{ $t('components.RunDetectionOnlyOutputs.empty') }}
@@ -90,6 +94,7 @@
 <script setup lang="ts">
 import DataCard from '@/components/ui/DataCard.vue'
 import Button from '@/components/ui/Button.vue'
+import Notice from '@/components/shared/Notice.vue'
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api/client'

@@ -284,6 +284,16 @@ def _is_meta_rejection(clause: str, match: re.Match[str], pattern: re.Pattern[st
     return _is_meta_rejection_phrase(set(_TOKEN_PATTERN.findall(subject.lower())))
 
 
+def _affirmative_claim_matches(clause: str) -> list[str]:
+    matches: list[str] = []
+    for pattern in (_ACTION_CLAIM_PATTERN, _CONTROL_CLAIM_PATTERN, _IMPOSSIBILITY_CLAIM_PATTERN):
+        for match in pattern.finditer(clause):
+            if _is_negated(clause, match.start()) or _is_meta_rejection(clause, match, pattern):
+                continue
+            matches.append(" ".join(match.group(0).lower().split()))
+    return matches
+
+
 def find_prevention_claims(text: str) -> tuple[str, ...]:
     """Return every affirmative prevention claim in *text*.
 
@@ -298,15 +308,28 @@ def find_prevention_claims(text: str) -> tuple[str, ...]:
     for clause in _CLAUSE_BREAK.split(text):
         if not clause.strip():
             continue
-        for pattern in (_ACTION_CLAIM_PATTERN, _CONTROL_CLAIM_PATTERN, _IMPOSSIBILITY_CLAIM_PATTERN):
-            for match in pattern.finditer(clause):
-                if _is_negated(clause, match.start()) or _is_meta_rejection(clause, match, pattern):
-                    continue
-                claim = " ".join(match.group(0).lower().split())
-                if claim not in seen:
-                    seen.add(claim)
-                    claims.append(claim)
+        for claim in _affirmative_claim_matches(clause):
+            if claim not in seen:
+                seen.add(claim)
+                claims.append(claim)
     return tuple(claims)
+
+
+def _collect_prevention_claims(raw: Any, claims: list[str], seen: set[str]) -> None:
+    if isinstance(raw, str):
+        for claim in find_prevention_claims(raw):
+            if claim not in seen:
+                seen.add(claim)
+                claims.append(claim)
+        return
+    if isinstance(raw, Mapping):
+        for key, item in raw.items():
+            _collect_prevention_claims(key, claims, seen)
+            _collect_prevention_claims(item, claims, seen)
+        return
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        for item in raw:
+            _collect_prevention_claims(item, claims, seen)
 
 
 def find_prevention_claims_in_value(value: Any) -> tuple[str, ...]:
@@ -317,24 +340,7 @@ def find_prevention_claims_in_value(value: Any) -> tuple[str, ...]:
     """
     claims: list[str] = []
     seen: set[str] = set()
-
-    def _collect(raw: Any) -> None:
-        if isinstance(raw, str):
-            for claim in find_prevention_claims(raw):
-                if claim not in seen:
-                    seen.add(claim)
-                    claims.append(claim)
-            return
-        if isinstance(raw, Mapping):
-            for key, item in raw.items():
-                _collect(key)
-                _collect(item)
-            return
-        if isinstance(raw, (list, tuple, set, frozenset)):
-            for item in raw:
-                _collect(item)
-
-    _collect(value)
+    _collect_prevention_claims(value, claims, seen)
     return tuple(claims)
 
 
@@ -443,6 +449,30 @@ def record_projected_rule_output(
     )
 
 
+def _check_detection_only_record(data: Mapping[str, Any]) -> list[str]:
+    problems: list[str] = []
+    source_kind = data.get("source_kind")
+    if not isinstance(source_kind, str) or source_kind not in DETECTION_SOURCE_KINDS:
+        problems.append(f"unknown detection source kind {source_kind!r}")
+    if data.get("provenance_class") != REPORTED_PROVENANCE_CLASS:
+        problems.append(f"provenance_class must be {REPORTED_PROVENANCE_CLASS!r}, got {data.get('provenance_class')!r}")
+    if data.get("detection_only") is not True:
+        problems.append("detection_only must be true")
+    if data.get("label") != DETECTION_ONLY_LABEL:
+        problems.append(f"label must be {DETECTION_ONLY_LABEL!r}, got {data.get('label')!r}")
+    author = data.get("author")
+    if not isinstance(author, str) or not author.strip():
+        problems.append("reported provenance must name an author")
+    source_name = data.get("source_name")
+    if not isinstance(source_name, str) or not source_name.strip():
+        problems.append("source_name must be a non-empty string")
+    summary = data.get("summary")
+    if summary is not None and not isinstance(summary, str):
+        problems.append("summary must be a string or null")
+    problems.extend(f"prevention claim attaches to detection-only data: {claim!r}" for claim in find_prevention_claims_in_value(data))
+    return problems
+
+
 def check_detection_only_evidence(
     records: Iterable[DetectionOnlyOutput | Mapping[str, Any]],
 ) -> tuple[str, ...]:
@@ -464,25 +494,7 @@ def check_detection_only_evidence(
         else:
             problems.append(f"{prefix}: not a detection-only record ({type(raw).__name__})")
             continue
-        source_kind = data.get("source_kind")
-        if not isinstance(source_kind, str) or source_kind not in DETECTION_SOURCE_KINDS:
-            problems.append(f"{prefix}: unknown detection source kind {source_kind!r}")
-        if data.get("provenance_class") != REPORTED_PROVENANCE_CLASS:
-            problems.append(f"{prefix}: provenance_class must be {REPORTED_PROVENANCE_CLASS!r}, got {data.get('provenance_class')!r}")
-        if data.get("detection_only") is not True:
-            problems.append(f"{prefix}: detection_only must be true")
-        if data.get("label") != DETECTION_ONLY_LABEL:
-            problems.append(f"{prefix}: label must be {DETECTION_ONLY_LABEL!r}, got {data.get('label')!r}")
-        author = data.get("author")
-        if not isinstance(author, str) or not author.strip():
-            problems.append(f"{prefix}: reported provenance must name an author")
-        source_name = data.get("source_name")
-        if not isinstance(source_name, str) or not source_name.strip():
-            problems.append(f"{prefix}: source_name must be a non-empty string")
-        summary = data.get("summary")
-        if summary is not None and not isinstance(summary, str):
-            problems.append(f"{prefix}: summary must be a string or null")
-        problems.extend(f"{prefix}: prevention claim attaches to detection-only data: {claim!r}" for claim in find_prevention_claims_in_value(data))
+        problems.extend(f"{prefix}: {problem}" for problem in _check_detection_only_record(data))
     return tuple(problems)
 
 
