@@ -153,9 +153,10 @@ saqRunner:
 
 # -- SAQ System (2 replicas — hot-standby scheduler / system crons) ---------
 # FAR-3338: every system cron is unique=True (fleet-wide SAQ key dedupe), the
-# dispatcher lease serialises reconcile, and boot reconcile preserves active
-# jobs, so two replicas roll with maxSurge 1 / maxUnavailable 0 and the chart
-# renders a PDB at two replicas.
+# dispatcher lease serialises reconcile, and boot reconcile preserves
+# active/queued/due jobs and pending retries while atomically replacing a
+# stale future schedule, so two replicas roll with maxSurge 1 /
+# maxUnavailable 0 and the chart renders a PDB at two replicas.
 saqSystem:
   replicaCount: 2
   image:

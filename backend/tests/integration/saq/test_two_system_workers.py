@@ -65,7 +65,7 @@ pytestmark = pytest.mark.integration
 #: A cron expression whose next fire is far enough away that a test's 0.3s
 #: observation window can never cross the next scheduled tick (unlike
 #: ``* * * * *``, which flakes near a minute boundary).
-_FAR_FUTURE_CRON = "0 0 1 1 *"
+_FAR_FUTURE_CRON = "0 0 29 2 *"
 
 
 def _queue_name() -> str:
@@ -107,6 +107,11 @@ async def _once_cron(_ctx: dict[str, Any]) -> str:
     return "ok"
 
 
+async def _refresh_cron(_ctx: dict[str, Any]) -> str:
+    _REFRESH_RUNS.append("run")
+    return "ok"
+
+
 async def _slow_cron(_ctx: dict[str, Any]) -> str:
     _SLOW_EVENTS.append("start")
     _SLOW_STARTED.set()
@@ -125,6 +130,7 @@ _SLOW_EVENTS: list[str] = []
 _SLOW_STARTED = asyncio.Event()
 _SLOW_RELEASE = asyncio.Event()
 _RECORDED: list[str] = []
+_REFRESH_RUNS: list[str] = []
 
 
 @pytest.fixture(autouse=True)
@@ -134,6 +140,7 @@ def _reset_module_records() -> Any:
     _SLOW_STARTED.clear()
     _SLOW_RELEASE.clear()
     _RECORDED.clear()
+    _REFRESH_RUNS.clear()
     return
 
 
@@ -299,6 +306,10 @@ async def test_boot_reconcile_preserves_pending_retry_cron(saq_redis_url: str) -
         assert await redis_client.zcard(incomplete) == 1
         assert await redis_client.zscore(incomplete, job_id) == pytest.approx(retry_score)
     finally:
+        w1.pool.shutdown(wait=False)
+        for q in (q1, q2):
+            with contextlib.suppress(Exception):
+                await q.disconnect()
         await redis_client.aclose()
 
 
@@ -315,14 +326,14 @@ async def test_boot_reconcile_refreshes_changed_cron_expression_atomically(saq_r
     try:
         q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
         q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        old_cron = CronJob(_once_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
-        new_cron = CronJob(_once_cron, cron="* * * * *", unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+        old_cron = CronJob(_refresh_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+        new_cron = CronJob(_refresh_cron, cron="* * * * *", unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
         w1 = Worker(queue=q1, functions=[], cron_jobs=[old_cron], concurrency=1)
         w2 = Worker(queue=q2, functions=[], cron_jobs=[new_cron], concurrency=1)
 
         await w1.schedule()
         incomplete = q1.namespace("incomplete")
-        job_id = q1.job_id("cron:_once_cron")
+        job_id = q1.job_id("cron:_refresh_cron")
         old_score = await redis_client.zscore(incomplete, job_id)
         assert old_score is not None
         assert old_score > time.time() + 60
@@ -333,8 +344,8 @@ async def test_boot_reconcile_refreshes_changed_cron_expression_atomically(saq_r
         assert time.time() < new_score <= time.time() + 65
         assert new_score < old_score
         payload = json.loads(await redis_client.get(job_id))
-        assert payload["function"] == "_once_cron"
-        assert payload["key"] == "cron:_once_cron"
+        assert payload["function"] == "_refresh_cron"
+        assert payload["key"] == "cron:_refresh_cron"
         assert payload["scheduled"] == int(new_score)
 
         # The new replica's own schedule tick dedupes against the refreshed key.
@@ -347,6 +358,11 @@ async def test_boot_reconcile_refreshes_changed_cron_expression_atomically(saq_r
         assert await redis_client.zscore(incomplete, job_id) == new_score
         assert await redis_client.zcard(incomplete) == 1
     finally:
+        for worker in (w1, w2):
+            worker.pool.shutdown(wait=False)
+        for q in (q1, q2):
+            with contextlib.suppress(Exception):
+                await q.disconnect()
         await redis_client.aclose()
 
 
