@@ -137,6 +137,13 @@ env:
   # A re-run of failed jobs keeps the same run_id, so the batch stays addressable;
   # attempts are scoped by the separate attempt-key, never by the batch id.
   MERGE_BATCH_ID: merge-train-${{ github.run_id }}
+  # Trusted main copies of the merge-queue helper scripts. The build job
+  # composes the PR train branch in its checkout (and the merge job's pre-merge
+  # gate recomposes it). Any helper that runs after that composition operates on
+  # durable state or GitHub with write credentials and MUST come from this copy,
+  # captured from the trusted `main` checkout BEFORE composition changes the
+  # working tree — never from the unvalidated train branch's own scripts.
+  TRUSTED_SCRIPTS_ROOT: /tmp/trusted-merge-queue
 
 
 permissions:
@@ -675,6 +682,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Trusted-script boundary: capture the main checkout's helper scripts
+      # BEFORE `merge_train_build.py` checks out and composes the PR train
+      # branch in this working tree. Later steps run these copies so the PR
+      # branch's (unvalidated) `.github/scripts` can never execute against the
+      # durable batch state or GitHub with this job's write credentials. The
+      # layout mirrors the repo root so `scripts/train_evidence.py` imports and
+      # sibling `Path(__file__).with_name(...)` loads resolve to trusted copies.
+      - name: Capture trusted main helper scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$TRUSTED_SCRIPTS_ROOT"
+          mkdir -p "$TRUSTED_SCRIPTS_ROOT/.github" "$TRUSTED_SCRIPTS_ROOT/scripts"
+          cp -a .github/scripts "$TRUSTED_SCRIPTS_ROOT/.github/scripts"
+          cp -a scripts/train_evidence.py "$TRUSTED_SCRIPTS_ROOT/scripts/train_evidence.py"
+          echo "Captured trusted helper scripts from $(git rev-parse HEAD) into $TRUSTED_SCRIPTS_ROOT"
+
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
           python-version: "3.12"
@@ -702,7 +726,7 @@ jobs:
           # written even on a build failure (the merge job's failure triage
           # reads them). The step then exits with that code, failing the job.
           set +e
-          python3 .github/scripts/merge_train_build.py \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_train_build.py \
             --manifest /tmp/train_manifest.json \
             --out /tmp/train_state.json \
             --branch "$BRANCH" \
@@ -736,7 +760,7 @@ jobs:
           BRANCH: ${{ env.MERGE_BATCH_ID }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/merge_train_fingerprint.py compute \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_train_fingerprint.py compute \
             --state /tmp/train_state.json --branch "$BRANCH" --repo-root . \
             --asset .github/workflows/merge-queue.yml \
             --asset .github/workflows/merge-validate.yml \
@@ -816,7 +840,7 @@ jobs:
             done
           fi
           # merge-train-fingerprint-comments-fetch:end
-          if ! python3 .github/scripts/merge_train_fingerprint.py guard \
+          if ! python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_train_fingerprint.py guard \
               --current /tmp/train_fingerprint.json \
               --comments "${TRAIN_TMPDIR}/train_fingerprint_comments.json" \
               --ttl-minutes "$TTL_MINUTES" \
@@ -850,7 +874,7 @@ jobs:
           TRAIN_TMPDIR="${TRAIN_TMPDIR:-/tmp}"
           PLAN_OUT="${RUNNER_TEMP:-/tmp}/train_preflight_plan_output.txt"
           rm -f "$PLAN_OUT"
-          if python3 .github/scripts/merge_train_fingerprint.py preflight-plan \
+          if python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_train_fingerprint.py preflight-plan \
               --current /tmp/train_fingerprint.json \
               --comments "${TRAIN_TMPDIR}/train_fingerprint_comments.json" \
               --out /tmp/train_preflight_plan.json \
@@ -888,7 +912,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/scripts/batch_state.py record-build \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_state.py record-build \
             --state /tmp/train_batch_state.json \
             --ref-file /tmp/train_batch_state.ref \
             --repo-root . \
@@ -911,7 +935,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/scripts/batch_pr.py ensure \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_pr.py ensure \
             --state /tmp/train_batch_state.json \
             --ref-file /tmp/train_batch_state.ref \
             --repo-root . \
@@ -1088,6 +1112,21 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+
+      # Trusted-script boundary: capture the main checkout's helper scripts
+      # BEFORE the pre-merge tree gate recomposes the PR train branch in this
+      # working tree (and before any post-gate state/merge/promotion/cleanup
+      # helper runs). Every helper that can execute after that recomposition
+      # runs from this trusted copy, never from the train branch's scripts.
+      - name: Capture trusted main helper scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$TRUSTED_SCRIPTS_ROOT"
+          mkdir -p "$TRUSTED_SCRIPTS_ROOT/.github" "$TRUSTED_SCRIPTS_ROOT/scripts"
+          cp -a .github/scripts "$TRUSTED_SCRIPTS_ROOT/.github/scripts"
+          cp -a scripts/train_evidence.py "$TRUSTED_SCRIPTS_ROOT/scripts/train_evidence.py"
+          echo "Captured trusted helper scripts from $(git rev-parse HEAD) into $TRUSTED_SCRIPTS_ROOT"
 
       # FAR-3064: the merge job runs the pre-merge tree gate, whose recompose
       # squash-merges a diverged PR head. Configure the same merge-bot identity
@@ -2260,7 +2299,7 @@ jobs:
             exit 1
           fi
           set +e
-          python3 .github/scripts/merge_train_build.py \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_train_build.py \
             --verify-composed-tree \
             --state /tmp/train_state.json \
             --branch "${{ needs.build.outputs.branch_ref }}" \
@@ -2306,7 +2345,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/scripts/batch_promotion.py transfer \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_promotion.py transfer \
             --state /tmp/batch_state.json \
             --ref-file /tmp/batch_state.ref \
             --repo-root . \
@@ -2355,7 +2394,7 @@ jobs:
             echo "::error::train-state records no merged PRs but build+validate succeeded - nothing to merge (fail CLOSED)."
             exit 1
           fi
-          python3 .github/scripts/batch_promotion.py promote \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_promotion.py promote \
             --state /tmp/batch_state.json \
             --ref-file /tmp/batch_state.ref \
             --repo-root . \
@@ -2470,14 +2509,14 @@ jobs:
             fi
             git fetch --no-tags origin main
             MAIN_SHA=$(git rev-parse origin/main)
-            python3 .github/scripts/batch_state.py record-landing \
+            python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_state.py record-landing \
               "${ARGS[@]}" \
               --landing-commit "$MAIN_SHA" \
               --approver "merge-queue" \
               --merged-prs "$MERGED_PRS" \
               --github-output "$GITHUB_OUTPUT"
           elif [ "$GHMERGE_OUTCOME" = "success" ] || [ "$GHMERGE_OUTCOME" = "skipped" ]; then
-            python3 .github/scripts/batch_state.py abort \
+            python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_state.py abort \
               "${ARGS[@]}" \
               --confirmed \
               --reason "train did not land a verified batch (ghmerge=${GHMERGE_OUTCOME}, build=${BUILD_RESULT}, validate=${VALIDATE_RESULT}, verified=${VERIFIED:-false})" \
@@ -2507,7 +2546,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/scripts/batch_source_cleanup.py \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_source_cleanup.py \
             --state /tmp/batch_state.json \
             --ref-file /tmp/batch_state.ref \
             --repo-root . \
@@ -2527,7 +2566,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # Merge-stage cleanup entry point (ensure ran once in the build job).
-          BATCH_PR_SCRIPT: .github/scripts/batch_pr.py
+          BATCH_PR_SCRIPT: ${{ env.TRUSTED_SCRIPTS_ROOT }}/.github/scripts/batch_pr.py
         shell: bash
         run: |
           set -euo pipefail
@@ -2732,7 +2771,7 @@ jobs:
             exit 0
           fi
           mapfile -t BRANCHES < /tmp/branches_to_delete.txt
-          python3 .github/scripts/retarget-stacked-prs.py "${BRANCHES[@]}" main
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/retarget-stacked-prs.py "${BRANCHES[@]}" main
 
       - name: Delete branches whose PRs are already merged (defense-in-depth)
         if: success()
