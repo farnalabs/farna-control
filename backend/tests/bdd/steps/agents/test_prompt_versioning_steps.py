@@ -39,7 +39,7 @@ def _make_agent(name: str = "reviewer", prompt: str = "Version 1") -> MagicMock:
     a.prompt_template = prompt
     a.model_backend_id = uuid.uuid4()
     a.connector_type_refs = []
-    a.evals = []
+    a.checks = []
     a.retry_policy = {}
     a.token_budget = None
     a.library_id = None
@@ -52,7 +52,7 @@ def _make_agent(name: str = "reviewer", prompt: str = "Version 1") -> MagicMock:
             "created_at": "2025-01-01T00:00:00",
             "notes": "Original",
             "optimized_from": None,
-            "eval_result_ids": [],
+            "check_result_ids": [],
         }
     ]
     a.created_at = "2025-01-01T00:00:00"
@@ -70,7 +70,7 @@ def _update_agent_prompt(agent: MagicMock, new_prompt: str) -> MagicMock:
             "created_at": "2025-01-01T00:01:00",
             "notes": f"Updated to {new_prompt}",
             "optimized_from": None,
-            "eval_result_ids": [],
+            "check_result_ids": [],
         }
     )
     return agent

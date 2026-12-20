@@ -68,8 +68,8 @@ TEAM_SCOPED_TABLES: frozenset[str] = frozenset(
         # --- declared `rls_team_isolation` today (0351_baseline_rls.py) ---
         "connector_instances",
         "environment_profiles",
-        "eval_datasets",
-        "eval_suites",
+        "check_datasets",
+        "check_suites",
         "external_agents",
         "library_primitives",
         "lifecycle_maps",

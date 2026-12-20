@@ -1,9 +1,8 @@
-"""Step definitions for organisation management features — onboarding, membership."""
+"""Step definitions for organisation management features — membership."""
 
 import contextlib
 import uuid
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -14,8 +13,6 @@ from pytest_bdd import given, parsers, scenarios, then, when
 # ---------------------------------------------------------------------------
 with contextlib.suppress(FileNotFoundError, OSError):
     scenarios("../../bdd/features/orgs/member_management.feature")
-with contextlib.suppress(FileNotFoundError, OSError):
-    scenarios("../../bdd/features/orgs/org_onboarding.feature")
 
 
 # ---------------------------------------------------------------------------
@@ -214,128 +211,3 @@ def user_no_longer_member(username: str, ctx):
 @then(parsers.parse('user "{username}" is deactivated'))
 def user_deactivated(username: str, ctx):
     assert ctx.get("user_active") is not True
-
-
-# ===========================================================================
-# orgs/org_onboarding.feature
-# ===========================================================================
-
-
-def _onboarding_seams():
-    """Patch the onboarding route's DB seams with an in-memory progress state.
-
-    The real route bodies execute; only the module-level DB helpers they call
-    are replaced. The fake progress object is MUTATED by the real route logic
-    (completes accumulate), the per-account dismissal read is false for a fresh
-    org, and the auto-completion check mirrors the real one's unconditional
-    ``login`` auto-credit.
-    """
-    state = SimpleNamespace(
-        completed_actions=[],
-        skipped_actions=[],
-        dismissed=False,
-    )
-
-    async def fake_get_or_create(session, org_id):
-        return state
-
-    async def fake_read_onboarding_dismissed(session, org_id, account_id):
-        _ = session, org_id, account_id
-        return False
-
-    async def fake_check_auto_completion(session, org_id):
-        _ = session, org_id
-        return {"login"}
-
-    return (
-        patch("farna.api.routes.onboarding._get_or_create_progress", new=fake_get_or_create),
-        patch("farna.api.routes.onboarding.read_onboarding_dismissed", new=fake_read_onboarding_dismissed),
-        patch("farna.api.routes.onboarding._check_auto_completion", new=fake_check_auto_completion),
-    )
-
-
-@given("a new organisation signs up")
-def new_org_signup():
-    """A fresh per-scenario ``ctx`` already represents a brand-new org."""
-
-
-@given("the welcome flow is completed")
-def welcome_flow_completed():
-    """Completion is driven through the real API by the scenario's When step."""
-
-
-@when("I GET /api/v1/onboarding/status")
-def get_onboarding_status(client, request, ctx):
-    with contextlib.ExitStack() as stack:
-        for seam in _onboarding_seams():
-            stack.enter_context(seam)
-        resp = client.get("/api/v1/onboarding/status")
-    request.node._resp = resp
-
-
-@when(parsers.parse('I POST /api/v1/onboarding/actions/{path_action}/complete with action_id "{action_id}"'))
-def post_onboarding_action(request, action_id: str, path_action: str, client, ctx):
-    _ = path_action
-    with contextlib.ExitStack() as stack:
-        for seam in _onboarding_seams():
-            stack.enter_context(seam)
-        resp = client.post(f"/api/v1/onboarding/actions/{action_id}/complete")
-    request.node._resp = resp
-
-
-@when("all onboarding steps are marked complete")
-def mark_all_steps_complete(client, request, ctx):
-    """Complete every non-auto action through the real API, then read status."""
-    manual_action_ids = [
-        "add_ai_model",
-        "create_first_agent",
-        "create_first_schema",
-        "create_first_pipeline",
-        "run_first_pipeline",
-    ]
-    with contextlib.ExitStack() as stack:
-        for seam in _onboarding_seams():
-            stack.enter_context(seam)
-        for action_id in manual_action_ids:
-            client.post(f"/api/v1/onboarding/actions/{action_id}/complete")
-        resp = client.get("/api/v1/onboarding/status")
-    request.node._resp = resp
-
-
-@then("the response indicates it is the first run")
-def response_indicates_first_run(request):
-    body = request.node._resp.json()
-    assert body.get("is_first_run") is True, f"Expected is_first_run=true, got {body}"
-
-
-@then("the onboarding status lists the login action as auto-completed")
-def onboarding_lists_login_auto_completed(request):
-    body = request.node._resp.json()
-    login_action = next((a for a in body.get("actions", []) if a.get("id") == "login"), None)
-    assert login_action is not None, f"Expected a login action in the response, got: {body}"
-    assert login_action.get("completed") is True, f"Expected the login action to be auto-completed, got: {login_action}"
-
-
-@then("the step is marked completed")
-def step_marked_completed(request):
-    body = request.node._resp.json()
-    assert body.get("completed") is True, f"Step not marked completed: {body}"
-
-
-@then(parsers.parse('the response echoes action_id "{action_id}"'))
-def response_echoes_action_id(action_id: str, request):
-    body = request.node._resp.json()
-    assert body.get("action_id") == action_id, f"Expected action_id {action_id}, got {body}"
-
-
-@then("is_first_run becomes false")
-def is_first_run_false(request):
-    body = request.node._resp.json()
-    assert body.get("is_first_run") is False, f"Expected is_first_run=false, got {body}"
-
-
-@then('the response contains the "add_ai_model" onboarding action')
-def response_contains_add_ai_model(request):
-    body = request.node._resp.json()
-    action_ids = {a.get("id") for a in body.get("actions", [])}
-    assert "add_ai_model" in action_ids, f"Expected add_ai_model in the onboarding actions, got: {sorted(i for i in action_ids if i)}"

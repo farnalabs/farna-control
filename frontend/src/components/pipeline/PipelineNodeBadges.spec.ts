@@ -125,21 +125,21 @@ describe('PipelineNodeBadges', () => {
     withoutRules.unmount()
   })
 
-  it('reports a HITL gate and its eval-referenced condition only where the config declares one', () => {
+  it('reports a HITL gate and its check-referenced condition only where the config declares one', () => {
     const gate = mountBadges({
       node_type: 'hitl',
-      hitl_config: { label: 'Release gate', eval_condition: { eval_name: 'quality', threshold: 0.8, operator: 'gte' } },
+      hitl_config: { label: 'Release gate', check_condition: { check_name: 'quality', threshold: 0.8, operator: 'gte' } },
     })
 
     const ids = testIds(gate)
     expect(ids).toContain('pipeline-node-semantic-hitl')
-    expect(ids).toContain('pipeline-node-semantic-eval')
+    expect(ids).toContain('pipeline-node-semantic-check')
     expect(gate.find('[data-testid="pipeline-node-semantic-hitl"]').text()).toContain('Release gate')
-    expect(gate.find('[data-testid="pipeline-node-semantic-eval"]').text()).toContain('quality')
+    expect(gate.find('[data-testid="pipeline-node-semantic-check"]').text()).toContain('quality')
     gate.unmount()
 
     const plainGate = mountBadges({ node_type: 'hitl', hitl_config: { label: 'Plain gate' } })
-    expect(testIds(plainGate)).not.toContain('pipeline-node-semantic-eval')
+    expect(testIds(plainGate)).not.toContain('pipeline-node-semantic-check')
     plainGate.unmount()
   })
 })

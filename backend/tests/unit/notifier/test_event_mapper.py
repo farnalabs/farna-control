@@ -92,8 +92,8 @@ _EXPECTED_MAPPING = {
     "hitl_review_removed": ("warning", "admin", "hitl.gate_removed", "org_admin", True, 168),
     "hitl_review_removal_denied": ("error", "admin", "hitl.gate_removal_denied", "org_admin", True, 168),
     "hitl_approve_sweep_suspected": ("warning", "admin", "hitl.approve_sweep", "org_admin", True, 168),
-    "eval_regression": ("warning", "org", "eval.regression", "any_scope", True, 336),
-    "eval_blocked": ("error", "org", "eval.blocked", "any_scope", True, 168),
+    "check_regression": ("warning", "org", "check.regression", "any_scope", True, 336),
+    "check_blocked": ("error", "org", "check.blocked", "any_scope", True, 168),
     "trigger_deactivated": ("warning", "org", "triggers.auto_deactivated", "org_admin", True, 168),
     "trigger_streak_alert": ("warning", "org", "triggers.streak_alert", "org_admin", True, 168),
     "guardrail_enforcement_gap": ("error", "admin", "guardrails.enforcement_gap", "org_admin", True, 168),
@@ -160,11 +160,11 @@ _TEMPLATE_CASES: dict[str, tuple[dict[str, object], str, str, str | None]] = {
         'Run for "my-pipeline" stalled — the agent produced no output for the configured stall timeout.',
         f"/runs/{_PAYLOAD['run_id']}",
     ),
-    "eval_regression": (
+    "check_regression": (
         {},
-        "Eval regression detected — my-agent",
-        'Eval pass rate dropped for agent "my-agent".',
-        "/evals",
+        "Check regression detected — my-agent",
+        'Check pass rate dropped for agent "my-agent".',
+        "/checks",
     ),
     "budget_exceeded": (
         {},
@@ -178,10 +178,10 @@ _TEMPLATE_CASES: dict[str, tuple[dict[str, object], str, str, str | None]] = {
         'A HITL claim on "my-pipeline" has expired.',
         f"/runs/{_PAYLOAD['run_id']}",
     ),
-    "eval_blocked": (
+    "check_blocked": (
         {},
-        "Eval blocked — my-pipeline",
-        'An eval check blocked pipeline "my-pipeline".',
+        "Check blocked — my-pipeline",
+        'An check check blocked pipeline "my-pipeline".',
         f"/runs/{_PAYLOAD['run_id']}",
     ),
     "hitl_overdue": (

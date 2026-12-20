@@ -1,8 +1,8 @@
 """Guardrails — structured-credential boundary data-safety at the ingestion edge.
 
-A guardrail is an :class:`~farna.core.eval_engine.EvalDefinition` with
-``eval_type="guardrail"``. Detection is DETERMINISTIC and PURE — only the
-``regex`` and ``json_schema`` eval types may be used as guardrail detection;
+A guardrail is an :class:`~farna.core.check_engine.CheckDefinition` with
+``check_type="guardrail"``. Detection is DETERMINISTIC and PURE — only the
+``regex`` and ``json_schema`` check types may be used as guardrail detection;
 ``model_judge`` and ``custom_function`` are never guardrail detection (the
 engine raises on misrouting). T1 is vault/key-independent: no forensic
 capture, no HMAC key, no fallback redactor.
@@ -11,7 +11,7 @@ Actions
 -------
 observe   compute + validate + discard + log would-block (shadow).
 warn      log the violation; the run continues.
-block     the run transitions to ``eval_failed`` (TERMINAL).
+block     the run transitions to ``check_failed`` (TERMINAL).
 redact    field-scoped redaction at the ingestion edge.
 escalate  recognised action reserved for in-run human escalation
           (FAR-1694). Behaviour is unchanged until the escalation slices
@@ -44,8 +44,8 @@ is TWO-PHASE:
   2. Apply redaction masks in deterministic order on the result.
 
 A block outcome raises :class:`GuardrailBlockedError` (an
-``EvalBlockedError`` subclass) which the interception seam maps to a terminal
-``eval_failed`` run.
+``CheckBlockedError`` subclass) which the interception seam maps to a terminal
+``check_failed`` run.
 """
 
 from __future__ import annotations
@@ -64,12 +64,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from farna.core.eval_engine import (
-    EvalBlockedError,
-    EvalDefinition,
-    EvalEngine,
-    EvalResult,
-    EvalType,
+from farna.core.check_engine import (
+    CheckBlockedError,
+    CheckDefinition,
+    CheckEngine,
+    CheckResult,
+    CheckType,
     GuardrailMisroutedError,
 )
 from farna.core.guardrails.redaction_mode import (
@@ -156,10 +156,10 @@ DEFAULT_GUARDRAIL_TIMEOUT_SECONDS = 2.0
 # block/redact guardrails and log-and-continues for observe/warn.
 DEFAULT_MAX_GUARDRAIL_PAYLOAD_BYTES = 1_000_000
 
-# Only deterministic, pure eval types may serve as guardrail detection.
-GUARDRAIL_DETECTION_TYPES: frozenset[str] = frozenset({EvalType.REGEX, EvalType.JSON_SCHEMA})
+# Only deterministic, pure check types may serve as guardrail detection.
+GUARDRAIL_DETECTION_TYPES: frozenset[str] = frozenset({CheckType.REGEX, CheckType.JSON_SCHEMA})
 
-# Guardrail eval definitions may never carry a retry failure behaviour — a
+# Guardrail check definitions may never carry a retry failure behaviour — a
 # guardrail block is terminal and retries are excluded by design (item 5).
 GUARDRAIL_FORBIDDEN_FAILURE_BEHAVIOURS: frozenset[str] = frozenset({"retry"})
 
@@ -175,8 +175,8 @@ class GuardrailConfigError(ValueError):
     """Raised when a guardrail definition is malformed."""
 
 
-class GuardrailBlockedError(EvalBlockedError):
-    """A guardrail blocked the run — terminal eval_failed.
+class GuardrailBlockedError(CheckBlockedError):
+    """A guardrail blocked the run — terminal check_failed.
 
     Raised by two enforcement paths:
     1. The ingestion edge (run-creation, pre-persist) — unchanged from chunk 1.
@@ -195,7 +195,7 @@ class FieldRedactionPolicy(BaseModel):
 
 
 class GuardrailConfig(BaseModel):
-    """The ``config_json`` shape of an eval_type='guardrail' definition.
+    """The ``config_json`` shape of an check_type='guardrail' definition.
 
     ``interception_point`` is always ``"input"`` in T1 (the ingestion edge).
     ``redaction`` is a list of static field-path policies applied by
@@ -212,8 +212,8 @@ class GuardrailConfig(BaseModel):
     guardrail_timeout_seconds: float = Field(default=DEFAULT_GUARDRAIL_TIMEOUT_SECONDS, gt=0)
 
     @classmethod
-    def from_eval_config(cls, config: dict[str, Any]) -> GuardrailConfig:
-        """Parse + validate a guardrail eval definition's ``config_json``."""
+    def from_check_config(cls, config: dict[str, Any]) -> GuardrailConfig:
+        """Parse + validate a guardrail check definition's ``config_json``."""
         return cls.model_validate(config)
 
 
@@ -231,7 +231,7 @@ class RedactionEntry:
 class GuardrailPassResult:
     """Outcome of a two-phase guardrail pass at the ingestion edge."""
 
-    results: list[EvalResult] = field(default_factory=list)
+    results: list[CheckResult] = field(default_factory=list)
     redactions: list[RedactionEntry] = field(default_factory=list)
     observed_only: bool = True
 
@@ -260,16 +260,16 @@ class GuardrailInterceptionOutcome:
     state is post-redaction). ``blocked`` is True when a block-action guardrail
     (or a block-mode redaction policy, or a fail-closed mechanism error on a
     block/redact guardrail) fired; ``block_message`` carries the terminal
-    reason for the ``eval_failed`` run. ``skipped`` lists guardrails the pass
+    reason for the ``check_failed`` run. ``skipped`` lists guardrails the pass
     could not evaluate (e.g. a soft-deleted pinned guardrail).
     """
 
     payload: dict[str, Any]
-    results: list[EvalResult] = field(default_factory=list)
+    results: list[CheckResult] = field(default_factory=list)
     redactions: list[RedactionEntry] = field(default_factory=list)
     blocked: bool = False
     block_message: str = ""
-    blocking_eval_name: str = ""
+    blocking_check_name: str = ""
     skipped: list[GuardrailSkip] = field(default_factory=list)
 
 
@@ -507,19 +507,19 @@ def _resolve_top_level_detection(config: dict[str, Any]) -> str:
         # type outside the allowed set is returned as-is so validation fails
         # closed — it is never silently downgraded to another detector.
         if isinstance(config.get("schema"), dict):
-            return str(EvalType.JSON_SCHEMA)
-        return str(EvalType.REGEX)
+            return str(CheckType.JSON_SCHEMA)
+        return str(CheckType.REGEX)
     return str(detection_type)
 
 
-def _resolve_detection(eval_def: EvalDefinition) -> tuple[str, dict[str, Any]]:
+def _resolve_detection(check_def: CheckDefinition) -> tuple[str, dict[str, Any]]:
     """Resolve a guardrail's detection declaration to (type, effective config).
 
     Detection may be declared either flattened (top-level ``type`` /
     ``pattern`` / ``schema`` / ``field``) or inside a ``detection`` envelope
     (``{"detection": {"type": "regex", "pattern": ..., "field": ...}}``) as
     documented in the PRD §8.17. The envelope is authoritative when present;
-    the effective config is the flattened merge so the pure eval helpers read
+    the effective config is the flattened merge so the pure check helpers read
     a single shape.
 
     An envelope that DECLARES a detection type outside the allowed set fails
@@ -530,7 +530,7 @@ def _resolve_detection(eval_def: EvalDefinition) -> tuple[str, dict[str, Any]]:
     top-level ``schema`` dict with no ``type`` implies json_schema (legacy
     lenient form).
     """
-    config = eval_def.config
+    config = check_def.config
     envelope = config.get("detection")
     if isinstance(envelope, dict):
         env_type = envelope.get("type")
@@ -543,10 +543,10 @@ def _resolve_detection(eval_def: EvalDefinition) -> tuple[str, dict[str, Any]]:
     return _resolve_top_level_detection(config), config
 
 
-def _validate_guarding_regex_pattern(eval_def: EvalDefinition, pattern: Any) -> None:
+def _validate_guarding_regex_pattern(check_def: CheckDefinition, pattern: Any) -> None:
     """Fail closed when a BLOCK/REDACT guardrail's regex pattern cannot compile.
 
-    FAR-1700. The eval engine's ``_regex_search_result`` swallows ``re.error``
+    FAR-1700. The check engine's ``_regex_search_result`` swallows ``re.error``
     and returns a FAILED result. Under regex violation semantics (``passed``
     means "pattern matched" — see :func:`_interpret_violation`) a failed
     result reads as *no match*, so a block/redact guardrail whose pattern does
@@ -567,42 +567,42 @@ def _validate_guarding_regex_pattern(eval_def: EvalDefinition, pattern: Any) -> 
     repetition number that is too large (e.g. ``a{999999999999}``) — also a
     pattern that cannot compile.
     """
-    if _resolve_action(eval_def) not in (GuardrailAction.BLOCK, GuardrailAction.REDACT):
+    if _resolve_action(check_def) not in (GuardrailAction.BLOCK, GuardrailAction.REDACT):
         return
     if not isinstance(pattern, str):
-        raise GuardrailConfigError(f"Guardrail {eval_def.name!r} regex detection pattern must be a string (got {type(pattern).__name__})")
+        raise GuardrailConfigError(f"Guardrail {check_def.name!r} regex detection pattern must be a string (got {type(pattern).__name__})")
     try:
         re.compile(pattern)
     except (re.error, OverflowError) as exc:
-        raise GuardrailConfigError(f"Guardrail {eval_def.name!r} regex detection pattern does not compile: {exc}") from exc
+        raise GuardrailConfigError(f"Guardrail {check_def.name!r} regex detection pattern does not compile: {exc}") from exc
 
 
-def _validate_guardrail_definition(eval_def: EvalDefinition) -> GuardrailConfig:
-    if eval_def.eval_type != EvalType.GUARDRAIL:
-        raise GuardrailMisroutedError(eval_def.name)
-    if eval_def.failure_behaviour in GUARDRAIL_FORBIDDEN_FAILURE_BEHAVIOURS:
-        raise GuardrailConfigError(f"Guardrail {eval_def.name!r} must never carry failure_behaviour='retry'")
-    detection_type, effective_config = _resolve_detection(eval_def)
+def _validate_guardrail_definition(check_def: CheckDefinition) -> GuardrailConfig:
+    if check_def.check_type != CheckType.GUARDRAIL:
+        raise GuardrailMisroutedError(check_def.name)
+    if check_def.failure_behaviour in GUARDRAIL_FORBIDDEN_FAILURE_BEHAVIOURS:
+        raise GuardrailConfigError(f"Guardrail {check_def.name!r} must never carry failure_behaviour='retry'")
+    detection_type, effective_config = _resolve_detection(check_def)
     if detection_type not in GUARDRAIL_DETECTION_TYPES:
-        raise GuardrailConfigError(f"Guardrail {eval_def.name!r} must use regex or json_schema detection (got config {eval_def.config!r})")
-    if detection_type == EvalType.JSON_SCHEMA:
+        raise GuardrailConfigError(f"Guardrail {check_def.name!r} must use regex or json_schema detection (got config {check_def.config!r})")
+    if detection_type == CheckType.JSON_SCHEMA:
         if not isinstance(effective_config.get("schema"), dict):
-            raise GuardrailConfigError(f"Guardrail {eval_def.name!r} json_schema detection requires a 'schema' dict (got config {eval_def.config!r})")
+            raise GuardrailConfigError(f"Guardrail {check_def.name!r} json_schema detection requires a 'schema' dict (got config {check_def.config!r})")
     elif not effective_config.get("pattern") or not effective_config.get("field"):
         # Fail-closed at validation: a block/redact guardrail whose detector
         # cannot run (missing pattern/field) must not silently pass through.
-        raise GuardrailConfigError(f"Guardrail {eval_def.name!r} regex detection requires non-empty 'pattern' and 'field' (got config {eval_def.config!r})")
+        raise GuardrailConfigError(f"Guardrail {check_def.name!r} regex detection requires non-empty 'pattern' and 'field' (got config {check_def.config!r})")
     else:
         # FAR-1700: a present-but-uncompilable pattern is the same
         # "detector cannot run" failure — fail closed for block/redact.
-        _validate_guarding_regex_pattern(eval_def, effective_config.get("pattern"))
-    return GuardrailConfig.from_eval_config(eval_def.config)
+        _validate_guarding_regex_pattern(check_def, effective_config.get("pattern"))
+    return GuardrailConfig.from_check_config(check_def.config)
 
 
-def _interpret_violation(detection_type: str, result: EvalResult) -> bool:
-    """Interpret a raw detection eval result as a guardrail violation.
+def _interpret_violation(detection_type: str, result: CheckResult) -> bool:
+    """Interpret a raw detection check result as a guardrail violation.
 
-    Guardrail detection reuses the pure eval helpers, whose ``passed``
+    Guardrail detection reuses the pure check helpers, whose ``passed``
     semantics differ per type:
 
     * ``regex``      — ``passed`` means the guarded pattern MATCHED. For a
@@ -613,7 +613,7 @@ def _interpret_violation(detection_type: str, result: EvalResult) -> bool:
     The guardrail layer therefore inverts regex results (match = violation)
     and passes json_schema results through (failed = violation).
     """
-    if detection_type == EvalType.JSON_SCHEMA:
+    if detection_type == CheckType.JSON_SCHEMA:
         return not result.passed
     return result.passed
 
@@ -621,8 +621,8 @@ def _interpret_violation(detection_type: str, result: EvalResult) -> bool:
 def _sanitise_guardrail_detail(
     detection_type: str,
     effective_config: dict[str, Any],
-    result: EvalResult,
-) -> EvalResult:
+    result: CheckResult,
+) -> CheckResult:
     """Return *result* with a value-free detail for a json_schema violation.
 
     jsonschema's ``ValidationError.message`` embeds the raw offending value
@@ -630,10 +630,10 @@ def _sanitise_guardrail_detail(
     contract says guardrail detail is count-only / pattern-descriptive — NEVER
     raw payload — so a json_schema failure detail is rewritten to a fixed,
     field-descriptive descriptor before it can reach persisted columns
-    (``eval_results.detail`` and ``runs.error_detail``). Regex details are
+    (``check_results.detail`` and ``runs.error_detail``). Regex details are
     already pattern-descriptive (no payload) and are left untouched.
     """
-    if detection_type != EvalType.JSON_SCHEMA or result.passed:
+    if detection_type != CheckType.JSON_SCHEMA or result.passed:
         return result
     field = effective_config.get("field") or ""
     detail = f"json_schema validation failed on field {field!r}" if field else "json_schema validation failed"
@@ -641,10 +641,10 @@ def _sanitise_guardrail_detail(
 
 
 def _detect_one(
-    engine: EvalEngine,
+    engine: CheckEngine,
     pre_act: dict[str, Any],
-    eval_def: EvalDefinition,
-) -> EvalResult:
+    check_def: CheckDefinition,
+) -> CheckResult:
     """Validate + mirror + evaluate ONE guardrail against *pre_act*.
 
     Shared by the sync pass (:func:`evaluate_guardrails`) and the bounded
@@ -653,11 +653,11 @@ def _detect_one(
     :class:`GuardrailConfigError` / :class:`GuardrailMisroutedError` on a
     malformed guardrail — the caller decides fail-closed vs log-and-continue.
     """
-    _validate_guardrail_definition(eval_def)
-    detection_type, effective_config = _resolve_detection(eval_def)
-    mirrored = eval_def.model_copy(
+    _validate_guardrail_definition(check_def)
+    detection_type, effective_config = _resolve_detection(check_def)
+    mirrored = check_def.model_copy(
         update={
-            "eval_type": EvalType(detection_type),
+            "check_type": CheckType(detection_type),
             "failure_behaviour": "warn",  # block semantics are guardrail-owned
             "config": effective_config,
         }
@@ -667,43 +667,43 @@ def _detect_one(
 
 
 def evaluate_guardrails(
-    engine: EvalEngine,
-    definitions: Sequence[EvalDefinition],
+    engine: CheckEngine,
+    definitions: Sequence[CheckDefinition],
     payload: dict[str, Any],
     *,
     raise_on_block: bool = True,
     policy_gates: Mapping[uuid.UUID, Any] | None = None,
-) -> list[EvalResult]:
+) -> list[CheckResult]:
     """Evaluate ALL *definitions* against *payload* (phase one).
 
     Pure detection only. A violation on a ``block``-action guardrail raises
     :class:`GuardrailBlockedError` (terminal) when *raise_on_block* is True.
     ``warn``/``observe`` guardrails never raise. Guardrail detection reuses
-    the pure eval helpers by building a transient regex/json_schema
-    ``EvalDefinition`` mirror of the guardrail.
+    the pure check helpers by building a transient regex/json_schema
+    ``CheckDefinition`` mirror of the guardrail.
 
-    When *policy_gates* is provided (a mapping of eval_id → PolicyGate row),
+    When *policy_gates* is provided (a mapping of check_id → PolicyGate row),
     the Policy Gate resolver (``resolve_policy_gate``) is the enforcement
     authority for guardrails with a gate row. Guardrails without a gate row
     (observe/redact) fall back to the direct ``config_json.action`` check.
     """
-    results: list[EvalResult] = []
-    violations: list[tuple[EvalDefinition, EvalResult]] = []
-    for eval_def in definitions:
-        result = _detect_one(engine, payload, eval_def)
+    results: list[CheckResult] = []
+    violations: list[tuple[CheckDefinition, CheckResult]] = []
+    for check_def in definitions:
+        result = _detect_one(engine, payload, check_def)
         results.append(result)
-        detection_type, _ = _resolve_detection(eval_def)
+        detection_type, _ = _resolve_detection(check_def)
         if not _interpret_violation(detection_type, result):
             continue
 
-        gate_row = (policy_gates or {}).get(eval_def.id)
+        gate_row = (policy_gates or {}).get(check_def.id)
         if gate_row is not None:
-            if not eval_def.is_muted:
-                _record_gated_violation(eval_def, result, gate_row, violations)
+            if not check_def.is_muted:
+                _record_gated_violation(check_def, result, gate_row, violations)
             continue
         # No gate row — fall back to direct config_json.action check.
-        if not eval_def.is_muted and eval_def.config.get("action") == GuardrailAction.BLOCK:
-            violations.append((eval_def, result))
+        if not check_def.is_muted and check_def.config.get("action") == GuardrailAction.BLOCK:
+            violations.append((check_def, result))
 
     if violations and raise_on_block:
         first_def, first_result = violations[0]
@@ -712,16 +712,16 @@ def evaluate_guardrails(
 
 
 def _record_gated_violation(
-    eval_def: EvalDefinition,
-    result: EvalResult,
+    check_def: CheckDefinition,
+    result: CheckResult,
     gate_row: PolicyGate,
-    violations: list[tuple[EvalDefinition, EvalResult]],
+    violations: list[tuple[CheckDefinition, CheckResult]],
 ) -> None:
     """Resolve one gate-owning violation and record the enforcement outcome."""
-    from farna.core.eval_engine.policy_gate import (
-        EvalPolicySnapshot,
-        EvalResultView,
-        EvalView,
+    from farna.core.check_engine.policy_gate import (
+        CheckPolicySnapshot,
+        CheckResultView,
+        CheckView,
         PolicyGateView,
         resolve_policy_gate,
     )
@@ -734,11 +734,11 @@ def _record_gated_violation(
         node_id=gate_row.node_id,
         action=gate_row.action,
     )
-    ev_view = EvalView(
-        id=eval_def.id,
-        organisation_id=eval_def.org_id,
-        node_id=uuid.UUID(str(eval_def.node_id)) if eval_def.node_id else None,
-        eval_type=str(eval_def.eval_type),
+    ev_view = CheckView(
+        id=check_def.id,
+        organisation_id=check_def.org_id,
+        node_id=uuid.UUID(str(check_def.node_id)) if check_def.node_id else None,
+        check_type=str(check_def.check_type),
         deleted_at=None,
     )
     # The snapshot's ``passed`` must reflect violation semantics, not the raw
@@ -746,42 +746,42 @@ def _record_gated_violation(
     # passed=True — but the resolver needs passed=False to recognise a
     # violation.  _interpret_violation already translated hit-semantics into
     # violation-semantics, so this call site is always a violation.
-    er_view = EvalResultView(id=result.id, passed=False)
-    snapshot = EvalPolicySnapshot(
+    er_view = CheckResultView(id=result.id, passed=False)
+    snapshot = CheckPolicySnapshot(
         policy_gate=pg_view,
-        eval=ev_view,
-        eval_result=er_view,
+        check=ev_view,
+        check_result=er_view,
     )
     outcome = resolve_policy_gate(snapshot)
-    _apply_gate_outcome(outcome, gate_row, eval_def, result, violations)
+    _apply_gate_outcome(outcome, gate_row, check_def, result, violations)
 
 
 def _apply_gate_outcome(
     outcome: Any,
     gate_row: Any,
-    eval_def: EvalDefinition,
-    result: EvalResult,
-    violations: list[tuple[EvalDefinition, EvalResult]],
+    check_def: CheckDefinition,
+    result: CheckResult,
+    violations: list[tuple[CheckDefinition, CheckResult]],
 ) -> None:
     """Apply one Policy Gate outcome (undefined / block / warn / continue)."""
     if outcome.result is None:
-        _handle_undefined_outcome(outcome, gate_row, eval_def)
+        _handle_undefined_outcome(outcome, gate_row, check_def)
     elif outcome.action == "block":
-        violations.append((eval_def, result))
+        violations.append((check_def, result))
     elif outcome.action == "warn":
         _log.warning(
             "guardrails.resolver_warn",
-            extra={"guardrail": eval_def.name, "detail": result.detail},
+            extra={"guardrail": check_def.name, "detail": result.detail},
         )
     # outcome.action == "continue" → no action (passing result)
 
 
-def _handle_undefined_outcome(outcome: Any, gate_row: Any, eval_def: EvalDefinition) -> None:
+def _handle_undefined_outcome(outcome: Any, gate_row: Any, check_def: CheckDefinition) -> None:
     """Fail closed on a block gate, log-and-continue otherwise (§5.2.1)."""
     if outcome.action == "block":
         # Fail closed — raise with error code in detail.
         raise GuardrailBlockedError(
-            eval_def.name,
+            check_def.name,
             f"guardrail_undefined_resolution: {outcome.error}",
         )
     # Fail open — log warning and continue.
@@ -790,12 +790,12 @@ def _handle_undefined_outcome(outcome: Any, gate_row: Any, eval_def: EvalDefinit
         extra={
             "gate_id": str(gate_row.id),
             "error_source": outcome.error,
-            "guardrail": eval_def.name,
+            "guardrail": check_def.name,
         },
     )
 
 
-def _resolve_action(eval_def: EvalDefinition) -> GuardrailAction:
+def _resolve_action(check_def: CheckDefinition) -> GuardrailAction:
     """Best-effort action resolution for mechanism-error decisions.
 
     A malformed/unknown action string resolves to OBSERVE — matching the
@@ -803,7 +803,7 @@ def _resolve_action(eval_def: EvalDefinition) -> GuardrailAction:
     treated as guarding) so a malformed row never silently becomes a block.
     """
     try:
-        return GuardrailAction(eval_def.config.get("action") or GuardrailAction.OBSERVE.value)
+        return GuardrailAction(check_def.config.get("action") or GuardrailAction.OBSERVE.value)
     except ValueError:
         return GuardrailAction.OBSERVE
 
@@ -812,7 +812,7 @@ def _resolve_action(eval_def: EvalDefinition) -> GuardrailAction:
 class BlockDecision:
     """The block decision of an interception pass (internal carrier).
 
-    ``blocked`` / ``block_message`` / ``blocking_eval_name`` travel as one
+    ``blocked`` / ``block_message`` / ``blocking_check_name`` travel as one
     named carrier instead of a positional ``(bool, str, str)`` tuple — the
     two adjacent same-typed strings are transposition-prone when unpacked
     positionally.
@@ -820,7 +820,7 @@ class BlockDecision:
 
     blocked: bool = False
     block_message: str = ""
-    blocking_eval_name: str = ""
+    blocking_check_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -836,14 +836,14 @@ class RedactionPhaseOutcome:
 class DetectionLoopOutcome:
     """Outcome of the bounded async detection loop (phase one)."""
 
-    results: list[EvalResult]
-    evaluated_defs: list[EvalDefinition]
+    results: list[CheckResult]
+    evaluated_defs: list[CheckDefinition]
     decision: BlockDecision
 
 
 def _detect_block(
-    definitions: Sequence[EvalDefinition],
-    results: Sequence[EvalResult],
+    definitions: Sequence[CheckDefinition],
+    results: Sequence[CheckResult],
 ) -> BlockDecision:
     """Determine the block decision from aligned (definitions, results).
 
@@ -851,19 +851,19 @@ def _detect_block(
     Policy Gate resolver is NOT wired here (§1/§3.3: the ingestion edge is
     a pre-run safety gate, not a per-node policy evaluation).
     """
-    for eval_def, result in zip(definitions, results, strict=True):
-        detection_type, _ = _resolve_detection(eval_def)
-        if not eval_def.is_muted and _interpret_violation(detection_type, result) and eval_def.config.get("action") == GuardrailAction.BLOCK:
+    for check_def, result in zip(definitions, results, strict=True):
+        detection_type, _ = _resolve_detection(check_def)
+        if not check_def.is_muted and _interpret_violation(detection_type, result) and check_def.config.get("action") == GuardrailAction.BLOCK:
             return BlockDecision(
                 blocked=True,
-                block_message=f"Guardrail {eval_def.name!r} blocked: {result.detail}",
-                blocking_eval_name=eval_def.name,
+                block_message=f"Guardrail {check_def.name!r} blocked: {result.detail}",
+                blocking_check_name=check_def.name,
             )
     return BlockDecision()
 
 
 def _apply_redaction_phase(
-    definitions: Sequence[EvalDefinition],
+    definitions: Sequence[CheckDefinition],
     redacted: dict[str, Any],
 ) -> RedactionPhaseOutcome:
     """Phase two — apply redaction masks to redact-action guardrails.
@@ -876,9 +876,9 @@ def _apply_redaction_phase(
     """
     entries: list[RedactionEntry] = []
     decision = BlockDecision()
-    for eval_def in definitions:
+    for check_def in definitions:
         try:
-            cfg = _validate_guardrail_definition(eval_def)
+            cfg = _validate_guardrail_definition(check_def)
         except (GuardrailConfigError, GuardrailMisroutedError, ValidationError):
             # A malformed guardrail already failed at the evaluation stage
             # (mechanism error handled by the caller: fail-closed for
@@ -887,29 +887,29 @@ def _apply_redaction_phase(
             # redaction phase for it so the caller's decided outcome stands.
             # ValidationError covers the shape-level failures (a bad
             # ``action`` value, a non-positive timeout, a malformed redaction
-            # rule) that ``GuardrailConfig.from_eval_config`` raises when the
+            # rule) that ``GuardrailConfig.from_check_config`` raises when the
             # guardrail-rule checks above pass.
             _log.warning(
                 "guardrails.redaction_phase_skip",
-                extra={"guardrail": eval_def.name},
+                extra={"guardrail": check_def.name},
             )
             continue
-        if eval_def.is_muted or cfg.action != GuardrailAction.REDACT or not cfg.redaction:
+        if check_def.is_muted or cfg.action != GuardrailAction.REDACT or not cfg.redaction:
             continue
-        detection_type, effective_config = _resolve_detection(eval_def)
-        detection_pattern = effective_config.get("pattern") if detection_type == str(EvalType.REGEX) else None
+        detection_type, effective_config = _resolve_detection(check_def)
+        detection_pattern = effective_config.get("pattern") if detection_type == str(CheckType.REGEX) else None
         try:
             redacted, batch_entries = apply_redaction_masks(
                 redacted,
                 cfg.redaction,
                 raise_on_block=True,
-                guardrail_name=eval_def.name,
+                guardrail_name=check_def.name,
                 detection_pattern=detection_pattern,
             )
             entries.extend(batch_entries)
         except GuardrailBlockedError as exc:
             if not decision.blocked:
-                decision = BlockDecision(blocked=True, block_message=str(exc), blocking_eval_name=eval_def.name)
+                decision = BlockDecision(blocked=True, block_message=str(exc), blocking_check_name=check_def.name)
         # NOTE: GuardrailRedactionMechanismError (destroy redaction failing
         # closed — unset pepper / unusable pattern) is deliberately NOT caught
         # here: it escapes the pass so the calling seam's mechanism-error
@@ -918,22 +918,22 @@ def _apply_redaction_phase(
     return RedactionPhaseOutcome(redacted=redacted, entries=entries, decision=decision)
 
 
-def _mechanism_fail_result(eval_def: EvalDefinition, reason: str) -> EvalResult:
-    """A synthetic failed eval result for a mechanism error.
+def _mechanism_fail_result(check_def: CheckDefinition, reason: str) -> CheckResult:
+    """A synthetic failed check result for a mechanism error.
 
     Never a raw payload in the detail — only descriptive text (the no-raw
     persist contract). The DTO keeps a generated run id for compatibility with
     the run-scoped evidence seam; runless intake persistence uses only its
-    ``eval_id``, ``passed``, ``score`` and ``detail`` fields.
+    ``check_id``, ``passed``, ``score`` and ``detail`` fields.
     """
-    return EvalResult(
+    return CheckResult(
         run_id=uuid.uuid4(),
-        node_id=eval_def.node_id or "",
-        eval_id=eval_def.id,
+        node_id=check_def.node_id or "",
+        check_id=check_def.id,
         passed=False,
         outcome="error",
         score=None,
-        detail=f"guardrail {eval_def.name!r} mechanism error: {reason}",
+        detail=f"guardrail {check_def.name!r} mechanism error: {reason}",
     )
 
 
@@ -942,7 +942,7 @@ def _mechanism_fail_result(eval_def: EvalDefinition, reason: str) -> EvalResult:
 # ---------------------------------------------------------------------------
 
 
-def resolve_guardrail_cap(definitions: Sequence[EvalDefinition]) -> int:
+def resolve_guardrail_cap(definitions: Sequence[CheckDefinition]) -> int:
     """Resolve the effective per-node guardrail cap (0 = feature off).
 
     The cap is org-configurable via guardrail config-as-code: every applied row
@@ -959,7 +959,7 @@ def resolve_guardrail_cap(definitions: Sequence[EvalDefinition]) -> int:
     return max(values, default=DEFAULT_MAX_GUARDRAILS_PER_NODE)
 
 
-def guardrail_cap_violation(definitions: Sequence[EvalDefinition]) -> str | None:
+def guardrail_cap_violation(definitions: Sequence[CheckDefinition]) -> str | None:
     """Return a description of the first per-node cap violation, or None.
 
     Org-level guardrails (``node_id IS NULL``) bind to EVERY node; a node-bound
@@ -982,7 +982,7 @@ def guardrail_cap_violation(definitions: Sequence[EvalDefinition]) -> str | None
     return None
 
 
-def resolve_guardrail_timeout(definitions: Sequence[EvalDefinition]) -> float:
+def resolve_guardrail_timeout(definitions: Sequence[CheckDefinition]) -> float:
     """Resolve the effective per-guardrail detection timeout (seconds).
 
     Same configurable mechanism as the cap — the maximum declared
@@ -1018,8 +1018,8 @@ def check_payload_within_budget(
 
 
 def run_guardrail_pass(
-    engine: EvalEngine,
-    definitions: Sequence[EvalDefinition],
+    engine: CheckEngine,
+    definitions: Sequence[CheckDefinition],
     payload: dict[str, Any],
 ) -> GuardrailPassResult:
     """Two-phase guardrail pass over an immutable pre-act payload (raising).
@@ -1041,7 +1041,7 @@ def run_guardrail_pass(
         detection_only=False,
     )
     if outcome.blocked:
-        raise GuardrailBlockedError(outcome.blocking_eval_name or "<guardrail>", outcome.block_message)
+        raise GuardrailBlockedError(outcome.blocking_check_name or "<guardrail>", outcome.block_message)
     return GuardrailPassResult(
         results=outcome.results,
         redactions=outcome.redactions,
@@ -1116,9 +1116,9 @@ def derive_conformance_state(
 
 
 def _assemble_outcome(
-    definitions: Sequence[EvalDefinition],
+    definitions: Sequence[CheckDefinition],
     pre_act: dict[str, Any],
-    results: list[EvalResult],
+    results: list[CheckResult],
     decision: BlockDecision,
     *,
     detection_only: bool,
@@ -1154,14 +1154,14 @@ def _assemble_outcome(
         redactions=redaction_outcome.entries,
         blocked=decision.blocked,
         block_message=decision.block_message,
-        blocking_eval_name=decision.blocking_eval_name,
+        blocking_check_name=decision.blocking_check_name,
         skipped=list(skipped),
     )
 
 
 def run_interception_pass(
-    engine: EvalEngine,
-    definitions: Sequence[EvalDefinition],
+    engine: CheckEngine,
+    definitions: Sequence[CheckDefinition],
     payload: dict[str, Any],
     *,
     detection_only: bool = False,
@@ -1203,7 +1203,7 @@ def run_interception_pass(
 
 
 def _over_budget_replay_outcome(
-    definitions: Sequence[EvalDefinition],
+    definitions: Sequence[CheckDefinition],
     payload: dict[str, Any],
     reason: str,
     skipped: Sequence[GuardrailSkip],
@@ -1224,7 +1224,7 @@ def _over_budget_replay_outcome(
 
 
 def _over_budget_enforcement_outcome(
-    definitions: Sequence[EvalDefinition],
+    definitions: Sequence[CheckDefinition],
     payload: dict[str, Any],
     reason: str,
     skipped: Sequence[GuardrailSkip],
@@ -1242,7 +1242,7 @@ def _over_budget_enforcement_outcome(
             skipped=list(skipped),
             blocked=True,
             block_message=f"guardrail mechanism error at {seam}",
-            blocking_eval_name="<payload-budget>",
+            blocking_check_name="<payload-budget>",
         )
     _log.warning("guardrails.payload_over_budget_observe", extra={"reason": reason})
     return GuardrailInterceptionOutcome(
@@ -1253,7 +1253,7 @@ def _over_budget_enforcement_outcome(
 
 
 def _payload_budget_outcome(
-    definitions: Sequence[EvalDefinition],
+    definitions: Sequence[CheckDefinition],
     payload: dict[str, Any],
     *,
     detection_only: bool,
@@ -1281,32 +1281,32 @@ def _mechanism_error_reason(exc: Exception, timeout: float) -> str:
     return f"detection error: {exc}"
 
 
-def _log_mechanism_error(eval_def: EvalDefinition, exc: Exception, timeout: float) -> str:
+def _log_mechanism_error(check_def: CheckDefinition, exc: Exception, timeout: float) -> str:
     """Log a guardrail mechanism error and return its reason string."""
     reason = _mechanism_error_reason(exc, timeout)
     _log.warning(
         "guardrails.detection_budget_exceeded",
-        extra={"guardrail": eval_def.name, "reason": reason},
+        extra={"guardrail": check_def.name, "reason": reason},
     )
     return reason
 
 
 async def _detect_with_timeout(
-    engine: EvalEngine,
+    engine: CheckEngine,
     pre_act: dict[str, Any],
-    eval_def: EvalDefinition,
+    check_def: CheckDefinition,
     timeout_seconds: float,
-) -> EvalResult:
+) -> CheckResult:
     """Run one guardrail detection in a worker thread under the hard timeout."""
     return await asyncio.wait_for(
-        asyncio.to_thread(_detect_one, engine, pre_act, eval_def),
+        asyncio.to_thread(_detect_one, engine, pre_act, check_def),
         timeout=timeout_seconds,
     )
 
 
 async def _run_detection_loop(
-    engine: EvalEngine,
-    definitions: Sequence[EvalDefinition],
+    engine: CheckEngine,
+    definitions: Sequence[CheckDefinition],
     pre_act: dict[str, Any],
     *,
     detection_only: bool,
@@ -1320,12 +1320,12 @@ async def _run_detection_loop(
     guardrail in detection-only replay mode — records an errored result so it
     stays observable (never silently dropped).
     """
-    results: list[EvalResult] = []
-    evaluated_defs: list[EvalDefinition] = []
+    results: list[CheckResult] = []
+    evaluated_defs: list[CheckDefinition] = []
     decision = BlockDecision()
-    for eval_def in definitions:
-        action = _resolve_action(eval_def)
-        guarding = not eval_def.is_muted and action in (GuardrailAction.BLOCK, GuardrailAction.REDACT)
+    for check_def in definitions:
+        action = _resolve_action(check_def)
+        guarding = not check_def.is_muted and action in (GuardrailAction.BLOCK, GuardrailAction.REDACT)
         try:
             # NOTE — known trade-off (runaway thread): ``wait_for`` only bounds
             # how long WE wait; the worker thread started by ``to_thread`` keeps
@@ -1335,7 +1335,7 @@ async def _run_detection_loop(
             # executor (one thread per guardrail per run). The 1MB payload
             # budget bounds but does not eliminate it; a future fix could run
             # detection in a cancellable process/sandbox instead.
-            result = await _detect_with_timeout(engine, pre_act, eval_def, timeout_seconds)
+            result = await _detect_with_timeout(engine, pre_act, check_def, timeout_seconds)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1344,26 +1344,26 @@ async def _run_detection_loop(
             # In detection_only mode the mechanism error is ALWAYS recorded as
             # an errored result — never dropped — so the replay keeps the
             # evidence of what happened (guardrail_summary errored bucket).
-            reason = _log_mechanism_error(eval_def, exc, timeout_seconds)
+            reason = _log_mechanism_error(check_def, exc, timeout_seconds)
             if guarding and not detection_only:
                 decision = BlockDecision(
                     blocked=True,
                     block_message=f"guardrail mechanism error at {seam}",
-                    blocking_eval_name=eval_def.name,
+                    blocking_check_name=check_def.name,
                 )
             else:
-                results.append(_mechanism_fail_result(eval_def, reason))
-                evaluated_defs.append(eval_def)
+                results.append(_mechanism_fail_result(check_def, reason))
+                evaluated_defs.append(check_def)
             continue
         results.append(result)
-        evaluated_defs.append(eval_def)
+        evaluated_defs.append(check_def)
 
     return DetectionLoopOutcome(results=results, evaluated_defs=evaluated_defs, decision=decision)
 
 
 async def run_interception_pass_async(
-    engine: EvalEngine,
-    definitions: Sequence[EvalDefinition],
+    engine: CheckEngine,
+    definitions: Sequence[CheckDefinition],
     payload: dict[str, Any],
     *,
     detection_only: bool = False,
@@ -1484,9 +1484,9 @@ def _bare_registered_capability_map(registered: dict[str, bool | None]) -> dict[
 
 
 def non_conformant_blocking_guardrails(
-    definitions: Sequence[EvalDefinition],
+    definitions: Sequence[CheckDefinition],
     registered: dict[str, bool | None],
-) -> list[tuple[EvalDefinition, ConformanceDerivation]]:
+) -> list[tuple[CheckDefinition, ConformanceDerivation]]:
     """Block-action guardrails whose conformance claim is NOT satisfied.
 
     *registered* maps a capability to True (confirmed present) / False
@@ -1502,16 +1502,16 @@ def non_conformant_blocking_guardrails(
     re-check in ``core.guardrails.conformance``.
     """
     canonical_registered = _bare_registered_capability_map(registered)
-    out: list[tuple[EvalDefinition, ConformanceDerivation]] = []
-    for eval_def in definitions:
-        if eval_def.is_muted or _resolve_action(eval_def) != GuardrailAction.BLOCK:
+    out: list[tuple[CheckDefinition, ConformanceDerivation]] = []
+    for check_def in definitions:
+        if check_def.is_muted or _resolve_action(check_def) != GuardrailAction.BLOCK:
             continue
-        required = eval_def.config.get("required_capabilities") or []
+        required = check_def.config.get("required_capabilities") or []
         if not required:
             continue
         derivation = derive_conformance_state([str(c) for c in required], canonical_registered)
         if derivation.state in ("absent", "unknown"):
-            out.append((eval_def, derivation))
+            out.append((check_def, derivation))
     return out
 
 
@@ -1681,31 +1681,31 @@ class GuardrailSummary:
             raise ValueError(f"malformed guardrail summary: {exc}") from exc
 
 
-def _is_mechanism_error_result(result: EvalResult) -> bool:
+def _is_mechanism_error_result(result: CheckResult) -> bool:
     """True when *result* is a synthetic mechanism-error row (item 7/11)."""
     return bool(result.detail) and GUARDRAIL_MECHANISM_ERROR_MARKER in result.detail
 
 
-def _result_is_violation(result: EvalResult, detection_types: Mapping[uuid.UUID, str]) -> bool:
+def _result_is_violation(result: CheckResult, detection_types: Mapping[uuid.UUID, str]) -> bool:
     """Interpret a persisted detection result as a guardrail violation.
 
-    Mirrors :func:`_interpret_violation` using the per-eval detection type so
+    Mirrors :func:`_interpret_violation` using the per-check detection type so
     the summary's passed/violated buckets match the engine semantics (regex
     ``passed=True`` = pattern matched = violation; json_schema ``passed=False``
-    = validation failed = violation). Unknown eval ids default to regex.
+    = validation failed = violation). Unknown check ids default to regex.
     """
-    detection_type = detection_types.get(result.eval_id, str(EvalType.REGEX))
+    detection_type = detection_types.get(result.check_id, str(CheckType.REGEX))
     return _interpret_violation(detection_type, result)
 
 
 def build_guardrail_summary(
     *,
     bound: int,
-    definitions: Sequence[EvalDefinition],
-    results: Sequence[EvalResult],
+    definitions: Sequence[CheckDefinition],
+    results: Sequence[CheckResult],
     redactions: Sequence[RedactionEntry] = (),
     skipped: Sequence[GuardrailSkip] = (),
-    observed_by_eval: Mapping[uuid.UUID, bool] | None = None,
+    observed_by_check: Mapping[uuid.UUID, bool] | None = None,
 ) -> GuardrailSummary:
     """Derive the per-run :class:`GuardrailSummary` snapshot at create time.
 
@@ -1720,7 +1720,7 @@ def build_guardrail_summary(
     clean = [r for r in results if not _is_mechanism_error_result(r)]
     evaluated = len(clean)
     violations = [r for r in clean if _result_is_violation(r, detection_types)]
-    observed = sum(1 for r in clean if observed_by_eval and observed_by_eval.get(r.eval_id, False))
+    observed = sum(1 for r in clean if observed_by_check and observed_by_check.get(r.check_id, False))
     skipped_count = len(skipped)
     errored = max(0, bound - evaluated - skipped_count)
     redacted = sum(1 for e in redactions if e.applied)
@@ -1738,21 +1738,21 @@ def build_guardrail_summary(
     )
 
 
-def guardrail_pattern_hash(definitions: Sequence[EvalDefinition], eval_id: uuid.UUID) -> str:
+def guardrail_pattern_hash(definitions: Sequence[CheckDefinition], check_id: uuid.UUID) -> str:
     """Short deterministic hash of a guardrail's detection declaration.
 
     Identifies a pattern in logs without embedding the (potentially long)
     author-supplied regex/schema — the per-pattern fired-signature regression
     key (item 11, 4c).
     """
-    for eval_def in definitions:
-        if eval_def.id != eval_id:
+    for check_def in definitions:
+        if check_def.id != check_id:
             continue
-        _, effective_config = _resolve_detection(eval_def)
+        _, effective_config = _resolve_detection(check_def)
         try:
             payload = json.dumps(effective_config, sort_keys=True, default=str)
         except (TypeError, ValueError):
-            payload = str(eval_id)
+            payload = str(check_id)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
     return ""
 
@@ -1761,8 +1761,8 @@ def log_guardrail_fired_signatures(
     *,
     org_id: uuid.UUID,
     run_id: uuid.UUID,
-    definitions: Sequence[EvalDefinition],
-    results: Sequence[EvalResult],
+    definitions: Sequence[CheckDefinition],
+    results: Sequence[CheckResult],
 ) -> None:
     """Emit one ``guardrails.fired_signature`` log line per clean detection.
 
@@ -1781,8 +1781,8 @@ def log_guardrail_fired_signatures(
             extra={
                 "org_id": str(org_id),
                 "run_id": str(run_id),
-                "guardrail": names.get(result.eval_id, ""),
-                "pattern_hash": guardrail_pattern_hash(definitions, result.eval_id),
+                "guardrail": names.get(result.check_id, ""),
+                "pattern_hash": guardrail_pattern_hash(definitions, result.check_id),
                 "fired": _result_is_violation(result, detection_types),
             },
         )
@@ -1828,8 +1828,8 @@ def _coerce_is_muted(value: Any) -> bool:
 def serialize_guardrail_pin(db_row: Any) -> dict[str, Any]:
     """Serialize a DB guardrail row into a snapshot pin.
 
-    Accepts either a legacy ``eval_definitions`` row or a new ``evals`` row.
-    The ``evals`` model lacks a ``failure_behaviour`` column — guardrails
+    Accepts either a legacy ``check_definitions`` row or a new ``checks`` row.
+    The ``checks`` model lacks a ``failure_behaviour`` column — guardrails
     default to ``"warn"``.
 
     Item 10: the pipeline snapshot pins the guardrail set so a replay evaluates
@@ -1842,7 +1842,7 @@ def serialize_guardrail_pin(db_row: Any) -> dict[str, Any]:
         "pipeline_id": str(db_row.pipeline_id),
         "node_id": str(db_row.node_id) if db_row.node_id else None,
         "name": db_row.name,
-        "eval_type": db_row.eval_type,
+        "check_type": db_row.check_type,
         "config_json": dict(db_row.config_json or {}),
         "failure_behaviour": getattr(db_row, "failure_behaviour", None) or "warn",
         "pass_threshold": str(db_row.pass_threshold) if db_row.pass_threshold is not None else None,
@@ -1872,8 +1872,8 @@ def fingerprint_guardrail_pins(pins: Sequence[Mapping[str, Any]] | None) -> str 
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def to_engine_definition_from_pin(entry: dict[str, Any]) -> EvalDefinition:
-    """Build an engine ``EvalDefinition`` DTO from a snapshot pin entry.
+def to_engine_definition_from_pin(entry: dict[str, Any]) -> CheckDefinition:
+    """Build an engine ``CheckDefinition`` DTO from a snapshot pin entry.
 
     The pin carries the ORIGINAL (snapshot-time) config — a replay must not
     silently pick up live-row edits to the same guardrail.
@@ -1881,13 +1881,13 @@ def to_engine_definition_from_pin(entry: dict[str, Any]) -> EvalDefinition:
     config: dict[str, Any] = entry.get("config_json") or {}
     if not isinstance(config, dict):
         config = {}
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.UUID(str(entry["id"])),
         org_id=uuid.UUID(str(entry["org_id"])),
         pipeline_id=uuid.UUID(str(entry["pipeline_id"])) if entry.get("pipeline_id") else None,
         node_id=str(entry["node_id"]) if entry.get("node_id") else None,
         name=str(entry["name"]),
-        eval_type=EvalType(str(entry["eval_type"])),
+        check_type=CheckType(str(entry["check_type"])),
         config=config,
         failure_behaviour=str(entry.get("failure_behaviour") or "warn"),
         pass_threshold=float(entry["pass_threshold"]) if entry.get("pass_threshold") else None,
@@ -1896,26 +1896,26 @@ def to_engine_definition_from_pin(entry: dict[str, Any]) -> EvalDefinition:
     )
 
 
-def to_engine_definition(db_row: Any) -> EvalDefinition:
-    """Build an engine ``EvalDefinition`` DTO from a DB row.
+def to_engine_definition(db_row: Any) -> CheckDefinition:
+    """Build an engine ``CheckDefinition`` DTO from a DB row.
 
-    Accepts either a legacy ``eval_definitions`` row or a new ``evals`` row.
-    The ``evals`` model lacks a ``failure_behaviour`` column — guardrails
+    Accepts either a legacy ``check_definitions`` row or a new ``checks`` row.
+    The ``checks`` model lacks a ``failure_behaviour`` column — guardrails
     default to ``"warn"`` (the action is driven by ``config_json.action``).
-    Non-guardrail evals with a ``PolicyGate`` should already have
+    Non-guardrail checks with a ``PolicyGate`` should already have
     ``failure_behaviour`` set by the caller (response mapping layer).
 
     The interception seam runs inside ``db.crud.run.create_run``; this keeps
     the mapping localised so the DB layer never reaches into the engine's
     internals.
     """
-    return EvalDefinition(
+    return CheckDefinition(
         id=db_row.id,
         org_id=db_row.organisation_id,
         pipeline_id=db_row.pipeline_id,
         node_id=str(db_row.node_id) if db_row.node_id else None,
         name=db_row.name,
-        eval_type=EvalType(db_row.eval_type),
+        check_type=CheckType(db_row.check_type),
         config=dict(db_row.config_json or {}),
         failure_behaviour=getattr(db_row, "failure_behaviour", None) or "warn",
         pass_threshold=float(db_row.pass_threshold) if db_row.pass_threshold is not None else None,

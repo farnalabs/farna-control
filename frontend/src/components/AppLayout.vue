@@ -49,7 +49,6 @@
           />
         </div>
         <DemoBanner />
-        <OnboardingBanner />
         <FirstRunWizardModal />
         <div class="px-6">
           <ProductAnalyticsConsentPrompt />
@@ -148,7 +147,6 @@ import Breadcrumb from "./Breadcrumb.vue";
 import AssistantPanel from "./assistant/AssistantPanel.vue";
 import AppSidebar from "./AppSidebar.vue";
 import { applyPrimeVueTokenBridge } from "../lib/primevue-theme";
-import OnboardingBanner from "./onboarding/OnboardingBanner.vue";
 import FirstRunWizardModal from "./onboarding/FirstRunWizardModal.vue";
 import DbCapacityBanner from "./DbCapacityBanner.vue";
 import DemoBanner from "./DemoBanner.vue";

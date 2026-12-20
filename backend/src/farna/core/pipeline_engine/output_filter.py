@@ -1,6 +1,6 @@
 """Output filter — re-filter LLM output for injection before connector writes.
 
-Defence-in-depth: the output should already be safe from earlier eval stages,
+Defence-in-depth: the output should already be safe from earlier check stages,
 but we verify once more before external write operations.
 """
 
@@ -24,6 +24,8 @@ _SYSTEM_PROMPT_OVERRIDE = re.compile(
 
 _SUSPICIOUS_EXECUTION = re.compile(
     r"(?i)\b("
+    # ``eval`` here is the Python builtin used as a prompt-injection signal,
+    # NOT the check entity - it must keep its original spelling.
     r"eval\s*\("
     r"|exec\s*\("
     r"|os\.system\s*\("

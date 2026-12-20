@@ -140,7 +140,7 @@ backend/src/farna/core/error_tracking/forwarders/loki.py	2
 backend/src/farna/core/error_tracking/forwarders/opsgenie.py	2
 backend/src/farna/core/error_tracking/forwarders/pagerduty.py	2
 backend/src/farna/core/error_tracking/metrics.py	8
-backend/src/farna/core/eval_engine/typed_judge/legacy.py	2
+backend/src/farna/core/check_engine/typed_judge/legacy.py	2
 backend/src/farna/core/events/listeners.py	2
 backend/src/farna/core/events/notification_events.py	1
 backend/src/farna/core/events/redis_broker.py	1
@@ -168,7 +168,7 @@ backend/src/farna/core/pipeline_engine/__init__.py	3
 backend/src/farna/core/pipeline_engine/classify.py	1
 backend/src/farna/core/pipeline_engine/decorator.py	1
 backend/src/farna/core/pipeline_engine/egress.py	7
-backend/src/farna/core/pipeline_engine/eval_persist_order.py	4
+backend/src/farna/core/pipeline_engine/check_persist_order.py	4
 backend/src/farna/core/pipeline_engine/evidence.py	6
 backend/src/farna/core/pipeline_engine/executor.py	3
 backend/src/farna/core/pipeline_engine/executor_parts/admission.py	1
@@ -775,7 +775,7 @@ frontend/src/__tests__/DashboardView-branches.spec.ts	4
 frontend/src/__tests__/DashboardView.spec.ts	5
 frontend/src/__tests__/DeterminationView.spec.ts	1
 frontend/src/__tests__/ErrorAlert.spec.ts	1
-frontend/src/__tests__/EvalEditorViewTypedJudge.spec.ts	5
+frontend/src/__tests__/CheckEditorViewTypedJudge.spec.ts	5
 frontend/src/__tests__/EvidenceView.spec.ts	1
 frontend/src/__tests__/LibraryPrimitiveCard.spec.ts	7
 frontend/src/__tests__/LibraryView.spec.ts	2
@@ -837,7 +837,7 @@ frontend/src/components/SidebarFull.vue	1
 frontend/src/components/SidebarRail.vue	1
 frontend/src/components/determination/comparisonPresentation.ts	1
 frontend/src/components/determination/rerunPresentation.ts	1
-frontend/src/components/eval/typedJudge.ts	1
+frontend/src/components/check/typedJudge.ts	1
 frontend/src/components/library/LibraryPrimitiveCard.vue	3
 frontend/src/components/lifecycle-map/LifecycleMapRenderer.vue	3
 frontend/src/components/onboarding/OnboardingBanner.vue	1

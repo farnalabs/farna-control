@@ -53,7 +53,7 @@ routes:
         name: dashboard
         breadcrumb: Dashboard
         parent:
-        product_map: [feat-dashboard]
+        product_map: [feat-dashboard, feat-onboarding]
         sidebar_group:
         sidebar_order: 0
         sidebar_pinned: true
@@ -110,18 +110,6 @@ routes:
         <<: *community
         deprecated: false
         exact: true
-
-    /onboarding:
-        name: onboarding
-        breadcrumb: Onboarding
-        parent: /
-        product_map: [feat-onboarding]
-        sidebar_group:
-        sidebar_order:
-        type: form_page
-        exact: true
-        <<: *community
-        deprecated: false
 
     /library/:id/create-pipeline:
         name: library-pipeline-wizard
@@ -348,12 +336,12 @@ routes:
         <<: *community
         deprecated: false
 
-    /evals:
-        name: evals-list
-        breadcrumb: Evals
+    /checks:
+        name: checks-list
+        breadcrumb: Checks
         parent: /
-        product_map: [feat-evals]
-        required_permissions: [eval.list]
+        product_map: [feat-checks]
+        required_permissions: [check.list]
         sidebar_group: controls
         sidebar_order: 30
         type: list_page
@@ -361,31 +349,31 @@ routes:
         deprecated: false
         exact: true
 
-    /evals/editor:
-        name: eval-editor
-        breadcrumb: Eval Editor
-        parent: /evals
-        product_map: [feat-evals]
-        # FAR-2609: the editor is a WRITE surface. `eval.list` resolves to viewer
+    /checks/editor:
+        name: check-editor
+        breadcrumb: Check Editor
+        parent: /checks
+        product_map: [feat-checks]
+        # FAR-2609: the editor is a WRITE surface. `check.list` resolves to viewer
         # and the router admits on ANY of these, so listing it here let a viewer
-        # open the form and 403 on save. The eval-definition writers the form
-        # calls (POST /api/v1/evals, PUT /api/v1/evals/{eval_id}) both require an
-        # `eval.definition.create` / `eval.definition.update` dependency, which
-        # resolve to operator; `eval.definition.delete` is deliberately NOT listed
-        # because DELETE eval definitions additionally enforces admin in-body.
-        required_permissions: [eval.definition.create, eval.definition.update]
+        # open the form and 403 on save. The check-definition writers the form
+        # calls (POST /api/v1/checks, PUT /api/v1/checks/{check_id}) both require an
+        # `check.definition.create` / `check.definition.update` dependency, which
+        # resolve to operator; `check.definition.delete` is deliberately NOT listed
+        # because DELETE check definitions additionally enforces admin in-body.
+        required_permissions: [check.definition.create, check.definition.update]
         sidebar_group:
         sidebar_order:
         type: form_page
         <<: *community
         deprecated: false
 
-    /evals/proposals:
-        name: eval-proposals-queue
-        breadcrumb: Eval Proposals
-        parent: /evals
-        product_map: [feat-evals]
-        # The queue LIST is `feedback.list` (viewer floor) - reading which eval
+    /checks/proposals:
+        name: check-proposals-queue
+        breadcrumb: Check Proposals
+        parent: /checks
+        product_map: [feat-checks]
+        # The queue LIST is `feedback.list` (viewer floor) - reading which check
         # gaps were detected is genuinely useful to a viewer/auditor, so the
         # route admits exactly the readers the endpoint admits. Acting is
         # narrower: publish enforces `feedback.review` AND `gate.create`,
@@ -1305,7 +1293,7 @@ elements:
       - testid: dashboard-stats-card-idle
         type: element
         dynamic_testid: false
-      - testid: dashboard-eval-rate
+      - testid: dashboard-check-rate
         type: link
         dynamic_testid: false
       - testid: dashboard-token-spend
@@ -1374,21 +1362,6 @@ elements:
       - testid: stat-no-baseline
         type: element
         dynamic_testid: false
-      - testid: onboarding-banner-trigger
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-banner-checklist
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-skip-action
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-dismiss
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-seed-examples
-        type: button
-        dynamic_testid: false
       - testid: spotlight-overlay
         type: element
         dynamic_testid: false
@@ -1440,10 +1413,10 @@ elements:
       - testid: first-run-wizard-error-announcer
         type: element
         dynamic_testid: false
-      - testid: first-run-wizard-eval
+      - testid: first-run-wizard-check
         type: element
         dynamic_testid: false
-      - testid: first-run-wizard-eval-retry
+      - testid: first-run-wizard-check-retry
         type: button
         dynamic_testid: false
       - testid: first-run-wizard-evidence-export
@@ -1774,13 +1747,13 @@ elements:
       - testid: system-map-discovery-backend
         type: select
         dynamic_testid: false
-      - testid: system-map-discovery-eval
+      - testid: system-map-discovery-check
         type: select
         dynamic_testid: false
       - testid: system-map-discovery-provenance
         type: element
         dynamic_testid: false
-      - testid: system-map-discovery-eval-blocked
+      - testid: system-map-discovery-check-blocked
         type: element
         dynamic_testid: false
       - testid: system-map-discovery-request-loading
@@ -4661,207 +4634,207 @@ elements:
       - testid: envprofile-form-cancel
         type: button
         dynamic_testid: false
-    /evals:
+    /checks:
       - testid: page-header-right
         type: element
         dynamic_testid: false
-      - testid: evals-list-new
+      - testid: checks-list-new
         type: button
         dynamic_testid: false
-      - testid: evals-list-loading
+      - testid: checks-list-loading
         type: element
         dynamic_testid: false
-      - testid: evals-list-empty
+      - testid: checks-list-empty
         type: element
         dynamic_testid: false
-      - testid: evals-list-empty-cta
+      - testid: checks-list-empty-cta
         type: button
         dynamic_testid: false
-      - testid: evals-list-filtered-empty
+      - testid: checks-list-filtered-empty
         type: element
         dynamic_testid: false
-      - testid: evals-list-reset
+      - testid: checks-list-reset
         type: button
         dynamic_testid: false
-      - testid: evals-list-row
+      - testid: checks-list-row
         type: element
         dynamic_testid: false
-      - testid: evals-list-count
+      - testid: checks-list-count
         type: element
         dynamic_testid: false
-      - testid: evals-list-previous-page
+      - testid: checks-list-previous-page
         type: button
         dynamic_testid: false
-      - testid: evals-list-page-indicator
+      - testid: checks-list-page-indicator
         type: element
         dynamic_testid: false
-      - testid: evals-list-next-page
+      - testid: checks-list-next-page
         type: button
         dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
-    /evals/editor:
-      - testid: eval-editor-pipeline
+    /checks/editor:
+      - testid: check-editor-pipeline
         type: select
         dynamic_testid: false
-      - testid: eval-editor-node
+      - testid: check-editor-node
         type: select
         dynamic_testid: false
-      - testid: eval-editor-name
+      - testid: check-editor-name
         type: input
         dynamic_testid: false
-      - testid: eval-editor-eval-type
+      - testid: check-editor-check-type
         type: select
         dynamic_testid: false
-      - testid: eval-editor-config
+      - testid: check-editor-config
         type: textarea
         dynamic_testid: false
-      - testid: eval-editor-judging
+      - testid: check-editor-judging
         type: element
         dynamic_testid: false
-      - testid: eval-editor-deterministic-type
+      - testid: check-editor-deterministic-type
         type: select
         dynamic_testid: false
-      - testid: eval-editor-backing-kind
+      - testid: check-editor-backing-kind
         type: select
         dynamic_testid: false
-      - testid: eval-editor-backing-model
+      - testid: check-editor-backing-model
         type: select
         dynamic_testid: false
-      - testid: eval-editor-backing-vendor
+      - testid: check-editor-backing-vendor
         type: input
         dynamic_testid: false
-      - testid: eval-editor-backing-model-class
+      - testid: check-editor-backing-model-class
         type: input
         dynamic_testid: false
-      - testid: eval-editor-backing-preview
+      - testid: check-editor-backing-preview
         type: element
         dynamic_testid: false
-      - testid: eval-editor-verdict-kind
+      - testid: check-editor-verdict-kind
         type: select
         dynamic_testid: false
-      - testid: eval-editor-derivation-warning
+      - testid: check-editor-derivation-warning
         type: element
         dynamic_testid: false
-      - testid: eval-editor-field
+      - testid: check-editor-field
         type: input
         dynamic_testid: false
-      - testid: eval-editor-judge-whole-output
+      - testid: check-editor-judge-whole-output
         type: input
         dynamic_testid: false
-      - testid: eval-editor-context-fields
+      - testid: check-editor-context-fields
         type: input
         dynamic_testid: false
-      - testid: eval-editor-question-add
+      - testid: check-editor-question-add
         type: button
         dynamic_testid: false
-      - testid: eval-editor-question
+      - testid: check-editor-question
         type: element
         dynamic_testid: false
-      - testid: eval-editor-question-remove
+      - testid: check-editor-question-remove
         type: button
         dynamic_testid: false
-      - testid: eval-editor-question-id
+      - testid: check-editor-question-id
         type: input
         dynamic_testid: false
-      - testid: eval-editor-question-type
+      - testid: check-editor-question-type
         type: select
         dynamic_testid: false
-      - testid: eval-editor-question-instructions
+      - testid: check-editor-question-instructions
         type: textarea
         dynamic_testid: false
-      - testid: eval-editor-question-criteria
+      - testid: check-editor-question-criteria
         type: textarea
         dynamic_testid: false
-      - testid: eval-editor-question-weight
+      - testid: check-editor-question-weight
         type: input
         dynamic_testid: false
-      - testid: eval-editor-question-min-confidence
+      - testid: check-editor-question-min-confidence
         type: input
         dynamic_testid: false
-      - testid: eval-editor-question-required
+      - testid: check-editor-question-required
         type: input
         dynamic_testid: false
-      - testid: eval-editor-question-add-option
+      - testid: check-editor-question-add-option
         type: button
         dynamic_testid: false
-      - testid: eval-editor-question-option-key
+      - testid: check-editor-question-option-key
         type: input
         dynamic_testid: false
-      - testid: eval-editor-question-option-description
+      - testid: check-editor-question-option-description
         type: input
         dynamic_testid: false
-      - testid: eval-editor-question-option-passing
+      - testid: check-editor-question-option-passing
         type: input
         dynamic_testid: false
-      - testid: eval-editor-question-option-score
+      - testid: check-editor-question-option-score
         type: input
         dynamic_testid: false
-      - testid: eval-editor-question-remove-option
+      - testid: check-editor-question-remove-option
         type: button
         dynamic_testid: false
-      - testid: eval-editor-question-add-level
+      - testid: check-editor-question-add-level
         type: button
         dynamic_testid: false
-      - testid: eval-editor-question-level-score
+      - testid: check-editor-question-level-score
         type: input
         dynamic_testid: false
-      - testid: eval-editor-question-level-description
+      - testid: check-editor-question-level-description
         type: input
         dynamic_testid: false
-      - testid: eval-editor-question-remove-level
+      - testid: check-editor-question-remove-level
         type: button
         dynamic_testid: false
-      - testid: eval-editor-question-pass-from
+      - testid: check-editor-question-pass-from
         type: input
         dynamic_testid: false
-      - testid: eval-editor-pass-rule-threshold
+      - testid: check-editor-pass-rule-threshold
         type: input
         dynamic_testid: false
-      - testid: eval-editor-timeout-question
+      - testid: check-editor-timeout-question
         type: input
         dynamic_testid: false
-      - testid: eval-editor-timeout-definition
+      - testid: check-editor-timeout-definition
         type: input
         dynamic_testid: false
-      - testid: eval-editor-client-errors
+      - testid: check-editor-client-errors
         type: element
         dynamic_testid: false
-      - testid: eval-editor-server-error
+      - testid: check-editor-server-error
         type: element
         dynamic_testid: false
-      - testid: eval-editor-legacy-notice
+      - testid: check-editor-legacy-notice
         type: element
         dynamic_testid: false
-      - testid: eval-editor-migrate-legacy
+      - testid: check-editor-migrate-legacy
         type: button
         dynamic_testid: false
-      - testid: eval-editor-judge-display
+      - testid: check-editor-judge-display
         type: element
         dynamic_testid: false
-      - testid: eval-editor-pass-threshold
+      - testid: check-editor-pass-threshold
         type: input
         dynamic_testid: false
-      - testid: eval-editor-save
+      - testid: check-editor-save
         type: button
         dynamic_testid: false
-      - testid: eval-editor-cancel
+      - testid: check-editor-cancel
         type: button
         dynamic_testid: false
-      - testid: eval-editor-edit
+      - testid: check-editor-edit
         type: button
         dynamic_testid: false
-      - testid: eval-editor-delete
+      - testid: check-editor-delete
         type: button
         dynamic_testid: false
-      - testid: eval-editor-confirm-delete
+      - testid: check-editor-confirm-delete
         type: button
         dynamic_testid: false
-      - testid: eval-editor-cancel-delete
+      - testid: check-editor-cancel-delete
         type: button
         dynamic_testid: false
-      - testid: eval-editor-loading-skeleton
+      - testid: check-editor-loading-skeleton
         type: element
         dynamic_testid: false
       - testid: policy-gate-heading
@@ -4921,10 +4894,10 @@ elements:
       - testid: lock-icon
         type: element
         dynamic_testid: false
-      - testid: eval-editor-pipeline-link-notice
+      - testid: check-editor-pipeline-link-notice
         type: element
         dynamic_testid: false
-    /evals/proposals:
+    /checks/proposals:
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -4943,7 +4916,7 @@ elements:
       - testid: publish-name
         type: input
         dynamic_testid: false
-      - testid: publish-eval-type
+      - testid: publish-check-type
         type: select
         dynamic_testid: false
       - testid: publish-config
@@ -5280,185 +5253,6 @@ elements:
         dynamic_testid: false
       - testid: oauth-consent-decline
         type: button
-        dynamic_testid: false
-    /onboarding:
-      - testid: onboarding-wizard-create-connector
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-connector-card
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-resource-type
-        type: input
-        dynamic_testid: false
-      - testid: onboarding-wizard-sample-query
-        type: textarea
-        dynamic_testid: false
-      - testid: onboarding-wizard-infer-schema
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-schema-name
-        type: input
-        dynamic_testid: false
-      - testid: onboarding-wizard-schema-description
-        type: input
-        dynamic_testid: false
-      - testid: onboarding-wizard-confirm-save-schema
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-library-search
-        type: input
-        dynamic_testid: false
-      - testid: onboarding-wizard-library-type-filter
-        type: select
-        dynamic_testid: false
-      - testid: onboarding-wizard-library-item
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-pipeline-name
-        type: input
-        dynamic_testid: false
-      - testid: onboarding-wizard-pipeline-description
-        type: textarea
-        dynamic_testid: false
-      - testid: onboarding-wizard-create-pipeline
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-run-pipeline-now
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-go-to-dashboard
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-run-empty-warning
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-view-runs
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-next
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-previous
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-skip-to-end
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-telemetry-enable
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-telemetry-skip
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-telemetry-forbidden
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-telemetry-status
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-telemetry-saved
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-start-first-run
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-needs-backend
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-add-backend
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-full-setup
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-running
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-handoff
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-open-run
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-result
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-status
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-usage
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-gate
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-output
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-view-run
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-add-bundle
-        type: button
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-dashboard
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-outcome-title
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-blocked
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-spec
-        type: textarea
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-start
-        type: button
-        dynamic_testid: false
-      # FAR-2885: the terminal first-run evidence set gains the run's audit line
-      # and eval result, plus the link to the public walkthrough it mirrors.
-      - testid: onboarding-wizard-first-run-audit
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-eval
-        type: element
-        dynamic_testid: false
-      - testid: onboarding-wizard-first-run-walkthrough
-        type: link
-        dynamic_testid: false
-      # FAR-2973: the install-time review tier -> backend mapping step, plus the
-      # fix link the readiness panel offers when a tier is left unbound.
-      - testid: onboarding-wizard-complete-tier-mapping
-        type: link
-        dynamic_testid: false
-      - testid: onboarding-wizard-done-complete-tier-mapping
-        type: link
-        dynamic_testid: false
-      - testid: tier-backend-mapping
-        type: element
-        dynamic_testid: false
-      - testid: tier-backend-mapping-no-backends
-        type: element
-        dynamic_testid: false
-      - testid: tier-backend-mapping-add-backend
-        type: link
-        dynamic_testid: false
-      - testid: tier-backend-mapping-light
-        type: select
-        dynamic_testid: false
-      - testid: tier-backend-mapping-standard
-        type: select
-        dynamic_testid: false
-      - testid: tier-backend-mapping-deep
-        type: select
-        dynamic_testid: false
-      - testid: tier-backend-mapping-unbound-live
-        type: element
-        dynamic_testid: false
-      - testid: tier-backend-mapping-unbound
-        type: element
         dynamic_testid: false
     /pipelines:
       - testid: pipeline-list-move-error
@@ -6000,7 +5794,7 @@ elements:
       - testid: pipeline-edge-semantic-hitl
         type: element
         dynamic_testid: false
-      - testid: pipeline-edge-semantic-eval
+      - testid: pipeline-edge-semantic-check
         type: element
         dynamic_testid: false
       - testid: pipeline-editor-capability-scope
@@ -6327,7 +6121,7 @@ elements:
       - testid: copy-wizard-scope-selected
         type: input
         dynamic_testid: false
-      - testid: copy-wizard-keep-evals
+      - testid: copy-wizard-keep-checks
         type: input
         dynamic_testid: false
       - testid: copy-wizard-keep-triggers
@@ -8049,7 +7843,7 @@ elements:
       - testid: variant-builder-name
         type: input
         dynamic_testid: false
-      - testid: variant-builder-degraded-evals
+      - testid: variant-builder-degraded-checks
         type: checkbox
         dynamic_testid: false
       - testid: variant-builder-cancel-build
@@ -8457,7 +8251,7 @@ features:
             # Cost components + formula engine (ADR 019)
             - "[x] Cost-component CRUD lives under /api/v1/admin/costs/components (list / create / update / delete) with an org-level component cap and 409 on a duplicate name"
             - "[x] Component authoring is cross-field validated: self_reported components require a null formula, calculated components require a formula, a rate component requires a source or a registered rate fallback (only e2b_rate), and reserved component names / report keys are rejected (test_cost_components_crud.py)"
-            - "[x] The cost formula engine is a hand-rolled tokenizer + recursive-descent parser supporting only + - * /, unary minus and parentheses over a whitelisted identifier registry — no eval; unknown identifiers, division by zero, nesting-depth / length cap breaches and attack strings are rejected (ADR 019, test_cost_formula.py)"
+            - "[x] The cost formula engine is a hand-rolled tokenizer + recursive-descent parser supporting only + - * /, unary minus and parentheses over a whitelisted identifier registry — no check; unknown identifiers, division by zero, nesting-depth / length cap breaches and attack strings are rejected (ADR 019, test_cost_formula.py)"
 
             # Scheduled cost reports
             - "[x] Scheduled cost reports (/reports) are create/list/delete: a report is created (201) with period daily|weekly|monthly, group_by team|org, format csv|json, at least one recipient and a one_time/recurring schedule; missing recipients or an unsupported grouping is 422; delete is 204 and a missing report is 404"
@@ -8471,10 +8265,10 @@ features:
         description: Delivery governance dashboard, metrics overview, and trend series
         status: covered
         behaviours:
-            - "[x] The dashboard renders token spend, eval rate, and run activity widgets"
+            - "[x] The dashboard renders token spend, check rate, and run activity widgets"
             - "[x] Dashboard metrics are scoped to the caller's organisation with per-team breakdown"
-            - "[x] The rolling-window timespan toggle (24h/3d/7d/30d/90d + All time, default 3d, persisted in localStorage — FAR-92/FAR-115) scopes the stat cards to the selected window with per-metric trend arrows comparing it to the immediately-preceding equal-length window, value+arrow from the same source (run_daily_facts for counts/status/tokens/success/duration, the org-level org_daily_run_counts ledger row team_id IS NULL for spend, eval_results for pass rate); delta_pct is null with no prior baseline; when the analytics_page flag is off the toggle is hidden and GET /dashboard/summary keeps the legacy all-time shape (days ignored, no period block) with the summary cache keyed dashboard:summary:{org_id}:{days}:{flag} (backend/src/farna/api/routes/dashboard.py, frontend/src/views/DashboardView.vue)"
-            - "[x] The dashboard System Overview follows the selected time window, can be collapsed with its state persisted in localStorage, defaults COLLAPSED while no system map has been published (an initial loading, error or entitlement answer never collapses it, and once settled empty it stays collapsed across a refetch — a window change does not pop it open — while an explicit user collapse/expand choice persists and always wins the default), and replaces entirely unobserved node grids with an explicit empty state; Team Breakdown includes completed runs and shows eval pass rate only when eval observations exist (frontend/src/views/DashboardView.vue, frontend/src/components/dashboard/DashboardSystemOverview.vue)"
+            - "[x] The rolling-window timespan toggle (24h/3d/7d/30d/90d + All time, default 3d, persisted in localStorage — FAR-92/FAR-115) scopes the stat cards to the selected window with per-metric trend arrows comparing it to the immediately-preceding equal-length window, value+arrow from the same source (run_daily_facts for counts/status/tokens/success/duration, the org-level org_daily_run_counts ledger row team_id IS NULL for spend, check_results for pass rate); delta_pct is null with no prior baseline; when the analytics_page flag is off the toggle is hidden and GET /dashboard/summary keeps the legacy all-time shape (days ignored, no period block) with the summary cache keyed dashboard:summary:{org_id}:{days}:{flag} (backend/src/farna/api/routes/dashboard.py, frontend/src/views/DashboardView.vue)"
+            - "[x] The dashboard System Overview follows the selected time window, can be collapsed with its state persisted in localStorage, defaults COLLAPSED while no system map has been published (an initial loading, error or entitlement answer never collapses it, and once settled empty it stays collapsed across a refetch — a window change does not pop it open — while an explicit user collapse/expand choice persists and always wins the default), and replaces entirely unobserved node grids with an explicit empty state; Team Breakdown includes completed runs and shows check pass rate only when check observations exist (frontend/src/views/DashboardView.vue, frontend/src/components/dashboard/DashboardSystemOverview.vue)"
     feat-evidence:
         description: Evidence dashboard with a server-side field-level redaction boundary
         status: covered
@@ -8555,28 +8349,28 @@ features:
             - "[x] A profile carries a provider wall-clock capability (FAR-1359): max_node_seconds (default 3300, wire-bounded 60..604800) is persisted on the profile (migration 0338) and exposed read-only in the create/edit form (envprofile-form-max-node-seconds); the GraphValidator refuses a profile whose capability exceeds the run transport ceiling (ENV_PROFILE_WALL_CLOCK_EXCEEDS_RUN_CEILING) and refuses any sandbox_agent node whose timeout_seconds exceeds min(profile.max_node_seconds, saq_run_timeout) (SANDBOX_TIMEOUT_EXCEEDS_PROFILE_CAP), so a save can never bind a node budget the environment cannot honour; at dispatch the same effective cap is re-validated by validate_e2b_dispatch_timeout, replacing the E2B 3300-second provisioning default, while an unbound pipeline keeps that E2B default; a non-integer timeout_seconds still raises the existing SANDBOX_TIMEOUT_INVALID issue and is never compared against the cap (backend/src/farna/api/routes/environment_profiles.py, backend/src/farna/core/graph_validator/__init__.py, backend/src/farna/core/pipeline_engine/node_runner.py, backend/src/farna/core/bundled_runner/runner_dispatch.py, backend/src/farna/db/models/environment_profile.py, backend/src/farna/db/migrations/versions/0338_environment_profile_max_node_seconds.py, frontend/src/views/environment-profiles/EnvironmentProfileForm.vue; backend/tests/unit/graph_validator/test_environment_capabilities.py, backend/tests/unit/core/bundled_runner/test_dispatch_route.py, frontend/src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts)"
             # BYO agent image path + digest-pinning UX (FAR-1779, ADR 059)
             - "[x] The environment-profile form makes the BYO agent-image path discoverable and presents digest pinning as advice, never enforcement (FAR-1779, ADR 059 §4): the Image Reference field carries persistent helper copy that names the path — runner_docker and Kubernetes profiles run the given container image; on an E2B profile the Runners-page Test Connection provisions a sandbox from the profile's image reference, while real pipeline runs take the E2B template from each sandbox_agent node in the pipeline editor; and the process the agent runs is set per sandbox_agent node (its agent commands list); a FULLY valid digest-pinned ref — name[@tag]@<algorithm>:<lowercase hex>, where the algorithm is one the Docker daemon registers (sha256 with 64 hex, sha384 with 96, sha512 with 128; an unsupported algorithm such as md5 or blake3 is rejected, not pinned) (Docker's reference grammar: a registry host — a mixed-case domain, an IPv6 address in brackets with an optional port, or a non-lowercase first component, which Docker's `splitDockerDomain` reads as a domain-name — followed by lowercase repository path components no more than 255 characters in total, each with a single `.` or `_`, a double `__`, or one-or-more `-` separators, multi-level namespace, optional mixed-case tag, no whitespace) is visibly acknowledged as pinned/immutable (role=status); a valid ref that is not digest-pinned (a mutable tag, or no tag — an implicit :latest) shows a NON-BLOCKING role=status warning advising a digest pin and the save is never blocked; a non-empty ref that is not a valid Docker reference (uppercase repository path component or digest hex, an unsupported digest algorithm such as `md5`, a repository path over 255 characters, embedded space, otherwise malformed) shows its own accurate `invalid` role=status message instead of the mutable-tag advice (never pinned, and never telling the operator to do what they already tried); and the release placeholder digest is excluded from pinned and shown as its own `placeholder` unresolvable state (no green assurance on an image that cannot be pulled); the digest classification applies only to container-image providers (runner_docker, kubernetes) so an E2B template ID is never mis-warned, and local_docker is excluded because dispatch refuses it outright (SandboxDispatchUnboundError) rather than running a container image; the Runners profiles list surfaces the pre-provision resolution states the backend already returns with actionable copy — a row whose ProfileHealthResponse.placeholder_digest is true (available=false) renders an 'image cannot be resolved' note pointing at Edit to set a real image (the only action that clears the state) and reports an 'image unresolvable' health badge rather than a green 'healthy' one, and a row with health_state=image_not_pulled renders a pull-remediation hint — while the existing dispatch guards (Kubernetes requires image_ref; runner_docker placeholder-digest refusal) are unchanged and no new backend guard is added (frontend/src/views/environment-profiles/EnvironmentProfileForm.vue, frontend/src/views/runners/RunnersProfilesTab.vue, frontend/src/__tests__/environment-profiles/EnvironmentProfileForm.spec.ts, frontend/src/__tests__/runners/RunnersProfilesTab.spec.ts)"
-    feat-evals:
-        description: Evaluation list, editor and proposal queue
+    feat-checks:
+        description: Check list, editor and proposal queue
         status: covered
         behaviours:
-            - "[x] An all-evals list page (/evals) shows every eval in the organisation in one filterable, page-number paginated table (name, pipeline, node, type, judging, pass threshold, version) with pipeline and eval-type filters, a pipeline name joined client-side from the pipeline list, distinct first-run and filtered-to-nothing empty states, and a row action that opens the editor for that eval's pipeline; the eval surface is a costs-style route-per-tab strip (All evals / Editor / Proposals), and the editor accepts a ?pipeline_id= deep link from the list, validates it against the fetched pipelines, syncs the URL with the selector, and falls back to the all-pipelines state with a visible notice for an unknown id (frontend/src/views/EvalsListView.vue, frontend/src/views/EvalEditorView.vue, frontend/src/__tests__/EvalsListView.spec.ts, frontend/src/__tests__/EvalEditorView.spec.ts)"
+            - "[x] An all-checks list page (/checks) shows every check in the organisation in one filterable, page-number paginated table (name, pipeline, node, type, judging, pass threshold, version) with pipeline and check-type filters, a pipeline name joined client-side from the pipeline list, distinct first-run and filtered-to-nothing empty states, and a row action that opens the editor for that check's pipeline; the check surface is a costs-style route-per-tab strip (All checks / Editor / Proposals), and the editor accepts a ?pipeline_id= deep link from the list, validates it against the fetched pipelines, syncs the URL with the selector, and falls back to the all-pipelines state with a visible notice for an unknown id (frontend/src/views/ChecksListView.vue, frontend/src/views/CheckEditorView.vue, frontend/src/__tests__/ChecksListView.spec.ts, frontend/src/__tests__/CheckEditorView.spec.ts)"
 
-            - "[x] The eval editor creates, configures, and deletes evaluation definitions per pipeline node"
-            - "[x] The eval editor's free-form config textarea is a typed-question builder behind a two-axis Judging control (ADR 066 D4/D19): the mechanism axis offers only Typed questions or Deterministic (never a flat list mixing a deterministic eval_type with a backing); a typed judge declares a backing (a model backend, displayed as the model via its provider with 'LLM, self-reported confidence', or a decision model whose class label comes from the single locale 'System One model' value — no view composes that phrase), and each question is edited as noul (instructions, criteria, weight, required, min_pass_confidence), choice (2–255 unique option keys with descriptions, passing keys, optional 0–1 option_scores) or score (2–10 ordered levels, pass_from), with a per-question dotted field, top-level context_fields, pass_rule.threshold and timeouts; the emitted config_json is exactly the server's TypedJudgeConfig wire shape (snake_case, no extra keys, no pass_threshold), the editor mirrors the server's bounds client-side, the server's typed 422 codes (judge_config_invalid / judge_verdict_kind_unsupported / judge_backend_*) render inline, verdict_kind=derivation is blocked with an explanation because typed judges are weaker where the verdict must be derived, and a stored legacy prompt judge stays read-only until explicitly migrated (frontend/src/views/EvalEditorView.vue, frontend/src/components/eval/typedJudge.ts, frontend/src/__tests__/EvalEditorView.spec.ts, frontend/src/__tests__/EvalEditorViewTypedJudge.spec.ts, backend/src/farna/core/eval_engine/typed_judge/config.py)"
-            - "[x] The proposal queue surfaces eval proposals for review and supports publish / dismiss (the API publish endpoint creates a live eval definition; the /evals/proposals view's publish currently marks the proposal resolved). Its audience is permissions, not a parallel role check (FAR-2621): the route declares `required_permissions: [feedback.list]`, exactly the read `GET /api/v1/feedback/proposals` enforces (viewer floor), so a viewer keeps the useful read of which eval gaps were detected; each action is shown only to a caller holding the permission its endpoint enforces — publish needs `feedback.review` AND `gate.create` (the route dependency plus the in-handler gate check) and dismiss needs `feedback.update` (PATCH /api/v1/feedback/{record_id}/status) — resolved from the server permission registry so the two cannot drift, with a read-only notice (proposal-readonly-notice) instead of a button the API would 403 (frontend/src/views/EvalProposalsQueueView.vue, backend/src/farna/api/routes/feedback.py, frontend/src/__tests__/EvalProposalsQueueView.spec.ts, frontend/src/__tests__/routerGuards.spec.ts)"
-            - "[x] Eval results are queryable per run (GET /api/v1/runs/{run_id}/evals) and comparable side-by-side between two runs (POST /api/v1/evals/compare, backend/tests/unit/api/test_evals_compare.py); variant comparison surfaces eval scores per node, prompt diffs and eval coverage gaps under feat-variants (docs/product-map/improve/evals.md, docs/product-map/improve/variants.md)"
-            - "[x] Eval policy-gate binding (POST/PUT /api/v1/evals/{eval_id}/policy-gate) runs the FAR-957 advisory author-warning checks for the eval's evidence_key and the PolicyGateResponse carries non-blocking warnings (no_producer / temporal_ordering / recent_undefined) — warning on the safe direction so a racy or indeterminate evidence key is surfaced without ever preventing binding (backend/src/farna/core/eval_engine/author_warnings.py, backend/tests/unit/core/evidence/test_author_warnings.py, docs/product-map/core/evidence-store.md)"
+            - "[x] The check editor creates, configures, and deletes evaluation definitions per pipeline node"
+            - "[x] The check editor's free-form config textarea is a typed-question builder behind a two-axis Judging control (ADR 066 D4/D19): the mechanism axis offers only Typed questions or Deterministic (never a flat list mixing a deterministic check_type with a backing); a typed judge declares a backing (a model backend, displayed as the model via its provider with 'LLM, self-reported confidence', or a decision model whose class label comes from the single locale 'System One model' value — no view composes that phrase), and each question is edited as noul (instructions, criteria, weight, required, min_pass_confidence), choice (2–255 unique option keys with descriptions, passing keys, optional 0–1 option_scores) or score (2–10 ordered levels, pass_from), with a per-question dotted field, top-level context_fields, pass_rule.threshold and timeouts; the emitted config_json is exactly the server's TypedJudgeConfig wire shape (snake_case, no extra keys, no pass_threshold), the editor mirrors the server's bounds client-side, the server's typed 422 codes (judge_config_invalid / judge_verdict_kind_unsupported / judge_backend_*) render inline, verdict_kind=derivation is blocked with an explanation because typed judges are weaker where the verdict must be derived, and a stored legacy prompt judge stays read-only until explicitly migrated (frontend/src/views/CheckEditorView.vue, frontend/src/components/check/typedJudge.ts, frontend/src/__tests__/CheckEditorView.spec.ts, frontend/src/__tests__/CheckEditorViewTypedJudge.spec.ts, backend/src/farna/core/check_engine/typed_judge/config.py)"
+            - "[x] The proposal queue surfaces check proposals for review and supports publish / dismiss (the API publish endpoint creates a live check definition; the /checks/proposals view's publish currently marks the proposal resolved). Its audience is permissions, not a parallel role check (FAR-2621): the route declares `required_permissions: [feedback.list]`, exactly the read `GET /api/v1/feedback/proposals` enforces (viewer floor), so a viewer keeps the useful read of which check gaps were detected; each action is shown only to a caller holding the permission its endpoint enforces — publish needs `feedback.review` AND `gate.create` (the route dependency plus the in-handler gate check) and dismiss needs `feedback.update` (PATCH /api/v1/feedback/{record_id}/status) — resolved from the server permission registry so the two cannot drift, with a read-only notice (proposal-readonly-notice) instead of a button the API would 403 (frontend/src/views/CheckProposalsQueueView.vue, backend/src/farna/api/routes/feedback.py, frontend/src/__tests__/CheckProposalsQueueView.spec.ts, frontend/src/__tests__/routerGuards.spec.ts)"
+            - "[x] Check results are queryable per run (GET /api/v1/runs/{run_id}/checks) and comparable side-by-side between two runs (POST /api/v1/checks/compare, backend/tests/unit/api/test_checks_compare.py); variant comparison surfaces check scores per node, prompt diffs and check coverage gaps under feat-variants (docs/product-map/improve/checks.md, docs/product-map/improve/variants.md)"
+            - "[x] Check policy-gate binding (POST/PUT /api/v1/checks/{check_id}/policy-gate) runs the FAR-957 advisory author-warning checks for the check's evidence_key and the PolicyGateResponse carries non-blocking warnings (no_producer / temporal_ordering / recent_undefined) — warning on the safe direction so a racy or indeterminate evidence key is surfaced without ever preventing binding (backend/src/farna/core/check_engine/author_warnings.py, backend/tests/unit/core/evidence/test_author_warnings.py, docs/product-map/core/evidence-store.md)"
             # FAR-967 chunk 10: pin integrity + operator enable/disable control
-            - "[x] The policy-gate operator control and pin-set integrity surface (FAR-967 chunk 10): PATCH /api/v1/evals/{eval_id}/policy-gate/toggle (admin-only eval.definition.update, break-glass mint denied) flips enabled and atomically stamps enabled_at/disabled_at so the symmetric ck_policy_gates_enabled_timestamps CHECK always holds, emits a policy_gate.toggled audit event (best-effort) under the same transaction-scoped advisory lock as create/replace, and the /evals/editor policy-gate panel exposes it as a role=switch policy-gate-toggle with a disable-confirmation dialog; at run start the executor re-verifies the snapshot's policy_gate_pins_fingerprint (a tampered/drifted pin set terminalizes as a mechanism error) and pin membership governs the run's evaluation universe (a live action edit cannot re-score a pinned run); the pinned evaluation_mode (FAR-1749) freezes the run-start automatic/human mode for every pinned gate, so a live flip either way cannot change an in-flight run (tightening an in-flight run requires cancelling/restarting it), while an operator-disabled live gate is still removed from evaluation even when pinned and a replaced gate still wins (backend/src/farna/core/eval_engine/policy_gate.py fingerprint_policy_gate_pins, backend/src/farna/core/pipeline_engine/executor.py _resolve_governed_gate, backend/src/farna/db/models/policy_gate.py, backend/src/farna/db/migrations/versions/0274_policy_gate_pin_fingerprint_operator_control.py, backend/src/farna/api/routes/evals.py, frontend/src/__tests__/EvalEditorViewPolicyGate.spec.ts)"
+            - "[x] The policy-gate operator control and pin-set integrity surface (FAR-967 chunk 10): PATCH /api/v1/checks/{check_id}/policy-gate/toggle (admin-only check.definition.update, break-glass mint denied) flips enabled and atomically stamps enabled_at/disabled_at so the symmetric ck_policy_gates_enabled_timestamps CHECK always holds, emits a policy_gate.toggled audit event (best-effort) under the same transaction-scoped advisory lock as create/replace, and the /checks/editor policy-gate panel exposes it as a role=switch policy-gate-toggle with a disable-confirmation dialog; at run start the executor re-verifies the snapshot's policy_gate_pins_fingerprint (a tampered/drifted pin set terminalizes as a mechanism error) and pin membership governs the run's evaluation universe (a live action edit cannot re-score a pinned run); the pinned evaluation_mode (FAR-1749) freezes the run-start automatic/human mode for every pinned gate, so a live flip either way cannot change an in-flight run (tightening an in-flight run requires cancelling/restarting it), while an operator-disabled live gate is still removed from evaluation even when pinned and a replaced gate still wins (backend/src/farna/core/check_engine/policy_gate.py fingerprint_policy_gate_pins, backend/src/farna/core/pipeline_engine/executor.py _resolve_governed_gate, backend/src/farna/db/models/policy_gate.py, backend/src/farna/db/migrations/versions/0274_policy_gate_pin_fingerprint_operator_control.py, backend/src/farna/api/routes/checks.py, frontend/src/__tests__/CheckEditorViewPolicyGate.spec.ts)"
     feat-feedback:
         description: Feedback inbox
         status: covered
         behaviours:
             - "[x] The feedback inbox lists open feedback items with pipeline context and status filtering"
             - "[x] Feedback items can be reviewed, dismissed, and corrected with correction runs spawned"
-            - "[x] Feedback-to-eval gap detection and proposal generation ship end to end: POST /api/v1/feedback/{record_id}/detect-gap runs eval-gap detection over a feedback record producing an eval proposal, GET /api/v1/feedback/proposals lists the queue, and POST /api/v1/feedback/proposals/{record_id}/publish promotes a proposal into a live eval definition — a non-eval-gap record is refused (docs/product-map/improve/feedback.md, backend/tests/unit/api/test_feedback_endpoint.py)"
+            - "[x] Feedback-to-check gap detection and proposal generation ship end to end: POST /api/v1/feedback/{record_id}/detect-gap runs check-gap detection over a feedback record producing an check proposal, GET /api/v1/feedback/proposals lists the queue, and POST /api/v1/feedback/proposals/{record_id}/publish promotes a proposal into a live check definition — a non-check-gap record is refused (docs/product-map/improve/feedback.md, backend/tests/unit/api/test_feedback_endpoint.py)"
         deferrals:
-            - "Correction runs depend on a configured model backend; eval-gap detection itself is deterministic — it replays the pipeline's existing eval suite and needs no model backend"
+            - "Correction runs depend on a configured model backend; check-gap detection itself is deterministic — it replays the pipeline's existing check suite and needs no model backend"
     feat-guardrails:
         description: Guardrail policies
         status: covered
@@ -8628,7 +8422,7 @@ features:
         behaviours:
             - "[x] Router nodes compile to ordered JMESPath rules with a default fallback edge"
             - "[x] The graph validator enforces router node topology constraints at save time"
-            - "[x] Conditional routing supports the full JMESPath expression language (nested filters/projections like items[?status=='open'], contains, multi-level access) because router guards, conditional edges, loop counters and HITL review conditions all compile and evaluate through the single consolidated evaluator (compile_jmespath + evaluate_jmespath_condition in core/pipeline_engine/jmespath_eval.py); an invalid expression surfaces an actionable ValueError and a no-match run terminalizes router_no_match (pipeline_engine/jmespath_eval.py, router_nodes.feature)"
+            - "[x] Conditional routing supports the full JMESPath expression language (nested filters/projections like items[?status=='open'], contains, multi-level access) because router guards, conditional edges, loop counters and HITL review conditions all compile and evaluate through the single consolidated evaluator (compile_jmespath + evaluate_jmespath_condition in core/pipeline_engine/jmespath_check.py); an invalid expression surfaces an actionable ValueError and a no-match run terminalizes router_no_match (pipeline_engine/jmespath_check.py, router_nodes.feature)"
     feat-library:
         description: Reusable pipeline templates and the template library
         status: covered
@@ -8752,7 +8546,7 @@ features:
             - "[x] In-app notification creation runs ALONGSIDE webhook dispatch as an independent always-executed step: an org with zero webhook endpoints still receives its in-app notification, an in-app failure never aborts webhook delivery, and webhook dispatch never silently skips in-app creation (guards the historical early-return silent-loss bug)"
 
             # Event surface
-            - "[x] 27 named event types drive the pipeline: budget_exceeded, capacity_backpressure, capacity_recovered, capacity_redis_pressure, capacity_saturation, circuit_breaker_tripped, claim_expired, eval_blocked, eval_regression, guardrail_enforcement_gap, guardrail_kill_switch, guardrail_unexpected_skip, hitl_approve_sweep_suspected, hitl_awaiting, hitl_deadline_warning, hitl_overdue, hitl_review_removal_denied, hitl_review_removed, org_triggers_auto_paused, provider_failure, queue_pressure_critical, queue_pressure_notice, queue_pressure_warning, run_failed, run_stalled, trigger_deactivated and trigger_streak_alert — every AVAILABLE_EVENTS entry has a NotificationEventMapper config (enforced by tests/unit/notifier/test_event_registry_consistency.py); FAR-2138 removed the five events that had no `dispatch_event(...)` call site: run_stalled, budget_exceeded and eval_blocked are now dispatched from the executor shared terminalization tail, while feedback_pending and system_announcement were retired (no product signal could produce them) from the constants, render config and preferences surface)"
+            - "[x] 27 named event types drive the pipeline: budget_exceeded, capacity_backpressure, capacity_recovered, capacity_redis_pressure, capacity_saturation, circuit_breaker_tripped, claim_expired, check_blocked, check_regression, guardrail_enforcement_gap, guardrail_kill_switch, guardrail_unexpected_skip, hitl_approve_sweep_suspected, hitl_awaiting, hitl_deadline_warning, hitl_overdue, hitl_review_removal_denied, hitl_review_removed, org_triggers_auto_paused, provider_failure, queue_pressure_critical, queue_pressure_notice, queue_pressure_warning, run_failed, run_stalled, trigger_deactivated and trigger_streak_alert — every AVAILABLE_EVENTS entry has a NotificationEventMapper config (enforced by tests/unit/notifier/test_event_registry_consistency.py); FAR-2138 removed the five events that had no `dispatch_event(...)` call site: run_stalled, budget_exceeded and check_blocked are now dispatched from the executor shared terminalization tail, while feedback_pending and system_announcement were retired (no product signal could produce them) from the constants, render config and preferences surface)"
             - "[x] The NotificationEventMapper turns each dispatched event into a typed in-app notification with per-event config (level, scope, category, dismiss strategy, TTL) rendered from sanitised payload fields, and GET /api/v1/admin/notifications/available-events drives the endpoint editor's event picker"
             - "[x] The approaching-deadline HITL sweep (hitl_deadline_warning cron) dispatches hitl_deadline_warning through the Notifier under the SAME once-only fire-once claim as its email leg: one Redis SET NX EX claim gates both channels so they can never double-fire, an org with email recipients and/or a subscribed endpoint is warned exactly once per gate, and an org with neither channel leaves the marker unset so a later opt-in or subscription can still warn while the band is open (tests/unit/hitl_manager/test_deadline_warning.py)"
 
@@ -8805,15 +8599,14 @@ features:
         description: First-run onboarding wizard for new users and organizations
         status: covered
         behaviours:
-            - "[x] The onboarding wizard guides new users through connector setup and schema creation"
-            - "[x] Onboarding creates initial pipeline templates and library items"
-            - "[x] The wizard materialises the selected library item into a REAL pipeline graph (FAR-2838): POST /api/v1/libraries/{primitive_id}/onboarding-pipeline drives the shared collection materialiser over a library_collection, pipeline_template or legacy workflow, refuses a bundle that assembles no nodes (422 naming the item), materialises a legacy workflow's schema slug references, and is idempotent on the item's source+slug version lineage - the same version answers 200 with already_installed and a different installed version answers 422 pointing at the collection upgrade flow (backend/src/farna/core/library_service/install.py install_library_item, backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint)"
-            - "[x] The onboarding install's connector checklist is derived from the ASSEMBLED bundle's agents, so pipeline_template and legacy-workflow embedded agents are covered, and the Done step renders the derived readiness (runnable plus each unmet requirement) - Run is offered only when runnable (backend/src/farna/core/library_service/runnability.py compute_readiness, frontend/src/views/OnboardingWizard.vue)"
-            - "[x] Running from the Done step shows the empty-input-payload confirmation for EVERY pipeline, materialised or not, before POSTing /runs with `input_payload: {}` (STATE-4, frontend/src/views/OnboardingWizard.vue, frontend/src/__tests__/OnboardingWizard.spec.ts)"
-            - "[x] Skip logic ships: per-action complete/skip (POST /api/v1/onboarding/actions/{id}/complete|skip) and whole-wizard dismiss (POST /api/v1/onboarding/dismiss) persist and recompute progress (docs/product-map/auth/onboarding.md)"
-            - "[x] Onboarding telemetry is wired into the wizard as a dedicated Telemetry Opt-In step (FAR-1131): the wizard loads GET /api/v1/admin/telemetry and records the preference via PUT /api/v1/admin/telemetry (backed by core/runtime_config/telemetry_bridge.py), a non-system-admin caller sees the softer admin-only note instead of a raw 403, and skip leaves the current preference untouched (OnboardingWizard.vue, OnboardingWizard.spec.ts)"
-            - "[x] The wizard's install step carries the review tier -> backend mapping the entry declares (FAR-2973): when the selected entry's content declares the tier_backend_mapping step (entry 2, the risk-tiered review), the Wire Pipeline step loads the organisation's own model backends, SUGGESTS a binding (keeping any existing choice) and sends them as POST /api/v1/libraries/{id}/onboarding-pipeline's optional tier_backend_mapping, so the materialised pipeline is ready rather than landing with every tier unbound. A tier left unbound is warned about in an announced region, the install still completes (a partial mapping is accepted by design), and the readiness panel names each unbound tier and links to the install that can complete it (frontend/src/views/OnboardingWizard.vue, frontend/src/lib/reviewTiers.ts, backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint)"
-            - "[x] The first-run fast path reaches a real completed run with ONE credential and no connector or schema (FAR-2842): from the Welcome step the operator can pick the pre-selected outcome 'run an agent on a spec', which checks GET /api/v1/model-backends (the only precondition), resolves the shipped Simplest Workflow bundle (slug simplest-workflow) through GET /api/v1/libraries, materialises it into a REAL pipeline via POST /api/v1/libraries/{id}/onboarding-pipeline (FAR-2838, no stub or dry run), starts a real run with the spec as input, polls GET /api/v1/runs/{id} and reads GET /api/v1/runs/{id}/io, then shows the run record (status and observed model usage), the readiness + runtime gate result and the real result; the connector and schema steps are skipped on this path, bundles are offered as a later step from the same surface (switch to the library step), and the full wizard remains one click away (frontend/src/views/OnboardingWizard.vue, frontend/src/composables/useFirstRun.ts, frontend/src/__tests__/OnboardingWizard.spec.ts, frontend/src/__tests__/useFirstRun.spec.ts)"
+            - "[x] The first-run wizard modal is the single canonical first-run surface: the authenticated shell mounts it on every route and its static testids are registered on the hosting route /; it auto-opens for an operator or admin when GET /api/v1/onboarding/first-run reports should_show, never opens in a demo session or for a viewer, and the legacy /onboarding bookmark redirects to / so no second first-run surface ships (frontend/src/components/onboarding/FirstRunWizardModal.vue, frontend/src/stores/onboardingFirstRun.ts)"
+            - "[x] The action screen needs only a model backend: when the org already has one the model form collapses to a configured summary with a Change control, otherwise the inline form creates one through POST /api/v1/model-backends with the shared model-backend form contract, and the screen always renders the spec input and a Run action (frontend/src/components/onboarding/FirstRunWizardActionScreen.vue)"
+            - "[x] The runner prerequisite gate states the honest runner readiness from GET /api/v1/onboarding/first-run (ready, not_ready or unknown with reason and fix), offers a recheck through the readiness reload and a copyable admin request, and never blocks the in-process first run (frontend/src/components/onboarding/RunnerPrerequisiteGate.vue)"
+            - "[x] Run materialises the shipped Simplest Workflow bundle (slug simplest-workflow) into a REAL pipeline graph through POST /api/v1/libraries/{primitive_id}/onboarding-pipeline (FAR-2838: shared collection materialiser, 422 when a bundle assembles no nodes, idempotent on the item's version lineage, install readiness with unmet requirements) and starts a real run with the spec as input via POST /api/v1/runs (frontend/src/composables/useFirstRun.ts, backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint)"
+            - "[x] The result screen shows the real run record (status, observed model usage, readiness and delivery-gate outcome, result), the attested audit line from GET /api/v1/runs/{id}/logs, the eval result from GET /api/v1/runs/{id}/evals and the run and pipeline receipt; it polls GET /api/v1/runs/{id} to a terminal state, hands off to the live run page when the poll budget expires, and offers retry plus next-step navigation (frontend/src/components/onboarding/FirstRunWizardResultScreen.vue, frontend/src/composables/useFirstRun.ts)"
+            - "[x] Skip records the caller's own per-account dismissal via POST /api/v1/onboarding/dismiss and closes the modal; a viewer's dismissal never suppresses another member's wizard (frontend/src/components/onboarding/FirstRunWizardModal.vue, backend/src/farna/api/routes/onboarding.py)"
+            - "[x] The library onboarding install endpoint accepts optional tier_backend_mapping (FAR-2973) and the collection install view supplies it in place through TierBackendMappingFields; the first-run wizard does not render a tier-mapping step (backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint, frontend/src/components/library/TierBackendMappingFields.vue)"
+            - "[x] Two legacy rapid-start helpers remain live outside the first-run wizard contract: POST /api/v1/onboarding/seed-examples (creates the Truth Classifier example schema, agent and pipeline; refuses 409 with no model backend) and POST /api/v1/onboarding/starter-pipeline (creates a starter pipeline, used by the e2e seeder) (backend/src/farna/api/routes/onboarding.py, docs/product-map/auth/onboarding.md)"
     feat-org:
         description: Organization settings and feature flags
         status: covered
@@ -8873,7 +8666,7 @@ features:
         status: partial
         behaviours:
             - "[x] The plugin registry lists installed plugins and their entry point groups"
-            - "[x] Plugins support connector, model-backend, eval, and schema-type entry points"
+            - "[x] Plugins support connector, model-backend, check, and schema-type entry points"
             - "[x] Plugin discovery fails soft when the metadata provider or an individual entry-point object raises: the error is logged, the broken plugin is represented as unhealthy, and healthy siblings remain discoverable (core/plugin_registry.py)"
             - "[ ] Plugin lifecycle management (install, enable, disable, uninstall) is not exposed through the registry API — the registry is read-only (importlib.metadata discovery at startup) and plugin installation/removal/upgrade is deliberately left to pip"
         deferrals:
@@ -8889,7 +8682,7 @@ features:
             - "[x] The transparency endpoint reports the instance's real product-analytics state - instance_enabled, instance_switch_source and licence_requires_analytics come from the shared resolver (consent.resolve_instance_analytics_switch); last_successful_dump_at and dump_count_total read the keys the metrics dump writes (constants.DUMP_WATERMARK_KEY / DUMP_COUNT_KEY, the latter incremented once per successful non-skipped dump); consent_level reads the caller's org settings_json - so /admin/product-analytics no longer renders static defaults"
             - "[x] The transparency endpoint's consent_level/egress_allowed are scoped per organisation (the caller's own org, the preferred source) with an instance-level fallback when the caller org cannot be resolved - all if any active org has opted in, else off (FAR-1635)"
             - "[x] Staged frontend events are consumed and purged end to end (FAR-1717) - the daily metrics_dump aggregates metrics_staging rows into the payload's event_counts section (_aggregate_staged_events) and every cron tick purges consumed rows (watermark past their date) plus rows older than the 30-day retention bound via _purge_staging, served by the plain index ix_metrics_staging_recorded_at (migration 0304); turning the org level off (admin PUT or prompt decline) purges its staged rows immediately"
-            - "[x] The frontend event-capture composable is initialised in the app root (FAR-1718) - App.vue calls initProductAnalytics wired to productAnalyticsStore.isOptedIn as the live consent function, and curated track() call sites ship for pipeline create/run start, schema create, connector add, model-backend add, trigger create, eval create and HITL claim/approve/reject; no page_view event exists - per-route data is not captured client or server side; each event_id is a per-session prefix plus a monotonic counter, so a page reload (or a second tab) restarts the counter under a NEW prefix and its events cannot collide with the earlier session's IDs under the backend's (organisation_id, event_id) dedup (frontend/src/composables/useProductAnalytics.ts, useProductAnalytics.spec.ts)"
+            - "[x] The frontend event-capture composable is initialised in the app root (FAR-1718) - App.vue calls initProductAnalytics wired to productAnalyticsStore.isOptedIn as the live consent function, and curated track() call sites ship for pipeline create/run start, schema create, connector add, model-backend add, trigger create, check create and HITL claim/approve/reject; no page_view event exists - per-route data is not captured client or server side; each event_id is a per-session prefix plus a monotonic counter, so a page reload (or a second tab) restarts the counter under a NEW prefix and its events cannot collide with the earlier session's IDs under the backend's (organisation_id, event_id) dedup (frontend/src/composables/useProductAnalytics.ts, useProductAnalytics.spec.ts)"
             - "[x] A failed product-analytics dump is durable and alertable (FAR-2740) - the attempt writes product_analytics_last_dump_failure_at and a truncated product_analytics_last_dump_failure_summary into system_config (status code plus the vendor error text, with the instance secret redacted before it is persisted or surfaced) and raises core.health_alerts.send_operator_alert on the shared readiness channel (same SMTP config, recipients, environment allowlist and deployment-context footer); the next fully successful dump clears the record. A missing vendor endpoint or instance secret is recorded as a fixed-reason failure and alerted too, and a partial-success run still records the failure because the watermark/count already cover its delivered days"
             - "[x] /admin/product-analytics warns when an opted-in instance is not delivering (FAR-2740) - never_reached_farnalabs when the switch is on, consent is all, no successful dump exists and the consent is older than the 3-day grace window (a freshly enabled instance is not alarmed before its first daily dump); not_reaching_farnalabs when the last success is stale; BOTH are silenced when the instance switch is off, so turning analytics off does not leave a permanent warning. The page renders the recorded failure timestamp and summary under the warning"
             - "[x] Analytics never degrades an organisation's plan or tier. The partner product_analytics_required claim is CONTRACTUAL: it only supplies the DEFAULT for the instance switch when no operator value exists (consent.resolve_instance_analytics_switch), and metrics_dump collects consenting orgs with no licence/tier inspection. A partner that disables the dump is breaching a contract, which is a conversation, not a software control"
@@ -8923,7 +8716,7 @@ features:
             - "[x] The runs list shows a per-row Re-run button for terminal runs with a two-click confirm (the list never fetches per-row pipeline idempotency); success navigates to the new run's detail page and failures render inline"
             # Analyze action: root-cause analysis handoff to the Assistant (FAR-1235)
             - "[x] The terminal `rejected` run status (FAR-1487: a HITL reject with no reject route ended the run) is part of the closed run-status vocabulary everywhere (TERMINAL_STATUSES, ck_runs_status via migration 0284, run status filters, analytics status enum, badge/label with locale keys): it is not a failure, so the Analyze action excludes it like cancelled, failure analytics and the cost probe's failure paths ignore it, and it never advances a lifecycle journey"
-            - "[x] The run detail page shows an Analyze button for failed runs - every terminal failure status (failed, eval_failed, stalled, budget_exceeded, cost_ceiling_exceeded, router_no_match, compensation_failed) but never complete, cancelled or rejected - and only when the assistant feature flag is active, dev mode is on (the only environment where an Assistant conversation surface exists) and the org role is runner or above; with the assistant enabled but no model backend holding credentials the button stays visible but aria-disabled, focusable, with a hover/focus tooltip explaining that the Assistant is not configured"
+            - "[x] The run detail page shows an Analyze button for failed runs - every terminal failure status (failed, check_failed, stalled, budget_exceeded, cost_ceiling_exceeded, router_no_match, compensation_failed) but never complete, cancelled or rejected - and only when the assistant feature flag is active, dev mode is on (the only environment where an Assistant conversation surface exists) and the org role is runner or above; with the assistant enabled but no model backend holding credentials the button stays visible but aria-disabled, focusable, with a hover/focus tooltip explaining that the Assistant is not configured"
             - "[x] Pressing Analyze creates a NEW assistant session titled with the run label, seeds it with the run identity (run, pipeline, status), the error (code, detail capped at 4000 chars, failing node when per-node telemetry recorded one) and a root-cause-analysis request, opens the Assistant panel, and streams the reply through the existing POST /api/v1/assistant/sessions/{session_id}/stream path - no new backend endpoint; a busy Assistant (stream already running) blocks a second press with its own tooltip and an aria-live status line reports starting/started/failed"
             # Team check on every run start or resume (FAR-2910)
             - "[x] Starting or resuming a run applies the pipeline's team check on every surface a person or their credential can use: manual trigger, the MCP trigger_pipeline tool, variant run / batch run / batch re-fire, AI-feedback and inbox correction runs, signed-in webhook replay, node recovery and guardrail override. For a team-private pipeline only members of the owning team and org admins may do so, evaluated on the pipeline's current owner"
@@ -8944,7 +8737,7 @@ features:
             # Run-outcome delivery signal (FAR-189 / FAR-228 / FAR-1336)
             - "[x] A terminal run carries a run-outcome classification record (value delivered / no_delivery / excluded / benign / unclassified plus a stored reason and delivered_pr_urls), written atomically with terminalization and fail-closed: a classifier/persist failure writes an unclassified marker (SAVEPOINT-fenced, bounded) so the record is never NULL, and the periodic reconciliation sweep (reconcile_missing_classifications, wired into dispatcher_reconcile) backfills raw-SQL terminalizers within a minute; run detail serializes the record (defensive-coerced, never a 500) and the derived gate_fired flag (backend/src/farna/core/pipeline_engine/classify.py, backend/src/farna/db/crud/run.py, test_run_classification.py, test_runs_endpoint.py)"
             # Business-expected run outcomes (FAR-707)
-            - "[x] A pipeline can declare BUSINESS-EXPECTED terminal failures via the per-pipeline benign_signatures config (pipelines.benign_signatures JSON, migration 0296): a JSON list of signatures shaped {\"error_code\": \"<exact runs.error_code, required>\", \"error_detail_contains\": \"<case-insensitive substring, optional>\"}, set through PATCH /api/v1/pipelines/{id} with STRICT wire validation — a non-list value, a missing/non-string error_code, a non-string detail, or any key outside the accepted pair is a 422 (a typo'd key must never silently widen a signature to match any detail), and null clears. At terminalization a countable failure (failed / eval_failed / stalled / compensation_failed) whose (error_code, error_detail) matches a signature classifies benign (reason benign_outcome) INSTEAD of no_delivery — checked only in that branch, so excluded / delivered / non-terminal verdicts are never re-routed by a signature — and run-stats and analytics failure readers drop benign runs from failure-rate numerators AND denominators and from error-code failure clusters while volume/cost/token totals still include them; a pipeline with no signatures (null / []) classifies byte-identically to before, the stored config is read leniently at match time (malformed entries dropped + logged, never blocking terminalization), run_daily_facts.benign carries the marker so the analytics read never joins runs (ADR 020; NULL reads as not benign, fail-open), and the reconciliation sweep re-records the fact when it lands a benign verdict because raw-SQL terminalizers wrote it before the classification existed (backend/src/farna/core/pipeline_engine/classify.py, backend/src/farna/api/routes/pipelines.py, backend/src/farna/core/analytics/, backend/src/farna/db/migrations/versions/0296_benign_run_outcomes.py, test_run_classification.py, test_pipelines_endpoint.py, test_analytics_builder.py, test_runs_stats.py)"
+            - "[x] A pipeline can declare BUSINESS-EXPECTED terminal failures via the per-pipeline benign_signatures config (pipelines.benign_signatures JSON, migration 0296): a JSON list of signatures shaped {\"error_code\": \"<exact runs.error_code, required>\", \"error_detail_contains\": \"<case-insensitive substring, optional>\"}, set through PATCH /api/v1/pipelines/{id} with STRICT wire validation — a non-list value, a missing/non-string error_code, a non-string detail, or any key outside the accepted pair is a 422 (a typo'd key must never silently widen a signature to match any detail), and null clears. At terminalization a countable failure (failed / check_failed / stalled / compensation_failed) whose (error_code, error_detail) matches a signature classifies benign (reason benign_outcome) INSTEAD of no_delivery — checked only in that branch, so excluded / delivered / non-terminal verdicts are never re-routed by a signature — and run-stats and analytics failure readers drop benign runs from failure-rate numerators AND denominators and from error-code failure clusters while volume/cost/token totals still include them; a pipeline with no signatures (null / []) classifies byte-identically to before, the stored config is read leniently at match time (malformed entries dropped + logged, never blocking terminalization), run_daily_facts.benign carries the marker so the analytics read never joins runs (ADR 020; NULL reads as not benign, fail-open), and the reconciliation sweep re-records the fact when it lands a benign verdict because raw-SQL terminalizers wrote it before the classification existed (backend/src/farna/core/pipeline_engine/classify.py, backend/src/farna/api/routes/pipelines.py, backend/src/farna/core/analytics/, backend/src/farna/db/migrations/versions/0296_benign_run_outcomes.py, test_run_classification.py, test_pipelines_endpoint.py, test_analytics_builder.py, test_runs_stats.py)"
             - "[x] The delivery signal is agent-reported and honestly labelled (FAR-1336, renamed by FAR-1388): delivered_pr_urls are harvested from the run's own output (node structured return / telemetry value / FAR-188 raw-output markers) with a per-URL pr_url_provenance (declared vs matched, declared wins) and a delivery_confidence of agent_reported on every record today (verified reserved); rows stored before the FAR-1388 rename carry the deprecated self_reported alias, are never backfilled, and readers tolerate either spelling — additive metadata that never changes the verdict, forward-only over legacy six-key rows (readers treat an absent key as legacy/unknown)"
             # Node-deadline watchdog firing record (FAR-1463)
             - "[x] The node-deadline watchdog records each firing distinctly from terminal failures (FAR-1463): pipeline_execution._fail_overdue_node durably increments runs.node_deadline_watchdog_fired_count on its own connection BEFORE the shared retry consult, so BOTH the re-dispatch (which nulls error_code via the fenced pending-reset) and the terminal fail count; the marker survives the re-dispatch (neither the atomic claim nor the pending-reset names the column), a run that never dispatched a node reads 0, and error_code separates a genuine terminal failure from a firing — internal/analytics-only (never on RunResponse or the MCP run payloads), migration 0280 adds the NOT NULL DEFAULT 0 column and it is copied onto run_daily_facts at finalize so the analytics read never joins runs (ADR 020) (backend/src/farna/core/pipeline_execution.py, backend/src/farna/db/models/run.py, test_watchdog_firing_record_writer.py, test_pipeline_execution_watchdog_retry.py)"
@@ -9124,7 +8917,7 @@ features:
             - "[ ] Re-scan existing organisation resources into existing draft with added/removed/ambiguous diff and operator edit preservation (deferred: discovery can be re-run and an unchanged inventory resolves to the same revision identity, but there is no re-scan-into-existing-draft endpoint reporting an added/removed/ambiguous diff while preserving operator edits)"
             - "[x] No auto-publish — operator must explicitly publish"
             - "[x] Published reads are gated by system_maps_read + system_maps.read; REST authoring, discovery, publish, archive, restore, apply and loop dispatch are gated by the org-aware default-OFF system_maps flag (org feature_overrides applied) + operator/admin role + system_maps_access, and MCP discovery applies the same predicate. That predicate is API-only: developer mode is not required to call the API (FAR-2595), while the /system-maps and /system-maps/:id UI routes are unreleased and release-gated behind developer mode until Beta ships (FAR-2638)"
-            - "[x] The AI-assisted discovery options panel decides availability only from what the caller can read (FAR-2612): an ordinary org admin is offered AI discovery whenever the organisation has an org-visible model backend and a model_judge eval, and is told exactly what is missing with a link to Model Backends or Evals when one is absent; the eligibility signal is the org-aware authoring gate (system_maps flag with org overrides + operator/admin role + system_maps_access) and the system-admin-only /admin/feature-flags probe is gone, so no backend permission is broadened (frontend/src/components/system-maps/SystemMapDiscoveryConfigPanel.vue, frontend/src/views/SystemMapDetailView.vue; systemMapsAuthoring.spec.ts)"
+            - "[x] The AI-assisted discovery options panel decides availability only from what the caller can read (FAR-2612): an ordinary org admin is offered AI discovery whenever the organisation has an org-visible model backend and a model_judge check, and is told exactly what is missing with a link to Model Backends or Checks when one is absent; the eligibility signal is the org-aware authoring gate (system_maps flag with org overrides + operator/admin role + system_maps_access) and the system-admin-only /admin/feature-flags probe is gone, so no backend permission is broadened (frontend/src/components/system-maps/SystemMapDiscoveryConfigPanel.vue, frontend/src/views/SystemMapDetailView.vue; systemMapsAuthoring.spec.ts)"
             - "[x] i18n keys and product-map test IDs registered"
             - "[x] Accessibility: STATE-1/2/6, A11Y-1/2/4, I18N-1, TYPE-1, VIS-4"
         deferrals:
@@ -9141,7 +8934,7 @@ features:
             - "[x] Role-based access control enforces permissions across endpoints"
             - "[x] User invitations work with email-based enrollment"
             - "[x] Team-level resource scoping and cross-team data isolation ship end to end: a team cannot see or enumerate another team's team-scoped pipelines (404 / omitted counts, no 'N hidden' enumeration leak), cross-team connector binding is refused as connector_team_mismatch, team-scoped pipeline visibility + view-as-team admin flows are enforced, and RBAC roles (admin/operator/runner/viewer) gate team surfaces (backend/src/farna/core/team_visibility.py, backend/src/farna/auth/team_rbac.py; cross_team_isolation.feature / team_pipeline_visibility.feature / view_as_team.feature, test_team_visibility.py)"
-            - "[x] DB team RLS covers every team-scoped table (FAR-1514): lifecycle_maps, eval_datasets and eval_suites joined the five 0124 tables — the migration drops their org-ONLY rls_org_isolation policy and creates the shared rls_team_isolation policy carrying the full visibility matrix (organisation_id = current org AND (visibility='org' OR visibility IS NULL OR owner_team_id IS NULL OR owner_team_id IN my team_memberships OR org_role='admin' OR app.execution_context='true')) — Postgres ORs permissive policies, so an org-only policy sitting beside a team policy made the team policy dead weight (the cross-team leak 0124 fixed); the org check stays an AND gate so the execution-context escape hatch only widens the team-visibility clause WITHIN the org, never across orgs; background machinery (executor, cron, SAQ suite-run dispatch, housekeeping, seed) sets app.execution_context='true' (set_rls_execution_context) so team-private rows stay readable to background work, and the FAR-1515 team-scope seams team_blind_org_scope / pipeline_team_scope_team_blind widen on the request path for the duration of a scoped gate check then restore the caller's context, so user-facing list/read paths stay team-filtered; the four core-table resolvers (connectors / model_backends / environment_profiles / library_primitives) remain INTENTIONALLY unwired from route dependencies because their DB RLS alone 404s a non-member before any handler code runs (wiring them would add a redundant second transaction + membership query per request); data safety is policy-DDL only, existence-guarded for idempotent upgrade, Postgres-only (migration 0287_team_rls_lifecycle_evals, docs/product-map/teams/teams.md, backend/tests/integration/test_rls_isolation.py, backend/tests/unit/db/test_migration_team_visibility_rls.py, backend/tests/architecture/test_team_scope_wiring.py)"
+            - "[x] DB team RLS covers every team-scoped table (FAR-1514): lifecycle_maps, check_datasets and check_suites joined the five 0124 tables — the migration drops their org-ONLY rls_org_isolation policy and creates the shared rls_team_isolation policy carrying the full visibility matrix (organisation_id = current org AND (visibility='org' OR visibility IS NULL OR owner_team_id IS NULL OR owner_team_id IN my team_memberships OR org_role='admin' OR app.execution_context='true')) — Postgres ORs permissive policies, so an org-only policy sitting beside a team policy made the team policy dead weight (the cross-team leak 0124 fixed); the org check stays an AND gate so the execution-context escape hatch only widens the team-visibility clause WITHIN the org, never across orgs; background machinery (executor, cron, SAQ suite-run dispatch, housekeeping, seed) sets app.execution_context='true' (set_rls_execution_context) so team-private rows stay readable to background work, and the FAR-1515 team-scope seams team_blind_org_scope / pipeline_team_scope_team_blind widen on the request path for the duration of a scoped gate check then restore the caller's context, so user-facing list/read paths stay team-filtered; the four core-table resolvers (connectors / model_backends / environment_profiles / library_primitives) remain INTENTIONALLY unwired from route dependencies because their DB RLS alone 404s a non-member before any handler code runs (wiring them would add a redundant second transaction + membership query per request); data safety is policy-DDL only, existence-guarded for idempotent upgrade, Postgres-only (migration 0287_team_rls_lifecycle_checks, docs/product-map/teams/teams.md, backend/tests/integration/test_rls_isolation.py, backend/tests/unit/db/test_migration_team_visibility_rls.py, backend/tests/architecture/test_team_scope_wiring.py)"
         deferrals:
             - "Org-level membership/role grants and the team entity lifecycle are tracked under feat-teams-org-entity"
     feat-triggers:
@@ -9218,14 +9011,14 @@ features:
         description: Variant comparison and batch runs
         status: covered
         behaviours:
-            - "[x] Variant comparison renders side-by-side run metrics and eval scores"
+            - "[x] Variant comparison renders side-by-side run metrics and check scores"
             - "[x] Batch runs create variants in insertion order under a batch_id"
             - "[x] Coverage gaps are reported via get_coverage_gaps"
-            - "[x] Per-node eval score comparison is shipped: comparison surfaces include eval scores per node, prompt diffs and coverage gaps (variants/variant_groups.feature, docs/product-map/improve/variants.md)"
+            - "[x] Per-node check score comparison is shipped: comparison surfaces include check scores per node, prompt diffs and coverage gaps (variants/variant_groups.feature, docs/product-map/improve/variants.md)"
             - "[x] Per-token breakdown comparison across variants is shipped: each variant's per-node token usage (input/output/total tokens + cost) rides the batch-compare and variant-batch compare surfaces via the persisted node_token_usage union, serialized through the RunResponse bounds (model_cost_raw_usd display clamp + newest-N node truncation), and the /variants/compare/:batchId page renders a per-node token table per expanded variant run (backend/src/farna/api/routes/{variant_batches,variants}.py, VariantBatchCompareView.vue, test_variant_batches.py, test_variants.py, VariantBatchCompareView.spec.ts)"
-            - "[x] /variants/compare lists comparison groups in the shared DataTable (name, pipeline, variants, declared evals, selection strategy, runs, degraded evals, actions) with a pipeline select and a name search; it requests the endpoint's 100-row page ceiling and prints a 'Showing N comparisons' count (plus a capped-list notice at 100) because the endpoint returns a bare array with no total, and it surfaces a pipeline-name read failure instead of silently showing ids. A row selects the comparison IN PLACE (the per-node comparison table and output diff viewer render below it) and never navigates to the batch-detail route; the pipeline_id deep link still opens the builder (VariantCompareView.vue, VariantCompareView.spec.ts, variant-compare-groups.spec.ts)"
-            - "[x] The comparison builder lets the operator turn degraded evals on for the group (default off) and sends it as the `degraded_evals` field of CreateVariantGroupRequest; the backend persists it and, when on, adds `_degraded_evals: true` to every run's input payload — it does NOT skip or weaken eval execution, so the help copy says a pipeline only reacts if its templates read that input. The comparisons table renders a 'degraded' badge (with a tooltip stating the same) only when the returned group has degraded_evals true (VariantGroupBuilder.vue, VariantCompareView.vue, locales/en-US.js, VariantGroupBuilder.spec.ts, VariantCompareView.spec.ts)"
-            - "[x] User-visible copy on the variants surface standardises on 'comparison' (table columns, empty state, the inline explainer link to /evals, and the builder title/subtitle) while 'variant group' stays the code and route vocabulary; the declared-eval column is labelled 'Declared evals' with a tooltip because variants[].eval_definition_ids are declarations the UI builder writes empty, NOT the scores a run received (VariantCompareView.vue, VariantGroupBuilder.vue, locales/en-US.js)"
+            - "[x] /variants/compare lists comparison groups in the shared DataTable (name, pipeline, variants, declared checks, selection strategy, runs, degraded checks, actions) with a pipeline select and a name search; it requests the endpoint's 100-row page ceiling and prints a 'Showing N comparisons' count (plus a capped-list notice at 100) because the endpoint returns a bare array with no total, and it surfaces a pipeline-name read failure instead of silently showing ids. A row selects the comparison IN PLACE (the per-node comparison table and output diff viewer render below it) and never navigates to the batch-detail route; the pipeline_id deep link still opens the builder (VariantCompareView.vue, VariantCompareView.spec.ts, variant-compare-groups.spec.ts)"
+            - "[x] The comparison builder lets the operator turn degraded checks on for the group (default off) and sends it as the `degraded_checks` field of CreateVariantGroupRequest; the backend persists it and, when on, adds `_degraded_checks: true` to every run's input payload — it does NOT skip or weaken check execution, so the help copy says a pipeline only reacts if its templates read that input. The comparisons table renders a 'degraded' badge (with a tooltip stating the same) only when the returned group has degraded_checks true (VariantGroupBuilder.vue, VariantCompareView.vue, locales/en-US.js, VariantGroupBuilder.spec.ts, VariantCompareView.spec.ts)"
+            - "[x] User-visible copy on the variants surface standardises on 'comparison' (table columns, empty state, the inline explainer link to /checks, and the builder title/subtitle) while 'variant group' stays the code and route vocabulary; the declared-check column is labelled 'Declared checks' with a tooltip because variants[].check_definition_ids are declarations the UI builder writes empty, NOT the scores a run received (VariantCompareView.vue, VariantGroupBuilder.vue, locales/en-US.js)"
 sidebar_groups:
     pipelines:
         label: PIPELINES

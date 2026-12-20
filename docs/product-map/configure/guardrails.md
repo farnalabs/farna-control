@@ -28,11 +28,11 @@ unit-tests:
   - backend/tests/integration/test_guardrail_config_api.py
   - frontend/src/__tests__/SettingsGuardrailsView.spec.ts
 bdd:
-  - backend/tests/bdd/features/evals/guardrails.feature
-  - backend/tests/bdd/features/evals/guardrail_config.feature
+  - backend/tests/bdd/features/checks/guardrails.feature
+  - backend/tests/bdd/features/checks/guardrail_config.feature
   - backend/tests/bdd/steps/test_guardrails_steps.py
   - backend/tests/bdd/steps/test_guardrail_config_steps.py
-depends-on: [feat-evals]
+depends-on: [feat-checks]
 status: partial
 ---
 
@@ -46,7 +46,7 @@ actions: **observe**, **warn**, **block**, or **redact**. Guardrails wrap the
 configuration surface under `/settings/guardrails`, the git-style config-as-code
 workflow, the sandbox agent-loop interception bridge, run-termination
 compensation, and single-node self-correction. Built on the eval engine
-(`depends-on: feat-evals`).
+(`depends-on: feat-checks`).
 
 ## Behaviors
 
@@ -162,8 +162,8 @@ compensation, and single-node self-correction. Built on the eval engine
       re-imports are idempotent
       (`backend/src/farna/api/routes/guardrail_config.py`,
       `backend/tests/integration/test_guardrail_config_api.py`,
-      `backend/tests/bdd/features/evals/guardrail_config.feature`)
-      <!-- behaviour: guardrails-14 | tests: backend/tests/integration/test_guardrail_config_api.py, backend/tests/bdd/features/evals/guardrail_config.feature -->
+      `backend/tests/bdd/features/checks/guardrail_config.feature`)
+      <!-- behaviour: guardrails-14 | tests: backend/tests/integration/test_guardrail_config_api.py, backend/tests/bdd/features/checks/guardrail_config.feature -->
 - [x] The in-page Import control ships on `/settings/guardrails`: an
       admin-gated "Import Config" control opens a dialog that pastes a config
       YAML (e.g. the elevated export of another org) and applies it directly as

@@ -86,6 +86,7 @@ from farna.api.routes.api_keys import router as api_keys_router
 from farna.api.routes.assistant import router as assistant_router
 from farna.api.routes.audit import router as audit_router
 from farna.api.routes.auth import router as auth_router
+from farna.api.routes.checks import router as checks_router
 from farna.api.routes.compliance import router as compliance_router
 from farna.api.routes.composite_templates import router as composite_templates_router
 from farna.api.routes.connectors import router as connectors_router
@@ -101,7 +102,6 @@ from farna.api.routes.environment_profiles import router as environment_profiles
 from farna.api.routes.error_forwarder_config import router as error_forwarder_config_router
 from farna.api.routes.error_notification_rules import router as error_notification_rules_router
 from farna.api.routes.errors import router as errors_router
-from farna.api.routes.evals import router as evals_router
 from farna.api.routes.events import router as events_router
 from farna.api.routes.evidence import router as evidence_router
 from farna.api.routes.external_agents import router as external_agents_router
@@ -1604,7 +1604,7 @@ app.include_router(org_settings_router)
 app.include_router(product_analytics_router)
 app.include_router(registry_router)
 app.include_router(determination_router)
-app.include_router(evals_router)
+app.include_router(checks_router)
 app.include_router(external_agents_router)
 app.include_router(mcp_servers_router)
 app.include_router(admin_notifications_router)

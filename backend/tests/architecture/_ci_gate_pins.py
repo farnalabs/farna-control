@@ -85,6 +85,14 @@ NOOP_FALLBACK = re.compile(
     r")"
 )
 
+#: The ONE job-level condition a blocking PR-tier gate may carry (FAR-3471): a
+#: reserved merge-train batch PR is machine-authored by the GitHub Actions bot
+#: on a reserved merge-train- branch targeting main, and ordinary PR automation
+#: must skip it. The match is exact - any other condition (a broader skip, a
+#: path gate, a constant) still trips the unconditional-job pin, so a gate
+#: remains blocking for every ordinary source PR.
+RESERVED_BATCH_JOB_SKIP_CONDITION = "!(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.base.ref == 'main' && startsWith(github.event.pull_request.head.ref, 'merge-train-'))"
+
 #: Shell block bookkeeping for the following-compound-terminator swallow check
 #: (FAR-3257, Major 3). ``{ cmd; } || true``, ``for ...; do cmd; done || true``
 #: and ``if ...; then cmd; fi || true`` put the no-op ``||`` on the statement
@@ -388,8 +396,9 @@ def gate_step_violations(
     if continue_on_error_enabled(job.get("continue-on-error")):
         violations.append(f"  {job_label} is advisory (`continue-on-error: {job.get('continue-on-error')!r}`) - a failing {gate_label} gate would no longer fail the job")
     if require_job_unconditional:
-        if "if" in job:
-            violations.append(f"  {job_label} carries an `if:` ({job.get('if')!r}) - a job-level condition stops the {gate_label} gate running on some PRs")
+        job_if = job.get("if")
+        if job_if is not None and str(job_if).strip() != RESERVED_BATCH_JOB_SKIP_CONDITION:
+            violations.append(f"  {job_label} carries an `if:` ({job_if!r}) - a job-level condition stops the {gate_label} gate running on some PRs")
         if "needs" in job:
             violations.append(f"  {job_label} carries a `needs:` - a skipped dependency would skip the {gate_label} gate")
 

@@ -1,12 +1,12 @@
-"""Route-level coverage tests for the eval management endpoints (FAR-574).
+"""Route-level coverage tests for the check management endpoints (FAR-574).
 
-Complements the existing eval test modules (endpoint contract, compare,
+Complements the existing check test modules (endpoint contract, compare,
 leaderboard, coverage-gap, dashboard) by covering the role-gate 403s (operator floor for create/update/from-run,
 admin-only delete — FAR-735), the
-guardrail-request validation 422s, the run-evals listing, the compare
+guardrail-request validation 422s, the run-checks listing, the compare
 fallback helpers, the from-run creation, and the route error convention
 (ProgrammingError→501 / IntegrityError→409 / SQLAlchemyError→503 /
-Exception→500) across all eval endpoints.
+Exception→500) across all check endpoints.
 """
 
 from __future__ import annotations
@@ -23,10 +23,10 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 from farna.api.dependencies import deny_break_glass_mint, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.api.routes.evals import MutePolicyConfigRequest, update_mute_policy
+from farna.api.routes.checks import MutePolicyConfigRequest, update_mute_policy
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
-from farna.core.eval.finding_resolver import FindingResolutionError
+from farna.core.checks.finding_resolver import FindingResolutionError
 from farna.db.models.trigger_event_finding import TriggerEventFinding
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
@@ -41,7 +41,7 @@ _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 # pre-push gate). Mocked IDs need stability, not randomness.
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _RUN_ID = uuid.UUID("00000000-0000-0000-0000-000000000004")
-_EVAL_ID = uuid.UUID("00000000-0000-0000-0000-000000000005")
+_CHECK_ID = uuid.UUID("00000000-0000-0000-0000-000000000005")
 _SUITE_ID = uuid.UUID("00000000-0000-0000-0000-000000000006")
 _NODE_ID = uuid.UUID("00000000-0000-0000-0000-000000000007")
 _RUN_ID_B = uuid.UUID("00000000-0000-0000-0000-000000000008")
@@ -65,7 +65,7 @@ def _make_settings() -> Settings:
 class _BeginRaiser:
     """Async CM whose ``__aenter__`` raises the given exception.
 
-    Since every eval endpoint wraps its DB work in
+    Since every check endpoint wraps its DB work in
     ``try: async with session.begin(): ...``, a begin-time raise exercises the
     endpoint's error-mapping blocks without touching real query plumbing.
     """
@@ -154,8 +154,8 @@ def _queue_execute(session: AsyncMock, results: list[MagicMock]) -> None:
     session.execute = AsyncMock(side_effect=_execute)
 
 
-def _eval_result_row(
-    eval_id: uuid.UUID,
+def _check_result_row(
+    check_id: uuid.UUID,
     *,
     score: float | None = 0.8,
     node_id: uuid.UUID | None = None,
@@ -163,13 +163,13 @@ def _eval_result_row(
     r = MagicMock()
     r.id = uuid.uuid4()
     r.run_id = _RUN_ID
-    r.eval_id = eval_id
+    r.check_id = check_id
     r.node_id = node_id
     r.passed = True
     r.score = score
     r.detail = "ok"
     r.evaluated_at = datetime.now(UTC)
-    # ``list_run_evals`` declares a response model, so every field it
+    # ``list_run_checks`` declares a response model, so every field it
     # serialises must be a real value (a bare MagicMock fails validation).
     r.outcome = "pass"
     r.error_code = None
@@ -181,9 +181,9 @@ def _eval_result_row(
     return r
 
 
-def _eval_def_row(eval_id: uuid.UUID = _EVAL_ID) -> MagicMock:
+def _check_def_row(check_id: uuid.UUID = _CHECK_ID) -> MagicMock:
     d = MagicMock()
-    d.id = eval_id
+    d.id = check_id
     d.name = "judge"
     return d
 
@@ -216,15 +216,15 @@ def _install_overrides(session: AsyncMock, *, org_role: str = "admin") -> None:
 
 @pytest.fixture(autouse=True)
 def _patch_route_rls():
-    """Stub the RLS session-setup helpers the eval routes call directly.
+    """Stub the RLS session-setup helpers the check routes call directly.
 
     The real ``set_rls_org``/``set_rls_user_context`` issue ``set_config``
     statements through ``session.execute``, which would consume the tests'
     side_effect result queues; unit tier stubs them at the route boundary.
     """
     with (
-        patch("farna.api.routes.evals.set_rls_org", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.set_rls_user_context", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_user_context", new_callable=AsyncMock),
     ):
         yield
 
@@ -238,7 +238,7 @@ def client() -> Generator[tuple[TestClient, AsyncMock], None, None]:
 
 
 # ---------------------------------------------------------------------------
-# POST /evals — admin gate, guardrail validation, pipeline 404, error mapping
+# POST /checks — admin gate, guardrail validation, pipeline 404, error mapping
 # ---------------------------------------------------------------------------
 
 
@@ -267,36 +267,36 @@ def _typed_judge_config() -> dict:
 def _create_payload(**overrides: object) -> dict:
     payload = {
         "pipeline_id": str(_PIPELINE_ID),
-        "name": "my-eval",
-        "eval_type": "model_judge",
+        "name": "my-check",
+        "check_type": "model_judge",
         "config_json": _typed_judge_config(),
     }
     payload.update(overrides)
     return payload
 
 
-def test_create_eval_operator_succeeds() -> None:
-    """FAR-735: operators may create eval definitions (admin no longer required)."""
+def test_create_check_operator_succeeds() -> None:
+    """FAR-735: operators may create check definitions (admin no longer required)."""
     session = _make_session()
     _install_overrides(session, org_role="operator")
     try:
         http = TestClient(app)
         session.execute = AsyncMock(return_value=_result(scalar_one_or_none=MagicMock()))
-        resp = http.post("/api/v1/evals", json=_create_payload())
+        resp = http.post("/api/v1/checks", json=_create_payload())
         assert resp.status_code == 201, resp.text
-        assert resp.json()["name"] == "my-eval"
+        assert resp.json()["name"] == "my-check"
     finally:
         app.dependency_overrides.clear()
 
 
 @pytest.mark.parametrize("org_role", ["runner", "viewer"])
-def test_create_eval_below_operator_returns_403(org_role: str) -> None:
+def test_create_check_below_operator_returns_403(org_role: str) -> None:
     """Roles below the registry floor are denied by require_permission."""
     session = _make_session()
     _install_overrides(session, org_role=org_role)
     try:
         http = TestClient(app)
-        resp = http.post("/api/v1/evals", json=_create_payload())
+        resp = http.post("/api/v1/checks", json=_create_payload())
         assert resp.status_code == 403
         assert "requires 'operator' role" in resp.json()["detail"]
     finally:
@@ -306,10 +306,10 @@ def test_create_eval_below_operator_returns_403(org_role: str) -> None:
 @pytest.mark.parametrize(
     ("payload_overrides", "detail_fragment"),
     [
-        ({"eval_type": "guardrail", "config_json": {"action": "delete"}}, "action must be one of"),
-        ({"eval_type": "guardrail", "config_json": {"type": "llm"}}, "detection must be regex|json_schema"),
+        ({"check_type": "guardrail", "config_json": {"action": "delete"}}, "action must be one of"),
+        ({"check_type": "guardrail", "config_json": {"type": "llm"}}, "detection must be regex|json_schema"),
         (
-            {"eval_type": "guardrail", "config_json": {"detection": {"type": "llm"}}},
+            {"check_type": "guardrail", "config_json": {"detection": {"type": "llm"}}},
             "detection envelope type must be regex|json_schema",
         ),
     ],
@@ -321,33 +321,33 @@ def test_create_guardrail_validation_rejections(
 ) -> None:
     http, _session = client
 
-    resp = http.post("/api/v1/evals", json=_create_payload(**payload_overrides))
+    resp = http.post("/api/v1/checks", json=_create_payload(**payload_overrides))
 
     assert resp.status_code == 422, resp.text
     assert detail_fragment in resp.json()["detail"]
 
 
-def test_create_eval_pipeline_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_create_check_pipeline_not_found_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     session.execute = AsyncMock(return_value=_result(scalar_one_or_none=None))
 
-    resp = http.post("/api/v1/evals", json=_create_payload())
+    resp = http.post("/api/v1/checks", json=_create_payload())
 
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Pipeline not found"
 
 
-def test_create_eval_returns_definition_dict(client: tuple[TestClient, AsyncMock]) -> None:
+def test_create_check_returns_definition_dict(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     pipeline = MagicMock()
     session.execute = AsyncMock(return_value=_result(scalar_one_or_none=pipeline))
 
-    resp = http.post("/api/v1/evals", json=_create_payload())
+    resp = http.post("/api/v1/checks", json=_create_payload())
 
     assert resp.status_code == 201, resp.text
     body = resp.json()
-    assert body["name"] == "my-eval"
-    assert body["eval_type"] == "model_judge"
+    assert body["name"] == "my-check"
+    assert body["check_type"] == "model_judge"
     assert body["version"] == 1
 
 
@@ -355,7 +355,7 @@ def test_create_eval_returns_definition_dict(client: tuple[TestClient, AsyncMock
     ("exc", "expected"),
     [(_PROG, 501), (_INTEGRITY, 409), (_SQL, 503), (_RUNTIME, 500)],
 )
-def test_create_eval_error_mapping(
+def test_create_check_error_mapping(
     client: tuple[TestClient, AsyncMock],
     exc: Exception,
     expected: int,
@@ -364,7 +364,7 @@ def test_create_eval_error_mapping(
     _install_overrides(session)
     try:
         http2 = TestClient(app)
-        resp = http2.post("/api/v1/evals", json=_create_payload())
+        resp = http2.post("/api/v1/checks", json=_create_payload())
         assert resp.status_code == expected, resp.text
     finally:
         app.dependency_overrides.clear()
@@ -378,32 +378,32 @@ def test_create_eval_error_mapping(
 @pytest.mark.parametrize(
     ("method", "url", "json_body"),
     [
-        ("GET", "/api/v1/evals", None),
-        ("GET", f"/api/v1/evals/coverage?pipeline_id={_PIPELINE_ID}", None),
-        ("GET", "/api/v1/evals/leaderboard", None),
-        ("GET", f"/api/v1/evals/{_EVAL_ID}/timeseries", None),
-        ("GET", f"/api/v1/evals/{_EVAL_ID}", None),
-        ("GET", f"/api/v1/runs/{_RUN_ID}/evals", None),
-        ("PUT", f"/api/v1/evals/suites/{_SUITE_ID}/alerting", {"cooldown": 30}),
-        ("PUT", f"/api/v1/evals/{_EVAL_ID}", {"name": "renamed"}),
-        ("DELETE", f"/api/v1/evals/{_EVAL_ID}", None),
+        ("GET", "/api/v1/checks", None),
+        ("GET", f"/api/v1/checks/coverage?pipeline_id={_PIPELINE_ID}", None),
+        ("GET", "/api/v1/checks/leaderboard", None),
+        ("GET", f"/api/v1/checks/{_CHECK_ID}/timeseries", None),
+        ("GET", f"/api/v1/checks/{_CHECK_ID}", None),
+        ("GET", f"/api/v1/runs/{_RUN_ID}/checks", None),
+        ("PUT", f"/api/v1/checks/suites/{_SUITE_ID}/alerting", {"cooldown": 30}),
+        ("PUT", f"/api/v1/checks/{_CHECK_ID}", {"name": "renamed"}),
+        ("DELETE", f"/api/v1/checks/{_CHECK_ID}", None),
         (
             "POST",
-            "/api/v1/evals/from-run",
-            {"run_id": str(_RUN_ID), "node_id": str(_NODE_ID), "eval_type": "regex", "name": "n"},
+            "/api/v1/checks/from-run",
+            {"run_id": str(_RUN_ID), "node_id": str(_NODE_ID), "check_type": "regex", "name": "n"},
         ),
-        ("POST", "/api/v1/evals/compare", {"run_id_a": str(_RUN_ID), "run_id_b": str(_RUN_ID_B)}),
+        ("POST", "/api/v1/checks/compare", {"run_id_a": str(_RUN_ID), "run_id_b": str(_RUN_ID_B)}),
     ],
     ids=[
-        "list-evals",
+        "list-checks",
         "coverage",
         "leaderboard",
         "timeseries",
-        "get-eval",
-        "run-evals",
+        "get-check",
+        "run-checks",
         "suite-alerting",
-        "update-eval",
-        "delete-eval",
+        "update-check",
+        "delete-check",
         "from-run",
         "compare",
     ],
@@ -412,7 +412,7 @@ def test_create_eval_error_mapping(
     ("exc", "expected"),
     [(_PROG, 501), (_INTEGRITY, 409), (_SQL, 503), (_RUNTIME, 500)],
 )
-def test_evals_error_mapping_matrix(
+def test_checks_error_mapping_matrix(
     client: tuple[TestClient, AsyncMock],
     method: str,
     url: str,
@@ -435,38 +435,38 @@ def test_evals_error_mapping_matrix(
 # ---------------------------------------------------------------------------
 
 
-def test_delete_eval_stays_admin_for_operator() -> None:
+def test_delete_check_stays_admin_for_operator() -> None:
     """DELETE is stricter than its registry floor: operators are still 403."""
     session = _make_session()
     _install_overrides(session, org_role="operator")
     try:
         http = TestClient(app)
-        resp = http.delete(f"/api/v1/evals/{_EVAL_ID}")
+        resp = http.delete(f"/api/v1/checks/{_CHECK_ID}")
         assert resp.status_code == 403
         assert "Only admins" in resp.json()["detail"]
     finally:
         app.dependency_overrides.clear()
 
 
-def test_update_eval_operator_succeeds() -> None:
-    """FAR-735: operators may update eval definitions."""
+def test_update_check_operator_succeeds() -> None:
+    """FAR-735: operators may update check definitions."""
     session = _make_session()
     _install_overrides(session, org_role="operator")
     try:
         http = TestClient(app)
-        eval_def = _eval_def_row(_EVAL_ID)
+        check_def = _check_def_row(_CHECK_ID)
         _queue_execute(
             session,
             [
-                _result(scalar_one_or_none=eval_def),  # eval lookup
+                _result(scalar_one_or_none=check_def),  # check lookup
                 _result(scalar_one_or_none=None),  # PolicyGate lookup for current failure_behaviour
-                _result(scalar_one_or_none=eval_def),  # create_or_update_eval: existing Eval lookup
-                _result(scalar_one_or_none=None),  # create_or_update_eval: PolicyGate lookup
-                _result(scalar_one_or_none=None),  # create_or_update_eval: flush
+                _result(scalar_one_or_none=check_def),  # create_or_update_check: existing Check lookup
+                _result(scalar_one_or_none=None),  # create_or_update_check: PolicyGate lookup
+                _result(scalar_one_or_none=None),  # create_or_update_check: flush
                 _result(scalar_one_or_none=None),  # PolicyGate reload for response mapping
             ],
         )
-        resp = http.put(f"/api/v1/evals/{_EVAL_ID}", json={"name": "renamed"})
+        resp = http.put(f"/api/v1/checks/{_CHECK_ID}", json={"name": "renamed"})
         assert resp.status_code == 200, resp.text
         assert resp.json()["name"] == "renamed"
     finally:
@@ -474,12 +474,12 @@ def test_update_eval_operator_succeeds() -> None:
 
 
 @pytest.mark.parametrize("org_role", ["runner", "viewer"])
-def test_update_eval_below_operator_returns_403(org_role: str) -> None:
+def test_update_check_below_operator_returns_403(org_role: str) -> None:
     session = _make_session()
     _install_overrides(session, org_role=org_role)
     try:
         http = TestClient(app)
-        resp = http.put(f"/api/v1/evals/{_EVAL_ID}", json={"name": "renamed"})
+        resp = http.put(f"/api/v1/checks/{_CHECK_ID}", json={"name": "renamed"})
         assert resp.status_code == 403
         assert "requires 'operator' role" in resp.json()["detail"]
     finally:
@@ -487,7 +487,7 @@ def test_update_eval_below_operator_returns_403(org_role: str) -> None:
 
 
 def test_from_run_operator_succeeds() -> None:
-    """FAR-735: operators may promote a run output into an eval definition."""
+    """FAR-735: operators may promote a run output into an check definition."""
     session = _make_session()
     _install_overrides(session, org_role="operator")
     try:
@@ -523,9 +523,9 @@ def test_from_run_operator_succeeds() -> None:
                 _result(scalar_one_or_none=None),  # PolicyGate upsert lookup (none yet)
             ],
         )
-        resp = http.post("/api/v1/evals/from-run", json=_from_run_payload(node_id))
+        resp = http.post("/api/v1/checks/from-run", json=_from_run_payload(node_id))
         assert resp.status_code == 201, resp.text
-        assert resp.json()["eval_type"] == "regex"
+        assert resp.json()["check_type"] == "regex"
     finally:
         app.dependency_overrides.clear()
 
@@ -536,7 +536,7 @@ def test_from_run_below_operator_returns_403(org_role: str) -> None:
     _install_overrides(session, org_role=org_role)
     try:
         http = TestClient(app)
-        resp = http.post("/api/v1/evals/from-run", json=_from_run_payload())
+        resp = http.post("/api/v1/checks/from-run", json=_from_run_payload())
         assert resp.status_code == 403
         assert "requires 'operator' role" in resp.json()["detail"]
     finally:
@@ -548,7 +548,7 @@ def test_update_suite_alerting_rejects_operators() -> None:
     _install_overrides(session, org_role="operator")
     try:
         http = TestClient(app)
-        # The team scope resolver queries EvalSuite before the admin check in
+        # The team scope resolver queries CheckSuite before the admin check in
         # the handler fires.  Return a valid org-visible suite so the resolver
         # doesn't 404 and the admin 403 can execute.
         suite_mock = MagicMock()
@@ -566,12 +566,12 @@ def test_update_suite_alerting_rejects_operators() -> None:
             stmt_str = str(stmt)
             if "authz_enforce" in stmt_str:
                 return authz_result
-            if "eval_suites" in stmt_str:
+            if "check_suites" in stmt_str:
                 return suite_result
             return authz_result
 
         session.execute = AsyncMock(side_effect=_execute)
-        resp = http.put(f"/api/v1/evals/suites/{_SUITE_ID}/alerting", json={"cooldown": 30})
+        resp = http.put(f"/api/v1/checks/suites/{_SUITE_ID}/alerting", json={"cooldown": 30})
         assert resp.status_code == 403
         assert "Only admins" in resp.json()["detail"]
     finally:
@@ -579,11 +579,11 @@ def test_update_suite_alerting_rejects_operators() -> None:
 
 
 # ---------------------------------------------------------------------------
-# GET /runs/{run_id}/evals — happy path + 404
+# GET /runs/{run_id}/checks — happy path + 404
 # ---------------------------------------------------------------------------
 
 
-def test_list_run_evals_returns_paginated_results(client: tuple[TestClient, AsyncMock]) -> None:
+def test_list_run_checks_returns_paginated_results(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     run = MagicMock()
     _queue_execute(
@@ -591,11 +591,11 @@ def test_list_run_evals_returns_paginated_results(client: tuple[TestClient, Asyn
         [
             _result(scalar_one_or_none=run),  # run lookup
             _result(scalar=1),  # total count
-            _result(rows=[_eval_result_row(_EVAL_ID)]),  # page rows
+            _result(rows=[_check_result_row(_CHECK_ID)]),  # page rows
         ],
     )
 
-    resp = http.get(f"/api/v1/runs/{_RUN_ID}/evals", params={"page": 1, "page_size": 10})
+    resp = http.get(f"/api/v1/runs/{_RUN_ID}/checks", params={"page": 1, "page_size": 10})
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -604,23 +604,23 @@ def test_list_run_evals_returns_paginated_results(client: tuple[TestClient, Asyn
     assert body["page_size"] == 10
     assert len(body["items"]) == 1
     item = body["items"][0]
-    assert item["eval_id"] == str(_EVAL_ID)
+    assert item["check_id"] == str(_CHECK_ID)
     assert item["passed"] is True
     assert item["score"] == pytest.approx(0.8)
 
 
-def test_list_run_evals_unknown_run_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_list_run_checks_unknown_run_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     session.execute = AsyncMock(return_value=_result(scalar_one_or_none=None))
 
-    resp = http.get(f"/api/v1/runs/{_RUN_ID}/evals")
+    resp = http.get(f"/api/v1/runs/{_RUN_ID}/checks")
 
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Run not found"
 
 
-def test_list_run_evals_applies_node_and_eval_filters(client: tuple[TestClient, AsyncMock]) -> None:
-    """Both optional filters (node_id, eval_id) add their predicate to the query."""
+def test_list_run_checks_applies_node_and_check_filters(client: tuple[TestClient, AsyncMock]) -> None:
+    """Both optional filters (node_id, check_id) add their predicate to the query."""
     http, session = client
     run = MagicMock()
     filter_node_id = uuid.uuid4()
@@ -629,28 +629,28 @@ def test_list_run_evals_applies_node_and_eval_filters(client: tuple[TestClient, 
         [
             _result(scalar_one_or_none=run),  # run lookup
             _result(scalar=1),  # total count
-            _result(rows=[_eval_result_row(_EVAL_ID)]),  # page rows
+            _result(rows=[_check_result_row(_CHECK_ID)]),  # page rows
         ],
     )
 
     resp = http.get(
-        f"/api/v1/runs/{_RUN_ID}/evals",
-        params={"node_id": str(filter_node_id), "eval_id": str(_EVAL_ID)},
+        f"/api/v1/runs/{_RUN_ID}/checks",
+        params={"node_id": str(filter_node_id), "check_id": str(_CHECK_ID)},
     )
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["total"] == 1
     assert len(body["items"]) == 1
-    assert body["items"][0]["eval_id"] == str(_EVAL_ID)
+    assert body["items"][0]["check_id"] == str(_CHECK_ID)
 
 
 # ---------------------------------------------------------------------------
-# POST /evals/compare — run-B 404 + mixed-result helper paths
+# POST /checks/compare — run-B 404 + mixed-result helper paths
 # ---------------------------------------------------------------------------
 
 
-def test_compare_evals_run_b_missing_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_compare_checks_run_b_missing_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     run_a = MagicMock()
     _queue_execute(
@@ -662,7 +662,7 @@ def test_compare_evals_run_b_missing_returns_404(client: tuple[TestClient, Async
     )
 
     resp = http.post(
-        "/api/v1/evals/compare",
+        "/api/v1/checks/compare",
         json={"run_id_a": str(_RUN_ID), "run_id_b": str(uuid.uuid4())},
     )
 
@@ -670,14 +670,14 @@ def test_compare_evals_run_b_missing_returns_404(client: tuple[TestClient, Async
     assert resp.json()["detail"] == "Run B not found"
 
 
-def test_compare_evals_handles_missing_sides_and_null_scores(client: tuple[TestClient, AsyncMock]) -> None:
+def test_compare_checks_handles_missing_sides_and_null_scores(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     run_a, run_b = MagicMock(), MagicMock()
     run_a.id, run_b.id = _RUN_ID, uuid.uuid4()
     run_a.created_at, run_b.created_at = datetime.now(UTC), None
-    eval_other = uuid.uuid4()
-    result_a = _eval_result_row(_EVAL_ID, score=0.8, node_id=uuid.uuid4())
-    result_b = _eval_result_row(eval_other, score=None, node_id=None)
+    check_other = uuid.uuid4()
+    result_a = _check_result_row(_CHECK_ID, score=0.8, node_id=uuid.uuid4())
+    result_b = _check_result_row(check_other, score=None, node_id=None)
     _queue_execute(
         session,
         [
@@ -685,33 +685,33 @@ def test_compare_evals_handles_missing_sides_and_null_scores(client: tuple[TestC
             _result(scalar_one_or_none=run_b),
             _result(rows=[result_a]),  # results for A
             _result(rows=[result_b]),  # results for B
-            _result(rows=[_eval_def_row(), _eval_def_row(eval_other)]),  # definitions
+            _result(rows=[_check_def_row(), _check_def_row(check_other)]),  # definitions
         ],
     )
 
     resp = http.post(
-        "/api/v1/evals/compare",
+        "/api/v1/checks/compare",
         json={"run_id_a": str(_RUN_ID), "run_id_b": str(run_b.id)},
     )
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["run_b"]["created_at"] is None  # _iso_or_none(None)
-    results = {r["eval_id"]: r for r in body["results"]}
-    # eval present only in A: result_b is None, delta = 0.8 - 0.0.
-    mine = results[str(_EVAL_ID)]
+    results = {r["check_id"]: r for r in body["results"]}
+    # check present only in A: result_b is None, delta = 0.8 - 0.0.
+    mine = results[str(_CHECK_ID)]
     assert mine["result_b"] is None
     assert mine["delta"] == pytest.approx(0.8)
     assert mine["node_id"] == str(result_a.node_id)
-    # eval present only in B with score None + node_id None: node_id falls back to None.
-    other = results[str(eval_other)]
+    # check present only in B with score None + node_id None: node_id falls back to None.
+    other = results[str(check_other)]
     assert other["result_a"] is None
     assert other["node_id"] is None
     assert other["delta"] == 0.0
 
 
 # ---------------------------------------------------------------------------
-# POST /evals/from-run — happy path + pipeline 404
+# POST /checks/from-run — happy path + pipeline 404
 # ---------------------------------------------------------------------------
 
 
@@ -719,23 +719,23 @@ def _from_run_payload(node_id: uuid.UUID | None = None) -> dict:
     return {
         "run_id": str(_RUN_ID),
         "node_id": str(node_id or uuid.uuid4()),
-        "eval_type": "regex",
-        "name": "from-run-eval",
+        "check_type": "regex",
+        "name": "from-run-check",
     }
 
 
 @pytest.mark.asyncio
 async def test_update_mute_policy_preserves_omitted_field() -> None:
     session = _make_session()
-    eval_def = _eval_def_row(_EVAL_ID)
-    eval_def.organisation_id = _ORG_ID
-    eval_def.mute_threshold = 0.2
-    eval_def.mute_min_outcomes = 10
-    eval_def.is_muted = True
-    eval_def.muted_at = None
-    eval_def.muted_by = None
-    eval_def.acceptance_rate = 0.8
-    session.get = AsyncMock(return_value=eval_def)
+    check_def = _check_def_row(_CHECK_ID)
+    check_def.organisation_id = _ORG_ID
+    check_def.mute_threshold = 0.2
+    check_def.mute_min_outcomes = 10
+    check_def.is_muted = True
+    check_def.muted_at = None
+    check_def.muted_by = None
+    check_def.acceptance_rate = 0.8
+    session.get = AsyncMock(return_value=check_def)
     principal = TenantPrincipal(
         username="admin@test",
         organisation_id=_ORG_ID,
@@ -744,13 +744,13 @@ async def test_update_mute_policy_preserves_omitted_field() -> None:
     )
 
     with (
-        patch("farna.api.routes.evals.set_rls_org", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.set_rls_user_context", new_callable=AsyncMock),
-        patch("farna.core.eval.finding_resolver.apply_mute_policy", new_callable=AsyncMock),
-        patch("farna.core.eval.mute_policy.record_mute_audit_event", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_user_context", new_callable=AsyncMock),
+        patch("farna.core.checks.finding_resolver.apply_mute_policy", new_callable=AsyncMock),
+        patch("farna.core.checks.mute_policy.record_mute_audit_event", new_callable=AsyncMock),
     ):
         response = await update_mute_policy(
-            _EVAL_ID,
+            _CHECK_ID,
             MutePolicyConfigRequest(mute_threshold=0.3),
             session,
             principal,
@@ -758,21 +758,21 @@ async def test_update_mute_policy_preserves_omitted_field() -> None:
 
     assert response.mute_threshold == pytest.approx(0.3)
     assert response.mute_min_outcomes == 10
-    assert eval_def.mute_min_outcomes == 10
+    assert check_def.mute_min_outcomes == 10
 
 
 @pytest.mark.asyncio
 async def test_update_mute_policy_explicit_null_clears_field() -> None:
     session = _make_session()
-    eval_def = _eval_def_row(_EVAL_ID)
-    eval_def.organisation_id = _ORG_ID
-    eval_def.mute_threshold = 0.2
-    eval_def.mute_min_outcomes = 10
-    eval_def.is_muted = True
-    eval_def.muted_at = None
-    eval_def.muted_by = None
-    eval_def.acceptance_rate = 0.8
-    session.get = AsyncMock(return_value=eval_def)
+    check_def = _check_def_row(_CHECK_ID)
+    check_def.organisation_id = _ORG_ID
+    check_def.mute_threshold = 0.2
+    check_def.mute_min_outcomes = 10
+    check_def.is_muted = True
+    check_def.muted_at = None
+    check_def.muted_by = None
+    check_def.acceptance_rate = 0.8
+    session.get = AsyncMock(return_value=check_def)
     principal = TenantPrincipal(
         username="admin@test",
         organisation_id=_ORG_ID,
@@ -781,13 +781,13 @@ async def test_update_mute_policy_explicit_null_clears_field() -> None:
     )
 
     with (
-        patch("farna.api.routes.evals.set_rls_org", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.set_rls_user_context", new_callable=AsyncMock),
-        patch("farna.core.eval.finding_resolver.apply_mute_policy", new_callable=AsyncMock),
-        patch("farna.core.eval.mute_policy.record_mute_audit_event", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_user_context", new_callable=AsyncMock),
+        patch("farna.core.checks.finding_resolver.apply_mute_policy", new_callable=AsyncMock),
+        patch("farna.core.checks.mute_policy.record_mute_audit_event", new_callable=AsyncMock),
     ):
         response = await update_mute_policy(
-            _EVAL_ID,
+            _CHECK_ID,
             MutePolicyConfigRequest(mute_threshold=None),
             session,
             principal,
@@ -795,30 +795,30 @@ async def test_update_mute_policy_explicit_null_clears_field() -> None:
 
     assert response.mute_threshold is None
     assert response.mute_min_outcomes == 10
-    assert eval_def.is_muted is False
+    assert check_def.is_muted is False
 
 
 def _finding_row() -> MagicMock:
-    finding = _eval_result_row(_EVAL_ID)
+    finding = _check_result_row(_CHECK_ID)
     finding.id = uuid.UUID("00000000-0000-0000-0000-000000000009")
     finding.resolution = "accepted"
     finding.resolution_reason = "verified"
     finding.resolved_at = datetime(2026, 1, 1, tzinfo=UTC)
     finding.resolved_by = _USER_ID
-    finding.eval_id = _EVAL_ID
+    finding.check_id = _CHECK_ID
     return finding
 
 
-def _configured_eval_row(*, muted: bool = False) -> MagicMock:
-    eval_def = _eval_def_row(_EVAL_ID)
-    eval_def.organisation_id = _ORG_ID
-    eval_def.is_muted = muted
-    eval_def.mute_threshold = 0.5
-    eval_def.mute_min_outcomes = 3
-    eval_def.acceptance_rate = 0.25
-    eval_def.muted_at = datetime(2026, 1, 1, tzinfo=UTC) if muted else None
-    eval_def.muted_by = _USER_ID if muted else None
-    return eval_def
+def _configured_check_row(*, muted: bool = False) -> MagicMock:
+    check_def = _check_def_row(_CHECK_ID)
+    check_def.organisation_id = _ORG_ID
+    check_def.is_muted = muted
+    check_def.mute_threshold = 0.5
+    check_def.mute_min_outcomes = 3
+    check_def.acceptance_rate = 0.25
+    check_def.muted_at = datetime(2026, 1, 1, tzinfo=UTC) if muted else None
+    check_def.muted_by = _USER_ID if muted else None
+    return check_def
 
 
 def test_resolve_finding_endpoint_uses_wire_contract_and_mute_wiring(client: tuple[TestClient, AsyncMock]) -> None:
@@ -827,15 +827,15 @@ def test_resolve_finding_endpoint_uses_wire_contract_and_mute_wiring(client: tup
     session.begin = MagicMock(return_value=_make_session().begin.return_value)
     with (
         patch(
-            "farna.api.routes.evals.resolve_finding_core",
+            "farna.api.routes.checks.resolve_finding_core",
             new_callable=AsyncMock,
             return_value=finding,
         ) as resolve,
-        patch("farna.api.routes.evals.apply_mute_policy", new_callable=AsyncMock) as apply_mute,
-        patch("farna.api.routes.evals.append_audit_event", new_callable=AsyncMock) as audit,
+        patch("farna.api.routes.checks.apply_mute_policy", new_callable=AsyncMock) as apply_mute,
+        patch("farna.api.routes.checks.append_audit_event", new_callable=AsyncMock) as audit,
     ):
         response = http.post(
-            f"/api/v1/evals/findings/{finding.id}/resolve",
+            f"/api/v1/checks/findings/{finding.id}/resolve",
             json={"resolution": "accepted", "reason": "verified"},
         )
 
@@ -843,9 +843,9 @@ def test_resolve_finding_endpoint_uses_wire_contract_and_mute_wiring(client: tup
     assert response.json() == {
         "id": str(finding.id),
         "finding_id": str(finding.id),
-        "finding_source": "eval_result",
+        "finding_source": "check_result",
         "trigger_event_id": None,
-        "eval_id": str(_EVAL_ID),
+        "check_id": str(_CHECK_ID),
         "resolution": "accepted",
         "resolution_reason": "verified",
         "resolved_at": finding.resolved_at.isoformat(),
@@ -861,7 +861,7 @@ def test_resolve_finding_endpoint_uses_wire_contract_and_mute_wiring(client: tup
     )
     apply_mute.assert_awaited_once_with(
         session,
-        str(_EVAL_ID),
+        str(_CHECK_ID),
         str(_ORG_ID),
         muted_by=None,
         automatic=True,
@@ -874,22 +874,22 @@ def _trigger_event_finding_row() -> TriggerEventFinding:
         id=uuid.UUID("00000000-0000-0000-0000-000000000010"),
         organisation_id=_ORG_ID,
         trigger_event_id=uuid.UUID("00000000-0000-0000-0000-000000000011"),
-        eval_id=_EVAL_ID,
+        check_id=_CHECK_ID,
         passed=False,
         outcome="fail",
         resolution="pending",
     )
 
 
-def test_get_eval_result_finding_returns_wire_contract(client: tuple[TestClient, AsyncMock]) -> None:
+def test_get_check_result_finding_returns_wire_contract(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     finding = _finding_row()
     _queue_execute(session, [_result(scalar_one_or_none=finding)])
 
-    response = http.get(f"/api/v1/evals/findings/{finding.id}")
+    response = http.get(f"/api/v1/checks/findings/{finding.id}")
 
     assert response.status_code == 200, response.text
-    assert response.json()["finding_type"] == "eval_result"
+    assert response.json()["finding_type"] == "check_result"
     assert response.json()["resolution"] == "accepted"
 
 
@@ -898,11 +898,11 @@ def test_get_trigger_event_finding_returns_wire_contract(client: tuple[TestClien
     finding = _trigger_event_finding_row()
     _queue_execute(session, [_result(scalar_one_or_none=None)])
     with patch(
-        "farna.api.routes.evals.load_trigger_event_finding",
+        "farna.api.routes.checks.load_trigger_event_finding",
         new_callable=AsyncMock,
         return_value=finding,
     ):
-        response = http.get(f"/api/v1/evals/findings/{finding.id}")
+        response = http.get(f"/api/v1/checks/findings/{finding.id}")
 
     assert response.status_code == 200, response.text
     body = response.json()
@@ -914,11 +914,11 @@ def test_get_finding_missing_returns_404(client: tuple[TestClient, AsyncMock]) -
     http, session = client
     _queue_execute(session, [_result(scalar_one_or_none=None)])
     with patch(
-        "farna.api.routes.evals.load_trigger_event_finding",
+        "farna.api.routes.checks.load_trigger_event_finding",
         new_callable=AsyncMock,
         return_value=None,
     ):
-        response = http.get(f"/api/v1/evals/findings/{uuid.uuid4()}")
+        response = http.get(f"/api/v1/checks/findings/{uuid.uuid4()}")
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Finding not found"
@@ -935,20 +935,20 @@ def test_resolve_trigger_event_finding_pending_clears_resolution_metadata(
     finding.resolved_by = _USER_ID
     with (
         patch(
-            "farna.api.routes.evals.resolve_finding_core",
+            "farna.api.routes.checks.resolve_finding_core",
             new_callable=AsyncMock,
             side_effect=FindingResolutionError("Finding not found"),
         ),
         patch(
-            "farna.api.routes.evals.load_trigger_event_finding",
+            "farna.api.routes.checks.load_trigger_event_finding",
             new_callable=AsyncMock,
             return_value=finding,
         ),
-        patch("farna.api.routes.evals.apply_mute_policy", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.append_audit_event", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.apply_mute_policy", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.append_audit_event", new_callable=AsyncMock),
     ):
         response = http.post(
-            f"/api/v1/evals/findings/{finding.id}/resolve",
+            f"/api/v1/checks/findings/{finding.id}/resolve",
             json={"resolution": "pending"},
         )
 
@@ -963,18 +963,18 @@ def test_resolve_missing_trigger_event_finding_returns_404(client: tuple[TestCli
     http, _session = client
     with (
         patch(
-            "farna.api.routes.evals.resolve_finding_core",
+            "farna.api.routes.checks.resolve_finding_core",
             new_callable=AsyncMock,
             side_effect=FindingResolutionError("Finding not found"),
         ),
         patch(
-            "farna.api.routes.evals.load_trigger_event_finding",
+            "farna.api.routes.checks.load_trigger_event_finding",
             new_callable=AsyncMock,
             return_value=None,
         ),
     ):
         response = http.post(
-            f"/api/v1/evals/findings/{uuid.uuid4()}/resolve",
+            f"/api/v1/checks/findings/{uuid.uuid4()}/resolve",
             # The reason is part of the request contract (FAR-2491): without it
             # the real core rejects the override at the route boundary with 400
             # before any lookup, so a reason-less payload would no longer reach
@@ -1010,11 +1010,11 @@ def test_resolve_override_without_reason_returns_400_before_any_lookup(
     _queue_execute(session, queued)
 
     with (
-        patch("farna.api.routes.evals.apply_mute_policy", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.append_audit_event", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.apply_mute_policy", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.append_audit_event", new_callable=AsyncMock),
     ):
         response = http.post(
-            f"/api/v1/evals/findings/{finding.id}/resolve",
+            f"/api/v1/checks/findings/{finding.id}/resolve",
             json={"resolution": "accepted"},
         )
 
@@ -1026,12 +1026,12 @@ def test_resolve_override_without_reason_returns_400_before_any_lookup(
 def test_resolve_finding_invalid_core_error_returns_400(client: tuple[TestClient, AsyncMock]) -> None:
     http, _session = client
     with patch(
-        "farna.api.routes.evals.resolve_finding_core",
+        "farna.api.routes.checks.resolve_finding_core",
         new_callable=AsyncMock,
         side_effect=FindingResolutionError("invalid finding state"),
     ):
         response = http.post(
-            f"/api/v1/evals/findings/{uuid.uuid4()}/resolve",
+            f"/api/v1/checks/findings/{uuid.uuid4()}/resolve",
             json={"resolution": "accepted"},
         )
 
@@ -1044,20 +1044,20 @@ def test_resolve_trigger_event_finding_records_audit_fields(client: tuple[TestCl
     finding = _trigger_event_finding_row()
     with (
         patch(
-            "farna.api.routes.evals.resolve_finding_core",
+            "farna.api.routes.checks.resolve_finding_core",
             new_callable=AsyncMock,
             side_effect=FindingResolutionError("Finding not found"),
         ),
         patch(
-            "farna.api.routes.evals.load_trigger_event_finding",
+            "farna.api.routes.checks.load_trigger_event_finding",
             new_callable=AsyncMock,
             return_value=finding,
         ),
-        patch("farna.api.routes.evals.apply_mute_policy", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.append_audit_event", new_callable=AsyncMock) as audit,
+        patch("farna.api.routes.checks.apply_mute_policy", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.append_audit_event", new_callable=AsyncMock) as audit,
     ):
         response = http.post(
-            f"/api/v1/evals/findings/{finding.id}/resolve",
+            f"/api/v1/checks/findings/{finding.id}/resolve",
             json={"resolution": "accepted", "reason": "confirmed"},
         )
 
@@ -1070,7 +1070,7 @@ def test_resolve_trigger_event_finding_records_audit_fields(client: tuple[TestCl
 def test_resolve_finding_endpoint_rejects_invalid_payload(client: tuple[TestClient, AsyncMock]) -> None:
     http, _session = client
     response = http.post(
-        f"/api/v1/evals/findings/{uuid.uuid4()}/resolve",
+        f"/api/v1/checks/findings/{uuid.uuid4()}/resolve",
         json={"resolution": "not-a-resolution", "unexpected": True},
     )
     assert response.status_code == 422
@@ -1083,7 +1083,7 @@ def test_finding_resolution_endpoint_requires_permission(org_role: str) -> None:
     _install_overrides(session, org_role=org_role)
     try:
         response = TestClient(app).post(
-            f"/api/v1/evals/findings/{uuid.uuid4()}/resolve",
+            f"/api/v1/checks/findings/{uuid.uuid4()}/resolve",
             json={"resolution": "accepted"},
         )
         assert response.status_code == 403
@@ -1092,32 +1092,32 @@ def test_finding_resolution_endpoint_requires_permission(org_role: str) -> None:
         app.dependency_overrides.clear()
 
 
-def test_acceptance_rate_missing_eval_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_acceptance_rate_missing_check_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     session.get = AsyncMock(return_value=None)
 
-    response = http.get(f"/api/v1/evals/{_EVAL_ID}/acceptance-rate")
+    response = http.get(f"/api/v1/checks/{_CHECK_ID}/acceptance-rate")
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Eval definition not found"
+    assert response.json()["detail"] == "Check definition not found"
 
 
-def test_get_mute_policy_missing_eval_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_get_mute_policy_missing_check_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     session.get = AsyncMock(return_value=None)
 
-    response = http.get(f"/api/v1/evals/{_EVAL_ID}/mute-policy")
+    response = http.get(f"/api/v1/checks/{_CHECK_ID}/mute-policy")
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Eval definition not found"
+    assert response.json()["detail"] == "Check definition not found"
 
 
 def test_get_mute_policy_endpoint_returns_evaluation_contract(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
-    eval_def = _configured_eval_row()
-    session.get = AsyncMock(return_value=eval_def)
+    check_def = _configured_check_row()
+    session.get = AsyncMock(return_value=check_def)
     with patch(
-        "farna.core.eval.finding_resolver.evaluate_mute_policy",
+        "farna.core.checks.finding_resolver.evaluate_mute_policy",
         new_callable=AsyncMock,
         return_value={
             "should_mute": True,
@@ -1128,11 +1128,11 @@ def test_get_mute_policy_endpoint_returns_evaluation_contract(client: tuple[Test
             "reason": "below threshold",
         },
     ):
-        response = http.get(f"/api/v1/evals/{_EVAL_ID}/mute-policy", params={"window_days": 30})
+        response = http.get(f"/api/v1/checks/{_CHECK_ID}/mute-policy", params={"window_days": 30})
 
     assert response.status_code == 200, response.text
     assert response.json() == {
-        "eval_id": str(_EVAL_ID),
+        "check_id": str(_CHECK_ID),
         "should_mute": True,
         "acceptance_rate": 0.25,
         "total_outcomes": 4,
@@ -1145,7 +1145,7 @@ def test_get_mute_policy_endpoint_returns_evaluation_contract(client: tuple[Test
 
 def test_mute_policy_endpoint_rejects_invalid_window(client: tuple[TestClient, AsyncMock]) -> None:
     http, _session = client
-    response = http.get(f"/api/v1/evals/{_EVAL_ID}/mute-policy", params={"window_days": 0})
+    response = http.get(f"/api/v1/checks/{_CHECK_ID}/mute-policy", params={"window_days": 0})
     assert response.status_code == 422
 
 
@@ -1153,29 +1153,29 @@ def test_update_mute_policy_endpoint_round_trips_patch_and_audit_wiring(
     client: tuple[TestClient, AsyncMock],
 ) -> None:
     http, session = client
-    eval_def = _configured_eval_row(muted=True)
-    session.get = AsyncMock(return_value=eval_def)
+    check_def = _configured_check_row(muted=True)
+    session.get = AsyncMock(return_value=check_def)
     with (
-        patch("farna.core.eval.finding_resolver.apply_mute_policy", new_callable=AsyncMock) as apply_mute,
-        patch("farna.core.eval.mute_policy.record_mute_audit_event", new_callable=AsyncMock) as audit,
+        patch("farna.core.checks.finding_resolver.apply_mute_policy", new_callable=AsyncMock) as apply_mute,
+        patch("farna.core.checks.mute_policy.record_mute_audit_event", new_callable=AsyncMock) as audit,
     ):
         response = http.patch(
-            f"/api/v1/evals/{_EVAL_ID}/mute-policy",
+            f"/api/v1/checks/{_CHECK_ID}/mute-policy",
             json={"mute_threshold": 0.7},
         )
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["eval_id"] == str(_EVAL_ID)
+    assert body["check_id"] == str(_CHECK_ID)
     assert body["mute_threshold"] == pytest.approx(0.7)
     assert body["mute_min_outcomes"] == 3
     audit.assert_awaited_once_with(
         session,
-        str(_EVAL_ID),
+        str(_CHECK_ID),
         str(_ORG_ID),
         "policy_updated",
-        acceptance_rate=eval_def.acceptance_rate,
-        threshold=eval_def.mute_threshold,
+        acceptance_rate=check_def.acceptance_rate,
+        threshold=check_def.mute_threshold,
         total_outcomes=None,
         actor_id=str(_USER_ID),
         actor_source="user",
@@ -1183,18 +1183,18 @@ def test_update_mute_policy_endpoint_round_trips_patch_and_audit_wiring(
     )
     apply_mute.assert_awaited_once_with(
         session,
-        str(_EVAL_ID),
+        str(_CHECK_ID),
         str(_ORG_ID),
         muted_by=None,
         automatic=True,
     )
     audit.assert_awaited_once_with(
         session,
-        str(_EVAL_ID),
+        str(_CHECK_ID),
         str(_ORG_ID),
         "policy_updated",
-        acceptance_rate=eval_def.acceptance_rate,
-        threshold=eval_def.mute_threshold,
+        acceptance_rate=check_def.acceptance_rate,
+        threshold=check_def.mute_threshold,
         total_outcomes=None,
         actor_id=str(_USER_ID),
         actor_source="user",
@@ -1204,10 +1204,10 @@ def test_update_mute_policy_endpoint_round_trips_patch_and_audit_wiring(
 
 def test_unmute_endpoint_returns_current_state_when_already_unmuted(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
-    eval_def = _configured_eval_row(muted=False)
-    session.get = AsyncMock(return_value=eval_def)
+    check_def = _configured_check_row(muted=False)
+    session.get = AsyncMock(return_value=check_def)
 
-    response = http.post(f"/api/v1/evals/{_EVAL_ID}/mute-policy/unmute")
+    response = http.post(f"/api/v1/checks/{_CHECK_ID}/mute-policy/unmute")
 
     assert response.status_code == 200, response.text
     assert response.json()["is_muted"] is False
@@ -1215,30 +1215,30 @@ def test_unmute_endpoint_returns_current_state_when_already_unmuted(client: tupl
 
 def test_unmute_endpoint_returns_updated_state_and_audits(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
-    eval_def = _configured_eval_row(muted=True)
-    session.get = AsyncMock(return_value=eval_def)
+    check_def = _configured_check_row(muted=True)
+    session.get = AsyncMock(return_value=check_def)
     with (
-        patch("farna.core.eval.finding_resolver.unmute_definition", new_callable=AsyncMock) as unmute,
-        patch("farna.core.eval.mute_policy.record_mute_audit_event", new_callable=AsyncMock) as audit,
+        patch("farna.core.checks.finding_resolver.unmute_definition", new_callable=AsyncMock) as unmute,
+        patch("farna.core.checks.mute_policy.record_mute_audit_event", new_callable=AsyncMock) as audit,
     ):
-        response = http.post(f"/api/v1/evals/{_EVAL_ID}/mute-policy/unmute")
+        response = http.post(f"/api/v1/checks/{_CHECK_ID}/mute-policy/unmute")
 
     assert response.status_code == 200, response.text
-    assert response.json()["eval_id"] == str(_EVAL_ID)
-    unmute.assert_awaited_once_with(session, str(_EVAL_ID), str(_ORG_ID))
+    assert response.json()["check_id"] == str(_CHECK_ID)
+    unmute.assert_awaited_once_with(session, str(_CHECK_ID), str(_ORG_ID))
     audit.assert_awaited_once()
 
 
 def test_update_mute_policy_endpoint_rejects_out_of_range_threshold(client: tuple[TestClient, AsyncMock]) -> None:
     http, _session = client
     response = http.patch(
-        f"/api/v1/evals/{_EVAL_ID}/mute-policy",
+        f"/api/v1/checks/{_CHECK_ID}/mute-policy",
         json={"mute_threshold": 1.1},
     )
     assert response.status_code == 422
 
 
-def test_create_eval_from_run_returns_definition_with_sample(client: tuple[TestClient, AsyncMock]) -> None:
+def test_create_check_from_run_returns_definition_with_sample(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     node_id = uuid.uuid4()
     run = MagicMock()
@@ -1273,16 +1273,16 @@ def test_create_eval_from_run_returns_definition_with_sample(client: tuple[TestC
         ],
     )
 
-    resp = http.post("/api/v1/evals/from-run", json=_from_run_payload(node_id))
+    resp = http.post("/api/v1/checks/from-run", json=_from_run_payload(node_id))
 
     assert resp.status_code == 201, resp.text
     body = resp.json()
-    assert body["name"] == "from-run-eval"
-    assert body["eval_type"] == "regex"
+    assert body["name"] == "from-run-check"
+    assert body["check_type"] == "regex"
     assert body["sample_output"]
 
 
-def test_create_eval_from_run_pipeline_missing_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_create_check_from_run_pipeline_missing_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     run = MagicMock()
     run.pipeline_id = _PIPELINE_ID
@@ -1296,60 +1296,60 @@ def test_create_eval_from_run_pipeline_missing_returns_404(client: tuple[TestCli
         ],
     )
 
-    resp = http.post("/api/v1/evals/from-run", json=_from_run_payload())
+    resp = http.post("/api/v1/checks/from-run", json=_from_run_payload())
 
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Pipeline not found"
 
 
 # ---------------------------------------------------------------------------
-# Acceptance-rate / mute-policy happy + missing-eval branches (FAR-2028)
+# Acceptance-rate / mute-policy happy + missing-check branches (FAR-2028)
 # ---------------------------------------------------------------------------
 
 
 def test_acceptance_rate_endpoint_returns_window_and_totals(client: tuple[TestClient, AsyncMock]) -> None:
     """The happy path forwards the window and echoes it in the response."""
     http, session = client
-    session.get = AsyncMock(return_value=_configured_eval_row())
+    session.get = AsyncMock(return_value=_configured_check_row())
 
     with patch(
-        "farna.core.eval.finding_resolver.compute_acceptance_rate",
+        "farna.core.checks.finding_resolver.compute_acceptance_rate",
         new_callable=AsyncMock,
         return_value=(0.75, 8),
     ) as compute:
-        response = http.get(f"/api/v1/evals/{_EVAL_ID}/acceptance-rate", params={"window_days": 30})
+        response = http.get(f"/api/v1/checks/{_CHECK_ID}/acceptance-rate", params={"window_days": 30})
 
     assert response.status_code == 200, response.text
     assert response.json() == {
-        "eval_id": str(_EVAL_ID),
+        "check_id": str(_CHECK_ID),
         "acceptance_rate": 0.75,
         "total_resolved": 8,
         "window_days": 30,
     }
-    compute.assert_awaited_once_with(session, str(_EVAL_ID), str(_ORG_ID), 30)
+    compute.assert_awaited_once_with(session, str(_CHECK_ID), str(_ORG_ID), 30)
 
 
-def test_update_mute_policy_missing_eval_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_update_mute_policy_missing_check_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     session.get = AsyncMock(return_value=None)
 
-    response = http.patch(f"/api/v1/evals/{_EVAL_ID}/mute-policy", json={"mute_min_outcomes": 5})
+    response = http.patch(f"/api/v1/checks/{_CHECK_ID}/mute-policy", json={"mute_min_outcomes": 5})
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Eval definition not found"
+    assert response.json()["detail"] == "Check definition not found"
 
 
 def test_update_mute_policy_endpoint_updates_min_outcomes_only(client: tuple[TestClient, AsyncMock]) -> None:
     """A PATCH carrying only ``mute_min_outcomes`` updates that field alone."""
     http, session = client
-    eval_def = _configured_eval_row()
-    session.get = AsyncMock(return_value=eval_def)
+    check_def = _configured_check_row()
+    session.get = AsyncMock(return_value=check_def)
 
     with (
-        patch("farna.core.eval.finding_resolver.apply_mute_policy", new_callable=AsyncMock),
-        patch("farna.core.eval.mute_policy.record_mute_audit_event", new_callable=AsyncMock),
+        patch("farna.core.checks.finding_resolver.apply_mute_policy", new_callable=AsyncMock),
+        patch("farna.core.checks.mute_policy.record_mute_audit_event", new_callable=AsyncMock),
     ):
-        response = http.patch(f"/api/v1/evals/{_EVAL_ID}/mute-policy", json={"mute_min_outcomes": 25})
+        response = http.patch(f"/api/v1/checks/{_CHECK_ID}/mute-policy", json={"mute_min_outcomes": 25})
 
     assert response.status_code == 200, response.text
     body = response.json()
@@ -1357,14 +1357,14 @@ def test_update_mute_policy_endpoint_updates_min_outcomes_only(client: tuple[Tes
     assert body["mute_threshold"] == pytest.approx(0.5)
 
 
-def test_unmute_missing_eval_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+def test_unmute_missing_check_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
     http, session = client
     session.get = AsyncMock(return_value=None)
 
-    response = http.post(f"/api/v1/evals/{_EVAL_ID}/mute-policy/unmute")
+    response = http.post(f"/api/v1/checks/{_CHECK_ID}/mute-policy/unmute")
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Eval definition not found"
+    assert response.json()["detail"] == "Check definition not found"
 
 
 def test_resolve_finding_reraises_http_exception(client: tuple[TestClient, AsyncMock]) -> None:
@@ -1373,12 +1373,12 @@ def test_resolve_finding_reraises_http_exception(client: tuple[TestClient, Async
 
     http, _session = client
     with patch(
-        "farna.api.routes.evals._resolve_finding_record",
+        "farna.api.routes.checks._resolve_finding_record",
         new_callable=AsyncMock,
         side_effect=HTTPException(status_code=409, detail="finding state conflict"),
     ):
         response = http.post(
-            f"/api/v1/evals/findings/{uuid.uuid4()}/resolve",
+            f"/api/v1/checks/findings/{uuid.uuid4()}/resolve",
             json={"resolution": "accepted"},
         )
 
@@ -1390,12 +1390,12 @@ def test_resolve_finding_unexpected_error_returns_500(client: tuple[TestClient, 
     """An unexpected error maps to the route's generic 500, not a leaked detail."""
     http, _session = client
     with patch(
-        "farna.api.routes.evals._resolve_finding_record",
+        "farna.api.routes.checks._resolve_finding_record",
         new_callable=AsyncMock,
         side_effect=RuntimeError("kaboom"),
     ):
         response = http.post(
-            f"/api/v1/evals/findings/{uuid.uuid4()}/resolve",
+            f"/api/v1/checks/findings/{uuid.uuid4()}/resolve",
             json={"resolution": "accepted"},
         )
 

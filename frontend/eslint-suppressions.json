@@ -69,12 +69,12 @@
       "count": 3
     }
   },
-  "src/__tests__/EvalEditorView.spec.ts": {
+  "src/__tests__/CheckEditorView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 5
     }
   },
-  "src/__tests__/EvalEditorViewTypedJudge.spec.ts": {
+  "src/__tests__/CheckEditorViewTypedJudge.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 16
     }
