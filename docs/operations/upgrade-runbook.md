@@ -477,6 +477,11 @@ set `FARNA_CONTROL_SNAPSHOT_DIR` and takes no database snapshot (FAR-2675), and
 `helm rollback` reverts Kubernetes objects only, never data. Take an out-of-band
 backup first.
 
+The Helm migration Job, the per-workload rollout settings, a
+PodDisruptionBudget and a worker-drain-sized grace period are in the chart
+(FAR-3132); the Job is the single migrator and the backend entrypoint skips its
+own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
+
 1. **Run the preflight** from the target release against the live database, from
    a host or a one-off pod that can reach it:
 
@@ -558,11 +563,6 @@ backup first.
    the old pod normally keeps serving, and the database is at K. `helm rollback`
    is not a data recovery: it reverts the Kubernetes objects only. Fix forward
    with a corrected release, or restore the out-of-band dump.
-
-The Helm migration Job, the per-workload rollout settings, a
-PodDisruptionBudget and a worker-drain-sized grace period are in the chart
-(FAR-3132); the Job is the single migrator and the backend entrypoint skips its
-own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 
 ### Measured failure-injection reference (Helm)
 
