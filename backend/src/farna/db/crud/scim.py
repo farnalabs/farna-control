@@ -34,8 +34,10 @@ update, revival and create persistence.
 
 import logging
 import uuid
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import ColumnElement, func, select, text
 from sqlalchemy import update as sa_update
@@ -57,6 +59,251 @@ from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 
 _log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class ScimUserAttributes:
+    """The membership-scoped SCIM User attributes persisted on OrgMembership.
+
+    ``None`` means "not stored": displayName falls back to the account display
+    name, the name sub-attributes fall back to splitting the account display
+    name, and an absent ``emails`` list derives a primary work address from the
+    account email. ``manager_value`` is the supplied manager value (a UUID
+    string).
+    """
+
+    display_name: str | None = None
+    name_given: str | None = None
+    name_middle: str | None = None
+    name_family: str | None = None
+    name_formatted: str | None = None
+    emails: list[dict[str, object]] | None = None
+    department: str | None = None
+    division: str | None = None
+    organization: str | None = None
+    employee_number: str | None = None
+    manager_value: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ScimGroupRef:
+    """One read-only ``groups`` entry computed from TeamMembership."""
+
+    team_id: uuid.UUID
+    display_name: str
+
+
+#: OrgMembership column <- ScimUserAttributes field pairs.
+_ATTRIBUTE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("scim_display_name", "display_name"),
+    ("scim_name_given", "name_given"),
+    ("scim_name_middle", "name_middle"),
+    ("scim_name_family", "name_family"),
+    ("scim_name_formatted", "name_formatted"),
+    ("scim_emails", "emails"),
+    ("scim_department", "department"),
+    ("scim_division", "division"),
+    ("scim_organization", "organization"),
+    ("scim_employee_number", "employee_number"),
+    ("scim_manager_value", "manager_value"),
+)
+
+
+def _attribute_str(account: Any, column: str) -> str | None:
+    value = getattr(account, column, None)
+    return value if isinstance(value, str) else None
+
+
+def scim_user_attributes_from_account(account: Any) -> ScimUserAttributes:
+    """Project the transient membership SCIM attributes stamped on *account*.
+
+    Non-string / non-list values (for example a test double whose unset
+    attributes are auto-created mocks) are treated as unset.
+    """
+    raw_emails = getattr(account, "scim_emails", None)
+    emails = [entry for entry in raw_emails if isinstance(entry, Mapping)] if isinstance(raw_emails, list) else None
+    return ScimUserAttributes(
+        display_name=_attribute_str(account, "scim_display_name"),
+        name_given=_attribute_str(account, "scim_name_given"),
+        name_middle=_attribute_str(account, "scim_name_middle"),
+        name_family=_attribute_str(account, "scim_name_family"),
+        name_formatted=_attribute_str(account, "scim_name_formatted"),
+        emails=[dict(entry) for entry in emails] if emails is not None else None,
+        department=_attribute_str(account, "scim_department"),
+        division=_attribute_str(account, "scim_division"),
+        organization=_attribute_str(account, "scim_organization"),
+        employee_number=_attribute_str(account, "scim_employee_number"),
+        manager_value=_attribute_str(account, "scim_manager_value"),
+    )
+
+
+async def scim_load_user_profile(session: AsyncSession, org_id: uuid.UUID, account: Any) -> None:
+    """Stamp *account* with its membership's SCIM profile attributes (in place)."""
+    account_id = getattr(account, "id", None)
+    if not isinstance(account_id, uuid.UUID):
+        return
+    membership = await get_membership_by_account_and_org(session, account_id, org_id)
+    if membership is not None:
+        _stamp_membership_profile(account, membership)
+
+
+def _set_transient(account: Any, attribute: str, value: Any) -> None:
+    setattr(account, attribute, value)
+
+
+def _membership_last_modified(membership: Any) -> datetime | None:
+    """The latest real modification timestamp on a membership row.
+
+    A SCIM deactivation runs the SECURITY DEFINER tombstone, which sets
+    ``deactivated_at`` with raw SQL without touching ``updated_at``. Counting
+    ``deactivated_at`` keeps ``meta.lastModified`` advancing for that mutation
+    (a later re-activation clears it and bumps ``updated_at``).
+    """
+    latest: datetime | None = None
+    for candidate in (getattr(membership, "updated_at", None), getattr(membership, "deactivated_at", None)):
+        if isinstance(candidate, datetime) and (latest is None or candidate > latest):
+            latest = candidate
+    return latest
+
+
+def _stamp_membership_profile(account: Any, membership: OrgMembership) -> None:
+    """Copy the membership's SCIM columns onto *account* as transient attributes."""
+    for column, _field in _ATTRIBUTE_COLUMNS:
+        _set_transient(account, column, getattr(membership, column, None))
+    _set_transient(account, "scim_external_id", membership.scim_external_id)
+    _set_transient(account, "scim_created_at", membership.created_at)
+    _set_transient(account, "scim_updated_at", _membership_last_modified(membership))
+
+
+def scim_stamp_user_timestamps(account: Any, membership: Any) -> None:
+    """Copy membership created/lastModified timestamps onto *account* when real."""
+    created = getattr(membership, "created_at", None)
+    updated = _membership_last_modified(membership)
+    if isinstance(created, datetime):
+        _set_transient(account, "scim_created_at", created)
+    if updated is not None:
+        _set_transient(account, "scim_updated_at", updated)
+
+
+async def scim_refresh_user_timestamps(session: AsyncSession, *, org_id: uuid.UUID, account: Any) -> None:
+    """Re-read the membership timestamps and stamp them on *account*.
+
+    A SCIM PATCH that changes only externalId, active or userName may update
+    the membership outside ``scim_set_user_attributes``, so the transient
+    timestamps stamped on the account at load are stale. The read uses
+    ``populate_existing`` so the identity-mapped membership is repopulated from
+    the database (a Core ``UPDATE`` or raw SQL does not refresh it), keeping
+    the response ``meta.lastModified`` equal to what a following GET reports.
+    A test double without a real UUID id is a no-op.
+    """
+    account_id = getattr(account, "id", None)
+    if not isinstance(account_id, uuid.UUID):
+        return
+    stmt = (
+        select(OrgMembership)
+        .where(
+            OrgMembership.account_id == account_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    membership = (await session.execute(stmt)).scalar_one_or_none()
+    if membership is not None:
+        scim_stamp_user_timestamps(account, membership)
+
+
+async def scim_set_user_attributes(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    attributes: ScimUserAttributes,
+) -> OrgMembership:
+    """Persist the complete SCIM User attribute state on the org membership.
+
+    Every field is written, so a PUT that omits an attribute clears it rather
+    than leaving the previous stored value behind.
+    """
+    membership = await get_membership_by_account_and_org(session, account_id, org_id)
+    if membership is None:
+        raise ValueError(f"SCIM attribute update for account {account_id} has no membership in organisation {org_id}")
+    for column, field in _ATTRIBUTE_COLUMNS:
+        setattr(membership, column, getattr(attributes, field))
+    await session.flush()
+    # Populate the server-generated updated_at (onupdate) while the request
+    # transaction is open so the response meta build never lazy-loads on an
+    # autobegin-disabled AsyncSession.
+    await session.refresh(membership)
+    return membership
+
+
+async def scim_user_groups_map(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    account_ids: Sequence[uuid.UUID],
+) -> dict[uuid.UUID, list[ScimGroupRef]]:
+    """Bulk resolve read-only SCIM User ``groups`` from TeamMembership in *org_id*.
+
+    One query for the whole page (never one per user). Soft-deleted teams are
+    excluded and only memberships in the caller's organisation are returned.
+    """
+    if not account_ids:
+        return {}
+    stmt = (
+        select(TeamMembership.account_id, Team.id, Team.name)
+        .join(Team, Team.id == TeamMembership.team_id)
+        .where(
+            TeamMembership.organisation_id == org_id,
+            TeamMembership.account_id.in_(list(account_ids)),
+            Team.organisation_id == org_id,
+            Team.deleted_at.is_(None),
+        )
+        .order_by(Team.name, Team.id)
+    )
+    rows = (await session.execute(stmt)).all()
+    groups: dict[uuid.UUID, list[ScimGroupRef]] = {}
+    for account_id, team_id, name in rows:
+        groups.setdefault(account_id, []).append(ScimGroupRef(team_id=team_id, display_name=name))
+    return groups
+
+
+async def scim_user_manager_display_map(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    manager_values: Iterable[str | None],
+) -> dict[str, str]:
+    """Bulk resolve manager displayNames for manager values that are org members.
+
+    Returns ``canonical uuid string -> display name`` (the manager's SCIM
+    displayName when stored, else the account display name). A manager value
+    that is not a UUID or not a member of *org_id* is simply absent, so the
+    serialiser omits displayName.
+    """
+    ids: set[uuid.UUID] = set()
+    for value in manager_values:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        try:
+            ids.add(uuid.UUID(value))
+        except ValueError:
+            continue
+    if not ids:
+        return {}
+    stmt = (
+        select(Account.id, Account.display_name, OrgMembership.scim_display_name)
+        .join(OrgMembership, OrgMembership.account_id == Account.id)
+        .where(
+            OrgMembership.organisation_id == org_id,
+            Account.id.in_(ids),
+        )
+    )
+    rows = (await session.execute(stmt)).all()
+    resolved: dict[str, str] = {}
+    for account_id, display_name, scim_display_name in rows:
+        name = scim_display_name if isinstance(scim_display_name, str) and scim_display_name else display_name
+        if isinstance(name, str):
+            resolved[str(account_id)] = name
+    return resolved
 
 
 class ScimBreakGlassRefusedError(Exception):
@@ -240,9 +487,11 @@ async def scim_get_user(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.
     membership = await get_membership_by_account_and_org(session, user_id, org_id)
     if membership is None:
         return None
-    # Carry the membership-scoped SCIM externalId on the returned resource so
-    # the route serialises it without an extra lookup. Transient, per load.
-    account.scim_external_id = membership.scim_external_id  # type: ignore[attr-defined]
+    # Carry the membership-scoped SCIM attributes (externalId, displayName,
+    # name parts, emails, enterprise extension, timestamps) on the returned
+    # resource so the route serialises them without an extra lookup. Transient,
+    # per load.
+    _stamp_membership_profile(account, membership)
     return account
 
 
@@ -452,11 +701,11 @@ async def scim_list_users(
         count_q = select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions)
         total = (await session.execute(count_q)).scalar() or 0
 
-        query = select(Account, OrgMembership.scim_external_id).join(OrgMembership, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at).offset(max(0, start_index - 1)).limit(count)
+        query = select(Account, OrgMembership).join(OrgMembership, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at).offset(max(0, start_index - 1)).limit(count)
         rows = (await session.execute(query)).all()
         items = []
-        for account, external_id in rows:
-            account.scim_external_id = external_id  # type: ignore[attr-defined]
+        for account, membership in rows:
+            _stamp_membership_profile(account, membership)
             items.append(account)
     except ProgrammingError:
         # FAR-3244: never answer a broken/unmigrated database with an empty
