@@ -8,6 +8,7 @@ process: a missing executor fails closed.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import shutil
 import subprocess
@@ -297,6 +298,56 @@ class TestExec:
         await asyncio.gather(first, second)
         assert blocking.calls == 2
         await provider.destroy_workspace(ref)
+
+    async def test_concurrency_semaphore_is_process_wide_across_provider_instances(self, spec: WorkspaceSpec) -> None:
+        """The bound is shared by every provider instance on this event loop.
+
+        Each dispatch resolves its own LocalRuntimeProvider (a fresh hub, per
+        provision disposal), so a per-instance semaphore would let N dispatches
+        each run ``max_concurrency`` commands. Two independent instances with a
+        limit of one must still run at most one command at a time.
+        """
+
+        class _BlockingSandbox:
+            def __init__(self) -> None:
+                self.started = asyncio.Event()
+                self.release = asyncio.Event()
+                self.calls = 0
+
+            async def discover(self) -> object:
+                return None
+
+            async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
+                self.calls += 1
+                self.started.set()
+                await self.release.wait()
+                return ExecResult(exit_code=0, stdout="done", stderr="")
+
+        blocking = _BlockingSandbox()
+        first_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]
+        second_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]
+        first_ref = await first_provider.create_workspace(spec)
+        second_ref = await second_provider.create_workspace(spec)
+        first = asyncio.create_task(first_provider.exec_command(first_ref, ["first"]))
+        second: asyncio.Task[ExecResult] | None = None
+        try:
+            await blocking.started.wait()
+            second = asyncio.create_task(second_provider.exec_command(second_ref, ["second"]))
+            await asyncio.sleep(0.05)
+            assert blocking.calls == 1
+            assert not second.done()
+            blocking.release.set()
+            await asyncio.gather(first, second)
+            assert blocking.calls == 2
+        finally:
+            blocking.release.set()
+            for task in (first, second):
+                if task is not None and not task.done():
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+            await first_provider.destroy_workspace(first_ref)
+            await second_provider.destroy_workspace(second_ref)
 
     async def test_exec_command_stream_buffers_output(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
         ref = await provider.create_workspace(spec)
@@ -679,7 +730,11 @@ class TestCoverageEdgePaths:
     async def test_destroy_workspace_refuses_when_active_command_never_terminates(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
         import farna.core.runtime_provider.local as local_mod
 
-        monkeypatch.setattr(local_mod, "_DESTROY_WAIT_TIMEOUT", 0.01)
+        # 0.05s, not 0.01s: the Windows event loop's timer granularity is
+        # ~15.6ms, so a 0.01s wait_for expires even for an event that is
+        # already set - every call timed out, including the retry that follows
+        # ``finished.set()``.
+        monkeypatch.setattr(local_mod, "_DESTROY_WAIT_TIMEOUT", 0.05)
         ref = await provider.create_workspace(spec)
         workspace_dir = provider._workspaces[ref]
         config = provider._configs[ref]

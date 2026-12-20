@@ -18,8 +18,12 @@ MXC's process backends share the host kernel: this is an OS *process* sandbox,
 **not a VM boundary**. Docker and E2B remain the recommended default tiers for
 untrusted agent code.
 
-Concurrency is capped by a module-level ``asyncio.Semaphore`` (default 2)
-configurable via ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``.
+Concurrency is capped by a process-wide ``asyncio.Semaphore`` (default 2)
+configurable via ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``. The bound is shared
+by every :class:`LocalRuntimeProvider` instance on the same event loop: each
+dispatch resolves its own provider (a fresh hub, per-provision disposal), so a
+per-instance semaphore would bound a single dispatch only instead of the
+process.
 
 File-I/O primitives are overridden to operate on the workspace directory
 **directly** (the trusted backend writes the prompt before the grant and reads
@@ -41,6 +45,7 @@ import sys
 import tempfile
 import time
 import uuid
+import weakref
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -74,6 +79,28 @@ _DESTROY_WAIT_TIMEOUT = 30.0
 #: Workspace-metadata keys a caller may use to tune the local sandbox.
 _METADATA_READONLY_PATHS = "farna.sandbox.readonly_paths"
 _METADATA_EXTRA_ENV_PREFIX = "farna.sandbox.env."
+
+#: Process-wide concurrency bounds, one per (event loop, max_concurrency).
+#: Each dispatch builds a fresh LocalRuntimeProvider (its own hub, released at
+#: dispatch end), so the bound must outlive any single instance to cap the
+#: process. Keyed by event loop so independent loops (tests) never share an
+#: asyncio primitive; keyed by the limit so a hot-reloaded value takes a fresh
+#: bound. Weak on the loop so a closed loop's entry is collected.
+_PROCESS_CONCURRENCY_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]] = weakref.WeakKeyDictionary()
+
+
+def _process_concurrency_semaphore(max_concurrency: int) -> asyncio.Semaphore:
+    """The process-wide local-sandbox bound for *max_concurrency* on this loop."""
+    loop = asyncio.get_running_loop()
+    by_limit = _PROCESS_CONCURRENCY_SEMAPHORES.get(loop)
+    if by_limit is None:
+        by_limit = {}
+        _PROCESS_CONCURRENCY_SEMAPHORES[loop] = by_limit
+    semaphore = by_limit.get(max_concurrency)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(max_concurrency)
+        by_limit[max_concurrency] = semaphore
+    return semaphore
 
 
 @dataclass(frozen=True)
@@ -285,7 +312,6 @@ class LocalRuntimeProvider(RuntimeProvider):
 
     def __init__(self, max_concurrency: int = 2, *, sandbox: ProcessSandbox | None = None, platform: str | None = None) -> None:
         self._max_concurrency = max_concurrency
-        self._semaphore = asyncio.Semaphore(max_concurrency)
         self._workspaces: dict[str, str] = {}
         self._configs: dict[str, _WorkspaceSandboxConfig] = {}
         self._exec_tasks: set[asyncio.Task[None]] = set()
@@ -649,7 +675,7 @@ class LocalRuntimeProvider(RuntimeProvider):
             extra_env=config.extra_env,
         )
         container_id = f"farna-control-{uuid.uuid4().hex[:16]}"
-        async with self._semaphore:
+        async with _process_concurrency_semaphore(self._max_concurrency):
             start = time.monotonic()
             try:
                 if abort_event is not None and getattr(self._sandbox, "supports_abort", False):
