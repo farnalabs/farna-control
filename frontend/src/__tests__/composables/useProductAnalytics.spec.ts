@@ -347,7 +347,7 @@ describe('useProductAnalytics', () => {
         MODEL_BACKEND_ADDED: 'model_backend_added',
         TRIGGER_CREATED: 'trigger_created',
         VARIANT_BATCH_FIRED: 'variant_batch_fired',
-        EVAL_CREATED: 'eval_created',
+        CHECK_CREATED: 'check_created',
         API_ERROR: 'api_error',
       })
     })

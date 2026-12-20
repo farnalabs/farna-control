@@ -9,7 +9,7 @@
  *
  * The matcher mirrors the executor's ``_retry_after_policy`` exactly:
  *  - an absent/null ``on`` with ``max_retries > 0`` retries EVERY retryable
- *    event (stall, timeout, failure, eval_failed);
+ *    event (stall, timeout, failure, check_failed);
  *  - an explicit non-empty list retries only its members;
  *  - an explicit empty list (or a malformed value) retries nothing.
  *
@@ -18,7 +18,7 @@
  * the node timeout.
  */
 
-export type RetryableEvent = 'stall' | 'timeout' | 'failure' | 'eval_failed'
+export type RetryableEvent = 'stall' | 'timeout' | 'failure' | 'check_failed'
 
 /** The retry-policy fields this module understands. */
 export interface RetryPolicyLike {

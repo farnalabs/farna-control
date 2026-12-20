@@ -15,14 +15,18 @@ from farna.core.capability_manifest import (
     port_contract,
 )
 from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY
+from farna.provenance_classes import PROVENANCE_CLASS_LABELS, ProvenanceClass
 
 KIT_CONTRACT_VERSION = CURRENT_KIT_CONTRACT_VERSION
 GOVERNANCE_ENVELOPE_SCHEMA = "farna.governance-envelope/1.0"
 GOVERNANCE_POLICY_DECISIONS = ("allow", "deny")
 GOVERNANCE_AUDIT_EVENTS = ("audit.event.recorded", "audit.policy_decision.recorded")
-GOVERNANCE_PROVENANCE_LABELS = ("observed", "derived", "reported", "unavailable")
+GOVERNANCE_PROVENANCE_LABELS = PROVENANCE_CLASS_LABELS
 GOVERNANCE_REDACTION_MARKERS = ("redacted", "tombstone")
 MISSING_REQUIRED_CAPABILITY_ERROR_CODE = REFUSAL_MISSING_REQUIRED_CAPABILITY
+# Seeded credential value carried by the contract reference adapter so negative
+# controls and registration proofs can assert it never persists in adapter output.
+SEEDED_CONFORMANCE_CREDENTIAL = "ghp_" + "s" * 36
 
 
 class KitComponent(StrEnum):
@@ -34,19 +38,11 @@ class KitComponent(StrEnum):
     FAULT_BATTERY = "fault_battery"
     EDGE_BATTERY = "edge_battery"
     CAPTURED_WIRE_FIXTURES = "captured_wire_fixtures"
+    REDACTION_AND_CREDENTIAL = "redaction_and_credential"
     NEGATIVE_CONTROLS = "negative_controls"
 
 
 KIT_COMPONENTS: tuple[KitComponent, ...] = tuple(KitComponent)
-
-
-class ProvenanceClass(StrEnum):
-    """Closed provenance classes; a field's class never collapses to another."""
-
-    OBSERVED = "observed"
-    DERIVED = "derived"
-    REPORTED = "reported"
-    UNAVAILABLE = "unavailable"
 
 
 class FaultScenario(StrEnum):
@@ -199,6 +195,8 @@ class AdapterUnderTest:
     edge_outcomes: Mapping[EdgeScenario, EdgeOutcome]
     wire_fixtures: tuple[WireFixture, ...]
     wire_replays: Mapping[str, WireReplayResult]
+    seeded_credentials: tuple[str, ...] = ()
+    observed_fields: tuple[str, ...] | None = None
 
     def fault_outcome(self, scenario: FaultScenario) -> FaultOutcome:
         """Return the recorded outcome for a fault scenario."""
@@ -295,6 +293,8 @@ def contract_reference_adapter(port: Port) -> AdapterUnderTest:
         wire_replays={
             fixture.name: WireReplayResult(request=fixture.request, response=fixture.response),
         },
+        seeded_credentials=(SEEDED_CONFORMANCE_CREDENTIAL,),
+        observed_fields=("event.name",),
     )
 
 
@@ -307,6 +307,7 @@ __all__ = [
     "KIT_COMPONENTS",
     "KIT_CONTRACT_VERSION",
     "MISSING_REQUIRED_CAPABILITY_ERROR_CODE",
+    "SEEDED_CONFORMANCE_CREDENTIAL",
     "AdapterUnderTest",
     "EdgeOutcome",
     "EdgeScenario",

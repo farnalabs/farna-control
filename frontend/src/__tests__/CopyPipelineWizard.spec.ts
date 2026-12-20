@@ -303,7 +303,7 @@ describe('CopyPipelineWizard', () => {
     await wrapper.find('[data-testid="copy-wizard-next-step1"]').trigger('click')
 
     await wrapper.find('[data-testid="copy-wizard-scope-selected"]').setValue()
-    await wrapper.find('[data-testid="copy-wizard-keep-evals"]').setValue(false)
+    await wrapper.find('[data-testid="copy-wizard-keep-checks"]').setValue(false)
     await wrapper.find('[data-testid="copy-wizard-keep-triggers"]').setValue(false)
     await wrapper.find('[data-testid="copy-wizard-share-connectors"]').setValue(false)
 
@@ -314,7 +314,7 @@ describe('CopyPipelineWizard', () => {
     await wrapper.find('[data-testid="copy-wizard-next-step2"]').trigger('click')
 
     expect(wrapper.text()).toContain('Selected nodes only')
-    expect(wrapper.text()).toContain('Eval configurations excluded')
+    expect(wrapper.text()).toContain('Check configurations excluded')
     expect(wrapper.text()).toContain('Triggers excluded')
     expect(wrapper.text()).toContain('Connector bindings unbound')
     expect(wrapper.text()).toContain('Team')

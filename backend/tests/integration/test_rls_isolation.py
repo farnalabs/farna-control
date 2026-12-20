@@ -131,6 +131,8 @@ async def test_rls_policies_exist_on_all_org_scoped_tables(
         "lifecycle_maps",
         "eval_datasets",
         "eval_suites",
+        "check_datasets",
+        "check_suites",
         # FAR-1692 (0314): the registries carry the team-visibility pair, so
         # they too get ONLY rls_team_isolation (org check included).
         "external_agents",
@@ -359,8 +361,8 @@ async def test_rls_team_isolation_policies_exist(db_engine: AsyncEngine) -> None
 
     Checks every table in the Phase-1 team-scoped set: pipelines,
     connector_instances, model_backends, library_primitives (original set),
-    environment_profiles (0124), lifecycle_maps / eval_datasets /
-    eval_suites (FAR-1514, migration 0287), external_agents / mcp_servers
+    environment_profiles (0124), lifecycle_maps / check_datasets /
+    check_suites (FAR-1514, migration 0287), external_agents / mcp_servers
     (FAR-1692, migration 0314), and system_maps (FAR-2236, migration 0341).
     """
     async with db_engine.connect() as conn:
@@ -375,6 +377,8 @@ async def test_rls_team_isolation_policies_exist(db_engine: AsyncEngine) -> None
         "lifecycle_maps",
         "eval_datasets",
         "eval_suites",
+        "check_datasets",
+        "check_suites",
         "external_agents",
         "mcp_servers",
         "system_maps",
@@ -772,8 +776,8 @@ async def test_team_scoped_tables_have_no_org_only_policy(db_engine: AsyncEngine
     their org policy and must NOT gain a team/account policy.
 
     Scope history: 0124 closed the original five tables; 0287 (FAR-1514)
-    closed the last three — ``lifecycle_maps``, ``eval_datasets`` and
-    ``eval_suites`` — which previously had NEITHER a team policy NOR, in
+    closed the last three — ``lifecycle_maps``, ``check_datasets`` and
+    ``check_suites`` — which previously had NEITHER a team policy NOR, in
     ``lifecycle_maps``' case, a request-time route gate. ``lifecycle_maps`` was
     listed as org-only-by-design in an earlier version of this test (PR #2125);
     that decision is superseded: the team policy keeps the ``visibility='org'``
@@ -801,6 +805,8 @@ async def test_team_scoped_tables_have_no_org_only_policy(db_engine: AsyncEngine
         "lifecycle_maps",
         "eval_datasets",
         "eval_suites",
+        "check_datasets",
+        "check_suites",
         # FAR-1692 (0314):
         "external_agents",
         "mcp_servers",
@@ -849,7 +855,7 @@ async def test_team_scoped_tables_have_no_org_only_policy(db_engine: AsyncEngine
 # FAR-1514 / migration 0287 — enforcement on the three neither-layer tables
 # ---------------------------------------------------------------------------
 
-_TEAM_RLS_TEST_TABLES: tuple[str, ...] = ("lifecycle_maps", "eval_datasets", "eval_suites")
+_TEAM_RLS_TEST_TABLES: tuple[str, ...] = ("lifecycle_maps", "check_datasets", "check_suites")
 
 # Per-table INSERT: a team-private row and an org-visible row in one org.
 # Columns kept to the NOT NULL set plus the two team-visibility columns;
@@ -857,8 +863,8 @@ _TEAM_RLS_TEST_TABLES: tuple[str, ...] = ("lifecycle_maps", "eval_datasets", "ev
 # type the migration chain left behind.
 _TEST_ROW_INSERTS: dict[str, str] = {
     "lifecycle_maps": ("INSERT INTO lifecycle_maps (id, organisation_id, account_id, name, visibility, owner_team_id, version, content_json, created_at, updated_at) VALUES (:id, :oid, :aid, :name, :vis, :tid, 1, '{}', current_timestamp, current_timestamp)"),
-    "eval_datasets": ("INSERT INTO eval_datasets (id, organisation_id, name, visibility, owner_team_id, version, created_at, updated_at) VALUES (:id, :oid, :name, :vis, :tid, 1, current_timestamp, current_timestamp)"),
-    "eval_suites": ("INSERT INTO eval_suites (id, organisation_id, name, visibility, owner_team_id, created_at, updated_at) VALUES (:id, :oid, :name, :vis, :tid, current_timestamp, current_timestamp)"),
+    "check_datasets": ("INSERT INTO check_datasets (id, organisation_id, name, visibility, owner_team_id, version, created_at, updated_at) VALUES (:id, :oid, :name, :vis, :tid, 1, current_timestamp, current_timestamp)"),
+    "check_suites": ("INSERT INTO check_suites (id, organisation_id, name, visibility, owner_team_id, created_at, updated_at) VALUES (:id, :oid, :name, :vis, :tid, current_timestamp, current_timestamp)"),
 }
 
 # Hardcoded SELECT/DELETE per table so the statement text stays a literal
@@ -866,22 +872,22 @@ _TEST_ROW_INSERTS: dict[str, str] = {
 # ``count_queries`` dict in ``test_strict_rls_tables_fail_closed_with_empty_org_context``.
 _TEST_ROW_SELECTS: dict[str, str] = {
     "lifecycle_maps": "SELECT id::text FROM lifecycle_maps WHERE id = ANY(:ids)",
-    "eval_datasets": "SELECT id::text FROM eval_datasets WHERE id = ANY(:ids)",
-    "eval_suites": "SELECT id::text FROM eval_suites WHERE id = ANY(:ids)",
+    "check_datasets": "SELECT id::text FROM check_datasets WHERE id = ANY(:ids)",
+    "check_suites": "SELECT id::text FROM check_suites WHERE id = ANY(:ids)",
 }
 
 _TEST_ROW_DELETES: dict[str, str] = {
     "lifecycle_maps": "DELETE FROM lifecycle_maps WHERE organisation_id = :oid",
-    "eval_datasets": "DELETE FROM eval_datasets WHERE organisation_id = :oid",
-    "eval_suites": "DELETE FROM eval_suites WHERE organisation_id = :oid",
+    "check_datasets": "DELETE FROM check_datasets WHERE organisation_id = :oid",
+    "check_suites": "DELETE FROM check_suites WHERE organisation_id = :oid",
 }
 
 
-async def test_lifecycle_and_eval_tables_team_rls_enforcement(
+async def test_lifecycle_and_check_tables_team_rls_enforcement(
     db_engine: AsyncEngine,
     non_superuser_role: str,
 ) -> None:
-    """FAR-1514: ``lifecycle_maps`` / ``eval_datasets`` / ``eval_suites`` enforce team isolation.
+    """FAR-1514: ``lifecycle_maps`` / ``check_datasets`` / ``check_suites`` enforce team isolation.
 
     Migration 0287 moved these three tables from org-only RLS to
     ``rls_team_isolation`` (0124 pattern: org check AND the visibility matrix

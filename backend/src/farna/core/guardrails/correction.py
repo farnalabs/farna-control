@@ -65,8 +65,8 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalResult, EvalType, ModelJudgeCallable
-from farna.core.eval_engine.typed_judge import TYPED_ANSWER_CONTRACT
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckResult, CheckType, ModelJudgeCallable
+from farna.core.check_engine.typed_judge import TYPED_ANSWER_CONTRACT
 from farna.core.guardrails import GUARDRAIL_DETECTION_TYPES, REDACTION_MASK, GuardrailAction
 
 _log = logging.getLogger(__name__)
@@ -263,17 +263,17 @@ class CorrectionDefinition(BaseModel):
         return self
 
     @staticmethod
-    def guardrail_detection_family(guardrail: EvalDefinition) -> str:
+    def guardrail_detection_family(guardrail: CheckDefinition) -> str:
         """Return the fired guardrail's detection family (``regex``/``json_schema``)."""
         config = guardrail.config or {}
         declared = _declared_detection_type(config)
         if declared is not None:
             return declared
         if _config_declares_schema(config):
-            return EvalType.JSON_SCHEMA.value
-        return EvalType.REGEX.value
+            return CheckType.JSON_SCHEMA.value
+        return CheckType.REGEX.value
 
-    def validate_guardrail_binding(self, guardrail: EvalDefinition) -> None:
+    def validate_guardrail_binding(self, guardrail: CheckDefinition) -> None:
         """Validate the correction against the guardrail it is bound to.
 
         Raises:
@@ -302,7 +302,7 @@ class CorrectionDefinition(BaseModel):
                 raise RestrictedBackendViolationError(f"Correction {self.id!r} backend {self.model_backend_id!r} claims privileged capability {capability!r}; the correction backend must be restricted.")
 
     @classmethod
-    def from_eval_config(cls, config: dict[str, Any]) -> CorrectionDefinition:
+    def from_check_config(cls, config: dict[str, Any]) -> CorrectionDefinition:
         """Parse a ``correction`` config block embedded in a guardrail's config_json."""
         raw = config.get("correction")
         if not isinstance(raw, dict):
@@ -324,7 +324,7 @@ class CorrectionOutcome:
     verdict: CorrectionVerdict
     detail: str = ""
     produced_output: dict[str, Any] | None = None
-    revalidation_result: EvalResult | None = None
+    revalidation_result: CheckResult | None = None
     needs_human_review: bool = False
     state: dict[str, Any] = field(default_factory=dict)
 
@@ -338,16 +338,16 @@ class _CorrectionInput:
     """
 
     correction: CorrectionDefinition
-    guardrail: EvalDefinition
+    guardrail: CheckDefinition
     node_input: dict[str, Any]
     backend: CorrectionBackend
-    engine: EvalEngine | None = None
+    engine: CheckEngine | None = None
     prior_states: Sequence[Mapping[str, Any]] | None = None
     idempotency_key: str | None = None
     attempt: int = 1
     revalidation_config: dict[str, Any] | None = None
     judge_callable: ModelJudgeCallable | None = None
-    bound_guardrails: Sequence[EvalDefinition] | None = None
+    bound_guardrails: Sequence[CheckDefinition] | None = None
 
 
 def fingerprint_state(payload: Mapping[str, Any]) -> str:
@@ -362,7 +362,7 @@ def fingerprint_state(payload: Mapping[str, Any]) -> str:
 
 def compute_violation_metric(
     payload: Mapping[str, Any],
-    guardrails: Sequence[EvalDefinition],
+    guardrails: Sequence[CheckDefinition],
 ) -> dict[str, Any]:
     """Compute a comparable per-state violation metric for *payload*.
 
@@ -383,7 +383,7 @@ def compute_violation_metric(
     guardrails = list(guardrails)
     if not guardrails:
         return {"severity": 0, "detail_fingerprint": ""}
-    engine = EvalEngine()
+    engine = CheckEngine()
     try:
         results = evaluate_guardrails(engine, guardrails, dict(payload), raise_on_block=False)
     except asyncio.CancelledError:
@@ -686,12 +686,12 @@ async def _invoke_correction_backend(
 
 
 def _revalidate_regex(
-    engine: EvalEngine,
+    engine: CheckEngine,
     produced_output: dict[str, Any],
     *,
     pattern: str,
     field: str,
-) -> EvalResult:
+) -> CheckResult:
     """Re-validate with a REGEX detector (different family than json_schema guardrails).
 
     Guardrail regex semantics are inverted (a match IS a violation), so the
@@ -702,23 +702,23 @@ def _revalidate_regex(
     false pass (FAR-210 review MAJOR-1).
     """
     if not pattern or not field:
-        return EvalResult(
+        return CheckResult(
             run_id=uuid.uuid4(),
             node_id="correction",
-            eval_id=uuid.uuid4(),
+            check_id=uuid.uuid4(),
             passed=False,
             score=0.0,
             detail="regex re-validation missing 'pattern'/'field' — fail closed",
         )
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         name="correction_revalidation_regex",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": pattern, "field": field},
         failure_behaviour="warn",
     )
-    raw = engine.evaluate(produced_output, eval_def)
+    raw = engine.evaluate(produced_output, check_def)
     return raw.model_copy(update={"passed": not raw.passed})
 
 
@@ -754,14 +754,14 @@ def _revalidation_judge_config(*, rubric: str, threshold: float, model_backend_i
 
 
 def _revalidate_model_judge(
-    engine: EvalEngine,
+    engine: CheckEngine,
     produced_output: dict[str, Any],
     *,
     judge_callable: ModelJudgeCallable | None,
     rubric: str,
     threshold: float = 0.5,
     model_backend_id: str | None = None,
-) -> EvalResult:
+) -> CheckResult:
     """Re-validate with a model judge (DIFFERENT backend than the correction backend).
 
     The rubric is a programmatic typed question (never silently dropped). If it
@@ -770,11 +770,11 @@ def _revalidate_model_judge(
     """
     if not model_backend_id:
         raise ValueError("model_judge revalidation cannot be represented: no revalidation model backend is bound (revalidation_model_backend_id is required)")
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         name="correction_revalidation_model_judge",
-        eval_type=EvalType.MODEL_JUDGE,
+        check_type=CheckType.MODEL_JUDGE,
         config=_revalidation_judge_config(
             rubric=rubric,
             threshold=threshold,
@@ -782,10 +782,10 @@ def _revalidate_model_judge(
         ),
         failure_behaviour="warn",
     )
-    return engine.evaluate(produced_output, eval_def, model_judge_callable=judge_callable)
+    return engine.evaluate(produced_output, check_def, model_judge_callable=judge_callable)
 
 
-def _revalidate_pii(produced_output: dict[str, Any]) -> EvalResult:
+def _revalidate_pii(produced_output: dict[str, Any]) -> CheckResult:
     """Re-validate with the embedded PII pattern family.
 
     Passes when NO embedded PII pattern matches any string leaf of the
@@ -805,18 +805,18 @@ def _revalidate_pii(produced_output: dict[str, Any]) -> EvalResult:
         if found:
             matches.append(found)
     if matches:
-        return EvalResult(
+        return CheckResult(
             run_id=uuid.uuid4(),
             node_id="correction",
-            eval_id=uuid.uuid4(),
+            check_id=uuid.uuid4(),
             passed=False,
             score=0.0,
             detail="PII patterns detected in corrected output",
         )
-    return EvalResult(
+    return CheckResult(
         run_id=uuid.uuid4(),
         node_id="correction",
-        eval_id=uuid.uuid4(),
+        check_id=uuid.uuid4(),
         passed=True,
         score=1.0,
         detail="no PII patterns detected in corrected output",
@@ -930,14 +930,14 @@ class _CorrectionRunContext:
     """
 
     correction: CorrectionDefinition
-    guardrail: EvalDefinition
+    guardrail: CheckDefinition
     backend: CorrectionBackend
-    engine: EvalEngine
+    engine: CheckEngine
     attempt: int
     idempotency_key: str
     resolved_family: CorrectionDetectorFamily
     redacted_input: dict[str, Any]
-    bound_guardrails: list[EvalDefinition]
+    bound_guardrails: list[CheckDefinition]
     input_violation_metric: Mapping[str, Any]
     prior_states: Sequence[Mapping[str, Any]]
     revalidation_config: dict[str, Any] | None
@@ -947,19 +947,19 @@ class _CorrectionRunContext:
 def _build_run_context(
     *,
     correction: CorrectionDefinition,
-    guardrail: EvalDefinition,
+    guardrail: CheckDefinition,
     node_input: dict[str, Any],
     backend: CorrectionBackend,
-    engine: EvalEngine | None,
+    engine: CheckEngine | None,
     prior_states: Sequence[Mapping[str, Any]] | None,
     idempotency_key: str | None,
     attempt: int,
     revalidation_config: dict[str, Any] | None,
     judge_callable: ModelJudgeCallable | None,
-    bound_guardrails: Sequence[EvalDefinition] | None,
+    bound_guardrails: Sequence[CheckDefinition] | None,
 ) -> _CorrectionRunContext:
     """Pre-redact the input and pre-compute the shared correction state."""
-    engine = engine or EvalEngine()
+    engine = engine or CheckEngine()
     redacted_input = redact_payload(node_input, correction.input_redaction_patterns)
     idem_key = idempotency_key or build_idempotency_key(
         org_id=guardrail.org_id,
@@ -1039,7 +1039,7 @@ def _escalated_outcome(
     detail: str,
     produced_output: dict[str, Any] | None = None,
     output_violation_metric: Mapping[str, Any] | None = None,
-    revalidation_result: EvalResult | None = None,
+    revalidation_result: CheckResult | None = None,
 ) -> CorrectionOutcome:
     """Build a terminal HITL outcome (converged / LM error / still violating)."""
     return CorrectionOutcome(
@@ -1055,7 +1055,7 @@ def _escalated_outcome(
 def _resolved_outcome(
     ctx: _CorrectionRunContext,
     produced_redacted: dict[str, Any],
-    revalidation: EvalResult,
+    revalidation: CheckResult,
     output_violation_metric: Mapping[str, Any],
 ) -> CorrectionOutcome:
     """Build the RESOLVED outcome (continuing-suspicious, no HITL)."""
@@ -1167,7 +1167,7 @@ def _check_output_convergence(
 async def _run_revalidation(
     ctx: _CorrectionRunContext,
     produced_redacted: dict[str, Any],
-) -> EvalResult:
+) -> CheckResult:
     """Run the different-family revalidation."""
     return await _run_different_family_revalidation(
         ctx.engine,
@@ -1182,16 +1182,16 @@ async def _run_revalidation(
 async def run_single_node_correction(
     *,
     correction: CorrectionDefinition,
-    guardrail: EvalDefinition,
+    guardrail: CheckDefinition,
     node_input: dict[str, Any],
     backend: CorrectionBackend,
-    engine: EvalEngine | None = None,
+    engine: CheckEngine | None = None,
     prior_states: Sequence[Mapping[str, Any]] | None = None,
     idempotency_key: str | None = None,
     attempt: int = 1,
     revalidation_config: dict[str, Any] | None = None,
     judge_callable: ModelJudgeCallable | None = None,
-    bound_guardrails: Sequence[EvalDefinition] | None = None,
+    bound_guardrails: Sequence[CheckDefinition] | None = None,
 ) -> CorrectionOutcome:
     """Run ONE bounded single-node correction and return its verdict.
 
@@ -1281,10 +1281,10 @@ async def run_single_node_correction(
 
 
 def _run_regex_revalidation(
-    engine: EvalEngine,
+    engine: CheckEngine,
     produced_output: dict[str, Any],
     config: dict[str, Any],
-) -> EvalResult:
+) -> CheckResult:
     """Run REGEX family revalidation."""
     return _revalidate_regex(
         engine,
@@ -1295,12 +1295,12 @@ def _run_regex_revalidation(
 
 
 def _run_model_judge_revalidation(
-    engine: EvalEngine,
+    engine: CheckEngine,
     produced_output: dict[str, Any],
     config: dict[str, Any],
     correction: CorrectionDefinition,
     judge_callable: ModelJudgeCallable | None,
-) -> EvalResult:
+) -> CheckResult:
     """Run MODEL_JUDGE family revalidation."""
     return _revalidate_model_judge(
         engine,
@@ -1324,14 +1324,14 @@ def _build_revalidation_config(
 
 
 async def _run_different_family_revalidation(  # NOSONAR S7503 - async seam preserves awaited revalidation API
-    engine: EvalEngine,
+    engine: CheckEngine,
     produced_output: dict[str, Any],
     *,
     family: CorrectionDetectorFamily,
     correction: CorrectionDefinition,
     revalidation_config: dict[str, Any] | None,
     judge_callable: ModelJudgeCallable | None,
-) -> EvalResult:
+) -> CheckResult:
     """Run the different-family re-validation detector over the produced output."""
     config = _build_revalidation_config(correction, revalidation_config)
     try:
@@ -1348,10 +1348,10 @@ async def _run_different_family_revalidation(  # NOSONAR S7503 - async seam pres
             correction.id,
             family.value,
         )
-        return EvalResult(
+        return CheckResult(
             run_id=uuid.uuid4(),
             node_id="correction",
-            eval_id=uuid.uuid4(),
+            check_id=uuid.uuid4(),
             passed=False,
             score=0.0,
             detail=f"re-validation raised: {type(exc).__name__}",
@@ -1359,8 +1359,8 @@ async def _run_different_family_revalidation(  # NOSONAR S7503 - async seam pres
 
 
 def _first_violating_guardrail(
-    engine: EvalEngine,
-    guardrails: Sequence[EvalDefinition],
+    engine: CheckEngine,
+    guardrails: Sequence[CheckDefinition],
     payload: Mapping[str, Any],
 ) -> str | None:
     """Return the name of the first *guardrails* entry that fires on *payload*."""
@@ -1378,7 +1378,7 @@ def _first_violating_guardrail(
 async def check_corrected_output_violates_guardrails(  # NOSONAR S7503 - async guardrail-check seam for awaited callers
     *,
     corrected_output: Mapping[str, Any],
-    guardrails: Sequence[EvalDefinition],
+    guardrails: Sequence[CheckDefinition],
     exclude_name: str,
 ) -> str | None:
     """Return the name of the first bound guardrail the corrected output violates.
@@ -1394,7 +1394,7 @@ async def check_corrected_output_violates_guardrails(  # NOSONAR S7503 - async g
         other_guardrails = [g for g in guardrails if g.name != exclude_name]
         if not other_guardrails:
             return None
-        return _first_violating_guardrail(EvalEngine(), other_guardrails, corrected_output)
+        return _first_violating_guardrail(CheckEngine(), other_guardrails, corrected_output)
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -1407,16 +1407,16 @@ async def check_corrected_output_violates_guardrails(  # NOSONAR S7503 - async g
 async def dispatch_single_node_correction(
     *,
     correction: CorrectionDefinition,
-    guardrail: EvalDefinition,
+    guardrail: CheckDefinition,
     node_input: dict[str, Any],
     backend: CorrectionBackend,
-    engine: EvalEngine | None = None,
+    engine: CheckEngine | None = None,
     prior_states: Sequence[Mapping[str, Any]] | None = None,
     idempotency_key: str | None = None,
     attempt: int = 1,
     revalidation_config: dict[str, Any] | None = None,
     judge_callable: ModelJudgeCallable | None = None,
-    bound_guardrails: Sequence[EvalDefinition] | None = None,
+    bound_guardrails: Sequence[CheckDefinition] | None = None,
 ) -> CorrectionOutcome:
     """Executor-facing single-node correction dispatch (reject→correction edge).
 
@@ -1454,7 +1454,7 @@ async def dispatch_single_node_correction(
 
 def _resume_revalidation_failure(
     produced_redacted: dict[str, Any],
-    revalidation: EvalResult,
+    revalidation: CheckResult,
     state: dict[str, Any],
     detail: str,
     budget_exhausted: bool,
@@ -1479,9 +1479,9 @@ def _resume_revalidation_failure(
 async def resume_interrupted_correction(
     *,
     correction: CorrectionDefinition,
-    _guardrail: EvalDefinition,
+    _guardrail: CheckDefinition,
     _backend: CorrectionBackend,
-    engine: EvalEngine | None = None,
+    engine: CheckEngine | None = None,
     state: Mapping[str, Any] | None = None,
     revalidation_config: dict[str, Any] | None = None,
     judge_callable: ModelJudgeCallable | None = None,
@@ -1497,7 +1497,7 @@ async def resume_interrupted_correction(
     it).
     """
     del _guardrail, _backend
-    engine = engine or EvalEngine()
+    engine = engine or CheckEngine()
     state = dict(state or {})
     produced_raw = state.get("produced_output")
     if not isinstance(produced_raw, dict):

@@ -302,24 +302,24 @@ def test_register_listeners_is_idempotent(caplog: pytest.LogCaptureFixture) -> N
     assert "event_listeners.already_registered" in caplog.text
 
 
-def test_eval_audit_registration_covers_the_live_eval_model() -> None:
-    """FAR-1961: eval audit events stay registered against the LIVE ``Eval`` model.
+def test_check_audit_registration_covers_the_live_check_model() -> None:
+    """FAR-1961: check audit events stay registered against the LIVE ``Check`` model.
 
-    The legacy ``EvalDefinition`` ORM entity was deleted. Removing its map entry
-    without substituting ``Eval`` would silently de-register every eval audit
+    The legacy ``CheckDefinition`` ORM entity was deleted. Removing its map entry
+    without substituting ``Check`` would silently de-register every check audit
     event — no error, no other test failure. This pins the substitution: the map
-    must resolve ``Eval`` to the ``"eval"`` resource type, and registration must
+    must resolve ``Check`` to the ``"check"`` resource type, and registration must
     attach all three actions to it.
     """
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
 
-    assert listeners._RESOURCE_TYPES[Eval] == "eval"
+    assert listeners._RESOURCE_TYPES[Check] == "check"
 
     with patch("sqlalchemy.event.listen") as mock_listen:
         register_listeners()
 
-    eval_calls = [call for call in mock_listen.call_args_list if call.args[0] is Eval]
-    actions = {call.args[1] for call in eval_calls}
+    check_calls = [call for call in mock_listen.call_args_list if call.args[0] is Check]
+    actions = {call.args[1] for call in check_calls}
     assert actions == {"after_insert", "after_update", "after_delete"}
 
 

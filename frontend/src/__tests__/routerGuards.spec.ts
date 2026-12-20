@@ -37,6 +37,18 @@ it('registers the risk assessment route in the real router', () => {
   expect(router.getRoutes().some((route) => route.name === 'risk-assessment' && route.path === '/risk-assessment')).toBe(true)
 })
 
+it('redirects the retired /onboarding path to the dashboard', () => {
+  const record = router.getRoutes().find((route) => route.path === '/onboarding')
+  expect(record?.redirect).toBe('/')
+})
+
+it('redirects legacy Eval routes to the renamed Check surfaces', () => {
+  const routes = router.getRoutes()
+  expect(routes.find((route) => route.path === '/evals')?.redirect).toBe('/checks')
+  expect(routes.find((route) => route.path === '/evals/editor')?.redirect).toBe('/checks/editor')
+  expect(routes.find((route) => route.path === '/evals/proposals')?.redirect).toBe('/checks/proposals')
+})
+
 describe('document title', () => {
   it('prefixes the manifest title with the product name', () => {
     expect(documentTitleFor({ title: 'Pipelines' })).toBe('Pipelines | Farna Control')
@@ -215,13 +227,13 @@ describe('router permission navigation guard', () => {
   })
 })
 
-describe('/evals/proposals permission gate (FAR-2621)', () => {
+describe('/checks/proposals permission gate (FAR-2621)', () => {
   // The proposal queue reads with `feedback.list` (viewer floor); publishing and
   // dismissing are operator-floor and hidden per-permission inside the view.
   // Drive the guard with the REAL manifest entry so a future edit that drops or
   // widens the read gate fails here.
   function hydratedProposalsRoute(): any {
-    const resolved = router.resolve('/evals/proposals')
+    const resolved = router.resolve('/checks/proposals')
     const route = {
       name: resolved.name,
       matched: resolved.matched,
@@ -236,7 +248,7 @@ describe('/evals/proposals permission gate (FAR-2621)', () => {
     const manifest = yaml.load(
       readFileSync(resolve(__dirname, '../manifest.yaml'), 'utf-8'),
     ) as { routes: Record<string, { required_permissions?: string[] | null }> }
-    const entry = manifest.routes['/evals/proposals']
+    const entry = manifest.routes['/checks/proposals']
     expect(entry).toBeDefined()
     // `GET /api/v1/feedback/proposals` is require_permission("feedback.list").
     expect(entry.required_permissions).toEqual(['feedback.list'])
@@ -245,7 +257,7 @@ describe('/evals/proposals permission gate (FAR-2621)', () => {
   it('hydrates the manifest read gate onto the resolved route', () => {
     const route = hydratedProposalsRoute()
 
-    expect(route.name).toBe('eval-proposals-queue')
+    expect(route.name).toBe('check-proposals-queue')
     expect(route.meta.requiredPermissions).toEqual(['feedback.list'])
   })
 
@@ -587,9 +599,9 @@ describe('/runs/diff unreleased gate (FAR-2248)', () => {
   })
 })
 
-describe('/evals/editor write gate (FAR-2609)', () => {
-  function hydratedEvalEditor(): any {
-    const resolved = router.resolve('/evals/editor')
+describe('/checks/editor write gate (FAR-2609)', () => {
+  function hydratedCheckEditor(): any {
+    const resolved = router.resolve('/checks/editor')
     const route = {
       name: resolved.name,
       matched: resolved.matched,
@@ -600,35 +612,35 @@ describe('/evals/editor write gate (FAR-2609)', () => {
     return route
   }
 
-  // The registry resolves `eval.list` to viewer while the editor's save
-  // endpoints require `eval.definition.create` / `eval.definition.update`
-  // (operator). Listing `eval.list` in an any-of permission gate is what let a
+  // The registry resolves `check.list` to viewer while the editor's save
+  // endpoints require `check.definition.create` / `check.definition.update`
+  // (operator). Listing `check.list` in an any-of permission gate is what let a
   // viewer open the editor and 403 on save.
-  it('declares only the eval-definition writer permissions, never the viewer read', () => {
+  it('declares only the check-definition writer permissions, never the viewer read', () => {
     const manifest = yaml.load(
       readFileSync(resolve(__dirname, '../manifest.yaml'), 'utf-8'),
     ) as { routes: Record<string, { required_permissions?: string[] | null }> }
 
-    expect(manifest.routes['/evals/editor'].required_permissions).toEqual([
-      'eval.definition.create',
-      'eval.definition.update',
+    expect(manifest.routes['/checks/editor'].required_permissions).toEqual([
+      'check.definition.create',
+      'check.definition.update',
     ])
-    // The all-evals list stays readable at the viewer permission.
-    expect(manifest.routes['/evals'].required_permissions).toEqual(['eval.list'])
+    // The all-checks list stays readable at the viewer permission.
+    expect(manifest.routes['/checks'].required_permissions).toEqual(['check.list'])
   })
 
-  it('bounces a viewer who can only list evals', async () => {
-    planStore.userPermissions = ['eval.list']
+  it('bounces a viewer who can only list checks', async () => {
+    planStore.userPermissions = ['check.list']
 
-    const result = await enforceRoleTierVisibility(hydratedEvalEditor(), adminToken())
+    const result = await enforceRoleTierVisibility(hydratedCheckEditor(), adminToken())
 
     expect(result).toEqual({ name: 'dashboard' })
   })
 
-  it('admits an operator who can create and update eval definitions', async () => {
-    planStore.userPermissions = ['eval.list', 'eval.definition.create', 'eval.definition.update']
+  it('admits an operator who can create and update check definitions', async () => {
+    planStore.userPermissions = ['check.list', 'check.definition.create', 'check.definition.update']
 
-    const result = await enforceRoleTierVisibility(hydratedEvalEditor(), adminToken())
+    const result = await enforceRoleTierVisibility(hydratedCheckEditor(), adminToken())
 
     expect(result).toBe(true)
   })
@@ -636,9 +648,9 @@ describe('/evals/editor write gate (FAR-2609)', () => {
   it('admits a scoped caller holding only the update permission', async () => {
     // Fine-grained API-key grants can carry one writer permission without the
     // other, so the gate is any-of rather than requiring both.
-    planStore.userPermissions = ['eval.definition.update']
+    planStore.userPermissions = ['check.definition.update']
 
-    const result = await enforceRoleTierVisibility(hydratedEvalEditor(), adminToken())
+    const result = await enforceRoleTierVisibility(hydratedCheckEditor(), adminToken())
 
     expect(result).toBe(true)
   })

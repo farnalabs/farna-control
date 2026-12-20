@@ -51,13 +51,13 @@ def _mock_session(savepoint_error: Exception | None = None) -> MagicMock:
 
 def _decision_fk_error() -> IntegrityError:
     exc = IntegrityError("stmt", {}, Exception("violates foreign key constraint"))
-    exc.constraint_name = "fk_policy_gate_decisions_eval_org"
+    exc.constraint_name = "fk_policy_gate_decisions_check_org"
     return exc
 
 
 def _unrelated_fk_error() -> IntegrityError:
     exc = IntegrityError("stmt", {}, Exception("violates foreign key constraint"))
-    exc.constraint_name = "fk_eval_results_run_org"
+    exc.constraint_name = "fk_check_results_run_org"
     return exc
 
 

@@ -418,7 +418,7 @@ class TestMcpGraphWriteAttribution:
         ms._ctx_org_id.set(_ORG_ID)
         ms._ctx_user_id.set(_ACCOUNT_ID)
         # "admin" short-circuits the service-layer guardrail-strip guard (its
-        # rows live in ``eval_definitions``, which this scoped create_all does
+        # rows live in ``check_definitions``, which this scoped create_all does
         # not create) and is exactly the flag the MCP tool derives from role.
         ms._ctx_role.set("admin")
         ms._ctx_team_id.set(None)
