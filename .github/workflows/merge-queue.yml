@@ -45,13 +45,25 @@ name: "Merge: Queue"
 # the queue. When more approved PRs are waiting, the run chains the next batch
 # immediately (back to back).
 #
-# --- PR conventions consumed by this workflow ---
-# 1. Linear tickets: include FAR-<number> in the PR title to auto-close on merge.
-# 2. GitHub issues: include a closing keyword (Closes #N, Fixes #N, Resolves #N)
-#    in the PR title OR body to auto-close on merge. Keywords are case-insensitive
-#    and may be followed by a colon (e.g. "Closes: #123"). The [partial] marker
-#    in the title suppresses auto-close; a comment is posted instead.
-# 3. Partial sweeps: add [partial] to the PR title to comment instead of close.
+# --- Delivery conventions consumed by this workflow (FAR-3473) ---
+# 1. The reviewed SOURCE PRs, recorded in the durable batch manifest, are the
+#    delivery authority - never the temporary batch PR title/branch. After a
+#    batch lands, .github/scripts/batch_reconcile.py verifies the landed tree
+#    equals the validated batch, stores the durable delivery manifest, closes
+#    each unchanged source PR with the `landed-via-batch` label and a comment
+#    linking the batch PR, landing commit and validation run, and leaves a
+#    source PR with newer commits open (marking only the reviewed revision).
+# 2. Linear tickets: include FAR-<number> in a source PR title to close it when
+#    that reviewed revision lands. The [partial] marker in the source PR title
+#    comments instead of closing and leaves the ticket open.
+# 3. GitHub issues: include a closing keyword (Closes #N, Fixes #N, Resolves #N)
+#    in a source PR title OR body. Keywords are case-insensitive and may be
+#    followed by a colon (e.g. "Closes: #123"). The [partial] marker in the
+#    source PR title suppresses auto-close; a comment is posted instead. The
+#    batch PR itself carries no closing keywords and is never consulted.
+# 4. Reconciliation is idempotent and crash-recoverable: it runs in the
+#    eligibility gate (to resume a landing whose bookkeeping was interrupted)
+#    and in the merge job after the protected promotion.
 
 on:
   schedule:
@@ -137,6 +149,20 @@ env:
   # A re-run of failed jobs keeps the same run_id, so the batch stays addressable;
   # attempts are scoped by the separate attempt-key, never by the batch id.
   MERGE_BATCH_ID: merge-train-${{ github.run_id }}
+  # FAR-3478: rolling internal merge-queue cost ledger. Reservations are made
+  # atomically under the workflow lock BEFORE validation, repair or diagnostic
+  # work is dispatched; over-budget or unknown accounting state fails closed.
+  MERGE_COST_LEDGER_CONFIG: .github/scripts/merge_cost_ledger_config.json
+  MERGE_COST_VALIDATION_RESERVATION: cost-validation-${{ github.run_id }}-${{ github.run_attempt }}
+  MERGE_COST_REPAIR_RESERVATION: cost-repair-${{ github.run_id }}-${{ github.run_attempt }}
+  MERGE_COST_DIAGNOSTIC_RESERVATION: cost-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+  # Trusted main copies of the merge-queue helper scripts. The build job
+  # composes the PR train branch in its checkout (and the merge job's pre-merge
+  # gate recomposes it). Any helper that runs after that composition operates on
+  # durable state or GitHub with write credentials and MUST come from this copy,
+  # captured from the trusted `main` checkout BEFORE composition changes the
+  # working tree — never from the unvalidated train branch's own scripts.
+  TRUSTED_SCRIPTS_ROOT: /tmp/trusted-merge-queue
 
 
 permissions:
@@ -191,8 +217,12 @@ jobs:
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
     permissions:
-      contents: read
-      pull-requests: read
+      # FAR-3473: the eligibility gate also runs the idempotent landed-batch
+      # reconciliation (state branch write, source PR close/label/comment,
+      # GitHub issue close and Linear ticket closure).
+      contents: write
+      pull-requests: write
+      issues: write
       checks: read
       # ``statusCheckRollup`` also carries legacy commit StatusContext entries;
       # reading them under the restricted GITHUB_TOKEN needs statuses: read, else
@@ -205,6 +235,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
+          fetch-depth: 0
           persist-credentials: false
       # FAR-3470: read the durable batch manifest so reserved sources, landed
       # revisions and batch-artefact PRs cannot launch a train.
@@ -216,6 +248,39 @@ jobs:
             --state /tmp/batch_state.json \
             --ref-file /tmp/batch_state.ref \
             --repo-root .
+      # FAR-3473: reconcile active/uncertain/landed batches before deciding
+      # eligibility, so a tick with no eligible open PR still resumes a crashed
+      # merge/bookkeeping window. Malformed or uncertain state fails closed.
+      - name: Reconcile the durable batch state before eligibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py reconcile \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --main-ref origin/main
+      # FAR-3473: verify landed trees and converge durable delivery records from
+      # any interrupted post-merge bookkeeping. Idempotent and crash-safe.
+      - name: Reconcile landed batch deliveries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_reconcile.py reconcile \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --repo "${{ github.repository }}" \
+            --report-file /tmp/batch_delivery_report.json
       - name: Decide whether any open PR is eligible for the merge train
         id: check
         env:
@@ -260,8 +325,10 @@ jobs:
         run: |
           # Alpha release process: while the 'release-freeze' BRANCH exists,
           # main is frozen and the merge queue must not merge anything.
-          # Manual escape: delete the 'release-freeze' branch. Do NOT use Release ->
-          # release as an escape - that promotes GA prematurely.
+          # Manual escape: use the authorised release-coordination service
+          # (explicit cancel transaction under the durable lock); never a raw
+          # ref delete. Do NOT use Release -> release as an escape - that
+          # promotes GA prematurely.
           # The retry/backoff/fail-closed policy lives in the shared helper
           # (.github/scripts/release-freeze-check.py) so it cannot diverge from
           # the pre-merge TOCTOU re-verify step below. A transient gh/API blip
@@ -316,7 +383,7 @@ jobs:
                   echo "| Stale | ${MARKER_STALE:-unknown} |"
                   echo ""
                   echo "Manual escape (only when the freeze is genuinely abandoned):"
-                  echo "\`git push origin --delete refs/heads/release-freeze\`"
+                  echo "\`python3 .github/scripts/release_coordination.py cancel --repo-root . --owner release-operator --reason abandoned\`"
                 } >> "$GITHUB_STEP_SUMMARY"
               fi
               if [ "$MARKER_STALE" = "true" ]; then
@@ -324,7 +391,7 @@ jobs:
                 # fails the tick. It is here so a stranded marker is visible at
                 # the run level; the operator alert is raised by
                 # merge-queue-watchdog.yml (FAR-2326).
-                echo "::warning::Release freeze has been active for ${AGE_H}h (threshold ${MARKER_MAX_H:-4}h) at marker commit ${SHORT_SHA} - the merge queue is halted. If no release is in flight, delete refs/heads/release-freeze; a failed cut/recut usually leaves it behind."
+                echo "::warning::Release freeze has been active for ${AGE_H}h (threshold ${MARKER_MAX_H:-4}h) at marker commit ${SHORT_SHA} - the merge queue is halted. If no release is in flight, run the authorised release-coordination cancel service; a failed cut/recut usually leaves it behind."
               fi ;;
             open)
               echo "frozen=false" >> "$GITHUB_OUTPUT" ;;
@@ -489,6 +556,30 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
+      # FAR-3477: startup reconciliation under the durable coordination lock.
+      # It restores/alert only (never authorises, resumes, publishes or thaws);
+      # stale/interrupted/unknown state blocks admission fail-closed.
+      - name: Reconcile durable release coordination state (startup)
+        id: release_reconcile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MARKER_TOKEN: ${{ secrets.RELEASE_MARKER_TOKEN }}
+          RELEASE_COORDINATION_AUTHORIZED: "1"
+        shell: bash
+        run: |
+          set -euo pipefail
+          freeze_rc=0
+          git ls-remote --exit-code origin refs/heads/release-freeze >/dev/null 2>/tmp/startup-reconcile-freeze.err || freeze_rc=$?
+          case "$freeze_rc" in
+            0) OBSERVED_FREEZE=present ;;
+            2) OBSERVED_FREEZE=absent ;;
+            *) OBSERVED_FREEZE=unknown ;;
+          esac
+          python3 .github/scripts/release_coordination.py reconcile \
+            --repo-root . --remote origin --mode startup \
+            --observed-freeze "$OBSERVED_FREEZE" --restore-marker \
+            --github-output "$GITHUB_OUTPUT"
+
       # FAR-3470: operator-confirmed abort of an uncertain/active batch. Runs
       # before reconciliation so an operator can release reservations that have
       # no recorded landing after confirming the batch did not land.
@@ -554,6 +645,27 @@ jobs:
             echo "If a batch definitely did not land, confirm its abort by dispatching this workflow with:"
             echo "\`abort_batch_id=<one of: ${UNCERTAIN_BATCHES}>\` (or run \`python3 .github/scripts/batch_state.py abort\` with \`--batch-id <id> --confirmed\`)."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # FAR-3478: reconcile the rolling cost ledger BEFORE admitting any new
+      # work. A malformed ledger, invalid config or unmatched observed record is
+      # an accounting unknown and fails this job closed so nothing new is
+      # dispatched until it is resolved. Stale unobserved reservations become
+      # orphan holds (worst-case kept, nothing released).
+      - name: Reconcile the merge-cost ledger before admitting
+        id: cost_reconcile
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/merge_cost_ledger.py reconcile \
+            --state /tmp/merge_cost_ledger.json \
+            --ref-file /tmp/merge_cost_ledger.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-cost-ledger \
+            --config "$MERGE_COST_LEDGER_CONFIG" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Admit a batch of PRs onto the train manifest
         id: collect
@@ -665,6 +777,7 @@ jobs:
       inputs_fingerprint: ${{ steps.fingerprint.outputs.inputs_fingerprint }}
       revalidation_blocked: ${{ steps.fingerprint_guard.outputs.blocked }}
       revalidation_reason: ${{ steps.fingerprint_guard.outputs.reason }}
+      cost_validation_reserved: ${{ steps.cost_reserve.outputs.reserved }}
       preflight_required: ${{ steps.preflight_plan.outputs.preflight_required }}
       preflight_selection: ${{ steps.preflight_plan.outputs.preflight_selection }}
     steps:
@@ -674,6 +787,23 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+
+      # Trusted-script boundary: capture the main checkout's helper scripts
+      # BEFORE `merge_train_build.py` checks out and composes the PR train
+      # branch in this working tree. Later steps run these copies so the PR
+      # branch's (unvalidated) `.github/scripts` can never execute against the
+      # durable batch state or GitHub with this job's write credentials. The
+      # layout mirrors the repo root so `scripts/train_evidence.py` imports and
+      # sibling `Path(__file__).with_name(...)` loads resolve to trusted copies.
+      - name: Capture trusted main helper scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$TRUSTED_SCRIPTS_ROOT"
+          mkdir -p "$TRUSTED_SCRIPTS_ROOT/.github" "$TRUSTED_SCRIPTS_ROOT/scripts"
+          cp -a .github/scripts "$TRUSTED_SCRIPTS_ROOT/.github/scripts"
+          cp -a scripts/train_evidence.py "$TRUSTED_SCRIPTS_ROOT/scripts/train_evidence.py"
+          echo "Captured trusted helper scripts from $(git rev-parse HEAD) into $TRUSTED_SCRIPTS_ROOT"
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
@@ -702,7 +832,7 @@ jobs:
           # written even on a build failure (the merge job's failure triage
           # reads them). The step then exits with that code, failing the job.
           set +e
-          python3 .github/scripts/merge_train_build.py \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_train_build.py \
             --manifest /tmp/train_manifest.json \
             --out /tmp/train_state.json \
             --branch "$BRANCH" \
@@ -736,7 +866,7 @@ jobs:
           BRANCH: ${{ env.MERGE_BATCH_ID }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/merge_train_fingerprint.py compute \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_train_fingerprint.py compute \
             --state /tmp/train_state.json --branch "$BRANCH" --repo-root . \
             --asset .github/workflows/merge-queue.yml \
             --asset .github/workflows/merge-validate.yml \
@@ -816,7 +946,7 @@ jobs:
             done
           fi
           # merge-train-fingerprint-comments-fetch:end
-          if ! python3 .github/scripts/merge_train_fingerprint.py guard \
+          if ! python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_train_fingerprint.py guard \
               --current /tmp/train_fingerprint.json \
               --comments "${TRAIN_TMPDIR}/train_fingerprint_comments.json" \
               --ttl-minutes "$TTL_MINUTES" \
@@ -850,7 +980,7 @@ jobs:
           TRAIN_TMPDIR="${TRAIN_TMPDIR:-/tmp}"
           PLAN_OUT="${RUNNER_TEMP:-/tmp}/train_preflight_plan_output.txt"
           rm -f "$PLAN_OUT"
-          if python3 .github/scripts/merge_train_fingerprint.py preflight-plan \
+          if python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_train_fingerprint.py preflight-plan \
               --current /tmp/train_fingerprint.json \
               --comments "${TRAIN_TMPDIR}/train_fingerprint_comments.json" \
               --out /tmp/train_preflight_plan.json \
@@ -863,6 +993,31 @@ jobs:
               echo "preflight_selection="
             } >> "$GITHUB_OUTPUT"
           fi
+
+      # FAR-3478: reserve the worst-case full-validation runner spend atomically
+      # BEFORE the validate job can be dispatched. Over-budget or unknown
+      # accounting state fails this build job closed so the validate job never
+      # runs; a reservation left behind by a later failure stays held and is
+      # reconciled/orphaned, never silently released.
+      - name: Reserve worst-case validation spend in the merge-cost ledger
+        id: cost_reserve
+        if: always() && steps.build.outputs.should_validate == 'true' && steps.fingerprint_guard.outputs.blocked != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_cost_ledger.py reserve \
+            --state /tmp/merge_cost_ledger.json \
+            --ref-file /tmp/merge_cost_ledger.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-cost-ledger \
+            --config "$MERGE_COST_LEDGER_CONFIG" \
+            --reservation-id "$MERGE_COST_VALIDATION_RESERVATION" \
+            --kind validation \
+            --dispatch-ref "merge-queue:${{ github.run_id }}:${{ github.run_attempt }}" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Push the train branch
         # Only a build that produced at least one merged PR is worth validating.
@@ -888,7 +1043,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/scripts/batch_state.py record-build \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_state.py record-build \
             --state /tmp/train_batch_state.json \
             --ref-file /tmp/train_batch_state.ref \
             --repo-root . \
@@ -911,7 +1066,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/scripts/batch_pr.py ensure \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_pr.py ensure \
             --state /tmp/train_batch_state.json \
             --ref-file /tmp/train_batch_state.ref \
             --repo-root . \
@@ -1088,6 +1243,21 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
+
+      # Trusted-script boundary: capture the main checkout's helper scripts
+      # BEFORE the pre-merge tree gate recomposes the PR train branch in this
+      # working tree (and before any post-gate state/merge/promotion/cleanup
+      # helper runs). Every helper that can execute after that recomposition
+      # runs from this trusted copy, never from the train branch's scripts.
+      - name: Capture trusted main helper scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$TRUSTED_SCRIPTS_ROOT"
+          mkdir -p "$TRUSTED_SCRIPTS_ROOT/.github" "$TRUSTED_SCRIPTS_ROOT/scripts"
+          cp -a .github/scripts "$TRUSTED_SCRIPTS_ROOT/.github/scripts"
+          cp -a scripts/train_evidence.py "$TRUSTED_SCRIPTS_ROOT/scripts/train_evidence.py"
+          echo "Captured trusted helper scripts from $(git rev-parse HEAD) into $TRUSTED_SCRIPTS_ROOT"
 
       # FAR-3064: the merge job runs the pre-merge tree gate, whose recompose
       # squash-merges a diverged PR head. Configure the same merge-bot identity
@@ -2059,12 +2229,32 @@ jobs:
             exit 1
           fi
 
+          REPAIR_RESERVED="no"
+          REPAIR_DELIVERED="no"
           if [ "$PREFLIGHT_FAST_FAIL" = "true" ]; then
             echo "::error::The targeted preflight of the previously failing tests failed reliably on the candidate; the full validation was skipped, the known-failing composition record was refreshed, and no PR was blamed."
             exit 1
           fi
 
           if [ -n "$DISPATCH_URL" ] && [ "$ATTRIBUTION_CONCLUSIVE" = "true" ] && [ "$BLOCKED" != "true" ]; then
+            # FAR-3478: atomically reserve the worst-case repair (runner +
+            # sandbox + model) BEFORE dispatching the repair agent. Over-budget
+            # or unknown accounting state refuses the dispatch (fail CLOSED).
+            if ! python3 .github/scripts/merge_cost_ledger.py reserve \
+                 --state /tmp/merge_cost_ledger.json \
+                 --ref-file /tmp/merge_cost_ledger.ref \
+                 --repo-root . \
+                 --remote origin \
+                 --branch merge-cost-ledger \
+                 --config "$MERGE_COST_LEDGER_CONFIG" \
+                 --reservation-id "$MERGE_COST_REPAIR_RESERVATION" \
+                 --kind repair \
+                 --dispatch-ref "branch-fixer:$MERGE_BATCH_ID" \
+                 --github-output /tmp/merge_cost_repair_reserve.out; then
+              echo "::error::The merge-cost ledger refused the repair spend reservation (over budget or unknown accounting state) - refusing to dispatch the Branch Fixer (fail CLOSED)."
+              exit 1
+            fi
+            REPAIR_RESERVED="yes"
             BODY_PAYLOAD=$(jq -n \
               --arg repo "$REPO" \
               --arg phase "ci-failure" \
@@ -2079,12 +2269,15 @@ jobs:
             rm -f "${DISPATCH_RESULT_FILE}"
             if DISPATCH_RESULT_FILE="${DISPATCH_RESULT_FILE}" DISPATCH_BODY="${BODY_PAYLOAD}" bash scripts/dispatch_with_retry.sh; then
               echo "Branch Fixer notified to repair the same batch (implicated: ${IMPLICATED})."
+              REPAIR_DELIVERED="yes"
             else
               echo "::warning::Branch Fixer dispatch for the train failure failed; the durable PR comments above remain the signal."
             fi
           else
             echo "::warning::No Branch Fixer repair dispatched (conclusive=${ATTRIBUTION_CONCLUSIVE}, fingerprint_blocked=${BLOCKED}, reason=${UNKNOWN_REASON:-unchanged failure fingerprint}); the durable PR comments above remain the signal."
           fi
+          echo "repair_reserved=${REPAIR_RESERVED}" >> "$GITHUB_OUTPUT"
+          echo "repair_delivered=${REPAIR_DELIVERED}" >> "$GITHUB_OUTPUT"
 
       # FAR-3476: when the batch fails again after its bounded repair attempt
       # (the triage sets halved=true on the repeat failure), request bounded
@@ -2150,6 +2343,7 @@ jobs:
           fi
 
       - name: Request bounded diagnostic reproduction of failing tests
+        id: cost_diagnostic
         # Advisory, fire-and-forget: a separate read-only workflow reproduces
         # ONLY the failing test subset against base and candidate. It never
         # gates validation and its result can never pass or fail the train.
@@ -2168,6 +2362,8 @@ jobs:
           VALIDATE_RESULT: ${{ needs.validate.result }}
         shell: bash
         run: |
+          DIAG_RESERVED="false"
+          DIAG_DELIVERED="false"
           FILES=$(python3 -c 'import glob, json, os
           files = set()
           for path in glob.glob("/tmp/train-evidence/**/*.json", recursive=True):
@@ -2216,11 +2412,34 @@ jobs:
             DIAG_ARGS+=(-f candidate_sha="$CANDIDATE_SHA")
           fi
           echo "Diagnostic candidate: ref=${TRAIN_BRANCH} sha=${CANDIDATE_SHA:-unresolved} base=${BASE_REF} files=$(printf '%s' "$FILES" | wc -l | xargs)"
+          # FAR-3478: reserve worst-case diagnostic spend atomically BEFORE
+          # dispatching the advisory diagnostic workflow. A refusal blocks the
+          # optional dispatch (never the train) and is reported loudly.
+          if ! python3 .github/scripts/merge_cost_ledger.py reserve \
+               --state /tmp/merge_cost_ledger.json \
+               --ref-file /tmp/merge_cost_ledger.ref \
+               --repo-root . \
+               --remote origin \
+               --branch merge-cost-ledger \
+               --config "$MERGE_COST_LEDGER_CONFIG" \
+               --reservation-id "$MERGE_COST_DIAGNOSTIC_RESERVATION" \
+               --kind diagnostic \
+               --dispatch-ref "merge-diagnose:${{ github.run_id }}" \
+               --github-output /tmp/merge_cost_diagnostic_reserve.out; then
+            echo "::warning::The merge-cost ledger refused the diagnostic spend reservation (over budget or unknown accounting state); skipping the advisory diagnostic dispatch."
+            echo "diag_reserved=${DIAG_RESERVED}" >> "$GITHUB_OUTPUT"
+            echo "diag_delivered=${DIAG_DELIVERED}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DIAG_RESERVED="true"
           if gh workflow run merge-diagnose.yml --ref main "${DIAG_ARGS[@]}"; then
             echo "Requested bounded diagnostic reproduction (diagnostic evidence only; never gates validation)."
+            DIAG_DELIVERED="true"
           else
             echo "::warning::Could not dispatch the bounded diagnostic workflow; diagnostic evidence is skipped (never a gate)."
           fi
+          echo "diag_reserved=${DIAG_RESERVED}" >> "$GITHUB_OUTPUT"
+          echo "diag_delivered=${DIAG_DELIVERED}" >> "$GITHUB_OUTPUT"
 
       # --- Success path: merge the validated train to main -------------------
       # Refuse a train whose base moved. The train branch was cut from
@@ -2277,6 +2496,30 @@ jobs:
           fi
           echo "Train base matches origin/main ($BASE_SHA) - proceeding."
           echo "stale=false" >> "$GITHUB_OUTPUT"
+
+      # FAR-3477: acquire the short exclusive durable release-coordination lock
+      # before the freeze re-check and hold it through the protected landing.
+      # A freeze mutation (release-unified) takes the same lock, so a freeze
+      # cannot move between the TOCTOU re-check and the merge. The lock is
+      # released immediately after the landing attempt (never across a wait).
+      - name: Acquire release coordination lock for merge
+        id: release_lock
+        if: >-
+          success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.stale_train.outputs.stale != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COORDINATION_OWNER: merge-${{ github.run_id }}-${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/release_coordination.py lock acquire \
+            --repo-root . \
+            --remote origin \
+            --owner "$RELEASE_COORDINATION_OWNER" \
+            --operation merge \
+            --token-file /tmp/release_coordination.token \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Re-verify freeze before merging (TOCTOU guard)
         id: toctou
@@ -2344,7 +2587,7 @@ jobs:
             exit 1
           fi
           set +e
-          python3 .github/scripts/merge_train_build.py \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_train_build.py \
             --verify-composed-tree \
             --state /tmp/train_state.json \
             --branch "${{ needs.build.outputs.branch_ref }}" \
@@ -2391,7 +2634,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/scripts/batch_repair_review.py gate \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_repair_review.py gate \
             --state /tmp/batch_state.json \
             --ref-file /tmp/batch_state.ref \
             --repo-root . \
@@ -2419,7 +2662,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/scripts/batch_promotion.py transfer \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_promotion.py transfer \
             --state /tmp/batch_state.json \
             --ref-file /tmp/batch_state.ref \
             --repo-root . \
@@ -2427,6 +2670,37 @@ jobs:
             --state-branch merge-train-state \
             --batch-id "$MERGE_BATCH_ID" \
             --repo "${{ github.repository }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      # FAR-3477: only the exact pinned release promote PR (recorded under the
+      # durable publication intent) may land standalone through this merger;
+      # other standalone PRs, or a promote PR mixed into a multi-PR batch, are
+      # refused before the protected promotion call.
+      - name: Validate promote-only landing authority
+        id: promote_gate
+        if: >-
+          success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.stale_train.outputs.stale != 'true'
+          && steps.toctou.outputs.aborted != 'true'
+          && steps.tree_gate.outputs.equal == 'true'
+          && steps.batch_transfer.outputs.authority_transfer == 'present'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PR_NUMS_CSV=$(jq -r '(.merged_prs // []) | map(tostring) | join(",")' /tmp/train_state.json 2>/dev/null || echo "")
+          SOURCE_HEADS=$(jq -r '(.validated_heads // {}) | to_entries | map("\(.key):\(.value)") | join(",")' /tmp/train_state.json 2>/dev/null || echo "")
+          if [ -z "$PR_NUMS_CSV" ]; then
+            echo "::error::train-state records no merged PRs for the promote-only landing gate (fail CLOSED)."
+            exit 1
+          fi
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/release_coordination.py validate-merge \
+            --repo-root . \
+            --remote origin \
+            --token-file /tmp/release_coordination.token \
+            --pr-numbers "$PR_NUMS_CSV" \
+            --source-heads "$SOURCE_HEADS" \
             --github-output "$GITHUB_OUTPUT"
 
       # THE SINGLE LANDING PATH (FAR-3472, ADR 074). The reserved batch PR is
@@ -2469,7 +2743,7 @@ jobs:
             echo "::error::train-state records no merged PRs but build+validate succeeded - nothing to merge (fail CLOSED)."
             exit 1
           fi
-          python3 .github/scripts/batch_promotion.py promote \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_promotion.py promote \
             --state /tmp/batch_state.json \
             --ref-file /tmp/batch_state.ref \
             --repo-root . \
@@ -2478,6 +2752,45 @@ jobs:
             --batch-id "$MERGE_BATCH_ID" \
             --repo "${{ github.repository }}" \
             --github-output "$GITHUB_OUTPUT"
+
+      # FAR-3477: record a pinned promote landing (if this batch was the
+      # standalone promote PR) and release the short merge lock with an explicit
+      # outcome. A release/record failure leaves the lock held (and marks the
+      # transaction ambiguous) so reconciliation restores/alerts; never silently
+      # unlock an unproven outcome.
+      - name: Record release coordination outcome and release merge lock
+        id: release_lock_end
+        if: always() && steps.release_lock.outputs.locked == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHMERGE_OUTCOME: ${{ steps.ghmerge.outcome }}
+          GH_MERGED_PRS: ${{ steps.ghmerge.outputs.gh_merged_pr_nums }}
+          LANDING_COMMIT: ${{ steps.ghmerge.outputs.landing_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GHMERGE_OUTCOME" = "success" ] && [ -n "$GH_MERGED_PRS" ]; then
+            PR_NUMS_CSV=$(printf '%s' "$GH_MERGED_PRS" | tr ' ' ',' | sed 's/^,//;s/,$//')
+            if ! python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/release_coordination.py merge-complete \
+              --repo-root . --remote origin \
+              --token-file /tmp/release_coordination.token \
+              --pr-numbers "$PR_NUMS_CSV" --landing-commit "$LANDING_COMMIT"; then
+              python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/release_coordination.py lock ambiguous \
+                --repo-root . --remote origin \
+                --token-file /tmp/release_coordination.token \
+                --reason "merge completion could not be recorded" || true
+              exit 1
+            fi
+            python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/release_coordination.py lock release \
+              --repo-root . --remote origin \
+              --token-file /tmp/release_coordination.token \
+              --outcome success
+          else
+            python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/release_coordination.py lock release \
+              --repo-root . --remote origin \
+              --token-file /tmp/release_coordination.token \
+              --outcome failure
+          fi
 
       - name: Verify the landed tree matches the validated train tree
         id: tree_proof
@@ -2584,7 +2897,7 @@ jobs:
             fi
             git fetch --no-tags origin main
             MAIN_SHA=$(git rev-parse origin/main)
-            python3 .github/scripts/batch_state.py record-landing \
+            python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_state.py record-landing \
               "${ARGS[@]}" \
               --landing-commit "$MAIN_SHA" \
               --approver "merge-queue" \
@@ -2599,7 +2912,7 @@ jobs:
             # reservation for that decision; cleanup is skipped below.
             echo "::notice::Validation failed; leaving batch $MERGE_BATCH_ID active for the bounded batch repair decision."
           elif [ "$GHMERGE_OUTCOME" = "success" ] || [ "$GHMERGE_OUTCOME" = "skipped" ]; then
-            python3 .github/scripts/batch_state.py abort \
+            python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_state.py abort \
               "${ARGS[@]}" \
               --confirmed \
               --reason "train did not land a verified batch (ghmerge=${GHMERGE_OUTCOME}, build=${BUILD_RESULT}, validate=${VALIDATE_RESULT}, verified=${VERIFIED:-false})" \
@@ -2629,7 +2942,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/scripts/batch_source_cleanup.py \
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_source_cleanup.py \
             --state /tmp/batch_state.json \
             --ref-file /tmp/batch_state.ref \
             --repo-root . \
@@ -2637,6 +2950,92 @@ jobs:
             --state-branch merge-train-state \
             --batch-id "$MERGE_BATCH_ID" \
             --repo "${{ github.repository }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      # FAR-3473: reconcile GitHub closing keywords and partial-aware Linear
+      # tickets from the reviewed source PRs, verify the landed tree equals the
+      # validated batch and store the durable delivery manifest (closing any
+      # unchanged source PRs the FAR-3472 cleanup has not already closed). The
+      # title-based merged-PR closure steps are retired. Idempotent; a failure
+      # leaves the durable landing in place for the eligibility-gate reconciler
+      # to finish without a merge.
+      - name: Reconcile the landed batch delivery
+        id: batch_reconcile
+        if: >-
+          always() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.ghmerge.outputs.gh_merged_pr_nums != ''
+          && steps.toctou.outputs.aborted != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_reconcile.py reconcile \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --batch-id "$MERGE_BATCH_ID" \
+            --validation-run "run-${{ github.run_id }}-attempt-${{ github.run_attempt }}" \
+            --repo "${{ github.repository }}" \
+            --report-file /tmp/batch_delivery_report.json \
+            --github-output "$GITHUB_OUTPUT"
+
+      # FAR-3478: settle this run's merge-cost reservations from GitHub records
+      # (validation runner minutes + confirmed-undelivered repair/diagnostic
+      # dispatches). A provider/GitHub read failure is an accounting unknown and
+      # fails closed rather than silently releasing or guessing spend.
+      - name: Settle merge-cost ledger reservations from GitHub records
+        id: cost_settle
+        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
+          VALIDATION_RESERVED: ${{ needs.build.outputs.cost_validation_reserved }}
+          REPAIR_RESERVED: ${{ steps.triage_failure.outputs.repair_reserved }}
+          REPAIR_DELIVERED: ${{ steps.triage_failure.outputs.repair_delivered }}
+          DIAGNOSTIC_RESERVED: ${{ steps.cost_diagnostic.outputs.diag_reserved }}
+          DIAGNOSTIC_DELIVERED: ${{ steps.cost_diagnostic.outputs.diag_delivered }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOBS_FILE=/tmp/merge_cost_jobs.json
+          if [ "${VALIDATION_RESERVED:-false}" = "true" ]; then
+            if ! gh api --paginate --slurp "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" > "$JOBS_FILE" 2> /tmp/merge_cost_jobs.err; then
+              echo "::error::Could not read GitHub jobs for run $RUN_ID attempt $RUN_ATTEMPT; merge-cost accounting state is unknown - failing CLOSED."
+              cat /tmp/merge_cost_jobs.err 2>/dev/null || true
+              exit 1
+            fi
+          else
+            printf '%s\n' '{"jobs": []}' > "$JOBS_FILE"
+          fi
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_cost_ledger.py build-records \
+            --jobs-file "$JOBS_FILE" \
+            --out /tmp/merge_cost_observations.json \
+            --run-id "$RUN_ID" \
+            --run-attempt "$RUN_ATTEMPT" \
+            --validation-reserved "${VALIDATION_RESERVED:-false}" \
+            --validation-reservation-id "$MERGE_COST_VALIDATION_RESERVATION" \
+            --validation-result "${VALIDATE_RESULT:-}" \
+            --repair-reserved "${REPAIR_RESERVED:-false}" \
+            --repair-reservation-id "$MERGE_COST_REPAIR_RESERVATION" \
+            --repair-delivered "${REPAIR_DELIVERED:-false}" \
+            --diagnostic-reserved "${DIAGNOSTIC_RESERVED:-false}" \
+            --diagnostic-reservation-id "$MERGE_COST_DIAGNOSTIC_RESERVATION" \
+            --diagnostic-delivered "${DIAGNOSTIC_DELIVERED:-false}"
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_cost_ledger.py reconcile \
+            --state /tmp/merge_cost_ledger.json \
+            --ref-file /tmp/merge_cost_ledger.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-cost-ledger \
+            --config "$MERGE_COST_LEDGER_CONFIG" \
+            --records /tmp/merge_cost_observations.json \
             --github-output "$GITHUB_OUTPUT"
 
       # FAR-3471: clean up the temporary batch PR and branch. Idempotent on a
@@ -2655,7 +3054,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # Merge-stage cleanup entry point (ensure ran once in the build job).
-          BATCH_PR_SCRIPT: .github/scripts/batch_pr.py
+          BATCH_PR_SCRIPT: ${{ env.TRUSTED_SCRIPTS_ROOT }}/.github/scripts/batch_pr.py
         shell: bash
         run: |
           set -euo pipefail
@@ -2669,174 +3068,8 @@ jobs:
             --repo "${{ github.repository }}" \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Close Linear tickets for merged PRs
-        if: success() && needs.build.result == 'success' && needs.validate.result == 'success' && steps.toctou.outputs.aborted != 'true'
-        env:
-          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
-          GH_TOKEN: ${{ github.token }}
-          GH_MERGED_PRS: ${{ steps.ghmerge.outputs.gh_merged_pr_nums }}
-          REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          RUN_STARTED_AT=$(gh run view "${{ github.run_id }}" --repo "$REPO" --json createdAt --jq '.createdAt' 2>/dev/null || echo "")
-          gh pr list --repo "$REPO" --state merged --limit 20 --json number,title,mergedAt 2>/dev/null \
-            | jq -r --arg start "$RUN_STARTED_AT" \
-                '.[] | select(.mergedAt != null) | select($start == "" or .mergedAt >= $start) | .number' \
-            > /tmp/close_sweep_nums.txt || true
-          : > /tmp/close_candidates.txt
-          for NUM in $GH_MERGED_PRS; do echo "$NUM" >> /tmp/close_candidates.txt; done
-          cat /tmp/close_sweep_nums.txt >> /tmp/close_candidates.txt
-          sort -u /tmp/close_candidates.txt -o /tmp/close_candidates.txt
-          CANDIDATES=$(tr '\n' ' ' < /tmp/close_candidates.txt | xargs)
-          [ -z "$CANDIDATES" ] && { echo "No PRs merged this train - nothing to close."; exit 0; }
-          echo "Candidate PRs for Linear close: $CANDIDATES"
-          if [ -z "$LINEAR_API_KEY" ]; then
-            echo "::warning::LINEAR_API_KEY not configured - skipping Linear ticket close (fail-open)."
-            exit 0
-          fi
-          TEAM_ID=$(curl -sS --max-time 30 -X POST https://api.linear.app/graphql \
-            -H "Authorization: $LINEAR_API_KEY" -H "$LINEAR_CONTENT_TYPE" \
-            -d '{"query":"{ teams(first: 50) { nodes { id key } } }"}' \
-            | jq -r '.data.teams.nodes[] | select(.key == "FAR") | .id' 2>/dev/null || echo "")
-          if [ -z "$TEAM_ID" ]; then
-            echo "::warning::Could not resolve FAR team id - skipping Linear ticket close (fail-open)."
-            exit 0
-          fi
-          DONE_STATE_ID=$(curl -sS --max-time 30 -X POST https://api.linear.app/graphql \
-            -H "Authorization: $LINEAR_API_KEY" -H "$LINEAR_CONTENT_TYPE" \
-            -d "{\"query\":\"query(\$teamId: String!) { team(id: \$teamId) { states { nodes { id name } } } }\",\"variables\":{\"teamId\":\"$TEAM_ID\"}}" \
-            | jq -r '.data.team.states.nodes[] | select(.name == "Done") | .id' 2>/dev/null || echo "")
-          if [ -z "$DONE_STATE_ID" ]; then
-            echo "::warning::Could not resolve FAR 'Done' workflow state - skipping Linear ticket close (fail-open)."
-            exit 0
-          fi
-          for NUM in $CANDIDATES; do
-            TITLE=$(gh pr view "$NUM" --json title --jq '.title' 2>/dev/null || echo "")
-            TICKETS=$(echo "$TITLE" | grep -oP 'FAR-\d+' | sort -u || true)
-            if [ -z "$TICKETS" ]; then
-              echo "PR #$NUM has no FAR-xxx ticket in title - skipping Linear close"
-              continue
-            fi
-            PARTIAL="no"
-            if [[ "$TITLE" == *"[partial]"* ]]; then
-              PARTIAL="yes"
-            fi
-            for TICKET in $TICKETS; do
-              if [ "$PARTIAL" = "yes" ]; then
-                echo "PR #$NUM title carries [partial] - commenting on $TICKET instead of closing"
-              else
-                echo "Closing Linear ticket $TICKET for PR #$NUM"
-              fi
-              ISSUE_ID=$(curl -sS --max-time 30 -X POST https://api.linear.app/graphql \
-                -H "Authorization: $LINEAR_API_KEY" -H "$LINEAR_CONTENT_TYPE" \
-                -d "{\"query\":\"query(\$identifier: String!) { issue(id: \$identifier) { id identifier state { name } } }\",\"variables\":{\"identifier\":\"$TICKET\"}}" \
-                | jq -r '.data.issue.id // empty' 2>/dev/null || echo "")
-              if [ -z "$ISSUE_ID" ]; then
-                echo "::warning::Ticket $TICKET not found in Linear - skipping"
-                continue
-              fi
-              if [ "$PARTIAL" = "yes" ]; then
-                COMMENT_BODY=$(printf 'PR #%s merged (partial slice): "%s". Ticket left open - close it manually when the sweep completes.' "$NUM" "$TITLE")
-                COMMENT_PAYLOAD=$(jq -n \
-                  --arg q 'mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }' \
-                  --arg id "$ISSUE_ID" --arg body "$COMMENT_BODY" \
-                  '{query: $q, variables: { input: { issueId: $id, body: $body } } }' \
-                  2>/dev/null || echo "")
-                COMMENT_OK=$(curl -sS --max-time 30 -X POST https://api.linear.app/graphql \
-                  -H "Authorization: $LINEAR_API_KEY" -H "$LINEAR_CONTENT_TYPE" \
-                  -d "$COMMENT_PAYLOAD" \
-                  | jq -r '.data.commentCreate.success' 2>/dev/null || echo "")
-                if [ "$COMMENT_OK" = "true" ]; then
-                  echo "  $TICKET <- partial-slice comment posted (ticket left open)"
-                else
-                  echo "::warning::Failed to comment on $TICKET for PR #$NUM (fail-open)"
-                fi
-                continue
-              fi
-              RESULT=$(curl -sS --max-time 30 -X POST https://api.linear.app/graphql \
-                -H "Authorization: $LINEAR_API_KEY" -H "$LINEAR_CONTENT_TYPE" \
-                -d "{\"query\":\"mutation(\$id: String!, \$stateId: String!) { issueUpdate(id: \$id, input: { stateId: \$stateId }) { issue { id state { name } } } }\",\"variables\":{\"id\":\"$ISSUE_ID\",\"stateId\":\"$DONE_STATE_ID\"}}" \
-                | jq -r '.data.issueUpdate.issue.state.name' 2>/dev/null || echo "")
-              if [ -n "$RESULT" ]; then
-                echo "  $TICKET -> $RESULT"
-              else
-                echo "::warning::Failed to close $TICKET (fail-open)"
-              fi
-            done
-          done
-
-      - name: Close GitHub issues referenced by merged PRs
-        if: success() && needs.build.result == 'success' && needs.validate.result == 'success' && steps.toctou.outputs.aborted != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_MERGED_PRS: ${{ steps.ghmerge.outputs.gh_merged_pr_nums }}
-          REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          RUN_STARTED_AT=$(gh run view "${{ github.run_id }}" --repo "$REPO" --json createdAt --jq '.createdAt' 2>/dev/null || echo "")
-          gh pr list --repo "$REPO" --state merged --limit 20 --json number,title,mergedAt 2>/dev/null \
-            | jq -r --arg start "$RUN_STARTED_AT" \
-                '.[] | select(.mergedAt != null) | select($start == "" or .mergedAt >= $start) | .number' \
-            > /tmp/gh_close_sweep_nums.txt || true
-          : > /tmp/gh_close_candidates.txt
-          for NUM in $GH_MERGED_PRS; do echo "$NUM" >> /tmp/gh_close_candidates.txt; done
-          cat /tmp/gh_close_sweep_nums.txt >> /tmp/gh_close_candidates.txt
-          sort -u /tmp/gh_close_candidates.txt -o /tmp/gh_close_candidates.txt
-          CANDIDATES=$(tr '\n' ' ' < /tmp/gh_close_candidates.txt | xargs)
-          [ -z "$CANDIDATES" ] && { echo "No PRs merged this train - nothing to close for GitHub issues."; exit 0; }
-          CLOSING_REGEX='(^|[[:space:]]+)(fixes|closes|resolves):?[[:space:]]+#[0-9]+(([[:space:]]*,[[:space:]]*|[[:space:]]+and[[:space:]]+)#[0-9]+)*'
-          for NUM in $CANDIDATES; do
-            TITLE=$(gh pr view "$NUM" --json title --jq '.title' 2>/dev/null || echo "")
-            BODY=$(gh pr view "$NUM" --json body --jq '.body // ""' 2>/dev/null || echo "")
-            PARTIAL="no"
-            if [[ "$TITLE" == *"[partial]"* ]]; then
-              PARTIAL="yes"
-            fi
-            ISSUES=$(echo "$TITLE"$'\n'"$BODY" \
-              | awk '
-                  {
-                    stripped = $0
-                    sub(/^[[:space:]]*/, "", stripped)
-                    if (in_fence) {
-                      if (stripped ~ ("^" fence_char fence_char fence_char)) in_fence = 0
-                      next
-                    }
-                    if (stripped ~ /^```/ || stripped ~ /^~~~/ ) { fence_char = substr(stripped, 1, 1); in_fence = 1; next }
-                    print
-                  }' \
-              | grep -ioE "$CLOSING_REGEX" \
-              | grep -oE '#[0-9]+' \
-              | sed 's/^#//' \
-              | sort -un || true)
-            if [ -z "$ISSUES" ]; then
-              echo "PR #$NUM has no closing-keyword issue references - skipping"
-              continue
-            fi
-            for ISSUE_NUM in $ISSUES; do
-              if [ "$PARTIAL" = "yes" ]; then
-                ISSUE_STATE=$(gh issue view "$ISSUE_NUM" --json state --jq '.state' 2>/dev/null || echo "")
-                if [ "$ISSUE_STATE" = "CLOSED" ]; then echo "Issue #$ISSUE_NUM already closed - skipping comment"; continue; fi
-                if [ -z "$ISSUE_STATE" ]; then echo "::warning::Could not fetch state for issue #$ISSUE_NUM - skipping comment (fail-open)"; continue; fi
-                if ! gh issue comment "$ISSUE_NUM" --body "PR #$NUM merged (partial slice): \"$TITLE\". Issue left open - close it manually when the sweep completes." > /dev/null 2>&1; then
-                  echo "::warning::Failed to comment on issue #$ISSUE_NUM (fail-open)"
-                fi
-                continue
-              fi
-              ISSUE_STATE=$(gh issue view "$ISSUE_NUM" --json state --jq '.state' 2>/dev/null || echo "")
-              if [ "$ISSUE_STATE" = "CLOSED" ]; then echo "Issue #$ISSUE_NUM already closed - skipping"; continue; fi
-              if [ -z "$ISSUE_STATE" ]; then echo "::warning::Could not fetch state for issue #$ISSUE_NUM - skipping (fail-open)"; continue; fi
-              RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-              if ! gh issue comment "$ISSUE_NUM" --body "Auto-closed by the merge train: PR #$NUM merged and referenced this issue. See run $RUN_URL." > /dev/null 2>&1; then
-                echo "::warning::closure comment failed for issue #$ISSUE_NUM - closing without audit-trail comment."
-              fi
-              if gh issue close "$ISSUE_NUM" > /dev/null 2>&1; then
-                echo "  issue #$ISSUE_NUM -> CLOSED"
-              else
-                echo "::warning::Failed to close issue #$ISSUE_NUM (fail-open)"
-              fi
-            done
-          done
-
+      # FAR-3473: retained issue/ticket closure is reconciled from the reviewed
+      # SOURCE PRs inside batch_reconcile.py above - never from merged PR titles.
       - name: Find and retarget stacked PRs (FAR-917)
         id: stacked_pr_guard
         if: success()
@@ -2844,8 +3077,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
+          # FAR-3473: source PRs landed via a batch are closed (not merged) with
+          # the landed-via-batch label, so the branch/stack consumer treats both
+          # merged PRs and batch-delivered source PRs as landed.
           if gh api "repos/${{ github.repository }}/pulls?state=closed&per_page=100&sort=updated&direction=desc" --paginate \
-               --jq '.[] | select(.merged_at != null) | select(.head.repo.id == .base.repo.id) | .head.ref' \
+               --jq '.[] | select((.merged_at != null) or ((((.labels // []) | map(.name)) | index("landed-via-batch")) != null)) | select(.head.repo.id == .base.repo.id) | .head.ref' \
                2>/tmp/branches_to_delete.err | sort -u > /tmp/branches_to_delete.txt; then
             :
           else
@@ -2866,7 +3102,7 @@ jobs:
             exit 0
           fi
           mapfile -t BRANCHES < /tmp/branches_to_delete.txt
-          python3 .github/scripts/retarget-stacked-prs.py "${BRANCHES[@]}" main
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/retarget-stacked-prs.py "${BRANCHES[@]}" main
 
       - name: Delete branches whose PRs are already merged (defense-in-depth)
         if: success()
@@ -2880,7 +3116,9 @@ jobs:
             echo "::warning::FAR-917: the stacked-PR guard could not enumerate merged branches -- skipping the branch sweep this tick (fail safe)."
             exit 0
           fi
-          gh api "repos/${{ github.repository }}/pulls?state=closed&per_page=100&sort=updated&direction=desc" --paginate --jq '.[] | select(.merged_at != null) | select(.head.repo.id == .base.repo.id) | .head.ref' 2>/dev/null | sort -u > /tmp/merged_heads.txt || true
+          # FAR-3473: include source PRs delivered via a batch (closed with the
+          # landed-via-batch label; never merged individually).
+          gh api "repos/${{ github.repository }}/pulls?state=closed&per_page=100&sort=updated&direction=desc" --paginate --jq '.[] | select((.merged_at != null) or ((((.labels // []) | map(.name)) | index("landed-via-batch")) != null)) | select(.head.repo.id == .base.repo.id) | .head.ref' 2>/dev/null | sort -u > /tmp/merged_heads.txt || true
           gh api "repos/${{ github.repository }}/branches" --paginate --jq '.[].name' 2>/dev/null | sort -u > /tmp/remote_branches.txt || true
           gh api "repos/${{ github.repository }}/pulls?state=open&per_page=100" --paginate --jq '.[].head.ref' 2>/dev/null | sort -u > /tmp/open_heads.txt || true
           echo "$PROTECTED_BRANCHES" | tr ' ' '\n' | sort -u > /tmp/protected_bases.txt 2>/dev/null || true
@@ -2997,6 +3235,59 @@ jobs:
             echo "${LIST} passed validation but was not merged because a merge-time guard changed."
             echo "It stays open with NO hold label; the next run re-validates it."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # FAR-3478: queue performance and cost reporting (advisory, never a gate).
+      # Metrics compare against the measured 15-17 Dec baseline; the monetary
+      # no-net-increase claim stays unclaimed until actual provider billing is
+      # supplied. A collection/render failure is loud and marks the report
+      # partial without changing the merge result.
+      - name: Collect merge-queue records for the cost report
+        id: cost_report_collect
+        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_cost_report.py collect --repo "$REPO" --days 7 --out /tmp/merge_cost_records.json; then
+            echo "collected=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Could not collect GitHub records for the merge-queue cost report; the report will mark queue metrics partial."
+            echo "collected=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Report merge-queue cost ledger and queue metrics
+        id: cost_report
+        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        env:
+          COLLECTED: ${{ steps.cost_report_collect.outputs.collected }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPORT_ARGS=(
+            --config "$MERGE_COST_LEDGER_CONFIG"
+            --out /tmp/merge_cost_report.json
+            --step-summary "$GITHUB_STEP_SUMMARY"
+          )
+          if [ -f /tmp/merge_cost_ledger.json ]; then
+            REPORT_ARGS+=(--ledger /tmp/merge_cost_ledger.json)
+          fi
+          if [ "${COLLECTED:-false}" = "true" ] && [ -f /tmp/merge_cost_records.json ]; then
+            REPORT_ARGS+=(--records /tmp/merge_cost_records.json)
+          fi
+          if ! python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_cost_report.py report "${REPORT_ARGS[@]}"; then
+            echo "::warning::Could not render the merge-queue cost report; the queue result is unaffected."
+          fi
+
+      - name: Upload merge-queue cost report
+        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merge-cost-report
+          path: /tmp/merge_cost_report.json
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Fail the run when a PR was left unmerged
         if: always() && steps.ghmerge.outputs.failed_gh_merge != ''
