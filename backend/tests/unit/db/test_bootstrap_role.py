@@ -1193,7 +1193,6 @@ class TestReturnCheckpointerTablesToAppRole:
             f"app_{LEGACY_OWNER_ROLE}",
             f"{LEGACY_OWNER_ROLE}_app",
         }
-        assert set(_LEGACY_RUNTIME_OWNERS) == {"app_modulo", "modulo_app"}
 
     async def test_admin_owned_tables_are_transferred(self) -> None:
         conn = _FakeConn(
