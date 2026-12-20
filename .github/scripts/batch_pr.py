@@ -783,8 +783,9 @@ def _validate_cleanup_batch(batch_id: str, manifest: Mapping[str, Any]) -> str:
     if batch is None:
         raise BatchPrError(f"unknown batch {batch_id!r}: refusing cleanup without durable state")
     status: str = batch["status"]
-    if status not in (batch_state.BATCH_LANDED, batch_state.BATCH_ABORTED):
-        raise BatchPrError(f"refusing cleanup for batch {batch_id!r} in status {status!r}; cleanup requires a landed batch or confirmed abort")
+    isolation_terminal = status == batch_state.BATCH_PARKED and batch.get("isolation") is not None
+    if status not in (batch_state.BATCH_LANDED, batch_state.BATCH_ABORTED, batch_state.BATCH_PARTITIONED) and not isolation_terminal:
+        raise BatchPrError(f"refusing cleanup for batch {batch_id!r} in status {status!r}; cleanup requires a landed, partitioned/isolated-parked or confirmed-aborted batch")
     if status == batch_state.BATCH_ABORTED and not str(batch["reason"]).strip():
         raise BatchPrError(f"refusing cleanup for batch {batch_id!r}: aborted state records no confirmation reason (partial state)")
     return status
@@ -884,7 +885,7 @@ def cleanup_batch_pr(
     state_branch: str = "merge-train-state",
     path_in_branch: str = "batch_state.json",
 ) -> dict[str, Any]:
-    """Close the batch PR and delete its branch for a landed/aborted batch."""
+    """Close the batch PR and delete its branch for a landed/aborted/partitioned batch."""
     repo = validate_repo(repo)
     remote = _validate_remote(remote)
     manifest, state_ref = batch_state.load_or_fetch_state(

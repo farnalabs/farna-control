@@ -231,6 +231,11 @@ def test_batch_artefact_branch_and_label_are_excluded() -> None:
     assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=777, head_sha=_sha("6"), head_ref="merge-train-999"))
     assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=778, head_sha=_sha("6"), labels={batch_state.BATCH_ARTEFACT_LABEL}))
     assert batch_state.exclusion_reason(state, number=779, head_sha=_sha("7"), head_ref="feature", labels=set()) is None
+    batch_state.register_artefact(state, 4242, head_sha=_sha("4"), batch_id="batch-1")
+    assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=4242))
+    assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=777, head_sha=_sha("4")))
+    batch_state.abandon_artefact(state, 4242, reason="batch abandoned its artefact")
+    assert "abandoned" in str(batch_state.exclusion_reason(state, number=4242))
 
 
 def test_landed_revision_is_never_readmitted_but_newer_head_is_new_work() -> None:
@@ -285,6 +290,47 @@ def test_squash_commits_are_recorded_per_source_and_idempotent() -> None:
         batch_state.record_squash_commits(state, "batch-1", {101: _sha("7")})
     with pytest.raises(batch_state.BatchStateError):
         batch_state.record_squash_commits(state, "batch-1", {999: SQUASH1})
+
+
+def test_repair_is_single_cycle_and_clears_stale_approval() -> None:
+    state = _reserved_state()
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
+    repair = batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=REPAIR_HEAD)
+    assert repair["changed"] is True
+    batch = state["batches"]["batch-1"]
+    assert batch["repair_commit"] == REPAIR_COMMIT
+    assert batch["batch_head"] == REPAIR_HEAD
+    assert batch["approval"] is None
+    assert all(source["state"] == batch_state.SOURCE_REPAIRED for source in batch["sources"])
+    repeat = batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=REPAIR_HEAD)
+    assert repeat["changed"] is False
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_repair(state, "batch-1", repair_commit=_sha("6"), batch_head=_sha("5"))
+
+
+def test_repair_rejects_unchanged_head_and_requires_prior_head() -> None:
+    state = _reserved_state()
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=REPAIR_HEAD)
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=BATCH_HEAD)
+
+
+def test_approval_must_bind_exact_batch_head_and_is_idempotent() -> None:
+    state = _reserved_state()
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    first = batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
+    assert first["changed"] is True
+    repeat = batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
+    assert repeat["changed"] is False
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="other")
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_approval(state, "batch-1", batch_head=_sha("6"), approver="farna-reviewbot")
 
 
 def test_landing_records_commit_and_idempotently_marks_sources_landed() -> None:
@@ -801,6 +847,62 @@ def test_uncertain_batch_holds_reservations_until_confirmed_abort() -> None:
         batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
     assert batch_state.abort_batch(state, "batch-1", confirmed=True, reason="operator confirmed abort")["changed"] is True
     assert batch_state.exclusion_reason(state, number=101, head_sha=S1) is None
+
+
+def test_parked_batch_holds_reservations_and_contradictory_landing_fails_closed() -> None:
+    state = _reserved_state()
+    batch_state.mark_parked(state, "batch-1", reason="inconclusive failure")
+    assert state["batches"]["batch-1"]["status"] == batch_state.BATCH_PARKED
+    assert "reserved" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
+    assert batch_state.has_unresolved_batches(state) is True
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.reconcile_state(state, landed_commits={S1: LANDING})
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
+    assert batch_state.mark_parked(state, "batch-1", reason="again")["changed"] is False
+
+
+def _all_parked_isolation() -> dict[str, Any]:
+    return {
+        "session_id": "iso-1",
+        "base_sha": BASE,
+        "batch_head": BATCH_HEAD,
+        "composition_fingerprint": "f" * 64,
+        "failing_files": ["backend/tests/unit/test_example.py"],
+        "attempts": [
+            {
+                "attempt_key": "split-1",
+                "subset": [101],
+                "outcome": "failed",
+                "tests": ["backend/tests/unit/test_example.py"],
+                "detail": "",
+            }
+        ],
+        "classification": "isolated_broken",
+        "member_outcomes": {"101": "broken", "102": "interaction"},
+        "reason": "isolated broken and interacting source revisions",
+    }
+
+
+def test_isolation_parked_batch_is_resolved_without_readmitting_parked_revisions() -> None:
+    state = _reserved_state()
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    transition = batch_state.record_batch_isolation(state, "batch-1", isolation=_all_parked_isolation())
+    assert transition["changed"] is True
+    batch = state["batches"]["batch-1"]
+    assert batch["status"] == batch_state.BATCH_PARKED
+    assert batch["isolation"] is not None
+    assert batch_state.has_unresolved_batches(state) is False
+    reconcile = batch_state.reconcile_state(state, landed_commits={}, live_batch_ids=[])
+    assert reconcile["parked"] == ["batch-1"]
+    assert reconcile["changed"] is False
+    assert batch_state.has_unresolved_batches(state) is False
+    assert "parked" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
+    assert batch_state.exclusion_reason(state, number=101) is not None
+    with pytest.raises(batch_state.BatchStateError, match="parked"):
+        batch_state.reserve_sources(state, "batch-2", base_sha=BASE, sources=[{"number": 101, "head_sha": S1}])
+    batch_state.reserve_sources(state, "batch-3", base_sha=BASE, sources=[{"number": 101, "head_sha": _sha("a")}])
+    assert state["batches"]["batch-3"]["status"] == batch_state.BATCH_ACTIVE
 
 
 # --- malformed / partial state fails closed ---------------------------------

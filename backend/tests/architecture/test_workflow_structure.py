@@ -104,6 +104,16 @@ def _promotion_function_source(function_name: str, next_marker: str) -> str:
     return _code(raw[start:end])
 
 
+def _promote_and_merge_source() -> str:
+    """The promotion entrypoint plus the helper it delegates the post-gate merge to.
+
+    ``promote_batch`` keeps the approval/head/status gates and delegates the
+    post-verdict mergeability poll and one protected merge call to
+    ``_execute_promotion_merge``; the landing-integrity contracts span both.
+    """
+    return _promotion_function_source("promote_batch", "def _add_state_args(") + _promotion_function_source("_execute_promotion_merge", "def promote_batch(")
+
+
 #: The product-CI workflow's display name — the only workflow the merge
 #: queue's per-branch CI gate may consult.
 PRODUCT_CI_WORKFLOW_NAME = "CI: Fast Validation"
@@ -682,7 +692,7 @@ def test_merge_queue_required_verdict_gates_every_landing_path() -> None:
 
     jobs = workflow.get("jobs") or {}
     module = _promotion_source()
-    promote = _promotion_function_source("promote_batch", "def _add_state_args(")
+    promote = _promote_and_merge_source()
     status_call = '_post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success"'
     merge_call = "execute_merge(repo=repo"
     status_index = promote.find(status_call)
@@ -1003,7 +1013,7 @@ def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> Non
     back-off), and fails closed on a conflict or uncertain mergeability -
     unknown state never merges.
     """
-    promote = _promotion_function_source("promote_batch", "def _add_state_args(")
+    promote = _promote_and_merge_source()
     poller = _promotion_function_source("_observe_mergeability", "def _post_commit_status(")
     status_index = promote.find('_post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success"')
     poll_index = promote.find("_observe_mergeability(repo, batch_pr)")

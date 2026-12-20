@@ -45,6 +45,8 @@ def _load(script_name: str) -> Any:
 
 batch_promotion = _load("batch_promotion.py")
 batch_state = _load("batch_state.py")
+publication = _load("batch_repair_publication.py")
+TRUSTED_PUBLISHER = publication.TRUSTED_PUBLISHER
 
 
 def _sha(char: str) -> str:
@@ -102,7 +104,7 @@ def _make_batch_branch(repo: Path, *, base_sha: str, numbers: tuple[int, ...] = 
     return head
 
 
-def _reserved_state(base_sha: str, *, head: str = BATCH_HEAD) -> dict[str, Any]:
+def _reserved_state(base_sha: str, *, head: str = BATCH_HEAD, repair_commit: str | None = None) -> dict[str, Any]:
     state = batch_state.initial_manifest()
     batch_state.reserve_sources(
         state,
@@ -110,7 +112,11 @@ def _reserved_state(base_sha: str, *, head: str = BATCH_HEAD) -> dict[str, Any]:
         base_sha=base_sha,
         sources=[{"number": 101, "head_sha": S1}, {"number": 102, "head_sha": S2}],
     )
-    batch_state.record_validation_attempt(state, BATCH_ID, "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=head)
+    if repair_commit is None:
+        batch_state.record_validation_attempt(state, BATCH_ID, "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=head)
+    else:
+        batch_state.record_validation_attempt(state, BATCH_ID, "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=OUTDATED_HEAD)
+        batch_state.record_repair(state, BATCH_ID, repair_commit=repair_commit, batch_head=head)
     batch_state.register_artefact(state, BATCH_PR, head_sha=head, batch_id=BATCH_ID)
     return state
 
@@ -369,11 +375,12 @@ def _setup_transferred(
     monkeypatch: pytest.MonkeyPatch,
     *,
     fake: FakeGh | None = None,
+    repair_commit: str | None = None,
 ) -> tuple[Path, FakeGh, dict[str, str]]:
     repo, _remote, base_sha = _repo_with_remote(tmp_path)
     head = _make_batch_branch(repo, base_sha=base_sha)
     actual_head = head
-    state = _reserved_state(base_sha, head=actual_head)
+    state = _reserved_state(base_sha, head=actual_head, repair_commit=repair_commit)
     _seed_state(repo, state)
     fake_gh = fake if fake is not None else _default_fake(head=actual_head)
     main_holder = {"sha": base_sha}
@@ -1308,3 +1315,86 @@ def test_close_landed_source_prs_resumes_a_closed_pr_with_a_remaining_branch(
     assert not fake.close_calls
     assert not fake.comment_calls
     assert not _git(repo, "ls-remote", "--heads", "origin", "refs/heads/feature/one")
+
+
+# --- FAR-3475: repair evidence gate before landing --------------------------
+
+
+def _complete_repair_state(base_sha: str, repaired_head: str) -> dict[str, Any]:
+    composition = "c" * 64
+    state = batch_state.initial_manifest()
+    batch_state.reserve_sources(
+        state,
+        BATCH_ID,
+        base_sha=base_sha,
+        sources=[{"number": 101, "head_sha": S1}, {"number": 102, "head_sha": S2}],
+    )
+    batch_state.record_validation_attempt(state, BATCH_ID, "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=OUTDATED_HEAD)
+    batch_state.record_repair_publication(
+        state,
+        BATCH_ID,
+        composition_fingerprint=composition,
+        base_sha=base_sha,
+        candidate_sha=OUTDATED_HEAD,
+        repair_commit=repaired_head,
+        repaired_head=repaired_head,
+        patch_sha256="d" * 64,
+        files=["backend/src/farna/example.py"],
+        published_by=TRUSTED_PUBLISHER,
+        applied_at="2026-12-19T12:00:00Z",
+    )
+    batch_state.record_reviewer_decision(
+        state,
+        BATCH_ID,
+        batch_head=repaired_head,
+        repair_commit=repaired_head,
+        composition_fingerprint=composition,
+        candidate_sha=OUTDATED_HEAD,
+        reviewer="farna-reviewbot",
+        decision="approved",
+        source_prs=[101, 102],
+        combined_diff_sha256="e" * 64,
+        decided_at="2026-12-19T12:20:00Z",
+    )
+    batch_state.record_repair_validation(
+        state,
+        BATCH_ID,
+        head_sha=repaired_head,
+        repair_commit=repaired_head,
+        composition_fingerprint=composition,
+        run_id="9001",
+        run_url="https://example.test/run/9001",
+        outcome="success",
+        failed_jobs=[],
+        completed_at="2026-12-19T12:35:00Z",
+    )
+    batch_state.register_artefact(state, BATCH_PR, head_sha=repaired_head, batch_id=BATCH_ID)
+    return state
+
+
+def test_promote_blocks_repaired_batch_with_missing_repair_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, fake, _main = _setup_transferred(tmp_path, monkeypatch, repair_commit="7" * 40)
+    with pytest.raises(batch_promotion.PromotionBlockedError) as excinfo:
+        _promote(tmp_path, repo)
+    assert "repair evidence gate failed" in str(excinfo.value)
+    assert not fake.merge_calls
+
+
+def test_promote_lands_repaired_batch_with_complete_green_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, _remote, base_sha = _repo_with_remote(tmp_path)
+    head = _make_batch_branch(repo, base_sha=base_sha)
+    _seed_state(repo, _complete_repair_state(base_sha, head))
+    fake = _default_fake(head=head)
+    fake.commit_authors[head] = {
+        "author": {"login": "github-actions[bot]"},
+        "committer": {"login": "github-actions[bot]"},
+        "commit": {"author": {"name": TRUSTED_PUBLISHER, "email": "bot@farna.dev"}},
+    }
+    main_holder = {"sha": base_sha}
+    _patch_env(monkeypatch, fake, main_holder=main_holder, now="2026-12-19T12:00:00Z")
+    _transfer(tmp_path, repo)
+    _patch_env(monkeypatch, fake, main_holder=main_holder, now="2026-12-19T12:40:00Z")
+    fake.on_merge = lambda: main_holder.__setitem__("sha", LANDING)
+    result = _promote(tmp_path, repo)
+    assert result["batch_head"] == head
+    assert len(fake.merge_calls) == 1

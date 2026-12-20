@@ -2279,6 +2279,69 @@ jobs:
           echo "repair_reserved=${REPAIR_RESERVED}" >> "$GITHUB_OUTPUT"
           echo "repair_delivered=${REPAIR_DELIVERED}" >> "$GITHUB_OUTPUT"
 
+      # FAR-3476: when the batch fails again after its bounded repair attempt
+      # (the triage sets halved=true on the repeat failure), request bounded
+      # targeted failure isolation. The dedicated workflow splits the
+      # unresolved batch with targeted failing tests only, parks broken /
+      # unresolved revisions, releases healthy sources for fresh recomposition
+      # and records the partition in the durable batch state. Advisory dispatch
+      # here: a dispatch failure leaves the durable triage signal in place.
+      - name: Request bounded failure isolation after repair did not succeed
+        id: isolation_request
+        if: >-
+          always()
+          && needs.build.result == 'success'
+          && needs.validate.result == 'failure'
+          && needs.build.outputs.revalidation_blocked != 'true'
+          && steps.triage_failure.outputs.halved == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRAIN_BRANCH: ${{ needs.build.outputs.branch_ref }}
+          FINGERPRINT_INPUTS: ${{ needs.build.outputs.inputs_fingerprint }}
+          BATCH_ID: ${{ env.MERGE_BATCH_ID }}
+          MAX_SPLIT_RUNS: ${{ vars.ISOLATION_MAX_SPLIT_RUNS || '8' }}
+          SOURCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILES=$(python3 -c 'import glob, json, os
+          files = set()
+          for path in glob.glob("/tmp/train-evidence/**/*.json", recursive=True):
+              try:
+                  payload = json.load(open(path, encoding="utf-8"))
+              except Exception:
+                  continue
+              if not isinstance(payload, dict) or "tests" not in payload:
+                  continue
+              for entry in payload.get("tests") or []:
+                  if isinstance(entry, dict) and entry.get("outcome") in ("failed", "error") and entry.get("file"):
+                      files.add(str(entry["file"]))
+          cap = int(os.environ.get("MAX_TESTS", "20") or "20")
+          print("\n".join(sorted(files)[:max(1, min(cap, 50))]))')
+          if [ -z "$FILES" ]; then
+            echo "::warning::No failing test files in the sanitized evidence - bounded failure isolation not requested."
+            exit 0
+          fi
+          BASE_SHA=$(jq -r '.base_sha // ""' /tmp/train_state.json 2>/dev/null || echo "")
+          BATCH_HEAD=$(git ls-remote origin "refs/heads/$TRAIN_BRANCH" 2>/dev/null | awk '{print $1}' | head -1 || true)
+          if [ -z "$BASE_SHA" ] || [ -z "$BATCH_HEAD" ] || [ -z "$FINGERPRINT_INPUTS" ]; then
+            echo "::warning::Could not resolve the failed batch base/head/fingerprint for isolation (base=${BASE_SHA:-missing}, head=${BATCH_HEAD:-missing}, fingerprint=${FINGERPRINT_INPUTS:-missing}); bounded failure isolation not requested."
+            exit 0
+          fi
+          echo "Requesting bounded failure isolation for batch ${BATCH_ID} (base ${BASE_SHA}, head ${BATCH_HEAD}, $(printf '%s\n' "$FILES" | wc -l | xargs) failing test file(s))."
+          if gh workflow run batch-isolation.yml --ref main \
+              -f batch_id="$BATCH_ID" \
+              -f branch_ref="$TRAIN_BRANCH" \
+              -f base_sha="$BASE_SHA" \
+              -f batch_head="$BATCH_HEAD" \
+              -f composition_fingerprint="$FINGERPRINT_INPUTS" \
+              -f failing_tests="$FILES" \
+              -f max_split_runs="$MAX_SPLIT_RUNS"; then
+            echo "Requested bounded failure isolation (source run: ${SOURCE_RUN_URL})."
+          else
+            echo "::warning::Could not dispatch batch-isolation.yml; the durable PR triage comments remain the signal."
+          fi
+
       - name: Request bounded diagnostic reproduction of failing tests
         id: cost_diagnostic
         # Advisory, fire-and-forget: a separate read-only workflow reproduces
@@ -2293,6 +2356,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TRAIN_BRANCH: ${{ needs.build.outputs.branch_ref }}
           MAX_TESTS: "20"
+          FINGERPRINT_INPUTS: ${{ needs.build.outputs.inputs_fingerprint }}
+          BATCH_ID: ${{ env.MERGE_BATCH_ID }}
+          SOURCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
         shell: bash
         run: |
           DIAG_RESERVED="false"
@@ -2315,19 +2382,36 @@ jobs:
             echo "No failing test files in the sanitized evidence - no diagnostic reproduction requested."
             exit 0
           fi
-          BASE_SHA=$(jq -r '.base_sha // ""' /tmp/train_state.json 2>/dev/null || echo "")
-          if [ -z "$BASE_SHA" ]; then
-            BASE_SHA="main"
+          VALIDATED_BASE_SHA=$(jq -r '.base_sha // ""' /tmp/train_state.json 2>/dev/null || echo "")
+          BASE_REF="${VALIDATED_BASE_SHA:-main}"
+          ADMITTED=""
+          if [ "${manifest_present:-false}" = "true" ] && [ -f /tmp/train_manifest.json ]; then
+            ADMITTED=$(jq -r '(.admitted // []) | map(.number) | join(" ")' /tmp/train_manifest.json 2>/dev/null || echo "")
+          fi
+          if [ -z "$ADMITTED" ] && [ -f /tmp/train_state.json ]; then
+            ADMITTED=$(jq -r '(.merged_prs // []) | join(" ")' /tmp/train_state.json 2>/dev/null || echo "")
+          fi
+          TRIAGE_RELIABLE="false"
+          TRIAGE_CONCLUSIVE="false"
+          TRIAGE_REASON=""
+          TRIAGE_FAILED_JOBS=""
+          TRIAGE_FAILING_FILES=""
+          if [ -f /tmp/train_triage_decision.json ]; then
+            TRIAGE_RELIABLE=$(jq -r '.reliable // false' /tmp/train_triage_decision.json 2>/dev/null || echo false)
+            TRIAGE_CONCLUSIVE=$(jq -r '.conclusive // false' /tmp/train_triage_decision.json 2>/dev/null || echo false)
+            TRIAGE_REASON=$(jq -r '.reason // ""' /tmp/train_triage_decision.json 2>/dev/null | tr '\n\r' '  ' || echo "")
+            TRIAGE_FAILED_JOBS=$(jq -r '(.failed_jobs // []) | join(",")' /tmp/train_triage_decision.json 2>/dev/null || echo "")
+            TRIAGE_FAILING_FILES=$(jq -r '(.failing_files // []) | join(",")' /tmp/train_triage_decision.json 2>/dev/null || echo "")
           fi
           # Resolve the candidate to an exact commit SHA now, while the train
           # branch exists, so the diagnostic still reproduces the candidate if
           # the ref is deleted before the diagnostic runs.
           CANDIDATE_SHA=$(git ls-remote origin "refs/heads/$TRAIN_BRANCH" 2>/dev/null | awk '{print $1}' | head -1 || true)
-          DIAG_ARGS=(-f candidate_ref="$TRAIN_BRANCH" -f base_ref="$BASE_SHA" -f failing_tests="$FILES" -f max_tests="$MAX_TESTS")
+          DIAG_ARGS=(-f candidate_ref="$TRAIN_BRANCH" -f base_ref="$BASE_REF" -f failing_tests="$FILES" -f max_tests="$MAX_TESTS" -f batch_id="$BATCH_ID" -f batch_prs="$ADMITTED" -f base_sha="$VALIDATED_BASE_SHA" -f composition_fingerprint="$FINGERPRINT_INPUTS" -f validation_result="$VALIDATE_RESULT" -f triage_reliable="$TRIAGE_RELIABLE" -f triage_conclusive="$TRIAGE_CONCLUSIVE" -f triage_reason="$TRIAGE_REASON" -f failed_jobs="$TRIAGE_FAILED_JOBS" -f triage_failing_files="$TRIAGE_FAILING_FILES" -f source_run_url="$SOURCE_RUN_URL" -f revalidation_blocked="false")
           if [ -n "$CANDIDATE_SHA" ]; then
             DIAG_ARGS+=(-f candidate_sha="$CANDIDATE_SHA")
           fi
-          echo "Diagnostic candidate: ref=${TRAIN_BRANCH} sha=${CANDIDATE_SHA:-unresolved} base=${BASE_SHA} files=$(printf '%s' "$FILES" | wc -l | xargs)"
+          echo "Diagnostic candidate: ref=${TRAIN_BRANCH} sha=${CANDIDATE_SHA:-unresolved} base=${BASE_REF} files=$(printf '%s' "$FILES" | wc -l | xargs)"
           # FAR-3478: reserve worst-case diagnostic spend atomically BEFORE
           # dispatching the advisory diagnostic workflow. A refusal blocks the
           # optional dispatch (never the train) and is reported loudly.
@@ -2532,6 +2616,34 @@ jobs:
           echo "::error::Pre-merge tree equality FAILED - the composed tree is not the validated train tree. Refusing to merge (fail CLOSED); all admitted PRs stay open."
           exit 1
 
+      # FAR-3475: a repaired batch may only land on complete repair evidence:
+      # the trusted publication proof, an approved independent reviewer
+      # decision bound to the repaired head, and a fully green full validation
+      # run bound to the exact repaired head. Missing or stale repair evidence
+      # fails closed before authority transfer/promotion. A batch with no
+      # repair is unaffected.
+      - name: Verify repair evidence before landing
+        id: repair_evidence
+        if: >-
+          success() && needs.build.result == 'success' && needs.validate.result == 'success'
+          && steps.stale_train.outputs.stale != 'true'
+          && steps.toctou.outputs.aborted != 'true'
+          && steps.tree_gate.outputs.equal == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_repair_review.py gate \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --state-branch merge-train-state \
+            --batch-id "$MERGE_BATCH_ID" \
+            --repo "${{ github.repository }}" \
+            --github-output "$GITHUB_OUTPUT"
+
       # FAR-3472: before authorisation, re-check every source PR's eligibility
       # (approved, head unchanged at the pinned reviewed commit, open, freeze
       # state) and record the explicit authority transfer in durable batch state.
@@ -2544,6 +2656,7 @@ jobs:
           && steps.stale_train.outputs.stale != 'true'
           && steps.toctou.outputs.aborted != 'true'
           && steps.tree_gate.outputs.equal == 'true'
+          && steps.repair_evidence.outputs.repair_evidence != 'missing'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -2606,6 +2719,7 @@ jobs:
           && steps.stale_train.outputs.stale != 'true'
           && steps.toctou.outputs.aborted != 'true'
           && steps.tree_gate.outputs.equal == 'true'
+          && steps.repair_evidence.outputs.repair_evidence != 'missing'
           && steps.batch_transfer.outputs.authority_transfer == 'present'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2789,6 +2903,14 @@ jobs:
               --approver "merge-queue" \
               --merged-prs "$MERGED_PRS" \
               --github-output "$GITHUB_OUTPUT"
+          elif [ "$BUILD_RESULT" = "success" ] && [ "$VALIDATE_RESULT" = "failure" ]; then
+            # FAR-3474: a real validation failure is NOT aborted here. The
+            # bounded diagnostic evidence is evaluated asynchronously by the
+            # batch-repair workflow, and only a candidate-only reproducible
+            # failure may consume the single patch-only repair cycle. Keeping
+            # the batch active preserves its pinned head/branch and durable
+            # reservation for that decision; cleanup is skipped below.
+            echo "::notice::Validation failed; leaving batch $MERGE_BATCH_ID active for the bounded batch repair decision."
           elif [ "$GHMERGE_OUTCOME" = "success" ] || [ "$GHMERGE_OUTCOME" = "skipped" ]; then
             python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/batch_state.py abort \
               "${ARGS[@]}" \
@@ -2922,7 +3044,13 @@ jobs:
       # final promotion).
       - name: Clean up the temporary batch PR and branch
         id: batch_pr_cleanup
-        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        # FAR-3474: a validate failure leaves the batch active for the bounded
+        # repair decision, so its PR/branch must stay alive until that decision.
+        if: >-
+          always()
+          && needs.admit.outputs.admitted != ''
+          && needs.admit.outputs.admitted != '0'
+          && !(needs.build.result == 'success' && needs.validate.result == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
           # Merge-stage cleanup entry point (ensure ran once in the build job).
