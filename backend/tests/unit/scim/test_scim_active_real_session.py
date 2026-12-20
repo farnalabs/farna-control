@@ -40,6 +40,8 @@ from farna.db.models.account import Account
 from farna.db.models.base import Base
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
+from farna.db.models.team import Team
+from farna.db.models.team_membership import TeamMembership
 from farna.settings import get_settings
 from tests.unit.scim.helpers import (
     AUTH_HEADERS,
@@ -56,7 +58,7 @@ _LIVE_ID = uuid.UUID("00000000-0000-0000-0000-000000000006")
 _BANNED_ID = uuid.UUID("00000000-0000-0000-0000-000000000007")
 _BREAK_GLASS_ID = uuid.UUID("00000000-0000-0000-0000-000000000008")
 
-_TABLES = [Organisation.__table__, Account.__table__, OrgMembership.__table__]
+_TABLES = [Organisation.__table__, Account.__table__, OrgMembership.__table__, Team.__table__, TeamMembership.__table__]
 
 
 def _account(account_id: uuid.UUID, email: str, display_name: str, *, active: bool = True, is_break_glass: bool = False) -> Account:
