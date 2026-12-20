@@ -85,7 +85,6 @@ CONFLICTING_MERGE_STATES = frozenset({"DIRTY", "BEHIND"})
 TRANSIENT_MERGE_REFUSAL_RE = re.compile(r"base branch policy prohibits the merge|not mergeable", re.IGNORECASE)
 SOURCE_NUMBER_FIELD = "source.number"
 BATCH_HEAD_FIELD = "batch.batch_head"
-DICT_ANY_TYPE = "dict[str, Any]"
 
 
 class BatchPromotionError(Exception):
@@ -339,7 +338,7 @@ def source_eligibility_problems(
 
 
 def _approval_candidates(
-    timeline: Mapping[str, Mapping[str, str]],
+    timeline: Mapping[str, dict[str, str]],
     head: str,
     forbidden: set[str],
 ) -> tuple[list[dict[str, str]], list[str]]:
@@ -1149,7 +1148,7 @@ def transfer_authority(
 
     def operation(state: dict[str, Any]) -> dict[str, Any]:
         return cast(
-            DICT_ANY_TYPE,
+            "dict[str, Any]",
             batch_state.record_authority_transfer(state, batch_id, batch_head=batch_head, transferred_at=transferred_at),
         )
 
@@ -1188,7 +1187,7 @@ def _record_late_events(
         return {}, ""
 
     def operation(state: dict[str, Any]) -> dict[str, Any]:
-        return cast(DICT_ANY_TYPE, batch_state.record_late_events(state, batch_id, list(events)))
+        return cast("dict[str, Any]", batch_state.record_late_events(state, batch_id, list(events)))
 
     manifest, _result, new_ref = _apply_transition(
         state_path=state_path,
@@ -1279,7 +1278,7 @@ def _record_batch_approval(
 ) -> str:
     def approval_operation(state: dict[str, Any]) -> dict[str, Any]:
         return cast(
-            DICT_ANY_TYPE,
+            "dict[str, Any]",
             batch_state.record_approval(state, batch_id, batch_head=batch_head, approver=approver),
         )
 
@@ -1588,8 +1587,7 @@ def _already_has_delivery_comment(repo: str, number: int, marker: str) -> bool:
 
 
 def _validate_source_branch(value: object) -> str:
-    invalid = not isinstance(value, str) or not BRANCH_REF_RE.match(value) or value.startswith(("-", batch_state.BATCH_BRANCH_PREFIX)) or ".." in value or value in ("main", batch_state.STATE_BRANCH_NAME)
-    if invalid:
+    if not isinstance(value, str) or not BRANCH_REF_RE.match(value) or value.startswith(("-", batch_state.BATCH_BRANCH_PREFIX)) or ".." in value or value in ("main", batch_state.STATE_BRANCH_NAME):
         raise BatchPromotionError(f"refusing to clean up source branch {value!r}: not a safe source branch name")
     return value
 
@@ -1605,6 +1603,179 @@ def _delete_source_branch(repo_root: str | Path, remote: str, head_ref: str) -> 
 
 def _source_delivery_marker(batch_id: str, batch_pr_number: int, landing_commit: str) -> str:
     return f"Merge-train delivery: batch {batch_id} (batch PR #{batch_pr_number}, landing commit {landing_commit})"
+
+
+def _has_open_stacked_child(open_refs: Sequence[tuple[int, str, str]], head_ref: str, number: int) -> bool:
+    """Return whether another open PR uses ``head_ref`` as its base branch."""
+    return any(base_ref == head_ref and other_number != number for other_number, _head_ref, base_ref in open_refs)
+
+
+def _closure_batch_details(manifest: Mapping[str, Any], batch_id: str) -> tuple[Mapping[str, Any], str, int, str]:
+    """Validate the landed batch record and return its closure details."""
+    batch = manifest["batches"].get(batch_id)
+    if batch is None:
+        raise PromotionBlockedError(f"unknown batch {batch_id!r}: refusing source closure")
+    status = batch["status"]
+    if status not in (batch_state.BATCH_LANDED, batch_state.BATCH_PARTIALLY_LANDED):
+        raise PromotionBlockedError(f"batch {batch_id!r} is in status {status!r}; source closure requires a landed batch")
+    landing_commit = batch.get("landing_commit")
+    if not isinstance(landing_commit, str) or not landing_commit:
+        raise PromotionBlockedError(f"batch {batch_id!r} has no recorded landing commit; refusing source closure")
+    artefacts = [artefact for artefact in manifest.get("artefacts", {}).values() if artefact.get("batch_id") == batch_id]
+    if len(artefacts) != 1:
+        raise PromotionBlockedError(f"batch {batch_id!r} has {len(artefacts)} recorded batch artefacts; exactly one is required for source closure")
+    batch_pr_number = _validate_pr_number(artefacts[0].get("number"), "batch artefact PR number")
+    marker = _source_delivery_marker(batch_id, batch_pr_number, landing_commit)
+    return cast("tuple[Mapping[str, Any], str, int, str]", (batch, landing_commit, batch_pr_number, marker))
+
+
+def _cleanup_source_branch(
+    *,
+    repo_root: str | Path,
+    remote: str,
+    head_ref: str,
+    number: int,
+    remote_head: str | None,
+    pinned_head: str,
+    open_refs: Sequence[tuple[int, str, str]],
+    preserved: list[dict[str, Any]],
+    deleted_branches: list[str],
+) -> None:
+    """Delete a merged source branch unless it moved, is a stacked-PR base, or is already gone."""
+    if remote_head != pinned_head:
+        return
+    if _has_open_stacked_child(open_refs, head_ref, number):
+        preserved.append({"number": number, "reason": f"branch {head_ref!r} is the base of an open stacked PR; branch kept"})
+        return
+    _delete_source_branch(repo_root, remote, head_ref)
+    deleted_branches.append(head_ref)
+
+
+def _resume_closed_source(
+    *,
+    repo_root: str | Path,
+    remote: str,
+    number: int,
+    head_ref: str,
+    pinned_head: str,
+    remote_head: str | None,
+    open_refs: Sequence[tuple[int, str, str]],
+    preserved: list[dict[str, Any]],
+    already_closed: list[int],
+    deleted_branches: list[str],
+) -> None:
+    """Record an already-closed landed source and finish any remaining branch cleanup."""
+    already_closed.append(number)
+    # A retry after a partial run (PR already closed, branch delete did not
+    # complete) still cleans up a branch whose head is the pinned landed
+    # commit; never touch a branch that gained newer commits.
+    _cleanup_source_branch(
+        repo_root=repo_root,
+        remote=remote,
+        head_ref=head_ref,
+        number=number,
+        remote_head=remote_head,
+        pinned_head=pinned_head,
+        open_refs=open_refs,
+        preserved=preserved,
+        deleted_branches=deleted_branches,
+    )
+
+
+def _close_open_source(
+    *,
+    repo: str,
+    repo_root: str | Path,
+    remote: str,
+    number: int,
+    pull: Mapping[str, Any],
+    head_ref: str,
+    pinned_head: str,
+    remote_head: str | None,
+    open_refs: Sequence[tuple[int, str, str]],
+    marker: str,
+    closed: list[int],
+    preserved: list[dict[str, Any]],
+    deleted_branches: list[str],
+) -> None:
+    """Close one open landed source PR when its branch still matches the pinned commit."""
+    if pull["base_ref"] != "main":
+        preserved.append({"number": number, "reason": f"base is {pull['base_ref']!r}, not 'main'"})
+        return
+    if pull["head_sha"] != pinned_head:
+        preserved.append({"number": number, "reason": f"head {pull['head_sha']} has newer commits than the landed pinned commit {pinned_head}"})
+        return
+    if remote_head is not None and remote_head != pinned_head:
+        preserved.append({"number": number, "reason": f"branch {head_ref!r} head {remote_head} has newer commits than the landed pinned commit {pinned_head}"})
+        return
+    if not _already_has_delivery_comment(repo, number, marker):
+        comment = f"{marker}\n\nThe merge train squash-merged this source PR's pinned reviewed commit `{pinned_head}` as part of the validated batch. The source PR is closed; newer commits on this branch, if ever pushed, are preserved separately."
+        _gh("pr", "comment", str(number), "--repo", repo, "--body", comment)
+    _gh("pr", "close", str(number), "--repo", repo)
+    closed.append(number)
+    _cleanup_source_branch(
+        repo_root=repo_root,
+        remote=remote,
+        head_ref=head_ref,
+        number=number,
+        remote_head=remote_head,
+        pinned_head=pinned_head,
+        open_refs=open_refs,
+        preserved=preserved,
+        deleted_branches=deleted_branches,
+    )
+
+
+def _close_landed_source(
+    *,
+    repo: str,
+    repo_root: str | Path,
+    remote: str,
+    source: Mapping[str, Any],
+    open_refs: Sequence[tuple[int, str, str]],
+    marker: str,
+    closed: list[int],
+    preserved: list[dict[str, Any]],
+    already_closed: list[int],
+    deleted_branches: list[str],
+) -> None:
+    """Close or preserve one manifest source, skipping sources that did not land."""
+    if source["state"] != batch_state.SOURCE_LANDED:
+        return
+    number = _validate_pr_number(source["number"], SOURCE_NUMBER_FIELD)
+    pinned_head = _validate_sha(source["head_sha"], f"source #{number}.head_sha")
+    pull = get_pull(repo, number)
+    head_ref = _validate_source_branch(pull["head_ref"])
+    remote_head = _remote_branch_head(repo_root, remote, head_ref)
+    if pull["state"] == "open":
+        _close_open_source(
+            repo=repo,
+            repo_root=repo_root,
+            remote=remote,
+            number=number,
+            pull=pull,
+            head_ref=head_ref,
+            pinned_head=pinned_head,
+            remote_head=remote_head,
+            open_refs=open_refs,
+            marker=marker,
+            closed=closed,
+            preserved=preserved,
+            deleted_branches=deleted_branches,
+        )
+        return
+    _resume_closed_source(
+        repo_root=repo_root,
+        remote=remote,
+        number=number,
+        head_ref=head_ref,
+        pinned_head=pinned_head,
+        remote_head=remote_head,
+        open_refs=open_refs,
+        preserved=preserved,
+        already_closed=already_closed,
+        deleted_branches=deleted_branches,
+    )
 
 
 def close_landed_source_prs(
@@ -1646,69 +1817,25 @@ def close_landed_source_prs(
         state_branch=state_branch,
         path_in_branch=path_in_branch,
     )
-    batch = manifest["batches"].get(batch_id)
-    if batch is None:
-        raise PromotionBlockedError(f"unknown batch {batch_id!r}: refusing source closure")
-    status = batch["status"]
-    if status not in (batch_state.BATCH_LANDED, batch_state.BATCH_PARTIALLY_LANDED):
-        raise PromotionBlockedError(f"batch {batch_id!r} is in status {status!r}; source closure requires a landed batch")
-    landing_commit = batch.get("landing_commit")
-    if not isinstance(landing_commit, str) or not landing_commit:
-        raise PromotionBlockedError(f"batch {batch_id!r} has no recorded landing commit; refusing source closure")
-    artefacts = [artefact for artefact in manifest.get("artefacts", {}).values() if artefact.get("batch_id") == batch_id]
-    if len(artefacts) != 1:
-        raise PromotionBlockedError(f"batch {batch_id!r} has {len(artefacts)} recorded batch artefacts; exactly one is required for source closure")
-    batch_pr_number = _validate_pr_number(artefacts[0].get("number"), "batch artefact PR number")
-    marker = _source_delivery_marker(batch_id, batch_pr_number, landing_commit)
+    batch, landing_commit, batch_pr_number, marker = _closure_batch_details(manifest, batch_id)
     open_refs = _open_pull_refs(repo)
     closed: list[int] = []
     preserved: list[dict[str, Any]] = []
     already_closed: list[int] = []
     deleted_branches: list[str] = []
     for source in batch["sources"]:
-        if source["state"] != batch_state.SOURCE_LANDED:
-            continue
-        number = _validate_pr_number(source["number"], SOURCE_NUMBER_FIELD)
-        pinned_head = _validate_sha(source["head_sha"], f"source #{number}.head_sha")
-        pull = get_pull(repo, number)
-        head_ref = _validate_source_branch(pull["head_ref"])
-        remote_head = _remote_branch_head(repo_root, remote, head_ref)
-        if pull["state"] != "open":
-            already_closed.append(number)
-            # A retry after a partial run (PR already closed, branch delete did
-            # not complete) still cleans up a branch whose head is the pinned
-            # landed commit; never touch a branch that gained newer commits.
-            if remote_head is None or remote_head != pinned_head:
-                continue
-            stacked = any(base_ref == head_ref and other_number != number for other_number, _head_ref, base_ref in open_refs)
-            if stacked:
-                preserved.append({"number": number, "reason": f"branch {head_ref!r} is the base of an open stacked PR; branch kept"})
-                continue
-            _delete_source_branch(repo_root, remote, head_ref)
-            deleted_branches.append(head_ref)
-            continue
-        if pull["base_ref"] != "main":
-            preserved.append({"number": number, "reason": f"base is {pull['base_ref']!r}, not 'main'"})
-            continue
-        if pull["head_sha"] != pinned_head:
-            preserved.append({"number": number, "reason": f"head {pull['head_sha']} has newer commits than the landed pinned commit {pinned_head}"})
-            continue
-        if remote_head is not None and remote_head != pinned_head:
-            preserved.append({"number": number, "reason": f"branch {head_ref!r} head {remote_head} has newer commits than the landed pinned commit {pinned_head}"})
-            continue
-        if not _already_has_delivery_comment(repo, number, marker):
-            comment = f"{marker}\n\nThe merge train squash-merged this source PR's pinned reviewed commit `{pinned_head}` as part of the validated batch. The source PR is closed; newer commits on this branch, if ever pushed, are preserved separately."
-            _gh("pr", "comment", str(number), "--repo", repo, "--body", comment)
-        _gh("pr", "close", str(number), "--repo", repo)
-        closed.append(number)
-        if remote_head is None:
-            continue
-        stacked = any(base_ref == head_ref and other_number != number for other_number, _head_ref, base_ref in open_refs)
-        if stacked:
-            preserved.append({"number": number, "reason": f"branch {head_ref!r} is the base of an open stacked PR; branch kept"})
-            continue
-        _delete_source_branch(repo_root, remote, head_ref)
-        deleted_branches.append(head_ref)
+        _close_landed_source(
+            repo=repo,
+            repo_root=repo_root,
+            remote=remote,
+            source=source,
+            open_refs=open_refs,
+            marker=marker,
+            closed=closed,
+            preserved=preserved,
+            already_closed=already_closed,
+            deleted_branches=deleted_branches,
+        )
     return {
         "batch_id": batch_id,
         "landing_commit": landing_commit,

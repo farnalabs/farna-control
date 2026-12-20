@@ -487,7 +487,7 @@ def _create_batch_pr(repo: str, *, branch_ref: str, metadata: Mapping[str, str])
 
 
 def _require_active_batch(manifest: Mapping[str, Any], batch_id: str) -> dict[str, Any]:
-    batch = manifest["batches"].get(batch_id)
+    batch: dict[str, Any] | None = manifest["batches"].get(batch_id)
     if batch is None:
         raise BatchPrError(f"unknown batch {batch_id!r}: no batch PR may be created without a durable reservation")
     if batch["status"] != batch_state.BATCH_ACTIVE:
@@ -497,7 +497,7 @@ def _require_active_batch(manifest: Mapping[str, Any], batch_id: str) -> dict[st
 
 def _expected_batch_branch(batch_id: str) -> str:
     try:
-        return batch_state.batch_branch_name(batch_id)
+        return cast("str", batch_state.batch_branch_name(batch_id))
     except batch_state.BatchStateError as exc:
         raise BatchPrError(str(exc)) from exc
 
@@ -782,7 +782,7 @@ def _validate_cleanup_batch(batch_id: str, manifest: Mapping[str, Any]) -> str:
     batch = manifest["batches"].get(batch_id)
     if batch is None:
         raise BatchPrError(f"unknown batch {batch_id!r}: refusing cleanup without durable state")
-    status = batch["status"]
+    status: str = batch["status"]
     if status not in (batch_state.BATCH_LANDED, batch_state.BATCH_ABORTED):
         raise BatchPrError(f"refusing cleanup for batch {batch_id!r} in status {status!r}; cleanup requires a landed batch or confirmed abort")
     if status == batch_state.BATCH_ABORTED and not str(batch["reason"]).strip():
@@ -846,7 +846,7 @@ def _abandon_active_artefacts(
 ) -> tuple[bool, str]:
     def abandon_active(manifest_state: dict[str, Any]) -> dict[str, Any]:
         changed_any = False
-        for candidate in list(manifest_state["artefacts"].values()):
+        for candidate in manifest_state["artefacts"].values():
             if candidate["batch_id"] != batch_id or candidate["status"] != batch_state.ARTEFACT_ACTIVE:
                 continue
             result: Any = batch_state.abandon_artefact(
