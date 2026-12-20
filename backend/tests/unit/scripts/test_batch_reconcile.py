@@ -3,8 +3,8 @@
 Covers the durable post-landing delivery reconciliation:
 
 * verified landed-tree equality and the stored delivery manifest (source PRs,
-  reviewed commits, squash commits, repair commit, validation run, landing
-  commit, changelog labels and referenced issues/tickets);
+  reviewed commits, squash commits, validation run, landing commit, changelog
+  labels and referenced issues/tickets);
 * closing unchanged source PRs with the landed-via-batch label and one comment
   linking the batch PR, landing commit and validation run;
 * leaving a source PR with newer commits open and marking only the delivered
@@ -57,8 +57,6 @@ S1 = _sha("1")
 S2 = _sha("2")
 SQUASH1 = _sha("c")
 SQUASH2 = _sha("d")
-REPAIR = _sha("7")
-OLD_HEAD = _sha("0")
 REPO = "owner/name"
 BRANCH = "merge-train-reconcile-1"
 BATCH_ID = "reconcile-1"
@@ -125,9 +123,7 @@ def _landed_state(
         sources=[{"number": number, "head_sha": head} for number, head, _squash in entries],
     )
     batch_state.record_squash_commits(state, BATCH_ID, {number: squash for number, _head, squash in entries})
-    batch_state.record_validation_attempt(state, BATCH_ID, "run-1-attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=OLD_HEAD)
-    batch_state.record_repair(state, BATCH_ID, repair_commit=REPAIR, batch_head=batch_head)
-    batch_state.record_validation_attempt(state, BATCH_ID, "run-2-attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=batch_head)
+    batch_state.record_validation_attempt(state, BATCH_ID, "run-1-attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=batch_head)
     batch_state.record_approval(state, BATCH_ID, batch_head=batch_head, approver="farna-reviewbot")
     batch_state.record_authority_transfer(state, BATCH_ID, batch_head=batch_head, transferred_at="2026-12-19T12:00:00Z")
     batch_state.register_artefact(state, BATCH_PR, head_sha=batch_head, batch_id=BATCH_ID)
@@ -435,8 +431,7 @@ def test_reconcile_stores_durable_delivery_manifest_and_closes_sources(
     assert delivery["batch_pr_number"] == BATCH_PR
     assert delivery["reviewed_commits"] == [S1, S2]
     assert delivery["squash_commits"] == [SQUASH1, SQUASH2]
-    assert delivery["repair_commit"] == REPAIR
-    assert delivery["validation_run"] == "run-2-attempt-1"
+    assert delivery["validation_run"] == "run-1-attempt-1"
     assert delivery["landing_commit"] == landing
     assert delivery["changelog_labels"] == ["changelog: feature", "changelog: fix"]
     assert delivery["github_issue_references"] == [55, 56, 57]
@@ -453,7 +448,7 @@ def test_reconcile_stores_durable_delivery_manifest_and_closes_sources(
     comment_101 = fake_gh.comments[101][0]
     assert "merge-train batch PR #900" in comment_101
     assert landing in comment_101
-    assert "run-2-attempt-1" in comment_101
+    assert "run-1-attempt-1" in comment_101
     assert S1 in comment_101
     assert fake_gh.comments[102]
     assert fake_gh.issues[55]["state"] == "closed"

@@ -20,7 +20,7 @@ const mockManifest = vi.hoisted(() => ({
     // list page as their `parent`).
     '/admin/error-log': { name: 'admin-error-log', breadcrumb: 'Error Log', sidebar_group: 'admin', sidebar_order: 2, type: 'list_page', required_entitlement: null, required_roles: null, required_permissions: null },
     '/admin/error-log/:id': { name: 'admin-error-detail', breadcrumb: 'Error Detail', parent: '/admin/error-log', sidebar_group: 'admin', sidebar_order: 3, type: 'detail_page', required_entitlement: null, required_roles: null, required_permissions: null },
-    '/evals/editor': { name: 'eval-editor', breadcrumb: 'Evals', sidebar_group: 'monitor', sidebar_order: 1, type: 'form_page', required_entitlement: null, required_roles: null, required_permissions: null, visibility: 'unreleased' },
+    '/checks/editor': { name: 'check-editor', breadcrumb: 'Checks', sidebar_group: 'monitor', sidebar_order: 1, type: 'form_page', required_entitlement: null, required_roles: null, required_permissions: null, visibility: 'unreleased' },
     '/admin/notification-delivery': { name: 'admin-notification-delivery', breadcrumb: 'Webhook Notifications', sidebar_group: 'monitor', sidebar_order: 2, feature_flag: 'webhook_notification_log', type: 'list_page', required_entitlement: 'identity', required_roles: ['admin'], required_permissions: null },
     '/my-profile': { name: 'my-profile', breadcrumb: 'My Profile', sidebar_group: null, sidebar_order: null, type: 'page', required_entitlement: null, required_roles: null, required_permissions: null },
     '/runs/:id': { name: 'run-detail', breadcrumb: 'Run Detail', sidebar_group: 'build', sidebar_order: 4, type: 'detail_page', required_entitlement: null, required_roles: null, required_permissions: null },
@@ -250,14 +250,14 @@ describe('SidebarNav', () => {
     const { wrapper } = mountSidebar()
     await flushPromises()
     const hrefs = wrapper.findAll('a[data-testid="router-link-stub"]').map((l) => l.attributes('href'))
-    expect(hrefs).not.toContain('/evals/editor')
+    expect(hrefs).not.toContain('/checks/editor')
     expect(wrapper.text()).not.toContain('MONITOR')
 
     const { wrapper: devWrapper, store } = mountSidebar()
     store.devMode = true
     await flushPromises()
     const devHrefs = devWrapper.findAll('a[data-testid="router-link-stub"]').map((l) => l.attributes('href'))
-    expect(devHrefs).toContain('/evals/editor')
+    expect(devHrefs).toContain('/checks/editor')
     expect(devWrapper.text()).toContain('MONITOR')
   })
 
@@ -269,7 +269,7 @@ describe('SidebarNav', () => {
     store.devMode = true
     await flushPromises()
     const hrefs = wrapper.findAll('a[data-testid="router-link-stub"]').map((l) => l.attributes('href'))
-    expect(hrefs).not.toContain('/evals/editor')
+    expect(hrefs).not.toContain('/checks/editor')
     expect(wrapper.text()).not.toContain('MONITOR')
 
     // Without the demo flag the dev-mode behaviour is unchanged.
@@ -278,7 +278,7 @@ describe('SidebarNav', () => {
     devStore.devMode = true
     await flushPromises()
     const devHrefs = devWrapper.findAll('a[data-testid="router-link-stub"]').map((l) => l.attributes('href'))
-    expect(devHrefs).toContain('/evals/editor')
+    expect(devHrefs).toContain('/checks/editor')
     expect(devWrapper.text()).toContain('MONITOR')
   })
 

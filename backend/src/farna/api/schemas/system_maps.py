@@ -79,7 +79,7 @@ class SystemMapNodeCreate(BaseModel):
     pipeline_id: uuid.UUID | None = None
     connector_instance_id: uuid.UUID | None = None
     owner_team_id: uuid.UUID | None = None
-    eval_id: uuid.UUID | None = None
+    check_id: uuid.UUID | None = None
     position_x: Decimal = Field(default=Decimal(0))
     position_y: Decimal = Field(default=Decimal(0))
 
@@ -203,7 +203,7 @@ class SystemMapNodeResponse(BaseModel):
     pipeline_id: uuid.UUID | None
     connector_instance_id: uuid.UUID | None
     owner_team_id: uuid.UUID | None
-    eval_id: uuid.UUID | None
+    check_id: uuid.UUID | None
     position_x: Decimal
     position_y: Decimal
     deleted_at: datetime | None
@@ -492,7 +492,7 @@ class SystemMapDiscoveryRequest(BaseModel):
     name: str = Field(default="Discovered System Map", min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
     model_backend_id: uuid.UUID | None = None
-    eval_definition_id: uuid.UUID | None = None
+    check_definition_id: uuid.UUID | None = None
 
 
 class SystemMapDiscoverySource(BaseModel):
@@ -529,9 +529,9 @@ class SystemMapDiscoveryReport(BaseModel):
     draft_revision_number: int
     published: bool = False
     ai_assisted: bool | None = Field(default=None, description="Whether AI enhancement was accepted")
-    eval_gate_passed: bool | None = Field(default=None, description="Whether the optional eval gate passed")
-    eval_gate_verdict: Literal["not_requested", "pass", "fail", "error"] | None = Field(
+    check_gate_passed: bool | None = Field(default=None, description="Whether the optional check gate passed")
+    check_gate_verdict: Literal["not_requested", "pass", "fail", "error"] | None = Field(
         default=None,
-        description="The optional eval gate outcome",
+        description="The optional check gate outcome",
     )
     provenance: SystemMapDiscoveryProvenance = Field(default_factory=SystemMapDiscoveryProvenance)

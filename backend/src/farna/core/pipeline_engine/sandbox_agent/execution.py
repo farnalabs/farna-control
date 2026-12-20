@@ -39,9 +39,9 @@ if TYPE_CHECKING:
     from farna.core.runtime_provider import RuntimeProvider
 
 from farna.core.agent_event_evidence import _event_part
+from farna.core.check_engine import CheckEngine
 from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV
 from farna.core.egress_broker import assert_no_provider_credentials_in_container
-from farna.core.eval_engine import EvalEngine
 from farna.core.guardrails.loop_intercept import LoopInterceptConfig
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.event_broker import RunEventBroker, get_registry
@@ -2000,7 +2000,7 @@ async def _sandbox_wrap_command_with_bridge(
                 )
                 if bridge_defs:
                     _bridge_server = LoopInterceptCallbackServer(
-                        engine=EvalEngine(),
+                        engine=CheckEngine(),
                         definitions=bridge_defs,
                         config=loop_intercept_config,
                         audit_sink=partial(

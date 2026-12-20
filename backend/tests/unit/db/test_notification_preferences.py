@@ -52,8 +52,8 @@ _TICKET_CATEGORIES = {
     "run.failed",
     "run.stalled",
     "run.budget_exceeded",
-    "eval.regression",
-    "eval.blocked",
+    "check.regression",
+    "check.blocked",
     "triggers.auto_deactivated",
 }
 
@@ -114,10 +114,10 @@ async def test_set_then_get_round_trip(session: AsyncSession) -> None:
         session,
         org_id=_ORG,
         account_id=_USER,
-        opt_outs={"run.failed": True, "eval.regression": True},
+        opt_outs={"run.failed": True, "check.regression": True},
     )
     await session.commit()
-    assert await get_opted_out_categories(session, org_id=_ORG, account_id=_USER) == {"run.failed", "eval.regression"}
+    assert await get_opted_out_categories(session, org_id=_ORG, account_id=_USER) == {"run.failed", "check.regression"}
 
 
 async def test_opt_in_false_removes_row(session: AsyncSession) -> None:
@@ -164,7 +164,7 @@ async def test_opted_out_category_excluded_from_all_read_paths(session: AsyncSes
     FAR-247 claim that the read-time filter is wired into each read path.
     """
     expires_at = datetime.now(UTC) + timedelta(days=1)
-    for category in ("run.failed", "run.stalled", "eval.regression"):
+    for category in ("run.failed", "run.stalled", "check.regression"):
         await create_notification(
             session,
             org_id=_ORG,
@@ -181,10 +181,10 @@ async def test_opted_out_category_excluded_from_all_read_paths(session: AsyncSes
     await session.commit()
 
     dashboard = await get_dashboard_notifications(session, org_id=_ORG, user_id=_USER, min_level="debug", limit=50)
-    assert {n.category for n in dashboard} == {"run.stalled", "eval.regression"}
+    assert {n.category for n in dashboard} == {"run.stalled", "check.regression"}
 
     listed = await get_notifications_for_user(session, org_id=_ORG, user_id=_USER, limit=50)
-    assert {n.category for n in listed} == {"run.stalled", "eval.regression"}
+    assert {n.category for n in listed} == {"run.stalled", "check.regression"}
 
     assert await count_notifications_for_user(session, org_id=_ORG, user_id=_USER) == 2
 

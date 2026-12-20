@@ -189,7 +189,7 @@ def test_snapshot_model_and_policy_pin_helpers() -> None:
     assert backend_pins[0]["model_id"] == "model"
     gate = SimpleNamespace(
         id=uuid.uuid4(),
-        eval_id=uuid.uuid4(),
+        check_id=uuid.uuid4(),
         action="block",
         node_id=uuid.uuid4(),
         evaluation_mode="human",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from farna.core.capability_manifest import contract_versions_compatible
 from farna.ports import (
     DELTA_REASON_NOT_DECLARED,
     DELTA_REASON_NOT_OBSERVED,
@@ -83,7 +84,7 @@ def _refusal_code(
 ) -> str | None:
     if manifest.port != probe.port:
         return REFUSAL_PORT_MISMATCH
-    if manifest.contract_version != probe.contract_version:
+    if not contract_versions_compatible(manifest.contract_version, probe.contract_version):
         return REFUSAL_CONTRACT_VERSION_MISMATCH
     if not probe.succeeded:
         return REFUSAL_PROBE_FAILED

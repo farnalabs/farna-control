@@ -499,16 +499,16 @@ class TestTerminalAdvancingStatuses:
         assert journey.latest_status == "failed"
         assert journey.run_count == 2
 
-    async def test_eval_failed_advances(self, session: AsyncSession) -> None:
+    async def test_check_failed_advances(self, session: AsyncSession) -> None:
         await _seed_journey(session, latest_terminal_run_id=uuid.uuid4(), run_count=1, updated_at=_T1)
 
-        eval_failed_run = uuid.uuid4()
-        advanced = await _advance(session, run_id=eval_failed_run, status="eval_failed", completed_at=_T2)
+        check_failed_run = uuid.uuid4()
+        advanced = await _advance(session, run_id=check_failed_run, status="check_failed", completed_at=_T2)
         assert advanced == 1
 
         journey = await _read_journey(session)
         assert journey is not None
-        assert journey.latest_status == "eval_failed"
+        assert journey.latest_status == "check_failed"
         assert journey.run_count == 2
 
 

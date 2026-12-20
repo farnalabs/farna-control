@@ -1,4 +1,4 @@
-"""Deterministic System Maps discovery eval contract and adapter."""
+"""Deterministic System Maps discovery check contract and adapter."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ from copy import deepcopy
 
 import pytest
 
-from farna.core.eval_engine.discovery_eval import (
+from farna.core.check_engine.discovery_check import (
     DISCOVERY_CONTRACT_VERSION,
     DISCOVERY_EVALUATOR_VERSION,
-    DiscoveryEvalError,
+    DiscoveryCheckError,
     evaluate_discovery_case,
     normalise_discovery_output,
     parse_discovery_input,
@@ -163,7 +163,7 @@ def test_mismatch_contains_human_detail_and_structured_diff() -> None:
     ],
 )
 def test_malformed_input_is_rejected_without_coercion(payload: object, expected_message: str) -> None:
-    with pytest.raises(DiscoveryEvalError, match=expected_message):
+    with pytest.raises(DiscoveryCheckError, match=expected_message):
         parse_discovery_input(payload)
 
 
@@ -179,22 +179,22 @@ def test_malformed_case_returns_structured_error() -> None:
 def test_expected_output_rejects_unknown_and_missing_fields() -> None:
     _payload, expected = _case([_source("pipeline", "p1", "Build")])
 
-    with pytest.raises(DiscoveryEvalError, match="unknown fields"):
+    with pytest.raises(DiscoveryCheckError, match="unknown fields"):
         normalise_discovery_output({**expected, "extra": []})
-    with pytest.raises(DiscoveryEvalError, match="missing fields"):
+    with pytest.raises(DiscoveryCheckError, match="missing fields"):
         normalise_discovery_output({"nodes": []})
 
 
 def test_expected_output_rejects_malformed_graph_collections() -> None:
     empty = {"nodes": [], "relationships": [], "warnings": [], "skipped": []}
 
-    with pytest.raises(DiscoveryEvalError, match="collections must be lists"):
+    with pytest.raises(DiscoveryCheckError, match="collections must be lists"):
         normalise_discovery_output({**empty, "nodes": "not-a-list"})
-    with pytest.raises(DiscoveryEvalError, match="entries must be objects"):
+    with pytest.raises(DiscoveryCheckError, match="entries must be objects"):
         normalise_discovery_output({**empty, "nodes": ["not-an-object"]})
-    with pytest.raises(DiscoveryEvalError, match="warnings entries must be strings"):
+    with pytest.raises(DiscoveryCheckError, match="warnings entries must be strings"):
         normalise_discovery_output({**empty, "warnings": [1]})
-    with pytest.raises(DiscoveryEvalError, match="relationship missing"):
+    with pytest.raises(DiscoveryCheckError, match="relationship missing"):
         normalise_discovery_output({**empty, "relationships": [{"source_node_key": "a"}]})
 
 

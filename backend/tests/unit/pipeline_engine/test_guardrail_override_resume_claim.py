@@ -3,7 +3,7 @@
 Two independent proofs the pre-PR QA gate demanded:
 
 * **C1 (real Postgres)** — apply the REAL ``guardrail_override`` to a
-  node-started (``first_node_dispatched``) eval-blocked run, then call the
+  node-started (``first_node_dispatched``) check-blocked run, then call the
   REAL :func:`farna.core.pipeline_execution.claim_resume_run_async` against
   the same throwaway Postgres and assert a claim token IS returned. Before
   the fix the flip left a FRESH block-time ``heartbeat_at``, so the claim's
@@ -46,7 +46,7 @@ from farna.core.pipeline_execution import claim_resume_run_async
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.base import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -203,7 +203,7 @@ async def _seed(session: AsyncSession) -> None:
         # suite's function loop scope — seed once, then no-op.
         return
     # Explicit per-table flushes (dependency order): a single bulk flush on a
-    # fresh schema is free to emit the ``evals`` insert before its referenced
+    # fresh schema is free to emit the ``checks`` insert before its referenced
     # ``pipelines`` row lands, which Postgres rejects with a foreign-key
     # violation (SQLite, with FKs off, never surfaces this).
     session.add(Organisation(id=_ORG, name="override-claim org", slug="override-claim-org"))
@@ -243,13 +243,13 @@ async def _seed(session: AsyncSession) -> None:
         "pattern": r"SECRET_[A-Z0-9]{8}",
     }
     session.add(
-        Eval(
+        Check(
             id=uuid.uuid4(),
             organisation_id=_ORG,
             pipeline_id=_PIPELINE,
             node_id=None,
             name="no-secrets",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json=config,
             account_id=_ACCOUNT,
         )
@@ -328,7 +328,7 @@ class TestRealPostgresResumeClaim:
     async def test_node_started_run_without_checkpoint_is_refused_and_stays_terminal(self, seeded_engine: AsyncEngine) -> None:
         """M1 (real seam): no root checkpoint -> fail closed with
         ``GuardrailOverrideNoCheckpointError``; the run is left the terminal
-        ``eval_failed``/``eval_blocked`` block it was — re-calling the override
+        ``check_failed``/``check_blocked`` block it was — re-calling the override
         returns the same 409 (the checkpoint never appears), so the
         remediation is a NEW run — and it is never handed to a re-executing resume."""
         maker = _session_maker(seeded_engine)
@@ -351,6 +351,6 @@ class TestRealPostgresResumeClaim:
 
         async with maker() as session:
             refused = (await session.execute(sa.select(Run).where(Run.id == run_id))).scalar_one()
-            assert refused.status == "eval_failed"
-            assert refused.error_code == "eval_blocked"
+            assert refused.status == "check_failed"
+            assert refused.error_code == "check_blocked"
             assert refused.is_replay is False

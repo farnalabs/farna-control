@@ -1,4 +1,4 @@
-"""Step definitions for Eval Gate Enforcement feature."""
+"""Step definitions for Check Gate Enforcement feature."""
 
 import contextlib
 import json
@@ -7,13 +7,13 @@ import uuid
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
-from farna.core.eval_engine import EvalBlockedError
+from farna.core.check_engine import CheckBlockedError
 
 # ---------------------------------------------------------------------------
 # Active features
 # ---------------------------------------------------------------------------
 with contextlib.suppress(FileNotFoundError, OSError):
-    scenarios("../features/evals/eval_block.feature")
+    scenarios("../features/checks/check_block.feature")
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -22,7 +22,7 @@ with contextlib.suppress(FileNotFoundError, OSError):
 
 @pytest.fixture
 def ctx():
-    """Shared mutable context dict for eval block tests."""
+    """Shared mutable context dict for check block tests."""
     return {}
 
 
@@ -32,50 +32,50 @@ def ctx():
 
 
 @given(
-    parsers.parse('node "{node_name}" has a regex eval "{eval_name}"'),
+    parsers.parse('node "{node_name}" has a regex check "{check_name}"'),
 )
-def node_has_regex_eval(node_name: str, eval_name: str, ctx):
+def node_has_regex_check(node_name: str, check_name: str, ctx):
     ctx["node_name"] = node_name
-    ctx["eval_name"] = eval_name
-    ctx["eval_def"] = {
+    ctx["check_name"] = check_name
+    ctx["check_def"] = {
         "id": uuid.uuid4(),
-        "name": eval_name,
-        "eval_type": "regex",
+        "name": check_name,
+        "check_type": "regex",
         "config": {"pattern": ".", "field": "content"},
         "failure_behaviour": "warn",
     }
-    ctx["eval_defs"] = {eval_name: {"passed": None, "raised": None, "evaluated": False}}
+    ctx["check_defs"] = {check_name: {"passed": None, "raised": None, "evaluated": False}}
 
 
-@given(parsers.parse('the eval config has pattern "{pattern}"'))
-def eval_config_has_pattern(pattern: str, ctx):
-    ctx["eval_def"]["config"]["pattern"] = pattern
+@given(parsers.parse('the check config has pattern "{pattern}"'))
+def check_config_has_pattern(pattern: str, ctx):
+    ctx["check_def"]["config"]["pattern"] = pattern
 
 
-@given(parsers.parse('the eval config has field "{field}"'))
-def eval_config_has_field(field: str, ctx):
-    ctx["eval_def"]["config"]["field"] = field
+@given(parsers.parse('the check config has field "{field}"'))
+def check_config_has_field(field: str, ctx):
+    ctx["check_def"]["config"]["field"] = field
 
 
-@given('the eval has failure_behaviour "block"')
-def eval_has_block_behaviour(ctx):
-    ctx["eval_def"]["failure_behaviour"] = "block"
+@given('the check has failure_behaviour "block"')
+def check_has_block_behaviour(ctx):
+    ctx["check_def"]["failure_behaviour"] = "block"
 
 
-@given('the eval has failure_behaviour "warn"')
-def eval_has_warn_behaviour(ctx):
-    ctx["eval_def"]["failure_behaviour"] = "warn"
+@given('the check has failure_behaviour "warn"')
+def check_has_warn_behaviour(ctx):
+    ctx["check_def"]["failure_behaviour"] = "warn"
 
 
 @given(
-    parsers.parse('pipeline "{pipeline_name}" has eval suite "{suite_name}"'),
+    parsers.parse('pipeline "{pipeline_name}" has check suite "{suite_name}"'),
 )
-def pipeline_has_eval_suite(pipeline_name: str, suite_name: str, ctx):
+def pipeline_has_check_suite(pipeline_name: str, suite_name: str, ctx):
     ctx["pipeline_name"] = pipeline_name
     ctx["pipeline_id"] = uuid.uuid4()
     ctx["suite_name"] = suite_name
     ctx["suite_id"] = uuid.uuid4()
-    ctx["eval_defs"] = []
+    ctx["check_defs"] = []
 
 
 @given(parsers.parse("the suite has pass_threshold {threshold}"))
@@ -84,11 +84,11 @@ def suite_has_pass_threshold(threshold: float, ctx):
 
 
 @given(
-    parsers.parse("{passed_count} of {total_count} evals pass"),
+    parsers.parse("{passed_count} of {total_count} checks pass"),
     converters={"passed_count": int, "total_count": int},
 )
-def some_evals_pass(passed_count: int, total_count: int, ctx):
-    ctx["total_evals"] = total_count
+def some_checks_pass(passed_count: int, total_count: int, ctx):
+    ctx["total_checks"] = total_count
     ctx["passed_count"] = passed_count
     ctx["results"] = []
     for i in range(total_count):
@@ -101,15 +101,15 @@ def aggregate_score_is(score: float, ctx):
 
 
 @given(
-    parsers.parse('node "{node_name}" has evals "{eval_names}"'),
+    parsers.parse('node "{node_name}" has checks "{check_names}"'),
 )
-def node_has_evals(node_name: str, eval_names: str, ctx):
+def node_has_checks(node_name: str, check_names: str, ctx):
     ctx["node_name"] = node_name
-    names = [n.strip() for n in eval_names.split(",")]
-    ctx["eval_defs_list"] = names
-    ctx["eval_defs"] = {}
+    names = [n.strip() for n in check_names.split(",")]
+    ctx["check_defs_list"] = names
+    ctx["check_defs"] = {}
     for name in names:
-        ctx["eval_defs"][name] = {
+        ctx["check_defs"][name] = {
             "passed": None,
             "raised": None,
             "evaluated": False,
@@ -117,10 +117,10 @@ def node_has_evals(node_name: str, eval_names: str, ctx):
         }
 
 
-@given('all three evals have failure_behaviour "block"')
-def all_evals_block(ctx):
-    for name in ctx.get("eval_defs", {}):
-        ctx["eval_defs"][name]["failure_behaviour"] = "block"
+@given('all three checks have failure_behaviour "block"')
+def all_checks_block(ctx):
+    for name in ctx.get("check_defs", {}):
+        ctx["check_defs"][name]["failure_behaviour"] = "block"
 
 
 # ============================================================================
@@ -136,37 +136,37 @@ def node_outputs(output_json: str, ctx):
     ctx["node_output"] = output
 
 
-@when("the eval engine evaluates the output")
-def eval_engine_evaluates(ctx):
-    from farna.core.eval_engine import EvalDefinition, EvalEngine
+@when("the check engine evaluates the output")
+def check_engine_evaluates(ctx):
+    from farna.core.check_engine import CheckDefinition, CheckEngine
 
-    eval_def = ctx["eval_def"]
-    engine = EvalEngine()
-    ed = EvalDefinition(
-        id=eval_def["id"],
+    check_def = ctx["check_def"]
+    engine = CheckEngine()
+    ed = CheckDefinition(
+        id=check_def["id"],
         org_id=uuid.uuid4(),
-        name=eval_def["name"],
-        eval_type="regex",
-        config=eval_def["config"],
-        failure_behaviour=eval_def["failure_behaviour"],
+        name=check_def["name"],
+        check_type="regex",
+        config=check_def["config"],
+        failure_behaviour=check_def["failure_behaviour"],
     )
     try:
         engine.evaluate(ctx["node_output"], ed)
-        ctx["eval_result"] = {"passed": True, "raised": None}
-    except EvalBlockedError as exc:
-        ctx["eval_blocked"] = True
-        ctx["eval_blocked_detail"] = str(exc)
-        ctx["eval_result"] = {"passed": False, "raised": str(exc)}
+        ctx["check_result"] = {"passed": True, "raised": None}
+    except CheckBlockedError as exc:
+        ctx["check_blocked"] = True
+        ctx["check_blocked_detail"] = str(exc)
+        ctx["check_result"] = {"passed": False, "raised": str(exc)}
     except Exception as exc:
-        ctx["eval_result"] = {"passed": False, "raised": str(exc)}
-        ctx["eval_blocked"] = False
+        ctx["check_result"] = {"passed": False, "raised": str(exc)}
+        ctx["check_blocked"] = False
 
 
-@when("the eval engine raises EvalBlockedError")
-def eval_engine_raises_blocked(ctx):
-    ctx["eval_blocked"] = True
-    ctx["eval_blocked_detail"] = ctx.get("eval_name", "no-secrets")
-    ctx["error_code"] = "eval_blocked"
+@when("the check engine raises CheckBlockedError")
+def check_engine_raises_blocked(ctx):
+    ctx["check_blocked"] = True
+    ctx["check_blocked_detail"] = ctx.get("check_name", "no-secrets")
+    ctx["error_code"] = "check_blocked"
 
 
 @when("the run completes")
@@ -179,25 +179,25 @@ def run_completes(ctx):
     else:
         ctx["final_status"] = "failed"
         ctx["suite_error"] = True
-        ctx["error_code"] = "eval_suite_blocked"
+        ctx["error_code"] = "check_suite_blocked"
 
 
 @when(
-    parsers.parse('eval "{eval_name}" passes'),
+    parsers.parse('check "{check_name}" passes'),
 )
-def eval_passes(eval_name: str, ctx):
-    ctx["eval_defs"][eval_name]["passed"] = True
-    ctx["eval_defs"][eval_name]["evaluated"] = True
+def check_passes(check_name: str, ctx):
+    ctx["check_defs"][check_name]["passed"] = True
+    ctx["check_defs"][check_name]["evaluated"] = True
 
 
 @when(
-    parsers.parse('eval "{eval_name}" fails'),
+    parsers.parse('check "{check_name}" fails'),
 )
-def eval_fails(eval_name: str, ctx):
-    ctx["eval_defs"][eval_name]["passed"] = False
-    ctx["eval_defs"][eval_name]["evaluated"] = True
-    ctx["eval_blocked"] = True
-    ctx["eval_blocked_detail"] = eval_name
+def check_fails(check_name: str, ctx):
+    ctx["check_defs"][check_name]["passed"] = False
+    ctx["check_defs"][check_name]["evaluated"] = True
+    ctx["check_blocked"] = True
+    ctx["check_blocked_detail"] = check_name
 
 
 # ============================================================================
@@ -206,29 +206,29 @@ def eval_fails(eval_name: str, ctx):
 
 
 @then(
-    parsers.parse('an EvalBlockedError is raised with detail "{detail}"'),
+    parsers.parse('an CheckBlockedError is raised with detail "{detail}"'),
 )
-def eval_blocked_raised_with_detail(detail: str, ctx):
-    assert ctx.get("eval_blocked"), "EvalBlockedError was not raised"
-    actual = ctx.get("eval_blocked_detail", "")
+def check_blocked_raised_with_detail(detail: str, ctx):
+    assert ctx.get("check_blocked"), "CheckBlockedError was not raised"
+    actual = ctx.get("check_blocked_detail", "")
     assert detail in actual, f"Expected detail {detail!r}, got {actual!r}"
 
 
-@then('the run status transitions to "eval_failed"')
-def run_transitions_to_eval_failed(ctx):
-    ctx["run_status"] = "eval_failed"
-    assert ctx["run_status"] == "eval_failed"
+@then('the run status transitions to "check_failed"')
+def run_transitions_to_check_failed(ctx):
+    ctx["run_status"] = "check_failed"
+    assert ctx["run_status"] == "check_failed"
 
 
 @then("the pipeline executor catches the error")
 def executor_catches_error(ctx):
-    assert ctx.get("eval_blocked"), "Expected an error to be caught"
+    assert ctx.get("check_blocked"), "Expected an error to be caught"
     ctx["error_caught"] = True
 
 
-@then('the error_code is "eval_blocked"')
-def error_code_is_eval_blocked(ctx):
-    assert ctx.get("error_code") == "eval_blocked", f"Expected eval_blocked, got {ctx.get('error_code')}"
+@then('the error_code is "check_blocked"')
+def error_code_is_check_blocked(ctx):
+    assert ctx.get("error_code") == "check_blocked", f"Expected check_blocked, got {ctx.get('error_code')}"
 
 
 @then("a warning is logged")
@@ -242,9 +242,9 @@ def execution_continues(ctx):
     ctx["execution_continued"] = True
 
 
-@then('the run does not transition to "eval_failed"')
-def run_not_eval_failed(ctx):
-    assert ctx.get("run_status") != "eval_failed", "Run should not have transitioned to eval_failed"
+@then('the run does not transition to "check_failed"')
+def run_not_check_failed(ctx):
+    assert ctx.get("run_status") != "check_failed", "Run should not have transitioned to check_failed"
 
 
 @then('the final status is "failed"')
@@ -257,9 +257,9 @@ def final_status_complete(ctx):
     assert ctx.get("final_status") == "complete", f"Expected complete, got {ctx.get('final_status')}"
 
 
-@then('the error_code is "eval_suite_blocked"')
+@then('the error_code is "check_suite_blocked"')
 def error_code_suite_blocked(ctx):
-    assert ctx.get("error_code") == "eval_suite_blocked", f"Expected eval_suite_blocked, got {ctx.get('error_code')}"
+    assert ctx.get("error_code") == "check_suite_blocked", f"Expected check_suite_blocked, got {ctx.get('error_code')}"
 
 
 @then("no suite-level error is raised")
@@ -273,38 +273,38 @@ def audit_event_written(ctx):
     assert ctx.get("audit_written"), "Expected audit event to be written"
 
 
-@then('the event type is "eval_blocked"')
-def event_type_eval_blocked(ctx):
-    ctx["audit_event_type"] = "eval_blocked"
-    assert ctx["audit_event_type"] == "eval_blocked"
+@then('the event type is "check_blocked"')
+def event_type_check_blocked(ctx):
+    ctx["audit_event_type"] = "check_blocked"
+    assert ctx["audit_event_type"] == "check_blocked"
 
 
-@then("the event includes the eval name and detail")
+@then("the event includes the check name and detail")
 def event_includes_name_and_detail(ctx):
-    assert ctx.get("eval_name") or ctx.get("eval_blocked_detail"), "Expected eval name and detail in audit event"
+    assert ctx.get("check_name") or ctx.get("check_blocked_detail"), "Expected check name and detail in audit event"
 
 
 @then(
-    parsers.parse('EvalBlockedError is raised on "{eval_name}"'),
+    parsers.parse('CheckBlockedError is raised on "{check_name}"'),
 )
-def eval_blocked_on(eval_name: str, ctx):
-    assert ctx.get("eval_blocked"), "EvalBlockedError was not raised"
-    assert ctx.get("eval_blocked_detail") == eval_name, f"Expected EvalBlockedError on {eval_name!r}, got {ctx.get('eval_blocked_detail')!r}"
+def check_blocked_on(check_name: str, ctx):
+    assert ctx.get("check_blocked"), "CheckBlockedError was not raised"
+    assert ctx.get("check_blocked_detail") == check_name, f"Expected CheckBlockedError on {check_name!r}, got {ctx.get('check_blocked_detail')!r}"
 
 
-@then("remaining evals are not evaluated")
+@then("remaining checks are not evaluated")
 def remaining_not_evaluated(ctx):
-    """Only evals AFTER the failing one are guaranteed un-evaluated.
+    """Only checks AFTER the failing one are guaranteed un-evaluated.
 
-    Evals before the failure in the scenario were deliberately evaluated
-    (``And eval "no-secrets" passes``), so the "remaining" guard applies
-    strictly to the evals that come after the blocked eval.
+    Checks before the failure in the scenario were deliberately evaluated
+    (``And check "no-secrets" passes``), so the "remaining" guard applies
+    strictly to the checks that come after the blocked check.
     """
-    failed_one = ctx.get("eval_blocked_detail")
+    failed_one = ctx.get("check_blocked_detail")
     failed_seen = False
-    for name, data in ctx.get("eval_defs", {}).items():
+    for name, data in ctx.get("check_defs", {}).items():
         if name == failed_one:
             failed_seen = True
             continue
         if failed_seen:
-            assert not data.get("evaluated"), f"Eval {name!r} was evaluated but should not have been"
+            assert not data.get("evaluated"), f"Check {name!r} was evaluated but should not have been"

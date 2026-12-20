@@ -19,10 +19,10 @@ api_keys.py:create_api_key_endpoint
 api_keys.py:revoke_api_key_endpoint
 audit.py:batch_detail_endpoint
 auth.py:accept_invite
+checks.py:compare_checks
 composite_templates.py:detect_params_endpoint
 deployment.py:set_deployment_drain
 environment_profiles.py:test_profile
-evals.py:compare_evals
 library.py:analyse_import_bundle_endpoint
 library.py:export_pipeline_endpoint
 library.py:upload_zip_and_analyse_endpoint

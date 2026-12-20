@@ -8,8 +8,8 @@ batch lands this module performs the idempotent, crash-recoverable bookkeeping:
 * verifies the landed commit's tree equals the validated batch head's tree
   before recording any delivery;
 * stores one immutable delivery manifest on the batch in durable state (source
-  PRs, reviewed commits, squash commits, repair commit, validation run and
-  landing commit, plus changelog labels and referenced issue/ticket ids);
+  PRs, reviewed commits, squash commits, validation run and landing commit,
+  plus changelog labels and referenced issue/ticket ids);
 * closes each source PR whose current head still equals its reviewed revision
   with the ``landed-via-batch`` label and one comment linking the batch PR,
   landing commit and validation run, while leaving a PR with newer source
@@ -701,7 +701,6 @@ def _build_delivery(
         "source_prs": [dict(result) for result in source_results],
         "reviewed_commits": [source["head_sha"] for source in batch["sources"]],
         "squash_commits": [source["squash_commit"] for source in batch["sources"]],
-        "repair_commit": batch["repair_commit"],
         "validation_run": validation_run,
         "landing_commit": batch["landing_commit"],
         "reconciled_at": _now_iso(),
