@@ -1,8 +1,28 @@
 # PR readiness
 
 `scripts/pr_ready.py` checks what can be decided before a PR exists. The default
-mode is static: it reads git and the working tree only. It runs no tests, makes
-no network calls and triggers no git hooks.
+mode is static: it reads git and the working tree only. It runs no tests, no
+pytest, no xdist workers and no subprocess-based scanner, makes no network
+calls and triggers no git hooks. The changed-test style scan runs a bounded
+subset of the repository scanner's pure-AST lenses in-process against the
+changed files only. The default text output and `--json` both include an
+explicit `checks` list with clear status names and a `reason` field when a
+check is deferred or skipped.
+
+The static preflight runs these cheap checks whenever their inputs changed:
+migration chain/head/cycle integrity using `scripts/run_check_migration_heads.py`
+and expand-only migration classification using the real
+`scripts/migration_gate.py` / `farna.migration_gate` core; the shrink-only ratchet
+guard (`scripts/run_check_ratchet_baseline.py --base <merge-base>`); changed workflow
+YAML/action/script contracts; cheap architecture-contract scripts for nav
+config, translations, graph schema, workflow characters and ticket-id comments;
+and a bounded in-process AST-only subset of the changed-test style lenses.
+
+Coverage measurement and the slow backend/frontend suites are deliberately
+**not** run locally by this tool. They are always reported as deferred with a
+reason: CI owns changed-lines coverage and the merge-train unit, integration,
+BDD, E2E, mutation and Docker suites. A static tool that needs an unavailable
+interpreter dependency is reported as deferred with the reason, never as a pass.
 
 ## Usage
 
@@ -52,16 +72,47 @@ Useful flags: `--base REF` (default `origin/main`), `--repo PATH`,
   Extraction covers plain/bound string/bound template `data-testid` plus
   testid-valued props such as `row-testid` and literal-only ternaries; only
   testids new since the merge base are required.
-- **migration**: changed migrations must not duplicate a revision id or numeric
-  prefix, and each `down_revision` must exist and not already have another
-  child. Collision detection delegates to
-  `scripts/run_check_migration_heads.py` (including its intentional-fork
-  exemption for revisions listed as merge-migration parents).
+- **migration / migration-gate**: changed migrations must not duplicate a
+  revision id or numeric prefix, leave more than one head, create a cycle, or
+  declare a missing/already-used `down_revision`. Collision detection delegates
+  to `scripts/run_check_migration_heads.py` (including its intentional-fork
+  exemption for revisions listed as merge-migration parents). Expand-only
+  classification delegates to the shipped `farna.migration_gate` core
+  (`scripts/migration_gate.py` / `classify_file`) on changed migrations that
+  define `upgrade()`; unavailable backend dependencies are reported as deferred
+  with a reason, never as a pass. If the classifier fails on one migration,
+  that file is deferred while violations already collected from other migrations
+  are still reported as blockers.
 - **workflow**: changed workflows must parse, declare jobs, and declare steps for
   each job that is not a reusable-workflow call, and only reference local scripts
-  that exist. Script references are anchored at a path boundary, shell comment
-  lines are ignored, and relative paths resolve against the workflow/job/step
-  `working-directory`.
+  and local actions/workflows that exist. A step cannot declare both `uses` and
+  `run`; remote `uses` references must carry `@ref`. Script references are
+  anchored at a path boundary, shell comment lines are ignored, and relative
+  paths resolve against the workflow/job/step `working-directory`.
+- **ratchet-baselines**: the real shrink-only ratchet guard runs against the
+  resolved merge-base of `--base` and HEAD
+  (`scripts/run_check_ratchet_baseline.py --base <merge-base>`). Only
+  actionable loosening/fail-closed lines are reported as blockers; benign
+  per-ratchet OK/skip warnings are not surfaced. A missing script, unavailable
+  interpreter dependency or bounded timeout is deferred with its reason.
+- **architecture contracts**: when the relevant changed files are present, the
+  cheap existing scripts run as separate static checks: `nav-config`
+  (`run_validate_nav_config.py`), `translations`
+  (`run_validate_translations.py`), `graph-schema`
+  (`run_validate_graph_schema.py` on existing changed frontend files; deleted
+  paths are filtered out), `workflow-ascii`
+  (`run_check_c1_chars.py`), `ticket-id-comments`
+  (`run_check_ticket_id_comments.py`), `semgrep-rules`
+  (`run_validate_semgrep_rules.py`) and `e2e-route-methods`
+  (`run_check_e2e_route_methods.py`). Checks whose trigger files did not change
+  are reported as skipped; unavailable scripts or dependencies are deferred.
+- **test-style**: changed backend test files are scanned in-process by a
+  bounded subset of the repository scanner's pure-AST lenses. No pytest, xdist
+  worker or subprocess is started and no tests are run. The diff filter is ACMR,
+  so deleted test files are excluded from the scanned count and a deletion-only
+  change reports `0 changed test file(s) scanned`. Untracked test files are
+  explicitly deferred rather than reported clean; a missing scanner or a lens
+  error is deferred, never a pass.
 - **shared-state**: `os.environ` writes or `os.chdir` calls at module scope
   (including inside nested top-level `if`/`try`/`with`/`for` blocks) in changed
   unit tests (including `conftest.py`) are blockers; later tests in the same
@@ -76,9 +127,12 @@ without `frontend/src/lib/api/schema.ts`, a function-scope environment write or
 `chdir` without a `try/finally`, module-scope `sys.path` edits, and missing
 `FAR-###` in a supplied PR body.
 
-**Deferred** items are reported, never silently skipped: Docker/browser and
-frontend suites under `--verify`, PR title/changelog metadata applied at
-creation time, schema freshness (CI owns the generated diff),
+**Deferred** items are reported, never silently skipped: changed-lines coverage
+measurement and the slow backend/frontend unit, integration, BDD, E2E, mutation
+and Docker suites (with explicit `reason` fields showing they are intentionally
+not run locally), Docker/browser and frontend suites under `--verify`, PR
+title/changelog metadata applied at creation time, schema freshness (CI owns the
+generated diff),
 conftest/support-module changes (pytest collects no tests from them directly and
 auto-loads them into selected suites), unmapped views/components, changed
 backend or frontend source with no mapped test (reported explicitly for that
