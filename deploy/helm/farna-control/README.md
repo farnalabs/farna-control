@@ -491,7 +491,7 @@ Each workload is sized to its own shutdown:
 | Workload | `terminationGracePeriodSeconds` | `minReadySeconds` | `preStop` | Strategy |
 |---|---|---|---|---|
 | backend | 60 | 10 | sleep 10 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
-| frontend | 30 | 5 | sleep 5 | RollingUpdate |
+| frontend | 30 | 5 | sleep 5 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 | saq-runner | 180 | 0 | — | RollingUpdate |
 | saq-system | 180 | 0 | — | **Recreate** |
 
@@ -501,11 +501,14 @@ the Fly shape (140 s drain against a 180 s `kill_timeout`). `saq-system` uses
 `Recreate` because it owns the scheduler and every system cron; two of them at
 once would mean two schedulers, so a rollout must never overlap old and new pods.
 
-The backend defaults to **two replicas** with `maxSurge 1` / `maxUnavailable 0`,
-so a rollout always keeps a ready pod serving and may run a third (surge) pod.
-The shared evidence Secret is what makes the surge pod schedulable on another
-node; the old ReadWriteOnce evidence PVC could not be mounted twice across nodes
-and deadlocked the rollout.
+The backend and frontend each default to **two replicas** with `maxSurge 1` /
+`maxUnavailable 0`, so a rollout always keeps a ready pod serving and may run a
+third (surge) pod. The shared evidence Secret is what makes the backend surge
+pod schedulable on another node; the old ReadWriteOnce evidence PVC could not be
+mounted twice across nodes and deadlocked the rollout. The frontend is a static
+nginx SPA, so its two-replica roll and PDB need no shared state; it also keeps
+the previous release's hashed assets in the new image for one release window so
+an open tab can finish loading after a roll.
 
 A `PodDisruptionBudget` (`pdb.minAvailable`, default 1) is rendered **only for a
 workload running at least two replicas**. At two replicas it permits one eviction
