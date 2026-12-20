@@ -188,7 +188,7 @@ BATCH_KEYS = frozenset(
 #: Additive optional batch fields (FAR-3472/FAR-3473/FAR-3474-FAR-3476). A
 #: manifest written before these schemas existed validates without them and
 #: they are materialised when their transitions run.
-BATCH_OPTIONAL_KEYS = frozenset({"authority_transfer", "late_events", "delivery", "repair_commit", "repair_proof", "reviewer_decision", "repair_validation", "isolation"})
+BATCH_OPTIONAL_KEYS = frozenset({"authority_transfer", "late_events", "delivery", "delivery_deferral", "repair_commit", "repair_proof", "reviewer_decision", "repair_validation", "isolation"})
 ISOLATION_ATTEMPT_OUTCOMES = frozenset({"passed", "failed", "indeterminate"})
 ISOLATION_CLASSIFICATIONS = frozenset({"isolated_broken", "interaction", "budget_exhausted", "inconclusive"})
 ISOLATION_MEMBER_OUTCOMES = frozenset({"broken", "healthy", "interaction", "unresolved"})
@@ -292,6 +292,14 @@ DELIVERY_SOURCE_KEYS = frozenset(
         "status",
     }
 )
+#: Explicit deferral for a landed base record that cannot be reconciled without
+#: fabricating delivery evidence (FAR-3473 rollout compatibility). A pre-manifest
+#: batch from before the batch-artefact schema has no recorded batch PR number;
+#: marking it deferred keeps every merge-train tick moving without inventing a
+#: PR number or a delivery manifest.
+LEGACY_UNRECONCILABLE = "legacy_unreconcilable"
+DELIVERY_DEFERRAL_STATUSES = frozenset({LEGACY_UNRECONCILABLE})
+DELIVERY_DEFERRAL_KEYS = frozenset({"status", "reason", "recorded_at"})
 DELIVERY_CHANGELOG_LABEL_RE = re.compile(r"^changelog: [a-z][a-z -]*$")
 DELIVERY_LINEAR_ID_RE = re.compile(r"^FAR-\d+$")
 MAX_VALIDATION_RUN_LENGTH = 256
@@ -687,6 +695,26 @@ def _validate_delivery(
         "github_issue_references": _validate_delivery_issue_refs(delivery, field),
         "linear_ticket_ids": _validate_delivery_linear_ids(delivery, field),
     }
+
+
+def _validate_delivery_deferral(
+    value: object,
+    field: str,
+    *,
+    status: str,
+    landing_commit: str | None,
+) -> dict[str, Any]:
+    deferral = _require_dict(value, field)
+    _require_exact_keys(deferral, DELIVERY_DEFERRAL_KEYS, field)
+    if status not in DELIVERY_BATCH_STATUSES or landing_commit is None:
+        raise ManifestInvalidError(f"{field} is only valid on a landed or partially landed batch with a landing_commit")
+    deferral_status = deferral["status"]
+    if not isinstance(deferral_status, str) or deferral_status not in DELIVERY_DEFERRAL_STATUSES:
+        raise ManifestInvalidError(f"{field}.status is not a recognised delivery deferral status: {deferral_status!r}")
+    reason = _require_str(deferral["reason"], f"{field}.reason", max_length=MAX_REASON_LENGTH)
+    recorded_at = _require_str(deferral["recorded_at"], f"{field}.recorded_at", max_length=MAX_TIMESTAMP_LENGTH)
+    _parse_iso_timestamp(recorded_at, f"{field}.recorded_at")
+    return {"status": deferral_status, "reason": reason, "recorded_at": recorded_at}
 
 
 def _validate_batch_sources(batch: Mapping[str, object], field: str) -> list[dict[str, Any]]:
@@ -1333,6 +1361,19 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
             sources=core["sources"],
         )
     )
+    deferral_raw = batch.get("delivery_deferral")
+    delivery_deferral = (
+        None
+        if deferral_raw is None
+        else _validate_delivery_deferral(
+            deferral_raw,
+            f"{field}.delivery_deferral",
+            status=core["status"],
+            landing_commit=metadata["landing_commit"],
+        )
+    )
+    if delivery is not None and delivery_deferral is not None:
+        raise ManifestInvalidError(f"{field} cannot carry both a delivery manifest and a delivery deferral")
     isolation = _validate_batch_isolation_record(
         batch,
         field,
@@ -1357,6 +1398,7 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
         "authority_transfer": authority_transfer,
         "late_events": late_events,
         "delivery": delivery,
+        "delivery_deferral": delivery_deferral,
         "repair_proof": repair_proof,
         "reviewer_decision": reviewer_decision,
         "repair_validation": repair_validation,
@@ -2736,6 +2778,48 @@ def _record_delivery_impl(working: dict[str, Any], batch_id: str, delivery: Mapp
 def record_delivery(state: dict[str, Any], batch_id: str, delivery: Mapping[str, Any]) -> dict[str, Any]:
     """Store the immutable durable delivery manifest for a landed/partial batch (idempotent)."""
     return _apply_transition(state, lambda working: _record_delivery_impl(working, batch_id, delivery))
+
+
+def _record_delivery_deferral_impl(
+    working: dict[str, Any],
+    batch_id: str,
+    status: str,
+    reason: str,
+    recorded_at: str,
+) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch["status"] not in DELIVERY_BATCH_STATUSES or batch["landing_commit"] is None:
+        raise BatchStateError(f"cannot defer delivery for batch {batch_id!r} before it has landed")
+    if batch.get("delivery") is not None:
+        raise BatchStateError(f"batch {batch_id!r} already carries a durable delivery manifest; refusing a delivery deferral")
+    validated = _validate_delivery_deferral(
+        {"status": status, "reason": reason, "recorded_at": recorded_at},
+        f"batches[{batch_id!r}].delivery_deferral",
+        status=batch["status"],
+        landing_commit=batch["landing_commit"],
+    )
+    existing = batch.get("delivery_deferral")
+    if existing is not None:
+        if existing["status"] == validated["status"] and existing["reason"] == validated["reason"]:
+            return {"changed": False, "batch_id": batch_id, "delivery_deferral": existing}
+        raise BatchStateError(f"batch {batch_id!r} already carries a different delivery deferral; refusing to rewrite it")
+    batch["delivery_deferral"] = validated
+    return {"changed": True, "batch_id": batch_id, "delivery_deferral": validated, "recorded": True}
+
+
+def record_delivery_deferral(
+    state: dict[str, Any],
+    batch_id: str,
+    *,
+    status: str,
+    reason: str,
+    recorded_at: str,
+) -> dict[str, Any]:
+    """Mark a landed base record unreconcilable without inventing delivery evidence (idempotent)."""
+    return _apply_transition(
+        state,
+        lambda working: _record_delivery_deferral_impl(working, batch_id, status, reason, recorded_at),
+    )
 
 
 def _abort_batch_impl(working: dict[str, Any], batch_id: str, confirmed: bool, reason: str) -> dict[str, Any]:

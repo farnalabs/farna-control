@@ -440,6 +440,121 @@ def test_record_delivery_is_idempotent_and_roundtrips_durably() -> None:
     assert roundtripped["batches"]["batch-1"]["delivery"] == stored
 
 
+def test_record_delivery_deferral_is_idempotent_and_roundtrips() -> None:
+    state, _delivery = _landed_for_delivery()
+    reason = "legacy_unreconcilable: no batch PR metadata"
+    result = batch_state.record_delivery_deferral(
+        state,
+        "batch-1",
+        status=batch_state.LEGACY_UNRECONCILABLE,
+        reason=reason,
+        recorded_at="2026-12-20T00:00:00Z",
+    )
+    assert result["changed"] is True
+    assert result["recorded"] is True
+    stored = state["batches"]["batch-1"]["delivery_deferral"]
+    assert stored["status"] == batch_state.LEGACY_UNRECONCILABLE
+    assert stored["reason"] == reason
+    roundtripped = batch_state.parse_manifest_text(batch_state.serialize_manifest(state).decode("utf-8"))
+    assert roundtripped["batches"]["batch-1"]["delivery_deferral"] == stored
+    revision = state["revision"]
+    repeat = batch_state.record_delivery_deferral(
+        state,
+        "batch-1",
+        status=batch_state.LEGACY_UNRECONCILABLE,
+        reason=reason,
+        recorded_at="2026-12-20T01:00:00Z",
+    )
+    assert repeat["changed"] is False
+    assert state["revision"] == revision
+    assert state["batches"]["batch-1"]["delivery_deferral"]["recorded_at"] == "2026-12-20T00:00:00Z"
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_delivery_deferral(
+            state,
+            "batch-1",
+            status=batch_state.LEGACY_UNRECONCILABLE,
+            reason="a different reason",
+            recorded_at="2026-12-20T00:00:00Z",
+        )
+
+
+def test_record_delivery_deferral_requires_landed_batch_and_rejects_conflicts() -> None:
+    unlanded = _reserved_state()
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_delivery_deferral(
+            unlanded,
+            "batch-1",
+            status=batch_state.LEGACY_UNRECONCILABLE,
+            reason="legacy",
+            recorded_at="2026-12-20T00:00:00Z",
+        )
+    landed, delivery = _landed_for_delivery()
+    batch_state.record_delivery(landed, "batch-1", delivery)
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_delivery_deferral(
+            landed,
+            "batch-1",
+            status=batch_state.LEGACY_UNRECONCILABLE,
+            reason="legacy",
+            recorded_at="2026-12-20T00:00:00Z",
+        )
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_delivery_deferral(
+            _landed_for_delivery()[0],
+            "batch-1",
+            status="other",
+            reason="legacy",
+            recorded_at="2026-12-20T00:00:00Z",
+        )
+
+
+def test_malformed_delivery_deferral_and_delivery_conflicts_fail_closed() -> None:
+    state, delivery = _landed_for_delivery()
+    state["batches"]["batch-1"]["delivery"] = delivery
+    state["batches"]["batch-1"]["delivery_deferral"] = {
+        "status": batch_state.LEGACY_UNRECONCILABLE,
+        "reason": "legacy",
+        "recorded_at": "2026-12-20T00:00:00Z",
+    }
+    with pytest.raises(batch_state.ManifestInvalidError, match="both a delivery manifest and a delivery deferral"):
+        batch_state.validate_manifest(state)
+
+    invalid_status = _landed_for_delivery()[0]
+    invalid_status["batches"]["batch-1"]["delivery_deferral"] = {
+        "status": "bad",
+        "reason": "legacy",
+        "recorded_at": "2026-12-20T00:00:00Z",
+    }
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(invalid_status)
+
+    missing_key = _landed_for_delivery()[0]
+    missing_key["batches"]["batch-1"]["delivery_deferral"] = {
+        "status": batch_state.LEGACY_UNRECONCILABLE,
+        "reason": "legacy",
+    }
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(missing_key)
+
+    bad_time = _landed_for_delivery()[0]
+    bad_time["batches"]["batch-1"]["delivery_deferral"] = {
+        "status": batch_state.LEGACY_UNRECONCILABLE,
+        "reason": "legacy",
+        "recorded_at": "not-a-time",
+    }
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(bad_time)
+
+    unlanded = _reserved_state()
+    unlanded["batches"]["batch-1"]["delivery_deferral"] = {
+        "status": batch_state.LEGACY_UNRECONCILABLE,
+        "reason": "legacy",
+        "recorded_at": "2026-12-20T00:00:00Z",
+    }
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(unlanded)
+
+
 def test_record_delivery_refuses_to_rewrite_a_different_manifest() -> None:
     state, delivery = _landed_for_delivery()
     batch_state.record_delivery(state, "batch-1", delivery)
