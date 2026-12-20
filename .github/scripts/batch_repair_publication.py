@@ -38,6 +38,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from importlib.machinery import SourceFileLoader
@@ -49,7 +50,6 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 FP_RE = re.compile(r"^[0-9a-f]{64}$")
 MINUS_PATH_RE = re.compile(r"^--- a/(.+)$")
 PLUS_PATH_RE = re.compile(r"^\+\+\+ b/(.+)$")
-DELETED_FILE_RE = re.compile(r"^deleted file mode\b", re.MULTILINE)
 
 TRUSTED_PUBLISHER = "modulo-merge-bot"
 MERGE_BOT_GIT_NAME = "modulo-merge-bot"
@@ -208,6 +208,78 @@ def _declared_patch_paths(patch: str) -> list[str]:
     return sorted(paths)
 
 
+def _diff_sections(patch: str) -> list[list[str]]:
+    """Split a unified diff into one line-list per file section."""
+    sections: list[list[str]] = []
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            sections.append([line])
+        elif sections:
+            sections[-1].append(line)
+    if not sections:
+        lines = patch.splitlines()
+        if lines:
+            sections.append(lines)
+    return sections
+
+
+def _parse_diff_section(section: Sequence[str]) -> dict[str, Any]:
+    info: dict[str, Any] = {
+        "left": None,
+        "right": None,
+        "deleted": False,
+        "rename_from": None,
+        "rename_to": None,
+        "minus_path": None,
+        "plus_path": None,
+    }
+    start = 0
+    if section:
+        git_paths = _parse_diff_git_line(section[0])
+        if git_paths is not None:
+            info["left"], info["right"] = git_paths
+            start = 1
+    for line in section[start:]:
+        if line.startswith("deleted file mode"):
+            info["deleted"] = True
+        elif line.startswith("rename from "):
+            info["rename_from"] = line.removeprefix("rename from ").strip()
+        elif line.startswith("rename to "):
+            info["rename_to"] = line.removeprefix("rename to ").strip()
+        elif line == "--- /dev/null":
+            info["minus_path"] = "/dev/null"
+        elif line == "+++ /dev/null":
+            info["plus_path"] = "/dev/null"
+        elif minus_match := MINUS_PATH_RE.match(line):
+            info["minus_path"] = minus_match.group(1)
+        elif plus_match := PLUS_PATH_RE.match(line):
+            info["plus_path"] = plus_match.group(1)
+    return info
+
+
+def _validate_no_test_removal(patch: str) -> None:
+    """Refuse any diff section that deletes or renames away a test file."""
+    for section in _diff_sections(patch):
+        info = _parse_diff_section(section)
+        left = info["left"]
+        right = info["right"]
+        rename_from = info["rename_from"]
+        rename_to = info["rename_to"]
+        minus_path = info["minus_path"]
+        plus_path = info["plus_path"]
+        if info["deleted"] or plus_path == "/dev/null":
+            removed = [path for path in (left, right, rename_from, minus_path) if isinstance(path, str) and path != "/dev/null"]
+            for path in removed:
+                if _path_is_test(path):
+                    raise RepairPublicationError(f"repair patch may not delete test file: {path}")
+        if isinstance(rename_from, str) and _path_is_test(rename_from):
+            raise RepairPublicationError(f"repair patch may not rename test file: {rename_from} -> {rename_to or right or 'unknown'}")
+        if not isinstance(rename_from, str) and isinstance(left, str) and isinstance(right, str) and left != right and _path_is_test(left):
+            raise RepairPublicationError(f"repair patch may not rename test file: {left} -> {right}")
+        if isinstance(minus_path, str) and isinstance(plus_path, str) and minus_path not in (plus_path, "/dev/null") and _path_is_test(minus_path):
+            raise RepairPublicationError(f"repair patch may not rename test file: {minus_path} -> {plus_path}")
+
+
 def _validate_patch_text(patch: object, declared_files: Sequence[str]) -> list[str]:
     if not isinstance(patch, str) or not patch.strip():
         raise RepairPublicationError("repair patch is empty")
@@ -226,11 +298,8 @@ def _validate_patch_text(patch: object, declared_files: Sequence[str]) -> list[s
     if not declared <= set(diff_paths):
         missing = sorted(declared - set(diff_paths))
         raise RepairPublicationError(f"repair output declares file(s) absent from the patch: {', '.join(missing)}")
-    # Deleting a test file is a test-disable attempt, never a bounded repair.
-    if DELETED_FILE_RE.search(patch):
-        for path in diff_paths:
-            if _path_is_test(path):
-                raise RepairPublicationError(f"repair patch may not delete test file: {path}")
+    # Deleting or renaming away a test file is a test-disable attempt, never a bounded repair.
+    _validate_no_test_removal(patch)
     return diff_paths
 
 
@@ -273,11 +342,9 @@ def _validate_publication_batch_state(
         raise RepairPublicationError(f"batch {batch_id!r} already recorded its single repair cycle; refusing a second repair")
 
 
-def _validate_publication_candidate(
+def _validate_publication_candidate_binding(
     batch: Mapping[str, Any],
     *,
-    batch_branch_ref: str,
-    remote_branch_head: str,
     candidate: str,
     expected_base_sha: object,
 ) -> None:
@@ -287,8 +354,6 @@ def _validate_publication_candidate(
     recorded_base = batch.get("base_sha")
     if expected_base_sha is not None and expected_base_sha != recorded_base:
         raise RepairPublicationError(f"stale batch base: expected {expected_base_sha!r}, durable batch base is {recorded_base!r}")
-    if remote_branch_head != candidate:
-        raise RepairPublicationError(f"stale repair result: remote batch branch {batch_branch_ref!r} is at {remote_branch_head}, expected candidate {candidate}")
 
 
 def _reviewed_publication_patch(
@@ -314,23 +379,18 @@ def _reviewed_publication_patch(
     return files, patch, _validate_patch_text(patch, files)
 
 
-def validate_publication_request(
+def _validated_plan_for_candidate(
     result: Mapping[str, Any],
     *,
     batch_id: str,
     batch: Mapping[str, Any],
     batch_branch_ref: str,
-    remote_branch_head: str,
     expected_candidate_sha: object,
     expected_composition_fingerprint: object,
     expected_base_sha: object = None,
+    remote_branch_head: str | None = None,
+    require_candidate_remote: bool = True,
 ) -> dict[str, Any]:
-    """Validate one patch-only repair result against the exact batch state/head.
-
-    Returns the normalised publication plan (files, patch text, digest and the
-    exact branch/candidate/fingerprint bindings). Any stale, unbound or
-    self-authorising result is refused.
-    """
     if not isinstance(result, Mapping):
         raise RepairPublicationError("repair result is not an object")
     forbidden_keys = sorted(key for key in result if key in AGENT_AUTHORITY_KEYS)
@@ -345,13 +405,9 @@ def validate_publication_request(
         batch_branch_ref=batch_branch_ref,
         expected_branch=expected_branch,
     )
-    _validate_publication_candidate(
-        batch,
-        batch_branch_ref=batch_branch_ref,
-        remote_branch_head=remote_branch_head,
-        candidate=candidate,
-        expected_base_sha=expected_base_sha,
-    )
+    _validate_publication_candidate_binding(batch, candidate=candidate, expected_base_sha=expected_base_sha)
+    if require_candidate_remote and remote_branch_head != candidate:
+        raise RepairPublicationError(f"stale repair result: remote batch branch {batch_branch_ref!r} is at {remote_branch_head}, expected candidate {candidate}")
     # The shared patch-only contract checks forbidden actions/files and patch presence.
     try:
         reviewed = batch_repair.review_repair_output(
@@ -382,6 +438,36 @@ def validate_publication_request(
     }
 
 
+def validate_publication_request(
+    result: Mapping[str, Any],
+    *,
+    batch_id: str,
+    batch: Mapping[str, Any],
+    batch_branch_ref: str,
+    remote_branch_head: str,
+    expected_candidate_sha: object,
+    expected_composition_fingerprint: object,
+    expected_base_sha: object = None,
+) -> dict[str, Any]:
+    """Validate one patch-only repair result against the exact batch state/head.
+
+    Returns the normalised publication plan (files, patch text, digest and the
+    exact branch/candidate/fingerprint bindings). Any stale, unbound or
+    self-authorising result is refused.
+    """
+    return _validated_plan_for_candidate(
+        result,
+        batch_id=batch_id,
+        batch=batch,
+        batch_branch_ref=batch_branch_ref,
+        expected_candidate_sha=expected_candidate_sha,
+        expected_composition_fingerprint=expected_composition_fingerprint,
+        expected_base_sha=expected_base_sha,
+        remote_branch_head=remote_branch_head,
+        require_candidate_remote=True,
+    )
+
+
 def validate_repair_result(result: Mapping[str, Any] | str | Path, **kwargs: Any) -> dict[str, Any]:
     """File/mapping-loading wrapper around :func:`validate_publication_request`."""
     return validate_publication_request(_load_result(result), **kwargs)
@@ -400,6 +486,10 @@ def _assert_clean_worktree(repo_root: str | Path) -> None:
     status = _git(repo_root, "status", "--porcelain")
     if status.strip():
         raise RepairPublicationError("refusing to apply a repair patch to a dirty worktree")
+
+
+def _repair_commit_message(plan: Mapping[str, Any], *, candidate: str, branch_ref: str) -> str:
+    return f"fix(batch-repair): apply validated repair patch for {plan.get('batch_id')}\n\nRepair-Candidate: {candidate}\nComposition-Fingerprint: {plan.get('composition_fingerprint')}\nPatch-SHA256: {plan.get('patch_sha256')}\nBranch: {branch_ref}"
 
 
 def apply_patch_commit(
@@ -438,7 +528,7 @@ def apply_patch_commit(
     undeclared = sorted(set(staged) - set(declared))
     if undeclared:
         raise RepairPublicationError(f"repair patch staged undeclared file(s): {', '.join(undeclared)}")
-    message = f"fix(batch-repair): apply validated repair patch for {plan.get('batch_id')}\n\nRepair-Candidate: {candidate}\nComposition-Fingerprint: {plan.get('composition_fingerprint')}\nPatch-SHA256: {plan.get('patch_sha256')}\nBranch: {branch_ref}"
+    message = _repair_commit_message(plan, candidate=candidate, branch_ref=branch_ref)
     commit_env = dict(os.environ)
     commit_env["GIT_AUTHOR_NAME"] = commit_name
     commit_env["GIT_AUTHOR_EMAIL"] = commit_email
@@ -468,6 +558,62 @@ def _prepare_worktree_at_candidate(repo_root: str | Path, *, remote: str, branch
     if fetched != candidate:
         raise RepairPublicationError(f"stale repair result: fetched branch {branch_ref!r} is at {fetched}, expected candidate {candidate}")
     _git(repo_root, "checkout", "--detach", "--force", candidate)
+
+
+def _patched_tree(repo_root: str | Path, *, candidate: str, patch: str) -> str:
+    """Return the tree hash produced by applying ``patch`` to ``candidate``."""
+    with tempfile.TemporaryDirectory(prefix="farna-repair-index-") as tmp:
+        env = dict(os.environ)
+        env["GIT_INDEX_FILE"] = str(Path(tmp) / "index")
+        _git(repo_root, "read-tree", candidate, env=env)
+        try:
+            _git(repo_root, "apply", "--cached", "--whitespace=nowarn", "-", input_text=patch, env=env)
+        except RepairPublicationError as exc:
+            raise RepairPublicationError(f"stale repair result: remote batch branch repair commit does not match the validated patch: {exc}") from exc
+        return _validate_sha(_git(repo_root, "write-tree", env=env).strip(), "patched tree")
+
+
+def _adopt_existing_repair_head(
+    repo_root: str | Path,
+    *,
+    remote: str,
+    branch_ref: str,
+    candidate: str,
+    remote_head: str,
+    plan: Mapping[str, Any],
+    commit_name: str,
+    commit_email: str,
+) -> str:
+    """Recover an already-pushed repair commit after an interrupted publication.
+
+    The repair commit is pushed before the durable proof is recorded. If the
+    state-branch write/lease then fails (or the process dies), the remote batch
+    branch already sits on the repair commit while the manifest still records
+    the candidate. A retry adopts that commit only when it is exactly this
+    plan's single fix commit on the candidate, so a partial failure recovers
+    without creating a duplicate commit and a foreign/divergent head is refused.
+    """
+    fetch_ref = f"refs/heads/{branch_ref}:refs/remotes/{remote}/{branch_ref}"
+    _git(repo_root, "fetch", "--no-tags", remote, fetch_ref)
+    fetched = _validate_sha(_git(repo_root, "rev-parse", f"refs/remotes/{remote}/{branch_ref}").strip(), "fetched branch head")
+    if fetched != remote_head:
+        raise RepairPublicationError(f"stale repair result: remote batch branch {branch_ref!r} is at {fetched}, expected {remote_head}")
+    parents = _git(repo_root, "rev-list", "--parents", "-n", "1", remote_head).split()
+    if len(parents) != 2 or parents[1] != candidate:
+        raise RepairPublicationError(f"stale repair result: remote batch branch {branch_ref!r} is at {remote_head}, not a single repair commit on candidate {candidate}")
+    count = _git(repo_root, "rev-list", "--count", f"{candidate}..{remote_head}").strip()
+    if count != "1":
+        raise RepairPublicationError(f"stale repair result: remote batch branch {branch_ref!r} carries {count} commit(s) beyond candidate {candidate}")
+    message = _git(repo_root, "log", "-1", "--format=%B", remote_head).strip()
+    if message != _repair_commit_message(plan, candidate=candidate, branch_ref=branch_ref).strip():
+        raise RepairPublicationError(f"stale repair result: remote batch branch {branch_ref!r} head does not match this repair plan")
+    identities = _git(repo_root, "log", "-1", "--format=%an%x00%ae%x00%cn%x00%ce", remote_head).strip().split("\x00")
+    if identities != [commit_name, commit_email, commit_name, commit_email]:
+        raise RepairPublicationError(f"stale repair result: remote batch branch {branch_ref!r} repair commit is not authored by the trusted publisher")
+    tree = _validate_sha(_git(repo_root, "rev-parse", f"{remote_head}^{{tree}}").strip(), "remote repair tree")
+    if _patched_tree(repo_root, candidate=candidate, patch=str(plan["patch"])) != tree:
+        raise RepairPublicationError(f"stale repair result: remote batch branch {branch_ref!r} carries a different repair diff than the validated plan")
+    return remote_head
 
 
 _PUBLISH_OPTION_DEFAULTS: dict[str, Any] = {
@@ -531,30 +677,43 @@ def publish_repair(
     remote_head = _remote_branch_head(repo_root, remote, expected_branch)
     if remote_head is None:
         raise RepairPublicationError(f"batch branch {expected_branch!r} does not exist on remote {remote!r}")
-    plan = validate_repair_result(
-        result,
+    plan = _validated_plan_for_candidate(
+        _load_result(result),
         batch_id=batch_id,
         batch=batch,
         batch_branch_ref=expected_branch,
-        remote_branch_head=remote_head,
         expected_candidate_sha=candidate,
         expected_composition_fingerprint=composition,
         expected_base_sha=expected_base_sha,
+        remote_branch_head=remote_head,
+        require_candidate_remote=remote_head == candidate,
     )
-    _prepare_worktree_at_candidate(repo_root, remote=remote, branch_ref=expected_branch, candidate=candidate)
-    repaired_head = apply_patch_commit(repo_root, plan=plan, commit_name=commit_name, commit_email=commit_email)
-    # Push the single fix commit only to the exact reserved batch branch, with
-    # a lease on the candidate so a concurrent move is refused rather than overwritten.
-    _git(
-        repo_root,
-        "push",
-        f"--force-with-lease=refs/heads/{expected_branch}:{candidate}",
-        remote,
-        f"HEAD:refs/heads/{expected_branch}",
-    )
-    pushed_head = _remote_branch_head(repo_root, remote, expected_branch)
-    if pushed_head != repaired_head:
-        raise RepairPublicationError(f"repair push verification failed: remote branch {expected_branch!r} is {pushed_head!r}, expected {repaired_head!r}")
+    if remote_head == candidate:
+        _prepare_worktree_at_candidate(repo_root, remote=remote, branch_ref=expected_branch, candidate=candidate)
+        repaired_head = apply_patch_commit(repo_root, plan=plan, commit_name=commit_name, commit_email=commit_email)
+        # Push the single fix commit only to the exact reserved batch branch, with
+        # a lease on the candidate so a concurrent move is refused rather than overwritten.
+        _git(
+            repo_root,
+            "push",
+            f"--force-with-lease=refs/heads/{expected_branch}:{candidate}",
+            remote,
+            f"HEAD:refs/heads/{expected_branch}",
+        )
+        pushed_head = _remote_branch_head(repo_root, remote, expected_branch)
+        if pushed_head != repaired_head:
+            raise RepairPublicationError(f"repair push verification failed: remote branch {expected_branch!r} is {pushed_head!r}, expected {repaired_head!r}")
+    else:
+        repaired_head = _adopt_existing_repair_head(
+            repo_root,
+            remote=remote,
+            branch_ref=expected_branch,
+            candidate=candidate,
+            remote_head=remote_head,
+            plan=plan,
+            commit_name=commit_name,
+            commit_email=commit_email,
+        )
     published_at = applied_at or _now_iso()
 
     def operation(state: dict[str, Any]) -> dict[str, Any]:

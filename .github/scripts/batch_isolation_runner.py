@@ -41,7 +41,7 @@ _GIT_BASE_ENV = {
     "GIT_COMMITTER_NAME": "merge-train-isolation",
     "GIT_COMMITTER_EMAIL": "merge-train-isolation@farna.dev",
 }
-_BACKEND_COMMAND_HEAD = ("uv", "run", "--no-build", "--no-sync", "pytest")
+_BACKEND_COMMAND_HEAD = ("uv", "run", "--no-build", "--no-sync")
 _BACKEND_COMMAND_TAIL = (
     "-q",
     "--tb=short",
@@ -120,7 +120,7 @@ def _expected_command_argv(cwd_rel: str, files: Sequence[str]) -> list[str] | No
         backend_files = [name.removeprefix("backend/") for name in files if name.startswith("backend/")]
         if not backend_files:
             return None
-        return [*_BACKEND_COMMAND_HEAD, *backend_files, *_BACKEND_COMMAND_TAIL]
+        return [*_BACKEND_COMMAND_HEAD, "pytest", *backend_files, *_BACKEND_COMMAND_TAIL]
     frontend_files = [name.removeprefix("frontend/") for name in files if name.startswith("frontend/")]
     if not frontend_files:
         return None
@@ -155,9 +155,27 @@ def _validated_plan(plan: Mapping[str, Any]) -> tuple[list[str], list[tuple[str,
     return files, [_validate_plan_command(command, files) for command in commands]
 
 
+def _backend_pythonpath(backend_root: Path, existing: str | None) -> str:
+    """Prepend the composed worktree's ``backend/src`` to ``PYTHONPATH``.
+
+    A reused workspace ``.venv`` carries an editable install whose ``.pth``
+    points at the main checkout's ``backend/src``. Its path lands in
+    ``sys.path`` after ``PYTHONPATH``, so prepending the temporary worktree's
+    ``src`` makes the targeted tests import the composed subset rather than the
+    untouched workspace checkout.
+    """
+    paths: list[str] = [str((backend_root / "src").resolve())]
+    if existing:
+        for entry in existing.split(os.pathsep):
+            if entry and entry not in paths:
+                paths.append(entry)
+    return os.pathsep.join(paths)
+
+
 def _command_env(cwd_rel: str, cwd: Path, repo_root: Path) -> dict[str, str]:
     env = dict(os.environ)
     if cwd_rel == "backend":
+        env["PYTHONPATH"] = _backend_pythonpath(cwd, env.get("PYTHONPATH"))
         backend_env = Path(os.environ.get("ISOLATION_BACKEND_ENV") or (repo_root / "backend" / ".venv"))
         if backend_env.exists():
             env["UV_PROJECT_ENVIRONMENT"] = str(backend_env)

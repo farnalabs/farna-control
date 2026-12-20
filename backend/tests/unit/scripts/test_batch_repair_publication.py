@@ -213,6 +213,23 @@ def test_publication_refuses_undeclared_files_and_test_deletion() -> None:
         _validate(_result(patch=deletion, files=[test_path]))
 
 
+def test_publication_refuses_renaming_a_test_file_and_allows_editing_one() -> None:
+    test_path = "backend/tests/unit/test_example.py"
+    target_path = "backend/src/farna/test_moved.py"
+    pure_rename = f"diff --git a/{test_path} b/{target_path}\nsimilarity index 100%\nrename from {test_path}\nrename to {target_path}\n"
+    with pytest.raises(publication.RepairPublicationError, match="may not rename test file"):
+        _validate(_result(patch=pure_rename, files=[test_path, target_path]))
+    modified_rename = f"diff --git a/{test_path} b/{target_path}\nsimilarity index 80%\nrename from {test_path}\nrename to {target_path}\n--- a/{test_path}\n+++ b/{target_path}\n@@ -1,2 +1,2 @@\n-def test_example():\n-    assert True\n+def moved_helper():\n+    return True\n"
+    with pytest.raises(publication.RepairPublicationError, match="may not rename test file"):
+        _validate(_result(patch=modified_rename, files=[test_path, target_path]))
+    handcrafted_delete = f"diff --git a/{test_path} b/{test_path}\n--- a/{test_path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-def test_example():\n-    assert True\n"
+    with pytest.raises(publication.RepairPublicationError, match="may not delete test file"):
+        _validate(_result(patch=handcrafted_delete, files=[test_path]))
+    test_edit = f"diff --git a/{test_path} b/{test_path}\n--- a/{test_path}\n+++ b/{test_path}\n@@ -1 +1 @@\n-assert True\n+assert 1 == 1\n"
+    plan = _validate(_result(patch=test_edit, files=[test_path]))
+    assert plan["files"] == [test_path]
+
+
 def test_publication_refuses_empty_or_non_patch_result() -> None:
     with pytest.raises(publication.RepairPublicationError, match="repair output is not patch-only"):
         _validate(_result(outputMode="commit"))
@@ -324,6 +341,47 @@ def test_trusted_publication_applies_one_fix_commit_and_records_proof(tmp_path: 
     assert batch["repair_proof"]["published_by"] == "modulo-merge-bot"
     assert batch["reviewer_decision"] is None
     assert batch["repair_validation"] is None
+
+
+def test_publication_recovers_after_state_write_failure_without_duplicate_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, _remote, _base_sha, candidate = _repo_with_batch_branch(tmp_path)
+    branch = batch_state.batch_branch_name("batch-1")
+    real_write_state = publication.batch_state.write_state_to_git
+    attempts = {"count": 0}
+
+    def flaky_write_state(*args: Any, **kwargs: Any) -> str:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise publication.batch_state.BatchStateError("simulated state branch lease failure")
+        return real_write_state(*args, **kwargs)
+
+    monkeypatch.setattr(publication.batch_state, "write_state_to_git", flaky_write_state)
+    kwargs = _publication_kwargs(tmp_path, repo, candidate)
+    with pytest.raises(publication.batch_state.BatchStateError, match="simulated state branch lease failure"):
+        publication.publish_repair(**kwargs)
+    pushed_head = _git(repo, "ls-remote", "--heads", "origin", f"refs/heads/{branch}").split()[0]
+    assert pushed_head != candidate
+    pending_manifest, _ref = batch_state.fetch_state_from_git(repo, remote="origin", branch="merge-train-state")
+    pending_batch = pending_manifest["batches"]["batch-1"]
+    assert pending_batch["repair_commit"] is None
+    assert pending_batch["batch_head"] == candidate
+    # A retry with a different patch cannot adopt the already-pushed repair
+    # commit and must not create a duplicate commit.
+    other_patch = PATCH_TEXT.replace("value = 2", "value = 3")
+    with pytest.raises(publication.RepairPublicationError, match="remote batch branch"):
+        publication.publish_repair(**{**kwargs, "result": _result(candidate_sha=candidate, patch=other_patch)})
+    assert _git(repo, "ls-remote", "--heads", "origin", f"refs/heads/{branch}").split()[0] == pushed_head
+    # Retrying the same plan adopts the already-pushed repair commit.
+    result = publication.publish_repair(**kwargs)
+    assert result["repaired_head"] == pushed_head
+    assert result["repair_commit"] == pushed_head
+    assert _git(repo, "rev-list", "--count", f"{candidate}..{pushed_head}") == "1"
+    assert _git(repo, "ls-remote", "--heads", "origin", f"refs/heads/{branch}").split()[0] == pushed_head
+    manifest, _ref = batch_state.fetch_state_from_git(repo, remote="origin", branch="merge-train-state")
+    proof = manifest["batches"]["batch-1"]["repair_proof"]
+    assert proof["repaired_head"] == pushed_head
+    assert proof["candidate_sha"] == candidate
+    assert manifest["batches"]["batch-1"]["repair_commit"] == pushed_head
 
 
 def test_stale_or_forbidden_repair_leaves_branch_and_state_untouched(tmp_path: Path) -> None:

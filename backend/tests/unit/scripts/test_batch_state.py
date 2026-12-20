@@ -631,11 +631,55 @@ def test_parked_batch_holds_reservations_and_contradictory_landing_fails_closed(
     batch_state.mark_parked(state, "batch-1", reason="inconclusive failure")
     assert state["batches"]["batch-1"]["status"] == batch_state.BATCH_PARKED
     assert "reserved" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
+    assert batch_state.has_unresolved_batches(state) is True
     with pytest.raises(batch_state.BatchStateError):
         batch_state.reconcile_state(state, landed_commits={S1: LANDING})
     with pytest.raises(batch_state.BatchStateError):
         batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
     assert batch_state.mark_parked(state, "batch-1", reason="again")["changed"] is False
+
+
+def _all_parked_isolation() -> dict[str, Any]:
+    return {
+        "session_id": "iso-1",
+        "base_sha": BASE,
+        "batch_head": BATCH_HEAD,
+        "composition_fingerprint": "f" * 64,
+        "failing_files": ["backend/tests/unit/test_example.py"],
+        "attempts": [
+            {
+                "attempt_key": "split-1",
+                "subset": [101],
+                "outcome": "failed",
+                "tests": ["backend/tests/unit/test_example.py"],
+                "detail": "",
+            }
+        ],
+        "classification": "isolated_broken",
+        "member_outcomes": {"101": "broken", "102": "interaction"},
+        "reason": "isolated broken and interacting source revisions",
+    }
+
+
+def test_isolation_parked_batch_is_resolved_without_readmitting_parked_revisions() -> None:
+    state = _reserved_state()
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    transition = batch_state.record_batch_isolation(state, "batch-1", isolation=_all_parked_isolation())
+    assert transition["changed"] is True
+    batch = state["batches"]["batch-1"]
+    assert batch["status"] == batch_state.BATCH_PARKED
+    assert batch["isolation"] is not None
+    assert batch_state.has_unresolved_batches(state) is False
+    reconcile = batch_state.reconcile_state(state, landed_commits={}, live_batch_ids=[])
+    assert reconcile["parked"] == ["batch-1"]
+    assert reconcile["changed"] is False
+    assert batch_state.has_unresolved_batches(state) is False
+    assert "parked" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
+    assert batch_state.exclusion_reason(state, number=101) is not None
+    with pytest.raises(batch_state.BatchStateError, match="parked"):
+        batch_state.reserve_sources(state, "batch-2", base_sha=BASE, sources=[{"number": 101, "head_sha": S1}])
+    batch_state.reserve_sources(state, "batch-3", base_sha=BASE, sources=[{"number": 101, "head_sha": _sha("a")}])
+    assert state["batches"]["batch-3"]["status"] == batch_state.BATCH_ACTIVE
 
 
 # --- malformed / partial state fails closed ---------------------------------

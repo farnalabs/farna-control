@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from importlib.machinery import SourceFileLoader
@@ -564,6 +565,77 @@ def test_runner_rejects_plan_commands_outside_the_bounded_suites(tmp_path: Path)
     result = runner_module._run_plan(tmp_path, malicious_plan, repo_root=tmp_path, timeout=5)
     assert result["outcome"] == "indeterminate"
     assert "outside the bounded suites" in result["detail"]
+
+
+def _write_fake_farna(backend_root: Path, marker: str) -> Path:
+    package = backend_root / "src" / "farna"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").write_text(f"MARKER = {marker!r}\n", encoding="utf-8")
+    return backend_root
+
+
+def test_backend_pythonpath_prepends_composed_src_and_preserves_existing_entries(tmp_path: Path) -> None:
+    backend = tmp_path / "worktree" / "backend"
+    composed = str((backend / "src").resolve())
+    existing = os.pathsep.join(["", str(tmp_path / "other"), composed])
+    value = runner_module._backend_pythonpath(backend, existing)
+    assert value.split(os.pathsep) == [composed, str(tmp_path / "other")]
+
+
+def test_backend_targeted_plan_imports_composed_worktree_src_not_workspace_editable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo_root = tmp_path / "workspace"
+    worktree = tmp_path / "worktree"
+    wrong_backend = _write_fake_farna(repo_root / "backend", "main-checkout")
+    right_backend = _write_fake_farna(worktree / "backend", "composed-worktree")
+    (wrong_backend / ".venv").mkdir()
+    stale_site = tmp_path / "workspace-venv-site"
+    stale_site.mkdir()
+    stale_pth = stale_site / "stale_editable.pth"
+    stale_pth.write_text(str((wrong_backend / "src").resolve()) + "\n", encoding="utf-8")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    probe = "import site, sys; site.addsitedir(sys.argv[1]); import farna; print(farna.MARKER); raise SystemExit(0 if farna.MARKER == 'composed-worktree' else 1)"
+    fake_uv = bindir / "uv"
+    fake_uv.write_text(
+        f"""#!{sys.executable}
+import subprocess
+import sys
+
+probe = {probe!r}
+raise SystemExit(subprocess.run([sys.executable, "-S", "-c", probe, {str(stale_site)!r}]).returncode)
+""",
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.delenv("ISOLATION_BACKEND_ENV", raising=False)
+
+    env = runner_module._command_env("backend", right_backend, repo_root)
+    assert env["PYTHONPATH"].split(os.pathsep)[0] == str((right_backend / "src").resolve())
+
+    files = [FAILING_FILE]
+    argv = runner_module._expected_command_argv("backend", files)
+    assert argv is not None
+    plan = {"files": files, "commands": [{"cwd": "backend", "argv": argv}]}
+    result = runner_module._run_plan(worktree, plan, repo_root=repo_root, timeout=30)
+    assert result["outcome"] == "passed"
+
+    # Control: without the composed-src PYTHONPATH the simulated stale workspace
+    # editable install resolves farna from the main checkout, so the assertion
+    # above is not vacuous.
+    control_env = {key: value for key, value in env.items() if key != "PYTHONPATH"}
+    control = subprocess.run(  # noqa: S603 - fixed argv against the test interpreter
+        [sys.executable, "-S", "-c", probe, str(stale_site)],
+        cwd=str(right_backend),
+        env=control_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert control.returncode == 1
+    assert control.stdout.strip() == "main-checkout"
 
 
 def test_record_isolation_rejects_a_path_instead_of_reading_it(tmp_path: Path) -> None:

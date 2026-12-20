@@ -190,6 +190,11 @@ def test_review_and_revalidation_workflow_records_review_then_validates_exact_re
     workflow_run = on.get("workflow_run") or {}
     assert "Merge train: batch repair publication" in (workflow_run.get("workflows") or [])
     assert "completed" in (workflow_run.get("types") or [])
+    # A failed validation is revalidated on the same repaired head by
+    # dispatching this workflow with the exact repaired-head evidence.
+    dispatch_inputs = (on.get("workflow_dispatch") or {}).get("inputs") or {}
+    for name in ("batch_id", "repaired_head", "repair_commit", "composition_fingerprint", "reviewer", "reviewer_decision"):
+        assert name in dispatch_inputs, f"batch-repair-review.yml cannot revalidate without dispatch input {name!r}"
 
 
 def test_merge_queue_verifies_repair_evidence_before_transfer_and_promotion() -> None:

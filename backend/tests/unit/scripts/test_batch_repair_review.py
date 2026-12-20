@@ -477,6 +477,108 @@ def test_state_validation_success_cannot_carry_failed_jobs() -> None:
         )
 
 
+def test_failed_repair_validation_is_replaced_by_green_revalidation_of_the_same_head() -> None:
+    state = _published_state()
+    failure = batch_state.record_repair_validation(
+        state,
+        "batch-1",
+        head_sha=REPAIRED_HEAD,
+        repair_commit=REPAIRED_HEAD,
+        composition_fingerprint=COMPOSITION,
+        run_id="9001",
+        run_url="https://example.test/run/9001",
+        outcome="failure",
+        failed_jobs=["backend-unit"],
+        completed_at="2026-12-19T13:00:00Z",
+    )
+    assert failure["changed"] is True
+    failed_batch = state["batches"]["batch-1"]
+    assert failed_batch["repair_validation"]["outcome"] == "failure"
+    assert review.repair_validation_problems(failed_batch)
+    with pytest.raises(batch_state.BatchStateError, match="exact repaired head"):
+        batch_state.record_repair_validation(
+            state,
+            "batch-1",
+            head_sha=CANDIDATE_SHA,
+            repair_commit=REPAIRED_HEAD,
+            composition_fingerprint=COMPOSITION,
+            run_id="9002",
+            run_url="https://example.test/run/9002",
+            outcome="success",
+            failed_jobs=[],
+            completed_at="2026-12-19T13:05:00Z",
+        )
+    with pytest.raises(batch_state.BatchStateError, match="composition_fingerprint"):
+        batch_state.record_repair_validation(
+            state,
+            "batch-1",
+            head_sha=REPAIRED_HEAD,
+            repair_commit=REPAIRED_HEAD,
+            composition_fingerprint="9" * 64,
+            run_id="9003",
+            run_url="https://example.test/run/9003",
+            outcome="success",
+            failed_jobs=[],
+            completed_at="2026-12-19T13:10:00Z",
+        )
+    with pytest.raises(batch_state.BatchStateError, match="different repair validation"):
+        batch_state.record_repair_validation(
+            state,
+            "batch-1",
+            head_sha=REPAIRED_HEAD,
+            repair_commit=REPAIRED_HEAD,
+            composition_fingerprint=COMPOSITION,
+            run_id="9004",
+            run_url="https://example.test/run/9004",
+            outcome="failure",
+            failed_jobs=["frontend"],
+            completed_at="2026-12-19T13:15:00Z",
+        )
+    green = batch_state.record_repair_validation(
+        state,
+        "batch-1",
+        head_sha=REPAIRED_HEAD,
+        repair_commit=REPAIRED_HEAD,
+        composition_fingerprint=COMPOSITION,
+        run_id="9005",
+        run_url="https://example.test/run/9005",
+        outcome="success",
+        failed_jobs=[],
+        completed_at="2026-12-19T13:20:00Z",
+    )
+    assert green["changed"] is True
+    batch = state["batches"]["batch-1"]
+    assert batch["repair_validation"]["run_id"] == "9005"
+    assert batch["repair_validation"]["outcome"] == "success"
+    assert not review.repair_validation_problems(batch)
+    repeat = batch_state.record_repair_validation(
+        state,
+        "batch-1",
+        head_sha=REPAIRED_HEAD,
+        repair_commit=REPAIRED_HEAD,
+        composition_fingerprint=COMPOSITION,
+        run_id="9005",
+        run_url="https://example.test/run/9005",
+        outcome="success",
+        failed_jobs=[],
+        completed_at="2026-12-19T13:20:00Z",
+    )
+    assert repeat["changed"] is False
+    with pytest.raises(batch_state.BatchStateError, match="different repair validation"):
+        batch_state.record_repair_validation(
+            state,
+            "batch-1",
+            head_sha=REPAIRED_HEAD,
+            repair_commit=REPAIRED_HEAD,
+            composition_fingerprint=COMPOSITION,
+            run_id="9006",
+            run_url="https://example.test/run/9006",
+            outcome="failure",
+            failed_jobs=["backend-unit"],
+            completed_at="2026-12-19T13:25:00Z",
+        )
+
+
 # --- landing gate CLI ---------------------------------------------------------
 
 

@@ -2107,6 +2107,16 @@ def _record_repair_validation_impl(
     if existing is not None:
         if existing == validated:
             return {"changed": False, "batch_id": batch_id, "repair_validation": validated}
+        same_binding = all(existing[field] == validated[field] for field in ("batch_head", "head_sha", "repair_commit", "composition_fingerprint"))
+        # A flaky/infrastructure failure is not a verdict on the repaired head:
+        # allow a later green revalidation to replace it once, bound to the
+        # same repaired head, repair commit and composition fingerprint. A
+        # green run is never rewritten and a changed head/evidence is refused.
+        if same_binding and existing["outcome"] == "failure" and validated["outcome"] == "success":
+            batch["repair_validation"] = validated
+            return {"changed": True, "batch_id": batch_id, "repair_validation": validated}
+        if same_binding and existing["outcome"] == "success":
+            raise BatchStateError(f"batch {batch_id!r} already carries a different repair validation run; refusing to overwrite successful validation evidence")
         raise BatchStateError(f"batch {batch_id!r} already carries a different repair validation run; refusing to rewrite it")
     batch["repair_validation"] = validated
     return {"changed": True, "batch_id": batch_id, "repair_validation": validated}
@@ -2808,15 +2818,32 @@ def parked_revision_reason(manifest: Mapping[str, Any], *, number: int | None = 
     return None
 
 
-def has_unresolved_batches(manifest: Mapping[str, Any]) -> bool:
-    """True when the manifest holds any active or uncertain batch.
+def _batch_is_unresolved(batch: Mapping[str, Any]) -> bool:
+    """True when the batch still holds source reservations reconcile can resolve.
 
-    These are the batches reconcile can still resolve (mark landed, uncertain
-    or release after a confirmed abort); the eligibility gate forces the train
-    to run while any exist so reconciliation cannot be starved by the very
-    reservations it is meant to observe or release.
+    An isolation-parked batch is terminal for reconciliation: its sources are
+    parked (not reserved), and ``parked_revision_reason`` keeps the exact parked
+    revisions excluded from re-admission without forcing a train run every tick.
+    A generic parked batch (no isolation record) still holds its PR-number
+    reservations until a confirmed abort, so it stays unresolved.
     """
-    return any(batch["status"] in UNRESOLVED_BATCH_STATUSES for batch in manifest["batches"].values())
+    if batch["status"] not in UNRESOLVED_BATCH_STATUSES:
+        return False
+    return _holds_source_reservation(batch)
+
+
+def has_unresolved_batches(manifest: Mapping[str, Any]) -> bool:
+    """True when the manifest holds any batch holding live reservations.
+
+    These are the batches reconcile or a confirmed abort can still resolve
+    (mark landed, uncertain or release after a confirmed abort); the
+    eligibility gate forces the train to run while any exist so reconciliation
+    cannot be starved by the very reservations it is meant to observe or
+    release. An isolation-parked batch is excluded: it releases healthy
+    revisions and only parks exact revisions, which stay excluded by
+    ``parked_revision_reason`` without blocking every eligibility tick.
+    """
+    return any(_batch_is_unresolved(batch) for batch in manifest["batches"].values())
 
 
 def _artefact_exclusion_reason(
@@ -3143,7 +3170,6 @@ def apply_state_transition(
         result = operation(manifest)
         new_ref = ref
         if result.get("changed"):
-            save_manifest(state_path, manifest)
             new_ref = write_state_to_git(
                 root,
                 remote=remote,
@@ -3153,7 +3179,10 @@ def apply_state_transition(
                 expected_ref=ref,
                 message=message,
             )
-            write_state_ref(ref_path, new_ref)
+            # Persist the local mirror only after the remote state push
+            # succeeded: a failed push/lease must leave the local manifest and
+            # ref agreeing with the durable remote so a retry can recover.
+            _save_state_and_ref(state_path, ref_path, manifest, new_ref)
     return manifest, result, new_ref
 
 

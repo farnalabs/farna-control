@@ -16,6 +16,11 @@ name: "Merge train: repair review and revalidation"
 #   record-validation  records the validation run bound to that exact repaired
 #                      head in the durable manifest. Only a fully green run
 #                      bound to the repaired head satisfies the landing gate.
+#                      A failed run may be followed by a bounded revalidation
+#                      of the SAME repaired head (workflow_dispatch or re-run):
+#                      the durable state replaces the recorded failure with a
+#                      green run bound to the same head, repair commit and
+#                      composition fingerprint, while a changed head is refused.
 #
 # The workflow never approves a PR review and never merges.
 
