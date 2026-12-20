@@ -459,12 +459,42 @@ Controls runner-slot reservation for sandbox-agent dispatches (FAR-594 D8).
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `RUNNER_CAPACITY_GATE_ENABLED` | No | `false` | Enable the runner capacity gate. When ON, sandbox-agent dispatches reserve a runner slot through an atomic transaction. Tier-scoped default: when the org key is absent, the Docker-tier default gates Docker+Local dispatches only (E2B carries its own platform-side quota). |
+| `RUNNER_CAPACITY_GATE_ENABLED` | No | `false` | Enable the runner capacity gate. When ON, sandbox-agent dispatches reserve a runner slot through an atomic transaction. Tier-scoped default: when the org key is absent, the Docker-tier default gates Docker+Local dispatches only (E2B carries its own platform-side quota). When OFF (the default), an explicit `sandbox_concurrency_limit` still enforces on every tier and an absent key means NO gate (see the `sandbox_concurrency_limit` row below). |
 | `RUNNER_CAPACITY_LOCK_TIMEOUT_MS` | No | `2000` | Lock timeout in milliseconds for the runner capacity gate transaction. SQLSTATE 55P03 degrades to a retryable capacity denial. Min 100, max 30000. |
 | `RUNNER_MARKER_STALE_SECONDS` | No | `90000` | Stale threshold for runner dispatch markers (marker `written_at`, legacy tier-less fall back to `runs.updated_at`). Markers older than this are cleared by the reconciliation sweep. Min 3600, max 604800. |
 | `RUNNER_MARKER_SWEEP_LOCK_TIMEOUT_SECONDS` | No | `5` | Lock timeout in seconds for the runner marker sweep transaction. Min 1, max 30. |
 | `RUNNER_RECONCILER_DESTROY_ENABLED` | No | `false` | Enable the runner workspace orphan reconciler destroy path. When OFF (default), the reconciler runs in log-only soak mode and does not destroy orphaned workspace containers. |
 | `FARNA_CONTROL_RUNNER_MACHINE_ID` | No | `""` | Deployment-identity label for the runner workspace reconciler. When empty, falls back to the machine hostname. Used to scope container orphan sweeps to a single deployment. |
+
+**Observed runner concurrency on a native Linux install (FAR-3494).** The native
+install runs one `saq-runs` worker set in one process, with the org cap and the
+local runner limit both applying inside it:
+
+- **Org cap 2, two local MXC profiles, four concurrent `sandbox_agent` nodes:**
+  the live dispatch-marker population peaked at 2 and never exceeded 2, at most
+  2 real bundled MXC executor processes overlapped, all four runs completed once
+  each in their own workspace, both profiles were used, the two capacity-denied
+  attempts reset (`capacity.org`) and were recovered by the shipped
+  `dispatcher_reconcile` sweep, and no dispatch marker leaked after terminal or
+  after the reconciliation sweep.
+- **Org cap absent (explicit `null`, flag off):** the org gate is OFF - all four
+  runs held live dispatch markers at once (peak 4). Real execution is still
+  bounded by the local provider's process-wide semaphore:
+  `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2) shared by every local
+  provider instance on the event loop, so at most 2 MXC executions overlapped.
+- **Docker runner on the native install:** the launcher discovered the local
+  Docker engine at boot and set `FARNA_CONTROL_DOCKER_HOST`; the seeded Bundled
+  Runner (Docker) profile dispatched a `sandbox_agent` node (container create,
+  start and in-container exec recorded by the engine, container torn down after
+  the run). One local MXC node and one Docker node ran concurrently under the
+  same org cap 2, and under cap 1 the mixed pair serialised - the shared cap
+  counts both `local` and `runner_docker` dispatches.
+- **Reconciler sweep:** the installed `saq-system` worker's 60-second
+  `dispatcher_reconcile` cron cleared a seeded stale terminal dispatch marker on
+  the native install without an operator action.
+
+The proof runs in `.github/workflows/native-runner-matrix.yml` against a bundle
+built from the current ref.
 
 ---
 
@@ -541,7 +571,7 @@ Rate limiting uses Redis sliding window (ZADD + ZREMRANGEBYSCORE). Falls back to
 | `FARNA_CONTROL_KUBERNETES_ENABLED` | For Kubernetes | – | Registers the `kubernetes`/`k8s` runtime provider when set to any value except an explicit negative (`0`, `false`, `no`, `off`); unset/falsy leaves it unregistered. In-cluster auth is used when `KUBERNETES_SERVICE_HOST` is set, otherwise the standard kubeconfig chain (`KUBECONFIG` / default path). |
 | `FARNA_CONTROL_KUBERNETES_NAMESPACE` | No | `modulo` | Namespace the provider creates workspace pods in. |
 | `FARNA_CONTROL_KUBERNETES_SERVICE_ACCOUNT` | No | `default` | ServiceAccount the workspace pods run under. |
-| `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` | No | `2` | Max concurrent local agents (LocalRuntimeProvider) |
+| `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` | No | `2` | Max concurrent local sandbox executions (LocalRuntimeProvider). The bound is a process-wide `asyncio.Semaphore` on the event loop, shared by every local provider instance that dispatch constructs (each dispatch builds its own provider), so it limits the worker process as a whole - not one dispatch. Every local command runs through the OS sandbox (MXC); there is no unsandboxed fallback. |
 | `E2B_SANDBOX_USD_PER_HOUR` | No | `0.13` | Hourly USD rate for an E2B sandbox, used to estimate per-run agent runtime cost from wall-clock time; default reflects the opencode template (2 vCPU / 2 GiB) rate; set to your E2B sandbox rate. |
 | `RUN_API_KEY_DEFAULT_TTL_SECONDS` | No | `900` | Per-run agent runtime API key TTL floor (min 300, max 86400) |
 | `SANDBOX_PROVISIONING_TIMEOUT_SECONDS` | No | `90` | Timeout for sandbox workspace provisioning (min 15, max 600) |
@@ -665,7 +695,7 @@ via the admin API. Unknown/absent keys default to safe values.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `sandbox_concurrency_limit` | `int` (0–100) or `null` | `4` when the key is absent | Max concurrently `running` sandbox-agent runs for the org across all pipelines. An absent key resolves to the Docker-tier default of `4`, not unlimited; only an explicit `null` means unlimited. `0` is meaningful (deny-all), so the clamp range is `[0, 100]`. Runs beyond the cap stay `pending` with `error_code='org_capacity_limited'` and are retried by the background accelerator. Managed via `GET`/`PUT /api/v1/admin/org/sandbox-concurrency`. |
+| `sandbox_concurrency_limit` | `int` (0–100) or `null` | absent (no gate) while `RUNNER_CAPACITY_GATE_ENABLED=false`; `4` when the key is absent and the flag is on | Max concurrently `running` sandbox-agent runs for the org across all pipelines. An explicit integer gates every provider tier (`runner_docker`, `local`, `kubernetes`, `e2b`) whether the flag is on or off; `0` is meaningful (deny-all), so the clamp range is `[0, 100]`. An explicit `null` means no gate. With the default flag OFF an ABSENT key also means NO gate; with the flag ON an absent key resolves to the Docker-tier default of `4` (host-resource providers only). Dispatches over the cap are denied at the dispatch gate with the retryable `capacity.org` failure, the run resets to `pending` and the shipped `dispatcher_reconcile` sweep re-dispatches it when a slot frees. Managed via `GET`/`PUT /api/v1/admin/org/sandbox-concurrency`. |
 | `run_concurrency_limit` | `int` (1–100) or `null` | `null` (unlimited) | Max concurrently executing/claimed runs for the org across ALL pipelines (sandbox-agent and otherwise). Runs dispatched while the org is at this cap are deferred back to `pending` with `error_code='org_capacity_limited'` and retried by the background accelerator. Independent of `sandbox_concurrency_limit` – both are org-wide caps, and both produce the same `org_capacity_limited` marker on deferred runs. Managed via `GET`/`PUT /api/v1/admin/org/run-concurrency`. |
 | `work_item_agent_minting_enabled` | `bool` | `false` (fail-closed) | Allow agent-sourced work-item refs to mint journey rows at run finalize. When off, agent refs are only confirmed against existing journey rows and never mint; a missing row is counted as a suppressed mint. When on, a missing row mints with `provenance='agent'` while the per-org budget (`FARNA_CONTROL_AGENT_MINT_BUDGET_LIMIT` / `FARNA_CONTROL_AGENT_MINT_BUDGET_WINDOW_MINUTES`) allows it. Any read error resolves to off. Managed via `GET`/`PUT /api/v1/admin/org/work-item-agent-minting`. |
 | `hitl_review_window_seconds` | `int` (60–604800) or `null` | `null` (instance default) | Org default HITL review window: how long a fired review may sit unclaimed/undecided before the run is terminalized `cancelled` / `hitl_review_expired`. A pipeline-level `hitl_review_window_seconds` wins over this; `null` clears the key and inherits the instance default. The terminalizer itself has no per-org opt-out and no "0 = disabled". Managed via `GET`/`PUT /api/v1/admin/org/hitl-review-window`, where an omitted field is a 422 and only an explicit `null` clears the org default |
