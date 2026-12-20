@@ -50,7 +50,8 @@ from farna.db.crud.daily_run_count import org_level_predicate
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.organisation import Organisation
 from farna.db.models.run import Run
-from farna.lifecycle import TERMINAL_STATUS_SQL, TERMINAL_STATUSES
+from farna.lifecycle import TERMINAL_STATUSES
+from farna.vocab_compat import STORAGE_TERMINAL_STATUS_SQL
 
 _log = logging.getLogger(__name__)
 
@@ -87,7 +88,7 @@ _ORG_STATEMENT_TIMEOUT_MS = 5000
 _explain_checked = False
 
 _SAMPLE_QUERY_EXPLAIN_TEMPLATE = (
-    "SELECT id, total_cost_usd, cost_breakdown, started_at, ledger_written, ledger_refused_at FROM runs WHERE organisation_id = :org_id AND status IN (" + TERMINAL_STATUS_SQL + ") AND cost_breakdown IS NOT NULL ORDER BY started_at DESC LIMIT 50"  # nosec B608  # noqa: S608 - interpolates the lifecycle's own status literals only (never caller data)
+    "SELECT id, total_cost_usd, cost_breakdown, started_at, ledger_written, ledger_refused_at FROM runs WHERE organisation_id = :org_id AND status IN (" + STORAGE_TERMINAL_STATUS_SQL + ") AND cost_breakdown IS NOT NULL ORDER BY started_at DESC LIMIT 50"  # nosec B608  # noqa: S608 - interpolates the lifecycle's own status literals only (never caller data)
 )
 
 
@@ -366,7 +367,7 @@ async def _probe_org(session_factory: Callable[[], Any], org_id: uuid.UUID) -> N
             try:
                 outcome = _evaluate_run(run)
             except Exception:
-                _log.warning("cost_probe.run_eval_failed", extra={"run_id": str(getattr(run, "id", "?"))})
+                _log.warning("cost_probe.run_check_failed", extra={"run_id": str(getattr(run, "id", "?"))})
                 continue
             if outcome == "clamped":
                 clamped_skips += 1

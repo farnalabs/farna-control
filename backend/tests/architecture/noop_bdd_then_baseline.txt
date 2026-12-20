@@ -81,10 +81,10 @@ bdd/steps/test_assistant.py:the oldest messages are pruned
 bdd/steps/test_assistant.py:the sessions are ordered by updated_at descending
 bdd/steps/test_assistant.py:the system prompt is always preserved
 bdd/steps/test_conditional_hitl.py:execution continues to the next node
-bdd/steps/test_conditional_hitl.py:the gate does not re-run evals
+bdd/steps/test_conditional_hitl.py:the gate does not re-run checks
 bdd/steps/test_conditional_hitl.py:the run routes to "{target}"
 bdd/steps/test_conditional_hitl.py:the run transitions to "awaiting_human"
-bdd/steps/test_conditional_hitl.py:the run transitions to "eval_failed"
+bdd/steps/test_conditional_hitl.py:the run transitions to "check_failed"
 bdd/steps/test_cron_triggers.py:a TriggerEvent is created with result "{result}"
 bdd/steps/test_cron_triggers.py:a TriggerEvent is created with type "{etype}"
 bdd/steps/test_cron_triggers.py:the TriggerEvent references the created run

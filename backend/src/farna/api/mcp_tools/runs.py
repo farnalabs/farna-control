@@ -1,4 +1,4 @@
-"""Run listing, triggering, status, output, evals and cancellation MCP tools.
+"""Run listing, triggering, status, output, checks and cancellation MCP tools.
 
 Also carries the ``modulo://pipelines/{pipeline_id}/runs`` and
 ``modulo://runs/{run_id}`` resources.
@@ -46,7 +46,7 @@ from farna.api.mcp_server import (
     _quantize_mcp_cost_rollup,
     _resource_node_scope_error,
     _sanitize_cost_breakdown,
-    _serialize_run_evals,
+    _serialize_run_checks,
     _team_scope_error,
     _team_scope_error_str,
     _tool_auth_error,
@@ -768,27 +768,27 @@ async def _get_run_output_impl(run_id: str, node_id: str) -> dict[str, Any]:
 
 
 @mcp.tool(
-    description="Get eval results for a given run. Returns structured eval outcomes including pass/fail status, scores, and detailed feedback.",
+    description="Get check results for a given run. Returns structured check outcomes including pass/fail status, scores, and detailed feedback.",
 )
 @_RETRY_DB
-async def get_run_evals(run_id: str) -> dict[str, Any]:
+async def get_run_checks(run_id: str) -> dict[str, Any]:
     try:
-        return await _get_run_evals_impl(run_id)
+        return await _get_run_checks_impl(run_id)
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
     except ProgrammingError:
-        _log.exception("get_run_evals failed")
+        _log.exception("get_run_checks failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
     except Exception as exc:
-        _log.exception("get_run_evals failed")
-        return _tool_exception_error("Failed to get run evals", exc, "mcp.get_run_evals")
+        _log.exception("get_run_checks failed")
+        return _tool_exception_error("Failed to get run checks", exc, "mcp.get_run_checks")
 
 
-async def _get_run_evals_impl(run_id: str) -> dict[str, Any]:
+async def _get_run_checks_impl(run_id: str) -> dict[str, Any]:
     if not await validate_current_auth():
         return _tool_auth_error(_MSG_TOKEN_REVOKED)
-    _check_agent_tool_scope("get_run_evals")
-    from farna.db.crud.eval_run import get_run_evals as db_get_run_evals
+    _check_agent_tool_scope("get_run_checks")
+    from farna.db.crud.check_run import get_run_checks as db_get_run_checks
 
     org_id = _ctx_org_id_val()
     rid, rid_err = _parse_uuid_param(run_id, "run_id")
@@ -802,17 +802,17 @@ async def _get_run_evals_impl(run_id: str) -> dict[str, Any]:
             return {"error": "run_not_found", "run_id": run_id}
         if _team_scoped_key_mismatch(await _run_owner_team_id(s, run)):
             return _team_scope_error("run", run_id)
-        evals = await db_get_run_evals(s, rid)
+        checks = await db_get_run_checks(s, rid)
 
     return {
         "run_id": run_id,
         "status": run.status,
-        "evals": _serialize_run_evals(evals),
-        "eval_count": len(evals),
+        "checks": _serialize_run_checks(checks),
+        "check_count": len(checks),
     }
 
 
-# Mirrors the REST ``max_length=255`` on the eval-definition name field so an
+# Mirrors the REST ``max_length=255`` on the check-definition name field so an
 # oversized MCP-supplied name surfaces as ``invalid_name`` rather than a generic
 # constraint conflict.
 
@@ -1025,7 +1025,7 @@ async def resource_run(run_id: str) -> str:
 # `mcp_server`, which re-exports THIS module's original through PEP 562.
 _cancel_run_impl = patchable_local("_cancel_run_impl", _cancel_run_impl)
 _create_manual_run = patchable_local("_create_manual_run", _create_manual_run)
-_get_run_evals_impl = patchable_local("_get_run_evals_impl", _get_run_evals_impl)
+_get_run_checks_impl = patchable_local("_get_run_checks_impl", _get_run_checks_impl)
 _get_run_output_impl = patchable_local("_get_run_output_impl", _get_run_output_impl)
 _list_runs_impl = patchable_local("_list_runs_impl", _list_runs_impl)
 _load_run_for_status = patchable_local("_load_run_for_status", _load_run_for_status)

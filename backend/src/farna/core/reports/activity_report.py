@@ -55,9 +55,9 @@ _SUPPORTED_FORMATS: frozenset[str] = frozenset({"json", "csv"})
 _DEFAULT_PERIOD_DAYS = 7
 _MAX_PERIOD_DAYS = 366
 _FAILED_STATUSES: frozenset[str] = frozenset({"failed", "stalled", "compensation_failed"})
-#: Statuses that mean a guardrail/eval gate (the policy in force) stopped or
+#: Statuses that mean a guardrail/check gate (the policy in force) stopped or
 #: escalated the work rather than the agent failing on its own.
-_POLICY_STOP_STATUSES: frozenset[str] = frozenset({"eval_failed"})
+_POLICY_STOP_STATUSES: frozenset[str] = frozenset({"check_failed"})
 
 
 class ProvenanceError(ValueError):
@@ -383,7 +383,7 @@ def build_activity_report(
         "runs_failed": make_fact(len(failures), PROVENANCE_DERIVED, "runs with a failed-family terminal status"),
         "changes_made": make_fact(len(changed), PROVENANCE_DERIVED, "runs classified delivered"),
         "changes_refused": make_fact(len(refusals), PROVENANCE_DERIVED, "runs whose classification verdict is excluded"),
-        "policy_stops": make_fact(len(policy_stops), PROVENANCE_DERIVED, "runs stopped by a guardrail/eval gate"),
+        "policy_stops": make_fact(len(policy_stops), PROVENANCE_DERIVED, "runs stopped by a guardrail/check gate"),
         "escalations": make_fact(len(escalations), PROVENANCE_DERIVED, "runs whose autonomy gate outcome was fired to a human"),
         "approvals": make_fact(len(approval_rows), PROVENANCE_DERIVED, "human HITL decisions recorded in the period"),
     }

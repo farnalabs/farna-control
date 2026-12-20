@@ -16,7 +16,7 @@ This gate is the background counterpart of that ratchet, built the same way
   ``CronJob(...)`` list, the ``_boot_seed("<name>")`` calls in ``api/main.py``,
   the ``reconcile_*`` / ``*_sweep`` / ``*_cleanup`` / ``seed_*`` functions
   declared under ``src/farna/core``, and (FAR-1574) every public function that
-  builds a ``SuiteRun`` row, are read from the source, so a NEW background path
+  builds a ``CheckSuiteRun`` row, are read from the source, so a NEW background path
   fails the gate until someone classifies it.
 * **Classify explicitly** — ``audited`` (with the file + literal marker that
   proves the append is wired), ``exempt`` (from a fixed, documented reason
@@ -46,8 +46,8 @@ Documented limitations
   by the coroutine they run, so renaming the coroutine does not break the gate
   but renaming the label does (deliberate: the label is the operator-visible
   boot summary name).
-* The SuiteRun-creation scan (FAR-1574) starts from ``build_suite_run`` — the
-  single statement that INSERTs a ``suite_runs`` row — and walks outward over
+* The CheckSuiteRun-creation scan (FAR-1574) starts from ``build_suite_run`` — the
+  single statement that INSERTs a ``check_suite_runs`` row — and walks outward over
   PUBLIC module-level callers until it stops, so an API route or CLI command
   that wires an existing entry point is caught too. Private helpers
   (``_build_suite_run_or_skip``) are covered by their registered public caller,
@@ -72,8 +72,8 @@ API_MAIN_PATH = BACKEND_DIR / "src" / "farna" / "api" / "main.py"
 #: Mechanical pattern for the reconciler / seeder half of the enumeration.
 _RECONCILER_NAME = re.compile(r"^(reconcile_|seed_)|(_sweep|_reconcile|_cleanup)$")
 
-#: ``build_suite_run`` is the single statement that INSERTs a ``suite_runs``
-#: row (FAR-1574) — every caller of it is a SuiteRun-creation entry point,
+#: ``build_suite_run`` is the single statement that INSERTs a ``check_suite_runs``
+#: row (FAR-1574) — every caller of it is a CheckSuiteRun-creation entry point,
 #: whichever surface it hangs off (SAQ, cron, REST route, CLI).
 _SUITE_RUN_BUILDER = "build_suite_run"
 
@@ -166,7 +166,7 @@ INVENTORY: dict[str, PathRecord] = {
     "resume_run": _audited(_EXECUTOR),
     "execute_suite_run": _audited(
         # FAR-1561: the SAQ job records the start + terminal outcome of the
-        # SuiteRun it just committed (post-commit, re-selected state guard).
+        # CheckSuiteRun it just committed (post-commit, re-selected state guard).
         ("src/farna/core/saq_worker.py", 'event_type="suite_run_started"'),
         ("src/farna/core/saq_worker.py", 'event_type="suite_run_completed"'),
     ),
@@ -179,7 +179,7 @@ INVENTORY: dict[str, PathRecord] = {
         ("src/farna/core/saq_worker.py", 'event_type="suite_run_created"'),
     ),
     "fire_report_trigger": _exempt("trigger_bookkeeping"),
-    # --- SuiteRun-creation entry points (public build_suite_run callers) --
+    # --- CheckSuiteRun-creation entry points (public build_suite_run callers) --
     # FAR-1574: the SAQ seam above is the only path that actually runs. The
     # caller scan below still enumerates every PUBLIC function that reaches
     # ``build_suite_run``, so a future cron/REST/CLI caller cannot land
@@ -270,7 +270,7 @@ INVENTORY: dict[str, PathRecord] = {
     # created/cloned pipeline, inside the creating request's transaction
     # (``db.crud.pipeline.create_pipeline`` / ``_clone_pipeline_config``). It is
     # not a request-less background path: it runs with the creating principal
-    # in scope and writes no separate SYSTEM event — the org-owned ``Eval``
+    # in scope and writes no separate SYSTEM event — the org-owned ``Check``
     # guardrail rows are part of the enclosing creation action, recorded by the
     # request-surface audit (``pipeline_created`` on create, ``pipeline_cloned``
     # on clone).
@@ -363,9 +363,9 @@ def _public_function_calls(source: str, filename: str = "<unknown>") -> dict[str
 
 
 def _suite_run_entry_point_names(*, sources: list[Path] | None = None) -> set[str]:
-    """Public module-level functions that create a ``SuiteRun`` (FAR-1574).
+    """Public module-level functions that create a ``CheckSuiteRun`` (FAR-1574).
 
-    ``build_suite_run`` is the single statement that INSERTs a ``suite_runs``
+    ``build_suite_run`` is the single statement that INSERTs a ``check_suite_runs``
     row, so it seeds the frontier; the walk then expands over PUBLIC callers
     until the frontier stops growing. That second hop is what makes the gate
     honest about surfaces: wiring an existing entry point into a new cron job,
@@ -456,7 +456,7 @@ def test_enumeration_finds_the_expected_registration_sites() -> None:
 
 
 def test_suite_run_caller_scan_flags_a_future_public_caller(tmp_path: Path) -> None:
-    """Guard the SuiteRun-creation scan itself (FAR-1574, kept by FAR-1561).
+    """Guard the CheckSuiteRun-creation scan itself (FAR-1574, kept by FAR-1561).
 
     Since ``run_scheduled_suite`` was deleted as dead code the production scan
     legitimately returns NOTHING — a vacuous result the old

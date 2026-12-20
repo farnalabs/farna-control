@@ -40,8 +40,8 @@
 {"constant": "_AGENT_SOURCE", "modules": ["core/lifecycle_map/reconcile.py", "db/crud/run.py"], "value": "agent"}
 {"constant": "_ALGORITHM", "modules": ["auth/jwt.py", "auth/oauth.py"], "value": "HS256"}
 {"constant": "_CODE_AUDIT_MANAGE", "modules": ["api/routes/admin_system_audit.py", "api/routes/audit.py"], "value": "audit.manage"}
+{"constant": "_CODE_CHECK_DEFINITION_CREATE", "modules": ["api/routes/checks.py", "api/routes/guardrail_config.py"], "value": "check.definition.create"}
 {"constant": "_CODE_COST_MANAGE", "modules": ["api/mcp_server.py", "api/routes/cost_components.py", "api/routes/costs.py", "api/routes/pipelines.py"], "value": "cost.manage"}
-{"constant": "_CODE_EVAL_DEFINITION_CREATE", "modules": ["api/routes/evals.py", "api/routes/guardrail_config.py"], "value": "eval.definition.create"}
 {"constant": "_CODE_GUARDRAIL_MANAGE", "modules": ["api/routes/guardrail_config.py", "api/routes/pipelines.py"], "value": "guardrail.manage"}
 {"constant": "_CODE_NOTIFICATIONS_ENDPOINT_TABLE_MISSING", "modules": ["api/routes/admin_notifications.py", "api/routes/notifications.py"], "value": "notifications.endpoint_table_missing"}
 {"constant": "_DEFAULT_IMAGE", "modules": ["core/runtime_provider/docker.py", "core/runtime_provider/k8s.py"], "value": "python:3.13-slim"}
@@ -68,7 +68,7 @@
 {"constant": "_SQL_SET_STATEMENT_TIMEOUT", "modules": ["core/analytics/guardrails.py", "core/analytics/service.py", "db/crud/run_retention.py"], "value": "SELECT set_config('statement_timeout', :ms, true)"}
 {"constant": "_SQL_SET_TIMEZONE_UTC", "modules": ["core/analytics/guardrails.py", "core/analytics/maintenance.py", "core/analytics/service.py"], "value": "SELECT set_config('timezone', 'UTC', true)"}
 {"constant": "_TENANT_COLUMN", "modules": ["db/repositories/generic.py", "db/rls.py"], "value": "organisation_id"}
-{"constant": "_VISIBILITY_PATTERN", "modules": ["api/routes/evals.py", "api/routes/library.py"], "value": "^(org|team)$"}
+{"constant": "_VISIBILITY_PATTERN", "modules": ["api/routes/checks.py", "api/routes/library.py"], "value": "^(org|team)$"}
 {"detail": "Cron expression is required", "modules": ["api/mcp_tools/triggers.py", "api/routes/triggers.py"]}
 {"detail": "expires_at must be in the future", "modules": ["api/mcp_tools/secrets_api_keys.py", "api/routes/api_keys.py", "api/routes/service_accounts.py"]}
 {"detail": "owner_team_id is required when visibility is 'team'", "modules": ["api/routes/pipelines.py", "api/team_scope.py"]}

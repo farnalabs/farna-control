@@ -1,15 +1,15 @@
-"""detect_regressions default vs SuiteRun grouping path (FAR-376 Phase 3).
+"""detect_regressions default vs CheckSuiteRun grouping path (FAR-376 Phase 3).
 
 Two branches are asserted:
 
-* the default ``group_by="eval_id"`` path is **byte-identical** to the SQL the
+* the default ``group_by="check_id"`` path is **byte-identical** to the SQL the
   default call site executes — we capture the executed statement's SQL string
   and verify it matches the default-path statement verbatim (including the
   ``CAST(:pipeline_id AS uuid)`` parameter-type pin that keeps asyncpg from
   raising ``AmbiguousParameterError`` on the unfiltered arm), so existing call
   sites ``detect_regressions(session, org_id, days=7, ...)`` are untouched;
-* the SuiteRun path (``group_by="suite_id"``) compares an explicit current run
-  against an explicit baseline run grouped per ``eval_id`` WITHOUT touching the
+* the CheckSuiteRun path (``group_by="suite_id"``) compares an explicit current run
+  against an explicit baseline run grouped per ``check_id`` WITHOUT touching the
   default branch.
 
 These tests use a mocked ``AsyncSession.execute`` so the SQL a call produces can
@@ -23,12 +23,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from farna.core.eval_engine.regression import detect_regressions
+from farna.core.check_engine.regression import detect_regressions
 
 _EXPECTED_LEGACY_SQL = """
             SELECT
-                er.eval_id,
-                MAX(ed.name)          AS eval_name,
+                er.check_id,
+                MAX(ed.name)          AS check_name,
                 SUM(CASE WHEN er.evaluated_at >= :recent_start THEN 1 ELSE 0 END)
                                        AS recent_total,
                 SUM(CASE WHEN er.evaluated_at >= :recent_start AND er.passed THEN 1 ELSE 0 END)
@@ -40,15 +40,15 @@ _EXPECTED_LEGACY_SQL = """
                 ARRAY_AGG(er.run_id) FILTER (
                     WHERE er.evaluated_at >= :recent_start AND NOT er.passed
                 )                      AS affected_run_ids
-            FROM eval_results er
-            JOIN evals ed ON ed.id = er.eval_id
+            FROM check_results er
+            JOIN checks ed ON ed.id = er.check_id
             JOIN runs r ON r.id = er.run_id
             WHERE er.organisation_id = :org_id
               AND ed.organisation_id = :org_id
-              AND ed.eval_type != 'guardrail'
+              AND ed.check_type != 'guardrail'
               AND er.evaluated_at >= :baseline_start
               AND (CAST(:pipeline_id AS uuid) IS NULL OR r.pipeline_id = CAST(:pipeline_id AS uuid))
-            GROUP BY er.eval_id
+            GROUP BY er.check_id
         """
 
 
@@ -62,8 +62,8 @@ class _FakeScalarResult:
 
 def _row(**kw: Any) -> SimpleNamespace:
     defaults = {
-        "eval_id": uuid.uuid4(),
-        "eval_name": "eval",
+        "check_id": uuid.uuid4(),
+        "check_name": "check",
         "recent_total": 10,
         "recent_passed": 10,
         "affected_run_ids": [],
@@ -71,7 +71,7 @@ def _row(**kw: Any) -> SimpleNamespace:
         "current_passed": 10,
         "baseline_total": 10,
         "baseline_passed": 10,
-        "eval_type": "regex",
+        "check_type": "regex",
     }
     defaults.update(kw)
     return SimpleNamespace(**defaults)
@@ -92,7 +92,7 @@ def _captured_sql(tool_call: Any) -> str:
 # --------------------------------------------------------------------------- #
 # Default path — byte-identical SQL                                           #
 # --------------------------------------------------------------------------- #
-async def test_default_group_by_eval_id_sql_is_byte_identical() -> None:
+async def test_default_group_by_check_id_sql_is_byte_identical() -> None:
     """The default call site produces the CAST-pinned SQL string verbatim."""
     session = await _make_session(rows=[])
     await detect_regressions(session, uuid.uuid4(), days=7)
@@ -139,10 +139,10 @@ async def test_default_path_ignores_guardrail_and_insufficient_data() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# SuiteRun grouping path                                                      #
+# CheckSuiteRun grouping path                                                      #
 # --------------------------------------------------------------------------- #
 async def test_grouped_path_uses_suite_run_ids_and_computes_drop() -> None:
-    session = await _make_session(rows=[_row(current_total=10, current_passed=2, baseline_total=10, baseline_passed=9, eval_type="regex")])
+    session = await _make_session(rows=[_row(current_total=10, current_passed=2, baseline_total=10, baseline_passed=9, check_type="regex")])
     cur = uuid.uuid4()
     base = uuid.uuid4()
     alerts = await detect_regressions(
@@ -209,10 +209,10 @@ async def test_grouped_path_no_current_run_returns_empty() -> None:
     assert alerts == []
 
 
-async def test_grouped_path_scoped_by_eval_type() -> None:
-    # Mixed eval types partition — a regex regression must not be diluted by an
+async def test_grouped_path_scoped_by_check_type() -> None:
+    # Mixed check types partition — a regex regression must not be diluted by an
     # model_judge pass. Restricting to regex isolates the alert.
-    session = await _make_session(rows=[_row(eval_type="regex", current_total=5, current_passed=1, baseline_total=5, baseline_passed=5)])
+    session = await _make_session(rows=[_row(check_type="regex", current_total=5, current_passed=1, baseline_total=5, baseline_passed=5)])
     alerts = await detect_regressions(
         session,
         uuid.uuid4(),
@@ -220,8 +220,8 @@ async def test_grouped_path_scoped_by_eval_type() -> None:
         group_by="suite_id",
         current_run_ids=[uuid.uuid4()],
         baseline_run_ids=[uuid.uuid4()],
-        eval_type="regex",
+        check_type="regex",
     )
     captured = _captured_sql(session.execute)
-    assert "eval_type" in captured
+    assert "check_type" in captured
     assert len(alerts) == 1

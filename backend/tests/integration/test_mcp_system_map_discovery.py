@@ -26,7 +26,7 @@ from farna.api.mcp_server import (
     discover_system_map,
 )
 from farna.settings import Settings
-from tests.integration.test_system_maps_ai_discovery import _insert_backend, _insert_eval
+from tests.integration.test_system_maps_ai_discovery import _insert_backend, _insert_check
 
 pytestmark = pytest.mark.integration
 
@@ -86,7 +86,7 @@ async def test_mcp_wrapper_runs_against_real_postgres_and_never_publishes(
 
 
 @pytest.mark.asyncio
-async def test_mcp_rejects_foreign_and_inactive_backend_and_unauthorised_eval(
+async def test_mcp_rejects_foreign_and_inactive_backend_and_unauthorised_check(
     mcp_discovery_context: None,
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
@@ -106,18 +106,18 @@ async def test_mcp_rejects_foreign_and_inactive_backend_and_unauthorised_eval(
     foreign = await _insert_backend(db_engine, org_id=foreign_org, account_id=test_user, fixtures={})
     assert (await discover_system_map(model_backend_id=foreign))["error"] == "model_backend_unauthorised"
 
-    eval_id = await _insert_eval(db_engine, org_id=test_org, account_id=test_user, pipeline_id=test_pipeline)
+    check_id = await _insert_check(db_engine, org_id=test_org, account_id=test_user, pipeline_id=test_pipeline)
     _ctx_role.set("viewer")
-    eval_result = await discover_system_map(model_backend_id=inactive, eval_definition_id=eval_id)
-    assert eval_result["error"] == "insufficient_scope"
+    check_result = await discover_system_map(model_backend_id=inactive, check_definition_id=check_id)
+    assert check_result["error"] == "insufficient_scope"
 
 
 @pytest.mark.parametrize("verdict", ["fail", "error"])
-def test_mcp_eval_gate_error_is_safe(verdict: str) -> None:
+def test_mcp_check_gate_error_is_safe(verdict: str) -> None:
     error = StarletteHTTPException(
         status_code=422,
         detail={
-            "code": "eval_gate_failed",
+            "code": "check_gate_failed",
             "message": "AI-assisted discovery did not pass its evaluation gate",
             "verdict": verdict,
             "prompt": "secret prompt",
@@ -126,7 +126,7 @@ def test_mcp_eval_gate_error_is_safe(verdict: str) -> None:
     )
     payload = _system_maps_http_error_payload(error)
     assert payload == {
-        "error": "eval_gate_failed",
+        "error": "check_gate_failed",
         "detail": "AI-assisted discovery did not pass its evaluation gate",
         "verdict": verdict,
     }

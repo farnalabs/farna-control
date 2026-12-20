@@ -228,14 +228,14 @@ class TestLoadRunBlobs:
             assert await _load_run_blobs(session, run, org_id=uuid.uuid4()) is None
 
 
-class TestBatchLoadEvalResults:
+class TestBatchLoadCheckResults:
     async def test_empty_run_ids(self) -> None:
-        assert not await vb._batch_load_eval_results(make_session_mock(), [])
+        assert not await vb._batch_load_check_results(make_session_mock(), [])
 
     async def test_loads_results(self) -> None:
         er = MagicMock()
         er.run_id = uuid.uuid4()
-        er.eval_id = uuid.uuid4()
+        er.check_id = uuid.uuid4()
         er.node_id = uuid.uuid4()
         er.passed = True
         er.score = 0.9
@@ -244,14 +244,14 @@ class TestBatchLoadEvalResults:
         result.scalars.return_value.all.return_value = [er]
         session = make_session_mock()
         session.execute.return_value = result
-        out = await vb._batch_load_eval_results(session, [er.run_id])
-        assert out[er.run_id][0]["eval_id"] == str(er.eval_id)
+        out = await vb._batch_load_check_results(session, [er.run_id])
+        assert out[er.run_id][0]["check_id"] == str(er.check_id)
         assert out[er.run_id][0]["passed"] is True
 
 
-class TestBatchLoadEvalStats:
+class TestBatchLoadCheckStats:
     async def test_empty_run_ids(self) -> None:
-        assert not await vb._batch_load_eval_stats(make_session_mock(), [])
+        assert not await vb._batch_load_check_stats(make_session_mock(), [])
 
     async def test_loads_stats(self) -> None:
         rid = uuid.uuid4()
@@ -259,7 +259,7 @@ class TestBatchLoadEvalStats:
         result.all.return_value = [(rid, 10, 7)]
         session = make_session_mock()
         session.execute.return_value = result
-        out = await vb._batch_load_eval_stats(session, [rid])
+        out = await vb._batch_load_check_stats(session, [rid])
         assert out[rid] == (10, 7)
 
 
@@ -282,8 +282,8 @@ class TestLoadBatchDetail:
         with (
             patch("farna.api.routes.variant_batches.get_batch_state", new_callable=AsyncMock, return_value=None),
             patch("farna.api.routes.variant_batches.get_batch_runs", new_callable=AsyncMock, return_value=[run]),
-            patch("farna.api.routes.variant_batches._batch_load_eval_stats", new_callable=AsyncMock, return_value={}),
-            patch("farna.api.routes.variant_batches._batch_load_eval_results", new_callable=AsyncMock, return_value={}),
+            patch("farna.api.routes.variant_batches._batch_load_check_stats", new_callable=AsyncMock, return_value={}),
+            patch("farna.api.routes.variant_batches._batch_load_check_results", new_callable=AsyncMock, return_value={}),
             patch("farna.api.routes.variant_batches._load_run_blobs", new_callable=AsyncMock, return_value=None),
         ):
             detail = await _load_batch_detail(session, batch_id=uuid.uuid4(), org_id=uuid.uuid4())
@@ -298,11 +298,11 @@ class TestLoadBatchDetail:
             patch("farna.api.routes.variant_batches.get_batch_state", new_callable=AsyncMock, return_value=state),
             patch("farna.api.routes.variant_batches.get_batch_runs", new_callable=AsyncMock, return_value=[run]),
             patch(
-                "farna.api.routes.variant_batches._batch_load_eval_stats",
+                "farna.api.routes.variant_batches._batch_load_check_stats",
                 new_callable=AsyncMock,
                 return_value={run.id: (0, 0)},
             ),
-            patch("farna.api.routes.variant_batches._batch_load_eval_results", new_callable=AsyncMock, return_value={}),
+            patch("farna.api.routes.variant_batches._batch_load_check_results", new_callable=AsyncMock, return_value={}),
             patch("farna.api.routes.variant_batches._load_run_blobs", new_callable=AsyncMock, return_value=None),
         ):
             detail = await _load_batch_detail(session, batch_id=state.batch_id, org_id=uuid.uuid4())

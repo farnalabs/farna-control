@@ -32,8 +32,8 @@ from farna.core.events.notification_events import (
     notification_event_fields,
 )
 from farna.db.models.agent import Agent
+from farna.db.models.check import Check
 from farna.db.models.connector_instance import ConnectorInstance
-from farna.db.models.eval import Eval
 from farna.db.models.feedback_record import FeedbackRecord
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.model_backend import ModelBackend
@@ -55,7 +55,7 @@ _RESOURCE_TYPES: dict[type, str] = {
     ModelBackend: "model_backend",
     Team: "team",
     Trigger: "trigger",
-    Eval: "eval",
+    Check: "check",
     FeedbackRecord: "feedback",
     LibraryPrimitive: "library",
     Notification: RESOURCE_TYPE_NOTIFICATION,

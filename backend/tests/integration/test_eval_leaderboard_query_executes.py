@@ -1,7 +1,7 @@
-"""Execution-level proof of the eval leaderboard query for EVERY axis (FAR-2800).
+"""Execution-level proof of the check leaderboard query for EVERY axis (FAR-2800).
 
 The ``group_by=agent`` join order is load-bearing: the agent axis joins
-``model_backends`` on ``sr.model_backend_id``, so ``suite_runs sr`` must be
+``model_backends`` on ``sr.model_backend_id``, so ``check_suite_runs sr`` must be
 introduced before the axis joins. With the order reversed Postgres raised
 ``ProgrammingError: missing FROM-clause entry for table "sr"`` and the endpoint
 answered 501 on every ``group_by=agent`` call. A string-order unit test cannot
@@ -17,11 +17,11 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from farna.core.eval_engine.suite_run import (
-    EVAL_LEADERBOARD_AXES,
-    build_eval_leaderboard_query,
+from farna.core.check_engine.suite_run import (
+    CHECK_LEADERBOARD_AXES,
+    build_check_leaderboard_query,
 )
-from tests.integration.conftest import EvalFixture, insert_eval
+from tests.integration.conftest import CheckFixture, insert_check
 
 pytestmark = pytest.mark.integration
 
@@ -32,8 +32,8 @@ async def _seed_leaderboard_fixture(
     """Seed one org whose results cover the pipeline, node and agent axes.
 
     Two results share one completed suite run (so the agent axis has a
-    ``model_backend_id``): one on a pipeline-only eval (pipeline axis) and one on
-    a node eval (node + agent axes). Returns
+    ``model_backend_id``): one on a pipeline-only check (pipeline axis) and one on
+    a node check (node + agent axes). Returns
     ``(org_id, pipeline_id, node_id, model_backend_id)``.
     """
     org_id = uuid.uuid4()
@@ -69,16 +69,16 @@ async def _seed_leaderboard_fixture(
             {"id": str(model_backend_id), "oid": str(org_id), "aid": str(account_id)},
         )
         await conn.execute(
-            text("INSERT INTO eval_suites (id, organisation_id, name, visibility, owner_team_id) VALUES (:id, :oid, 'Test Suite', 'org', NULL)"),
+            text("INSERT INTO check_suites (id, organisation_id, name, visibility, owner_team_id) VALUES (:id, :oid, 'Test Suite', 'org', NULL)"),
             {"id": str(suite_id), "oid": str(org_id)},
         )
         await conn.execute(
-            text("INSERT INTO eval_datasets (id, organisation_id, name, visibility, owner_team_id, version) VALUES (:id, :oid, 'Test Dataset', 'org', NULL, 1)"),
+            text("INSERT INTO check_datasets (id, organisation_id, name, visibility, owner_team_id, version) VALUES (:id, :oid, 'Test Dataset', 'org', NULL, 1)"),
             {"id": str(dataset_id), "oid": str(org_id)},
         )
         await conn.execute(
             text(
-                "INSERT INTO suite_runs (id, organisation_id, suite_id, dataset_id, dataset_version, "
+                "INSERT INTO check_suite_runs (id, organisation_id, suite_id, dataset_id, dataset_version, "
                 "definition_checksum, model_backend_id, state, total_cases, passed_cases, failed_cases, "
                 "excluded_case_count, created_at, completed_at) VALUES (:id, :oid, :sid, :did, 1, 'checksum', "
                 ":mbid, 'completed', 2, 1, 1, 0, now(), now())"
@@ -92,40 +92,40 @@ async def _seed_leaderboard_fixture(
             },
         )
 
-    pipeline_eval = uuid.uuid4()
-    node_eval = uuid.uuid4()
+    pipeline_check = uuid.uuid4()
+    node_check = uuid.uuid4()
     async with engine.begin() as conn:
-        await insert_eval(
+        await insert_check(
             conn,
-            EvalFixture(
-                id=pipeline_eval,
+            CheckFixture(
+                id=pipeline_check,
                 organisation_id=org_id,
                 pipeline_id=pipeline_id,
                 name=f"{slug}-pipeline",
-                eval_type="regex",
+                check_type="regex",
                 account_id=account_id,
             ),
         )
-        await insert_eval(
+        await insert_check(
             conn,
-            EvalFixture(
-                id=node_eval,
+            CheckFixture(
+                id=node_check,
                 organisation_id=org_id,
                 pipeline_id=pipeline_id,
                 name=f"{slug}-node",
-                eval_type="regex",
+                check_type="regex",
                 account_id=account_id,
                 node_id=node_id,
             ),
         )
-        for eval_id, passed, outcome in ((pipeline_eval, True, "pass"), (node_eval, False, "fail")):
+        for check_id, passed, outcome in ((pipeline_check, True, "pass"), (node_check, False, "fail")):
             await conn.execute(
-                text("INSERT INTO eval_results (id, organisation_id, suite_run_id, eval_id, passed, outcome, evaluated_at) VALUES (:id, :oid, :srid, :eid, :passed, :outcome, now())"),
+                text("INSERT INTO check_results (id, organisation_id, suite_run_id, check_id, passed, outcome, evaluated_at) VALUES (:id, :oid, :srid, :eid, :passed, :outcome, now())"),
                 {
                     "id": str(uuid.uuid4()),
                     "oid": str(org_id),
                     "srid": str(suite_run_id),
-                    "eid": str(eval_id),
+                    "eid": str(check_id),
                     "passed": passed,
                     "outcome": outcome,
                 },
@@ -134,7 +134,7 @@ async def _seed_leaderboard_fixture(
     return org_id, pipeline_id, node_id, model_backend_id
 
 
-@pytest.mark.parametrize("group_by", EVAL_LEADERBOARD_AXES)
+@pytest.mark.parametrize("group_by", CHECK_LEADERBOARD_AXES)
 @pytest.mark.asyncio
 async def test_every_leaderboard_axis_executes_against_postgres(
     db_engine: AsyncEngine,
@@ -142,7 +142,7 @@ async def test_every_leaderboard_axis_executes_against_postgres(
 ) -> None:
     org_id, pipeline_id, node_id, model_backend_id = await _seed_leaderboard_fixture(db_engine)
 
-    statement, params = build_eval_leaderboard_query(org_id=org_id, group_by=group_by, days=1)
+    statement, params = build_check_leaderboard_query(org_id=org_id, group_by=group_by, days=1)
 
     async with db_engine.connect() as conn:
         rows = (await conn.execute(text(statement), params)).all()

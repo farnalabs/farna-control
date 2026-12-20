@@ -185,7 +185,7 @@ def _record() -> MagicMock:
     record.account_id = _USER_ID
     record.feedback_status = "pending"
     record.feedback_handler_type = "ai_correction"
-    record.eval_gap = False
+    record.check_gap = False
     record.correction_run_id = None
     return record
 
@@ -230,7 +230,7 @@ def _surfaces() -> dict[str, _Surface]:
         f"{variants}.get_variant_group": _group(),
         f"{variants}.validate_batch_ownership": True,
         f"{variants}.check_pipeline_run_quota": True,
-        f"{variants}.has_pipeline_default_evals": True,
+        f"{variants}.has_pipeline_default_checks": True,
     }
     replayed = MagicMock()
     replayed.id = _RUN_ID

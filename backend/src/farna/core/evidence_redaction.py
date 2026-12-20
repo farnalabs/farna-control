@@ -75,11 +75,11 @@ REDACTION_CLASS_FIELDS: dict[str, frozenset[str]] = {
             "tool_args",
         }
     ),
-    # Eval configuration details, pipeline-internal node identifiers, snapshot internals.
+    # Check configuration details, pipeline-internal node identifiers, snapshot internals.
     "internal_metadata": frozenset(
         {
             "config",
-            "eval_config",
+            "check_config",
             "node_id",
             "snapshot_id",
             "snapshot",

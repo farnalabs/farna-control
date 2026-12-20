@@ -248,7 +248,7 @@ def setup_execute_side_effect(session, results):
             # The fail-closed connector read (FAR-1515) must still see a row
             # it can judge, or it refuses the binding with a named 409 and
             # masks the status mapping these tests assert. Everything else
-            # keeps the old "no rows" answer - a missing model backend / eval
+            # keeps the old "no rows" answer - a missing model backend / check
             # row / guardrail row is ignored by those gates by design.
             sql = str(args[0]) if args else ""
             val = [make_gate_clearing_connector()] if "connector_instances" in sql else None

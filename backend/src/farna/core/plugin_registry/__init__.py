@@ -1,15 +1,15 @@
 """Plugin Registry — discovery, registration, and health-checking for third-party plugins.
 
 Plugins extend Modulo with additional connector types, model backend providers,
-custom eval functions, and custom schema field types via standard
+custom check functions, and custom schema field types via standard
 Python ``importlib.metadata.entry_points`` (setuptools entry points).
 
 Entry point groups:
     - ``farna.connectors`` — provides ``(config, creds) -> ConnectorBase`` builders
     - ``farna.model_backends`` — provides ``(api_key, model_id, **default_params)``
       ``-> ModelBackendBase`` builders
-    - ``modulo.evals`` — provides ``(config) -> EvalDefinition`` builders
-      for custom eval types
+    - ``modulo.checks`` — provides ``(config) -> CheckDefinition`` builders
+      for custom check types
     - ``modulo.schema_types`` — provides ``(config) -> SchemaField`` builders
       for custom schema field types
 
@@ -49,12 +49,12 @@ __all__ = [
 
 _ENTRY_POINT_CONNECTORS = "farna.connectors"
 _ENTRY_POINT_MODEL_BACKENDS = "farna.model_backends"
-_ENTRY_POINT_EVALS = "modulo.evals"
+_ENTRY_POINT_CHECKS = "modulo.checks"
 _ENTRY_POINT_SCHEMA_TYPES = "modulo.schema_types"
 _ENTRY_POINT_GROUPS: tuple[str, ...] = (
     _ENTRY_POINT_CONNECTORS,
     _ENTRY_POINT_MODEL_BACKENDS,
-    _ENTRY_POINT_EVALS,
+    _ENTRY_POINT_CHECKS,
     _ENTRY_POINT_SCHEMA_TYPES,
 )
 
@@ -68,7 +68,7 @@ _HLTH_UNREADABLE_METADATA = "Failed to read distribution metadata for plugin"
 
 _CAP_CONNECTOR = "connector_type"
 _CAP_MODEL_BACKEND = "model_backend"
-_CAP_EVAL = "eval"
+_CAP_CHECK = "check"
 _CAP_SCHEMA_TYPE = "schema_type"
 
 
@@ -127,7 +127,7 @@ class PluginRegistry:
         self._entry_point_errors: dict[str, str] = {}
         self._connector_builders: dict[str, Callable[..., ConnectorBase]] = {}
         self._backend_builders: dict[str, Callable[..., ModelBackendBase]] = {}
-        self._eval_builders: dict[str, Callable[..., Any]] = {}
+        self._check_builders: dict[str, Callable[..., Any]] = {}
         self._schema_type_builders: dict[str, Callable[..., Any]] = {}
 
     # ------------------------------------------------------------------
@@ -246,10 +246,10 @@ class PluginRegistry:
                 self._backend_builders[entry_point_name] = builder
                 manifest.capabilities.add(_CAP_MODEL_BACKEND)
                 logger.debug("Registered model backend '%s' from plugin %s", entry_point_name, plugin_id)
-            elif group == _ENTRY_POINT_EVALS:
-                self._eval_builders[entry_point_name] = builder
-                manifest.capabilities.add(_CAP_EVAL)
-                logger.debug("Registered eval function '%s' from plugin %s", entry_point_name, plugin_id)
+            elif group == _ENTRY_POINT_CHECKS:
+                self._check_builders[entry_point_name] = builder
+                manifest.capabilities.add(_CAP_CHECK)
+                logger.debug("Registered check function '%s' from plugin %s", entry_point_name, plugin_id)
             elif group == _ENTRY_POINT_SCHEMA_TYPES:
                 self._schema_type_builders[entry_point_name] = builder
                 manifest.capabilities.add(_CAP_SCHEMA_TYPE)

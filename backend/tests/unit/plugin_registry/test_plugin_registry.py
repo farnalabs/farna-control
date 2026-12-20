@@ -815,14 +815,14 @@ def test_discover_plugins_backend_entry_point():
     assert registry.has_model_backend("my_demo_backend")
 
 
-def test_discover_plugins_eval_entry_point():
-    """Discovering a ``modulo.evals`` entry point registers the eval builder."""
+def test_discover_plugins_check_entry_point():
+    """Discovering a ``modulo.checks`` entry point registers the check builder."""
     registry = PluginRegistry()
-    eval_builder = lambda config: {"eval": "stub"}  # noqa: E731
+    check_builder = lambda config: {"check": "stub"}  # noqa: E731
     mock_ep = _make_mock_entry_point(
-        "modulo.evals",
-        "my_demo_eval",
-        load_result=eval_builder,
+        "modulo.checks",
+        "my_demo_check",
+        load_result=check_builder,
     )
     with patch(
         "farna.core.plugin_registry.importlib.metadata.entry_points",
@@ -832,7 +832,7 @@ def test_discover_plugins_eval_entry_point():
 
     assert len(discovered) == 1
     assert discovered[0].PLUGIN_ID == "pkg-demo"
-    assert "eval" in discovered[0].capabilities
+    assert "check" in discovered[0].capabilities
 
 
 def test_discover_plugins_schema_type_entry_point():
@@ -855,11 +855,11 @@ def test_discover_plugins_schema_type_entry_point():
     assert "schema_type" in discovered[0].capabilities
 
 
-def test_discover_plugins_eval_and_schema_type_merge():
-    """Eval and schema-type entry points from the same dist merge their capabilities."""
+def test_discover_plugins_check_and_schema_type_merge():
+    """Check and schema-type entry points from the same dist merge their capabilities."""
     registry = PluginRegistry()
     ep1 = _make_mock_entry_point(
-        "modulo.evals",
+        "modulo.checks",
         "e1",
         dist_name="pkg-x",
         load_result=lambda config: {"name": "e1"},
@@ -878,7 +878,7 @@ def test_discover_plugins_eval_and_schema_type_merge():
 
     plugins = registry.list_plugins()
     assert "pkg-x" in plugins
-    assert plugins["pkg-x"].capabilities == {"eval", "schema_type"}
+    assert plugins["pkg-x"].capabilities == {"check", "schema_type"}
 
 
 def test_discover_plugins_both_groups():

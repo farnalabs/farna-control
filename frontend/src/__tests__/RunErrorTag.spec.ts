@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import RunErrorTag from '../components/shared/RunErrorTag.vue'
 
 // The `model` entry in CLASS_STYLES uses the destructive pill, the same tokens
-// as the other critical classes (agent / eval). Asserting the EXACT tokens (not
+// as the other critical classes (agent / check). Asserting the EXACT tokens (not
 // merely "some class") is what makes dropping the `model` entry fail: the
 // lookup would fall through to the muted fallback.
 const DESTRUCTIVE_PILL = ['bg-destructive/10', 'text-destructive-text']

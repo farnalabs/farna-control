@@ -6,6 +6,26 @@
       "justification": "Mutant changes `injected = False` to `injected = None` before the loop. The returned flag is consumed only by truthiness in `_inject_tenant_filter` (`if not injected:` then `if injected:` - db/rls.py lines 610 and 613), and the listener returns None, so no production caller compares it with `is`/`==`. For every real `ORMExecuteState`, `execute_state.all_mappers` is a plain list: the `if not mappers:` guard returns `stmt, False` when it is empty (before `injected` is touched), and when it is non-empty the loop `for mapper in mappers:` runs at least once and `injected = injected or applied` rebinds `injected` to `bool(applied)` on the first iteration. `False` and `None` are therefore indistinguishable to every consumer, so the mutant is behaviour-equivalent and correctly survives the test suite. (FAR-3174 removed the white-box test that fed a synthetic truthy-but-empty sequence to assert `injected is False`, an internal identity contract nothing consumes.) Owner FAR-3174.",
       "owner": "FAR-3174",
       "reviewed": "2026-12-11"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_output_validation__mutmut_8": {
+      "justification": "Mutant changes the default of output_validation.get('max_validation_retries', 0) to 1. max_retries is consumed only by the immediately following range guard (rejects bool, non-int/float, < 0 and > 5); both 0 and 1 pass that guard, and max_retries is never stored, returned, passed to another function, or otherwise read. A dict without the key therefore produces the identical ValidationResult under both defaults: no input can distinguish them.",
+      "owner": "FAR-3306",
+      "reviewed": "2026-12-15"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_output_validation__mutmut_49": {
+      "justification": "Mutant changes the inner fallback default in output_validation.get('check_definitions', output_validation.get('eval_definitions', [])) from [] to None. The result is assigned to check_definitions and immediately guarded by 'if not isinstance(check_definitions, list): return'. The default is observable only when BOTH check_definitions and eval_definitions are absent: the original yields [] (iterates zero times, emits no issue) and the mutant yields None (returns early, emits no issue). When eval_definitions is present the inner .get returns its value regardless of default, and when check_definitions is present the outer .get returns it and the eagerly evaluated inner value is discarded. Every input yields the same ValidationResult.",
+      "owner": "FAR-3306",
+      "reviewed": "2026-12-15"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁ_check_output_validation__mutmut_51": {
+      "justification": "Mutant omits the default argument in the inner output_validation.get('eval_definitions', []) call, which makes it return None instead of [] when eval_definitions is absent. The result is assigned to check_definitions and immediately guarded by 'if not isinstance(check_definitions, list): return'. The only observable case is when BOTH check_definitions and eval_definitions are absent: [] loops zero times and emits no issue, while None returns early and emits no issue. When eval_definitions is present the value is returned regardless of default; when check_definitions is present the outer .get returns it and discards the inner result. Every input yields the same ValidationResult.",
+      "owner": "FAR-3306",
+      "reviewed": "2026-12-15"
+    },
+    "farna.core.graph_validator.xǁGraphValidatorǁcheck_retry_policy__mutmut_45": {
+      "justification": "Mutant changes policy.get('max_retries', 0)'s default to 1. max_retries is consumed only by _is_valid_retry_budget in the following guard; both 0 and 1 are valid retry budgets, and the value is never stored, returned, or otherwise read. A policy that omits max_retries therefore produces the identical ValidationResult (no issue) under both defaults; no input can distinguish them.",
+      "owner": "FAR-3306",
+      "reviewed": "2026-12-15"
     }
   },
   "kill_rate": {

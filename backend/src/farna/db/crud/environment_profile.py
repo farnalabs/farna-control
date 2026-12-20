@@ -255,7 +255,7 @@ async def apply_bundled_runner_template(session: AsyncSession, profile_id: uuid.
     template-shaped ``runner_docker`` rows participate (drift helper's
     ``is_seeded`` gate); a non-template row returns None.
 
-    Revalidates the runner_docker persistence policy after the merge — the
+    Rcheckidates the runner_docker persistence policy after the merge — the
     template always applies ``ephemeral``, so a previously-locked row stays
     valid.
     """

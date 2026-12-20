@@ -3340,8 +3340,8 @@ async def test_schema_validation_missing_pr_url_raises_retryable():
     schema-required field (``pr_url``) must fail RETRYABLY — ``runtime_retry``
     re-dispatches the node in a fresh sandbox — instead of returning the
     synthetic ``status="failed"`` envelope (modulo_synthetic_failure=True) that
-    completed the node non-retryably and eval-blocked the run
-    (``EvalBlockedError`` is a never-retryable control-flow fault).
+    completed the node non-retryably and check-blocked the run
+    (``CheckBlockedError`` is a never-retryable control-flow fault).
 
     Graduated lenient mode: 'required' violations raise even in lenient
     (pre-existing enforcement contract).  No monkeypatch needed.
