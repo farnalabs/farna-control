@@ -36,7 +36,7 @@ resolve_previous_release = mod.resolve_previous_release
 
 
 def _main(monkeypatch: pytest.MonkeyPatch, args: list[str], tags: set[str]) -> int:
-    monkeypatch.setattr(mod, "_list_git_tags", lambda repo: set(tags))
+    monkeypatch.setattr(mod, "list_git_tags", lambda repo: set(tags))
     return mod.main(args)
 
 
@@ -92,7 +92,7 @@ def test_malformed_candidate_tag_is_refused() -> None:
 
 
 # --------------------------------------------------------------------------
-# _list_git_tags
+# list_git_tags
 # --------------------------------------------------------------------------
 
 
@@ -103,12 +103,12 @@ def test_list_git_tags_returns_stripped_non_empty_tags(tmp_path: Path, monkeypat
         lambda *a, **k: SimpleNamespace(returncode=0, stdout="v0.4.9\n\nv0.4.10\n", stderr=""),
     )
 
-    assert mod._list_git_tags(tmp_path) == {"v0.4.9", "v0.4.10"}
+    assert mod.list_git_tags(tmp_path) == {"v0.4.9", "v0.4.10"}
 
 
 def test_list_git_tags_rejects_a_missing_directory(tmp_path: Path) -> None:
     with pytest.raises(TagResolutionError, match="is not a directory"):
-        mod._list_git_tags(tmp_path / "missing")
+        mod.list_git_tags(tmp_path / "missing")
 
 
 def test_list_git_tags_fails_on_git_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -119,7 +119,7 @@ def test_list_git_tags_fails_on_git_error(tmp_path: Path, monkeypatch: pytest.Mo
     )
 
     with pytest.raises(TagResolutionError, match="git tag --list failed"):
-        mod._list_git_tags(tmp_path)
+        mod.list_git_tags(tmp_path)
 
 
 def test_list_git_tags_wraps_os_and_timeout_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -129,7 +129,7 @@ def test_list_git_tags_wraps_os_and_timeout_errors(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(mod.subprocess, "run", fake_run)
 
     with pytest.raises(TagResolutionError, match="could not list git tags"):
-        mod._list_git_tags(tmp_path)
+        mod.list_git_tags(tmp_path)
 
 
 # --------------------------------------------------------------------------
@@ -259,3 +259,42 @@ def test_github_output_appends_and_preserves_existing_lines(tmp_path: Path) -> N
     mod._write_github_output(output, from_tag="v0.4.10", to_tag="head")
 
     assert output.read_text(encoding="utf-8") == ("existing=1\nfrom_tag=v0.4.9\nto_tag=v0.4.10-rc1\nfrom_tag=v0.4.10\nto_tag=head\n")
+
+
+# --------------------------------------------------------------------------
+# resolve_release_pair
+# --------------------------------------------------------------------------
+
+
+def test_resolve_release_pair_weekly_shape_uses_newest_stable() -> None:
+    tags = {"v0.4.9", "v0.4.10", "v0.4.11-rc1"}
+
+    assert mod.resolve_release_pair(tags, "", "") == ("v0.4.10", "head")
+    assert mod.resolve_release_pair(tags, "", "head") == ("v0.4.10", "head")
+
+
+def test_resolve_release_pair_explicit_from_must_exist() -> None:
+    with pytest.raises(TagResolutionError, match=r"from_tag 'v0\.4\.8' does not exist"):
+        mod.resolve_release_pair({"v0.4.9", "v0.4.10"}, "v0.4.8", "v0.4.10")
+
+
+def test_resolve_release_pair_explicit_candidate_must_exist() -> None:
+    with pytest.raises(TagResolutionError, match=r"candidate tag 'v0\.4\.10-rc1' does not exist"):
+        mod.resolve_release_pair({"v0.4.9"}, "", "v0.4.10-rc1")
+
+
+def test_resolve_release_pair_allows_missing_candidate_only_when_requested() -> None:
+    assert mod.resolve_release_pair({"v0.4.9"}, "", "v0.4.10-rc1", allow_missing_candidate=True) == ("v0.4.9", "v0.4.10-rc1")
+
+
+def test_resolve_release_pair_allows_non_release_candidate_with_explicit_from() -> None:
+    assert mod.resolve_release_pair({"v0.4.10"}, "v0.4.10", "2ed0f87") == ("v0.4.10", "2ed0f87")
+
+
+def test_resolve_release_pair_refuses_non_release_candidate_without_explicit_from() -> None:
+    with pytest.raises(TagResolutionError, match=r"not a vX\.Y\.Z or vX\.Y\.Z-rcN release tag"):
+        mod.resolve_release_pair({"v0.4.10"}, "", "2ed0f87")
+
+
+def test_resolve_release_pair_keeps_explicit_pair() -> None:
+    assert mod.resolve_release_pair({"v0.4.8", "v0.4.9", "v0.4.10"}, "v0.4.8", "v0.4.10") == ("v0.4.8", "v0.4.10")
