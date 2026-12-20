@@ -150,6 +150,9 @@ class FakeGh:
         self.status_posts: list[dict[str, str]] = []
         self.calls: list[tuple[str, ...]] = []
         self.fail_status_post: bool = False
+        self.issue_comments: dict[int, list[str]] = {}
+        self.comment_calls: list[tuple[int, str]] = []
+        self.close_calls: list[int] = []
 
     def add_pull(
         self,
@@ -210,6 +213,18 @@ class FakeGh:
                 data = self.mergeability.get(number, {"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"})
                 return json.dumps(data)
             raise AssertionError(f"unexpected gh pr view fields: {fields}")
+        if args[0] == "pr" and args[1] == "comment":
+            number = int(args[2])
+            body = args[args.index("--body") + 1] if "--body" in args else ""
+            self.comment_calls.append((number, body))
+            self.issue_comments.setdefault(number, []).append(body)
+            return ""
+        if args[0] == "pr" and args[1] == "close":
+            number = int(args[2])
+            self.close_calls.append(number)
+            if number in self.pulls:
+                self.pulls[number]["state"] = "closed"
+            return ""
         if args[0] == "pr" and args[1] == "merge":
             self.merge_calls.append(tuple(args))
             self.merge_envs.append(env_extra)
@@ -238,6 +253,21 @@ class FakeGh:
             self.statuses.setdefault(sha, []).append({"context": fields["context"], "state": fields["state"], "created_at": "2026-12-19T12:35:00Z"})
             return "{}"
         endpoint = next(token for token in args if token.startswith("repos/"))
+        if endpoint.startswith(f"repos/{REPO}/pulls?"):
+            return json.dumps(
+                [
+                    {
+                        "number": pull["number"],
+                        "head": {"ref": pull["head_ref"], "sha": pull["head_sha"]},
+                        "base": {"ref": pull["base_ref"]},
+                    }
+                    for pull in self.pulls.values()
+                    if pull["state"] == "open"
+                ]
+            )
+        if endpoint.startswith(f"repos/{REPO}/issues/") and "/comments" in endpoint:
+            number = int(endpoint.removeprefix(f"repos/{REPO}/issues/").split("/", 1)[0])
+            return json.dumps([{"body": body} for body in self.issue_comments.get(number, [])])
         if endpoint.startswith(f"repos/{REPO}/pulls/"):
             return self._pulls(endpoint)
         if endpoint.startswith(f"repos/{REPO}/commits/"):
@@ -1030,6 +1060,259 @@ def test_repair_commit_authors_are_collected_for_independence() -> None:
         batch_promotion._gh = original_gh
     assert "repair-agent" in authors
     assert "merge-bot" in authors
+
+
+# --- real batch lifecycle: producers are required before promotion ----------
+
+
+def test_batch_lifecycle_blocks_until_review_and_prove_checks_are_produced(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No promotion without the real producers; it proceeds once both exist.
+
+    The batch PR is created with GITHUB_TOKEN (no pull_request events fire), so
+    the merge train explicitly dispatches prove-the-fix and pr-review for the
+    batch head. This walks the real lifecycle: with neither producer present
+    promotion fails closed; with only an independent APPROVED review it still
+    blocks on the missing Prove the fix marker; once the check run succeeds on
+    the exact batch head the single protected merge executes.
+    """
+    repo, _remote, base_sha = _repo_with_remote(tmp_path)
+    head = _make_batch_branch(repo, base_sha=base_sha)
+    _seed_state(repo, _reserved_state(base_sha, head=head))
+    fake = FakeGh()
+    fake.add_pull(BATCH_PR, head_sha=head)
+    fake.add_pull(101, author_login="author-one", head_ref="feature/one", head_sha=S1)
+    fake.add_pull(102, author_login="author-two", head_ref="feature/two", head_sha=S2)
+    for number, sha in ((101, S1), (102, S2)):
+        fake.add_review(number, reviewer="farna-reviewbot", commit_id=sha, submitted_at="2026-12-18T10:00:00Z")
+        fake.review_decisions[number] = "APPROVED"
+    fake.review_decisions[BATCH_PR] = "REVIEW_REQUIRED"
+    fake.files[BATCH_PR] = [{"filename": "docs/readme.md"}]
+    fake.mergeability[BATCH_PR] = {"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}
+    main_holder = {"sha": base_sha}
+    _patch_env(monkeypatch, fake, main_holder=main_holder, now="2026-12-19T12:00:00Z")
+    _transfer(tmp_path, repo)
+    _patch_env(monkeypatch, fake, main_holder=main_holder, now="2026-12-19T12:40:00Z")
+
+    with pytest.raises(batch_promotion.PromotionBlockedError) as no_review:
+        _promote(tmp_path, repo)
+    assert "fresh independent approval gate failed" in str(no_review.value)
+    assert "no APPROVED review exists" in str(no_review.value)
+    assert not fake.status_posts
+    assert not fake.merge_calls
+
+    fake.add_review(BATCH_PR, reviewer="farna-reviewbot", commit_id=head, submitted_at="2026-12-19T12:30:00Z")
+    fake.review_decisions[BATCH_PR] = "APPROVED"
+    with pytest.raises(batch_promotion.PromotionBlockedError) as no_prove:
+        _promote(tmp_path, repo)
+    assert "required checks gate failed before merge-gate post" in str(no_prove.value)
+    assert "Prove the fix marker" in str(no_prove.value)
+    assert not fake.status_posts
+    assert not fake.merge_calls
+
+    fake.add_required_checks(head)
+    fake.on_merge = lambda: main_holder.__setitem__("sha", LANDING)
+    result = _promote(tmp_path, repo)
+    assert result["landing_commit"] == LANDING
+    assert result["merge_attempts"] == 1
+    assert len(fake.merge_calls) == 1
+    assert len(fake.status_posts) == 1
+    assert fake.status_posts[0]["context"] == "merge-gate/verified"
+    assert fake.status_posts[0]["state"] == "success"
+
+
+def test_wait_for_prove_fix_check_polls_until_the_check_completes(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeGh()
+    fake.add_required_checks(BATCH_HEAD, prove="SUCCESS")
+    states_seen: list[int] = []
+
+    def _populate_then_sleep(_seconds: float) -> None:
+        states_seen.append(len(states_seen) + 1)
+        if len(states_seen) == 2:
+            fake.add_required_checks(BATCH_HEAD, prove="SUCCESS")
+
+    fake.check_runs = {}
+    monkeypatch.setattr(batch_promotion, "_gh", fake)
+    monkeypatch.setattr(batch_promotion, "_sleep", _populate_then_sleep)
+    result = batch_promotion.wait_for_prove_fix_check(REPO, BATCH_HEAD)
+    assert result["state"] == "success"
+    assert result["attempts"] == 3
+    assert states_seen == [1, 2]
+
+
+def test_promote_clears_merge_gate_when_the_protected_merge_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, fake, _main = _setup_transferred(tmp_path, monkeypatch)
+    fake.merge_refusals = ["Head branch was modified. Review and try the merge again."]
+    with pytest.raises(batch_promotion.BatchPromotionError) as excinfo:
+        _promote(tmp_path, repo)
+    assert "batch merge refused after 1 attempt(s)" in str(excinfo.value)
+    assert len(fake.merge_calls) == 1
+    assert any(post["context"] == "merge-gate/verified" and post["state"] == "failure" for post in fake.status_posts)
+
+
+# --- post-landing source closure (FAR-3472 / ADR 074 decision 8) -----------
+
+
+def _commit_on_branch(repo: Path, base_sha: str, branch: str, relpath: str, content: str, message: str) -> str:
+    _git(repo, "checkout", "-q", "-B", branch, base_sha)
+    target = repo / relpath
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    _git(repo, "add", relpath)
+    _git(repo, "commit", "-q", "-m", message)
+    sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "push", "-q", "origin", f"{branch}:refs/heads/{branch}")
+    _git(repo, "checkout", "-q", base_sha)
+    return sha
+
+
+def _advance_branch(repo: Path, branch: str, relpath: str, content: str, message: str) -> str:
+    _git(repo, "checkout", "-q", branch)
+    (repo / relpath).write_text(content, encoding="utf-8")
+    _git(repo, "add", relpath)
+    _git(repo, "commit", "-q", "-m", message)
+    sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "push", "-q", "origin", f"{branch}:refs/heads/{branch}")
+    _git(repo, "checkout", "-q", "main")
+    return sha
+
+
+def _landed_state_with_heads(base_sha: str, heads: list[str]) -> dict[str, Any]:
+    state = batch_state.initial_manifest()
+    sources = [{"number": 101 + index, "head_sha": head} for index, head in enumerate(heads)]
+    batch_state.reserve_sources(state, BATCH_ID, base_sha=base_sha, sources=sources)
+    batch_state.record_validation_attempt(state, BATCH_ID, "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.register_artefact(state, BATCH_PR, head_sha=BATCH_HEAD, batch_id=BATCH_ID)
+    batch_state.record_landing(state, BATCH_ID, landing_commit=LANDING, approver="merge-queue")
+    return state
+
+
+def _close_sources(tmp_path: Path, repo: Path) -> dict[str, Any]:
+    return batch_promotion.close_landed_source_prs(
+        repo=REPO,
+        batch_id=BATCH_ID,
+        state_path=tmp_path / "state.json",
+        ref_path=tmp_path / "state.ref",
+        repo_root=repo,
+        remote="origin",
+        state_branch="merge-train-state",
+        path_in_branch="batch_state.json",
+    )
+
+
+def test_close_landed_source_prs_closes_unchanged_sources_and_preserves_newer_commits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _remote, base_sha = _repo_with_remote(tmp_path)
+    sha1 = _commit_on_branch(repo, base_sha, "feature/one", "one.txt", "one\n", "one")
+    sha2_old = _commit_on_branch(repo, base_sha, "feature/two", "two.txt", "v1\n", "two v1")
+    sha2_new = _advance_branch(repo, "feature/two", "two.txt", "v2\n", "two v2")
+    _seed_state(repo, _landed_state_with_heads(base_sha, [sha1, sha2_old]))
+    fake = FakeGh()
+    fake.add_pull(101, author_login="author-one", head_ref="feature/one", head_sha=sha1)
+    fake.add_pull(102, author_login="author-two", head_ref="feature/two", head_sha=sha2_new)
+    fake.add_pull(BATCH_PR, head_sha=BATCH_HEAD)
+    monkeypatch.setattr(batch_promotion, "_gh", fake)
+
+    result = _close_sources(tmp_path, repo)
+    assert result["closed_prs"] == [101]
+    assert [item["number"] for item in result["preserved_prs"]] == [102]
+    assert "newer commits" in result["preserved_prs"][0]["reason"]
+    assert result["deleted_branches"] == ["feature/one"]
+    assert fake.close_calls == [101]
+    assert fake.pulls[101]["state"] == "closed"
+    assert fake.pulls[102]["state"] == "open"
+    assert fake.comment_calls
+    assert "batch PR #900" in fake.comment_calls[0][1]
+    assert LANDING in fake.comment_calls[0][1]
+    assert not _git(repo, "ls-remote", "--heads", "origin", "refs/heads/feature/one")
+    assert _git(repo, "ls-remote", "--heads", "origin", "refs/heads/feature/two")
+
+    repeat = _close_sources(tmp_path, repo)
+    assert not repeat["closed_prs"]
+    assert repeat["already_closed_prs"] == [101]
+    assert [item["number"] for item in repeat["preserved_prs"]] == [102]
+    assert fake.close_calls == [101]
+    assert len(fake.comment_calls) == 1
+
+
+def test_close_landed_source_prs_is_partial_aware_and_closes_only_landed_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _remote, base_sha = _repo_with_remote(tmp_path)
+    sha1 = _commit_on_branch(repo, base_sha, "feature/one", "one.txt", "one\n", "one")
+    sha2 = _commit_on_branch(repo, base_sha, "feature/two", "two.txt", "two\n", "two")
+    state = batch_state.initial_manifest()
+    batch_state.reserve_sources(
+        state,
+        BATCH_ID,
+        base_sha=base_sha,
+        sources=[{"number": 101, "head_sha": sha1}, {"number": 102, "head_sha": sha2}],
+    )
+    batch_state.record_validation_attempt(state, BATCH_ID, "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.register_artefact(state, BATCH_PR, head_sha=BATCH_HEAD, batch_id=BATCH_ID)
+    batch_state.record_partial_landing(state, BATCH_ID, landing_commit=LANDING, merged_prs=[101], approver="merge-queue")
+    _seed_state(repo, state)
+    fake = FakeGh()
+    fake.add_pull(101, author_login="author-one", head_ref="feature/one", head_sha=sha1)
+    fake.add_pull(102, author_login="author-two", head_ref="feature/two", head_sha=sha2)
+    fake.add_pull(BATCH_PR, head_sha=BATCH_HEAD)
+    monkeypatch.setattr(batch_promotion, "_gh", fake)
+
+    result = _close_sources(tmp_path, repo)
+    assert result["closed_prs"] == [101]
+    assert not result["preserved_prs"]
+    assert fake.close_calls == [101]
+    assert fake.pulls[102]["state"] == "open"
+    assert _git(repo, "ls-remote", "--heads", "origin", "refs/heads/feature/two")
+
+
+def test_close_landed_source_prs_keeps_a_branch_that_is_an_open_stacked_pr_base(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _remote, base_sha = _repo_with_remote(tmp_path)
+    sha1 = _commit_on_branch(repo, base_sha, "feature/one", "one.txt", "one\n", "one")
+    _seed_state(repo, _landed_state_with_heads(base_sha, [sha1]))
+    fake = FakeGh()
+    fake.add_pull(101, author_login="author-one", head_ref="feature/one", head_sha=sha1)
+    fake.add_pull(700, author_login="author-one", head_ref="feature/child", head_sha=_sha("c"), base_ref="feature/one")
+    fake.add_pull(BATCH_PR, head_sha=BATCH_HEAD)
+    monkeypatch.setattr(batch_promotion, "_gh", fake)
+
+    result = _close_sources(tmp_path, repo)
+    assert result["closed_prs"] == [101]
+    assert not result["deleted_branches"]
+    assert any(item["number"] == 101 and "stacked PR" in item["reason"] for item in result["preserved_prs"])
+    assert _git(repo, "ls-remote", "--heads", "origin", "refs/heads/feature/one")
+
+
+def test_close_landed_source_prs_resumes_a_closed_pr_with_a_remaining_branch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _remote, base_sha = _repo_with_remote(tmp_path)
+    sha1 = _commit_on_branch(repo, base_sha, "feature/one", "one.txt", "one\n", "one")
+    _seed_state(repo, _landed_state_with_heads(base_sha, [sha1]))
+    fake = FakeGh()
+    fake.add_pull(101, state="closed", author_login="author-one", head_ref="feature/one", head_sha=sha1)
+    fake.add_pull(BATCH_PR, head_sha=BATCH_HEAD)
+    monkeypatch.setattr(batch_promotion, "_gh", fake)
+
+    result = _close_sources(tmp_path, repo)
+    assert not result["closed_prs"]
+    assert result["already_closed_prs"] == [101]
+    assert result["deleted_branches"] == ["feature/one"]
+    assert not fake.close_calls
+    assert not fake.comment_calls
+    assert not _git(repo, "ls-remote", "--heads", "origin", "refs/heads/feature/one")
 
 
 # --- FAR-3475: repair evidence gate before landing --------------------------

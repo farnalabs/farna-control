@@ -19,12 +19,26 @@ decision and the one merge call:
   checks (``merge-gate/verified`` posted on that exact head and
   ``Prove the fix marker`` passing), strict up-to-date ``main`` (``main`` equals
   the recorded batch base), a verified batch PR/branch at the recorded head and
-  an acceptable mergeability state.
+  an acceptable mergeability state. Because the batch PR is opened with
+  GITHUB_TOKEN (no ``pull_request`` workflow events), the merge train's build
+  job explicitly dispatches the real producers for those gates: prove-the-fix
+  against the batch branch/head (the batch body carries ``Proves:`` references
+  derived by ``batch_pr.py`` from the reserved source PRs) and the independent
+  review pipeline via repository_dispatch type ``batch-review``. Promotion waits
+  (bounded) for the Prove the fix marker check on the batch head and fails
+  closed when either producer has not produced a passing result.
 * **One merge call.** The batch PR is landed with a single protected squash
   merge carrying the expected batch-head SHA precondition
   (``--match-head-commit``) so a branch push between the check and the merge is
   refused. No administrator bypass flag is used anywhere. Unknown, malformed,
   uncertain or conflicting state fails closed and never merges.
+
+* **Post-landing source closure.** ``close_landed_source_prs`` closes the exact
+  landed source PRs and deletes their merged branches from the durable manifest
+  (the batch PR carries no closing keywords; a source with newer commits stays
+  open and its branch is preserved; a partial landing closes only its landed
+  sources; stacked-PR base branches are kept). Idempotent; the future delivery
+  record reconciliation extends this closure instead of replacing it.
 
 The module is standard-library only and loads the sibling ``batch_state`` and
 ``merge-queue-approve-guard`` modules directly, so its pure decision helpers are
@@ -50,6 +64,7 @@ from typing import Any, cast
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 
 MERGE_GATE_CONTEXT = "merge-gate/verified"
 PROVE_FIX_CHECK_NAME = "Prove the fix marker"
@@ -62,9 +77,14 @@ MERGE_ATTEMPTS = 5
 MERGE_RETRY_SLEEP_SECONDS = 5
 MERGEABILITY_POLL_ATTEMPTS = 6
 MERGEABILITY_POLL_SLEEP_SECONDS = 5
+PROVE_CHECK_WAIT_ATTEMPTS = 30
+PROVE_CHECK_WAIT_SLEEP_SECONDS = 10
+CHECK_PENDING_STATES = frozenset({"", "pending", "queued", "in_progress", "waiting", "requested", "expected"})
 ACCEPTABLE_MERGE_STATES = frozenset({"CLEAN", "HAS_HOOKS", "UNSTABLE"})
 CONFLICTING_MERGE_STATES = frozenset({"DIRTY", "BEHIND"})
 TRANSIENT_MERGE_REFUSAL_RE = re.compile(r"base branch policy prohibits the merge|not mergeable", re.IGNORECASE)
+SOURCE_NUMBER_FIELD = "source.number"
+BATCH_HEAD_FIELD = "batch.batch_head"
 
 
 class BatchPromotionError(Exception):
@@ -200,36 +220,35 @@ def _write_github_output(path: str, pairs: Sequence[tuple[str, str]]) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _normalise_review_item(index: int, item: object, field: str) -> dict[str, str]:
+    if not isinstance(item, Mapping):
+        raise BatchPromotionError(f"{field}[{index}] must be an object")
+    reviewer = item.get("reviewer")
+    state = item.get("state")
+    commit_id = item.get("commit_id", "")
+    submitted_at = item.get("submitted_at")
+    if not isinstance(reviewer, str) or not reviewer:
+        raise BatchPromotionError(f"{field}[{index}].reviewer must be a non-empty string")
+    if not isinstance(state, str) or not state:
+        raise BatchPromotionError(f"{field}[{index}].state must be a non-empty string")
+    if commit_id is None:
+        commit_id = ""
+    if not isinstance(commit_id, str):
+        raise BatchPromotionError(f"{field}[{index}].commit_id must be a string")
+    if not isinstance(submitted_at, str) or _parse_iso(submitted_at) is None:
+        raise BatchPromotionError(f"{field}[{index}].submitted_at must be an ISO-8601 timestamp with timezone")
+    return {
+        "reviewer": reviewer,
+        "state": state.upper(),
+        "commit_id": commit_id,
+        "submitted_at": submitted_at,
+    }
+
+
 def _normalise_reviews(reviews: object, field: str = "reviews") -> list[dict[str, str]]:
     if not isinstance(reviews, list):
         raise BatchPromotionError(f"{field} must be a list")
-    normalised: list[dict[str, str]] = []
-    for index, item in enumerate(reviews):
-        if not isinstance(item, Mapping):
-            raise BatchPromotionError(f"{field}[{index}] must be an object")
-        reviewer = item.get("reviewer")
-        state = item.get("state")
-        commit_id = item.get("commit_id", "")
-        submitted_at = item.get("submitted_at")
-        if not isinstance(reviewer, str) or not reviewer:
-            raise BatchPromotionError(f"{field}[{index}].reviewer must be a non-empty string")
-        if not isinstance(state, str) or not state:
-            raise BatchPromotionError(f"{field}[{index}].state must be a non-empty string")
-        if commit_id is None:
-            commit_id = ""
-        if not isinstance(commit_id, str):
-            raise BatchPromotionError(f"{field}[{index}].commit_id must be a string")
-        if not isinstance(submitted_at, str) or _parse_iso(submitted_at) is None:
-            raise BatchPromotionError(f"{field}[{index}].submitted_at must be an ISO-8601 timestamp with timezone")
-        normalised.append(
-            {
-                "reviewer": reviewer,
-                "state": state.upper(),
-                "commit_id": commit_id,
-                "submitted_at": submitted_at,
-            }
-        )
-    return normalised
+    return [_normalise_review_item(index, item, field) for index, item in enumerate(reviews)]
 
 
 def _review_timeline(reviews: object) -> dict[str, dict[str, str]]:
@@ -256,6 +275,40 @@ def approved_reviewers(reviews: object) -> set[str]:
     return {entry["reviewer"] for entry in timeline.values() if entry["state"] == "APPROVED"}
 
 
+def _trusted_approver_problems(number: int, reviews: object) -> list[str]:
+    try:
+        approvers = approved_reviewers(reviews)
+    except BatchPromotionError as exc:
+        return [f"PR #{number}: {exc}"]
+    if not ({name.lower() for name in approvers} & TRUSTED_SOURCE_APPROVERS):
+        return [f"PR #{number} has no APPROVED review from a trusted repository approver"]
+    return []
+
+
+def _source_observation_problems(number: int, pinned: str, observed: object) -> list[str]:
+    if not isinstance(observed, Mapping):
+        return [f"PR #{number}: no observation is available (fail closed)"]
+    problems: list[str] = []
+    if observed.get("number") != number:
+        problems.append(f"PR #{number}: observation number does not match")
+    state = observed.get("state")
+    if state != "open":
+        problems.append(f"PR #{number} is {state!r}, not open")
+    if observed.get("base_ref") != "main":
+        problems.append(f"PR #{number} base is {observed.get('base_ref')!r}, not 'main'")
+    head = observed.get("head_sha")
+    if not isinstance(head, str) or head != pinned:
+        problems.append(f"PR #{number} head is {head!r}, not the pinned reviewed commit {pinned}")
+    review_decision = observed.get("review_decision")
+    if review_decision != "APPROVED":
+        problems.append(f"PR #{number} reviewDecision is {review_decision!r}, not APPROVED")
+    author = observed.get("author_login")
+    if not isinstance(author, str) or not author:
+        problems.append(f"PR #{number} author is unknown")
+    problems.extend(_trusted_approver_problems(number, observed.get("reviews")))
+    return problems
+
+
 def source_eligibility_problems(
     batch: Mapping[str, Any],
     observed_sources: object,
@@ -279,36 +332,44 @@ def source_eligibility_problems(
     for source in sources:
         if not isinstance(source, Mapping):
             raise BatchPromotionError("batch source entry is malformed")
-        number = _validate_pr_number(source.get("number"), "source.number")
+        number = _validate_pr_number(source.get("number"), SOURCE_NUMBER_FIELD)
         pinned = _validate_sha(source.get("head_sha"), f"source #{number}.head_sha")
-        observed = observed_sources.get(number)
-        if not isinstance(observed, Mapping):
-            problems.append(f"PR #{number}: no observation is available (fail closed)")
-            continue
-        if observed.get("number") != number:
-            problems.append(f"PR #{number}: observation number does not match")
-        state = observed.get("state")
-        if state != "open":
-            problems.append(f"PR #{number} is {state!r}, not open")
-        if observed.get("base_ref") != "main":
-            problems.append(f"PR #{number} base is {observed.get('base_ref')!r}, not 'main'")
-        head = observed.get("head_sha")
-        if not isinstance(head, str) or head != pinned:
-            problems.append(f"PR #{number} head is {head!r}, not the pinned reviewed commit {pinned}")
-        review_decision = observed.get("review_decision")
-        if review_decision != "APPROVED":
-            problems.append(f"PR #{number} reviewDecision is {review_decision!r}, not APPROVED")
-        author = observed.get("author_login")
-        if not isinstance(author, str) or not author:
-            problems.append(f"PR #{number} author is unknown")
-        try:
-            approvers = approved_reviewers(observed.get("reviews"))
-        except BatchPromotionError as exc:
-            problems.append(f"PR #{number}: {exc}")
-            continue
-        if not ({name.lower() for name in approvers} & TRUSTED_SOURCE_APPROVERS):
-            problems.append(f"PR #{number} has no APPROVED review from a trusted repository approver")
+        problems.extend(_source_observation_problems(number, pinned, observed_sources.get(number)))
     return problems
+
+
+def _approval_candidates(
+    timeline: Mapping[str, dict[str, str]],
+    head: str,
+    forbidden: set[str],
+) -> tuple[list[dict[str, str]], list[str]]:
+    candidates: list[dict[str, str]] = []
+    ignored_reasons: list[str] = []
+    for key, entry in timeline.items():
+        if entry["state"] != "APPROVED":
+            continue
+        if entry["commit_id"] != head:
+            ignored_reasons.append(f"approval by {entry['reviewer']} binds commit {entry['commit_id'] or 'unknown'}, not the combined batch head {head}")
+            continue
+        if key in forbidden:
+            ignored_reasons.append(f"approver {entry['reviewer']} is not independent of the source, repair or batch authors")
+            continue
+        candidates.append(entry)
+    return candidates, ignored_reasons
+
+
+def _failed_independent_approval(
+    timeline: Mapping[str, Mapping[str, str]],
+    head: str,
+    ignored_reasons: Sequence[str],
+    problems: list[str],
+) -> dict[str, Any]:
+    if not any(entry["state"] == "APPROVED" for entry in timeline.values()):
+        problems.append("no APPROVED review exists on the batch PR")
+    elif not any(entry["state"] == "APPROVED" and entry["commit_id"] == head for entry in timeline.values()):
+        problems.append("no fresh APPROVED review binds the exact combined batch head")
+    problems.extend(ignored_reasons)
+    return {"ok": False, "approver": None, "submitted_at": None, "problems": _dedupe(problems)}
 
 
 def evaluate_independent_approval(
@@ -339,27 +400,11 @@ def evaluate_independent_approval(
     repair_list = [str(value) for value in repair_authors if isinstance(value, str) and value]
     forbidden = {batch_author.lower(), *(value.lower() for value in source_list), *(value.lower() for value in repair_list)}
     timeline = _review_timeline(reviews)
-    candidates: list[dict[str, str]] = []
-    ignored_reasons: list[str] = []
-    for key, entry in timeline.items():
-        if entry["state"] != "APPROVED":
-            continue
-        if entry["commit_id"] != head:
-            ignored_reasons.append(f"approval by {entry['reviewer']} binds commit {entry['commit_id'] or 'unknown'}, not the combined batch head {head}")
-            continue
-        if key in forbidden:
-            ignored_reasons.append(f"approver {entry['reviewer']} is not independent of the source, repair or batch authors")
-            continue
-        candidates.append(entry)
+    candidates, ignored_reasons = _approval_candidates(timeline, head, forbidden)
     if review_decision != "APPROVED":
         problems.extend(ignored_reasons)
     if not candidates:
-        if not any(entry["state"] == "APPROVED" for entry in timeline.values()):
-            problems.append("no APPROVED review exists on the batch PR")
-        elif not any(entry["state"] == "APPROVED" and entry["commit_id"] == head for entry in timeline.values()):
-            problems.append("no fresh APPROVED review binds the exact combined batch head")
-        problems.extend(ignored_reasons)
-        return {"ok": False, "approver": None, "submitted_at": None, "problems": _dedupe(problems)}
+        return _failed_independent_approval(timeline, head, ignored_reasons, problems)
     candidates.sort(key=lambda entry: str(entry["submitted_at"]))
     best = candidates[-1]
     return {
@@ -447,6 +492,142 @@ def _mergeability_conflicting(observation: Mapping[str, str]) -> bool:
     return observation.get("mergeable") == "CONFLICTING" or observation.get("merge_state_status") in CONFLICTING_MERGE_STATES
 
 
+def _parse_transfer_window(authority_transfer: Mapping[str, Any], observed_at: str) -> tuple[datetime, list[Any]]:
+    if not isinstance(authority_transfer, Mapping):
+        raise BatchPromotionError("authority transfer record is malformed")
+    _validate_sha(authority_transfer.get("batch_head"), "authority_transfer.batch_head")
+    transferred_at_raw = authority_transfer.get("transferred_at")
+    transferred_at = _parse_iso(transferred_at_raw)
+    if transferred_at is None:
+        raise BatchPromotionError("authority transfer timestamp is malformed")
+    if _parse_iso(observed_at) is None:
+        raise BatchPromotionError("observation timestamp is malformed")
+    snapshots = authority_transfer.get("sources")
+    if not isinstance(snapshots, list) or not snapshots:
+        raise BatchPromotionError("authority transfer sources are malformed")
+    return transferred_at, snapshots
+
+
+def _source_head_late_events(number: int, pinned: str, observed: Mapping[str, Any], observed_at: str) -> list[dict[str, str]]:
+    head = observed.get("head_sha")
+    if not isinstance(head, str) or not SHA_RE.match(head):
+        raise BatchPromotionError(f"source PR #{number} observation head_sha is missing or malformed")
+    if head == pinned:
+        return []
+    return [
+        {
+            "kind": "source_change",
+            "source": f"PR #{number}",
+            "detail": f"source head changed from {pinned} to {head} after authority transfer",
+            "observed_at": observed_at,
+        }
+    ]
+
+
+def _source_review_late_events(number: int, observed: Mapping[str, Any], transferred_at: datetime) -> list[dict[str, str]]:
+    events: list[dict[str, str]] = []
+    reviews = _normalise_reviews(observed.get("reviews"), f"source PR #{number} reviews")
+    for review in reviews:
+        submitted_at = _parse_iso(review["submitted_at"])
+        if submitted_at is None:
+            raise BatchPromotionError(f"source PR #{number} review timestamp is malformed")
+        if submitted_at > transferred_at:
+            events.append(
+                {
+                    "kind": "review",
+                    "source": f"PR #{number}",
+                    "detail": f"{review['state']} review by {review['reviewer']} at {review['submitted_at']}",
+                    "observed_at": review["submitted_at"],
+                }
+            )
+    return events
+
+
+def _source_state_late_events(
+    number: int,
+    observed: Mapping[str, Any],
+    transferred_at: datetime,
+    observed_at: str,
+) -> list[dict[str, str]]:
+    state = observed.get("state")
+    if not isinstance(state, str) or not state:
+        raise BatchPromotionError(f"source PR #{number} observation state is missing")
+    if state == "open":
+        return []
+    closed_at = observed.get("closed_at")
+    closed_ts = _parse_iso(closed_at)
+    if closed_ts is not None and closed_ts > transferred_at:
+        return [
+            {
+                "kind": "closure",
+                "source": f"PR #{number}",
+                "detail": f"source PR became {state} at {closed_at} after authority transfer",
+                "observed_at": str(closed_at),
+            }
+        ]
+    if closed_ts is not None:
+        raise BatchPromotionError(f"source PR #{number} was {state} at {closed_at}, before or at the authority transfer; inconsistent state")
+    return [
+        {
+            "kind": "closure",
+            "source": f"PR #{number}",
+            "detail": f"source PR is {state} after authority transfer (closure timestamp unknown)",
+            "observed_at": observed_at,
+        }
+    ]
+
+
+def _source_snapshot_late_events(
+    snapshot: object,
+    observed_sources: Mapping[int, Mapping[str, Any]],
+    transferred_at: datetime,
+    observed_at: str,
+) -> list[dict[str, str]]:
+    if not isinstance(snapshot, Mapping):
+        raise BatchPromotionError("authority transfer source snapshot is malformed")
+    number = _validate_pr_number(snapshot.get("number"), "authority_transfer source.number")
+    pinned = _validate_sha(snapshot.get("head_sha"), f"authority_transfer source #{number}.head_sha")
+    observed = observed_sources.get(number)
+    if not isinstance(observed, Mapping):
+        raise BatchPromotionError(f"source PR #{number} observation is missing or malformed")
+    events = _source_head_late_events(number, pinned, observed, observed_at)
+    events.extend(_source_review_late_events(number, observed, transferred_at))
+    events.extend(_source_state_late_events(number, observed, transferred_at, observed_at))
+    return events
+
+
+def _freeze_late_events(
+    freeze_observation: Mapping[str, Any],
+    transferred_at: datetime,
+    observed_at: str,
+) -> list[dict[str, str]]:
+    verdict = freeze_observation.get("verdict")
+    if not isinstance(verdict, str) or not verdict:
+        raise BatchPromotionError("release freeze observation verdict is missing")
+    if verdict == "open":
+        return []
+    marker_at = freeze_observation.get("marker_at")
+    marker_ts = _parse_iso(marker_at)
+    marker_sha = freeze_observation.get("marker_sha") or "unknown"
+    if marker_ts is not None and marker_ts > transferred_at:
+        return [
+            {
+                "kind": "freeze",
+                "source": "release-freeze",
+                "detail": f"release freeze active from marker {marker_sha} at {marker_at}",
+                "observed_at": str(marker_at),
+            }
+        ]
+    return [
+        {
+            "kind": "freeze",
+            "source": "release-freeze",
+            "detail": f"release freeze is {verdict} after authority transfer",
+            "observed_at": observed_at,
+        }
+    ]
+
+
 def audit_late_events(
     *,
     authority_transfer: Mapping[str, Any],
@@ -460,105 +641,11 @@ def audit_late_events(
     durable late-event records (sorted and de-duplicated). They never alter the
     authority transfer or the batch head; callers record them and alert.
     """
-    if not isinstance(authority_transfer, Mapping):
-        raise BatchPromotionError("authority transfer record is malformed")
-    _validate_sha(authority_transfer.get("batch_head"), "authority_transfer.batch_head")
-    transferred_at_raw = authority_transfer.get("transferred_at")
-    transferred_at = _parse_iso(transferred_at_raw)
-    if transferred_at is None:
-        raise BatchPromotionError("authority transfer timestamp is malformed")
-    observed_ts = _parse_iso(observed_at)
-    if observed_ts is None:
-        raise BatchPromotionError("observation timestamp is malformed")
-    snapshots = authority_transfer.get("sources")
-    if not isinstance(snapshots, list) or not snapshots:
-        raise BatchPromotionError("authority transfer sources are malformed")
+    transferred_at, snapshots = _parse_transfer_window(authority_transfer, observed_at)
     events: list[dict[str, str]] = []
     for snapshot in snapshots:
-        if not isinstance(snapshot, Mapping):
-            raise BatchPromotionError("authority transfer source snapshot is malformed")
-        number = _validate_pr_number(snapshot.get("number"), "authority_transfer source.number")
-        pinned = _validate_sha(snapshot.get("head_sha"), f"authority_transfer source #{number}.head_sha")
-        observed = observed_sources.get(number)
-        if not isinstance(observed, Mapping):
-            raise BatchPromotionError(f"source PR #{number} observation is missing or malformed")
-        head = observed.get("head_sha")
-        if not isinstance(head, str) or not SHA_RE.match(head):
-            raise BatchPromotionError(f"source PR #{number} observation head_sha is missing or malformed")
-        if head != pinned:
-            events.append(
-                {
-                    "kind": "source_change",
-                    "source": f"PR #{number}",
-                    "detail": f"source head changed from {pinned} to {head} after authority transfer",
-                    "observed_at": observed_at,
-                }
-            )
-        reviews = _normalise_reviews(observed.get("reviews"), f"source PR #{number} reviews")
-        for review in reviews:
-            submitted_at = _parse_iso(review["submitted_at"])
-            if submitted_at is None:
-                raise BatchPromotionError(f"source PR #{number} review timestamp is malformed")
-            if submitted_at > transferred_at:
-                events.append(
-                    {
-                        "kind": "review",
-                        "source": f"PR #{number}",
-                        "detail": f"{review['state']} review by {review['reviewer']} at {review['submitted_at']}",
-                        "observed_at": review["submitted_at"],
-                    }
-                )
-        state = observed.get("state")
-        if not isinstance(state, str) or not state:
-            raise BatchPromotionError(f"source PR #{number} observation state is missing")
-        if state != "open":
-            closed_at = observed.get("closed_at")
-            closed_ts = _parse_iso(closed_at)
-            if closed_ts is not None and closed_ts > transferred_at:
-                events.append(
-                    {
-                        "kind": "closure",
-                        "source": f"PR #{number}",
-                        "detail": f"source PR became {state} at {closed_at} after authority transfer",
-                        "observed_at": str(closed_at),
-                    }
-                )
-            elif closed_ts is not None:
-                raise BatchPromotionError(f"source PR #{number} was {state} at {closed_at}, before or at the authority transfer; inconsistent state")
-            else:
-                events.append(
-                    {
-                        "kind": "closure",
-                        "source": f"PR #{number}",
-                        "detail": f"source PR is {state} after authority transfer (closure timestamp unknown)",
-                        "observed_at": observed_at,
-                    }
-                )
-    verdict = freeze_observation.get("verdict")
-    if not isinstance(verdict, str) or not verdict:
-        raise BatchPromotionError("release freeze observation verdict is missing")
-    if verdict != "open":
-        marker_at = freeze_observation.get("marker_at")
-        marker_ts = _parse_iso(marker_at)
-        marker_sha = freeze_observation.get("marker_sha") or "unknown"
-        if marker_ts is not None and marker_ts > transferred_at:
-            events.append(
-                {
-                    "kind": "freeze",
-                    "source": "release-freeze",
-                    "detail": f"release freeze active from marker {marker_sha} at {marker_at}",
-                    "observed_at": str(marker_at),
-                }
-            )
-        else:
-            events.append(
-                {
-                    "kind": "freeze",
-                    "source": "release-freeze",
-                    "detail": f"release freeze is {verdict} after authority transfer",
-                    "observed_at": observed_at,
-                }
-            )
+        events.extend(_source_snapshot_late_events(snapshot, observed_sources, transferred_at, observed_at))
+    events.extend(_freeze_late_events(freeze_observation, transferred_at, observed_at))
     unique: dict[tuple[str, str, str, str], dict[str, str]] = {}
     for event in events:
         unique[(event["kind"], event["source"], event["detail"], event["observed_at"])] = event
@@ -623,32 +710,33 @@ def get_pull(repo: str, number: int) -> dict[str, Any]:
     }
 
 
+def _api_review_record(number: int, index: int, item: object) -> dict[str, str]:
+    if not isinstance(item, Mapping):
+        raise BatchPromotionError(f"pull request #{number} reviews[{index}] is not an object")
+    user = item.get("user")
+    login = user.get("login") if isinstance(user, Mapping) else None
+    state = item.get("state")
+    commit_id = item.get("commit_id")
+    submitted_at = item.get("submitted_at")
+    if not isinstance(login, str) or not login:
+        raise BatchPromotionError(f"pull request #{number} reviews[{index}] is missing a reviewer login")
+    if not isinstance(state, str) or not state:
+        raise BatchPromotionError(f"pull request #{number} reviews[{index}] is missing a state")
+    if commit_id is None:
+        commit_id = ""
+    if not isinstance(commit_id, str):
+        raise BatchPromotionError(f"pull request #{number} reviews[{index}] commit_id is malformed")
+    if not isinstance(submitted_at, str) or _parse_iso(submitted_at) is None:
+        raise BatchPromotionError(f"pull request #{number} reviews[{index}] submitted_at is malformed")
+    return {"reviewer": login, "state": state.upper(), "commit_id": commit_id, "submitted_at": submitted_at}
+
+
 def get_reviews(repo: str, number: int) -> list[dict[str, str]]:
     repo = validate_repo(repo)
     number = _validate_pr_number(number)
     raw = _gh("api", "--paginate", f"repos/{repo}/pulls/{number}/reviews?per_page=100")
     items = _parse_json_stream(raw)
-    reviews: list[dict[str, str]] = []
-    for index, item in enumerate(items):
-        if not isinstance(item, Mapping):
-            raise BatchPromotionError(f"pull request #{number} reviews[{index}] is not an object")
-        user = item.get("user")
-        login = user.get("login") if isinstance(user, Mapping) else None
-        state = item.get("state")
-        commit_id = item.get("commit_id")
-        submitted_at = item.get("submitted_at")
-        if not isinstance(login, str) or not login:
-            raise BatchPromotionError(f"pull request #{number} reviews[{index}] is missing a reviewer login")
-        if not isinstance(state, str) or not state:
-            raise BatchPromotionError(f"pull request #{number} reviews[{index}] is missing a state")
-        if commit_id is None:
-            commit_id = ""
-        if not isinstance(commit_id, str):
-            raise BatchPromotionError(f"pull request #{number} reviews[{index}] commit_id is malformed")
-        if not isinstance(submitted_at, str) or _parse_iso(submitted_at) is None:
-            raise BatchPromotionError(f"pull request #{number} reviews[{index}] submitted_at is malformed")
-        reviews.append({"reviewer": login, "state": state.upper(), "commit_id": commit_id, "submitted_at": submitted_at})
-    return reviews
+    return [_api_review_record(number, index, item) for index, item in enumerate(items)]
 
 
 def get_review_decision(repo: str, number: int) -> str:
@@ -714,10 +802,7 @@ def observe_release_freeze(repo: str) -> dict[str, Any]:
     return observation
 
 
-def read_required_check_states(repo: str, sha: str, required_checks: Sequence[str] = REQUIRED_CHECKS) -> dict[str, str]:
-    """Read status contexts and check runs on the exact commit, normalised by name."""
-    repo = validate_repo(repo)
-    sha = _validate_sha(sha, "check commit sha")
+def _status_context_states(repo: str, sha: str) -> dict[str, str]:
     states: dict[str, str] = {}
     status_raw = _gh("api", f"repos/{repo}/commits/{sha}/status?per_page=100")
     status_data = _parse_json_object(status_raw, f"commit {sha} status")
@@ -734,8 +819,10 @@ def read_required_check_states(repo: str, sha: str, required_checks: Sequence[st
         if not isinstance(context, str) or not context or not isinstance(state, str) or not state:
             raise BatchPromotionError(f"commit {sha} status entry is malformed")
         states[context] = state.lower()
-    check_raw = _gh("api", "--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100")
-    documents = _parse_json_stream(check_raw)
+    return states
+
+
+def _flatten_check_run_pages(documents: Sequence[Any]) -> list[dict[str, Any]]:
     runs: list[dict[str, Any]] = []
     for document in documents:
         if isinstance(document, dict):
@@ -744,23 +831,51 @@ def read_required_check_states(repo: str, sha: str, required_checks: Sequence[st
                 runs.extend(entry for entry in page_runs if isinstance(entry, dict))
         elif isinstance(document, list):
             runs.extend(entry for entry in document if isinstance(entry, dict))
+    return runs
+
+
+def _check_run_sort_key(run: Mapping[str, Any]) -> tuple[str, int]:
+    run_id = run.get("id")
+    identifier = run_id if isinstance(run_id, int) else 0
+    return (str(run.get("started_at") or ""), identifier)
+
+
+def _valid_check_runs(sha: str, runs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     valid_runs: list[dict[str, Any]] = []
     for run in runs:
         head_sha = run.get("head_sha")
         if isinstance(head_sha, str) and head_sha and head_sha != sha:
             continue
         valid_runs.append(run)
-    valid_runs.sort(key=lambda run: (str(run.get("started_at") or ""), int(run.get("id") or 0) if isinstance(run.get("id"), int) else 0))
+    valid_runs.sort(key=_check_run_sort_key)
+    return valid_runs
+
+
+def _normalised_check_state(run: Mapping[str, Any]) -> str:
+    status = str(run.get("status") or "").upper()
+    conclusion = str(run.get("conclusion") or "").lower()
+    if status == "COMPLETED" and conclusion:
+        return conclusion
+    return "pending" if status != "COMPLETED" else "unknown"
+
+
+def _apply_check_runs(sha: str, valid_runs: Sequence[dict[str, Any]], states: dict[str, str]) -> None:
     for run in valid_runs:
         name = run.get("name")
-        status = str(run.get("status") or "").upper()
-        conclusion = str(run.get("conclusion") or "").lower()
         if not isinstance(name, str) or not name:
             raise BatchPromotionError(f"commit {sha} check run is missing a name")
-        if status == "COMPLETED" and conclusion:
-            states[name] = conclusion
-        else:
-            states[name] = "pending" if status != "COMPLETED" else "unknown"
+        states[name] = _normalised_check_state(run)
+
+
+def read_required_check_states(repo: str, sha: str) -> dict[str, str]:
+    """Read status contexts and check runs on the exact commit, normalised by name."""
+    repo = validate_repo(repo)
+    sha = _validate_sha(sha, "check commit sha")
+    states = _status_context_states(repo, sha)
+    check_raw = _gh("api", "--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100")
+    documents = _parse_json_stream(check_raw)
+    runs = _valid_check_runs(sha, _flatten_check_run_pages(documents))
+    _apply_check_runs(sha, runs, states)
     return states
 
 
@@ -800,25 +915,42 @@ def _batch_changes_workflows(repo: str, pr_number: int) -> bool:
     return False
 
 
-def _repair_commit_authors(repo: str, commit_sha: str) -> list[str]:
-    sha = _validate_sha(commit_sha, "repair_commit")
-    data = _parse_json_object(_gh("api", f"repos/{repo}/commits/{sha}"), f"repair commit {sha}")
-    identities: list[str] = []
+def _actor_logins(data: Mapping[str, Any]) -> list[str]:
+    logins: list[str] = []
     for key in ("author", "committer"):
         actor = data.get(key)
         if isinstance(actor, Mapping):
             login = actor.get("login")
             if isinstance(login, str) and login:
-                identities.append(login)
+                logins.append(login)
+    return logins
+
+
+def _person_identities(person: object) -> list[str]:
+    if not isinstance(person, Mapping):
+        return []
+    identities: list[str] = []
+    for field in ("name", "email"):
+        value = person.get(field)
+        if isinstance(value, str) and value:
+            identities.append(value)
+    return identities
+
+
+def _commit_person_identities(data: Mapping[str, Any]) -> list[str]:
     commit = data.get("commit")
-    if isinstance(commit, Mapping):
-        for role in ("author", "committer"):
-            person = commit.get(role)
-            if isinstance(person, Mapping):
-                for field in ("name", "email"):
-                    value = person.get(field)
-                    if isinstance(value, str) and value:
-                        identities.append(value)
+    if not isinstance(commit, Mapping):
+        return []
+    identities: list[str] = []
+    for role in ("author", "committer"):
+        identities.extend(_person_identities(commit.get(role)))
+    return identities
+
+
+def _repair_commit_authors(repo: str, commit_sha: str) -> list[str]:
+    sha = _validate_sha(commit_sha, "repair_commit")
+    data = _parse_json_object(_gh("api", f"repos/{repo}/commits/{sha}"), f"repair commit {sha}")
+    identities = _actor_logins(data) + _commit_person_identities(data)
     if not identities:
         raise BatchPromotionError(f"could not determine any author identity for repair commit {sha}; reviewer independence cannot be verified")
     return _dedupe(identities)
@@ -836,7 +968,7 @@ def _verify_batch_pr(
     batch_head = batch.get("batch_head")
     if batch_head is None:
         raise PromotionBlockedError(f"batch {batch_id!r} has no recorded combined batch head")
-    batch_head = _validate_sha(batch_head, "batch.batch_head")
+    batch_head = _validate_sha(batch_head, BATCH_HEAD_FIELD)
     artefacts = [artefact for artefact in manifest.get("artefacts", {}).values() if isinstance(artefact, Mapping) and artefact.get("batch_id") == batch_id and artefact.get("status") == batch_state.ARTEFACT_ACTIVE]
     if len(artefacts) != 1:
         raise PromotionBlockedError(f"batch {batch_id!r} has {len(artefacts)} active batch artefacts; exactly one reserved batch PR is required")
@@ -995,7 +1127,7 @@ def transfer_authority(
     batch_head = batch["batch_head"]
     if batch_head is None:
         raise PromotionBlockedError(f"batch {batch_id!r} has no recorded combined batch head")
-    batch_head = _validate_sha(batch_head, "batch.batch_head")
+    batch_head = _validate_sha(batch_head, BATCH_HEAD_FIELD)
     existing = batch.get("authority_transfer")
     if existing is not None:
         if existing["batch_head"] != batch_head:
@@ -1009,10 +1141,7 @@ def transfer_authority(
         }
     _verify_batch_pr(manifest=manifest, batch=batch, repo=repo, repo_root=repo_root, remote=remote)
     freeze_observation = observe_release_freeze(repo)
-    observed_sources: dict[int, dict[str, Any]] = {}
-    for source in batch["sources"]:
-        number = _validate_pr_number(source["number"], "source.number")
-        observed_sources[number] = observe_source_pr(repo, number)
+    observed_sources = _observe_batch_sources(batch, repo)
     problems = source_eligibility_problems(batch, observed_sources, freeze_verdict=freeze_observation.get("verdict"))
     if problems:
         raise PromotionBlockedError("source eligibility re-check failed before authority transfer: " + "; ".join(problems))
@@ -1020,7 +1149,7 @@ def transfer_authority(
 
     def operation(state: dict[str, Any]) -> dict[str, Any]:
         return cast(
-            "dict[str, Any]",
+            dict[str, Any],
             batch_state.record_authority_transfer(state, batch_id, batch_head=batch_head, transferred_at=transferred_at),
         )
 
@@ -1059,7 +1188,7 @@ def _record_late_events(
         return {}, ""
 
     def operation(state: dict[str, Any]) -> dict[str, Any]:
-        return cast("dict[str, Any]", batch_state.record_late_events(state, batch_id, list(events)))
+        return cast(dict[str, Any], batch_state.record_late_events(state, batch_id, list(events)))
 
     manifest, _result, new_ref = _apply_transition(
         state_path=state_path,
@@ -1072,6 +1201,152 @@ def _record_late_events(
         message=f"batch_state: record {len(events)} late event(s) after authority transfer for {batch_id}",
     )
     return manifest, new_ref
+
+
+def _observe_batch_sources(batch: Mapping[str, Any], repo: str) -> dict[int, dict[str, Any]]:
+    observed_sources: dict[int, dict[str, Any]] = {}
+    for source in batch["sources"]:
+        number = _validate_pr_number(source["number"], SOURCE_NUMBER_FIELD)
+        observed_sources[number] = observe_source_pr(repo, number)
+    return observed_sources
+
+
+def _promotable_batch_head(batch_id: str, batch: Mapping[str, Any]) -> str:
+    batch_head = batch["batch_head"]
+    if batch_head is None:
+        raise PromotionBlockedError(f"batch {batch_id!r} has no recorded combined batch head")
+    return _validate_sha(batch_head, BATCH_HEAD_FIELD)
+
+
+def _transfer_for_head(batch_id: str, batch: Mapping[str, Any], batch_head: str) -> Mapping[str, Any]:
+    transfer = batch.get("authority_transfer")
+    if not isinstance(transfer, Mapping):
+        raise PromotionBlockedError(f"batch {batch_id!r} has no recorded authority transfer; refusing to promote")
+    if transfer.get("batch_head") != batch_head:
+        raise PromotionBlockedError(f"recorded authority transfer binds {transfer.get('batch_head')!r}, not the combined batch head {batch_head}")
+    return transfer
+
+
+def _handle_late_events(
+    *,
+    batch_id: str,
+    transfer: Mapping[str, Any],
+    observed_sources: Mapping[int, Mapping[str, Any]],
+    freeze_observation: Mapping[str, Any],
+    observed_at: str,
+    state_path: str | Path,
+    ref_path: str | Path,
+    repo_root: str | Path,
+    remote: str,
+    state_branch: str,
+    path_in_branch: str,
+    state_ref: str,
+) -> tuple[list[dict[str, str]], list[str], str]:
+    late_events = audit_late_events(
+        authority_transfer=transfer,
+        observed_sources=observed_sources,
+        freeze_observation=freeze_observation,
+        observed_at=observed_at,
+    )
+    alerts = [format_late_event_alert(event) for event in late_events]
+    for alert in alerts:
+        print(f"::warning::batch_promotion: {alert}")
+    if late_events:
+        _manifest, state_ref = _record_late_events(
+            batch_id=batch_id,
+            events=late_events,
+            state_path=state_path,
+            ref_path=ref_path,
+            repo_root=repo_root,
+            remote=remote,
+            state_branch=state_branch,
+            path_in_branch=path_in_branch,
+        )
+    return late_events, alerts, state_ref
+
+
+def _record_batch_approval(
+    *,
+    batch_id: str,
+    batch_head: str,
+    approver: str,
+    state_path: str | Path,
+    ref_path: str | Path,
+    repo_root: str | Path,
+    remote: str,
+    state_branch: str,
+    path_in_branch: str,
+) -> str:
+    def approval_operation(state: dict[str, Any]) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            batch_state.record_approval(state, batch_id, batch_head=batch_head, approver=approver),
+        )
+
+    _manifest, _approval_result, state_ref = _apply_transition(
+        state_path=state_path,
+        ref_path=ref_path,
+        repo_root=repo_root,
+        remote=remote,
+        state_branch=state_branch,
+        path_in_branch=path_in_branch,
+        operation=approval_operation,
+        message=f"batch_state: record independent approval by {approver} for {batch_id}",
+    )
+    return state_ref
+
+
+def _require_pre_merge_checks(repo: str, batch_pr: int, batch_head: str, workflow_pat: str) -> bool:
+    checks = read_required_check_states(repo, batch_head)
+    pre_problems = pre_gate_check_problems(checks)
+    if pre_problems:
+        raise PromotionBlockedError("required checks gate failed before merge-gate post: " + "; ".join(pre_problems))
+    workflows_changed = _batch_changes_workflows(repo, batch_pr)
+    if workflows_changed and not workflow_pat.strip():
+        raise PromotionBlockedError("batch changes .github/workflows/* but the workflow-scoped PAT is missing; refusing to merge")
+    return workflows_changed
+
+
+def wait_for_prove_fix_check(repo: str, batch_head: str) -> dict[str, Any]:
+    """Wait (bounded) for the Prove the fix marker check run on the batch head.
+
+    The batch PR is opened with GITHUB_TOKEN so no pull_request workflow fires;
+    the merge train dispatches ``prove-the-fix.yml`` for the batch head after
+    opening it. The check may still be queued/running when promotion starts, so
+    poll its state a bounded number of times and return the last observed state;
+    the caller's required-checks gate then fails closed unless it is success.
+    """
+    last_state = ""
+    for attempt in range(1, PROVE_CHECK_WAIT_ATTEMPTS + 1):
+        checks = read_required_check_states(repo, batch_head)
+        raw_state = checks.get(PROVE_FIX_CHECK_NAME)
+        last_state = "" if raw_state is None else str(raw_state).strip().lower()
+        if last_state not in CHECK_PENDING_STATES:
+            return {"state": last_state, "attempts": attempt}
+        if attempt < PROVE_CHECK_WAIT_ATTEMPTS:
+            _sleep(PROVE_CHECK_WAIT_SLEEP_SECONDS)
+    return {"state": last_state, "attempts": PROVE_CHECK_WAIT_ATTEMPTS}
+
+
+def _landed_batch_result(
+    batch_id: str,
+    batch: Mapping[str, Any],
+    source_numbers: list[int],
+    state_ref: str,
+) -> dict[str, Any]:
+    return {
+        "batch_id": batch_id,
+        "batch_head": batch["batch_head"],
+        "batch_pr_number": None,
+        "merged_source_numbers": source_numbers,
+        "landing_commit": batch["landing_commit"],
+        "approver": None,
+        "late_events": list(batch.get("late_events", [])),
+        "alerts": [],
+        "merge_attempts": 0,
+        "already_landed": True,
+        "state_ref": state_ref,
+    }
 
 
 def promote_batch(
@@ -1103,60 +1378,32 @@ def promote_batch(
         raise PromotionBlockedError(f"unknown batch {batch_id!r}: refusing promotion")
     source_numbers = [int(source["number"]) for source in batch["sources"]]
     if batch["status"] == batch_state.BATCH_LANDED:
-        return {
-            "batch_id": batch_id,
-            "batch_head": batch["batch_head"],
-            "batch_pr_number": None,
-            "merged_source_numbers": source_numbers,
-            "landing_commit": batch["landing_commit"],
-            "approver": None,
-            "late_events": list(batch.get("late_events", [])),
-            "alerts": [],
-            "merge_attempts": 0,
-            "already_landed": True,
-            "state_ref": state_ref,
-        }
+        return _landed_batch_result(batch_id, batch, source_numbers, state_ref)
     if batch["status"] != batch_state.BATCH_ACTIVE:
         raise PromotionBlockedError(f"batch {batch_id!r} is in status {batch['status']!r}; refusing promotion")
-    batch_head = batch["batch_head"]
-    if batch_head is None:
-        raise PromotionBlockedError(f"batch {batch_id!r} has no recorded combined batch head")
-    batch_head = _validate_sha(batch_head, "batch.batch_head")
-    transfer = batch.get("authority_transfer")
-    if not isinstance(transfer, Mapping):
-        raise PromotionBlockedError(f"batch {batch_id!r} has no recorded authority transfer; refusing to promote")
-    if transfer.get("batch_head") != batch_head:
-        raise PromotionBlockedError(f"recorded authority transfer binds {transfer.get('batch_head')!r}, not the combined batch head {batch_head}")
+    batch_head = _promotable_batch_head(batch_id, batch)
+    transfer = _transfer_for_head(batch_id, batch, batch_head)
 
     pull = _verify_batch_pr(manifest=manifest, batch=batch, repo=repo, repo_root=repo_root, remote=remote)
     batch_pr = _validate_pr_number(pull["number"], "batch PR number")
 
-    observed_sources: dict[int, dict[str, Any]] = {}
-    for source in batch["sources"]:
-        number = _validate_pr_number(source["number"], "source.number")
-        observed_sources[number] = observe_source_pr(repo, number)
+    observed_sources = _observe_batch_sources(batch, repo)
     freeze_observation = observe_release_freeze(repo)
     observed_at = _now_iso()
-    late_events = audit_late_events(
-        authority_transfer=transfer,
+    late_events, alerts, state_ref = _handle_late_events(
+        batch_id=batch_id,
+        transfer=transfer,
         observed_sources=observed_sources,
         freeze_observation=freeze_observation,
         observed_at=observed_at,
+        state_path=state_path,
+        ref_path=ref_path,
+        repo_root=repo_root,
+        remote=remote,
+        state_branch=state_branch,
+        path_in_branch=path_in_branch,
+        state_ref=state_ref,
     )
-    alerts = [format_late_event_alert(event) for event in late_events]
-    for alert in alerts:
-        print(f"::warning::batch_promotion: {alert}")
-    if late_events:
-        manifest, state_ref = _record_late_events(
-            batch_id=batch_id,
-            events=late_events,
-            state_path=state_path,
-            ref_path=ref_path,
-            repo_root=repo_root,
-            remote=remote,
-            state_branch=state_branch,
-            path_in_branch=path_in_branch,
-        )
     if freeze_observation.get("verdict") != "open":
         raise PromotionBlockedError(f"release freeze verdict is {freeze_observation.get('verdict')!r}; refusing to promote")
 
@@ -1191,36 +1438,24 @@ def promote_batch(
     )
     if not decision["ok"]:
         raise PromotionBlockedError("fresh independent approval gate failed: " + "; ".join(decision["problems"]))
-
-    def approval_operation(state: dict[str, Any]) -> dict[str, Any]:
-        return cast(
-            "dict[str, Any]",
-            batch_state.record_approval(state, batch_id, batch_head=batch_head, approver=str(decision["approver"])),
-        )
-
-    manifest, _approval_result, state_ref = _apply_transition(
+    state_ref = _record_batch_approval(
+        batch_id=batch_id,
+        batch_head=batch_head,
+        approver=str(decision["approver"]),
         state_path=state_path,
         ref_path=ref_path,
         repo_root=repo_root,
         remote=remote,
         state_branch=state_branch,
         path_in_branch=path_in_branch,
-        operation=approval_operation,
-        message=f"batch_state: record independent approval by {decision['approver']} for {batch_id}",
     )
 
     main_problems = validate_up_to_date_main(base_sha=str(batch["base_sha"]), current_main_sha=_current_main_sha(repo_root, remote))
     if main_problems:
         raise PromotionBlockedError("strict up-to-date main gate failed: " + "; ".join(main_problems))
 
-    checks = read_required_check_states(repo, batch_head, REQUIRED_CHECKS)
-    pre_problems = pre_gate_check_problems(checks)
-    if pre_problems:
-        raise PromotionBlockedError("required checks gate failed before merge-gate post: " + "; ".join(pre_problems))
-    workflows_changed = _batch_changes_workflows(repo, batch_pr)
-    if workflows_changed and not workflow_pat.strip():
-        raise PromotionBlockedError("batch changes .github/workflows/* but the workflow-scoped PAT is missing; refusing to merge")
-
+    wait_for_prove_fix_check(repo, batch_head)
+    workflows_changed = _require_pre_merge_checks(repo, batch_pr, batch_head, workflow_pat)
     _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success", f"Merge queue verified batch {batch_id}")
     try:
         mergeability = _observe_mergeability(repo, batch_pr)
@@ -1228,19 +1463,18 @@ def promote_batch(
             raise PromotionBlockedError(f"batch PR #{batch_pr} has a merge conflict (mergeable={mergeability['mergeable']}, state={mergeability['merge_state_status']}); refusing to merge")
         if not _mergeability_acceptable(mergeability):
             raise PromotionBlockedError(f"batch PR #{batch_pr} mergeability is uncertain ({mergeability['mergeable']}/{mergeability['merge_state_status']}); failing closed")
-        checks = read_required_check_states(repo, batch_head, REQUIRED_CHECKS)
+        checks = read_required_check_states(repo, batch_head)
         check_problems = required_check_problems(checks)
         if check_problems:
             raise PromotionBlockedError("required checks gate failed after merge-gate post: " + "; ".join(check_problems))
+        merge_token = workflow_pat.strip() if workflows_changed else None
+        merge_result = execute_merge(repo=repo, pr_number=batch_pr, batch_head=batch_head, token=merge_token)
     except BatchPromotionError:
         try:
             _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "failure", f"Merge queue refused promotion of batch {batch_id}")
         except BatchPromotionError as revert_exc:
             print(f"::warning::batch_promotion: could not clear merge-gate/verified success on {batch_head}: {revert_exc}", file=sys.stderr)
         raise
-
-    merge_token = workflow_pat.strip() if workflows_changed else None
-    merge_result = execute_merge(repo=repo, pr_number=batch_pr, batch_head=batch_head, token=merge_token)
     landing_commit = _current_main_sha(repo_root, remote)
     return {
         "batch_id": batch_id,
@@ -1331,6 +1565,306 @@ def _cmd_promote(args: argparse.Namespace) -> int:
     else:
         print(f"batch_promotion: promoted batch {result['batch_id']} via PR #{result['batch_pr_number']} head={result['batch_head']} landing={result['landing_commit']} late_events={len(result['late_events'])}")
     return 0
+
+
+def _open_pull_refs(repo: str) -> list[tuple[int, str, str]]:
+    """Read open pull requests as ``(number, head_ref, base_ref)`` entries."""
+    raw = _gh("api", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100")
+    docs = _parse_json_stream(raw)
+    entries: list[Mapping[str, Any]] = []
+    for doc in docs:
+        if isinstance(doc, list):
+            entries.extend(entry for entry in doc if isinstance(entry, Mapping))
+        elif isinstance(doc, Mapping):
+            entries.append(doc)
+    refs: list[tuple[int, str, str]] = []
+    for entry in entries:
+        number = _validate_pr_number(entry.get("number"), "open pull number")
+        head = entry.get("head")
+        base = entry.get("base")
+        if not isinstance(head, Mapping) or not isinstance(base, Mapping):
+            raise BatchPromotionError(f"open pull request #{number} response is missing head/base")
+        head_ref = head.get("ref")
+        base_ref = base.get("ref")
+        if not isinstance(head_ref, str) or not isinstance(base_ref, str):
+            raise BatchPromotionError(f"open pull request #{number} response has malformed head/base refs")
+        refs.append((number, head_ref, base_ref))
+    return refs
+
+
+def _already_has_delivery_comment(repo: str, number: int, marker: str) -> bool:
+    raw = _gh("api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100")
+    docs = _parse_json_stream(raw)
+    for doc in docs:
+        items: Sequence[Any] = doc if isinstance(doc, list) else [doc]
+        for item in items:
+            if isinstance(item, Mapping):
+                body = item.get("body")
+                if isinstance(body, str) and marker in body:
+                    return True
+    return False
+
+
+def _validate_source_branch(value: object) -> str:
+    if not isinstance(value, str) or not BRANCH_REF_RE.match(value) or value.startswith(("-", batch_state.BATCH_BRANCH_PREFIX)) or ".." in value or value in ("main", batch_state.STATE_BRANCH_NAME):
+        raise BatchPromotionError(f"refusing to clean up source branch {value!r}: not a safe source branch name")
+    return value
+
+
+def _delete_source_branch(repo_root: str | Path, remote: str, head_ref: str) -> None:
+    root = Path(repo_root).resolve()
+    try:
+        _git(root, "push", remote, "--delete", f"refs/heads/{head_ref}")
+    except BatchPromotionError:
+        if _remote_branch_head(root, remote, head_ref) is not None:
+            raise
+
+
+def _source_delivery_marker(batch_id: str, batch_pr_number: int, landing_commit: str) -> str:
+    return f"Merge-train delivery: batch {batch_id} (batch PR #{batch_pr_number}, landing commit {landing_commit})"
+
+
+def _has_open_stacked_child(open_refs: Sequence[tuple[int, str, str]], head_ref: str, number: int) -> bool:
+    """Return whether another open PR uses ``head_ref`` as its base branch."""
+    return any(base_ref == head_ref and other_number != number for other_number, _head_ref, base_ref in open_refs)
+
+
+def _closure_batch_details(manifest: Mapping[str, Any], batch_id: str) -> tuple[Mapping[str, Any], str, int, str]:
+    """Validate the landed batch record and return its closure details."""
+    batch = manifest["batches"].get(batch_id)
+    if batch is None:
+        raise PromotionBlockedError(f"unknown batch {batch_id!r}: refusing source closure")
+    status = batch["status"]
+    if status not in (batch_state.BATCH_LANDED, batch_state.BATCH_PARTIALLY_LANDED):
+        raise PromotionBlockedError(f"batch {batch_id!r} is in status {status!r}; source closure requires a landed batch")
+    landing_commit = batch.get("landing_commit")
+    if not isinstance(landing_commit, str) or not landing_commit:
+        raise PromotionBlockedError(f"batch {batch_id!r} has no recorded landing commit; refusing source closure")
+    artefacts = [artefact for artefact in manifest.get("artefacts", {}).values() if artefact.get("batch_id") == batch_id]
+    if len(artefacts) != 1:
+        raise PromotionBlockedError(f"batch {batch_id!r} has {len(artefacts)} recorded batch artefacts; exactly one is required for source closure")
+    batch_pr_number = _validate_pr_number(artefacts[0].get("number"), "batch artefact PR number")
+    marker = _source_delivery_marker(batch_id, batch_pr_number, landing_commit)
+    return cast("tuple[Mapping[str, Any], str, int, str]", (batch, landing_commit, batch_pr_number, marker))
+
+
+def _cleanup_source_branch(
+    *,
+    repo_root: str | Path,
+    remote: str,
+    head_ref: str,
+    number: int,
+    remote_head: str | None,
+    pinned_head: str,
+    open_refs: Sequence[tuple[int, str, str]],
+    preserved: list[dict[str, Any]],
+    deleted_branches: list[str],
+) -> None:
+    """Delete a merged source branch unless it moved, is a stacked-PR base, or is already gone."""
+    if remote_head != pinned_head:
+        return
+    if _has_open_stacked_child(open_refs, head_ref, number):
+        preserved.append({"number": number, "reason": f"branch {head_ref!r} is the base of an open stacked PR; branch kept"})
+        return
+    _delete_source_branch(repo_root, remote, head_ref)
+    deleted_branches.append(head_ref)
+
+
+def _resume_closed_source(
+    *,
+    repo_root: str | Path,
+    remote: str,
+    number: int,
+    head_ref: str,
+    pinned_head: str,
+    remote_head: str | None,
+    open_refs: Sequence[tuple[int, str, str]],
+    preserved: list[dict[str, Any]],
+    already_closed: list[int],
+    deleted_branches: list[str],
+) -> None:
+    """Record an already-closed landed source and finish any remaining branch cleanup."""
+    already_closed.append(number)
+    # A retry after a partial run (PR already closed, branch delete did not
+    # complete) still cleans up a branch whose head is the pinned landed
+    # commit; never touch a branch that gained newer commits.
+    _cleanup_source_branch(
+        repo_root=repo_root,
+        remote=remote,
+        head_ref=head_ref,
+        number=number,
+        remote_head=remote_head,
+        pinned_head=pinned_head,
+        open_refs=open_refs,
+        preserved=preserved,
+        deleted_branches=deleted_branches,
+    )
+
+
+def _close_open_source(
+    *,
+    repo: str,
+    repo_root: str | Path,
+    remote: str,
+    number: int,
+    pull: Mapping[str, Any],
+    head_ref: str,
+    pinned_head: str,
+    remote_head: str | None,
+    open_refs: Sequence[tuple[int, str, str]],
+    marker: str,
+    closed: list[int],
+    preserved: list[dict[str, Any]],
+    deleted_branches: list[str],
+) -> None:
+    """Close one open landed source PR when its branch still matches the pinned commit."""
+    if pull["base_ref"] != "main":
+        preserved.append({"number": number, "reason": f"base is {pull['base_ref']!r}, not 'main'"})
+        return
+    if pull["head_sha"] != pinned_head:
+        preserved.append({"number": number, "reason": f"head {pull['head_sha']} has newer commits than the landed pinned commit {pinned_head}"})
+        return
+    if remote_head is not None and remote_head != pinned_head:
+        preserved.append({"number": number, "reason": f"branch {head_ref!r} head {remote_head} has newer commits than the landed pinned commit {pinned_head}"})
+        return
+    if not _already_has_delivery_comment(repo, number, marker):
+        comment = f"{marker}\n\nThe merge train squash-merged this source PR's pinned reviewed commit `{pinned_head}` as part of the validated batch. The source PR is closed; newer commits on this branch, if ever pushed, are preserved separately."
+        _gh("pr", "comment", str(number), "--repo", repo, "--body", comment)
+    _gh("pr", "close", str(number), "--repo", repo)
+    closed.append(number)
+    _cleanup_source_branch(
+        repo_root=repo_root,
+        remote=remote,
+        head_ref=head_ref,
+        number=number,
+        remote_head=remote_head,
+        pinned_head=pinned_head,
+        open_refs=open_refs,
+        preserved=preserved,
+        deleted_branches=deleted_branches,
+    )
+
+
+def _close_landed_source(
+    *,
+    repo: str,
+    repo_root: str | Path,
+    remote: str,
+    source: Mapping[str, Any],
+    open_refs: Sequence[tuple[int, str, str]],
+    marker: str,
+    closed: list[int],
+    preserved: list[dict[str, Any]],
+    already_closed: list[int],
+    deleted_branches: list[str],
+) -> None:
+    """Close or preserve one manifest source, skipping sources that did not land."""
+    if source["state"] != batch_state.SOURCE_LANDED:
+        return
+    number = _validate_pr_number(source["number"], SOURCE_NUMBER_FIELD)
+    pinned_head = _validate_sha(source["head_sha"], f"source #{number}.head_sha")
+    pull = get_pull(repo, number)
+    head_ref = _validate_source_branch(pull["head_ref"])
+    remote_head = _remote_branch_head(repo_root, remote, head_ref)
+    if pull["state"] == "open":
+        _close_open_source(
+            repo=repo,
+            repo_root=repo_root,
+            remote=remote,
+            number=number,
+            pull=pull,
+            head_ref=head_ref,
+            pinned_head=pinned_head,
+            remote_head=remote_head,
+            open_refs=open_refs,
+            marker=marker,
+            closed=closed,
+            preserved=preserved,
+            deleted_branches=deleted_branches,
+        )
+        return
+    _resume_closed_source(
+        repo_root=repo_root,
+        remote=remote,
+        number=number,
+        head_ref=head_ref,
+        pinned_head=pinned_head,
+        remote_head=remote_head,
+        open_refs=open_refs,
+        preserved=preserved,
+        already_closed=already_closed,
+        deleted_branches=deleted_branches,
+    )
+
+
+def close_landed_source_prs(
+    *,
+    repo: str,
+    batch_id: str,
+    state_path: str | Path,
+    ref_path: str | Path,
+    repo_root: str | Path,
+    remote: str = "origin",
+    state_branch: str = batch_state.STATE_BRANCH_NAME,
+    path_in_branch: str = batch_state.STATE_BRANCH_FILE,
+) -> dict[str, Any]:
+    """Close the exact landed source PRs and delete their merged branches.
+
+    ADR 074 decision 8: the batch is the single landing unit, so a source PR is
+    never merged natively and the batch PR body deliberately carries no closing
+    keywords. This is the post-landing closure driven by the durable manifest:
+    only a source whose recorded state is ``landed`` (a partial landing leaves
+    the released sources open) is closed, only when its PR is still open with
+    its head unchanged at the pinned reviewed commit and its remote branch head
+    still that commit. Any newer source commits are preserved: the PR stays open
+    and its branch is not deleted. A branch that is the base of another open
+    stacked PR is also preserved. Idempotent: already-closed PRs are skipped,
+    and the delivery comment carries a stable marker that is not duplicated.
+
+    FAR-3473 extends the delivery record (Linear/GitHub issue reconciliation,
+    release notes, reporting) on top of this durable manifest; keep this
+    closure when that reconciliation lands rather than dropping it.
+    """
+    repo = validate_repo(repo)
+    remote = _validate_remote(remote)
+    batch_id = batch_state._validate_batch_id(batch_id, "batch_id")
+    manifest, state_ref = _load_state(
+        state_path=state_path,
+        ref_path=ref_path,
+        repo_root=repo_root,
+        remote=remote,
+        state_branch=state_branch,
+        path_in_branch=path_in_branch,
+    )
+    batch, landing_commit, batch_pr_number, marker = _closure_batch_details(manifest, batch_id)
+    open_refs = _open_pull_refs(repo)
+    closed: list[int] = []
+    preserved: list[dict[str, Any]] = []
+    already_closed: list[int] = []
+    deleted_branches: list[str] = []
+    for source in batch["sources"]:
+        _close_landed_source(
+            repo=repo,
+            repo_root=repo_root,
+            remote=remote,
+            source=source,
+            open_refs=open_refs,
+            marker=marker,
+            closed=closed,
+            preserved=preserved,
+            already_closed=already_closed,
+            deleted_branches=deleted_branches,
+        )
+    return {
+        "batch_id": batch_id,
+        "landing_commit": landing_commit,
+        "batch_pr_number": batch_pr_number,
+        "closed_prs": closed,
+        "preserved_prs": preserved,
+        "already_closed_prs": already_closed,
+        "deleted_branches": deleted_branches,
+        "state_ref": state_ref,
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -83,6 +83,7 @@ def test_merge_queue_records_authority_transfer_before_protected_promotion() -> 
     assert permissions.get("contents") == "write"
     assert permissions.get("pull-requests") == "write"
     assert permissions.get("statuses") == "write"
+    assert permissions.get("checks") == "read"
 
 
 def test_exactly_one_merge_path_across_workflows_and_scripts() -> None:
@@ -138,3 +139,55 @@ def test_durable_state_has_authority_transfer_and_late_event_transitions() -> No
         "BATCH_OPTIONAL_KEYS",
     ):
         assert fragment in source
+
+
+def test_batch_promotion_requires_real_prove_check_and_review_producers() -> None:
+    """Promotion gates must have real producers wired for a GITHUB_TOKEN PR.
+
+    prove-the-fix.yml is dispatched by the merge train on the batch branch with
+    the exact batch head (workflow_dispatch), and pr-review.yml accepts that
+    explicit dispatch so the independent reviewer can bind the exact head.
+    """
+    prove = _load(WORKFLOWS / "prove-the-fix.yml")
+    on = prove.get("on") if isinstance(prove.get("on"), dict) else prove.get(True)
+    assert isinstance(on, dict)
+    dispatch = on.get("workflow_dispatch")
+    assert isinstance(dispatch, dict), "prove-the-fix.yml must support workflow_dispatch for the batch head"
+    inputs = dispatch.get("inputs") or {}
+    assert "pr_number" in inputs
+    assert "head_sha" in inputs
+    job = prove["jobs"]["prove-the-fix"]
+    runs = " ".join(str(step.get("run") or "") for step in (job.get("steps") or []) if isinstance(step, dict))
+    assert "gh api" in runs
+    assert "repos/${REPO}/pulls/${PR_NUMBER}" in runs
+    assert "CHECKOUT_HEAD" in runs
+    assert "HEAD_SHA" in runs
+    module = PROMOTION.read_text(encoding="utf-8")
+    assert "PROVE_CHECK_WAIT_ATTEMPTS" in module
+    assert "def wait_for_prove_fix_check(" in module
+    assert "wait_for_prove_fix_check(repo, batch_head)" in module
+
+
+def test_merge_queue_closes_landed_source_prs_after_the_durable_outcome() -> None:
+    workflow = _load(MERGE_QUEUE)
+    merge = workflow["jobs"]["merge"]
+    outcome_index = _step_index(merge, "Record the durable batch outcome")
+    closure_index = _step_index(merge, "Close landed source PRs and clean up their branches")
+    cleanup_index = _step_index(merge, "Clean up the temporary batch PR and branch")
+    assert outcome_index < closure_index < cleanup_index
+    closure = _steps(merge)[closure_index]
+    run = str(closure.get("run") or "")
+    assert ".github/scripts/batch_source_cleanup.py" in run
+    assert '--batch-id "$MERGE_BATCH_ID"' in run
+    assert "--state /tmp/batch_state.json" in run
+    assert '--repo "${{ github.repository }}"' in run
+    condition = str(closure.get("if") or "")
+    assert "always()" in condition
+    assert "steps.batch_outcome.outputs.landed == 'true'" in condition
+    module = PROMOTION.read_text(encoding="utf-8")
+    assert "def close_landed_source_prs(" in module
+    assert "newer commits" in module
+    assert "stacked PR" in module
+    assert "already_closed_prs" in module
+    cleanup = (SCRIPTS / "batch_source_cleanup.py").read_text(encoding="utf-8")
+    assert "promotion.close_landed_source_prs(" in cleanup
