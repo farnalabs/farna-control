@@ -474,6 +474,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "rotation_status_api_v1_admin_rotation_status_get",
     },
     {
+        # FAR-3028 changed ``readiness`` (first-readiness boot-timing emit). A
+        # live call needs a fully healthy stack (SAQ workers, Redis, migrations)
+        # to answer 200, so pin its ReadinessResponse wire shape deterministically.
+        "path": "/healthz/ready",
+        "method": "get",
+        "operation_id": "readiness_healthz_ready_get",
+    },
+    {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
         "method": "post",
         "operation_id": "self_report_journeys_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys_self_report_post",
@@ -1342,6 +1350,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/rotation/status": {
         "rotation_in_progress": False,
         "last_rotation_result": None,
+    },
+    "/healthz/ready": {
+        "status": "ok",
+        "version": "1.0.0",
+        "uptime_seconds": 0,
+        "checks": {},
     },
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.
