@@ -325,14 +325,19 @@ async def marker_bearing_run_ids(engine: Any, run_ids: tuple[uuid.UUID, ...]) ->
 
 
 async def run_statuses(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, str]:
+    rows = await run_status_and_errors(engine, run_ids)
+    return {run_id: status for run_id, (status, _error_code) in rows.items()}
+
+
+async def run_status_and_errors(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, tuple[str, str | None]]:
     from sqlalchemy import select
 
     from farna.db.models import Run
 
-    stmt = select(Run.id, Run.status).where(Run.id.in_(run_ids))
+    stmt = select(Run.id, Run.status, Run.error_code).where(Run.id.in_(run_ids))
     async with engine.connect() as conn:
         rows = (await conn.execute(stmt)).all()
-    return {row[0]: row[1] for row in rows}
+    return {row[0]: (row[1], row[2]) for row in rows}
 
 
 async def claim_counts(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, int]:
@@ -475,6 +480,9 @@ class MarkerObservation:
     peak_providers: dict[uuid.UUID, str]
     samples: int
     statuses: dict[uuid.UUID, str]
+    #: Runs observed parked as ``pending`` carrying an error code (the
+    #: claim-time capacity demotion records ``org_capacity_limited``).
+    parked_errors: dict[uuid.UUID, str]
 
 
 async def sample_markers_until_terminal(
@@ -489,15 +497,20 @@ async def sample_markers_until_terminal(
     peak = 0
     peak_ids: frozenset[uuid.UUID] = frozenset()
     peak_providers: dict[uuid.UUID, str] = {}
+    parked_errors: dict[uuid.UUID, str] = {}
     samples = 0
     while time.monotonic() < deadline:
         entries = await live_marker_entries(engine, run_ids)
+        status_rows = await run_status_and_errors(engine, run_ids)
         samples += 1
         if len(entries) > peak:
             peak = len(entries)
             peak_ids = frozenset(entries)
             peak_providers = dict(entries)
-        statuses = await run_statuses(engine, run_ids)
+        for run_id, (status, error_code) in status_rows.items():
+            if status == "pending" and error_code and run_id not in parked_errors:
+                parked_errors[run_id] = error_code
+        statuses = {run_id: status for run_id, (status, _error_code) in status_rows.items()}
         if len(statuses) == len(run_ids) and all(status in TERMINAL_STATUSES for status in statuses.values()):
             return MarkerObservation(
                 peak=peak,
@@ -505,6 +518,7 @@ async def sample_markers_until_terminal(
                 peak_providers=peak_providers,
                 samples=samples,
                 statuses=statuses,
+                parked_errors=parked_errors,
             )
         await asyncio.sleep(poll_seconds)
     raise NativeMatrixError(f"runs did not all finish within {deadline_seconds:.0f}s while sampling live dispatch markers\n" + await run_diagnostics(engine, run_ids))

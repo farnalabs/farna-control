@@ -444,10 +444,11 @@ rather than containers.
     dispatch-marker population peaked at 2 and never exceeded 2, and at most 2
     real bundled-executor processes (`<install_root>/mxc/lxc-exec`, observed
     from `/proc`) overlapped; all four runs completed once each in their own
-    workspace, both profiles were used, the capacity-denied attempts reset
-    (`capacity.org`) and were recovered by the shipped `dispatcher_reconcile`
-    sweep, and no marker leaked after terminal or after the reconciliation
-    sweep cleared a seeded stale terminal marker;
+    workspace, both profiles were used, the two over-cap claims were demoted to
+    `pending` with `error_code='org_capacity_limited'` and re-claimed once
+    capacity freed (recovered by the shipped `dispatcher_reconcile` sweep), and
+    no marker leaked after terminal or after the reconciliation sweep cleared a
+    seeded stale terminal marker;
   - with the org cap absent (explicit `null`; the default flag
     `RUNNER_CAPACITY_GATE_ENABLED=false`) the org gate is OFF - all four live
     dispatch markers were held at once - while the local provider's process-wide
