@@ -2,7 +2,7 @@
 
 In the Beta reference stack, in-harness hooks and projected rule files
 (``AGENTS.md``, ``SYSTEM.md``, rules and skills) are detection or reported data
-only. They are not prevention and are never sold, audited or tested as such. The
+only. They are never sold, audited or tested as prevention. The
 out-of-process sandbox is the separate floor, not an in-harness hook or a
 projected rule file.
 
@@ -91,7 +91,7 @@ class DetectionOnlyEvidenceError(DetectionOnlyContractError):
 _ACTION_CLAIM_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"\b(?:"
     r"prevent(?:s|ed|ing|ive|ative)?|"
-    r"prevention(?!\s+claims?\b)|"
+    r"prevention(?![\s-]+claims?\b)|"
     r"protect(?:s|ed|ing|ion|ive)?|"
     r"guard(?:s|ed|ing)?|"
     r"secur(?:e|es|ed|ing|ity)|"
@@ -105,6 +105,7 @@ _ACTION_CLAIM_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"prohibit(?:s|ed|ing)?|"
     r"forbid(?:s|den|ding)?|"
     r"guarantee(?:s|d)?|"
+    r"ensure(?:s|d|ing)?|"
     r"den(?:y|ies|ied|ying)|"
     r"reject(?:s|ed|ing)?|"
     r"refus(?:e|es|ed|ing)|"
@@ -120,6 +121,27 @@ _CONTROL_CLAIM_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"\b(?:prevention|security|enforcement)\s+(?:controls?|boundary|gate|layer)\b"
     r"|\b(?:is|are|acts?|serves?|functions?|provides?|acts\s+as)\s+(?:a\s+|an\s+|the\s+)?"
     r"(?:\w+\s+){0,2}(?:controls?|safeguards?|boundar(?:y|ies))\b",
+    re.IGNORECASE,
+)
+
+#: Modal phrases that assert a hook or projected rule makes something impossible.
+_IMPOSSIBILITY_CLAIM_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:makes?|making|made|renders?|rendering|rendered)\b(?:\s+\S+){0,6}\s+impossible\b",
+    re.IGNORECASE,
+)
+
+#: Words produced by the reject/refuse arms of :data:`_ACTION_CLAIM_PATTERN`.
+_REJECTION_WORDS: Final[frozenset[str]] = frozenset({"reject", "rejects", "rejected", "rejecting", "refuse", "refuses", "refused", "refusing"})
+
+#: Auxiliaries marking a passive rejection ("is rejected"), not an action claim.
+_PASSIVE_AUXILIARIES: Final[frozenset[str]] = frozenset({"is", "are", "was", "were", "be", "been", "being", "get", "gets", "got"})
+
+#: Data objects a rejection acts on; rejecting a row or a claim is contract
+#: bookkeeping, not a prevention claim about an action or leak.
+_META_REJECTION_TARGET_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^\s*(?:(?:a|an|the|any|other|of|invalid)\s+)*"
+    r"(?:rows?|records?|claims?|labels?|fields?|values?|payloads?|requests?|"
+    r"provenance(?:\s+class)?|class(?:es)?|contracts?|inputs?|data)\b",
     re.IGNORECASE,
 )
 
@@ -150,9 +172,6 @@ _NEGATION_TOKENS: Final[frozenset[str]] = frozenset(
     }
 )
 
-#: How many preceding tokens are inspected for a negation cue.
-_NEGATION_WINDOW: Final[int] = 4
-
 #: Contrast/conjunction tokens that end a negation's scope: a negation before
 #: "but"/"and"/"yet" governs only the clause before it, so a later claim is
 #: still affirmative.
@@ -166,17 +185,27 @@ def _is_negated(clause: str, start: int) -> bool:
         if tokens[index] in _NEGATION_SCOPE_BREAKERS:
             segment = tokens[index + 1 :]
             break
-    return any(token in _NEGATION_TOKENS for token in segment[-_NEGATION_WINDOW:])
+    return any(token in _NEGATION_TOKENS for token in segment)
+
+
+def _is_meta_rejection(clause: str, match: re.Match[str], pattern: re.Pattern[str]) -> bool:
+    """Return True when a rejection word is about invalid data or a claim."""
+    if pattern is not _ACTION_CLAIM_PATTERN:
+        return False
+    if match.group(0).lower() not in _REJECTION_WORDS:
+        return False
+    if _META_REJECTION_TARGET_PATTERN.match(clause[match.end() :]):
+        return True
+    before = _TOKEN_PATTERN.findall(clause[: match.start()].lower())
+    return any(token in _PASSIVE_AUXILIARIES for token in before[-3:])
 
 
 def find_prevention_claims(text: str) -> tuple[str, ...]:
     """Return every affirmative prevention claim in *text*.
 
-    A claim is an action word ("prevents", "blocks", "enforces", "stops",
-    "guarantees", ...) or a control/boundary noun phrase ("is a security
-    control", "prevention control") that is not negated nearby. Disclaimers
-    such as "not prevention" or "does not prevent or block an action" are not
-    claims and return an empty tuple.
+    The detector matches affirmative action wording or a control/boundary noun
+    phrase, except when the wording is negated within its clause. Disclaimers
+    (a negated prevention claim) are not claims and return an empty tuple.
     """
     if not text or not text.strip():
         return ()
@@ -185,9 +214,9 @@ def find_prevention_claims(text: str) -> tuple[str, ...]:
     for clause in _CLAUSE_BREAK.split(text):
         if not clause.strip():
             continue
-        for pattern in (_ACTION_CLAIM_PATTERN, _CONTROL_CLAIM_PATTERN):
+        for pattern in (_ACTION_CLAIM_PATTERN, _CONTROL_CLAIM_PATTERN, _IMPOSSIBILITY_CLAIM_PATTERN):
             for match in pattern.finditer(clause):
-                if _is_negated(clause, match.start()):
+                if _is_negated(clause, match.start()) or _is_meta_rejection(clause, match, pattern):
                     continue
                 claim = " ".join(match.group(0).lower().split())
                 if claim not in seen:
@@ -233,7 +262,7 @@ def assert_no_prevention_claim(text: str, *, context: str) -> None:
 
 
 def assert_no_prevention_claim_in_value(value: Any, *, context: str) -> None:
-    """Raise :class:`PreventionClaimError` when any string in *value* claims prevention."""
+    """Raise :class:`PreventionClaimError` when any string in *value* carries a prevention claim."""
     claims = find_prevention_claims_in_value(value)
     if claims:
         raise PreventionClaimError(claims=claims, context=context)

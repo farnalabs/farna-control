@@ -6,7 +6,7 @@ code:
   - backend/src/farna/detection_only.py
   - backend/src/farna/db/models/detection_only_output.py
   - backend/src/farna/db/crud/detection_only.py
-  - backend/src/farna/db/migrations/versions/0385_detection_only_outputs.py
+  - backend/src/farna/db/migrations/versions/0387_detection_only_outputs.py
   - backend/src/farna/api/routes/detection_only.py
   - frontend/src/components/runs/RunDetectionOnlyOutputs.vue
   - frontend/src/views/RunDetailView.vue
@@ -27,13 +27,13 @@ status: partial
 
 In-harness hooks and projected rule files (`AGENTS.md`, `SYSTEM.md`, rules
 and skills) in the Beta reference stack are detection or reported data only.
-They are not prevention and are never sold, audited or tested as such. The
+They are never sold, audited or tested as prevention. The
 out-of-process sandbox is the separate floor; a hook or projected rule file is
 not prevention.
 
 `farna.detection_only` records each hook or rule-projection output with
 reported provenance naming its author and the canonical `detection-only` label.
-The `detection_only_outputs` table (migration 0385) carries CHECK constraints
+The `detection_only_outputs` table (migration 0387) carries CHECK constraints
 for the closed source vocabulary, reported provenance, the true detection-only
 flag and the canonical label. The run detail page renders the recorded outputs
 through `GET /api/v1/runs/{run_id}/detection-only-outputs` in a detection-only
@@ -60,8 +60,9 @@ section labelled Detection only and Reported.
       org-scoped run loader (404 for missing or out-of-scope), and fails the
       response when a stored record carries a prevention claim
       <!-- behaviour: detection-only-05 | tests: backend/tests/unit/api/test_detection_only_outputs_endpoint.py::test_returns_recorded_outputs_labelled_detection_only_and_reported, backend/tests/unit/api/test_detection_only_outputs_endpoint.py::test_missing_or_out_of_scope_run_returns_404_and_never_lists_outputs, backend/tests/unit/api/test_detection_only_outputs_endpoint.py::test_stored_prevention_claim_fails_the_response, backend/tests/unit/api/test_detection_only_outputs_endpoint.py::test_permission_is_run_status_and_resolves_to_viewer, backend/tests/integration/test_contract_roundtrip.py::test_live_response_matches_openapi_and_generated_type -->
-- [x] The copy-prevention-claim check fails when interface copy or the API
-      disclosure attaches a prevention claim to hooks or projected rules
+- [x] The copy-prevention-claim check fails when interface copy, the
+      product-map entry, the Vue component template, the API disclosure or the
+      backend docstrings attach a prevention claim to hooks or projected rules
       <!-- behaviour: detection-only-06 | tests: backend/tests/architecture/test_detection_only_copy.py::test_detection_only_surface_copy_carries_no_prevention_claim, backend/tests/architecture/test_detection_only_copy.py::test_prevention_claim_detector_flags_a_mutated_copy_surface -->
 - [x] The run detail page renders recorded hook and projected-rule outputs in a
       detection-only section labelled Detection only and Reported with loading,

@@ -233,15 +233,33 @@ def test_stored_prevention_claim_fails_the_response(client: TestClient) -> None:
     assert resp.status_code == 500
 
 
-def test_stored_non_detection_only_label_fails_the_response(client: TestClient) -> None:
-    rows = [_row(label="prevention", provenance_class="observed")]
+def _get_with_rows(client: TestClient, rows: list[SimpleNamespace]) -> Any:
     with (
         patch(f"{_MODULE}.load_run_in_scope", new=AsyncMock(return_value=_make_run())),
         patch(f"{_MODULE}.list_detection_only_outputs", new=AsyncMock(return_value=rows)),
     ):
-        resp = client.get(_PATH)
+        return client.get(_PATH)
+
+
+def test_stored_invalid_label_alone_fails_the_response(client: TestClient) -> None:
+    resp = _get_with_rows(client, [_row(label="prevention")])
 
     assert resp.status_code == 500
+    assert resp.json()["detail"] == "Detection-only output contract violated"
+
+
+def test_stored_collapsed_provenance_class_alone_fails_the_response(client: TestClient) -> None:
+    resp = _get_with_rows(client, [_row(provenance_class="observed")])
+
+    assert resp.status_code == 500
+    assert resp.json()["detail"] == "Detection-only output contract violated"
+
+
+def test_stored_false_detection_only_alone_fails_the_response(client: TestClient) -> None:
+    resp = _get_with_rows(client, [_row(detection_only=False)])
+
+    assert resp.status_code == 500
+    assert resp.json()["detail"] == "Detection-only output contract violated"
 
 
 def test_permission_is_run_status_and_resolves_to_viewer() -> None:

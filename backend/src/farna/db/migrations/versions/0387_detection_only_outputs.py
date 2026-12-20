@@ -35,8 +35,8 @@ Downgrade
 Drops ``detection_only_outputs``. **DATA LOSS** for every output written after
 this migration.
 
-Revision ID: 0385_detection_only_outputs
-Revises: 0384_scim_external_id
+Revision ID: 0387_detection_only_outputs
+Revises: 0386_eval_to_check_rename
 Create Date: 2026-12-19
 """
 
@@ -46,8 +46,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0385_detection_only_outputs"
-down_revision: str | None = "0384_scim_external_id"
+revision: str = "0387_detection_only_outputs"
+down_revision: str | None = "0386_eval_to_check_rename"
 branch_labels = None
 depends_on = None
 

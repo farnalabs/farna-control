@@ -1,7 +1,7 @@
 """Detection-only hook and projected-rule outputs read surface (FLOOR-03).
 
 In-harness hooks and projected rule files are detection or reported data only.
-They are not prevention and are never sold, audited or tested as such. This
+They are never sold, audited or tested as prevention. This
 route serves the outputs recorded for one run with reported provenance naming
 the author and the canonical detection-only label on every item and on the
 response envelope.
