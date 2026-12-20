@@ -515,6 +515,128 @@ def _api(
     return response
 
 
+def _seed_pipeline(client: httpx.Client, token: str, suffix: str, seed_runs: int) -> str:
+    schema = _api(
+        client,
+        "POST",
+        "/api/v1/schemas",
+        token=token,
+        body={
+            "name": f"capacity-output-{suffix}",
+            "definition_json": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": []},
+        },
+    ).json()
+    schema_id = schema.get("id")
+    if not isinstance(schema_id, str) or not schema_id:
+        raise HarnessError("schema creation returned no id")
+
+    profile = _api(
+        client,
+        "POST",
+        "/api/v1/environment-profiles",
+        token=token,
+        body={
+            "name": f"capacity-local-{suffix}",
+            "provider_type": "local",
+            "config_json": {"sandbox": {"engine": "mxc"}},
+            "network_policy": "none",
+        },
+    ).json()
+    profile_id = profile.get("id")
+    if not isinstance(profile_id, str) or not profile_id:
+        raise HarnessError("environment profile creation returned no id")
+
+    pipeline = _api(
+        client,
+        "POST",
+        "/api/v1/pipelines",
+        token=token,
+        body={
+            "name": f"capacity-runs-{suffix}",
+            "description": "capacity harness run source",
+            "max_concurrent_runs": max(1000, seed_runs * 4),
+        },
+    ).json()
+    pipeline_id = pipeline.get("id")
+    if not isinstance(pipeline_id, str) or not pipeline_id:
+        raise HarnessError("pipeline creation returned no id")
+    _api(
+        client,
+        "PATCH",
+        f"/api/v1/pipelines/{pipeline_id}",
+        token=token,
+        body={"environment_profile_id": profile_id},
+    )
+    _api(
+        client,
+        "PUT",
+        f"/api/v1/pipelines/{pipeline_id}/graph",
+        token=token,
+        body={
+            "nodes": [
+                {
+                    "id": str(uuid.uuid4()),
+                    "node_type": "manual",
+                    "position": {"x": 0, "y": 0},
+                    "label": "Capacity manual gate",
+                    "output_schema_id": schema_id,
+                }
+            ],
+            "edges": [],
+        },
+    )
+    for index in range(5):
+        _api(client, "POST", "/api/v1/pipelines", token=token, body={"name": f"capacity-extra-{suffix}-{index}"})
+    return pipeline_id
+
+
+def _seed_load_key(client: httpx.Client, token: str, suffix: str) -> str:
+    import_key = _api(
+        client,
+        "POST",
+        "/api/v1/api-keys",
+        token=token,
+        body={"name": f"capacity-load-{suffix}", "role": "operator"},
+    ).json()
+    load_key = import_key.get("key_value")
+    if not isinstance(load_key, str) or not load_key.startswith("mk_"):
+        raise HarnessError("api key creation returned no mk_ key_value")
+    _api(client, "GET", "/api/v1/runs?page_size=1", token=load_key)
+    return load_key
+
+
+def _create_seed_run(client: httpx.Client, token: str, load_key: str, pipeline_id: str, index: int) -> bool:
+    use_key = index % 2 == 1
+    body = {"pipeline_id": pipeline_id, "input_payload": {"seed": index + 1}}
+    for attempt in range(1, 4):
+        response = client.request(
+            "POST",
+            "/api/v1/runs",
+            headers={"Authorization": f"Bearer {load_key if use_key else token}", "Accept": "application/json"},
+            json=body,
+            timeout=60.0,
+        )
+        if response.status_code in (200, 201, 202):
+            return use_key
+        if response.status_code != 429:
+            raise HarnessError(f"seeding run {index + 1} returned HTTP {response.status_code}: {_trim(response.text, 600)}")
+        if attempt < 3:
+            time.sleep(2.0)
+    raise HarnessError(f"seeding run {index + 1} remained rate-limited after 3 attempts")
+
+
+def _seed_runs(client: httpx.Client, token: str, load_key: str, pipeline_id: str, seed_runs: int) -> tuple[int, int, float]:
+    started = time.monotonic()
+    seeded_by_admin = 0
+    seeded_by_key = 0
+    for index in range(seed_runs):
+        if _create_seed_run(client, token, load_key, pipeline_id, index):
+            seeded_by_key += 1
+        else:
+            seeded_by_admin += 1
+    return seeded_by_admin, seeded_by_key, time.monotonic() - started
+
+
 def _seed_stack(stack: Stack, *, admin_email: str, admin_password: str, seed_runs: int) -> tuple[dict[str, Any], str, str]:
     """Seed through the real REST API and return (report info, operator key, admin JWT)."""
     suffix = uuid.uuid4().hex[:8]
@@ -526,125 +648,9 @@ def _seed_stack(stack: Stack, *, admin_email: str, admin_password: str, seed_run
         me = _api(client, "GET", "/api/v1/auth/me", token=token).json()
         if me.get("org_role") != "admin":
             raise HarnessError(f"seeded admin login resolved to org_role {me.get('org_role')!r}, expected 'admin'")
-
-        schema = _api(
-            client,
-            "POST",
-            "/api/v1/schemas",
-            token=token,
-            body={
-                "name": f"capacity-output-{suffix}",
-                "definition_json": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": []},
-            },
-        ).json()
-        schema_id = schema.get("id")
-        if not isinstance(schema_id, str) or not schema_id:
-            raise HarnessError("schema creation returned no id")
-
-        # The current release requires an execution-environment binding at run
-        # mint. The OS-sandboxed `local` provider is always registered, so bind
-        # an explicit local profile to the pipeline (no external provider key).
-        profile = _api(
-            client,
-            "POST",
-            "/api/v1/environment-profiles",
-            token=token,
-            body={
-                "name": f"capacity-local-{suffix}",
-                "provider_type": "local",
-                "config_json": {"sandbox": {"engine": "mxc"}},
-                "network_policy": "none",
-            },
-        ).json()
-        profile_id = profile.get("id")
-        if not isinstance(profile_id, str) or not profile_id:
-            raise HarnessError("environment profile creation returned no id")
-
-        pipeline = _api(
-            client,
-            "POST",
-            "/api/v1/pipelines",
-            token=token,
-            body={
-                "name": f"capacity-runs-{suffix}",
-                "description": "capacity harness run source",
-                "max_concurrent_runs": max(1000, seed_runs * 4),
-            },
-        ).json()
-        pipeline_id = pipeline.get("id")
-        if not isinstance(pipeline_id, str) or not pipeline_id:
-            raise HarnessError("pipeline creation returned no id")
-        _api(
-            client,
-            "PATCH",
-            f"/api/v1/pipelines/{pipeline_id}",
-            token=token,
-            body={"environment_profile_id": profile_id},
-        )
-
-        _api(
-            client,
-            "PUT",
-            f"/api/v1/pipelines/{pipeline_id}/graph",
-            token=token,
-            body={
-                "nodes": [
-                    {
-                        "id": str(uuid.uuid4()),
-                        "node_type": "manual",
-                        "position": {"x": 0, "y": 0},
-                        "label": "Capacity manual gate",
-                        "output_schema_id": schema_id,
-                    }
-                ],
-                "edges": [],
-            },
-        )
-        for index in range(5):
-            _api(client, "POST", "/api/v1/pipelines", token=token, body={"name": f"capacity-extra-{suffix}-{index}"})
-
-        import_key = _api(
-            client,
-            "POST",
-            "/api/v1/api-keys",
-            token=token,
-            body={"name": f"capacity-load-{suffix}", "role": "operator"},
-        ).json()
-        load_key = import_key.get("key_value")
-        if not isinstance(load_key, str) or not load_key.startswith("mk_"):
-            raise HarnessError("api key creation returned no mk_ key_value")
-
-        key_probe = _api(client, "GET", "/api/v1/runs?page_size=1", token=load_key)
-        if key_probe.status_code != 200:
-            raise HarnessError(f"operator API key could not read runs list: HTTP {key_probe.status_code}")
-
-        seed_started = time.monotonic()
-        seeded_by_admin = 0
-        seeded_by_key = 0
-        for index in range(seed_runs):
-            use_key = index % 2 == 1
-            body = {"pipeline_id": pipeline_id, "input_payload": {"seed": index + 1}}
-            attempt = 0
-            while True:
-                attempt += 1
-                response = client.request(
-                    "POST",
-                    "/api/v1/runs",
-                    headers={"Authorization": f"Bearer {load_key if use_key else token}", "Accept": "application/json"},
-                    json=body,
-                    timeout=60.0,
-                )
-                if response.status_code in (200, 201, 202):
-                    break
-                if response.status_code == 429 and attempt <= 3:
-                    time.sleep(2.0)
-                    continue
-                raise HarnessError(f"seeding run {index + 1} returned HTTP {response.status_code}: {_trim(response.text, 600)}")
-            if use_key:
-                seeded_by_key += 1
-            else:
-                seeded_by_admin += 1
-        seed_elapsed = time.monotonic() - seed_started
+        pipeline_id = _seed_pipeline(client, token, suffix, seed_runs)
+        load_key = _seed_load_key(client, token, suffix)
+        seeded_by_admin, seeded_by_key, seed_elapsed = _seed_runs(client, token, load_key, pipeline_id, seed_runs)
 
     statuses_initial = _run_status_counts(stack)
     settled, settle_elapsed, statuses_final = _wait_runs_settled(stack, timeout=120.0)
