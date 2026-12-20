@@ -162,6 +162,11 @@
       "workflow": "bombadil-nightly.yml",
       "expected_max_silence_minutes": 2940,
       "note": "FAR-3256 trial: nightly property-based UI fuzz of the read-only demo (04:30 UTC). Two intervals of 1440 min plus an hour of slack."
+    },
+    {
+      "workflow": "native-runner-matrix.yml",
+      "expected_max_silence_minutes": 11520,
+      "note": "Weekly native runner matrix proof (Sunday 04:20) against a freshly built bundle. Also runs on workflow_dispatch and on push to the proof's own inputs; only a schedule or workflow_dispatch run counts as evidence. Eight days so one skipped run is not an alert."
     }
   ]
 }

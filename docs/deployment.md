@@ -434,6 +434,37 @@ rather than containers.
   own inputs (`test_two_runners_capacity_e2e.py`, `_two_worker_harness.py` or the
   shared `_backend_stack.py`). It is not run on an ordinary runner-surface PR,
   because it is minutes of real Docker work.
+- **A native Linux install runs two local MXC profiles plus a Docker runner under
+  one org cap** (`scripts/linux/native-runner-matrix.sh`,
+  `backend/tests/native/test_native_runner_matrix.py`). The proof installs the
+  real built bundle through `install.sh --from-file`, boots it, and drives the
+  installed app over its API, database and Docker engine. Observed:
+  - with an org `sandbox_concurrency_limit` of 2 and four concurrent
+    `sandbox_agent` nodes across two local MXC environment profiles, the live
+    dispatch-marker population peaked at 2 and never exceeded 2, and at most 2
+    real bundled-executor processes (`<install_root>/mxc/lxc-exec`, observed
+    from `/proc`) overlapped; all four runs completed once each in their own
+    workspace, both profiles were used, the capacity-denied attempts reset
+    (`capacity.org`) and were recovered by the shipped `dispatcher_reconcile`
+    sweep, and no marker leaked after terminal or after the reconciliation
+    sweep cleared a seeded stale terminal marker;
+  - with the org cap absent (explicit `null`; the default flag
+    `RUNNER_CAPACITY_GATE_ENABLED=false`) the org gate is OFF - all four live
+    dispatch markers were held at once - while the local provider's process-wide
+    semaphore bounded real executions at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`
+    (default 2);
+  - on the same install the launcher discovered the local Docker engine at boot
+    and set `FARNA_CONTROL_DOCKER_HOST`; the seeded Bundled Runner (Docker)
+    profile executed a `sandbox_agent` node in a real workspace container
+    (engine-recorded create, start, in-container exec, then teardown); one
+    local MXC node and one Docker node ran concurrently under cap 2, and the
+    same mixed pair serialised under cap 1 - the shared cap counts both
+    `local` and `runner_docker` dispatches.
+
+  It runs in `.github/workflows/native-runner-matrix.yml` on a weekly schedule,
+  on dispatch, and when the proof's own inputs change. The native supervisor
+  still runs one `saq-runs` worker set; multiple executor workers on native
+  remain out of scope.
 - The capacity gate admits at most `sandbox_concurrency_limit` concurrent
   sandbox dispatches even when independent database sessions race it, with
   per-org isolation (`backend/tests/integration/test_runner_capacity_gate.py`).
@@ -472,7 +503,12 @@ scoped to that endpoint by the deployment-identity label, so two deployments
 sharing one engine never destroy each other's workspaces. Running two independent
 Docker engines behind one deployment is **not** a supported model: it would split
 the capacity count and the orphan reconciler across engines that cannot see each
-other. Do not attempt to scale the runner by adding engines.
+other. Do not attempt to scale the runner by adding engines. On a native install
+the launcher discovers a LOCAL Docker endpoint at boot (unix socket, loopback
+TCP, named pipe or a local Docker context) and sets `FARNA_CONTROL_DOCKER_HOST`
+for the API and both SAQ children, so the seeded Bundled Runner (Docker) profile
+is dispatchable without operator configuration; a REMOTE endpoint is never
+auto-established and still requires explicit configuration with TLS.
 
 **A capacity denial is not terminal while budget remains.** A fresh
 `execute_run` that is denied at dispatch because the org is at capacity raises

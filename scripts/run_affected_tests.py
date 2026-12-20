@@ -64,6 +64,11 @@ _PREPUSH_DEFERRED_SUITES: dict[str, str] = {
     # exits 5. It IS exercised by the dedicated K8s conformance workflow, so it
     # is deferred here like the other infrastructure-dependent suites.
     "conformance": "needs a live Kubernetes cluster; the K8s conformance workflow selects it explicitly",
+    # The native runner matrix drives a REAL installed native bundle (bundled
+    # MXC executor, bundled Postgres/Redis, local Docker engine); it skips at
+    # module level without that install and the dedicated
+    # native-runner-matrix.yml workflow runs it against a freshly built bundle.
+    "native": "needs a native bundle install (real MXC executor + local Docker engine); run by native-runner-matrix.yml",
 }
 _PREPUSH_MAX_FILES = 40
 _PREPUSH_TIME_BUDGET_SECONDS = 600

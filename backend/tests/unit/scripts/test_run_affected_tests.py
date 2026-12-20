@@ -298,6 +298,7 @@ def test_prepush_defers_infrastructure_dependent_suites_with_a_reason(tmp_path, 
         "docker": ["backend/tests/docker/test_d.py"],
         "load": ["backend/tests/load/test_e.py"],
         "conformance": ["backend/tests/conformance/runtime_provider/test_k8s.py"],
+        "native": ["backend/tests/native/test_native_runner_matrix.py"],
     }
     monkeypatch.setattr(mod, "_collect_changed_files", lambda base: ["backend/src/api/me.py"])
     monkeypatch.setattr(mod, "_select_test_files", lambda changed: [p for paths in grouped.values() for p in paths])
@@ -308,7 +309,7 @@ def test_prepush_defers_infrastructure_dependent_suites_with_a_reason(tmp_path, 
     assert mod.main(["--prepush"]) == 0
 
     err = capsys.readouterr().err
-    for suite in ("bdd", "e2e", "docker", "load", "conformance"):
+    for suite in ("bdd", "e2e", "docker", "load", "conformance", "native"):
         assert f"deferred to CI: suite [{suite}]" in err
 
 
