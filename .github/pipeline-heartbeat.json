@@ -4,6 +4,11 @@
   "_excluded": "pipeline-heartbeat.yml monitors this list and is deliberately not in it: a scheduler that has stopped firing cannot run the monitor that would report it, so self-monitoring can only ever raise a false alert on its own first run.",
   "pipelines": [
     {
+      "workflow": "real-roll-rehearsal.yml",
+      "expected_max_silence_minutes": 12000,
+      "note": "Weekly real-image Helm rolling-roll rehearsal (Monday 04:23 UTC); eight days plus slack for one missed tick."
+    },
+    {
       "workflow": "merge-queue.yml",
       "expected_max_silence_minutes": 300,
       "note": "Merge queue fallback poller. Every 2 hours (:07); two intervals (240 min) plus an hour of slack."
