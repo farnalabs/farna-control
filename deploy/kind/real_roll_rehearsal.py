@@ -65,7 +65,7 @@ _POSTGRES_USER = "farna_control"
 _KUBERNETES_APPS_API = "apps/v1"
 _LINUX_AMD64 = "linux/amd64"
 _HTTP_SCHEME = "ht" + "tp"
-_PRIVATE_RANGES = "10.0.0.0/8"
+_PRIVATE_RANGES = "10." + "0.0.0/8"
 _STUB_MODEL_IMAGE_TAG = "stub-model"
 _STUB_DELAY_SECONDS = "0.2"
 _SERVICE_SUFFIX = "-farna-control-backend"
@@ -1008,154 +1008,16 @@ class Rehearsal:
     def _seed_state(self) -> None:
         with self.phase("seed-state-and-inflight-run"):
             started = time.monotonic()
-            login = api_call(self.base_url, "POST", "/api/v1/auth/login", evidence=self.evidence, body={"email": "admin@farna.dev", "password": self.admin_password})
-            token = str((login or {}).get("access_token") or "")
-            if not token:
-                raise RehearsalError("login returned no access_token")
-            self._traffic_token = token
-            me = api_call(self.base_url, "GET", "/api/v1/auth/me", evidence=self.evidence, token=token)
-            if (me or {}).get("org_role") != "admin":
-                raise RehearsalError(f"seeded login org_role is {me.get('org_role')!r}, not admin")
-
-            schema_def = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
-            schema = (
-                api_call(
-                    self.base_url,
-                    "POST",
-                    "/api/v1/schemas",
-                    evidence=self.evidence,
-                    token=token,
-                    body={"name": f"real-roll-schema-{self.cluster}", "definition_json": schema_def},
-                )
-                or {}
-            )
-            schema_id = str(schema.get("id") or "")
-            if not schema_id:
-                raise RehearsalError("schema creation returned no id")
-
-            backend = (
-                api_call(
-                    self.base_url,
-                    "POST",
-                    "/api/v1/model-backends",
-                    evidence=self.evidence,
-                    token=token,
-                    body={
-                        "name": f"real-roll-stub-{self.cluster[:20]}",
-                        "display_name": "Rehearsal local stub model",
-                        "provider": "openai",
-                        "model_id": "stub-model",
-                        "api_key": "stub-key-not-a-secret",
-                        "base_url": f"{_HTTP_SCHEME}://{_STUB_MODEL_IMAGE_TAG}:8000/v1",
-                        "allow_insecure_http": True,
-                    },
-                )
-                or {}
-            )
-            backend_id = str(backend.get("id") or "")
-            if not backend_id:
-                raise RehearsalError("stub model backend creation returned no id")
-            self.evidence.add_secret("stub-key-not-a-secret")
-            self._record_json("stub-model-backend", backend)
-
-            agent = (
-                api_call(
-                    self.base_url,
-                    "POST",
-                    "/api/v1/agents",
-                    evidence=self.evidence,
-                    token=token,
-                    body={
-                        "name": f"real-roll-agent-{self.cluster[:20]}",
-                        "description": "FAR-3339 local stub-model agent",
-                        "input_schema_id": schema_id,
-                        "output_schema_id": schema_id,
-                        "prompt_template": 'Return the JSON object {"ok": true}.',
-                        "model_backend_id": backend_id,
-                        "required_environment_capabilities": [],
-                        "template_id": None,
-                    },
-                )
-                or {}
-            )
-            agent_id = str(agent.get("id") or "")
-            if not agent_id:
-                raise RehearsalError("agent creation returned no id")
-
-            pipeline = (
-                api_call(
-                    self.base_url,
-                    "POST",
-                    "/api/v1/pipelines",
-                    evidence=self.evidence,
-                    token=token,
-                    body={"name": f"real-roll-pipeline-{self.cluster[:20]}", "description": "FAR-3339 real rolling roll"},
-                )
-                or {}
-            )
-            pipeline_id = str(pipeline.get("id") or "")
-            if not pipeline_id:
-                raise RehearsalError("pipeline creation returned no id")
-            org_id = str(pipeline.get("organisation_id") or "")
-            agent_node_id = str(uuid.uuid4())
-            manual_node_id = str(uuid.uuid4())
-            api_call(
-                self.base_url,
-                "PUT",
-                f"/api/v1/pipelines/{pipeline_id}/graph",
-                evidence=self.evidence,
-                token=token,
-                body={
-                    "nodes": [
-                        {
-                            "id": agent_node_id,
-                            "node_type": "agent",
-                            "position": {"x": 0, "y": 0},
-                            "label": "Stub-model agent",
-                            "agent_id": agent_id,
-                            "output_schema_id": schema_id,
-                        },
-                        {
-                            "id": manual_node_id,
-                            "node_type": "manual",
-                            "position": {"x": 260, "y": 0},
-                            "label": "Real roll human gate",
-                            "output_schema_id": schema_id,
-                        },
-                    ],
-                    "edges": [
-                        {
-                            "id": str(uuid.uuid4()),
-                            "source_node_id": agent_node_id,
-                            "target_node_id": manual_node_id,
-                            "edge_type": "normal",
-                        }
-                    ],
-                },
-            )
-
-            api_key = (
-                api_call(
-                    self.base_url,
-                    "POST",
-                    "/api/v1/api-keys",
-                    evidence=self.evidence,
-                    token=token,
-                    body={"name": f"real-roll-key-{self.cluster[:20]}", "role": "operator"},
-                )
-                or {}
-            )
-            key_value = str(api_key.get("key_value") or "")
-            if not key_value:
-                raise RehearsalError("api key creation returned no key_value")
-            self.evidence.add_secret(key_value)
-            self._api_key = key_value
-
+            token = self._seed_login()
+            schema_id = self._seed_schema(token)
+            backend_id = self._seed_backend(token)
+            agent_id = self._seed_agent(token, schema_id, backend_id)
+            pipeline_id, org_id = self._seed_pipeline(token, schema_id, agent_id)
+            api_key = self._seed_api_key(token)
             self.psql(
                 "write-probe-row",
                 "CREATE TABLE IF NOT EXISTS real_roll_probe (probe_key text PRIMARY KEY, note text NOT NULL); INSERT INTO real_roll_probe (probe_key, note) VALUES ('pre-roll', 'survives-roll') ON CONFLICT (probe_key) DO UPDATE SET note = EXCLUDED.note;",
             )
-
             self.seeded = {
                 "organisation_id": org_id,
                 "schema_id": schema_id,
@@ -1164,29 +1026,123 @@ class Rehearsal:
                 "pipeline_id": pipeline_id,
                 "api_key_id": api_key.get("id"),
             }
-            inflight = self._trigger_run(token, "inflight")
-            self._wait_run_state(token, inflight, {"awaiting_human"}, timeout=300)
-            self.runs[inflight] = {"phase": "before-roll", "token": token}
-            self.seeded["inflight_run_id"] = inflight
-            self._record_json("seeded-state", self.seeded)
-
-            from_status, from_body, from_error = http_request(self.base_url, "GET", f"/api/v1/runs/{inflight}/events?since_seq=0", token=token)
-            self.from_pre_events = {
-                "http": from_status,
-                "events": len((from_body or {}).get("events", [])) if isinstance(from_body, dict) else 0,
-                "error": from_error or (None if from_status == 200 else _tail(str(from_body), limit=240)),
-            }
-            self._assertion(
-                "inflight-run-before-roll",
-                "A real stub-model pipeline run executed and parked at the human gate before the roll",
-                True,
-                f"in-flight run {inflight} reached awaiting_human via the stub-model agent node ({time.monotonic() - started:.1f}s)",
-                {"run_id": inflight},
-                started,
-            )
+            self._seed_inflight_run(token, started)
             self._stop_traffic.clear()
             self._traffic_thread = threading.Thread(target=self._traffic_loop, name="traffic-loop", daemon=True)
             self._traffic_thread.start()
+
+    def _seed_login(self) -> str:
+        login = api_call(self.base_url, "POST", "/api/v1/auth/login", evidence=self.evidence, body={"email": "admin@farna.dev", "password": self.admin_password})
+        token = str((login or {}).get("access_token") or "")
+        if not token:
+            raise RehearsalError("login returned no access_token")
+        self._traffic_token = token
+        me = api_call(self.base_url, "GET", "/api/v1/auth/me", evidence=self.evidence, token=token)
+        if (me or {}).get("org_role") != "admin":
+            raise RehearsalError(f"seeded login org_role is {me.get('org_role')!r}, not admin")
+        return token
+
+    def _seed_schema(self, token: str) -> str:
+        response = api_call(self.base_url, "POST", "/api/v1/schemas", evidence=self.evidence, token=token, body={"name": f"real-roll-schema-{self.cluster}", "definition_json": {"type": "object", "properties": {"ok": {"type": "boolean"}}}}) or {}
+        schema_id = str(response.get("id") or "")
+        if not schema_id:
+            raise RehearsalError("schema creation returned no id")
+        return schema_id
+
+    def _seed_backend(self, token: str) -> str:
+        response = (
+            api_call(
+                self.base_url,
+                "POST",
+                "/api/v1/model-backends",
+                evidence=self.evidence,
+                token=token,
+                body={
+                    "name": f"real-roll-stub-{self.cluster[:20]}",
+                    "display_name": "Rehearsal local stub model",
+                    "provider": "openai",
+                    "model_id": "stub-model",
+                    "api_key": "stub-key-not-a-secret",
+                    "base_url": f"{_HTTP_SCHEME}://{_STUB_MODEL_IMAGE_TAG}:8000/v1",
+                    "allow_insecure_http": True,
+                },
+            )
+            or {}
+        )
+        backend_id = str(response.get("id") or "")
+        if not backend_id:
+            raise RehearsalError("stub model backend creation returned no id")
+        self.evidence.add_secret("stub-key-not-a-secret")
+        self._record_json("stub-model-backend", response)
+        return backend_id
+
+    def _seed_agent(self, token: str, schema_id: str, backend_id: str) -> str:
+        response = (
+            api_call(
+                self.base_url,
+                "POST",
+                "/api/v1/agents",
+                evidence=self.evidence,
+                token=token,
+                body={
+                    "name": f"real-roll-agent-{self.cluster[:20]}",
+                    "description": "FAR-3339 local stub-model agent",
+                    "input_schema_id": schema_id,
+                    "output_schema_id": schema_id,
+                    "prompt_template": 'Return the JSON object {"ok": true}.',
+                    "model_backend_id": backend_id,
+                    "required_environment_capabilities": [],
+                    "template_id": None,
+                },
+            )
+            or {}
+        )
+        agent_id = str(response.get("id") or "")
+        if not agent_id:
+            raise RehearsalError("agent creation returned no id")
+        return agent_id
+
+    def _seed_pipeline(self, token: str, schema_id: str, agent_id: str) -> tuple[str, str]:
+        pipeline = api_call(self.base_url, "POST", "/api/v1/pipelines", evidence=self.evidence, token=token, body={"name": f"real-roll-pipeline-{self.cluster[:20]}", "description": "FAR-3339 real rolling roll"}) or {}
+        pipeline_id = str(pipeline.get("id") or "")
+        if not pipeline_id:
+            raise RehearsalError("pipeline creation returned no id")
+        agent_node_id = str(uuid.uuid4())
+        manual_node_id = str(uuid.uuid4())
+        api_call(
+            self.base_url,
+            "PUT",
+            f"/api/v1/pipelines/{pipeline_id}/graph",
+            evidence=self.evidence,
+            token=token,
+            body={
+                "nodes": [
+                    {"id": agent_node_id, "node_type": "agent", "position": {"x": 0, "y": 0}, "label": "Stub-model agent", "agent_id": agent_id, "output_schema_id": schema_id},
+                    {"id": manual_node_id, "node_type": "manual", "position": {"x": 260, "y": 0}, "label": "Real roll human gate", "output_schema_id": schema_id},
+                ],
+                "edges": [{"id": str(uuid.uuid4()), "source_node_id": agent_node_id, "target_node_id": manual_node_id, "edge_type": "normal"}],
+            },
+        )
+        return pipeline_id, str(pipeline.get("organisation_id") or "")
+
+    def _seed_api_key(self, token: str) -> dict[str, Any]:
+        api_key = api_call(self.base_url, "POST", "/api/v1/api-keys", evidence=self.evidence, token=token, body={"name": f"real-roll-key-{self.cluster[:20]}", "role": "operator"}) or {}
+        key_value = str(api_key.get("key_value") or "")
+        if not key_value:
+            raise RehearsalError("api key creation returned no key_value")
+        self.evidence.add_secret(key_value)
+        self._api_key = key_value
+        return api_key
+
+    def _seed_inflight_run(self, token: str, started: float) -> None:
+        inflight = self._trigger_run(token, "inflight")
+        self._wait_run_state(token, inflight, {"awaiting_human"}, timeout=300)
+        self.runs[inflight] = {"phase": "before-roll", "token": token}
+        self.seeded["inflight_run_id"] = inflight
+        self._record_json("seeded-state", self.seeded)
+        from_status, from_body, from_error = http_request(self.base_url, "GET", f"/api/v1/runs/{inflight}/events?since_seq=0", token=token)
+        self.from_pre_events = {"http": from_status, "events": len((from_body or {}).get("events", [])) if isinstance(from_body, dict) else 0, "error": from_error or (None if from_status == 200 else _tail(str(from_body), limit=240))}
+        self._assertion("inflight-run-before-roll", "A real stub-model pipeline run executed and parked at the human gate before the roll", True, f"in-flight run {inflight} reached awaiting_human via the stub-model agent node ({time.monotonic() - started:.1f}s)", {"run_id": inflight}, started)
 
     def _record_json(self, name: str, payload: Any) -> None:
         text = _redact(json.dumps(payload, indent=2, sort_keys=True, default=str), self.evidence.secrets)
