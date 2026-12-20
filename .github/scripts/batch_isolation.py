@@ -683,7 +683,6 @@ class _IsolationSession:
 
 def _partition_outcomes(
     outcomes: Mapping[int, str],
-    interactions: Sequence[Sequence[int]],
 ) -> dict[str, Any]:
     unresolved = sorted(number for number, outcome in outcomes.items() if outcome == MEMBER_UNRESOLVED)
     broken = sorted(number for number, outcome in outcomes.items() if outcome == MEMBER_BROKEN)
@@ -790,7 +789,7 @@ def run_isolation(
         outcomes.setdefault(number, MEMBER_UNRESOLVED)
 
     budget_summary = active_budget.summary()
-    partitions = _partition_outcomes(outcomes, session.interactions)
+    partitions = _partition_outcomes(outcomes)
     classification, reason = _classify_isolation(
         active_budget=active_budget,
         partitions=partitions,

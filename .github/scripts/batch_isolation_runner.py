@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_DETAIL = 500
+_OUTSIDE_BOUNDED_SUITES = "targeted plan command is outside the bounded suites"
 _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _TEST_FILE_RE = re.compile(
     r"^(?:backend/tests/[A-Za-z0-9_./-]+\.py|"
@@ -129,7 +130,7 @@ def _expected_command_argv(cwd_rel: str, files: Sequence[str]) -> list[str] | No
 def _plan_files(plan: Mapping[str, Any]) -> list[str]:
     raw_files = plan.get("files")
     if not isinstance(raw_files, list) or not raw_files:
-        raise _RunnerInputError("targeted plan command is outside the bounded suites")
+        raise _RunnerInputError(_OUTSIDE_BOUNDED_SUITES)
     return [_validate_test_file(item) for item in raw_files]
 
 
@@ -139,10 +140,10 @@ def _validate_plan_command(command: object, files: Sequence[str]) -> tuple[str, 
     cwd_rel = command.get("cwd")
     argv = command.get("argv")
     if cwd_rel not in {"backend", "frontend"} or not isinstance(argv, list) or not all(isinstance(part, str) and part for part in argv):
-        raise _RunnerInputError("targeted plan command is outside the bounded suites")
+        raise _RunnerInputError(_OUTSIDE_BOUNDED_SUITES)
     expected = _expected_command_argv(str(cwd_rel), files)
     if expected is None or list(argv) != expected:
-        raise _RunnerInputError("targeted plan command is outside the bounded suites")
+        raise _RunnerInputError(_OUTSIDE_BOUNDED_SUITES)
     return str(cwd_rel), expected
 
 
