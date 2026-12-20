@@ -18671,6 +18671,8 @@ export interface components {
             updated_at: string;
             /** Validation Level */
             validation_level?: string | null;
+            /** Pipeline Count */
+            pipeline_count?: number | null;
         };
         /** ModelBackendUpdate */
         ModelBackendUpdate: {
