@@ -911,6 +911,27 @@ def test_promote_fails_closed_on_persistent_mergeable_blocked_after_bounded_poll
     assert sum(sleep_calls) <= batch_promotion.MERGEABILITY_POLL_MAX_SECONDS
 
 
+def test_promote_bounds_mergeability_poll_by_elapsed_time_without_partial_sleep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, fake, _main = _setup_transferred(tmp_path, monkeypatch)
+    fake.mergeability[BATCH_PR] = {"mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"}
+    sleep_calls: list[float] = []
+    now = [0.0]
+
+    def fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+        now[0] += seconds + 1.0
+
+    monkeypatch.setattr(batch_promotion, "_sleep", fake_sleep)
+    monkeypatch.setattr(batch_promotion, "_monotonic", lambda: now[0])
+    with pytest.raises(batch_promotion.PromotionBlockedError) as excinfo:
+        _promote(tmp_path, repo)
+    assert "uncertain" in str(excinfo.value)
+    assert not fake.merge_calls
+    assert 0 < len(fake.mergeability_calls) < batch_promotion.MERGEABILITY_POLL_ATTEMPTS
+    assert sleep_calls == [batch_promotion.MERGEABILITY_POLL_SLEEP_SECONDS] * len(sleep_calls)
+    assert sum(sleep_calls) <= batch_promotion.MERGEABILITY_POLL_MAX_SECONDS
+
+
 def test_promote_non_transient_merge_refusal_does_not_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, fake, _main = _setup_transferred(tmp_path, monkeypatch)
     fake.merge_refusals = ["Head branch was modified. Review and try the merge again."] * 5
