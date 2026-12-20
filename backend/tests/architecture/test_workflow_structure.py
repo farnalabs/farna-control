@@ -954,7 +954,7 @@ def test_landing_integrity_stale_train_guard_precedes_the_merge() -> None:
     while the train validates, the individual squash merges compose onto a
     different base than the one that was validated. The guard fails closed
     (no merge), records stale=true, tells every admitted PR it stays open and is
-    not at fault, and must NOT apply the merge-queue-failed cool-down label.
+    not at fault, and must NOT apply the merge-queue-failed failed-revision hold label.
     """
     steps = _merge_job_steps()
     stale = _merge_step_named(steps, STALE_TRAIN_STEP_NAME)
@@ -983,7 +983,7 @@ def test_landing_integrity_stale_train_guard_precedes_the_merge() -> None:
     if 'gh pr comment "$NUM"' not in run:
         violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: does not comment on the admitted PRs when the train is discarded")
     if "merge-queue-failed" in run:
-        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: applies the merge-queue-failed label — the PR is not at fault and must not be skipped for an hour")
+        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: applies the merge-queue-failed label — the PR is not at fault and must not be held as a failed revision")
     assert not violations, "merge-queue.yml can merge a train whose base moved since build (FAR-2915):\n" + "\n".join(violations)
 
 
@@ -1288,7 +1288,7 @@ def test_premerge_tree_equality_gate_precedes_the_merge() -> None:
     if 'gh pr comment "$NUM"' not in run:
         violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: does not tell the admitted PRs why the merge was refused")
     if "merge-queue-failed" in run:
-        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: applies the hold label - the PRs are not at fault and must not be skipped for an hour")
+        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: applies the hold label - the PRs are not at fault and must not be held as a failed revision")
     if "steps.tree_gate.outputs.equal == 'true'" not in merge_condition:
         violations.append(f"  {MERGE_STEP_NAME!r}: `if:` is not gated on steps.tree_gate.outputs.equal == 'true' ({merge_condition!r})")
     assert not violations, "merge-queue.yml can merge a tree it never proved was the validated one (FAR-3032):\n" + "\n".join(violations)
@@ -1414,8 +1414,8 @@ def test_failed_train_triage_halves_on_the_second_failure() -> None:
 #
 # Owner's directive: a conflicting PR whose combined batch cannot be composed is
 # REPAIRED inline (the Branch Fixer is dispatched at the same batch) and
-# re-composed. It must NOT be labelled `merge-queue-failed` (a one-hour
-# cool-down) on the first exclusion - that stalls the fix the fixer is about to
+# re-composed. It must NOT be labelled `merge-queue-failed` (a failed-revision
+# hold) on the first exclusion - that stalls the fix the fixer is about to
 # push. The label is a last resort, applied only once the SAME PR has been
 # excluded MAX_EXCLUSIONS times, counted from `<!-- merge-train-excluded:N -->`
 # marker comments.
@@ -4315,6 +4315,53 @@ def test_coverage_only_failure_holds_only_the_culprit() -> None:
         violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: the innocent loop labels a non-culpable PR - only culprits may be held")
 
     assert not violations, "merge-queue.yml does not hold only the coverage culprit (FAR-2949):\n" + "\n".join(violations)
+
+
+FAILED_HEAD_LABEL_STEPS = (
+    TRIAGE_EXCLUDED_STEP_NAME,
+    COVERAGE_CULPRIT_STEP_NAME,
+)
+FAILED_HEAD_FETCH = 'gh pr view "$NUM" --repo "$REPO" --json headRefOid'
+FAILED_HEAD_MARKER_CALL = 'merge_train_admit.py record-failed-head --repo "$REPO" --pr "$NUM" --head-sha "$HEAD_SHA"'
+
+
+def test_every_failed_label_application_records_the_failed_head_marker() -> None:
+    """Every ``merge-queue-failed`` label site records the current head revision.
+
+    The hold is keyed on the exact failed head, not the label event timestamp:
+    a label applied without a durable ``merge-queue-failed-head`` marker is held
+    fail-closed, so both application sites (last-resort exclusion and coverage
+    culprit) must read the current head SHA and record the marker immediately
+    after the label lands. The marker call stays inside the label-applied arm.
+    """
+    steps = _merge_job_steps()
+    violations: list[str] = []
+    for step_name in FAILED_HEAD_LABEL_STEPS:
+        step = _merge_step_named(steps, step_name)
+        run = _code(step.get("run") or "")
+        env = step.get("env") or {}
+        step_violations: list[str] = []
+        if "REPO" not in env:
+            step_violations.append(f"  {step_name!r}: step env has no REPO for the head/marker reads")
+        if FAILED_HEAD_FETCH not in run:
+            step_violations.append(f"  {step_name!r}: does not read the current head SHA (headRefOid) before labelling")
+        if FAILED_HEAD_MARKER_CALL not in run:
+            step_violations.append(f"  {step_name!r}: does not call the failed-head marker recorder with the current head SHA")
+        if "merge-queue-failed-head" not in run:
+            step_violations.append(f"  {step_name!r}: does not name the merge-queue-failed-head marker")
+        label_call = "/issues/$NUM/labels"
+        if label_call not in run:
+            step_violations.append(f"  {step_name!r}: applies no merge-queue-failed label")
+        elif not step_violations:
+            head_index = run.index(FAILED_HEAD_FETCH)
+            label_index = run.index(label_call)
+            marker_index = run.index(FAILED_HEAD_MARKER_CALL)
+            if head_index > label_index:
+                step_violations.append(f"  {step_name!r}: reads the head after labelling (a racing push would record the wrong failed head)")
+            if marker_index < label_index:
+                step_violations.append(f"  {step_name!r}: records the failed-head marker before the label is applied")
+        violations.extend(step_violations)
+    assert not violations, "merge-queue.yml applies merge-queue-failed without recording the failed head:\n" + "\n".join(violations)
 
 
 def test_generic_triage_is_skipped_when_the_coverage_culprit_path_handles_it() -> None:
