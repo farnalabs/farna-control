@@ -43,7 +43,7 @@ from farna.core.product_analytics.constants import LEVEL_OFF, SWITCH_SOURCE_DEFA
 from farna.core.product_analytics.metrics_dump import metrics_dump
 from farna.core.runtime_config.store import RuntimeConfigStore
 from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
-from farna.core.update_check.models import STATUS_DISABLED
+from farna.core.update_check.models import STATUS_DISABLED, UpdateCheckConfig
 from farna.core.update_check.service import UpdateCheckService
 from farna.otel_bridge.export import setup_otel, shutdown_otel
 from farna.settings import Settings
@@ -53,6 +53,7 @@ from tests.unit.otel_bridge.conftest import reset_global_provider, span_processo
 #: Every ambient setting that could turn a default install's egress on. Cleared
 #: so the tests measure the SHIPPED defaults, not this workstation's shell.
 _ENV_KEYS_TO_CLEAR: tuple[str, ...] = (
+    "FARNA_CONTROL_MULTI_ORG_ENABLED",
     "FARNA_CONTROL_TELEMETRY_ENABLED",
     "FARNA_CONTROL_OTLP_TRACES_ENDPOINT",
     "OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -64,6 +65,19 @@ _ENV_KEYS_TO_CLEAR: tuple[str, ...] = (
     "FARNA_CONTROL_UPDATE_CHECK_FEED_URL",
     "FARNA_CONTROL_LICENSE_KEY",
 )
+
+
+def _build_default_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    """Build a Settings instance with every ambient egress-affecting env key cleared."""
+    for key in _ENV_KEYS_TO_CLEAR:
+        monkeypatch.delenv(key, raising=False)
+    return Settings(
+        database_url="postgresql+asyncpg://localhost/test",
+        secret_key="a" * 32,
+        fernet_key="a" * 32,
+        admin_password="test",
+        _env_file=None,
+    )
 
 
 class OutboundEgressError(AssertionError):
@@ -148,15 +162,7 @@ def _isolated_otel_provider() -> Iterator[None]:
 @pytest.fixture
 def default_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     """A Settings instance carrying the shipped defaults, with ambient env cleared."""
-    for key in _ENV_KEYS_TO_CLEAR:
-        monkeypatch.delenv(key, raising=False)
-    return Settings(
-        database_url="postgresql+asyncpg://localhost/test",
-        secret_key="a" * 32,
-        fernet_key="a" * 32,
-        admin_password="test",
-        _env_file=None,
-    )
+    return _build_default_settings(monkeypatch)
 
 
 class _EmptyResult:
@@ -213,6 +219,42 @@ def test_default_configuration_keeps_external_telemetry_off(default_settings: Se
     consent = default_consent_state()
     assert consent["level"] == LEVEL_OFF
     assert is_egress_allowed(False, str(consent["level"])) is False
+
+
+def test_default_settings_are_independent_of_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Setting every egress-affecting env var truthy cannot leak into the defaults.
+
+    This is the writer-side isolation proof for the default_settings fixture:
+    even with the operator switch variables exported, the helper clears them
+    before building Settings so the shipped-default assertions stay stable.
+    """
+    for key in _ENV_KEYS_TO_CLEAR:
+        monkeypatch.setenv(key, "true")
+
+    settings = _build_default_settings(monkeypatch)
+
+    assert settings.telemetry_enabled is False
+    assert not settings.otlp_traces_endpoint
+    assert not settings.product_analytics_endpoint_url
+    assert not settings.product_analytics_instance_secret
+    assert settings.update_check_enabled is False
+    assert not settings.update_check_feed_url
+    assert settings.multi_org_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_stored_admin_update_check_config_beats_env_defaults(default_settings: Settings) -> None:
+    """Stored admin config can enable the check with no env, and off beats env on."""
+    stored = UpdateCheckConfig(enabled=True, feed_url="https://updates.example.test/feed.json")
+    resolved = await UpdateCheckService(settings=default_settings).resolve_config(DictStore(config=stored))
+    assert resolved.enabled is True
+    assert resolved.feed_url == "https://updates.example.test/feed.json"
+
+    env_enabled = default_settings.model_copy(update={"update_check_enabled": True, "update_check_feed_url": "https://env.example.test/feed.json"})
+    disabled_stored = UpdateCheckConfig(enabled=False)
+    resolved_off = await UpdateCheckService(settings=env_enabled).resolve_config(DictStore(config=disabled_stored))
+    assert resolved_off.enabled is False
+    assert not resolved_off.feed_url
 
 
 @pytest.mark.asyncio

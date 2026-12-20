@@ -32,7 +32,8 @@ completes with every non-loopback destination refused.
 - [x] Configuration defaults keep external telemetry off: OTel export is
       disabled with no collector endpoint, product analytics has no endpoint,
       secret, instance switch or org consent, the update check is disabled with
-      no feed URL, and every telemetry/update-check env knob is absent
+      no feed URL (no stored admin config and every telemetry/update-check env
+      knob absent)
       (`backend/src/farna/settings.py`,
       `backend/src/farna/core/product_analytics/constants.py`,
       `backend/src/farna/core/runtime_config/telemetry_bridge.py`,
