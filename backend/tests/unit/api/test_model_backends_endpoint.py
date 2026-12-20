@@ -2486,9 +2486,9 @@ async def test_pipeline_counts_for_backends_skips_agent_lookup_without_agent_nod
 def test_parse_agent_ids_skips_malformed_values() -> None:
     from farna.db.crud.model_backend import _parse_agent_ids
 
-    assert _parse_agent_ids(["not-a-mapping"]) == []
-    assert _parse_agent_ids([{"agent_id": None}]) == []
-    assert _parse_agent_ids([{"agent_id": "not-a-uuid"}]) == []
+    assert not _parse_agent_ids(["not-a-mapping"])
+    assert not _parse_agent_ids([{"agent_id": None}])
+    assert not _parse_agent_ids([{"agent_id": "not-a-uuid"}])
     valid = uuid.uuid4()
     assert _parse_agent_ids([{"agent_id": str(valid)}]) == [valid]
 
