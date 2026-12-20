@@ -143,6 +143,8 @@ class FakeGh:
         self.statuses: dict[str, list[dict[str, Any]]] = {}
         self.check_runs: dict[str, list[dict[str, Any]]] = {}
         self.mergeability: dict[int, dict[str, str]] = {}
+        self.mergeability_sequences: dict[int, list[dict[str, str]]] = {}
+        self.mergeability_calls: list[int] = []
         self.files: dict[int, list[dict[str, Any]]] = {}
         self.commit_authors: dict[str, dict[str, Any]] = {}
         self.merge_calls: list[tuple[str, ...]] = []
@@ -212,8 +214,13 @@ class FakeGh:
             if fields == "reviewDecision":
                 return json.dumps({"reviewDecision": self.review_decisions.get(number, "APPROVED")})
             if fields == "mergeable,mergeStateStatus":
-                data = self.mergeability.get(number, {"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"})
-                return json.dumps(data)
+                self.mergeability_calls.append(number)
+                sequence = self.mergeability_sequences.get(number)
+                if sequence:
+                    data = sequence.pop(0) if len(sequence) > 1 else sequence[0]
+                    return json.dumps(data)
+                default = {"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}
+                return json.dumps(self.mergeability.get(number, default))
             raise AssertionError(f"unexpected gh pr view fields: {fields}")
         if args[0] == "pr" and args[1] == "comment":
             number = int(args[2])
@@ -827,20 +834,81 @@ def test_promote_refuses_when_main_moved(tmp_path: Path, monkeypatch: pytest.Mon
 def test_promote_refuses_on_merge_conflict_cleanly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, fake, _main = _setup_transferred(tmp_path, monkeypatch)
     fake.mergeability[BATCH_PR] = {"mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(batch_promotion, "_sleep", lambda seconds: sleep_calls.append(seconds))
     with pytest.raises(batch_promotion.PromotionBlockedError) as excinfo:
         _promote(tmp_path, repo)
     assert "merge conflict" in str(excinfo.value)
     assert not fake.merge_calls
+    assert fake.mergeability_calls == [BATCH_PR]
+    assert not sleep_calls
     assert any(post["state"] == "failure" for post in fake.status_posts)
+
+
+def test_promote_waits_through_transient_unknown_mergeability_then_merges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, fake, _main = _setup_transferred(tmp_path, monkeypatch)
+    fake.mergeability_sequences[BATCH_PR] = [
+        {"mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"},
+        {"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"},
+    ]
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(batch_promotion, "_sleep", lambda seconds: sleep_calls.append(seconds))
+    monkeypatch.setattr(batch_promotion, "_monotonic", lambda: 0.0)
+    result = _promote(tmp_path, repo)
+    assert result["batch_pr_number"] == BATCH_PR
+    assert result["landing_commit"] == LANDING
+    assert len(fake.merge_calls) == 1
+    assert fake.mergeability_calls == [BATCH_PR, BATCH_PR]
+    assert sleep_calls == [batch_promotion.MERGEABILITY_POLL_SLEEP_SECONDS]
+
+
+def test_promote_waits_through_mergeable_blocked_then_merges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, fake, _main = _setup_transferred(tmp_path, monkeypatch)
+    fake.mergeability_sequences[BATCH_PR] = [
+        {"mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED"},
+        {"mergeable": "MERGEABLE", "mergeStateStatus": "UNKNOWN"},
+        {"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"},
+    ]
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(batch_promotion, "_sleep", lambda seconds: sleep_calls.append(seconds))
+    monkeypatch.setattr(batch_promotion, "_monotonic", lambda: 0.0)
+    result = _promote(tmp_path, repo)
+    assert result["batch_pr_number"] == BATCH_PR
+    assert result["landing_commit"] == LANDING
+    assert len(fake.merge_calls) == 1
+    assert fake.mergeability_calls == [BATCH_PR, BATCH_PR, BATCH_PR]
+    assert sleep_calls == [batch_promotion.MERGEABILITY_POLL_SLEEP_SECONDS, batch_promotion.MERGEABILITY_POLL_SLEEP_SECONDS]
 
 
 def test_promote_fails_closed_on_unknown_mergeability(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, fake, _main = _setup_transferred(tmp_path, monkeypatch)
     fake.mergeability[BATCH_PR] = {"mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"}
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(batch_promotion, "_sleep", lambda seconds: sleep_calls.append(seconds))
+    monkeypatch.setattr(batch_promotion, "_monotonic", lambda: 0.0)
     with pytest.raises(batch_promotion.PromotionBlockedError) as excinfo:
         _promote(tmp_path, repo)
     assert "uncertain" in str(excinfo.value)
     assert not fake.merge_calls
+    assert len(fake.mergeability_calls) == batch_promotion.MERGEABILITY_POLL_ATTEMPTS
+    assert len(sleep_calls) == batch_promotion.MERGEABILITY_POLL_ATTEMPTS - 1
+    assert sum(sleep_calls) <= batch_promotion.MERGEABILITY_POLL_MAX_SECONDS
+
+
+def test_promote_fails_closed_on_persistent_mergeable_blocked_after_bounded_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, fake, _main = _setup_transferred(tmp_path, monkeypatch)
+    fake.mergeability[BATCH_PR] = {"mergeable": "MERGEABLE", "mergeStateStatus": "BLOCKED"}
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(batch_promotion, "_sleep", lambda seconds: sleep_calls.append(seconds))
+    monkeypatch.setattr(batch_promotion, "_monotonic", lambda: 0.0)
+    with pytest.raises(batch_promotion.PromotionBlockedError) as excinfo:
+        _promote(tmp_path, repo)
+    assert "uncertain" in str(excinfo.value)
+    assert "MERGEABLE/BLOCKED" in str(excinfo.value)
+    assert not fake.merge_calls
+    assert len(fake.mergeability_calls) == batch_promotion.MERGEABILITY_POLL_ATTEMPTS
+    assert len(sleep_calls) == batch_promotion.MERGEABILITY_POLL_ATTEMPTS - 1
+    assert sum(sleep_calls) <= batch_promotion.MERGEABILITY_POLL_MAX_SECONDS
 
 
 def test_promote_non_transient_merge_refusal_does_not_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

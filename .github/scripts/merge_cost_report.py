@@ -10,7 +10,12 @@ Internal reporting for the batch integration queue. It reads:
   client in ``collect``) for observed runner minutes, queue outcomes,
   creation/approval-to-merge medians and repeated-validation avoidance;
 * the budget config for the runner USD rate (actual provider pricing is set in
-  ``.github/scripts/merge_cost_ledger_config.json``).
+  ``.github/scripts/merge_cost_ledger_config.json``). The runner-minute and USD
+  thresholds in that config mirror the same limits at ``runner_usd_per_minute``
+  (``max_runner_minutes * rate == max_cost_usd`` and likewise for the warn
+  pair). Budget verdict precedence is strictest-wins (unknown > block > warn >
+  ok), so a projection between warn and max reserves with a warning, while a
+  projection above either max is refused.
 
 The report compares against the measured 15-17 Dec baseline (87 runs: 26
 success / 39 failure / 22 cancelled; 11,220 runner minutes in 48h; 68 PRs
@@ -748,7 +753,10 @@ def _job_duration_minutes(job: Mapping[str, Any]) -> tuple[float, bool]:
     start = _parse_timestamp(started, "job.started_at")
     end = _parse_timestamp(completed, "job.completed_at")
     if end < start:
-        raise ReportError("job completed_at is before started_at")
+        # GitHub can report completed_at before started_at after cleanup.
+        # That timing is unusable, not fatal: treat it as missing timing so the
+        # report notes/counts it and keeps the job at zero runner minutes.
+        return 0.0, True
     return (end - start).total_seconds() / 60.0, False
 
 

@@ -75,13 +75,17 @@ PASSING_CHECK_STATES = frozenset({"success"})
 
 MERGE_ATTEMPTS = 5
 MERGE_RETRY_SLEEP_SECONDS = 5
-MERGEABILITY_POLL_ATTEMPTS = 6
+# GitHub briefly reports UNKNOWN or MERGEABLE/BLOCKED after validation,
+# approval and the merge-gate status post while it recomputes mergeability.
+# Re-read that transient state for a bounded window, never indefinitely.
+MERGEABILITY_POLL_ATTEMPTS = 8
 MERGEABILITY_POLL_SLEEP_SECONDS = 5
+MERGEABILITY_POLL_MAX_SECONDS = 40.0
 PROVE_CHECK_WAIT_ATTEMPTS = 30
 PROVE_CHECK_WAIT_SLEEP_SECONDS = 10
 CHECK_PENDING_STATES = frozenset({"", "pending", "queued", "in_progress", "waiting", "requested", "expected"})
 ACCEPTABLE_MERGE_STATES = frozenset({"CLEAN", "HAS_HOOKS", "UNSTABLE"})
-CONFLICTING_MERGE_STATES = frozenset({"DIRTY", "BEHIND"})
+CONFLICTING_MERGE_STATES = frozenset({"DIRTY"})
 TRANSIENT_MERGE_REFUSAL_RE = re.compile(r"base branch policy prohibits the merge|not mergeable", re.IGNORECASE)
 SOURCE_NUMBER_FIELD = "source.number"
 BATCH_HEAD_FIELD = "batch.batch_head"
@@ -206,6 +210,10 @@ def _now_iso() -> str:
 
 def _sleep(seconds: float) -> None:
     time.sleep(seconds)
+
+
+def _monotonic() -> float:
+    return time.monotonic()
 
 
 def _write_github_output(path: str, pairs: Sequence[tuple[str, str]]) -> None:
@@ -497,6 +505,11 @@ def _mergeability_acceptable(observation: Mapping[str, str]) -> bool:
 
 def _mergeability_conflicting(observation: Mapping[str, str]) -> bool:
     return observation.get("mergeable") == "CONFLICTING" or observation.get("merge_state_status") in CONFLICTING_MERGE_STATES
+
+
+def _mergeability_transient(observation: Mapping[str, str]) -> bool:
+    """Transient mergeability worth re-reading: UNKNOWN, or MERGEABLE with a non-acceptable state (BLOCKED/UNKNOWN/...)."""
+    return not _mergeability_acceptable(observation) and not _mergeability_conflicting(observation)
 
 
 def _parse_transfer_window(authority_transfer: Mapping[str, Any], observed_at: str) -> tuple[datetime, list[Any]]:
@@ -1012,12 +1025,17 @@ def _verify_batch_pr(
 
 def _observe_mergeability(repo: str, number: int) -> dict[str, str]:
     last: dict[str, str] = {"mergeable": "UNKNOWN", "merge_state_status": "UNKNOWN"}
+    started = _monotonic()
     for attempt in range(1, MERGEABILITY_POLL_ATTEMPTS + 1):
         last = get_mergeability(repo, number)
-        if _mergeability_acceptable(last) or _mergeability_conflicting(last):
+        if not _mergeability_transient(last):
             return last
-        if attempt < MERGEABILITY_POLL_ATTEMPTS:
-            _sleep(MERGEABILITY_POLL_SLEEP_SECONDS)
+        if attempt >= MERGEABILITY_POLL_ATTEMPTS:
+            break
+        remaining = MERGEABILITY_POLL_MAX_SECONDS - (_monotonic() - started)
+        if remaining <= 0:
+            break
+        _sleep(min(MERGEABILITY_POLL_SLEEP_SECONDS, remaining))
     return last
 
 
