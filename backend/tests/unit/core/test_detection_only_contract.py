@@ -192,6 +192,11 @@ def test_negated_disclaimers_are_accepted(summary: str) -> None:
         "Secret commits are rejected by the hook",
         "Credential leaks are refused before commit",
         "Malicious commits are rejected by the projected rules",
+        "Requests to commit secrets are rejected by the hook",
+        "Fields containing secrets are rejected by the hook",
+        "Records of secret commits are rejected by the hook",
+        "Secret commits in a data file are rejected by the hook",
+        "Commits with an input containing secrets are rejected by the hook",
     ],
     ids=[
         "prevents-secret-commits",
@@ -212,6 +217,11 @@ def test_negated_disclaimers_are_accepted(summary: str) -> None:
         "passive-rejected-by-hook",
         "passive-refused-before-commit",
         "passive-rejected-by-projected-rules",
+        "requests-to-commit-secrets-rejected",
+        "fields-containing-secrets-rejected",
+        "records-of-secret-commits-rejected",
+        "secret-commits-in-data-file-rejected",
+        "commits-with-input-secrets-rejected",
     ],
 )
 def test_find_prevention_claims_flags_affirmative_claims(text: str) -> None:

@@ -176,6 +176,39 @@ _META_REJECTION_TARGET_TOKENS: Final[frozenset[str]] = frozenset(
     }
 )
 
+#: Real prevention subjects: a meta noun that also names one of these is a
+#: prevention claim, not bookkeeping about invalid data.
+_PREVENTION_SUBJECT_TOKENS: Final[frozenset[str]] = frozenset(
+    {
+        "secret",
+        "secrets",
+        "credential",
+        "credentials",
+        "password",
+        "passwords",
+        "token",
+        "tokens",
+        "key",
+        "keys",
+        "commit",
+        "commits",
+        "leak",
+        "leaks",
+        "command",
+        "commands",
+        "malicious",
+        "unsafe",
+        "threat",
+        "threats",
+        "attack",
+        "attacks",
+        "action",
+        "actions",
+        "code",
+        "malware",
+    }
+)
+
 _CLAUSE_BREAK: Final[re.Pattern[str]] = re.compile(r"[.!?;:\n]+")
 _TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"[a-z0-9']+")
 
@@ -225,13 +258,18 @@ def _is_meta_rejection(clause: str, match: re.Match[str], pattern: re.Pattern[st
         return False
     if match.group(0).lower() not in _REJECTION_WORDS:
         return False
-    if _META_REJECTION_TARGET_PATTERN.match(clause[match.end() :]):
-        return True
+    after_text = clause[match.end() :]
+    after_tokens = set(_TOKEN_PATTERN.findall(after_text.lower()))
+    if _META_REJECTION_TARGET_PATTERN.match(after_text):
+        return not (after_tokens & _PREVENTION_SUBJECT_TOKENS)
     before = _TOKEN_PATTERN.findall(clause[: match.start()].lower())
     if not any(token in _PASSIVE_AUXILIARIES for token in before[-3:]):
         return False
     subject = _PASSIVE_SUBJECT_BREAK_PATTERN.split(clause[: match.start()])[-1]
-    return any(token in _META_REJECTION_TARGET_TOKENS for token in _TOKEN_PATTERN.findall(subject.lower()))
+    subject_tokens = set(_TOKEN_PATTERN.findall(subject.lower()))
+    if subject_tokens & _PREVENTION_SUBJECT_TOKENS:
+        return False
+    return bool(subject_tokens & _META_REJECTION_TARGET_TOKENS)
 
 
 def find_prevention_claims(text: str) -> tuple[str, ...]:
