@@ -2576,6 +2576,7 @@ import {
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
 import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelineEditorPayloads'
+import { readHistoricGraph, stripHistoricList } from './pipelineEditorHistoric'
 import { narrowValueMap, onTextInput, setValue, textValue, type ParameterValueMap } from './parameterValues'
 defineExpose({ convertBackendNode, convertBackendEdge, buildNodePayload, buildEdgePayload, nodeCommandFields })
 
@@ -6059,46 +6060,29 @@ const viewRawEdges = ref<EditorEdge[]>([])
 const viewFlowNodes = ref<CanvasNodeProjection[]>([])
 const viewFlowEdges = ref<CanvasFlowEdge[]>([])
 
-const HISTORIC_SECRET_FIELDS = [
-  'env_vars',
-  'context_files',
-  'composite_parameter_values',
-  'parameter_overrides',
-] as const
-
-/** Strip the credential-bearing fields from a frozen node/edge and its `data` wrapper. */
-function stripHistoricSecrets<T extends object>(value: T): T {
-  if (!value || typeof value !== 'object') return value
-  const stripped = { ...value }
-  const record = stripped as Record<string, unknown>
-  for (const field of HISTORIC_SECRET_FIELDS) delete record[field]
-  if (isPlainRecord(record.data)) record.data = Object.fromEntries(Object.entries(record.data).filter(([key]) => !(HISTORIC_SECRET_FIELDS as readonly string[]).includes(key)))
-  return stripped
-}
-
 /** VueFlow's v-model: the frozen snapshot graph while viewing, live otherwise. */
 const displayNodes = computed<CanvasNodeProjection[]>({
-  get: () => (isViewing.value ? viewFlowNodes.value.map((n) => stripHistoricSecrets(n)) : flowNodes.value),
+  get: () => (isViewing.value ? stripHistoricList(viewFlowNodes.value) : flowNodes.value),
   set: (value) => {
-    if (isViewing.value) viewFlowNodes.value = value.map((n) => stripHistoricSecrets(n))
+    if (isViewing.value) viewFlowNodes.value = stripHistoricList(value)
     else flowNodes.value = value
   },
 })
 
 const displayEdges = computed<CanvasFlowEdge[]>({
-  get: () => (isViewing.value ? viewFlowEdges.value.map((e) => stripHistoricSecrets(e)) : flowEdges.value),
+  get: () => (isViewing.value ? stripHistoricList(viewFlowEdges.value) : flowEdges.value),
   set: (value) => {
-    if (isViewing.value) viewFlowEdges.value = value.map((e) => stripHistoricSecrets(e))
+    if (isViewing.value) viewFlowEdges.value = stripHistoricList(value)
     else flowEdges.value = value
   },
 })
 
 /** What the inspector reads: the graph the canvas is showing. */
 const inspectSourceNodes = computed<EditorNode[]>(() =>
-  isViewing.value ? viewRawNodes.value.map((n) => stripHistoricSecrets(n)) : rawNodes.value,
+  isViewing.value ? stripHistoricList(viewRawNodes.value) : rawNodes.value,
 )
 const inspectSourceEdges = computed<EditorEdge[]>(() =>
-  isViewing.value ? viewRawEdges.value.map((e) => stripHistoricSecrets(e)) : rawEdges.value,
+  isViewing.value ? stripHistoricList(viewRawEdges.value) : rawEdges.value,
 )
 
 const isViewing = computed(
@@ -6182,17 +6166,6 @@ const viewedVersionAuthor = computed(() => {
   const createdBy = viewSnapshot.value?.created_by
   return createdBy ? shortId(createdBy) : t('views.PipelineEditorView.historic_unknown_author')
 })
-
-/** The recorded graph entries as the editor's node/edge shapes (the recorder
- *  writes the same contract `GET /graph` returns); a non-array carries none. */
-function historicItems<T>(value: unknown): T[] { return Array.isArray(value) ? (value as T[]) : [] }
-
-/** Parse a snapshot's frozen graph payload; a response without a graph object
- *  means this version's graph was not supplied, so render the graceful miss. */
-function readHistoricGraph(value: unknown): { nodes: EditorNode[]; edges: EditorEdge[] } | null {
-  if (!isPlainRecord(value)) return null
-  return { nodes: historicItems<EditorNode>(value.nodes), edges: historicItems<EditorEdge>(value.edges) }
-}
 
 async function loadViewedSnapshot(id: string): Promise<void> {
   versionDetailStatus.value = 'loading'

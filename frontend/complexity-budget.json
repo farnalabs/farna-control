@@ -9,9 +9,9 @@
     "lines": 1224
   },
   "frontend/src/views/PipelineEditorView.vue": {
-    "lines": 6580
+    "lines": 6553
   },
   "frontend/src/views/RunDetailView.vue": {
-    "lines": 2572
+    "lines": 2566
   }
 }
