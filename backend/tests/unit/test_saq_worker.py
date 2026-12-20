@@ -140,6 +140,20 @@ class TestFunctionsWiring:
         assert "connector_health_checks" in names
         assert "health_readiness_alert" in names
 
+    def test_every_system_cron_is_unique_for_multi_replica_safety(self) -> None:
+        """FAR-3338: two saq-system replicas share one system queue.
+
+        SAQ's ``unique=True`` cron key (``cron:<qualname>``) is the fleet-wide
+        single-writer guarantee every system cron relies on (enqueue Lua dedupes
+        on the key while the job is incomplete/queued/active). A non-unique
+        cron would run once per replica. Pin the invariant here so a new system
+        cron cannot silently break the two-replica HA shape.
+        """
+        with patch.object(sw, "get_settings", return_value=_settings()):
+            jobs = sw._system_cron_jobs()
+        non_unique = [c.function.__name__ for c in jobs if not getattr(c, "unique", False)]
+        assert not non_unique, f"system crons must be unique=True for two-replica HA: {non_unique}"
+
     def test_health_readiness_alert_delegates_to_core_check(self) -> None:
         """The cron wrapper is a thin delegate — all logic lives in
         ``farna.core.health_alerts.run_health_alert_check`` (FAR-1446)."""

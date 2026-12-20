@@ -460,10 +460,20 @@ Two runner processes against one Docker endpoint are therefore *observed correct
 end to end*, not merely correct by construction. A replica count spanning
 machines or engines is not - see "One Docker endpoint per deployment" below.
 
-**Why `saq-system` stays single.** `saq-system` is the single owner of the
-system cron schedule. Running a second system worker would put two schedulers
-on the same cron cadence. Scale the runner (`saq-runs`) to add execution
-capacity; keep exactly one `saq-system`.
+**Why `saq-system` runs two replicas (FAR-3338).** `saq-system` owns the
+system cron schedule, the dispatcher reconcile and the cross-org sweeps. The
+Helm chart runs two replicas with `maxSurge 1` / `maxUnavailable 0` so a rollout
+or a crash leaves a system worker serving. The single-writer guarantees are
+structural: every system cron is `unique=True` (SAQ dedupes on the fleet-wide
+`cron:<function>` key), `dispatcher_reconcile` takes a Redis single-flight
+lease (including the alternate nudge invoker), and startup cron reconciliation
+skips active/queued jobs atomically (FAR-3338). The per-loop safety table,
+evidence and the two-replica concurrency proof are in
+[`docs/operations/topology.md`](operations/topology.md). Do not add a
+non-unique system cron; the unit suite pins the unique-key invariant. The
+non-Helm (Compose all-in-one) stack still runs one `saq-system` process inside
+its supervisord container; a second system worker adds hot standby, not
+capacity for pipeline runs (scale `saq-runs` for that).
 
 **One Docker endpoint per deployment.** A deployment provisions workspaces
 against a single Docker endpoint (the local socket, or `FARNA_CONTROL_DOCKER_HOST`

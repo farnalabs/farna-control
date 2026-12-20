@@ -13,6 +13,8 @@ Uses the real RedisContainer + migrated Postgres from ``conftest.py``
 
 from __future__ import annotations
 
+import time
+
 import pytest
 import redis.asyncio as aioredis
 from saq import CronJob
@@ -28,20 +30,31 @@ async def my_dummy_cron(*_a: object, **_k: object) -> None:  # pragma: no cover 
     return None
 
 
+async def my_active_cron(*_a: object, **_k: object) -> None:  # pragma: no cover - test fixture
+    return None
+
+
+async def my_queued_cron(*_a: object, **_k: object) -> None:  # pragma: no cover - test fixture
+    return None
+
+
+async def my_due_cron(*_a: object, **_k: object) -> None:  # pragma: no cover - test fixture
+    return None
+
+
 class TestReconcileCronRegistrations:
     async def test_stale_unique_cron_cleared_and_non_unique_untouched(self, saq_settings_env: str, saq_redis_url: str) -> None:
         redis_client = aioredis.from_url(saq_redis_url, socket_connect_timeout=10)
         try:
             q = RedisQueue(redis_client, name="system")
 
-            # --- seed a STALE unique-cron registration ---------------------------
+            # --- seed a STALE unique-cron registration (scheduled, not yet due) --
             stale_key = "cron:my_dummy_cron"
             stale_jid = q.job_id(stale_key)
             incomplete = q.namespace("incomplete")
             queued = q.namespace("queued")
             await redis_client.set(stale_jid, b"{}")
             await redis_client.zadd(incomplete, {stale_jid: 9999999999.0})
-            await redis_client.lpush(queued, stale_jid)
 
             # --- seed a NON-unique cron registration that must survive -----------
             other_key = "cron:my_other_cron"
@@ -71,4 +84,71 @@ class TestReconcileCronRegistrations:
             # Close the client explicitly: an unclosed redis connection leaks its
             # socket/StreamWriter and surfaces as a ResourceWarning (an error
             # under the unraisable-warning gate).
+            await redis_client.aclose()
+
+    async def test_active_unique_cron_registration_is_preserved(self, saq_settings_env: str, saq_redis_url: str) -> None:
+        """FAR-3338: a booting peer must NOT clear an actively executing cron.
+
+        SAQ keeps an active job in ``incomplete`` (score 0) AND in the ``active``
+        list. Clearing its registration would delete the dedupe key and let the
+        next ``schedule()`` enqueue a duplicate concurrent execution under the
+        same key.
+        """
+        redis_client = aioredis.from_url(saq_redis_url, socket_connect_timeout=10)
+        try:
+            q = RedisQueue(redis_client, name="system")
+            target = q.job_id("cron:my_active_cron")
+            incomplete = q.namespace("incomplete")
+            active = q.namespace("active")
+            await redis_client.set(target, b"{}")
+            await redis_client.zadd(incomplete, {target: 0.0})
+            await redis_client.lpush(active, target)
+
+            unique_job = CronJob(function=my_active_cron, cron="* * * * *", unique=True)
+            await reconcile_cron_registrations(q, [unique_job])
+
+            assert await redis_client.exists(target) == 1
+            assert await redis_client.zscore(incomplete, target) is not None
+            assert await redis_client.lpos(active, target) is not None
+        finally:
+            await redis_client.aclose()
+
+    async def test_queued_unique_cron_registration_is_preserved(self, saq_settings_env: str, saq_redis_url: str) -> None:
+        """FAR-3338: a due (queued) unique cron is about to run — keep it."""
+        redis_client = aioredis.from_url(saq_redis_url, socket_connect_timeout=10)
+        try:
+            q = RedisQueue(redis_client, name="system")
+            queued_key = "cron:my_queued_cron"
+            queued_jid = q.job_id(queued_key)
+            incomplete = q.namespace("incomplete")
+            queued = q.namespace("queued")
+            await redis_client.set(queued_jid, b"{}")
+            await redis_client.zadd(incomplete, {queued_jid: 0.0})
+            await redis_client.lpush(queued, queued_jid)
+
+            unique_job = CronJob(function=my_queued_cron, cron="* * * * *", unique=True)
+            await reconcile_cron_registrations(q, [unique_job])
+
+            assert await redis_client.exists(queued_jid) == 1
+            assert await redis_client.zscore(incomplete, queued_jid) is not None
+            assert await redis_client.lpos(queued, queued_jid) is not None
+        finally:
+            await redis_client.aclose()
+
+    async def test_due_unique_cron_registration_is_preserved(self, saq_settings_env: str, saq_redis_url: str) -> None:
+        """FAR-3338: a due-but-not-yet-promoted registration must not drop its tick."""
+        redis_client = aioredis.from_url(saq_redis_url, socket_connect_timeout=10)
+        try:
+            q = RedisQueue(redis_client, name="system")
+            target = q.job_id("cron:my_due_cron")
+            incomplete = q.namespace("incomplete")
+            await redis_client.set(target, b"{}")
+            await redis_client.zadd(incomplete, {target: time.time() - 10})
+
+            unique_job = CronJob(function=my_due_cron, cron="* * * * *", unique=True)
+            await reconcile_cron_registrations(q, [unique_job])
+
+            assert await redis_client.exists(target) == 1
+            assert await redis_client.zscore(incomplete, target) is not None
+        finally:
             await redis_client.aclose()

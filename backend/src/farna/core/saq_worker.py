@@ -371,6 +371,33 @@ def _check_redis_connection(_redis_client: aioredis.Redis, max_retries: int = 3)
         sync_client.close()
 
 
+# Two-replica system-worker HA: atomically clear ONE stale unique-cron registration, never touching a
+# job a live worker owns. A queued job is about to run and an active job is
+# currently executing (SAQ keeps an active job in ``incomplete`` with score 0
+# and in the ``active`` list until ``_finish``); removing either registration
+# would let the next ``schedule()`` enqueue a SECOND job under the same key
+# while the first still runs. Skipping them keeps ``unique=True`` a real
+# fleet-wide single-writer guarantee across two system-worker replicas.
+# LPOS/queued is checked in the same atomic script so a concurrent BLMOVE cannot
+# move a job from ``queued`` to ``active`` between a check and a clear. A due
+# registration (incomplete score <= now, not yet promoted because the schedule
+# lock is held) is also kept so its epoch runs rather than being dropped.
+_RECONCILE_CRON_REGISTRATION_LUA = """
+local job_id = KEYS[1]
+if redis.call('LPOS', KEYS[2], job_id) or redis.call('LPOS', KEYS[3], job_id) then
+    return 0
+end
+local score = redis.call('ZSCORE', KEYS[4], job_id)
+if score and tonumber(score) <= tonumber(ARGV[1]) then
+    return 0
+end
+redis.call('DEL', job_id)
+redis.call('ZREM', KEYS[4], job_id)
+redis.call('LREM', KEYS[3], 0, job_id)
+return 1
+"""
+
+
 async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[CronJob[Any]]) -> None:
     """Self-heal stale unique-cron registrations on system-worker startup.
 
@@ -385,15 +412,25 @@ async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[
     the stale schedule silently survives restarts and the job never re-aligns.
 
     This runs ONCE on startup (before ``worker.start()``) and clears each
-    configured UNIQUE cron's persisted Redis registration (job hash + ``incomplete``
-    zset member + ``queued`` list member) so SAQ's ``schedule()`` loop re-enqueues
-    it with the CURRENT cron expression within ~1s at its correct next occurrence.
+    configured UNIQUE cron's persisted Redis registration (job hash +
+    ``incomplete`` zset member + ``queued`` list member) so SAQ's ``schedule()``
+    loop re-enqueues it with the CURRENT cron expression within ~1s at its
+    correct next occurrence.
+
+    Multi-replica safe: two system-worker replicas run this at the
+    same time, and a starting replica runs it while its peer may be mid-cron.
+    A registration that is in ``active`` (executing), in ``queued`` (due and
+    about to be dequeued), or already due in ``incomplete`` (score <= now,
+    awaiting promotion) is therefore LEFT ALONE — the Lua script checks all
+    three atomically before clearing. Only a stale future-scheduled registration
+    (``incomplete`` with score > now) is cleared; the queued/active/due job
+    finishes and its next ``schedule()`` tick computes from the current
+    expression. Clearing an active job's registration would delete its dedupe
+    key and let the next ``schedule()`` enqueue a duplicate concurrent
+    execution, which is the exact race HA must not have.
+
     It is idempotent and fail-open: a Redis hiccup must NEVER block worker boot, so
     a cron that errors during reconciliation is logged and skipped.
-
-    A cron that is CURRENTLY executing lives in ``active``, not ``incomplete`` — so
-    removing its incomplete/queued entries is a harmless no-op and it re-registers on
-    finish. ``active`` is intentionally untouched.
     """
     for cron_job in cron_jobs:
         if not getattr(cron_job, "unique", False):
@@ -403,15 +440,23 @@ async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[
             continue
         key = f"cron:{function.__qualname__}"
         job_id = queue.job_id(key)
-        incomplete = queue.namespace("incomplete")
+        active = queue.namespace("active")
         queued = queue.namespace("queued")
+        incomplete = queue.namespace("incomplete")
         try:
-            async with queue.redis.pipeline() as pipe:
-                pipe.delete(job_id)
-                pipe.zrem(incomplete, job_id)
-                pipe.lrem(queued, 0, job_id)
-                await pipe.execute()
-            _log.info("saq.reconcile_cron_registrations.cleared", extra={"key": key})
+            cleared = await queue.redis.eval(
+                _RECONCILE_CRON_REGISTRATION_LUA,
+                4,
+                job_id,
+                active,
+                queued,
+                incomplete,
+                time.time(),
+            )
+            if cleared:
+                _log.info("saq.reconcile_cron_registrations.cleared", extra={"key": key})
+            else:
+                _log.info("saq.reconcile_cron_registrations.skipped_owned_or_due", extra={"key": key})
         except asyncio.CancelledError:
             raise
         except Exception:
