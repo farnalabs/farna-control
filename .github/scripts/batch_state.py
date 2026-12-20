@@ -641,6 +641,37 @@ def _validate_artefact(key: str, input_value: object) -> tuple[dict[str, Any], s
     return {"number": number, "head_sha": head_sha, "batch_id": batch_id, "status": status, "reason": reason}, str(number)
 
 
+def _artefact_invariant_problem(
+    key: str,
+    artefact: Mapping[str, Any],
+    batches: Mapping[str, Any],
+    seen_heads: Mapping[str, str],
+    source_numbers: set[int],
+) -> str | None:
+    batch_id = artefact["batch_id"]
+    if batch_id is not None and batch_id not in batches:
+        return f"artefact PR #{artefact['number']} references unknown batch {batch_id!r}"
+    if artefact["number"] in source_numbers:
+        return f"artefact PR #{artefact['number']} is also recorded as a batch source"
+    if artefact["head_sha"] is not None and artefact["head_sha"] in seen_heads:
+        return f"artefact revision {artefact['head_sha']} is also recorded as a batch source"
+    if key != str(artefact["number"]):
+        return "artefact map key mismatch"
+    return None
+
+
+def _check_artefact_invariants(
+    artefacts: Mapping[str, Mapping[str, Any]],
+    batches: Mapping[str, Any],
+    seen_heads: Mapping[str, str],
+    source_numbers: set[int],
+) -> None:
+    for key, artefact in artefacts.items():
+        problem = _artefact_invariant_problem(key, artefact, batches, seen_heads, source_numbers)
+        if problem is not None:
+            raise ManifestInvalidError(problem)
+
+
 def validate_manifest(manifest: object) -> dict[str, Any]:
     """Strictly validate a manifest; raise ``ManifestInvalidError`` on any defect."""
     data = _require_dict(manifest, "manifest")
@@ -667,16 +698,7 @@ def validate_manifest(manifest: object) -> dict[str, Any]:
     seen_heads: dict[str, str] = {}
     unresolved_owner: dict[int, str] = {}
     source_numbers = _check_source_invariants(batches, seen_heads, unresolved_owner)
-    for key, artefact in artefacts.items():
-        batch_id = artefact["batch_id"]
-        if batch_id is not None and batch_id not in batches:
-            raise ManifestInvalidError(f"artefact PR #{artefact['number']} references unknown batch {batch_id!r}")
-        if artefact["number"] in source_numbers:
-            raise ManifestInvalidError(f"artefact PR #{artefact['number']} is also recorded as a batch source")
-        if artefact["head_sha"] is not None and artefact["head_sha"] in seen_heads:
-            raise ManifestInvalidError(f"artefact revision {artefact['head_sha']} is also recorded as a batch source")
-        if key != str(artefact["number"]):
-            raise ManifestInvalidError("artefact map key mismatch")
+    _check_artefact_invariants(artefacts, batches, seen_heads, source_numbers)
     return data
 
 
