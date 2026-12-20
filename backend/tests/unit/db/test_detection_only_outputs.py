@@ -28,11 +28,11 @@ from farna.db.crud.detection_only import (
 from farna.db.models.detection_only_output import DetectionOnlyOutputRecord
 from farna.detection_only import (
     DETECTION_ONLY_LABEL,
-    REPORTED_PROVENANCE_CLASS,
     DetectionSourceKind,
     PreventionClaimError,
     record_hook_output,
 )
+from farna.provenance_classes import ProvenanceClass
 
 _RUN = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _OTHER_RUN = uuid.UUID("22222222-2222-2222-2222-222222222222")
@@ -97,7 +97,7 @@ async def test_records_hook_and_projected_rule_outputs_with_reported_provenance(
     hook = by_name["pre-commit"]
     assert hook.source_kind == "in_harness_hook"
     assert hook.author == "harness-runner"
-    assert hook.provenance_class == REPORTED_PROVENANCE_CLASS
+    assert hook.provenance_class == ProvenanceClass.REPORTED
     assert hook.detection_only is True
     assert hook.label == DETECTION_ONLY_LABEL
     assert hook.output == {"violations": 2}
@@ -106,7 +106,7 @@ async def test_records_hook_and_projected_rule_outputs_with_reported_provenance(
     rule = by_name["AGENTS.md"]
     assert rule.source_kind == "projected_rule_file"
     assert rule.author == "rule-projector"
-    assert rule.provenance_class == REPORTED_PROVENANCE_CLASS
+    assert rule.provenance_class == ProvenanceClass.REPORTED
     assert rule.detection_only is True
     assert rule.label == DETECTION_ONLY_LABEL
 
@@ -157,7 +157,7 @@ async def test_database_checks_reject_a_row_outside_the_detection_only_contract(
         "output": {"violations": 1},
         "summary": None,
         "author": "harness-runner",
-        "provenance_class": REPORTED_PROVENANCE_CLASS,
+        "provenance_class": ProvenanceClass.REPORTED,
         "detection_only": True,
         "label": DETECTION_ONLY_LABEL,
         "recorded_at": datetime.now(UTC),
@@ -199,7 +199,7 @@ async def test_record_detection_only_output_accepts_explicit_source_kind(
     rows = await _rows(maker)
     assert len(rows) == 1
     assert rows[0].source_kind == "projected_rule_file"
-    assert rows[0].provenance_class == REPORTED_PROVENANCE_CLASS
+    assert rows[0].provenance_class == ProvenanceClass.REPORTED
 
 
 async def test_core_record_can_be_persisted_without_rewriting_its_labels(
@@ -212,4 +212,4 @@ async def test_core_record_can_be_persisted_without_rewriting_its_labels(
     assert len(rows) == 1
     assert rows[0].detection_only is True
     assert rows[0].label == DETECTION_ONLY_LABEL
-    assert rows[0].provenance_class == REPORTED_PROVENANCE_CLASS
+    assert rows[0].provenance_class == ProvenanceClass.REPORTED

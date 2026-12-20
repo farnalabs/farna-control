@@ -10,7 +10,6 @@ from pydantic import ValidationError
 from farna.detection_only import (
     DETECTION_ONLY_DISCLOSURE,
     DETECTION_ONLY_LABEL,
-    REPORTED_PROVENANCE_CLASS,
     DetectionOnlyOutput,
     DetectionSourceKind,
     InvalidDetectionOnlyRecordError,
@@ -20,6 +19,7 @@ from farna.detection_only import (
     record_hook_output,
     record_projected_rule_output,
 )
+from farna.provenance_classes import ProvenanceClass
 
 
 def _hook(
@@ -42,7 +42,7 @@ def test_hook_output_records_reported_provenance_and_detection_only_label() -> N
     assert record.source_kind is DetectionSourceKind.IN_HARNESS_HOOK
     assert record.source_name == "pre-commit"
     assert record.author == "harness-runner"
-    assert record.provenance_class == REPORTED_PROVENANCE_CLASS
+    assert record.provenance_class == ProvenanceClass.REPORTED
     assert record.detection_only is True
     assert record.label == DETECTION_ONLY_LABEL
 
@@ -57,7 +57,7 @@ def test_projected_rule_output_records_reported_provenance_and_detection_only_la
     assert record.source_kind is DetectionSourceKind.PROJECTED_RULE_FILE
     assert record.source_name == "AGENTS.md"
     assert record.author == "rule-projector"
-    assert record.provenance_class == REPORTED_PROVENANCE_CLASS
+    assert record.provenance_class == ProvenanceClass.REPORTED
     assert record.detection_only is True
     assert record.label == DETECTION_ONLY_LABEL
 

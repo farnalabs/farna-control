@@ -17,9 +17,9 @@ from farna.api.routes.detection_only import DetectionOnlyOutputItem, DetectionOn
 from farna.detection_only import (
     DETECTION_ONLY_DISCLOSURE,
     DETECTION_ONLY_LABEL,
-    REPORTED_PROVENANCE_CLASS,
     find_prevention_claims,
 )
+from farna.provenance_classes import ProvenanceClass
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LOCALE_PATH = REPO_ROOT / "frontend" / "src" / "locales" / "en-US.js"
@@ -182,7 +182,7 @@ def test_api_contract_labels_are_detection_only_and_reported() -> None:
     assert DetectionOnlyOutputItem.model_fields["label"].default == "detection-only"
     assert DetectionOnlyOutputItem.model_fields["provenance_class"].default == "reported"
     assert DetectionOnlyOutputItem.model_fields["detection_only"].default is True
-    assert REPORTED_PROVENANCE_CLASS == "reported"
+    assert ProvenanceClass.REPORTED == "reported"
 
 
 def test_prevention_claim_detector_flags_a_mutated_copy_surface() -> None:

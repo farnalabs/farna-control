@@ -16,11 +16,10 @@ This module is the single source of truth for:
   prevention claim to a hook or projected rule fails closed;
 * the evidence check over recorded detection-only outputs.
 
-The per-field provenance vocabulary is the Beta reference-stack taxonomy in
-:mod:`farna.core.capability_manifest.provenance` (observed, derived, reported,
-unavailable); a hook or projected-rule output is always ``reported`` because
-the runtime or projector supplies it and Farna Control did not observe it
-directly.
+The per-field provenance vocabulary is the shared provenance-class vocabulary in
+:mod:`farna.provenance_classes` (observed, derived, reported, unavailable); a
+hook or projected-rule output is always ``reported`` because the runtime or
+projector supplies it and Farna Control did not observe it directly.
 """
 
 from __future__ import annotations
@@ -33,11 +32,10 @@ from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from farna.provenance_classes import ProvenanceClass
+
 #: The canonical label every detection-only hook or projected-rule output carries.
 DETECTION_ONLY_LABEL: Final[str] = "detection-only"
-
-#: The single provenance class a hook or projected-rule output can carry.
-REPORTED_PROVENANCE_CLASS: Final[str] = "reported"
 
 #: Buyer-facing explanation rendered alongside detection-only output.
 DETECTION_ONLY_DISCLOSURE: Final[str] = "Reported by the runtime or rule projector. Detection-only data; not prevention."
@@ -368,7 +366,7 @@ class DetectionOnlyOutput(BaseModel):
     output: dict[str, Any] = Field(default_factory=dict)
     summary: str | None = None
     author: str = Field(min_length=1)
-    provenance_class: Literal["reported"] = "reported"
+    provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
     label: Literal["detection-only"] = "detection-only"
 
@@ -458,8 +456,8 @@ def _check_detection_only_record(data: Mapping[str, Any]) -> list[str]:
     source_kind = data.get("source_kind")
     if not isinstance(source_kind, str) or source_kind not in DETECTION_SOURCE_KINDS:
         problems.append(f"unknown detection source kind {source_kind!r}")
-    if data.get("provenance_class") != REPORTED_PROVENANCE_CLASS:
-        problems.append(f"provenance_class must be {REPORTED_PROVENANCE_CLASS!r}, got {data.get('provenance_class')!r}")
+    if data.get("provenance_class") != ProvenanceClass.REPORTED:
+        problems.append(f"provenance_class must be {ProvenanceClass.REPORTED.value!r}, got {data.get('provenance_class')!r}")
     if data.get("detection_only") is not True:
         problems.append("detection_only must be true")
     if data.get("label") != DETECTION_ONLY_LABEL:
@@ -515,7 +513,6 @@ __all__ = [
     "DETECTION_ONLY_DISCLOSURE",
     "DETECTION_ONLY_LABEL",
     "DETECTION_SOURCE_KINDS",
-    "REPORTED_PROVENANCE_CLASS",
     "DetectionOnlyContractError",
     "DetectionOnlyEvidenceError",
     "DetectionOnlyOutput",

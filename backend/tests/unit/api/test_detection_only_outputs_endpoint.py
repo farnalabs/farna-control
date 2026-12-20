@@ -29,10 +29,10 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.permissions import resolve_required
 from farna.detection_only import (
     DETECTION_ONLY_LABEL,
-    REPORTED_PROVENANCE_CLASS,
     check_detection_only_evidence,
     find_prevention_claims,
 )
+from farna.provenance_classes import ProvenanceClass
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
 
@@ -81,7 +81,7 @@ def _row(
     output: dict[str, Any] | None = None,
     summary: str | None = "Hook reported one finding.",
     author: str = "harness-runner",
-    provenance_class: str = REPORTED_PROVENANCE_CLASS,
+    provenance_class: str = ProvenanceClass.REPORTED,
     detection_only: bool = True,
     label: str = DETECTION_ONLY_LABEL,
 ) -> SimpleNamespace:

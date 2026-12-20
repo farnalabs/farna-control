@@ -9,13 +9,13 @@ import pytest
 from farna.detection_only import (
     DETECTION_ONLY_DISCLOSURE,
     DETECTION_ONLY_LABEL,
-    REPORTED_PROVENANCE_CLASS,
     DetectionOnlyEvidenceError,
     assert_detection_only_evidence,
     check_detection_only_evidence,
     record_hook_output,
     record_projected_rule_output,
 )
+from farna.provenance_classes import ProvenanceClass
 
 
 def _wire_record(**overrides: Any) -> dict[str, Any]:
@@ -25,7 +25,7 @@ def _wire_record(**overrides: Any) -> dict[str, Any]:
         "output": {"violations": 1},
         "summary": "Hook reported one finding.",
         "author": "harness-runner",
-        "provenance_class": REPORTED_PROVENANCE_CLASS,
+        "provenance_class": ProvenanceClass.REPORTED,
         "detection_only": True,
         "label": DETECTION_ONLY_LABEL,
         "disclosure": DETECTION_ONLY_DISCLOSURE,
