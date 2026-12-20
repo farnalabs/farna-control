@@ -168,23 +168,38 @@ def test_batch_state_module_is_stdlib_only_and_bounds_sources() -> None:
     # module functions (not shell logic).
     for symbol in ("def reserve_sources(", "def reconcile_state(", "def exclusion_reason(", "def record_landing(", "def abort_batch("):
         assert symbol in source
-    # Only the wired CLI surface remains (the speculative repair/approval/
-    # artefacts/parked commands were removed).
+    # Only the wired CLI surface remains (the speculative repair/parked commands
+    # stayed removed). FAR-3471/3472 wire approval and batch-artefact helpers to
+    # batch_pr.py and batch_promotion.py, so those helpers must exist AND have a
+    # production call site - an unwired helper is a review finding.
     for removed in (
         "record-approval",
         "record-repair",
         "register-artefact",
         "abandon-artefact",
         "mark-parked",
-        "record_approval",
         "record_repair",
-        "register_artefact",
-        "abandon_artefact",
         "mark_parked",
     ):
         assert removed not in source
     for wired in ("def _cmd_fetch", "def _cmd_reconcile", "def _cmd_reserve", "def _cmd_record_build", "def _cmd_record_landing", "def _cmd_abort"):
         assert wired in source
+    for wired_helper in (
+        "def record_approval(",
+        "def register_artefact(",
+        "def abandon_artefact(",
+        "def record_authority_transfer(",
+        "def record_late_events(",
+    ):
+        assert wired_helper in source
+    scripts = REPO_ROOT / ".github" / "scripts"
+    batch_pr_source = (scripts / "batch_pr.py").read_text(encoding="utf-8")
+    promotion_source = (scripts / "batch_promotion.py").read_text(encoding="utf-8")
+    assert "batch_state.register_artefact(" in batch_pr_source
+    assert "batch_state.abandon_artefact(" in batch_pr_source
+    assert "batch_state.record_approval(" in promotion_source
+    assert "batch_state.record_authority_transfer(" in promotion_source
+    assert "batch_state.record_late_events(" in promotion_source
 
 
 def test_admit_evaluate_accepts_durable_batch_state() -> None:
