@@ -80,7 +80,7 @@ def _fake_evidence(**overrides: Any) -> MagicMock:
     row.subject_id = overrides.get("subject_id", str(_RUN_ID))
     row.value = overrides.get("value", {"raw_output": "secret", "status": "block"})
     row.observed_at = overrides.get("observed_at", _NOW)
-    row.producer_type = overrides.get("producer_type", "eval")
+    row.producer_type = overrides.get("producer_type", "check")
     row.producer_id = overrides.get("producer_id")
     row.created_at = overrides.get("created_at", _NOW)
     row.updated_at = overrides.get("updated_at", _NOW)

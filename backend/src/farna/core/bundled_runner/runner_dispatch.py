@@ -144,6 +144,9 @@ class SandboxDispatchTimeoutValidationError(ValueError):
     """Loud validation error for an out-of-range legacy timeout at dispatch."""
 
 
+_UNSET_PROFILE = object()
+
+
 @dataclass(frozen=True)
 class RunnerDispatchRoute:
     """The resolved dispatch route for a sandbox_agent node."""
@@ -482,6 +485,8 @@ async def resolve_sandbox_dispatch_route(
     org_id_raw: Any,
     environment_profile_id_raw: Any,
     pipeline_id: Any = None,
+    *,
+    frozen_profile: Any = _UNSET_PROFILE,
 ) -> RunnerDispatchRoute:
     """Resolve the dispatch route for a sandbox_agent node (D4 dispatch adapter).
 
@@ -526,7 +531,7 @@ async def resolve_sandbox_dispatch_route(
     """
     org_uuid = _parse_uuid(org_id_raw)
     profile_uuid = _parse_uuid(environment_profile_id_raw)
-    profile = await load_environment_profile(session_factory, org_uuid, profile_uuid)
+    profile = await load_environment_profile(session_factory, org_uuid, profile_uuid) if frozen_profile is _UNSET_PROFILE else frozen_profile
     if profile is None:
         return RunnerDispatchRoute(provider_type="none", profile=None)
     # FAR-1598: the backstop runs FIRST, before any provider branch, so a
@@ -2469,7 +2474,7 @@ async def _maybe_start_loop_bridge(
     try:
         from functools import partial
 
-        from farna.core.eval_engine import EvalEngine
+        from farna.core.check_engine import CheckEngine
         from farna.core.guardrails.loop_intercept import (
             LoopInterceptCallbackServer,
             bridge_client_source,
@@ -2485,7 +2490,7 @@ async def _maybe_start_loop_bridge(
         if not bridge_defs:
             return None
         bridge_server = LoopInterceptCallbackServer(
-            engine=EvalEngine(),
+            engine=CheckEngine(),
             definitions=bridge_defs,
             config=loop_intercept,
             audit_sink=partial(

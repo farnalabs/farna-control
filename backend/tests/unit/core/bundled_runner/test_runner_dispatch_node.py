@@ -605,8 +605,8 @@ async def test_run_schema_validation_failure_llm_retryable_real_schema(patch_nod
     output schema (a required field such as ``pr_url`` missing) raises the
     retryable :class:`SandboxNodeFailedError` — ``runtime_retry`` re-dispatches
     the node in a fresh sandbox — instead of returning the synthetic ``status=
-    failed`` envelope that completed the node non-retryably and eval-blocked the
-    run (``EvalBlockedError`` is a never-retryable control flow fault)."""
+    failed`` envelope that completed the node non-retryably and check-blocked the
+    run (``CheckBlockedError`` is a never-retryable control flow fault)."""
     import farna.core.pipeline_engine.node_runner as nrm
     from farna.core.pipeline_engine import runtime_retry
 

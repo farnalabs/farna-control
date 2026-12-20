@@ -1,23 +1,23 @@
 """FAR-1101 chunk-3b acceptance coverage - real-Postgres write cutover.
 
 Real-Postgres acceptance coverage for chunk-3b criterion numbers 10, 11, 12,
-``evals`` (+ ``PolicyGate``) through the real write helpers, with the session
+``checks`` (+ ``PolicyGate``) through the real write helpers, with the session
 factory pointed at a real RLS-migrated database - no mocks under the write
 path. Soft-delete filters and org scoping are enforced by the real schema.
 
 Criteria text lives in the internal chunk-3b spec (not in this public repo).
 
-Retirement note (FAR-1962): migration ``0324_purge_eval_definitions`` drops
-the legacy ``eval_definitions`` table, which retires two things in this module:
+Retirement note (FAR-1962): migration ``0324_purge_check_definitions`` drops
+the legacy ``check_definitions`` table, which retires two things in this module:
 
-* ``test_eval_definitions_table_shape_unchanged`` — its entire subject was that
+* ``test_check_definitions_table_shape_unchanged`` — its entire subject was that
   table's shape, so it was retired rather than retargeted. See the note at its
   former location below, and
-  ``tests/integration/db/test_migration_0324_purge_eval_definitions.py`` for
+  ``tests/integration/db/test_migration_0324_purge_check_definitions.py`` for
   the migration's own coverage.
-* the "nothing was written to ``eval_definitions``" observation that used to
+* the "nothing was written to ``check_definitions``" observation that used to
   sit beside several live write-path assertions. Those tests keep every live
-  assertion (the ``evals`` row shape and the gate state); only the count
+  assertion (the ``checks`` row shape and the gate state); only the count
   against the now-dropped table was removed, because it has no table to read.
 """
 
@@ -31,7 +31,7 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from sqlalchemy.future import select
 
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 
 pytestmark = [pytest.mark.integration]
 
@@ -137,35 +137,35 @@ def mcp_on(pg_env: McpEnv) -> SimpleNamespace:
 # ---------------------------------------------------------------------------
 
 
-async def test_mcp_create_persists_eval_and_gate(pg_env: McpEnv, mcp_on: SimpleNamespace) -> None:
-    """Criterion 10     MCP create persists Eval + PolicyGate on a real DB.
+async def test_mcp_create_persists_check_and_gate(pg_env: McpEnv, mcp_on: SimpleNamespace) -> None:
+    """Criterion 10     MCP create persists Check + PolicyGate on a real DB.
 
-    The former "writes nothing to ``eval_definitions``" half was retired with
-    the table itself (migration ``0324_purge_eval_definitions``, FAR-1962):
-    the write path no longer has a legacy branch, so ``evals`` is the only
+    The former "writes nothing to ``check_definitions``" half was retired with
+    the table itself (migration ``0324_purge_check_definitions``, FAR-1962):
+    the write path no longer has a legacy branch, so ``checks`` is the only
     place a row can land.
     """
-    from farna.api.mcp_server import create_eval_definition
+    from farna.api.mcp_server import create_check_definition
 
     try:
         node_id = uuid.uuid5(uuid.NAMESPACE_DNS, "pg-created-node")
-        result = await create_eval_definition(
+        result = await create_check_definition(
             pipeline_id=str(pg_env.pipeline_id),
             node_id=str(node_id),
             name="pg-created",
-            eval_type="regex",
+            check_type="regex",
             config_json={"field": "output", "pattern": "^[A-Za-z]*$"},
         )
 
         assert result["name"] == "pg-created"
-        assert (await pg_env_sql_count(pg_env, "evals", "name = 'pg-created'")) == 1
+        assert (await pg_env_sql_count(pg_env, "checks", "name = 'pg-created'")) == 1
 
-        row = await pg_env.one("SELECT version, node_id, eval_type FROM evals WHERE name = 'pg-created'")
+        row = await pg_env.one("SELECT version, node_id, check_type FROM checks WHERE name = 'pg-created'")
         assert row.version == 1
         assert row.node_id == node_id
-        assert row.eval_type == "regex"
+        assert row.check_type == "regex"
 
-        gate = await pg_env.one("SELECT action, deleted_at FROM policy_gates WHERE eval_id = (SELECT id FROM evals WHERE name = 'pg-created')")
+        gate = await pg_env.one("SELECT action, deleted_at FROM policy_gates WHERE check_id = (SELECT id FROM checks WHERE name = 'pg-created')")
         assert gate.action == "warn"
         assert gate.deleted_at is None
     finally:
@@ -173,66 +173,66 @@ async def test_mcp_create_persists_eval_and_gate(pg_env: McpEnv, mcp_on: SimpleN
 
 
 async def test_mcp_soft_delete_stamps_real_rows(pg_env: McpEnv, mcp_on: SimpleNamespace) -> None:
-    """Criterion 19 (guardrail-eval soft delete): MCP soft delete stamps deleted_at + deleted_by on the
-    real eval row (physically present, logically removed)."""
-    from farna.api.mcp_server import create_eval_definition, delete_eval_definition
+    """Criterion 19 (guardrail-check soft delete): MCP soft delete stamps deleted_at + deleted_by on the
+    real check row (physically present, logically removed)."""
+    from farna.api.mcp_server import create_check_definition, delete_check_definition
 
     try:
-        created = await create_eval_definition(
+        created = await create_check_definition(
             pipeline_id=str(pg_env.pipeline_id),
             node_id=None,
             name="pg-mortal",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={"action": "observe", "type": "regex"},
         )
         assert "error" not in created, created
-        result = await delete_eval_definition(eval_id=created["id"], hard=False)
+        result = await delete_check_definition(check_id=created["id"], hard=False)
         assert result["soft_deleted"] is True, result
         assert result["hard_deleted"] is False
 
         row = await pg_env.one(
-            "SELECT deleted_at IS NOT NULL, deleted_by = :admin FROM evals WHERE id = :id",
+            "SELECT deleted_at IS NOT NULL, deleted_by = :admin FROM checks WHERE id = :id",
             {"id": uuid.UUID(created["id"]), "admin": str(pg_env.admin_id)},
         )
         assert row[0] is True
         assert row[1] is True
-        assert (await pg_env_sql_count(pg_env, "evals", "name = 'pg-mortal'")) == 1
+        assert (await pg_env_sql_count(pg_env, "checks", "name = 'pg-mortal'")) == 1
 
-        # Non-guardrail evals take the hard path even with hard=False.
-        plain = await create_eval_definition(pipeline_id=str(pg_env.pipeline_id), node_id=None, name="pg-svelte", eval_type="regex")
+        # Non-guardrail checks take the hard path even with hard=False.
+        plain = await create_check_definition(pipeline_id=str(pg_env.pipeline_id), node_id=None, name="pg-svelte", check_type="regex")
         assert "error" not in plain, plain
-        plain_result = await delete_eval_definition(eval_id=plain["id"], hard=False)
+        plain_result = await delete_check_definition(check_id=plain["id"], hard=False)
         assert plain_result["hard_deleted"] is True
-        assert (await pg_env_sql_count(pg_env, "evals", "name = 'pg-svelte'")) == 0
+        assert (await pg_env_sql_count(pg_env, "checks", "name = 'pg-svelte'")) == 0
     finally:
         mcp_on.teardown()
 
 
 async def test_mcp_merged_update_bumps_version_keeps_one_gate(pg_env: McpEnv, mcp_on: SimpleNamespace) -> None:
     """Criterion 17     repeated merged updates bump version and keep exactly
-    one live gate row for the node-scoped eval."""
-    from farna.api.mcp_server import create_eval_definition, update_eval_definition
+    one live gate row for the node-scoped check."""
+    from farna.api.mcp_server import create_check_definition, update_check_definition
 
     try:
-        created = await create_eval_definition(
+        created = await create_check_definition(
             pipeline_id=str(pg_env.pipeline_id),
             node_id=str(uuid.uuid5(uuid.NAMESPACE_DNS, "pg-gate-node")),
             name="pg-updatable",
-            eval_type="regex",
+            check_type="regex",
             config_json={"field": "output", "pattern": "one"},
         )
-        eval_id = uuid.UUID(created["id"])
+        check_id = uuid.UUID(created["id"])
 
         for pat in ("two", "three"):
-            await update_eval_definition(eval_id=str(eval_id), config_json={"field": "output", "pattern": pat})
+            await update_check_definition(check_id=str(check_id), config_json={"field": "output", "pattern": pat})
 
-        row = await pg_env.one("SELECT version, name FROM evals WHERE id = :id", {"id": eval_id})
+        row = await pg_env.one("SELECT version, name FROM checks WHERE id = :id", {"id": check_id})
         assert row.version == 3
         assert row.name == "pg-updatable"
 
         gate_count = await pg_env.scalar(
-            "SELECT COUNT(*) FROM policy_gates WHERE eval_id = :id AND deleted_at IS NULL",
-            {"id": eval_id},
+            "SELECT COUNT(*) FROM policy_gates WHERE check_id = :id AND deleted_at IS NULL",
+            {"id": check_id},
         )
         assert int(gate_count) == 1
     finally:
@@ -244,8 +244,8 @@ async def test_mcp_merged_update_bumps_version_keeps_one_gate(pg_env: McpEnv, mc
 # ---------------------------------------------------------------------------
 
 
-async def test_other_orgs_evals_invisible_to_rls_app_role(db_engine: AsyncEngine, farna_control_app_engine: AsyncEngine) -> None:
-    """Criterion 11     another org's evals are invisible through the real
+async def test_other_orgs_checks_invisible_to_rls_app_role(db_engine: AsyncEngine, farna_control_app_engine: AsyncEngine) -> None:
+    """Criterion 11     another org's checks are invisible through the real
     ``farna_control_app`` role (NOBYPASSRLS     RLS applies), the shape the MCP write
     nodes use in production (set_rls_org + set_rls_user_context)."""
     from farna.db.rls import set_rls_org, set_rls_user_context
@@ -275,13 +275,13 @@ async def test_other_orgs_evals_invisible_to_rls_app_role(db_engine: AsyncEngine
         await set_rls_org(s, other_org)
         await set_rls_user_context(s, env.admin_id, "admin")
         s.add(
-            Eval(
+            Check(
                 id=uuid.uuid4(),
                 organisation_id=other_org,
                 pipeline_id=other_pipeline,
                 node_id=None,
-                name="foreign-eval",
-                eval_type="regex",
+                name="foreign-check",
+                check_type="regex",
                 config_json={},
                 account_id=env.admin_id,
             )
@@ -290,45 +290,45 @@ async def test_other_orgs_evals_invisible_to_rls_app_role(db_engine: AsyncEngine
     async with app_factory() as s, s.begin():
         await set_rls_org(s, env.org_id)
         await set_rls_user_context(s, env.admin_id, "admin")
-        visible_count = int((await s.execute(sa_text("SELECT COUNT(*) FROM evals"))).scalar_one())
-    assert visible_count == 0, "a foreign-org eval must be invisible under local RLS"
+        visible_count = int((await s.execute(sa_text("SELECT COUNT(*) FROM checks"))).scalar_one())
+    assert visible_count == 0, "a foreign-org check must be invisible under local RLS"
 
 
-async def test_soft_deleted_eval_dropped_from_pipeline_loader(pg_env: McpEnv, mcp_on: SimpleNamespace) -> None:
+async def test_soft_deleted_check_dropped_from_pipeline_loader(pg_env: McpEnv, mcp_on: SimpleNamespace) -> None:
     """Criterion 14     after soft delete, the executor's live pipeline loader
-    no longer surfaces the eval (the loader's read excludes deleted rows)."""
-    from farna.api.mcp_server import create_eval_definition, delete_eval_definition
+    no longer surfaces the check (the loader's read excludes deleted rows)."""
+    from farna.api.mcp_server import create_check_definition, delete_check_definition
     from farna.core.pipeline_engine.executor import PipelineExecutor
 
     try:
-        created = await create_eval_definition(
+        created = await create_check_definition(
             pipeline_id=str(pg_env.pipeline_id),
             node_id=str(uuid.uuid5(uuid.NAMESPACE_DNS, "pg-loading-node")),
             name="pg-fleeting",
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={"action": "observe", "type": "json_schema"},
         )
-        eval_id = uuid.UUID(created["id"])
+        check_id = uuid.UUID(created["id"])
         assert "error" not in created, created
 
         factory = async_sessionmaker(pg_env.engine, expire_on_commit=False)
         async with factory() as s:
-            loaded = await PipelineExecutor._load_eval_defs_for_pipeline(  # type: ignore[arg-type]
+            loaded = await PipelineExecutor._load_check_defs_for_pipeline(  # type: ignore[arg-type]
                 None, s, pg_env.pipeline_id
             )
             names_live = [e.name for e, _gate in loaded]
         assert "pg-fleeting" in names_live
 
-        await delete_eval_definition(eval_id=str(eval_id), hard=False)
+        await delete_check_definition(check_id=str(check_id), hard=False)
 
         async with factory() as s:
-            loaded = await PipelineExecutor._load_eval_defs_for_pipeline(  # type: ignore[arg-type]
+            loaded = await PipelineExecutor._load_check_defs_for_pipeline(  # type: ignore[arg-type]
                 None, s, pg_env.pipeline_id
             )
             names_after = [e.name for e, _gate in loaded]
         assert "pg-fleeting" not in names_after
 
-        row = await pg_env.scalar("SELECT deleted_at IS NOT NULL FROM evals WHERE id = :id", {"id": eval_id})
+        row = await pg_env.scalar("SELECT deleted_at IS NOT NULL FROM checks WHERE id = :id", {"id": check_id})
         assert row is True
     finally:
         mcp_on.teardown()
@@ -384,35 +384,35 @@ async def _reconcile(env: McpEnv, config_yaml: str) -> list[str]:
         return await _reconcile_guardrail_rows(s, env.org_id, config_set, env.admin_id)
 
 
-async def test_guardrail_config_apply_persists_eval_without_gate(
+async def test_guardrail_config_apply_persists_check_without_gate(
     pg_env: McpEnv,
 ) -> None:
-    """Criterion 10 - applying a guardrail config persists an Eval row
-    (eval_type=guardrail, suite-scoped) and creates NO PolicyGate row."""
+    """Criterion 10 - applying a guardrail config persists an Check row
+    (check_type=guardrail, suite-scoped) and creates NO PolicyGate row."""
     gid = f"pg-pii-regex-{uuid.uuid4().hex[:8]}"
     yaml_v1 = _GUARDRAIL_YAML_V1 % {"gid": gid}
     colliding = await _reconcile(pg_env, yaml_v1)
     assert colliding == [], f"reconcile must not report collisions: {colliding}"
 
-    row = await pg_env.one("SELECT eval_type, node_id, version FROM evals WHERE name = :n", {"n": gid})
-    assert row.eval_type == "guardrail"
+    row = await pg_env.one("SELECT check_type, node_id, version FROM checks WHERE name = :n", {"n": gid})
+    assert row.check_type == "guardrail"
     assert row.node_id is None
     assert row.version == 1
 
     gate_count = int(
         await pg_env.scalar(
-            "SELECT COUNT(*) FROM policy_gates WHERE eval_id IN (SELECT id FROM evals WHERE name = :n)",
+            "SELECT COUNT(*) FROM policy_gates WHERE check_id IN (SELECT id FROM checks WHERE name = :n)",
             {"n": gid},
         )
     )
-    assert gate_count == 0, "guardrail evals must never produce a PolicyGate row"
+    assert gate_count == 0, "guardrail checks must never produce a PolicyGate row"
 
 
 async def test_guardrail_config_reapply_upserts_with_version_snapshot(
     pg_env: McpEnv,
 ) -> None:
     """Criterion 11 - re-applying a modified guardrail config upserts the
-    same Eval row: config_json updated, version bumped, pre_version_raw
+    same Check row: config_json updated, version bumped, pre_version_raw
     snapshots the pre-edit state."""
     gid = f"pg-pii-regex-{uuid.uuid4().hex[:8]}"
     yaml_v1 = _GUARDRAIL_YAML_V1 % {"gid": gid}
@@ -420,13 +420,13 @@ async def test_guardrail_config_reapply_upserts_with_version_snapshot(
 
     assert not (await _reconcile(pg_env, yaml_v1))
 
-    first = await pg_env.one("SELECT id, config_json FROM evals WHERE name = :n", {"n": gid})
+    first = await pg_env.one("SELECT id, config_json FROM checks WHERE name = :n", {"n": gid})
     first_config = dict(first.config_json)
 
     assert not (await _reconcile(pg_env, yaml_v2))
 
     second = await pg_env.one(
-        "SELECT id, version, config_json, pre_version_raw FROM evals WHERE name = :n",
+        "SELECT id, version, config_json, pre_version_raw FROM checks WHERE name = :n",
         {"n": gid},
     )
     assert second.id == first.id, "re-apply must upsert, not duplicate"
@@ -442,14 +442,14 @@ async def test_guardrail_config_reapply_upserts_with_version_snapshot(
     # Still gate-free after the upsert.
     gate_count = int(
         await pg_env.scalar(
-            "SELECT COUNT(*) FROM policy_gates WHERE eval_id IN (SELECT id FROM evals WHERE name = :n)",
+            "SELECT COUNT(*) FROM policy_gates WHERE check_id IN (SELECT id FROM checks WHERE name = :n)",
             {"n": gid},
         )
     )
     assert gate_count == 0
 
-    # And still exactly one Eval row.
-    assert (await pg_env_sql_count(pg_env, "evals", f"name = '{gid}'")) == 1
+    # And still exactly one Check row.
+    assert (await pg_env_sql_count(pg_env, "checks", f"name = '{gid}'")) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -458,71 +458,71 @@ async def test_guardrail_config_reapply_upserts_with_version_snapshot(
 
 # RETIRED BY FAR-1962 (deliberately, not disabled):
 #
-# ``test_eval_definitions_table_shape_unchanged`` reflected the legacy
-# ``eval_definitions`` table and compared its columns against a frozen set, to
+# ``test_check_definitions_table_shape_unchanged`` reflected the legacy
+# ``check_definitions`` table and compared its columns against a frozen set, to
 # prove the table stayed shape-compatible while the write/read cutover
-# completed. Migration ``0324_purge_eval_definitions`` (assert -> delete ->
+# completed. Migration ``0324_purge_check_definitions`` (assert -> delete ->
 # drop) removes that table, so the test's entire subject no longer exists and
-# there is nothing left to assert. Retargeting it at ``evals`` would be a
+# there is nothing left to assert. Retargeting it at ``checks`` would be a
 # different test, not a migration of this one. The migration's drop is covered
-# by ``tests/integration/db/test_migration_0324_purge_eval_definitions.py``.
+# by ``tests/integration/db/test_migration_0324_purge_check_definitions.py``.
 
 
 async def test_policy_gate_action_matches_failure_behaviour(pg_env: McpEnv) -> None:
     """Criterion 17 - non-guardrail W1 creates map ``failure_behaviour`` to
     ``PolicyGate.action`` exactly ('block' and 'warn')."""
-    from farna.core.eval_engine.eval_definition_write import create_or_update_eval
+    from farna.core.check_engine.check_definition_write import create_or_update_check
     from farna.db.models.policy_gate import PolicyGate
 
     factory = async_sessionmaker(pg_env.engine, expire_on_commit=False)
     for behaviour in ("block", "warn"):
         created_name = f"pg-behaviour-{behaviour}"
         async with factory() as s, s.begin():
-            eval_row = await create_or_update_eval(
+            check_row = await create_or_update_check(
                 s,
                 org_id=pg_env.org_id,
                 account_id=pg_env.admin_id,
                 pipeline_id=pg_env.pipeline_id,
                 node_id=uuid.uuid5(uuid.NAMESPACE_DNS, f"pg-action-{behaviour}"),
                 name=created_name,
-                eval_type="regex",
+                check_type="regex",
                 config_json={"field": "output", "pattern": "x"},
                 failure_behaviour=behaviour,
                 pass_threshold=None,
                 suite_id=None,
             )
-            gate = (await s.execute(select(PolicyGate).where(PolicyGate.eval_id == eval_row.id))).scalar_one_or_none()
+            gate = (await s.execute(select(PolicyGate).where(PolicyGate.check_id == check_row.id))).scalar_one_or_none()
 
         assert gate is not None, f"no PolicyGate row for {created_name}"
         assert gate.action == behaviour, (behaviour, gate.action)
 
 
 async def test_suite_scoped_non_guardrail_persists_with_no_gate(pg_env: McpEnv) -> None:
-    """Criterion 24 - suite-scoped non-guardrail evals persist an Eval row
+    """Criterion 24 - suite-scoped non-guardrail checks persist an Check row
     but never gate a policy row (helper's branch 3: suite-scoped non-gate)."""
-    from farna.core.eval_engine.eval_definition_write import create_or_update_eval
+    from farna.core.check_engine.check_definition_write import create_or_update_check
 
     factory = async_sessionmaker(pg_env.engine, expire_on_commit=False)
     async with factory() as s, s.begin():
-        eval_row = await create_or_update_eval(
+        check_row = await create_or_update_check(
             s,
             org_id=pg_env.org_id,
             account_id=pg_env.admin_id,
             pipeline_id=pg_env.pipeline_id,
             node_id=None,
             name="pg-suitescoped",
-            eval_type="regex",
+            check_type="regex",
             config_json={},
             failure_behaviour="warn",
             pass_threshold=None,
             suite_id="suite-24",
         )
-        assert eval_row is not None
-        assert eval_row.node_id is None
-        assert eval_row.suite_id == "suite-24"
+        assert check_row is not None
+        assert check_row.node_id is None
+        assert check_row.suite_id == "suite-24"
 
-    assert (await pg_env_sql_count(pg_env, "evals", "name = 'pg-suitescoped'")) == 1
-    # Only the suite-scoped eval's gates matter; the org table already has
-    # live gates from node-scoped evals of other tests on the shared DB.
-    gate_count = int(await pg_env.scalar("SELECT COUNT(*) FROM policy_gates WHERE eval_id IN (SELECT id FROM evals WHERE name = 'pg-suitescoped')"))
+    assert (await pg_env_sql_count(pg_env, "checks", "name = 'pg-suitescoped'")) == 1
+    # Only the suite-scoped check's gates matter; the org table already has
+    # live gates from node-scoped checks of other tests on the shared DB.
+    gate_count = int(await pg_env.scalar("SELECT COUNT(*) FROM policy_gates WHERE check_id IN (SELECT id FROM checks WHERE name = 'pg-suitescoped')"))
     assert gate_count == 0

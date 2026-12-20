@@ -581,7 +581,7 @@ def test_workflow_runs_targeted_preflight_before_full_validation() -> None:
     assert "needs.build.result == 'success'" in preflight_if
     assert "needs.build.outputs.preflight_required == 'true'" in preflight_if
     assert "needs.build.outputs.revalidation_blocked != 'true'" in preflight_if
-    assert "preflight_decision_present" not in (REPO_ROOT / ".github" / "workflows" / "merge-queue.yml").read_text(encoding="utf-8")
+    assert "preflight_decision_present" in (REPO_ROOT / ".github" / "workflows" / "merge-queue.yml").read_text(encoding="utf-8")
     preflight_with = preflight.get("with") or {}
     assert preflight_with.get("test_selection") == "${{ needs.build.outputs.preflight_selection }}"
 

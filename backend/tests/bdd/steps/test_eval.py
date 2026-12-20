@@ -1,23 +1,23 @@
-"""Step definitions for eval-run, eval-suite CRUD, scorer and feedback features.
+"""Step definitions for check-run, check-suite CRUD, scorer and feedback features.
 
-eval_run.feature and eval_suite_crud.feature drive REAL product surfaces:
+check_run.feature and check_suite_crud.feature drive REAL product surfaces:
 
-- The eval-suite CRUD steps drive the real FastAPI routes through
+- The check-suite CRUD steps drive the real FastAPI routes through
   ``session_client`` (real routing, real permission floor, real Pydantic
   response validation); only the DB seams are stubbed.
 - The trigger step drives the real ``build_suite_run`` construction path -
-  the cron/SAQ eval-trigger dispatch creates SuiteRuns there (there is no
-  HTTP route; the old POST /api/pipelines/{name}/evals step text was a
+  the cron/SAQ check-trigger dispatch creates CheckSuiteRuns there (there is no
+  HTTP route; the old POST /api/pipelines/{name}/checks step text was a
   fabricated endpoint).
 - The below-threshold scenario drives the real state transition
   (``_suite_run_transition``) and real completion pipeline
   (``record_completion`` / ``suite_pass_rate``); the engine's model_judge
   compute applies the suite threshold through a caller-injected judge
   callable, exactly as the suite-run runner does.
-- The results step drives the real ``GET /api/v1/runs/{run_id}/evals``
+- The results step drives the real ``GET /api/v1/runs/{run_id}/checks``
   route and the real pass-rate aggregator.
 
-eval_scorer.feature and feedback_system.feature keep their own steps below.
+check_scorer.feature and feedback_system.feature keep their own steps below.
 """
 
 import contextlib
@@ -38,7 +38,7 @@ USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 # Active features
 # ---------------------------------------------------------------------------
 with contextlib.suppress(FileNotFoundError, OSError):
-    scenarios("../features/eval/eval_run.feature")
+    scenarios("../features/check/check_run.feature")
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -47,41 +47,41 @@ with contextlib.suppress(FileNotFoundError, OSError):
 
 @pytest.fixture
 def ctx():
-    """Shared mutable context dict for eval tests."""
+    """Shared mutable context dict for check tests."""
     return {}
 
 
 # ============================================================================
-# Eval Run — Trigger
+# Check Run — Trigger
 # ============================================================================
 
 
-@given(parsers.parse('pipeline "{pipeline_name}" has eval suite "{suite_name}"'))
-def pipeline_has_eval_suite(pipeline_name: str, suite_name: str, ctx):
+@given(parsers.parse('pipeline "{pipeline_name}" has check suite "{suite_name}"'))
+def pipeline_has_check_suite(pipeline_name: str, suite_name: str, ctx):
     ctx["pipeline_name"] = pipeline_name
     ctx["pipeline_id"] = uuid.uuid4()
     ctx["suite_name"] = suite_name
     ctx["suite_id"] = uuid.uuid4()
 
 
-@when("the eval suite trigger fires")
-def trigger_eval_run(ctx):
-    """Drive the real eval-trigger construction path.
+@when("the check suite trigger fires")
+def trigger_check_run(ctx):
+    """Drive the real check-trigger construction path.
 
-    The cron/SAQ eval-trigger dispatch calls ``build_suite_run`` to construct
-    and persist a pending SuiteRun (there is no HTTP route). The five
+    The cron/SAQ check-trigger dispatch calls ``build_suite_run`` to construct
+    and persist a pending CheckSuiteRun (there is no HTTP route). The five
     org-scoped loads (suite, dataset, model backend, suite definitions, active
-    cases) are shaped; the constructed SuiteRun is captured from ``session.add``.
+    cases) are shaped; the constructed CheckSuiteRun is captured from ``session.add``.
     """
     import asyncio
 
-    from farna.core.eval_engine.execute_suite_run import build_suite_run
+    from farna.core.check_engine.execute_suite_run import build_suite_run
     from tests.bdd.conftest import make_mock_session
 
     def _definition() -> MagicMock:
         definition = MagicMock()
         definition.id = uuid.uuid4()
-        definition.eval_type = "regex"
+        definition.check_type = "regex"
         definition.config_json = {"pattern": "ok"}
         return definition
 
@@ -126,10 +126,10 @@ def trigger_eval_run(ctx):
         loop.close()
 
 
-@then(parsers.parse('the eval run starts with status "{status}"'))
-def eval_run_starts_with_status(status: str, ctx):
+@then(parsers.parse('the check run starts with status "{status}"'))
+def check_run_starts_with_status(status: str, ctx):
     run = ctx["suite_run"]
-    assert run.state == status, f"Expected eval run state {status!r}, got {run.state!r}"
+    assert run.state == status, f"Expected check run state {status!r}, got {run.state!r}"
     assert str(run.suite_id) == str(ctx["suite_id"]), "Run not scoped to the trigger's suite"
     assert run.dataset_version == ctx["dataset_version"], "Dataset version snapshot not pinned at construction"
     assert run.total_cases == 0, "A pending run starts with zero case counts (updated during execution)"
@@ -137,27 +137,27 @@ def eval_run_starts_with_status(status: str, ctx):
 
 
 # ============================================================================
-# Eval Run — Scores cases
+# Check Run — Scores cases
 # ============================================================================
 
 
-@given("an eval run with 3 test cases")
-def eval_run_with_cases(ctx):
+@given("an check run with 3 test cases")
+def check_run_with_cases(ctx):
     ctx["num_cases"] = 3
-    ctx["eval_run_id"] = uuid.uuid4()
+    ctx["check_run_id"] = uuid.uuid4()
     ctx["cases"] = [{"id": str(uuid.uuid4()), "input": f"test input {i}", "expected": f"expected {i}"} for i in range(3)]
     ctx["scores"] = []
     ctx["aggregate_score"] = None
 
-    # Mock the eval engine
+    # Mock the check engine
     mock_engine = AsyncMock()
     mock_engine.process_case = AsyncMock(side_effect=lambda case: {"case_id": case["id"], "score": 0.85 + len(ctx["scores"]) * 0.05})
-    ctx["_mock_eval_engine"] = mock_engine
+    ctx["_mock_check_engine"] = mock_engine
 
 
-@when("the eval engine processes all cases")
-def eval_engine_processes_all_cases(ctx):
-    """Process all cases through the mocked eval engine.
+@when("the check engine processes all cases")
+def check_engine_processes_all_cases(ctx):
+    """Process all cases through the mocked check engine.
 
     pytest-bdd does not await ``async def`` step functions, so the
     coroutine-in-mock bug here produced zero scores. Drive the engine from
@@ -166,7 +166,7 @@ def eval_engine_processes_all_cases(ctx):
     """
     import asyncio
 
-    engine = ctx["_mock_eval_engine"]
+    engine = ctx["_mock_check_engine"]
     cases = ctx["cases"]
 
     async def _process() -> None:
@@ -192,24 +192,24 @@ def each_case_has_score(ctx):
         assert isinstance(s["score"], (int, float)), f"Case {i} score not numeric"
 
 
-@then("the eval run has an aggregate score")
-def eval_run_has_aggregate_score(ctx):
+@then("the check run has an aggregate score")
+def check_run_has_aggregate_score(ctx):
     assert ctx["aggregate_score"] is not None, "Aggregate score not computed"
     assert 0 <= ctx["aggregate_score"] <= 1, f"Aggregate score {ctx['aggregate_score']} outside [0, 1]"
 
 
 # ============================================================================
-# Eval Run - Below threshold does not pass
+# Check Run - Below threshold does not pass
 # ============================================================================
 
 
-@given(parsers.parse("an eval suite with pass_threshold {threshold}"))
-def eval_suite_with_threshold(threshold: float, ctx):
+@given(parsers.parse("an check suite with pass_threshold {threshold}"))
+def check_suite_with_threshold(threshold: float, ctx):
     ctx["pass_threshold"] = float(threshold)
 
 
-@given(parsers.parse("an eval run whose case scored {score}"))
-def eval_run_case_scored(score: float, ctx):
+@given(parsers.parse("an check run whose case scored {score}"))
+def check_run_case_scored(score: float, ctx):
     """Score the case through the real model_judge compute path.
 
     The judge callable is the caller-injected decision boundary; this is
@@ -217,13 +217,13 @@ def eval_run_case_scored(score: float, ctx):
     evaluation against a pinned model: the judge applies the suite's
     pass threshold to its rubric score.
     """
-    from farna.core.eval_engine import EvalDefinition, EvalEngine
+    from farna.core.check_engine import CheckDefinition, CheckEngine
 
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=ORG_ID,
         name="quality-check",
-        eval_type="model_judge",
+        check_type="model_judge",
         # Explicit whole-output judging: the judge below reads output["score"]
         # directly, and the guarded wrapper leaves the output untouched (a
         # field-scoped config would replace that value with the fenced text).
@@ -240,19 +240,19 @@ def eval_run_case_scored(score: float, ctx):
             "detail": "rubric verdict",
         }
 
-    # ``evaluate_result`` is a plain sync method on EvalEngine - there is no
+    # ``evaluate_result`` is a plain sync method on CheckEngine - there is no
     # coroutine to await, so no event loop is involved.
-    result = EvalEngine().evaluate_result(
+    result = CheckEngine().evaluate_result(
         {"score": float(score)},
-        eval_def,
+        check_def,
         model_judge_callable=judge,
     )
     ctx["case_result"] = result
     ctx["score"] = float(score)
 
 
-@when("the eval run completes")
-def eval_run_completes(ctx):
+@when("the check run completes")
+def check_run_completes(ctx):
     """Drive the real completion path.
 
     ``_suite_run_transition`` moves RUNNING -> COMPLETED under an
@@ -262,12 +262,12 @@ def eval_run_completes(ctx):
     """
     import asyncio
 
-    from farna.core.eval_engine.execute_suite_run import _suite_run_transition as suite_run_transition
-    from farna.core.eval_engine.suite_run import record_completion
-    from farna.db.models.eval_suite_run import SuiteRun, SuiteRunState
+    from farna.core.check_engine.execute_suite_run import _suite_run_transition as suite_run_transition
+    from farna.core.check_engine.suite_run import record_completion
+    from farna.db.models.check_suite_run import CheckSuiteRun, CheckSuiteRunState
     from tests.bdd.conftest import make_mock_session
 
-    run = SuiteRun(
+    run = CheckSuiteRun(
         id=uuid.uuid4(),
         organisation_id=ORG_ID,
         suite_id=ctx.get("suite_id", uuid.uuid4()),
@@ -277,7 +277,7 @@ def eval_run_completes(ctx):
         model_backend_id=uuid.uuid4(),
         scenario_signature="default",
         baseline_tuple={},
-        state=SuiteRunState.RUNNING.value,
+        state=CheckSuiteRunState.RUNNING.value,
         version=1,
         total_cases=1,
         passed_cases=0,
@@ -299,7 +299,7 @@ def eval_run_completes(ctx):
     session.flush = AsyncMock()
 
     async def _complete() -> None:
-        await suite_run_transition(session, run, SuiteRunState.COMPLETED)
+        await suite_run_transition(session, run, CheckSuiteRunState.COMPLETED)
         await record_completion(session, run, {})
 
     loop = asyncio.new_event_loop()
@@ -310,18 +310,18 @@ def eval_run_completes(ctx):
     ctx["suite_run"] = run
 
 
-@then(parsers.parse('the eval run status is "{expected_status}"'))
-def eval_run_status_is(expected_status: str, ctx):
+@then(parsers.parse('the check run status is "{expected_status}"'))
+def check_run_status_is(expected_status: str, ctx):
     run = ctx["suite_run"]
     actual = run.state
-    assert actual == expected_status, f"Expected eval run status {expected_status!r}, got {actual!r}"
+    assert actual == expected_status, f"Expected check run status {expected_status!r}, got {actual!r}"
     assert run.completed_at is not None, "Completed run missing completed_at"
     assert run.version == 2, "Optimistic-lock version not bumped by the transition"
 
 
-@then("no case passed the eval")
+@then("no case passed the check")
 def no_case_passed(ctx):
-    from farna.core.eval_engine.suite_run import suite_pass_rate
+    from farna.core.check_engine.suite_run import suite_pass_rate
 
     result = ctx["case_result"]
     assert not result.passed, f"Case scored {ctx['score']} below threshold must not pass"
@@ -336,34 +336,34 @@ def no_case_passed(ctx):
 
 
 # ============================================================================
-# Eval Run — Results in UI (Playwright-based)
+# Check Run — Results in UI (Playwright-based)
 # ============================================================================
 
 
-@given("a completed eval run with scores")
-def completed_eval_run_with_scores(ctx):
-    from farna.db.models.eval_result import EvalResult
+@given("a completed check run with scores")
+def completed_check_run_with_scores(ctx):
+    from farna.db.models.check_result import CheckResult
 
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     run_id = uuid.uuid4()
     ctx["run_id"] = run_id
     ctx["scores"] = [(True, 0.95), (False, 0.72), (True, 0.88)]
     evaluated_at = datetime(2025, 1, 1, tzinfo=UTC)
     rows = []
     for index, (passed, score) in enumerate(ctx["scores"]):
-        row = EvalResult(
+        row = CheckResult(
             id=uuid.uuid4(),
             organisation_id=ORG_ID,
             run_id=run_id,
             suite_run_id=None,
             node_id=uuid.uuid4(),
-            eval_id=eval_id,
+            check_id=check_id,
             outcome="pass" if passed else "fail",
             passed=passed,
             score=score,
             detail="rubric verdict",
             observed=False,
-            # Mirror the column's server_default: a persisted eval_result is
+            # Mirror the column's server_default: a persisted check_result is
             # never untriaged (``resolution`` is NOT NULL DEFAULT 'pending'),
             # so the row this fixture stands in for carries it too. The route's
             # response model enforces that wire shape.
@@ -375,9 +375,9 @@ def completed_eval_run_with_scores(ctx):
     ctx["run_row"] = MagicMock(id=run_id)
 
 
-@when("I navigate to the eval results page")
-def navigate_to_eval_results(request, ctx):
-    """Drive the real ``GET /api/v1/runs/{run_id}/evals`` route.
+@when("I navigate to the check results page")
+def navigate_to_check_results(request, ctx):
+    """Drive the real ``GET /api/v1/runs/{run_id}/checks`` route.
 
     The three business queries (run lookup, count, rows) are shaped; the route
     body contract - the 404 on a foreign-org run, the per-item wire shape, the
@@ -386,7 +386,7 @@ def navigate_to_eval_results(request, ctx):
     from tests.bdd.conftest import session_client
 
     def shaper(session: MagicMock) -> None:
-        _eval_shaped_execute(
+        _check_shaped_execute(
             session,
             [
                 MagicMock(scalar_one_or_none=MagicMock(return_value=ctx["run_row"])),
@@ -396,20 +396,20 @@ def navigate_to_eval_results(request, ctx):
         )
 
     with (
-        session_client(role=_eval_role(request), shaper=shaper) as client,
-        patch("farna.api.routes.evals.set_rls_org", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.set_rls_user_context", new_callable=AsyncMock),
+        session_client(role=_check_role(request), shaper=shaper) as client,
+        patch("farna.api.routes.checks.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_user_context", new_callable=AsyncMock),
     ):
-        resp = client.get(f"/api/v1/runs/{ctx['run_id']}/evals")
+        resp = client.get(f"/api/v1/runs/{ctx['run_id']}/checks")
     request.node._resp = resp
 
 
 @then("I see per-case scores and the aggregate")
 def see_per_case_scores_and_aggregate(request, ctx):
-    from farna.core.eval_engine.suite_run import suite_pass_rate
+    from farna.core.check_engine.suite_run import suite_pass_rate
 
     resp = request.node._resp
-    assert resp.status_code == 200, f"Expected 200 for run eval results, got {resp.status_code}"
+    assert resp.status_code == 200, f"Expected 200 for run check results, got {resp.status_code}"
     body = resp.json()
     assert body["total"] == len(ctx["rows"]), f"Expected total {len(ctx['rows'])}, got {body['total']}"
     assert len(body["items"]) == len(ctx["rows"]), "Item count does not match the shaped row count"
@@ -428,30 +428,30 @@ def see_per_case_scores_and_aggregate(request, ctx):
 
 
 # ============================================================================
-# eval/eval_scorer.feature  —  5 scenarios
+# check/check_scorer.feature  —  5 scenarios
 # ============================================================================
 with contextlib.suppress(FileNotFoundError, OSError):
-    scenarios("../features/eval/eval_scorer.feature")
+    scenarios("../features/check/check_scorer.feature")
 
 
-@given("an eval suite with multiple scorer types")
-def step_eval_suite_multiple_scorers(ctx):
-    ctx["eval_scorer_type"] = None
-    ctx["eval_output"] = None
-    ctx["eval_error"] = None
-    ctx["eval_passed"] = None
+@given("an check suite with multiple scorer types")
+def step_check_suite_multiple_scorers(ctx):
+    ctx["check_scorer_type"] = None
+    ctx["check_output"] = None
+    ctx["check_error"] = None
+    ctx["check_passed"] = None
 
 
-@given(parsers.parse('the criterion uses eval_type "{eval_type}" with pattern "{pattern}"'))
-def step_scorer_regex_criterion(eval_type, pattern, ctx):
-    ctx["eval_scorer_type"] = eval_type
-    ctx["eval_config"] = {"pattern": pattern}
+@given(parsers.parse('the criterion uses check_type "{check_type}" with pattern "{pattern}"'))
+def step_scorer_regex_criterion(check_type, pattern, ctx):
+    ctx["check_scorer_type"] = check_type
+    ctx["check_config"] = {"pattern": pattern}
 
 
-@given(parsers.parse('the criterion uses eval_type "{eval_type}" with a schema'))
-def step_scorer_json_schema_criterion(eval_type, ctx):
-    ctx["eval_scorer_type"] = eval_type
-    ctx["eval_config"] = {
+@given(parsers.parse('the criterion uses check_type "{check_type}" with a schema'))
+def step_scorer_json_schema_criterion(check_type, ctx):
+    ctx["check_scorer_type"] = check_type
+    ctx["check_config"] = {
         "schema": {
             "type": "object",
             "properties": {"valid": {"type": "boolean"}},
@@ -460,157 +460,157 @@ def step_scorer_json_schema_criterion(eval_type, ctx):
     }
 
 
-@given(parsers.parse('the criterion uses eval_type "{eval_type}" with rubric prompt "{rubric}"'))
-def step_scorer_model_judge_criterion(eval_type, rubric, ctx):
-    """Model judge criterion (eval_scorer.feature).
+@given(parsers.parse('the criterion uses check_type "{check_type}" with rubric prompt "{rubric}"'))
+def step_scorer_model_judge_criterion(check_type, rubric, ctx):
+    """Model judge criterion (check_scorer.feature).
 
     pytest-bdd matches the most specific step pattern regardless of
     registration order, so the rubric-prompt variant wins over the generic
-    ``the criterion uses eval_type "{eval_type}"`` step for ``... with rubric
+    ``the criterion uses check_type "{check_type}"`` step for ``... with rubric
     prompt "..."`` scenarios.
     """
-    ctx["eval_scorer_type"] = eval_type
-    ctx["eval_config"] = {"rubric_prompt": rubric}
+    ctx["check_scorer_type"] = check_type
+    ctx["check_config"] = {"rubric_prompt": rubric}
 
 
-@given(parsers.parse('the criterion uses eval_type "{eval_type}"'))
-def step_scorer_custom_criterion(eval_type, ctx):
-    ctx["eval_scorer_type"] = eval_type
-    ctx["eval_config"] = {}
+@given(parsers.parse('the criterion uses check_type "{check_type}"'))
+def step_scorer_custom_criterion(check_type, ctx):
+    ctx["check_scorer_type"] = check_type
+    ctx["check_config"] = {}
 
 
-@given(parsers.parse('the criterion uses eval_type "{eval_type}" with pattern "{pattern}" and type "{type_val}"'))
-def step_scorer_regex_with_type(eval_type, pattern, type_val, ctx):
+@given(parsers.parse('the criterion uses check_type "{check_type}" with pattern "{pattern}" and type "{type_val}"'))
+def step_scorer_regex_with_type(check_type, pattern, type_val, ctx):
     """Duplicate registration for alternate step pattern."""
-    ctx["eval_scorer_type"] = eval_type
-    ctx["eval_config"] = {"pattern": pattern}
+    ctx["check_scorer_type"] = check_type
+    ctx["check_config"] = {"pattern": pattern}
 
 
-@when("the eval engine scores using each scorer")
-def step_eval_engine_scores(ctx):
-    from farna.core.eval_engine import EvalDefinition, EvalEngine
+@when("the check engine scores using each scorer")
+def step_check_engine_scores(ctx):
+    from farna.core.check_engine import CheckDefinition, CheckEngine
 
-    engine = EvalEngine()
-    output = ctx.get("eval_output", {})
-    eval_type = ctx.get("eval_scorer_type", "")
-    config = ctx.get("eval_config", {})
+    engine = CheckEngine()
+    output = ctx.get("check_output", {})
+    check_type = ctx.get("check_scorer_type", "")
+    config = ctx.get("check_config", {})
 
     try:
-        eval_def = EvalDefinition(
+        check_def = CheckDefinition(
             id=uuid.uuid4(),
             org_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
             name="scorer-test",
-            eval_type=eval_type,
+            check_type=check_type,
             config=config,
         )
-        result = engine.evaluate(output, eval_def)
-        ctx["eval_passed"] = result.passed
-        ctx["eval_result"] = result
-        ctx["eval_error"] = None
+        result = engine.evaluate(output, check_def)
+        ctx["check_passed"] = result.passed
+        ctx["check_result"] = result
+        ctx["check_error"] = None
     except Exception as exc:
-        ctx["eval_passed"] = None
-        ctx["eval_error"] = str(exc)
+        ctx["check_passed"] = None
+        ctx["check_error"] = str(exc)
 
 
 @then("the correct scorer is applied per criterion")
 def step_correct_scorer_applied(ctx):
     """Confirm that no error was raised during scoring dispatch."""
-    error = ctx.get("eval_error")
+    error = ctx.get("check_error")
     assert error is None, f"Scorer dispatch failed: {error}"
 
 
-@then("an error is raised for unknown eval type")
-def step_unknown_eval_type_error(ctx):
-    error = ctx.get("eval_error")
-    assert error is not None, "Expected an error for unknown eval type"
+@then("an error is raised for unknown check type")
+def step_unknown_check_type_error(ctx):
+    error = ctx.get("check_error")
+    assert error is not None, "Expected an error for unknown check type"
     # The actual error message will vary — we just check one was raised
 
 
 @then(parsers.parse('the output "{output}" passes the regex scorer'))
 def step_output_passes_regex(output, ctx):
-    ctx["eval_output"] = {"text": output}
-    from farna.core.eval_engine import EvalDefinition, EvalEngine
+    ctx["check_output"] = {"text": output}
+    from farna.core.check_engine import CheckDefinition, CheckEngine
 
-    engine = EvalEngine()
-    eval_def = EvalDefinition(
+    engine = CheckEngine()
+    check_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
         name="regex-pass",
-        eval_type="regex",
-        config={"pattern": ctx.get("eval_config", {}).get("pattern", ""), "field": "text"},
+        check_type="regex",
+        config={"pattern": ctx.get("check_config", {}).get("pattern", ""), "field": "text"},
     )
-    result = engine.evaluate(ctx["eval_output"], eval_def)
+    result = engine.evaluate(ctx["check_output"], check_def)
     assert result.passed, f"Regex scorer failed for output {output!r}: {result.detail}"
 
 
 @then(parsers.parse('the output "{output}" fails the regex scorer'))
 def step_output_fails_regex(output, ctx):
-    ctx["eval_output"] = {"text": output}
-    from farna.core.eval_engine import EvalDefinition, EvalEngine
+    ctx["check_output"] = {"text": output}
+    from farna.core.check_engine import CheckDefinition, CheckEngine
 
-    engine = EvalEngine()
-    eval_def = EvalDefinition(
+    engine = CheckEngine()
+    check_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
         name="regex-fail",
-        eval_type="regex",
-        config={"pattern": ctx.get("eval_config", {}).get("pattern", ""), "field": "text"},
+        check_type="regex",
+        config={"pattern": ctx.get("check_config", {}).get("pattern", ""), "field": "text"},
     )
-    result = engine.evaluate(ctx["eval_output"], eval_def)
+    result = engine.evaluate(ctx["check_output"], check_def)
     assert not result.passed, f"Regex scorer should have failed for output {output!r}"
 
 
 @then("valid data passes the json_schema scorer")
 def step_valid_data_passes_json_schema(ctx):
-    ctx["eval_output"] = {"valid": True}
-    from farna.core.eval_engine import EvalDefinition, EvalEngine
+    ctx["check_output"] = {"valid": True}
+    from farna.core.check_engine import CheckDefinition, CheckEngine
 
-    engine = EvalEngine()
-    config = ctx.get("eval_config", {})
-    eval_def = EvalDefinition(
+    engine = CheckEngine()
+    config = ctx.get("check_config", {})
+    check_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
         name="json-schema-pass",
-        eval_type="json_schema",
+        check_type="json_schema",
         config=config,
     )
-    result = engine.evaluate(ctx["eval_output"], eval_def)
+    result = engine.evaluate(ctx["check_output"], check_def)
     assert result.passed, f"JSON Schema scorer failed: {result.detail}"
 
 
 # ============================================================================
-# eval/eval_suite_crud.feature  -  5 scenarios
+# check/check_suite_crud.feature  -  5 scenarios
 # ============================================================================
 with contextlib.suppress(FileNotFoundError, OSError):
-    scenarios("../features/eval/eval_suite_crud.feature")
+    scenarios("../features/check/check_suite_crud.feature")
 
 
-def _eval_row(
+def _check_row(
     *,
-    eval_id: uuid.UUID,
+    check_id: uuid.UUID,
     name: str,
-    eval_type: str,
+    check_type: str,
     pipeline_id: uuid.UUID,
 ):
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
 
-    row = Eval(
+    row = Check(
         organisation_id=ORG_ID,
         pipeline_id=pipeline_id,
         node_id=None,
         name=name,
-        eval_type=eval_type,
+        check_type=check_type,
         config_json={},
         pass_threshold=None,
         suite_id=None,
         account_id=USER_ID,
         version=1,
     )
-    row.id = eval_id
+    row.id = check_id
     return row
 
 
-def _eval_shaped_execute(session: MagicMock, shapes: list[MagicMock]) -> None:
+def _check_shaped_execute(session: MagicMock, shapes: list[MagicMock]) -> None:
     """Deprecated alias for :func:`tests.bdd.conftest._shaped_execute`.
 
     Kept as a thin delegation so this module's shaper and the canonical
@@ -624,47 +624,47 @@ def _eval_shaped_execute(session: MagicMock, shapes: list[MagicMock]) -> None:
     _shaped_execute(session, shapes)
 
 
-def _eval_role(request) -> str:
+def _check_role(request) -> str:
     """Role wired by conftest's authenticated-as Given (default: admin)."""
     from tests.bdd.conftest import _shared_state
 
     return _shared_state(request).get("org_role", "admin")
 
 
-@given(parsers.parse('an eval definition "{name}" exists'))
-def step_eval_def_exists(name, request, ctx):
-    ctx["eval_def_name"] = name
-    ctx["eval_def_id"] = uuid.uuid4()
-    ctx["eval_def_type"] = "regex"
-    ctx["eval_def_pipeline_id"] = uuid.uuid4()
-    ctx["eval_def_row"] = _eval_row(
-        eval_id=ctx["eval_def_id"],
+@given(parsers.parse('an check definition "{name}" exists'))
+def step_check_def_exists(name, request, ctx):
+    ctx["check_def_name"] = name
+    ctx["check_def_id"] = uuid.uuid4()
+    ctx["check_def_type"] = "regex"
+    ctx["check_def_pipeline_id"] = uuid.uuid4()
+    ctx["check_def_row"] = _check_row(
+        check_id=ctx["check_def_id"],
         name=name,
-        eval_type=ctx["eval_def_type"],
-        pipeline_id=ctx["eval_def_pipeline_id"],
+        check_type=ctx["check_def_type"],
+        pipeline_id=ctx["check_def_pipeline_id"],
     )
 
 
 @when(
-    parsers.parse('I POST /api/evals with name "{name}" and type "{eval_type}"'),
+    parsers.parse('I POST /api/checks with name "{name}" and type "{check_type}"'),
 )
-def step_create_eval_def(name, eval_type, request, ctx):
-    """Drive the real ``POST /api/v1/evals`` route.
+def step_create_check_def(name, check_type, request, ctx):
+    """Drive the real ``POST /api/v1/checks`` route.
 
     Admin gating, guardrail validation and the pipeline existence check run
-    unpatched; only ``create_or_update_eval`` (a module-level seam that reads
+    unpatched; only ``create_or_update_check`` (a module-level seam that reads
     and writes through the session) is stubbed, returning the row the route
     maps into the legacy response shape.
     """
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
     from tests.bdd.conftest import session_client
 
-    created = Eval(
+    created = Check(
         organisation_id=ORG_ID,
         pipeline_id=uuid.uuid4(),
         node_id=None,
         name=name,
-        eval_type=eval_type,
+        check_type=check_type,
         config_json={},
         pass_threshold=None,
         suite_id=None,
@@ -675,31 +675,31 @@ def step_create_eval_def(name, eval_type, request, ctx):
 
     def shaper(session: MagicMock) -> None:
         # Exactly one business query: the pipeline existence lookup.
-        _eval_shaped_execute(
+        _check_shaped_execute(
             session,
             [MagicMock(scalar_one_or_none=MagicMock(return_value=MagicMock()))],
         )
 
     with (
-        session_client(role=_eval_role(request), shaper=shaper) as client,
-        patch("farna.api.routes.evals.set_rls_org", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.set_rls_user_context", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.create_or_update_eval", new_callable=AsyncMock) as create_eval_mock,
+        session_client(role=_check_role(request), shaper=shaper) as client,
+        patch("farna.api.routes.checks.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_user_context", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.create_or_update_check", new_callable=AsyncMock) as create_check_mock,
     ):
-        create_eval_mock.return_value = created
+        create_check_mock.return_value = created
         request.node._resp = client.post(
-            "/api/v1/evals",
-            json={"pipeline_id": str(uuid.uuid4()), "name": name, "eval_type": eval_type},
+            "/api/v1/checks",
+            json={"pipeline_id": str(uuid.uuid4()), "name": name, "check_type": check_type},
         )
-    ctx["eval_def_row"] = created
+    ctx["check_def_row"] = created
 
 
-@when(parsers.parse('I PUT /api/evals/{eval_id} with a new name "{name}"'))
-def step_update_eval_def(name, eval_id, request, ctx):
-    """Drive the real ``PUT /api/v1/evals/{eval_id}`` route.
+@when(parsers.parse('I PUT /api/checks/{check_id} with a new name "{name}"'))
+def step_update_check_def(name, check_id, request, ctx):
+    """Drive the real ``PUT /api/v1/checks/{check_id}`` route.
 
     The three business queries (row lookup, current gate, gate reload) are
-    shaped; ``create_or_update_eval`` is stubbed at the seam and returns an
+    shaped; ``create_or_update_check`` is stubbed at the seam and returns an
     updated row, so the route's own contract - 404 handling, guardrail
     validation against the merged type/config, response mapping - runs
     unpatched.
@@ -707,26 +707,26 @@ def step_update_eval_def(name, eval_id, request, ctx):
     from tests.bdd.conftest import session_client
 
     try:
-        eval_uuid = uuid.UUID(eval_id)
+        check_uuid = uuid.UUID(check_id)
     except ValueError:
         # The feature files carry the literal placeholder text; the id under
         # test is the one the Given recorded.
-        eval_uuid = ctx.get("eval_def_id", uuid.uuid4())
-    row = ctx.get("eval_def_row") or _eval_row(
-        eval_id=eval_uuid,
-        name=ctx.get("eval_def_name", "quality-check"),
-        eval_type=ctx.get("eval_def_type", "regex"),
+        check_uuid = ctx.get("check_def_id", uuid.uuid4())
+    row = ctx.get("check_def_row") or _check_row(
+        check_id=check_uuid,
+        name=ctx.get("check_def_name", "quality-check"),
+        check_type=ctx.get("check_def_type", "regex"),
         pipeline_id=uuid.uuid4(),
     )
-    updated = _eval_row(
-        eval_id=eval_uuid,
+    updated = _check_row(
+        check_id=check_uuid,
         name=name,
-        eval_type=row.eval_type,
+        check_type=row.check_type,
         pipeline_id=row.pipeline_id,
     )
 
     def shaper(session: MagicMock) -> None:
-        _eval_shaped_execute(
+        _check_shaped_execute(
             session,
             [
                 MagicMock(scalar_one_or_none=MagicMock(return_value=row)),
@@ -736,19 +736,19 @@ def step_update_eval_def(name, eval_id, request, ctx):
         )
 
     with (
-        session_client(role=_eval_role(request), shaper=shaper) as client,
-        patch("farna.api.routes.evals.set_rls_org", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.set_rls_user_context", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.create_or_update_eval", new_callable=AsyncMock) as update_eval_mock,
+        session_client(role=_check_role(request), shaper=shaper) as client,
+        patch("farna.api.routes.checks.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_user_context", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.create_or_update_check", new_callable=AsyncMock) as update_check_mock,
     ):
-        update_eval_mock.return_value = updated
-        request.node._resp = client.put(f"/api/v1/evals/{eval_uuid}", json={"name": name})
-    ctx["eval_def_name"] = name
+        update_check_mock.return_value = updated
+        request.node._resp = client.put(f"/api/v1/checks/{check_uuid}", json={"name": name})
+    ctx["check_def_name"] = name
 
 
-@when(parsers.parse("I DELETE /api/evals/{eval_id}"))
-def step_delete_eval_def(eval_id, request, ctx):
-    """Drive the real ``DELETE /api/v1/evals/{eval_id}`` route.
+@when(parsers.parse("I DELETE /api/checks/{check_id}"))
+def step_delete_check_def(check_id, request, ctx):
+    """Drive the real ``DELETE /api/v1/checks/{check_id}`` route.
 
     The definition under test is regex-typed, so the route takes the
     hard-delete path: one business query (row lookup) plus the ORM
@@ -757,38 +757,38 @@ def step_delete_eval_def(eval_id, request, ctx):
     from tests.bdd.conftest import session_client
 
     try:
-        eval_uuid = uuid.UUID(eval_id)
+        check_uuid = uuid.UUID(check_id)
     except ValueError:
-        eval_uuid = ctx.get("eval_def_id", uuid.uuid4())
-    row = ctx.get("eval_def_row") or _eval_row(
-        eval_id=eval_uuid,
-        name=ctx.get("eval_def_name", "quality-check"),
-        eval_type="regex",
+        check_uuid = ctx.get("check_def_id", uuid.uuid4())
+    row = ctx.get("check_def_row") or _check_row(
+        check_id=check_uuid,
+        name=ctx.get("check_def_name", "quality-check"),
+        check_type="regex",
         pipeline_id=uuid.uuid4(),
     )
 
     def shaper(session: MagicMock) -> None:
-        _eval_shaped_execute(session, [MagicMock(scalar_one_or_none=MagicMock(return_value=row))])
+        _check_shaped_execute(session, [MagicMock(scalar_one_or_none=MagicMock(return_value=row))])
         session.delete = AsyncMock()
 
     with (
-        session_client(role=_eval_role(request), shaper=shaper) as client,
-        patch("farna.api.routes.evals.set_rls_org", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.set_rls_user_context", new_callable=AsyncMock),
+        session_client(role=_check_role(request), shaper=shaper) as client,
+        patch("farna.api.routes.checks.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_user_context", new_callable=AsyncMock),
     ):
-        request.node._resp = client.delete(f"/api/v1/evals/{eval_uuid}")
+        request.node._resp = client.delete(f"/api/v1/checks/{check_uuid}")
 
 
-@when("I GET /api/evals")
-def step_list_evals(request, ctx):
-    """Drive the real ``GET /api/v1/evals`` route.
+@when("I GET /api/checks")
+def step_list_checks(request, ctx):
+    """Drive the real ``GET /api/v1/checks`` route.
 
     Two business queries when the page has rows (count, rows, gated
     PolicyGate page load - three total) and two when the list is empty.
     """
     from tests.bdd.conftest import session_client
 
-    rows = [ctx["eval_def_row"]] if ctx.get("eval_def_row") else []
+    rows = [ctx["check_def_row"]] if ctx.get("check_def_row") else []
     side_effects = [
         MagicMock(scalar=MagicMock(return_value=len(rows))),
         MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=rows)))),
@@ -798,30 +798,30 @@ def step_list_evals(request, ctx):
         side_effects.append(MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))))
 
     def shaper(session: MagicMock) -> None:
-        _eval_shaped_execute(session, side_effects)
+        _check_shaped_execute(session, side_effects)
 
     with (
-        session_client(role=_eval_role(request), shaper=shaper) as client,
-        patch("farna.api.routes.evals.set_rls_org", new_callable=AsyncMock),
-        patch("farna.api.routes.evals.set_rls_user_context", new_callable=AsyncMock),
+        session_client(role=_check_role(request), shaper=shaper) as client,
+        patch("farna.api.routes.checks.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.checks.set_rls_user_context", new_callable=AsyncMock),
     ):
-        request.node._resp = client.get("/api/v1/evals")
+        request.node._resp = client.get("/api/v1/checks")
 
 
-@then(parsers.parse('the response contains eval definition "{name}"'))
-def step_response_contains_eval_def(name, request, ctx):
+@then(parsers.parse('the response contains check definition "{name}"'))
+def step_response_contains_check_def(name, request, ctx):
     body = request.node._resp.json()
     items = body.get("items", [])
     names = [item.get("name") for item in items]
-    assert name in names, f"Expected eval def {name!r} in response, got: {names}"
+    assert name in names, f"Expected check def {name!r} in response, got: {names}"
     assert body["total"] >= 1, "List route did not count the existing definition"
 
 
 # ============================================================================
-# eval/feedback_system.feature  —  5 scenarios
+# check/feedback_system.feature  —  5 scenarios
 # ============================================================================
 with contextlib.suppress(FileNotFoundError, OSError):
-    scenarios("../features/eval/feedback_system.feature")
+    scenarios("../features/check/feedback_system.feature")
 
 
 @given("a pipeline run produced output")
@@ -845,9 +845,9 @@ def step_feedback_has_run_id(ctx):
         ctx["run_id"] = uuid.uuid4()
 
 
-@given("an eval suite that would pass the output")
-def step_feedback_eval_suite_passes(ctx):
-    ctx["eval_suite_pass"] = True
+@given("an check suite that would pass the output")
+def step_feedback_check_suite_passes(ctx):
+    ctx["check_suite_pass"] = True
 
 
 @when("a human provides feedback on the output")
@@ -926,8 +926,8 @@ def step_feedback_change_status(new_status, ctx, request):
         loop.close()
 
 
-@when("the system detects an eval gap")
-def step_feedback_detect_eval_gap(ctx, request):
+@when("the system detects an check gap")
+def step_feedback_detect_check_gap(ctx, request):
     from unittest.mock import AsyncMock, MagicMock
 
     from farna.core.feedback_manager import FeedbackManager
@@ -952,22 +952,22 @@ def step_feedback_detect_eval_gap(ctx, request):
 
     import asyncio
 
-    from farna.core.eval_engine import EvalDefinition
+    from farna.core.check_engine import CheckDefinition
 
-    # Provide an eval suite that passes on the output text "This is incorrect"
-    # → no eval catches the rejection → this IS an eval gap
-    passing_def = EvalDefinition(
+    # Provide an check suite that passes on the output text "This is incorrect"
+    # → no check catches the rejection → this IS an check gap
+    passing_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=ORG_ID,
         name="passing-check",
-        eval_type="regex",
+        check_type="regex",
         config={"pattern": "This is incorrect", "field": "text"},
     )
 
     loop = asyncio.new_event_loop()
     try:
-        is_gap = loop.run_until_complete(mgr.detect_eval_gap(mock_record, eval_suite=[passing_def]))
-        ctx["eval_gap"] = is_gap
+        is_gap = loop.run_until_complete(mgr.detect_check_gap(mock_record, check_suite=[passing_def]))
+        ctx["check_gap"] = is_gap
     finally:
         loop.close()
 
@@ -1066,9 +1066,9 @@ def step_feedback_transition_rejected(ctx):
     assert ctx.get("transition_error") is not None, "Transition should have been rejected but it succeeded"
 
 
-@then("the feedback record has eval_gap true")
-def step_feedback_eval_gap_true(ctx):
-    assert ctx.get("eval_gap") is True, f"Expected eval_gap=True, got {ctx.get('eval_gap')}"
+@then("the feedback record has check_gap true")
+def step_feedback_check_gap_true(ctx):
+    assert ctx.get("check_gap") is True, f"Expected check_gap=True, got {ctx.get('check_gap')}"
 
 
 @then("a new correction run is created")

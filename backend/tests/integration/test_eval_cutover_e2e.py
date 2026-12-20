@@ -2,18 +2,18 @@
 
 Drives the PRODUCTION entry points against real Postgres (testcontainers):
 
-* Criterion 16 — a post-cutover-authored Eval (a row in ``evals``) runs
-  end-to-end through the real ``PipelineExecutor``: the post-node eval engine
-  reads it from the live tables, and the persisted ``eval_results`` row's
-  ``eval_id`` resolves against ``evals``.
+* Criterion 16 — a post-cutover-authored Check (a row in ``checks``) runs
+  end-to-end through the real ``PipelineExecutor``: the post-node check engine
+  reads it from the live tables, and the persisted ``check_results`` row's
+  ``check_id`` resolves against ``checks``.
 
   FAR-1962 note: this test used to prove the cutover negatively as well, by
-  asserting the eval had no twin in the legacy ``eval_definitions`` table.
-  Migration ``0324_purge_eval_definitions`` drops that table, so the negative
+  asserting the check had no twin in the legacy ``check_definitions`` table.
+  Migration ``0324_purge_check_definitions`` drops that table, so the negative
   half no longer has a subject and the test pins the positive fact only.
 
 * Criterion 17 (retired in chunk 5c, FAR-1105): the suite-aggregate blocking
-  mechanism (``_check_eval_suites``) has been deleted.
+  mechanism (``_check_check_suites``) has been deleted.
 """
 
 import json
@@ -166,23 +166,23 @@ def _one_agent_graph(node_id: str, backend_id: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Criterion 16 — post-node eval persists via the evals cutover
+# Criterion 16 — post-node check persists via the checks cutover
 # ---------------------------------------------------------------------------
 
 
-async def test_post_node_eval_persists_via_evals_cutover(
+async def test_post_node_check_persists_via_checks_cutover(
     db_engine: AsyncEngine,
     app_engine: AsyncEngine,
     migrated_db_url: str,
 ) -> None:
-    """An Eval authored in ``evals`` (+ PolicyGate) drives a real run's
-    post-node eval: the run completes and the persisted eval_results row's
-    eval_id resolves against the live ``evals`` row.
+    """An Check authored in ``checks`` (+ PolicyGate) drives a real run's
+    post-node check: the run completes and the persisted check_results row's
+    check_id resolves against the live ``checks`` row.
 
     Nothing else is seeded, so a result row can only exist if the executor
     read the live tables. (The former negative assertion against the legacy
-    ``eval_definitions`` table was retired with the table itself — migration
-    ``0324_purge_eval_definitions``, FAR-1962.)
+    ``check_definitions`` table was retired with the table itself — migration
+    ``0324_purge_check_definitions``, FAR-1962.)
     """
     from farna.core.pipeline_engine.executor import PipelineExecutor
     from farna.settings import get_settings
@@ -190,18 +190,18 @@ async def test_post_node_eval_persists_via_evals_cutover(
     org_id = await _seed_org(db_engine, "CutoverE2E")
     account_id = await _seed_account(db_engine, org_id, "cutover-e2e@test.local")
     pipe = await _seed_pipeline(db_engine, org_id, "PipeCutoverE2E", account_id)
-    node_id = str(uuid.uuid4())  # Eval.node_id is a Uuid column
+    node_id = str(uuid.uuid4())  # Check.node_id is a Uuid column
     backend_id = str(uuid.uuid4())
     snap = await _seed_snapshot(db_engine, org_id, pipe, _one_agent_graph(node_id, backend_id))
     run_id = await _seed_run(db_engine, org_id, pipe, snap, status="pending")
 
-    # Post-cutover authoring shape: Eval + PolicyGate rows in the NEW tables.
-    eval_id = uuid.uuid4()
+    # Post-cutover authoring shape: Check + PolicyGate rows in the NEW tables.
+    check_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, node_id, name, eval_type, config_json, account_id) VALUES (:id, :oid, :pid, CAST(:nid AS uuid), 'cutover-regex', 'regex', CAST(:cfg AS json), :aid)"),
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, account_id) VALUES (:id, :oid, :pid, CAST(:nid AS uuid), 'cutover-regex', 'regex', CAST(:cfg AS json), :aid)"),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipe),
                 "nid": node_id,
@@ -210,8 +210,8 @@ async def test_post_node_eval_persists_via_evals_cutover(
             },
         )
         await conn.execute(
-            text("INSERT INTO policy_gates (id, organisation_id, eval_id, node_id, action) VALUES (:id, :oid, :eid, CAST(:nid AS uuid), 'warn')"),
-            {"id": str(uuid.uuid4()), "oid": str(org_id), "eid": str(eval_id), "nid": node_id},
+            text("INSERT INTO policy_gates (id, organisation_id, check_id, node_id, action) VALUES (:id, :oid, :eid, CAST(:nid AS uuid), 'warn')"),
+            {"id": str(uuid.uuid4()), "oid": str(org_id), "eid": str(check_id), "nid": node_id},
         )
 
     claim_token = await pe.claim_run_async(app_engine, str(run_id), str(org_id))
@@ -244,12 +244,12 @@ async def test_post_node_eval_persists_via_evals_cutover(
     async with db_engine.connect() as conn:
         rows = (
             await conn.execute(
-                text("SELECT er.eval_id, er.passed, (EXISTS (SELECT 1 FROM evals e WHERE e.id = er.eval_id)) AS in_evals FROM eval_results er WHERE er.run_id = :rid"),
+                text("SELECT er.check_id, er.passed, (EXISTS (SELECT 1 FROM checks e WHERE e.id = er.check_id)) AS in_checks FROM check_results er WHERE er.run_id = :rid"),
                 {"rid": str(run_id)},
             )
         ).fetchall()
 
-    assert len(rows) == 1, f"expected exactly one post-node eval result, got {len(rows)}"
-    stored_eval_id, _passed, in_evals = rows[0]
-    assert stored_eval_id == eval_id, f"result must reference the evals-row eval {eval_id}, got {stored_eval_id}"
-    assert in_evals is True, "persisted eval_id must resolve against evals (the cutover read path)"
+    assert len(rows) == 1, f"expected exactly one post-node check result, got {len(rows)}"
+    stored_check_id, _passed, in_checks = rows[0]
+    assert stored_check_id == check_id, f"result must reference the checks-row check {check_id}, got {stored_check_id}"
+    assert in_checks is True, "persisted check_id must resolve against checks (the cutover read path)"

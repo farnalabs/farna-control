@@ -8,7 +8,7 @@ import uuid
 
 import pytest
 
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType, GuardrailMisroutedError
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType, GuardrailMisroutedError
 from farna.core.guardrails import (
     REDACTION_MASK,
     FieldRedactionMode,
@@ -36,7 +36,7 @@ def _guardrail(
     failure_behaviour: str = "block",
     redaction: list | None = None,
     required_capabilities: list | None = None,
-) -> EvalDefinition:
+) -> CheckDefinition:
     config: dict = {"action": action, "interception_point": "input"}
     if redaction is not None:
         config["redaction"] = redaction
@@ -48,11 +48,11 @@ def _guardrail(
         config.setdefault("type", "regex")
         config.setdefault("field", "body")
         config.setdefault("pattern", r"SECRET_[A-Z0-9]{8}")
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=config,
         failure_behaviour=failure_behaviour,
     )
@@ -174,76 +174,76 @@ def test_apply_redaction_masks_field_absent_is_recorded():
 
 
 def test_engine_rejects_guardrail_misrouting():
-    """Guardrails must never route through EvalEngine.evaluate."""
-    engine = EvalEngine()
-    eval_def = _guardrail(name="never-here", action="block")
+    """Guardrails must never route through CheckEngine.evaluate."""
+    engine = CheckEngine()
+    check_def = _guardrail(name="never-here", action="block")
     with pytest.raises(GuardrailMisroutedError):
-        engine.evaluate({"body": "SECRET_ABC12345"}, eval_def)
+        engine.evaluate({"body": "SECRET_ABC12345"}, check_def)
 
 
 def test_guardrail_config_rejects_retry_failure_behaviour():
-    eval_def = _guardrail(failure_behaviour="warn")
+    check_def = _guardrail(failure_behaviour="warn")
     # Pydantic rejects failure_behaviour='retry' at construction (Literal
     # ['warn','block']), so the engine-level guard must be exercised by
-    # bypassing the model (AGENTS.md eval-engine lesson).
-    object.__setattr__(eval_def, "failure_behaviour", "retry")
+    # bypassing the model (AGENTS.md check-engine lesson).
+    object.__setattr__(check_def, "failure_behaviour", "retry")
     with pytest.raises(GuardrailConfigError):
-        evaluate_guardrails(EvalEngine(), [eval_def], {"body": "clean text"})
+        evaluate_guardrails(CheckEngine(), [check_def], {"body": "clean text"})
 
 
 def test_guardrail_config_requires_deterministic_detection():
-    bad = EvalDefinition(
+    bad = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="llm-detection-forbidden",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={"action": "block", "type": "model_judge"},
         failure_behaviour="block",
     )
     with pytest.raises(GuardrailConfigError):
-        evaluate_guardrails(EvalEngine(), [bad], {})
+        evaluate_guardrails(CheckEngine(), [bad], {})
 
 
 def test_guardrail_top_level_forbidden_type_with_schema_fails_closed():
     # A top-level ``type`` outside regex|json_schema must NOT be silently
     # downgraded to json_schema merely because a ``schema`` dict is present —
     # the module's fail-closed rule applies to any DECLARED detection type.
-    bad = EvalDefinition(
+    bad = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="llm-with-schema",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={"action": "block", "type": "model_judge", "schema": {"type": "object"}},
         failure_behaviour="block",
     )
     with pytest.raises(GuardrailConfigError):
-        evaluate_guardrails(EvalEngine(), [bad], {})
+        evaluate_guardrails(CheckEngine(), [bad], {})
 
 
 def test_guardrail_regex_requires_pattern_and_field_fail_closed():
     # A block guardrail whose detector cannot run (regex without pattern/field)
     # must fail closed at validation, never silently pass through.
-    bad = EvalDefinition(
+    bad = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="regex-missing-pattern",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={"action": "block", "type": "regex"},
         failure_behaviour="block",
     )
     with pytest.raises(GuardrailConfigError):
-        evaluate_guardrails(EvalEngine(), [bad], {"body": "anything"})
+        evaluate_guardrails(CheckEngine(), [bad], {"body": "anything"})
 
 
 def test_guardrail_detection_envelope_form_blocks():
     # PRD §8.17 documents the ``detection`` envelope as a valid declaration
     # form. It must be resolved during evaluation — a block guardrail declared
     # with a nested envelope must actually block on a violating payload.
-    envelope = EvalDefinition(
+    envelope = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="envelope-block",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={
             "action": "block",
             "interception_point": "input",
@@ -251,19 +251,19 @@ def test_guardrail_detection_envelope_form_blocks():
         },
         failure_behaviour="block",
     )
-    engine = EvalEngine()
+    engine = CheckEngine()
     with pytest.raises(GuardrailBlockedError):
         evaluate_guardrails(engine, [envelope], {"body": "leak SECRET_ABC12345"})
     results = evaluate_guardrails(engine, [envelope], {"body": "clean text"})
-    assert results[0].passed is False  # raw eval: regex did not match
+    assert results[0].passed is False  # raw check: regex did not match
 
 
 def test_guardrail_detection_envelope_json_schema_blocks():
-    envelope = EvalDefinition(
+    envelope = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="envelope-schema",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={
             "action": "block",
             "interception_point": "input",
@@ -275,7 +275,7 @@ def test_guardrail_detection_envelope_json_schema_blocks():
         },
         failure_behaviour="block",
     )
-    engine = EvalEngine()
+    engine = CheckEngine()
     with pytest.raises(GuardrailBlockedError):
         evaluate_guardrails(engine, [envelope], {"body": {"safe": "not-a-bool"}})
     results = evaluate_guardrails(engine, [envelope], {"body": {"safe": True}})
@@ -287,11 +287,11 @@ def test_guardrail_nested_regex_field_blocks_on_violating_nested_payload():
     (``config.credentials.api_key``) — it must resolve against the payload and
     actually block on a violating nested value. A top-level-only lookup would
     silently never fire (fail-open)."""
-    gr = EvalDefinition(
+    gr = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="nested-credential",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={
             "action": "block",
             "interception_point": "input",
@@ -301,7 +301,7 @@ def test_guardrail_nested_regex_field_blocks_on_violating_nested_payload():
         },
         failure_behaviour="block",
     )
-    engine = EvalEngine()
+    engine = CheckEngine()
     with pytest.raises(GuardrailBlockedError):
         evaluate_guardrails(
             engine,
@@ -314,17 +314,17 @@ def test_guardrail_nested_regex_field_blocks_on_violating_nested_payload():
         [gr],
         {"config": {"credentials": {"api_key": "not-a-secret"}}, "body": "clean"},
     )
-    assert results[0].passed is False  # raw eval: regex did not match
+    assert results[0].passed is False  # raw check: regex did not match
 
 
 def test_guardrail_nested_json_schema_field_blocks_on_violating_nested_payload():
     """MAJOR-2: a json_schema guardrail with a nested detection field resolves
     the dotted path and blocks when the nested payload violates the schema."""
-    gr = EvalDefinition(
+    gr = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="nested-schema",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={
             "action": "block",
             "interception_point": "input",
@@ -334,7 +334,7 @@ def test_guardrail_nested_json_schema_field_blocks_on_violating_nested_payload()
         },
         failure_behaviour="block",
     )
-    engine = EvalEngine()
+    engine = CheckEngine()
     with pytest.raises(GuardrailBlockedError):
         evaluate_guardrails(
             engine,
@@ -352,11 +352,11 @@ def test_guardrail_nested_json_schema_field_blocks_on_violating_nested_payload()
 def test_guardrail_nested_field_in_detection_envelope_blocks():
     """MAJOR-2: a nested detection field inside the ``detection`` envelope form
     resolves the same way (envelope merge + nested resolution compose)."""
-    gr = EvalDefinition(
+    gr = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="envelope-nested",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={
             "action": "block",
             "interception_point": "input",
@@ -368,7 +368,7 @@ def test_guardrail_nested_field_in_detection_envelope_blocks():
         },
         failure_behaviour="block",
     )
-    engine = EvalEngine()
+    engine = CheckEngine()
     with pytest.raises(GuardrailBlockedError):
         evaluate_guardrails(
             engine,
@@ -380,11 +380,11 @@ def test_guardrail_nested_field_in_detection_envelope_blocks():
 def test_guardrail_detection_envelope_forbidden_type_fails_closed():
     # An envelope that declares a detection type outside the allowed set is
     # rejected — never silently downgraded to another detector.
-    envelope = EvalDefinition(
+    envelope = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="envelope-llm",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={
             "action": "block",
             "interception_point": "input",
@@ -393,31 +393,31 @@ def test_guardrail_detection_envelope_forbidden_type_fails_closed():
         failure_behaviour="block",
     )
     with pytest.raises(GuardrailConfigError):
-        evaluate_guardrails(EvalEngine(), [envelope], {"body": "leak SECRET_ABC12345"})
+        evaluate_guardrails(CheckEngine(), [envelope], {"body": "leak SECRET_ABC12345"})
 
 
 def test_evaluate_guardrails_block_action_raises_on_failure():
-    eval_def = _guardrail(name="no-secrets", action="block", failure_behaviour="block")
-    engine = EvalEngine()
+    check_def = _guardrail(name="no-secrets", action="block", failure_behaviour="block")
+    engine = CheckEngine()
     with pytest.raises(GuardrailBlockedError):
-        evaluate_guardrails(engine, [eval_def], {"body": "leak SECRET_ABC12345"})
+        evaluate_guardrails(engine, [check_def], {"body": "leak SECRET_ABC12345"})
     # A clean payload passes without raising (no regex match → no violation).
-    results = evaluate_guardrails(engine, [eval_def], {"body": "clean text"})
-    assert results[0].passed is False  # raw eval: regex did not match
+    results = evaluate_guardrails(engine, [check_def], {"body": "clean text"})
+    assert results[0].passed is False  # raw check: regex did not match
 
 
 def test_evaluate_guardrails_warn_never_raises():
-    eval_def = _guardrail(name="advisory", action="warn", failure_behaviour="warn")
-    results = evaluate_guardrails(EvalEngine(), [eval_def], {"body": "leak SECRET_ABC12345"})
-    assert results[0].passed is True  # raw eval: regex matched the violation
+    check_def = _guardrail(name="advisory", action="warn", failure_behaviour="warn")
+    results = evaluate_guardrails(CheckEngine(), [check_def], {"body": "leak SECRET_ABC12345"})
+    assert results[0].passed is True  # raw check: regex matched the violation
 
 
 def test_guardrail_json_schema_detection_violation_is_validation_failure():
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="schema-guard",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={
             "action": "block",
             "type": "json_schema",
@@ -426,10 +426,10 @@ def test_guardrail_json_schema_detection_violation_is_validation_failure():
         },
         failure_behaviour="block",
     )
-    engine = EvalEngine()
+    engine = CheckEngine()
     with pytest.raises(GuardrailBlockedError):
-        evaluate_guardrails(engine, [eval_def], {"body": {"safe": "not-a-bool"}})
-    results = evaluate_guardrails(engine, [eval_def], {"body": {"safe": True}})
+        evaluate_guardrails(engine, [check_def], {"body": {"safe": "not-a-bool"}})
+    results = evaluate_guardrails(engine, [check_def], {"body": {"safe": True}})
     assert results[0].passed is True
 
 
@@ -438,11 +438,11 @@ def test_guardrail_json_schema_detail_is_value_free():
     # ('SECRET_ABC12345' is not of type 'boolean'). Guardrail detail is
     # count-only / pattern-descriptive — NEVER raw payload — so the detail
     # must be sanitised to a value-free descriptor even when the block fires.
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="schema-guard",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={
             "action": "block",
             "type": "json_schema",
@@ -451,14 +451,14 @@ def test_guardrail_json_schema_detail_is_value_free():
         },
         failure_behaviour="block",
     )
-    engine = EvalEngine()
+    engine = CheckEngine()
     with pytest.raises(GuardrailBlockedError) as exc_info:
-        evaluate_guardrails(engine, [eval_def], {"body": {"safe": "SECRET_ABC12345"}})
+        evaluate_guardrails(engine, [check_def], {"body": {"safe": "SECRET_ABC12345"}})
     assert "SECRET_ABC12345" not in str(exc_info.value)
     assert "json_schema validation failed" in str(exc_info.value)
-    # The persisted eval_results.detail path is the non-raising variant: assert
+    # The persisted check_results.detail path is the non-raising variant: assert
     # the sanitised result detail directly.
-    warn_def = eval_def.model_copy(update={"config": {**eval_def.config, "action": "warn"}})
+    warn_def = check_def.model_copy(update={"config": {**check_def.config, "action": "warn"}})
     results = evaluate_guardrails(engine, [warn_def], {"body": {"safe": "SECRET_ABC12345"}})
     assert results[0].passed is False
     assert "SECRET_ABC12345" not in results[0].detail
@@ -479,7 +479,7 @@ def test_run_guardrail_pass_two_phase_detection_then_redaction():
         redaction=[{"path": "credentials.api_key", "mode": "transform"}],
     )
     payload = {"credentials": {"api_key": "sk-live-123"}, "body": "clean"}
-    outcome = run_guardrail_pass(EvalEngine(), [block, redact], payload)
+    outcome = run_guardrail_pass(CheckEngine(), [block, redact], payload)
     # Phase 1 detected a clean body (no regex match → no violation → no block).
     # Phase 2 masked the static path deterministically.
     assert outcome.redactions
@@ -487,7 +487,7 @@ def test_run_guardrail_pass_two_phase_detection_then_redaction():
 
 
 def test_run_guardrail_pass_zero_guardrail_fast_path():
-    outcome = run_guardrail_pass(EvalEngine(), [], {"body": "x"})
+    outcome = run_guardrail_pass(CheckEngine(), [], {"body": "x"})
     assert not outcome.results
     assert not outcome.redactions
 
@@ -501,7 +501,7 @@ def test_run_guardrail_pass_block_fires_before_any_mask():
         redaction=[{"path": "body", "mode": "transform"}],
     )
     with pytest.raises(GuardrailBlockedError):
-        run_guardrail_pass(EvalEngine(), [block, redact], {"body": "leak SECRET_ABC12345"})
+        run_guardrail_pass(CheckEngine(), [block, redact], {"body": "leak SECRET_ABC12345"})
 
 
 def test_run_interception_pass_multiple_redact_guardrails_accumulate_entries():
@@ -520,7 +520,7 @@ def test_run_interception_pass_multiple_redact_guardrails_accumulate_entries():
         redaction=[{"path": "body", "mode": "transform"}],
     )
     payload = {"credentials": {"api_key": "sk-live-123"}, "body": "clean text"}
-    outcome = run_interception_pass(EvalEngine(), [first, second], payload)
+    outcome = run_interception_pass(CheckEngine(), [first, second], payload)
     assert len(outcome.redactions) == 2
     assert [e.path for e in outcome.redactions] == ["credentials.api_key", "body"]
     assert all(e.applied for e in outcome.redactions)
@@ -661,9 +661,9 @@ def test_evaluate_guardrails_policy_gate_skips_muted_and_records_active(monkeypa
 
     recorded: list[str] = []
 
-    def _fake_record(eval_def: EvalDefinition, result: object, gate_row: object, violations: list) -> None:
-        recorded.append(eval_def.name)
-        violations.append((eval_def, result))
+    def _fake_record(check_def: CheckDefinition, result: object, gate_row: object, violations: list) -> None:
+        recorded.append(check_def.name)
+        violations.append((check_def, result))
 
     monkeypatch.setattr("farna.core.guardrails._record_gated_violation", _fake_record)
 
@@ -675,7 +675,7 @@ def test_evaluate_guardrails_policy_gate_skips_muted_and_records_active(monkeypa
 
     with pytest.raises(GuardrailBlockedError):
         evaluate_guardrails(
-            EvalEngine(),
+            CheckEngine(),
             [active, muted],
             {"body": "leak SECRET_ABC12345"},
             policy_gates=policy_gates,

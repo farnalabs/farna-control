@@ -15,8 +15,8 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from farna.core.eval_engine.eval_definition_write import EvalWriteOptions, create_or_update_eval
-from farna.core.eval_engine.typed_judge import (
+from farna.core.check_engine.check_definition_write import CheckWriteOptions, create_or_update_check
+from farna.core.check_engine.typed_judge import (
     CODE_BACKEND_NOT_ACTIVE,
     CODE_BACKEND_NOT_FOUND,
     CODE_BACKEND_NOT_ORG_OWNED,
@@ -27,7 +27,7 @@ from farna.core.eval_engine.typed_judge import (
     parse_typed_judge_config,
     validate_typed_judge_config,
 )
-from farna.core.eval_engine.typed_judge.config import (
+from farna.core.check_engine.typed_judge.config import (
     MAX_CHOICE_OPTIONS,
     MAX_SCORE_LEVELS,
     ChoiceQuestion,
@@ -36,7 +36,7 @@ from farna.core.eval_engine.typed_judge.config import (
     timeout_seconds,
 )
 from farna.db.models import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.model_backend import ModelBackend
 
 BACKEND_ID = str(uuid.uuid4())
@@ -95,7 +95,7 @@ def _score(**overrides: Any) -> dict[str, Any]:
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all, tables=[Eval.__table__, ModelBackend.__table__])
+        await conn.run_sync(Base.metadata.create_all, tables=[Check.__table__, ModelBackend.__table__])
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as s:
         yield s
@@ -195,7 +195,7 @@ class TestQuestionUnion:
         assert "maths, code and logic" in exc_info.value.message
 
     def test_pass_threshold_is_not_a_field_on_the_question_set(self) -> None:
-        """The OKR alert threshold is never a per-eval score cut (D4)."""
+        """The OKR alert threshold is never a per-check score cut (D4)."""
         assert "pass_threshold" not in TypedJudgeConfig.model_fields
         with pytest.raises(ValidationError):
             TypedJudgeConfig.model_validate(_config(pass_threshold=0.9))
@@ -324,14 +324,14 @@ class TestOptionalSections:
 
 class TestBackendResolutionAtTheChokepoint:
     async def _write(self, session, org: uuid.UUID, config: dict[str, Any]) -> Any:
-        return await create_or_update_eval(
+        return await create_or_update_check(
             session,
             org_id=org,
             account_id=org,
             pipeline_id=uuid.uuid4(),
             node_id=None,
             name="judge",
-            eval_type="model_judge",
+            check_type="model_judge",
             config_json=config,
             failure_behaviour="warn",
             pass_threshold=None,
@@ -344,7 +344,7 @@ class TestBackendResolutionAtTheChokepoint:
 
         row = await self._write(session, org, _config())
 
-        assert row.eval_type == "model_judge"
+        assert row.check_type == "model_judge"
 
     async def test_a_missing_backend_is_a_typed_422(self, session) -> None:
         org = uuid.uuid4()
@@ -394,26 +394,26 @@ class TestBackendResolutionAtTheChokepoint:
 
         row = await self._write(session, org, config)
 
-        assert row.eval_type == "model_judge"
+        assert row.check_type == "model_judge"
 
     async def test_a_non_judge_write_skips_typed_resolution(self, session) -> None:
         org = uuid.uuid4()
 
-        row = await create_or_update_eval(
+        row = await create_or_update_check(
             session,
             org_id=org,
             account_id=org,
             pipeline_id=uuid.uuid4(),
             node_id=None,
             name="regex",
-            eval_type="regex",
+            check_type="regex",
             config_json={"pattern": "x", "field": "output"},
             failure_behaviour="warn",
             pass_threshold=None,
             suite_id=None,
         )
 
-        assert row.eval_type == "regex"
+        assert row.check_type == "regex"
 
     async def test_an_update_also_resolves_the_backing(self, session) -> None:
         org = uuid.uuid4()
@@ -423,19 +423,19 @@ class TestBackendResolutionAtTheChokepoint:
         await _seed_backend(session, org_id=org, backend_id=other_org_backend, organisation_id=uuid.uuid4())
 
         with pytest.raises(HTTPException) as exc_info:
-            await create_or_update_eval(
+            await create_or_update_check(
                 session,
                 org_id=org,
                 account_id=org,
                 pipeline_id=row.pipeline_id,
                 node_id=None,
                 name="judge",
-                eval_type="model_judge",
+                check_type="model_judge",
                 config_json=_config(backing={"kind": "model_backend", "model_backend_id": other_org_backend}),
                 failure_behaviour="warn",
                 pass_threshold=None,
                 suite_id=None,
-                write_options=EvalWriteOptions(existing_eval_id=row.id),
+                write_options=CheckWriteOptions(existing_check_id=row.id),
             )
 
         assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_ORG_OWNED
