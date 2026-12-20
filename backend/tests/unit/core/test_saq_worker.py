@@ -14,6 +14,7 @@ health.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -244,6 +245,8 @@ class _FakeRedis:
 
 
 class _FakeQueue:
+    name = "system"
+
     def __init__(self, redis: _FakeRedis, job_id_prefix: str = "jid:") -> None:
         self.redis = redis
         self._prefix = job_id_prefix
@@ -254,9 +257,31 @@ class _FakeQueue:
     def namespace(self, name: str) -> str:
         return f"ns:{name}"
 
+    def serialize(self, job: Any) -> str:
+        return json.dumps(job.to_dict())
 
-def _fake_cron(*, unique: bool = True, function: Any = None) -> SimpleNamespace:
-    return SimpleNamespace(unique=unique, function=function)
+
+def _fake_cron(
+    *,
+    unique: bool = True,
+    function: Any = None,
+    cron: str = "* * * * *",
+    timeout: int | None = None,
+    heartbeat: int | None = None,
+    retries: int | None = None,
+    ttl: int | None = None,
+    kwargs: dict[str, Any] | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        unique=unique,
+        function=function,
+        cron=cron,
+        timeout=timeout,
+        heartbeat=heartbeat,
+        retries=retries,
+        ttl=ttl,
+        kwargs=kwargs,
+    )
 
 
 def _dummy_cron(*_args: object, **_kwargs: object) -> None:
@@ -268,8 +293,8 @@ class TestReconcileCronRegistrationsUnit:
     async def test_unique_cron_registration_cleared(self, monkeypatch: pytest.MonkeyPatch) -> None:
         redis = _FakeRedis()
         queue = _FakeQueue(redis)
-        cron = _fake_cron(function=_dummy_cron, unique=True)
-        infos: list[tuple[str, dict[str, str]]] = []
+        cron = _fake_cron(function=_dummy_cron, unique=True, timeout=30, heartbeat=10, retries=2, ttl=300, kwargs={"k": 1})
+        infos: list[tuple[str, dict[str, Any]]] = []
         monkeypatch.setattr(sw._log, "info", lambda msg, extra=None: infos.append((msg, extra or {})))
 
         await sw.reconcile_cron_registrations(queue, [cron])
@@ -279,16 +304,42 @@ class TestReconcileCronRegistrationsUnit:
         assert numkeys == 4
         assert args[:4] == ("jid:cron:_dummy_cron", "ns:active", "ns:queued", "ns:incomplete")
         assert args[4] > 0
-        assert infos == [("saq.reconcile_cron_registrations.cleared", {"key": "cron:_dummy_cron"})]
+        scheduled = args[6]
+        assert scheduled > int(args[4])
+        payload = json.loads(args[5])
+        assert payload["function"] == "_dummy_cron"
+        assert payload["key"] == "cron:_dummy_cron"
+        assert payload["scheduled"] == scheduled
+        assert payload["timeout"] == 30
+        assert payload["heartbeat"] == 10
+        assert payload["retries"] == 2
+        assert payload["ttl"] == 300
+        assert payload["kwargs"] == {"k": 1}
+        assert infos == [("saq.reconcile_cron_registrations.refreshed", {"key": "cron:_dummy_cron", "scheduled": scheduled})]
+
+    @pytest.mark.asyncio
+    async def test_payload_omits_unset_knobs(self) -> None:
+        redis = _FakeRedis()
+        queue = _FakeQueue(redis)
+        cron = _fake_cron(function=_dummy_cron, unique=True)
+
+        await sw.reconcile_cron_registrations(queue, [cron])
+
+        payload = json.loads(redis.eval_calls[0][2][5])
+        assert "timeout" not in payload
+        assert "heartbeat" not in payload
+        assert "retries" not in payload
+        assert "ttl" not in payload
+        assert "kwargs" not in payload
 
     @pytest.mark.asyncio
     async def test_active_or_queued_registration_is_preserved(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A guarded clear returning 0 (job queued, executing or due) is never a failure."""
+        """A guarded refresh returning 0 (job queued, executing, due or retrying) is never a failure."""
         redis = _FakeRedis()
         redis.result = 0
         queue = _FakeQueue(redis)
         cron = _fake_cron(function=_dummy_cron, unique=True)
-        infos: list[tuple[str, dict[str, str]]] = []
+        infos: list[tuple[str, dict[str, Any]]] = []
         monkeypatch.setattr(sw._log, "info", lambda msg, extra=None: infos.append((msg, extra or {})))
 
         await sw.reconcile_cron_registrations(queue, [cron])

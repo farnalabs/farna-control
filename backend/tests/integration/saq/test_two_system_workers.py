@@ -12,6 +12,14 @@ relies on against a REAL Redis and REAL SAQ workers (a unit test cannot):
   booting mid-execution (the roll shape) runs the real
   ``reconcile_cron_registrations`` + its ``schedule()`` and must NOT clear the
   active registration or create a second concurrent execution (roll safety).
+* ``test_boot_reconcile_preserves_pending_retry_cron`` — a second replica
+  booting while the peer's unique cron is waiting on a SAQ retry (a future
+  ``incomplete`` score with attempts>=1) must leave the retry registration
+  intact instead of dropping it.
+* ``test_boot_reconcile_refreshes_changed_cron_expression_atomically`` — a
+  changed cron expression replaces the stale future schedule in one atomic
+  step, and a peer still running the old expression cannot re-add the stale
+  registration on its next ``schedule()`` tick.
 * ``test_shared_queue_job_is_executed_once_by_two_workers`` — a job enqueued
   once is dequeued and executed exactly once across two polling workers
   (dispatch).
@@ -33,12 +41,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import time
 import uuid
 from typing import Any
 
 import pytest
 import redis.asyncio as aioredis
-from saq import CronJob, Worker
+from saq import CronJob, Job, Status, Worker
 from saq.queue.redis import RedisQueue
 
 from farna.core.cron_helpers import (
@@ -50,6 +60,12 @@ from farna.core.hitl_manager.deadline_warning import _claim_deadline_warning
 from farna.core.saq_worker import reconcile_cron_registrations
 
 pytestmark = pytest.mark.integration
+
+
+#: A cron expression whose next fire is far enough away that a test's 0.3s
+#: observation window can never cross the next scheduled tick (unlike
+#: ``* * * * *``, which flakes near a minute boundary).
+_FAR_FUTURE_CRON = "0 0 1 1 *"
 
 
 def _queue_name() -> str:
@@ -141,7 +157,7 @@ async def test_unique_cron_fires_once_across_two_workers(saq_redis_url: str) -> 
     try:
         q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
         q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        cron = CronJob(_once_cron, cron="* * * * *", unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+        cron = CronJob(_once_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
         w1 = Worker(queue=q1, functions=[], cron_jobs=[cron], concurrency=1)
         w2 = Worker(queue=q2, functions=[], cron_jobs=[cron], concurrency=1)
 
@@ -185,7 +201,7 @@ async def test_boot_reconcile_does_not_duplicate_active_cron(saq_redis_url: str)
     try:
         q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
         q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        cron = CronJob(_slow_cron, cron="* * * * *", unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+        cron = CronJob(_slow_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
         w1 = Worker(queue=q1, functions=[], cron_jobs=[cron], concurrency=1)
         w2 = Worker(queue=q2, functions=[], cron_jobs=[cron], concurrency=1)
 
@@ -232,6 +248,104 @@ async def test_boot_reconcile_does_not_duplicate_active_cron(saq_redis_url: str)
         finally:
             _SLOW_RELEASE.set()
             await _shutdown(w1, t1)
+    finally:
+        await redis_client.aclose()
+
+
+async def test_boot_reconcile_preserves_pending_retry_cron(saq_redis_url: str) -> None:
+    """A peer's pending SAQ retry must survive a second replica's boot reconcile.
+
+    SAQ's ``RedisQueue._retry`` stores the job in ``incomplete`` with a future
+    score (now + delay), attempts>=1, and removes it from active/queued. The
+    booting replica's reconcile must recognise that state as owned and leave the
+    retry registration and job hash untouched.
+    """
+    name = _queue_name()
+    redis_client = await _new_redis(saq_redis_url)
+    try:
+        q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+        q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+        incomplete = q1.namespace("incomplete")
+        job_id = q1.job_id("cron:_slow_cron")
+        retry_job = Job(
+            function="_slow_cron",
+            key="cron:_slow_cron",
+            scheduled=1,
+            timeout=30,
+            heartbeat=10,
+            retries=3,
+            ttl=300,
+            attempts=1,
+            error="transient failure",
+            status=Status.QUEUED,
+            queue=q1,
+        )
+        serialized = q1.serialize(retry_job)
+        await redis_client.set(job_id, serialized)
+        retry_score = time.time() + 30
+        await redis_client.zadd(incomplete, {job_id: retry_score})
+
+        cron = CronJob(_slow_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+        w1 = Worker(queue=q1, functions=[], cron_jobs=[cron], concurrency=1)
+        await reconcile_cron_registrations(q2, [cron])
+
+        assert await redis_client.exists(job_id) == 1
+        assert json.loads(await redis_client.get(job_id)) == json.loads(serialized)
+        assert await redis_client.zscore(incomplete, job_id) == pytest.approx(retry_score)
+
+        # The peer's next schedule tick must not add a second registration while
+        # the retry is still pending under the same unique key.
+        await w1.schedule()
+        assert await redis_client.zcard(incomplete) == 1
+        assert await redis_client.zscore(incomplete, job_id) == pytest.approx(retry_score)
+    finally:
+        await redis_client.aclose()
+
+
+async def test_boot_reconcile_refreshes_changed_cron_expression_atomically(saq_redis_url: str) -> None:
+    """A changed cron expression replaces the stale schedule atomically.
+
+    Replica 1 is still running the OLD expression and its 1s ``schedule()``
+    loop keeps trying to enqueue the old next occurrence. A booting replica
+    with the NEW expression must replace the stale future registration in one
+    step so the peer can never re-add the old schedule in a gap.
+    """
+    name = _queue_name()
+    redis_client = await _new_redis(saq_redis_url)
+    try:
+        q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+        q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+        old_cron = CronJob(_once_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+        new_cron = CronJob(_once_cron, cron="* * * * *", unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+        w1 = Worker(queue=q1, functions=[], cron_jobs=[old_cron], concurrency=1)
+        w2 = Worker(queue=q2, functions=[], cron_jobs=[new_cron], concurrency=1)
+
+        await w1.schedule()
+        incomplete = q1.namespace("incomplete")
+        job_id = q1.job_id("cron:_once_cron")
+        old_score = await redis_client.zscore(incomplete, job_id)
+        assert old_score is not None
+        assert old_score > time.time() + 60
+
+        await reconcile_cron_registrations(q2, [new_cron])
+        new_score = await redis_client.zscore(incomplete, job_id)
+        assert new_score is not None
+        assert time.time() < new_score <= time.time() + 65
+        assert new_score < old_score
+        payload = json.loads(await redis_client.get(job_id))
+        assert payload["function"] == "_once_cron"
+        assert payload["key"] == "cron:_once_cron"
+        assert payload["scheduled"] == int(new_score)
+
+        # The new replica's own schedule tick dedupes against the refreshed key.
+        await w2.schedule()
+        assert await redis_client.zscore(incomplete, job_id) == new_score
+
+        # The peer still running the old expression ticks schedule() and must
+        # NOT re-add its stale schedule (the refreshed key dedupes it).
+        await w1.schedule()
+        assert await redis_client.zscore(incomplete, job_id) == new_score
+        assert await redis_client.zcard(incomplete) == 1
     finally:
         await redis_client.aclose()
 

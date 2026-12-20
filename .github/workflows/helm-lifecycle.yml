@@ -11,8 +11,9 @@ name: "Helm chart lifecycle (kind)"
 #   * helm template: the migration Job is a pre-install/pre-upgrade hook running
 #     the real `alembic upgrade heads` runner with lock/statement timeouts; every
 #     workload sets FARNA_CONTROL_SKIP_BOOT_MIGRATION; a PodDisruptionBudget is
-#     ABSENT at one replica and PRESENT at two; saq-system uses Recreate; the
-#     per-workload drain settings are correct;
+#     ABSENT at one replica and PRESENT at two; saq-system rolls with
+#     RollingUpdate maxSurge 1 / maxUnavailable 0 (two replicas by default,
+#     FAR-3338); the per-workload drain settings are correct;
 #   * fresh install: the pre-install migration Job completes before the workloads
 #     are created;
 #   * upgrade: the pre-upgrade Job completes before the workloads roll;

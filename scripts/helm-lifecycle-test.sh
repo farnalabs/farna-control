@@ -584,6 +584,8 @@ rm -f "$UPGRADE_LOG"
 log "two-replica upgrade completed in $((SECONDS - TWO_TS))s; peak backend pods: ${MAX_BACKEND_PODS}; peak saq-system pods: ${MAX_SAQ_SYSTEM_PODS}"
 [[ "$MAX_BACKEND_PODS" -ge 3 ]] \
   || fail "maxSurge 1 did not create a surge pod during the two-replica roll (peak backend pods: ${MAX_BACKEND_PODS})"
+[[ "$MAX_SAQ_SYSTEM_PODS" -ge 3 ]] \
+  || fail "maxSurge 1 did not create a surge pod during the two-replica saq-system roll (peak saq-system pods: ${MAX_SAQ_SYSTEM_PODS})"
 kubectl -n "$NAMESPACE" wait --for=jsonpath='{.status.phase}'=Succeeded pod/evidence-roll-client --timeout=180s \
   || { kubectl -n "$NAMESPACE" logs evidence-roll-client || true; fail "the request loop did not finish"; }
 ROLL_RESULT="$(kubectl -n "$NAMESPACE" logs evidence-roll-client)"

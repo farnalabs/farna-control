@@ -505,9 +505,11 @@ standby through a rollout and after a crash. Two replicas are safe because every
 system cron is `unique=True` (SAQ dedupes on the fleet-wide
 `cron:<function>` key, pinned by `backend/tests/unit/test_saq_worker.py`),
 `dispatcher_reconcile` takes a Redis single-flight lease (FAR-3149), and
-startup cron reconciliation preserves active/queued registrations (FAR-3338). A
-second replica booting mid-cron therefore neither clears the active job's
-dedupe key nor starts a duplicate execution. The per-loop safety table and the
+startup cron reconciliation preserves active/queued/due/retry registrations and
+atomically replaces a stale future schedule with the current expression
+(FAR-3338). A second replica booting mid-cron therefore neither clears the
+active job's dedupe key, drops a pending retry, nor lets a peer on the old
+expression re-add a stale schedule. The per-loop safety table and the
 two-replica concurrency proof are in
 [docs/operations/topology.md](../../../docs/operations/topology.md); never add a
 non-unique system cron or raise this replica count without those invariants.
@@ -706,8 +708,10 @@ kubectl delete namespace farna-control  # If namespace.create=true
   completed before the backend pod was created), upgrade 11 s (pre-upgrade Job
   completed before the replacement pod), rollback 3 s (image returned `:v1`,
   workloads Ready), node drain 9 s (no one-replica PDB blocked it), and the
-  two-replica upgrade 26 s with peak backend pods 4 and peak saq-system pods 4;
-  the request loop made 963 requests with 0 errors and 0 5xx, ending with 2
+  two-replica upgrade 26 s, peaking at the `maxSurge 1` bound of three
+  non-terminating pods for each of backend and saq-system (a raw `kubectl get
+  pod` count can also show a terminating pod during the roll); the request loop
+  made 963 requests with 0 errors and 0 5xx, ending with 2
   ready backend + 2 ready saq-system replicas, one migration Job, both PDBs
   permitting a drain, and the evidence key unchanged. That two-replica leg
   exercises two `saq-system` pods with **stub images** — it proves the chart

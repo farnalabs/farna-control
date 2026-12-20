@@ -12,7 +12,7 @@ the FAR-3338 decision to run **two `saq-system` replicas** (replacing the
 | `backend` | 2 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` | renders at >= 2 (`minAvailable 1`) | Stateless API; shared evidence Secret; boot guards/seeds idempotent; in-process loops guarded (below) |
 | `frontend` | 1 | RollingUpdate | omitted at 1 | Static SPA |
 | `saq-runner` | 1 | RollingUpdate | omitted at 1 | SAQ atomic dequeue + at-most-once run claim (`claim_run_async`); scale the runner for capacity |
-| `saq-system` | 2 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` | renders at >= 2 (`minAvailable 1`) | Every system cron is `unique=True` (fleet-wide `cron:<qualname>` key), `dispatcher_reconcile` takes a Redis lease, startup reconcile preserves active/queued jobs (FAR-3338) |
+| `saq-system` | 2 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` | renders at >= 2 (`minAvailable 1`) | Every system cron is `unique=True` (fleet-wide `cron:<qualname>` key), `dispatcher_reconcile` takes a Redis lease, startup reconcile preserves active/queued/due/retry jobs and atomically refreshes a stale schedule (FAR-3338) |
 
 `pdb.yaml` already loops over all four workloads and renders a budget per
 workload only when that workload's `replicaCount >= 2`; at two replicas
@@ -45,13 +45,18 @@ invariants:
    returns `{"status": "skipped", "reason": "in_flight"}` without writing stats.
 3. **Startup cron reconciliation never clears an owned job.** A newly started
    replica runs `reconcile_cron_registrations` before `worker.start()`
-   (`backend/src/farna/core/saq_worker.py:401`). The old pipeline blindly deleted
+   (`backend/src/farna/core/saq_worker.py:448`). The old pipeline blindly deleted
    the hash and removed the job from `incomplete`/`queued`, which deleted the
    dedupe key of a job the peer worker was actively running and let the next
    `schedule()` enqueue a duplicate concurrent execution (reproduced against
-   real SAQ). The atomic Lua guard (`backend/src/farna/core/saq_worker.py:385`)
-   leaves any job in `active` or `queued` untouched and clears only a stale
-   future-scheduled registration.
+   real SAQ). The atomic Lua guard (`backend/src/farna/core/saq_worker.py:394`)
+   leaves any job in `active`, `queued`, already due in `incomplete`, or in a
+   pending retry state (future `incomplete` score with `attempts >= 1` or a
+   stored `scheduled` differing from the score) untouched. Only a stale
+   future-scheduled fresh registration is replaced, and it is replaced in the
+   same Lua script with the CURRENT expression's job payload and next score —
+   so there is no clear-then-re-enqueue window in which a peer still running
+   the old expression could re-add the stale schedule.
 
 The loops below that are not independently idempotent rely on invariant 1.
 "Unique cron" in the safety column means the loop is single-writer by
@@ -88,7 +93,7 @@ functions from a second non-unique path without adding its own guard.
 | `legacy_agent_return_sweep` | Read-only scan; unique cron | `backend/src/farna/core/cron_helpers.py:12497` |
 | `memory_monitor_cron` | Per-process `/proc` capture and advisory log; unique cron picks one host per slot; no shared mutation | `backend/src/farna/core/worker_memory.py:163` |
 | `demo_daily_refresh` | Idempotent demo seed convergence; unique cron | `backend/src/farna/core/saq_worker.py:1356`; `backend/src/farna/db/seed_demo.py:2684`, `:3405` |
-| `reconcile_cron_registrations` (startup, not a cron) | Atomic Lua guard skips `active`, `queued` and already-due jobs; only a stale future-scheduled registration is cleared | `backend/src/farna/core/saq_worker.py:385`, `:401`; `backend/tests/integration/saq/test_cron_reconcile.py:89`, `:116`, `:138` |
+| `reconcile_cron_registrations` (startup, not a cron) | Atomic Lua guard skips `active`, `queued`, already-due and pending-retry jobs; a stale future-scheduled registration is atomically replaced with the current expression's payload and next score | `backend/src/farna/core/saq_worker.py:394`, `:448`; `backend/tests/integration/saq/test_cron_reconcile.py:104`, `:142`, `:191` |
 | `_set_duplicate_terminal_cooldown` (startup task) | Writes the same `system_config` cooldown timestamp; idempotent last-writer-wins | `backend/src/farna/core/cost_controller/probe.py:472`; `backend/src/farna/core/saq_worker.py:3333` |
 | SAQ worker upkeep (`schedule`, `sweep`, `worker_info`, `abort`) | `queue.schedule` and `queue.sweep` take short Redis locks; per-worker stats keys; each worker aborts only its own job tasks | SAQ 0.26.5 `saq/queue/redis.py`; `backend/tests/integration/saq/test_two_system_workers.py:137` |
 | Worker-liveness watchdog (API process, both backend replicas) | Multi-machine safe: alert edge `SET NX`, recovery edge `GETDEL` on shared Redis state | `backend/src/farna/core/watchdog/worker_liveness.py:246`, `:274`, `:714` |
@@ -111,6 +116,13 @@ The concurrency proof uses a real Redis and real SAQ workers in
   (real `reconcile_cron_registrations` + `schedule`) while the peer is executing
   a unique cron; the active registration stays intact, a duplicate enqueue under
   the same key is refused, and no second execution starts.
+- `test_boot_reconcile_preserves_pending_retry_cron` — a second replica boots
+  while the peer's unique cron is waiting on a SAQ retry (future `incomplete`
+  score, `attempts >= 1`); the retry registration and stored job stay intact.
+- `test_boot_reconcile_refreshes_changed_cron_expression_atomically` — a changed
+  cron expression replaces the stale future schedule in one atomic step and a
+  peer still running the old expression cannot re-add it on its next
+  `schedule()` tick.
 - `test_shared_queue_job_is_executed_once_by_two_workers` — eight jobs enqueued
   once are each executed exactly once by the two workers.
 - `test_dispatcher_reconcile_lease_single_flight_across_clients` — two clients
