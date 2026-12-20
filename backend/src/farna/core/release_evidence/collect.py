@@ -6,7 +6,7 @@ organisation filter:
 * the runs that served the release range's tickets (``runs.work_item_refs``),
   each referenced by the SHA-256 of the exact run/delivery record bytes that
   travel inside that run's already-signed pack (``run-record.json``);
-* the eval results recorded against those runs (``eval_results``);
+* the check results recorded against those runs (``check_results``);
 * the seam-scoped guardrail coverage statements persisted on each run
   (``runs.seam_coverage_json``) — a seam that was not ``enforced`` is a skipped
   check, recorded with its reason;
@@ -33,10 +33,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.guardrails.coverage import SeamCoverageState, parse_seam_coverage
-from farna.core.release_evidence.model import EvalOutcome, EvidenceGap, RunReference, SkippedCheck, WaiverRecord
+from farna.core.release_evidence.model import CheckOutcome, EvidenceGap, RunReference, SkippedCheck, WaiverRecord
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.collection_install import CollectionInstall
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.licence_gate import LicenceGateWaiver
 from farna.db.models.run import Run
 
@@ -44,9 +44,9 @@ __all__ = ["CollectedReleaseRecords", "collect_release_records"]
 
 #: Honest gaps: signals a release auditor might expect that the product does not
 #: record today. Named explicitly rather than left looking like a clean absence.
-_GAP_EVAL_COVERAGE = EvidenceGap(
-    "eval_coverage",
-    "Farna Control records the eval outcomes that ran, not a per-run eval coverage/skipped count; only executed outcomes are listed.",
+_GAP_CHECK_COVERAGE = EvidenceGap(
+    "check_coverage",
+    "Farna Control records the check outcomes that ran, not a per-run check coverage/skipped count; only executed outcomes are listed.",
 )
 _GAP_CI_CHECKS = EvidenceGap(
     "ci_checks",
@@ -59,7 +59,7 @@ class CollectedReleaseRecords:
     """The product records collected for one release range."""
 
     runs: tuple[RunReference, ...]
-    eval_outcomes: tuple[EvalOutcome, ...]
+    check_outcomes: tuple[CheckOutcome, ...]
     skipped_checks: tuple[SkippedCheck, ...]
     waivers: tuple[WaiverRecord, ...]
     gaps: tuple[EvidenceGap, ...]
@@ -114,22 +114,22 @@ async def _select_runs(
     return selected, matched
 
 
-async def _load_eval_outcomes(session: AsyncSession, *, org_id: uuid.UUID, run_ids: Sequence[uuid.UUID]) -> tuple[EvalOutcome, ...]:
+async def _load_check_outcomes(session: AsyncSession, *, org_id: uuid.UUID, run_ids: Sequence[uuid.UUID]) -> tuple[CheckOutcome, ...]:
     if not run_ids:
         return ()
-    stmt = select(EvalResult, Eval.eval_type).join(Eval, Eval.id == EvalResult.eval_id).where(EvalResult.organisation_id == org_id, EvalResult.run_id.in_(list(run_ids)))
+    stmt = select(CheckResult, Check.check_type).join(Check, Check.id == CheckResult.check_id).where(CheckResult.organisation_id == org_id, CheckResult.run_id.in_(list(run_ids)))
     rows = (await session.execute(stmt)).all()
     return tuple(
-        EvalOutcome(
+        CheckOutcome(
             run_id=str(result.run_id) if result.run_id is not None else None,
-            eval_id=str(result.eval_id),
-            eval_type=eval_type,
+            check_id=str(result.check_id),
+            check_type=check_type,
             outcome=str(result.outcome),
             passed=bool(result.passed),
             score=result.score,
             error_code=result.error_code,
         )
-        for result, eval_type in rows
+        for result, check_type in rows
     )
 
 
@@ -247,16 +247,16 @@ async def collect_release_records(
         for run, refs in run_rows
     )
     run_ids = [run.id for run, _refs in run_rows]
-    eval_outcomes = await _load_eval_outcomes(session, org_id=org_id, run_ids=run_ids)
+    check_outcomes = await _load_check_outcomes(session, org_id=org_id, run_ids=run_ids)
     skipped_checks, gaps = _skipped_checks_and_gaps([run for run, _refs in run_rows])
-    gaps.extend([_GAP_EVAL_COVERAGE, _GAP_CI_CHECKS])
+    gaps.extend([_GAP_CHECK_COVERAGE, _GAP_CI_CHECKS])
     unmatched = _record_ticket_linkage(gaps, ticket_set=ticket_set, matched=matched, explicit_override=bool(explicit_run_ids))
     if not runs:
         gaps.append(EvidenceGap("release_runs", "no run in the organisation matched the release range's tickets"))
     waivers = await _load_waivers(session, org_id=org_id, now=resolved_now)
     return CollectedReleaseRecords(
         runs=runs,
-        eval_outcomes=eval_outcomes,
+        check_outcomes=check_outcomes,
         skipped_checks=tuple(skipped_checks),
         waivers=waivers,
         gaps=tuple(gaps),

@@ -501,8 +501,8 @@ async def _sandbox_fail_schema_validation(
         # must fail RETRYABLY so runtime_retry re-dispatches the node
         # in a fresh sandbox. The previous synthetic ``status="failed"``
         # envelope (modulo_synthetic_failure=True) completed the node
-        # non-retryably: the run proceeded to a blocking eval
-        # (eval.blocked) with the sandbox destroyed and tokens burned,
+        # non-retryably: the run proceeded to a blocking check
+        # (check.blocked) with the sandbox destroyed and tokens burned,
         # and the retryable ``sandbox.no_output_json`` path never
         # fired. The raw agent evidence is retained via the raw-output
         # marker exactly as the no-output path above (the union of the

@@ -46,6 +46,6 @@ class VariantGroup(SoftDeleteMixin, OrgScoped):
     selection_strategy: Mapped[str] = mapped_column(String(20), nullable=False, server_default="weighted")
     run_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     max_concurrent_runs: Mapped[int] = mapped_column(Integer, nullable=False, server_default="5")
-    degraded_evals: Mapped[bool] = mapped_column(server_default="false", nullable=False)
+    degraded_checks: Mapped[bool] = mapped_column(server_default="false", nullable=False)
     organisation: Mapped["Organisation"] = relationship()
     pipeline: Mapped["Pipeline"] = relationship()

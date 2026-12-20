@@ -2354,7 +2354,7 @@ class TestCountEntities:
         assert result["model_backends"] == 4
         assert result["connector_instances"] == 6
         assert result["triggers"] == 7
-        assert result["eval_definitions"] == 8
+        assert result["check_definitions"] == 8
         assert result["environment_profiles"] == 9
         assert result["orgs"] == 1
 

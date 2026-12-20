@@ -22,7 +22,7 @@ _log = logging.getLogger(__name__)
 _DECISION_FK_CONSTRAINTS: frozenset[str] = frozenset(
     {
         "fk_policy_gate_decisions_gate_org",
-        "fk_policy_gate_decisions_eval_org",
+        "fk_policy_gate_decisions_check_org",
     }
 )
 
@@ -86,7 +86,7 @@ async def purge_org_decision_records(
 ) -> int:
     """Delete ALL policy_gate_decisions rows for an org.
 
-    Called as a child-most purge step BEFORE hard-deleting pipelines/evals/
+    Called as a child-most purge step BEFORE hard-deleting pipelines/checks/
     policy_gates (Paths 3 and 6).  The RESTRICT FKs on policy_gate_decisions
     require that decision rows be removed before their parents.
 

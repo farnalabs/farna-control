@@ -205,7 +205,7 @@ async def _seed_run(
     return run_id
 
 
-async def _seed_eval_definition(
+async def _seed_check_definition(
     db_engine: AsyncEngine,
     org_id: uuid.UUID,
     pipeline_id: uuid.UUID,
@@ -213,14 +213,14 @@ async def _seed_eval_definition(
     name: str,
     node_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin(), _bypass_triggers(conn):
         await conn.execute(
             text(
-                "INSERT INTO evals (id, organisation_id, pipeline_id, node_id, name, eval_type, config_json, suite_id, account_id) VALUES (:id, :oid, :pid, :nid, :name, 'regex', '{}'::json, NULL, :uid)",
+                "INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, suite_id, account_id) VALUES (:id, :oid, :pid, :nid, :name, 'regex', '{}'::json, NULL, :uid)",
             ),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
                 "nid": str(node_id) if node_id else None,
@@ -228,7 +228,7 @@ async def _seed_eval_definition(
                 "uid": str(user_id),
             },
         )
-    return eval_id
+    return check_id
 
 
 async def _seed_sso_provider(
@@ -259,7 +259,7 @@ async def _seed_pipeline_with_nodes(
         await conn.execute(
             text("UPDATE pipelines SET graph_nodes_json = :nodes WHERE id = :pid"),
             {
-                "nodes": json.dumps([{"id": str(node_id), "name": "eval-node"}]),
+                "nodes": json.dumps([{"id": str(node_id), "name": "check-node"}]),
                 "pid": str(pipeline_id),
             },
         )
@@ -598,26 +598,26 @@ async def coverage_pipeline_a(
 
 
 @pytest_asyncio.fixture(scope="module")
-async def coverage_eval_a(
+async def coverage_check_a(
     db_engine: AsyncEngine,
     org_a: uuid.UUID,
     coverage_pipeline_a: uuid.UUID,
     user_a: uuid.UUID,
     coverage_node_id: uuid.UUID,
 ) -> uuid.UUID:
-    return await _seed_eval_definition(db_engine, org_a, coverage_pipeline_a, user_a, "OrgA-CoverageEval", node_id=coverage_node_id)
+    return await _seed_check_definition(db_engine, org_a, coverage_pipeline_a, user_a, "OrgA-CoverageCheck", node_id=coverage_node_id)
 
 
 @pytest_asyncio.fixture(scope="module")
-async def coverage_eval_b_cross(
+async def coverage_check_b_cross(
     db_engine: AsyncEngine,
     org_b: uuid.UUID,
     coverage_pipeline_a: uuid.UUID,
     user_b: uuid.UUID,
     coverage_node_id: uuid.UUID,
 ) -> uuid.UUID:
-    """An eval definition on org A's coverage pipeline owned by org B."""
-    return await _seed_eval_definition(db_engine, org_b, coverage_pipeline_a, user_b, "OrgB-CrossCoverageEval", node_id=coverage_node_id)
+    """An check definition on org A's coverage pipeline owned by org B."""
+    return await _seed_check_definition(db_engine, org_b, coverage_pipeline_a, user_b, "OrgB-CrossCoverageCheck", node_id=coverage_node_id)
 
 
 # ===================================================================
@@ -1058,14 +1058,14 @@ class TestSystemAdminExplicitOrgParam:
 
 
 # ===================================================================
-# Test 7: Evals cross-tenant pipeline IDOR (POST /api/v1/evals)
+# Test 7: Checks cross-tenant pipeline IDOR (POST /api/v1/checks)
 # ===================================================================
 
 
-class TestEvalsCreateCrossTenant:
-    """Creating eval definitions against another org's pipeline must fail."""
+class TestChecksCreateCrossTenant:
+    """Creating check definitions against another org's pipeline must fail."""
 
-    async def test_create_eval_against_other_org_pipeline_returns_404(
+    async def test_create_check_against_other_org_pipeline_returns_404(
         self,
         integration_client: AsyncClient,
         org_a: uuid.UUID,
@@ -1074,17 +1074,17 @@ class TestEvalsCreateCrossTenant:
     ) -> None:
         token = _token(org_a, user_a, "admin")
         resp = await integration_client.post(
-            "/api/v1/evals",
+            "/api/v1/checks",
             headers={"Authorization": f"Bearer {token}"},
             json={
                 "pipeline_id": str(pipeline_b),
-                "name": "cross-tenant-eval",
-                "eval_type": "regex",
+                "name": "cross-tenant-check",
+                "check_type": "regex",
             },
         )
-        assert resp.status_code == 404, f"Expected 404 for eval against another org's pipeline, got {resp.status_code}: {resp.text}"
+        assert resp.status_code == 404, f"Expected 404 for check against another org's pipeline, got {resp.status_code}: {resp.text}"
 
-    async def test_create_eval_against_own_org_pipeline_succeeds(
+    async def test_create_check_against_own_org_pipeline_succeeds(
         self,
         integration_client: AsyncClient,
         org_a: uuid.UUID,
@@ -1093,12 +1093,12 @@ class TestEvalsCreateCrossTenant:
     ) -> None:
         token = _token(org_a, user_a, "admin")
         resp = await integration_client.post(
-            "/api/v1/evals",
+            "/api/v1/checks",
             headers={"Authorization": f"Bearer {token}"},
             json={
                 "pipeline_id": str(pipeline_a),
-                "name": "own-org-eval",
-                "eval_type": "regex",
+                "name": "own-org-check",
+                "check_type": "regex",
             },
         )
         assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
@@ -1106,12 +1106,12 @@ class TestEvalsCreateCrossTenant:
 
 
 # ===================================================================
-# Test 8: Evals from-run cross-tenant pipeline IDOR
+# Test 8: Checks from-run cross-tenant pipeline IDOR
 # ===================================================================
 
 
-class TestEvalsCreateFromRunCrossTenant:
-    """Creating a run-derived eval against a cross-tenant pipeline must fail."""
+class TestChecksCreateFromRunCrossTenant:
+    """Creating a run-derived check against a cross-tenant pipeline must fail."""
 
     async def test_from_run_referencing_other_org_pipeline_returns_404(
         self,
@@ -1122,13 +1122,13 @@ class TestEvalsCreateFromRunCrossTenant:
     ) -> None:
         token = _token(org_a, user_a, "admin")
         resp = await integration_client.post(
-            "/api/v1/evals/from-run",
+            "/api/v1/checks/from-run",
             headers={"Authorization": f"Bearer {token}"},
             json={
                 "run_id": str(run_a_cross_pipeline),
                 "node_id": str(uuid.uuid4()),
                 "name": "from-run-cross-tenant",
-                "eval_type": "regex",
+                "check_type": "regex",
             },
         )
         assert resp.status_code == 404, f"Expected 404 for from-run against another org's pipeline, got {resp.status_code}: {resp.text}"
@@ -1142,13 +1142,13 @@ class TestEvalsCreateFromRunCrossTenant:
     ) -> None:
         token = _token(org_a, user_a, "admin")
         resp = await integration_client.post(
-            "/api/v1/evals/from-run",
+            "/api/v1/checks/from-run",
             headers={"Authorization": f"Bearer {token}"},
             json={
                 "run_id": str(run_b),
                 "node_id": str(uuid.uuid4()),
                 "name": "from-run-other-org-run",
-                "eval_type": "regex",
+                "check_type": "regex",
             },
         )
         assert resp.status_code == 404, f"Expected 404 for other-org run, got {resp.status_code}: {resp.text}"
@@ -1266,26 +1266,26 @@ class TestSsoProviderCrossTenant:
 
 
 # ===================================================================
-# Test 10: eval_coverage org filter
+# Test 10: check_coverage org filter
 # ===================================================================
 
 
-class TestEvalCoverageOrgFilter:
-    """Another org's eval definitions must not appear in a pipeline's coverage."""
+class TestCheckCoverageOrgFilter:
+    """Another org's check definitions must not appear in a pipeline's coverage."""
 
-    async def test_coverage_excludes_other_org_eval_definitions(
+    async def test_coverage_excludes_other_org_check_definitions(
         self,
         integration_client: AsyncClient,
         org_a: uuid.UUID,
         user_a: uuid.UUID,
         coverage_pipeline_a: uuid.UUID,
         coverage_node_id: uuid.UUID,
-        coverage_eval_a: uuid.UUID,
-        coverage_eval_b_cross: uuid.UUID,
+        coverage_check_a: uuid.UUID,
+        coverage_check_b_cross: uuid.UUID,
     ) -> None:
         token = _token(org_a, user_a, "admin")
         resp = await integration_client.get(
-            f"/api/v1/evals/coverage?pipeline_id={coverage_pipeline_a}",
+            f"/api/v1/checks/coverage?pipeline_id={coverage_pipeline_a}",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
@@ -1294,7 +1294,7 @@ class TestEvalCoverageOrgFilter:
             None,
         )
         assert node is not None, "Coverage should include the seeded node"
-        assert node["eval_count"] == 1, f"Coverage should count only OrgA's eval definition (1), got {node['eval_count']}"
+        assert node["check_count"] == 1, f"Coverage should count only OrgA's check definition (1), got {node['check_count']}"
 
 
 # ===================================================================

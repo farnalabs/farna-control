@@ -221,7 +221,7 @@ function addNode(nodeType: NodeType): void {
     pipeline_id: null,
     connector_instance_id: null,
     owner_team_id: null,
-    eval_id: null,
+    check_id: null,
     position_x: String(40 + (index % 3) * 220),
     position_y: String(40 + Math.floor(index / 3) * 140),
     deleted_at: null,

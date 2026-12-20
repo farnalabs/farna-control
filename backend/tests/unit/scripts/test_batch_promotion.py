@@ -102,7 +102,7 @@ def _make_batch_branch(repo: Path, *, base_sha: str, numbers: tuple[int, ...] = 
     return head
 
 
-def _reserved_state(base_sha: str, *, head: str = BATCH_HEAD, repair_commit: str | None = None) -> dict[str, Any]:
+def _reserved_state(base_sha: str, *, head: str = BATCH_HEAD) -> dict[str, Any]:
     state = batch_state.initial_manifest()
     batch_state.reserve_sources(
         state,
@@ -110,11 +110,7 @@ def _reserved_state(base_sha: str, *, head: str = BATCH_HEAD, repair_commit: str
         base_sha=base_sha,
         sources=[{"number": 101, "head_sha": S1}, {"number": 102, "head_sha": S2}],
     )
-    if repair_commit is None:
-        batch_state.record_validation_attempt(state, BATCH_ID, "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=head)
-    else:
-        batch_state.record_validation_attempt(state, BATCH_ID, "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=OUTDATED_HEAD)
-        batch_state.record_repair(state, BATCH_ID, repair_commit=repair_commit, batch_head=head)
+    batch_state.record_validation_attempt(state, BATCH_ID, "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=head)
     batch_state.register_artefact(state, BATCH_PR, head_sha=head, batch_id=BATCH_ID)
     return state
 
@@ -343,12 +339,11 @@ def _setup_transferred(
     monkeypatch: pytest.MonkeyPatch,
     *,
     fake: FakeGh | None = None,
-    repair_commit: str | None = None,
 ) -> tuple[Path, FakeGh, dict[str, str]]:
     repo, _remote, base_sha = _repo_with_remote(tmp_path)
     head = _make_batch_branch(repo, base_sha=base_sha)
     actual_head = head
-    state = _reserved_state(base_sha, head=actual_head, repair_commit=repair_commit)
+    state = _reserved_state(base_sha, head=actual_head)
     _seed_state(repo, state)
     fake_gh = fake if fake is not None else _default_fake(head=actual_head)
     main_holder = {"sha": base_sha}
@@ -978,18 +973,18 @@ def test_promote_fails_closed_on_malformed_state(tmp_path: Path, monkeypatch: py
     assert not fake.status_posts
 
 
-def test_promote_fails_closed_on_parked_or_unknown_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_promote_fails_closed_on_uncertain_or_unknown_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, _remote, base_sha = _repo_with_remote(tmp_path)
     head = _make_batch_branch(repo, base_sha=base_sha)
     state = _reserved_state(base_sha, head=head)
     batch_state.record_authority_transfer(state, BATCH_ID, batch_head=head, transferred_at="2026-12-19T12:00:00Z")
-    batch_state.mark_parked(state, BATCH_ID, reason="inconclusive validation")
+    batch_state.reconcile_state(state, landed_commits={}, live_batch_ids=())
     _seed_state(repo, state)
     fake = _default_fake(head=head)
     _patch_env(monkeypatch, fake, main_holder={"sha": base_sha}, now="2026-12-19T12:40:00Z")
     with pytest.raises(batch_promotion.PromotionBlockedError) as excinfo:
         _promote(tmp_path, repo)
-    assert "parked" in str(excinfo.value)
+    assert "uncertain" in str(excinfo.value)
     assert not fake.merge_calls
 
 

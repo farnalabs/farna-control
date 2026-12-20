@@ -44,11 +44,11 @@ Feature: Conditional Transitions
     Then the run routes back to "fixup"
     And the run does not proceed to "publish"
 
-  Scenario: Conditional gate with eval-before-interrupt
-    Given pipeline "eval-gate-pipeline" has a HITL review at the edge from "generator" to "review"
-    And the gate has eval definition "quality-check" with threshold 0.7
+  Scenario: Conditional gate with check-before-interrupt
+    Given pipeline "check-gate-pipeline" has a HITL review at the edge from "generator" to "review"
+    And the gate has check definition "quality-check" with threshold 0.7
     When the node "generator" completes with score 0.45
-    Then the eval triggers the HITL review
+    Then the check triggers the HITL review
     And the run transitions to "awaiting_human"
 
   Scenario: Parallel branches
@@ -58,9 +58,9 @@ Feature: Conditional Transitions
     Then both "branch-a" and "branch-b" execute
     And the run completes only after both branches finish
 
-  Scenario: Conditional HITL review with eval threshold
+  Scenario: Conditional HITL review with check threshold
     Given pipeline "threshold-pipeline" has a HITL review at the edge from "codegen" to "deploy"
-    And the gate has eval definition "security-check" with threshold 0.9 operator "lt"
+    And the gate has check definition "security-check" with threshold 0.9 operator "lt"
     When the node "codegen" completes with score 0.95
-    Then the eval does not trigger the HITL review
+    Then the check does not trigger the HITL review
     And execution continues without interrupting

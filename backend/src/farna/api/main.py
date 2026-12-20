@@ -86,6 +86,7 @@ from farna.api.routes.api_keys import router as api_keys_router
 from farna.api.routes.assistant import router as assistant_router
 from farna.api.routes.audit import router as audit_router
 from farna.api.routes.auth import router as auth_router
+from farna.api.routes.checks import router as checks_router
 from farna.api.routes.compliance import router as compliance_router
 from farna.api.routes.composite_templates import router as composite_templates_router
 from farna.api.routes.connectors import router as connectors_router
@@ -100,7 +101,6 @@ from farna.api.routes.environment_profiles import router as environment_profiles
 from farna.api.routes.error_forwarder_config import router as error_forwarder_config_router
 from farna.api.routes.error_notification_rules import router as error_notification_rules_router
 from farna.api.routes.errors import router as errors_router
-from farna.api.routes.evals import router as evals_router
 from farna.api.routes.events import router as events_router
 from farna.api.routes.evidence import router as evidence_router
 from farna.api.routes.external_agents import router as external_agents_router
@@ -951,8 +951,19 @@ async def _seed_environment_profiles(settings: Settings) -> None:
 
 
 async def _init_checkpointer(conn_string: str, fernet_key: str, fernet_key_old: str = "") -> None:
-    """Ensure the langgraph.* checkpointer schema exists on startup."""
+    """Ensure the langgraph.* checkpointer schema exists on startup.
+
+    Fail-open at boot (a checkpointer problem must never stop the API from
+    starting) but NOT invisible: the outcome is published to the readiness
+    ``checkpointer`` sub-check via ``set_checkpointer_boot_state``, which
+    enriches the readiness detail. Readiness always probes the checkpointer
+    schema itself (other processes, such as the SAQ system worker, never run
+    this lifespan), so a failed or missing schema reports ``degraded`` from
+    that probe rather than only in the startup log.
+    """
     import uuid
+
+    from farna.api.routes.health import set_checkpointer_boot_state
 
     try:
         from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver
@@ -965,8 +976,14 @@ async def _init_checkpointer(conn_string: str, fernet_key: str, fernet_key_old: 
         ) as saver:
             await saver.setup()
             logger.info("startup.checkpointer_initialised")
-    except Exception:
+    except Exception as exc:
         logger.warning("startup.checkpointer_init_failed", exc_info=True)
+        set_checkpointer_boot_state(
+            "failed",
+            f"checkpointer initialisation failed at startup ({type(exc).__name__}); see startup.checkpointer_init_failed",
+        )
+    else:
+        set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
 
 
 async def _run_retention_loop(interval_seconds: int = 3600) -> None:
@@ -1585,7 +1602,7 @@ app.include_router(org_settings_router)
 app.include_router(product_analytics_router)
 app.include_router(registry_router)
 app.include_router(determination_router)
-app.include_router(evals_router)
+app.include_router(checks_router)
 app.include_router(external_agents_router)
 app.include_router(mcp_servers_router)
 app.include_router(admin_notifications_router)

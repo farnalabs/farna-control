@@ -50,6 +50,19 @@ def _gate(
     return g
 
 
+def _sqlite_bind(session: AsyncMock) -> None:
+    """Give the session mock a concrete bind dialect (unit tests run on SQLite).
+
+    ``AsyncSession.get_bind()`` is synchronous and the audit chain-head upsert
+    (FAR-3309) reads ``bind.dialect.name`` under the postgres/sqlite guard. A
+    bare AsyncMock returns an AsyncMock dialect name, which the guard rightly
+    rejects; model a real session bind instead.
+    """
+    bind = MagicMock()
+    bind.dialect.name = "sqlite"
+    session.get_bind = MagicMock(return_value=bind)
+
+
 def _begin_nested(session: AsyncMock) -> None:
     """Add begin_nested async context manager to a session mock."""
     begin_nested_cm = AsyncMock()
@@ -60,6 +73,7 @@ def _begin_nested(session: AsyncMock) -> None:
 
 def _session_get(return_value: Any = None) -> AsyncMock:
     session = AsyncMock()
+    _sqlite_bind(session)
     result = MagicMock()
     result.scalar_one_or_none.return_value = return_value
     scalars_result = MagicMock()
@@ -85,6 +99,7 @@ def _session_claim(
     session = AsyncMock()
     session.add = MagicMock()
     session.flush = AsyncMock()
+    _sqlite_bind(session)
     _begin_nested(session)
 
     pre_result = MagicMock()
@@ -130,6 +145,7 @@ def _session_decide(
     session = AsyncMock()
     session.add = MagicMock()
     session.flush = AsyncMock()
+    _sqlite_bind(session)
     _begin_nested(session)
 
     update_result = MagicMock()

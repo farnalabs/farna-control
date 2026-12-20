@@ -9,7 +9,7 @@ for the ticket:
   ``reconcile_graph_policy_gates`` with ``previous=current`` and
   ``new=snapshot`` nodes, so a gate a rollback reintroduces gets its row and a
   gate a rollback drops is soft-deleted;
-* the clone writer **STRIPS** declared blocks (evals/gates are not cloned) with
+* the clone writer **STRIPS** declared blocks (checks/gates are not cloned) with
   a loud, recorded warning — never a silent drop.
 
 The tests run the REAL CRUD functions against a real (in-memory SQLite) session
@@ -41,7 +41,7 @@ from farna.db.crud.pipeline import (
 from farna.db.crud.pipeline_snapshot_versioning import rollback_to_snapshot
 from farna.db.models.account import Account
 from farna.db.models.base import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -58,7 +58,7 @@ _TABLE_NAMES = {
     "pipeline_snapshots",
     "audit_events",
     "audit_chain_heads",
-    "evals",
+    "checks",
     "policy_gates",
     # FAR-1593: the clone seeds the org's applied guardrail config in the
     # caller's transaction, which reads organisations.guardrail_pins_json — the
@@ -70,7 +70,7 @@ _TABLE_NAMES = {
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-00000000000a")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000f1")
-_EVAL_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440001")
+_CHECK_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440001")
 
 _NODE_A = "00000000-0000-0000-0000-0000000000a1"
 _NODE_B = "00000000-0000-0000-0000-0000000000a2"
@@ -116,9 +116,9 @@ def _plain_node(node_id: str) -> dict[str, Any]:
     return {"id": node_id, "node_type": "agent", "position": {"x": 0, "y": 0}, "label": node_id[-2:]}
 
 
-def _gate_node(node_id: str = _NODE_A, eval_id: str = str(_EVAL_ID), action: str = "block") -> dict[str, Any]:
+def _gate_node(node_id: str = _NODE_A, check_id: str = str(_CHECK_ID), action: str = "block") -> dict[str, Any]:
     node = _plain_node(node_id)
-    node["policy_gate"] = {"eval_id": eval_id, "action": action}
+    node["policy_gate"] = {"check_id": check_id, "action": action}
     return node
 
 
@@ -172,25 +172,25 @@ def _clone_source_snapshot_row(nodes: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-async def _seed_eval(
+async def _seed_check(
     session: AsyncSession,
     *,
     node_id: str = _NODE_A,
-    eval_id: uuid.UUID = _EVAL_ID,
-) -> Eval:
-    eval_row = Eval(
-        id=eval_id,
+    check_id: uuid.UUID = _CHECK_ID,
+) -> Check:
+    check_row = Check(
+        id=check_id,
         organisation_id=_ORG_ID,
         pipeline_id=_PIPELINE_ID,
         node_id=uuid.UUID(node_id),
         account_id=_ACCOUNT_ID,
-        eval_type="model_judge",
+        check_type="model_judge",
         config_json={},
         version=1,
     )
-    session.add(eval_row)
+    session.add(check_row)
     await session.flush()
-    return eval_row
+    return check_row
 
 
 async def _live_gates(session: AsyncSession) -> list[PolicyGate]:
@@ -212,7 +212,7 @@ class TestStripDeclaredPolicyGates:
 
         assert "policy_gate" not in stripped[0]
         assert stripped[1] is nodes[1]
-        assert dropped == [f"node {_NODE_A} (eval {_EVAL_ID})"]
+        assert dropped == [f"node {_NODE_A} (check {_CHECK_ID})"]
 
     def test_never_mutates_the_caller_nodes(self) -> None:
         original = _gate_node(_NODE_A)
@@ -236,7 +236,7 @@ class TestStripDeclaredPolicyGates:
 
         assert stripped[0] is None
         assert stripped[1] == "not-a-dict"
-        assert dropped == [f"node {_NODE_A} (eval {_EVAL_ID})"]
+        assert dropped == [f"node {_NODE_A} (check {_CHECK_ID})"]
 
     def test_none_list_yields_empty(self) -> None:
         stripped, dropped = strip_declared_policy_gates(None)
@@ -249,7 +249,7 @@ class TestStripDeclaredPolicyGates:
         stripped, dropped = strip_declared_policy_gates([node])
 
         assert "policy_gate" not in stripped[0]
-        assert dropped == [f"node {_NODE_A} (eval None)"]
+        assert dropped == [f"node {_NODE_A} (check None)"]
 
 
 class TestCloneStripsDeclaredPolicyGates:
@@ -421,7 +421,7 @@ class TestRollbackReconcilesDeclaredPolicyGates:
         await session.flush()
 
     async def test_rollback_reintroducing_a_gate_creates_its_row(self, session: AsyncSession) -> None:
-        await _seed_eval(session)
+        await _seed_check(session)
         snapshot = await self._seed_rollback_scene(
             session,
             live_nodes=[_plain_node(_NODE_A)],
@@ -432,16 +432,16 @@ class TestRollbackReconcilesDeclaredPolicyGates:
 
         live = await _live_gates(session)
         assert len(live) == 1
-        assert live[0].eval_id == _EVAL_ID
+        assert live[0].check_id == _CHECK_ID
         assert live[0].action == "block"
         assert live[0].deleted_at is None
 
     async def test_rollback_dropping_a_gate_soft_deletes_its_row(self, session: AsyncSession) -> None:
-        await _seed_eval(session)
+        await _seed_check(session)
         session.add(
             PolicyGate(
                 organisation_id=_ORG_ID,
-                eval_id=_EVAL_ID,
+                check_id=_CHECK_ID,
                 node_id=uuid.UUID(_NODE_A),
                 action="block",
                 version=1,

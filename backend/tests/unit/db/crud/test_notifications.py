@@ -597,7 +597,7 @@ class TestLinkedRunState:
         run_id = uuid.uuid4()
         assert linked_run_id(None) is None
         assert linked_run_id("") is None
-        assert linked_run_id("/evals") is None
+        assert linked_run_id("/checks") is None
         assert linked_run_id("/feedback/inbox") is None
         # The mapper's missing-payload fallback must never resolve to a run.
         assert linked_run_id("/runs/[unknown]") is None
@@ -609,7 +609,7 @@ class TestLinkedRunState:
         from farna.db.crud.notifications import get_linked_run_states
 
         notification = _make_notification()
-        notification.action_url = "/evals"
+        notification.action_url = "/checks"
 
         states = await get_linked_run_states(mock_session, org_id=_ORG_ID, notifications=[notification])
 

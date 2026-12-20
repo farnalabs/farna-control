@@ -53,14 +53,15 @@ from farna.db.crud.run import (
     read_ci_failure_coalesce_key,
 )
 from farna.db.models.base import Base
+from farna.db.models.check import Check
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 from farna.db.models.variant_group import VariantGroup
@@ -598,9 +599,10 @@ class TestCiFailureInflightSuppression:
                 EnvironmentProfile.__table__,
                 Journey.__table__,
                 VariantGroup.__table__,
-                Eval.__table__,
+                Check.__table__,
                 SystemConfig.__table__,
                 ObservationCapture.__table__,
+                RunBindingSnapshot.__table__,
             ]
             await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
             await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")

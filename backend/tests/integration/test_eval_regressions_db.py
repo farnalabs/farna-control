@@ -1,6 +1,6 @@
 """FAR-2861: the regression query must execute on Postgres with no pipeline filter.
 
-``GET /api/v1/admin/evals/regressions`` without ``?pipeline_id=`` used to bind
+``GET /api/v1/admin/checks/regressions`` without ``?pipeline_id=`` used to bind
 ``pipeline_id=None`` into a raw ``(:pipeline_id IS NULL OR r.pipeline_id =
 :pipeline_id)`` predicate. asyncpg cannot infer that parameter's type
 (``AmbiguousParameterError``, SQLSTATE 42P18), SQLAlchemy maps it to
@@ -21,7 +21,7 @@ import uuid
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.eval_engine.regression import detect_regressions
+from farna.core.check_engine.regression import detect_regressions
 
 pytestmark = pytest.mark.integration
 
