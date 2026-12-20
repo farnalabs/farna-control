@@ -28,6 +28,7 @@ from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, St
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, UUID_DEFAULT_SQL, Base
+from farna.provenance_classes import ProvenanceClass
 
 SOURCE_KIND_VALUES: tuple[str, ...] = (
     "in_harness_hook",
@@ -35,7 +36,7 @@ SOURCE_KIND_VALUES: tuple[str, ...] = (
 )
 
 _SOURCE_KIND_CHECK = "source_kind IN (" + ", ".join(f"'{value}'" for value in SOURCE_KIND_VALUES) + ")"
-_REPORTED_CLASS = "reported"
+_REPORTED_CLASS = ProvenanceClass.REPORTED.value
 _DETECTION_ONLY_LABEL = "detection-only"
 
 
