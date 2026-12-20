@@ -63,7 +63,7 @@ from urllib.parse import unquote, urlparse, urlunparse
 
 import asyncpg  # asyncpg does not publish a py.typed marker
 
-from farna.db.url_utils import OWNER_ROLE, SYSTEM_ROLE
+from farna.db.url_utils import LEGACY_OWNER_ROLE, OWNER_ROLE, SYSTEM_ROLE
 
 _log = logging.getLogger(__name__)
 
@@ -80,6 +80,17 @@ _SYSTEM_ROLE = SYSTEM_ROLE
 # Listed here because the db layer cannot import the saver in core; a unit test
 # pins this list to the saver's CREATE TABLE statements.
 _CHECKPOINTER_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes", "checkpoint_migrations")
+
+# Runtime roles from earlier deployments that may still own the checkpointer
+# tables. Ownership repair is deliberately limited to these names plus the
+# current admin connection role; no arbitrary owner is ever transferred.
+#   * "app_" + the retired bundle owner role: production was found with the
+#     checkpointer tables owned by this role. Boot as farna_control_app then
+#     failed on the saver's ``ALTER TABLE checkpoint_blobs ALTER COLUMN blob
+#     DROP NOT NULL`` with InsufficientPrivilege until ownership was repaired.
+#   * the retired bundle owner role + "_app": the pre-rebrand runtime role
+#     referenced by the repo's migration environment and legacy repair tooling.
+_LEGACY_RUNTIME_OWNERS = (f"app_{LEGACY_OWNER_ROLE}", f"{LEGACY_OWNER_ROLE}_app")
 
 # FAR-1200: serialise concurrent first-boot bootstraps (multi-replica deploys).
 # Dedicated (int4, int4) advisory-lock key — distinct from the migration lock
@@ -276,21 +287,28 @@ async def _apply_accounts_allow_list(conn: asyncpg.Connection, app_user: str) ->
 async def _return_checkpointer_tables_to_app_role(conn: asyncpg.Connection, app_user: str) -> None:
     """Give the runtime-created checkpointer tables back to the app role.
 
-    The app role creates and therefore owns these tables, and the saver's
-    ``setup()`` runs ``ALTER TABLE`` / ``CREATE INDEX`` on them at every boot,
-    which only an owner may do. A restore replays a ``--no-owner`` dump over the
-    admin connection, leaving them owned by the admin role: ``setup()`` then
-    fails with ``must be owner of table checkpoint_blobs`` and no later schema
-    change to them is ever applied.
+    The saver's ``setup()`` runs ``ALTER TABLE`` / ``CREATE INDEX`` on these
+    tables at every boot. PostgreSQL allows those statements only to the table
+    owner, and the runtime app role is a non-superuser, so the app role must
+    own the tables: otherwise boot fails with ``must be owner of table
+    checkpoint_blobs`` and no later schema change to them is ever applied.
 
-    Only tables owned by THIS connection's role are transferred (what a restore
-    leaves behind), and no other table is touched.
+    Two ownership states are repaired:
+      * a restore replays a ``--no-owner`` dump over the admin connection,
+        leaving the tables owned by THIS connection's role;
+      * older deployments left them owned by a recognised legacy runtime owner
+        (see ``_LEGACY_RUNTIME_OWNERS``).
+
+    Only the four known checkpointer tables are considered, and only when the
+    owner is the current admin connection role or a recognised legacy runtime
+    owner; any other owner (and every unrelated table) is left untouched.
     """
     _validate_identifier(app_user)
     rows = await conn.fetch(
-        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = ANY($1::text[]) AND tableowner = current_user AND tableowner <> $2",
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = ANY($1::text[]) AND tableowner <> $2 AND (tableowner = current_user OR tableowner::text = ANY($3::text[]))",
         list(_CHECKPOINTER_TABLES),
         app_user,
+        list(_LEGACY_RUNTIME_OWNERS),
     )
     for row in rows:
         table = row["tablename"]
@@ -636,7 +654,8 @@ async def _apply_role_ddl(
     # nosemgrep: raw-sql-fstring (role names validated via _validate_identifier / module constants)
     await conn.execute(f'ALTER DEFAULT PRIVILEGES FOR ROLE "{app_user}" IN SCHEMA public GRANT USAGE ON SEQUENCES TO "{sys_user}"')
 
-    # A restored database leaves the checkpointer tables owned by the admin role.
+    # A restored database leaves the checkpointer tables owned by the admin
+    # role; older deployments may have left them owned by a legacy runtime role.
     await _return_checkpointer_tables_to_app_role(conn, app_user)
 
     # Re-apply the accounts UPDATE allow-list (active from deliverable A).

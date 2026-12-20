@@ -40,7 +40,7 @@ import selectors
 import threading
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -51,7 +51,12 @@ import pytest
 from cryptography.fernet import Fernet
 
 from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver
-from farna.db.bootstrap_role import bootstrap_roles
+from farna.db.bootstrap_role import (
+    _CHECKPOINTER_TABLES,
+    _LEGACY_RUNTIME_OWNERS,
+    _validate_identifier,
+    bootstrap_roles,
+)
 from tests.integration.conftest import _with_credentials
 
 pytestmark = [pytest.mark.integration]
@@ -144,6 +149,19 @@ def _create_checkpoint_tables_as_the_app_role(app_url: str) -> None:
             await saver.setup()
 
     _run_saver(_setup())
+
+
+async def _create_checkpoint_tables_as_the_admin_role(admin: asyncpg.Connection) -> None:
+    """Replay the saver schema as the admin role (what a ``--no-owner`` restore leaves)."""
+    for statement in ModuloPostgresSaver.MIGRATIONS:
+        await admin.execute(statement)
+
+
+async def _ensure_nologin_role(admin: asyncpg.Connection, role: str) -> None:
+    """Create a throwaway NOLOGIN owner role, tolerating a concurrent xdist worker."""
+    _validate_identifier(role)
+    with suppress(asyncpg.exceptions.DuplicateObjectError):
+        await admin.execute(f'CREATE ROLE "{role}" NOLOGIN')
 
 
 async def _relation_owner(admin: asyncpg.Connection, table: str) -> str:
@@ -294,8 +312,7 @@ async def test_restored_checkpoint_tables_are_handed_back_to_the_app_role(
             await bootstrap_roles(probe.admin_url, probe.app_url)
 
             # What the replay leaves behind: the same tables, created by admin.
-            for statement in ModuloPostgresSaver.MIGRATIONS:
-                await admin.execute(statement)
+            await _create_checkpoint_tables_as_the_admin_role(admin)
             with pytest.raises(psycopg.errors.InsufficientPrivilege, match="must be owner of table"):
                 _create_checkpoint_tables_as_the_app_role(_psycopg_url(probe.app_url))
 
@@ -304,5 +321,69 @@ async def test_restored_checkpoint_tables_are_handed_back_to_the_app_role(
 
             _create_checkpoint_tables_as_the_app_role(_psycopg_url(probe.app_url))
             await _assert_non_owner_system_role_can_use_the_tables(admin, probe.system_url, organisation_id)
+        finally:
+            await admin.close()
+
+
+@pytest.mark.parametrize("legacy_owner", _LEGACY_RUNTIME_OWNERS)
+async def test_legacy_owned_checkpoint_tables_are_repaired_by_bootstrap(
+    migrated_db_url: str,
+    organisation_id: uuid.UUID,
+    legacy_owner: str,
+) -> None:
+    """LEGACY OWNER: a recognised legacy runtime owner is repaired by bootstrap.
+
+    Production booted as ``farna_control_app`` and failed on
+    ``ALTER TABLE checkpoint_blobs ALTER COLUMN blob DROP NOT NULL`` with
+    ``InsufficientPrivilege`` because the checkpointer tables were owned by a
+    legacy runtime role. Bootstrap must transfer those four tables to the app
+    role so the saver's ``setup()`` DDL succeeds.
+    """
+    async with _probe_database(migrated_db_url) as probe:
+        admin = await asyncpg.connect(_asyncpg_dsn(probe.admin_url))
+        try:
+            await _ensure_nologin_role(admin, legacy_owner)
+            await bootstrap_roles(probe.admin_url, probe.app_url)
+            await _create_checkpoint_tables_as_the_admin_role(admin)
+            for table in _CHECKPOINTER_TABLES:
+                await admin.execute(f'ALTER TABLE public."{table}" OWNER TO "{legacy_owner}"')
+                assert await _relation_owner(admin, table) == legacy_owner
+
+            # Before repair the app role cannot run the saver's ALTER TABLE.
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="must be owner of table"):
+                _create_checkpoint_tables_as_the_app_role(_psycopg_url(probe.app_url))
+
+            await bootstrap_roles(probe.admin_url, probe.app_url)
+
+            for table in _CHECKPOINTER_TABLES:
+                assert await _relation_owner(admin, table) == "farna_control_app"
+            # The app role can now run the ALTER TABLE the saver's setup() needs.
+            _create_checkpoint_tables_as_the_app_role(_psycopg_url(probe.app_url))
+            await _assert_non_owner_system_role_can_use_the_tables(admin, probe.system_url, organisation_id)
+        finally:
+            await admin.close()
+
+
+async def test_an_arbitrary_checkpointer_owner_is_left_untouched(
+    migrated_db_url: str,
+) -> None:
+    """An owner outside the admin role and recognised legacy owners is not transferred."""
+    arbitrary_owner = f"far3487_arbitrary_{uuid.uuid4().hex[:8]}"
+    async with _probe_database(migrated_db_url) as probe:
+        admin = await asyncpg.connect(_asyncpg_dsn(probe.admin_url))
+        try:
+            await _ensure_nologin_role(admin, arbitrary_owner)
+            await bootstrap_roles(probe.admin_url, probe.app_url)
+            await _create_checkpoint_tables_as_the_admin_role(admin)
+            for table in _CHECKPOINTER_TABLES:
+                await admin.execute(f'ALTER TABLE public."{table}" OWNER TO "{arbitrary_owner}"')
+
+            await bootstrap_roles(probe.admin_url, probe.app_url)
+
+            for table in _CHECKPOINTER_TABLES:
+                assert await _relation_owner(admin, table) == arbitrary_owner
+            # Ownership was not transferred, so the app role is still refused.
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match="must be owner of table"):
+                _create_checkpoint_tables_as_the_app_role(_psycopg_url(probe.app_url))
         finally:
             await admin.close()

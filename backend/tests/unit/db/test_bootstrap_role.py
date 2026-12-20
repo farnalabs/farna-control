@@ -19,6 +19,8 @@ import asyncpg
 import pytest
 
 from farna.db.bootstrap_role import (
+    _CHECKPOINTER_TABLES,
+    _LEGACY_RUNTIME_OWNERS,
     _MIGRATE_ROLE,
     _SYSTEM_ROLE,
     ACCOUNTS_WRITABLE_COLUMNS,
@@ -42,7 +44,7 @@ from farna.db.bootstrap_role import (
     bootstrap_roles,
     main,
 )
-from farna.db.url_utils import OWNER_ROLE
+from farna.db.url_utils import LEGACY_OWNER_ROLE, OWNER_ROLE
 
 _NOLOGIN_ROLE: str = "role_nologin_example"
 
@@ -74,6 +76,8 @@ class _FakeConn:
       * ``function_exists``       — bool: deactivate_break_glass present
       * ``lock_available``        — bool: pg_try_advisory_lock result (FAR-1200)
       * ``sql_hook``              — callable[str]: called for every executed statement
+      * ``table_owners``          — dict[str, str]: public table -> owning role
+      * ``current_user``          — str: this connection's role name
     """
 
     def __init__(self, **options: Any) -> None:
@@ -89,7 +93,9 @@ class _FakeConn:
         self.function_exists: bool = options.get("function_exists", True)
         self.lock_available: bool = options.get("lock_available", True)
         self.sql_hook: Any = options.get("sql_hook")
-        self.admin_owned_tables: list[str] = options.get("admin_owned_tables", [])
+        self.table_owners: dict[str, str] = dict(options.get("table_owners", {}))
+        self.current_user: str = options.get("current_user", "admin")
+        self.pg_tables_queries: list[tuple[str, tuple[Any, ...]]] = []
         self.executed: list[str] = []
         self.closed = False
 
@@ -132,7 +138,9 @@ class _FakeConn:
         if "from information_schema.role_table_grants" in lowered:
             return [{"grantee": g} for g in self.table_update_grantees]
         if "from pg_tables" in lowered:
-            return [{"tablename": t} for t in self.admin_owned_tables if t in args[0]]
+            self.pg_tables_queries.append((query, args))
+            tables, app_user, legacy_owners = args[0], args[1], args[2]
+            return [{"tablename": table} for table, owner in self.table_owners.items() if table in tables and owner != app_user and (owner == self.current_user or owner in legacy_owners)]
         if "from pg_auth_members" in lowered:
             return [{"rolname": r} for r in self.privileged_memberships]
         return []
@@ -1163,10 +1171,16 @@ class TestMain:
 
 
 class TestReturnCheckpointerTablesToAppRole:
-    """A restore leaves the runtime checkpointer tables owned by the admin role."""
+    """Repair restores (admin-owned) and recognised legacy-owned checkpointer tables."""
+
+    def test_legacy_runtime_owners_are_exactly_the_two_documented_roles(self) -> None:
+        assert set(_LEGACY_RUNTIME_OWNERS) == {f"app_{LEGACY_OWNER_ROLE}", f"{LEGACY_OWNER_ROLE}_app"}
 
     async def test_admin_owned_tables_are_transferred(self) -> None:
-        conn = _FakeConn(admin_owned_tables=["checkpoints", "checkpoint_blobs"])
+        conn = _FakeConn(
+            current_user="admin",
+            table_owners={"checkpoints": "admin", "checkpoint_blobs": "admin"},
+        )
 
         await _return_checkpointer_tables_to_app_role(conn, "farna_control_app")
 
@@ -1176,6 +1190,33 @@ class TestReturnCheckpointerTablesToAppRole:
             'ALTER TABLE public."checkpoint_blobs" OWNER TO "farna_control_app"',
         ]
 
+    @pytest.mark.parametrize("legacy_owner", _LEGACY_RUNTIME_OWNERS)
+    async def test_legacy_owned_tables_are_transferred(self, legacy_owner: str) -> None:
+        conn = _FakeConn(
+            current_user="admin",
+            table_owners=dict.fromkeys(_CHECKPOINTER_TABLES, legacy_owner),
+        )
+
+        await _return_checkpointer_tables_to_app_role(conn, "farna_control_app")
+
+        altered = [q for q in conn.executed if q.startswith("ALTER TABLE")]
+        assert altered == [f'ALTER TABLE public."{table}" OWNER TO "farna_control_app"' for table in _CHECKPOINTER_TABLES]
+        query, args = conn.pg_tables_queries[-1]
+        assert "pg_tables" in query
+        assert "tableowner = current_user" in query
+        assert "tableowner::text = ANY($3::text[])" in query
+        assert args == (list(_CHECKPOINTER_TABLES), "farna_control_app", list(_LEGACY_RUNTIME_OWNERS))
+
+    async def test_arbitrary_owner_is_left_untouched(self) -> None:
+        conn = _FakeConn(
+            current_user="admin",
+            table_owners={"checkpoints": "some_other_role", "checkpoint_blobs": "some_other_role"},
+        )
+
+        await _return_checkpointer_tables_to_app_role(conn, "farna_control_app")
+
+        assert not [q for q in conn.executed if q.startswith("ALTER TABLE")]
+
     async def test_nothing_is_altered_when_no_table_needs_it(self) -> None:
         conn = _FakeConn()
 
@@ -1184,7 +1225,7 @@ class TestReturnCheckpointerTablesToAppRole:
         assert not [q for q in conn.executed if q.startswith("ALTER TABLE")]
 
     async def test_hostile_role_name_is_refused_before_any_query(self) -> None:
-        conn = _FakeConn(admin_owned_tables=["checkpoints"])
+        conn = _FakeConn(table_owners={"checkpoints": "admin"})
 
         with pytest.raises(ValueError, match="identifier"):
             await _return_checkpointer_tables_to_app_role(conn, 'app"; DROP TABLE accounts; --')
