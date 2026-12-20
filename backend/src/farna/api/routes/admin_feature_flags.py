@@ -580,9 +580,12 @@ async def list_feature_flags(
             "flags": [
                 {
                     "name": f.name,
+                    "display_name": f.display_name,
                     "description": f.description,
                     "tier": f.tier,
                     "currently_active": resolve_flag_for_flag(f, org_overrides.get(f.name)).active,
+                    "category": f.category,
+                    "non_configurable_reason": f.non_configurable_reason,
                     "depends_on": f.depends_on,
                 }
                 for f in registry.list_flags()
@@ -591,8 +594,11 @@ async def list_feature_flags(
             "would_activate": [
                 {
                     "name": f.name,
+                    "display_name": f.display_name,
                     "description": f.description,
                     "tier": f.tier,
+                    "category": f.category,
+                    "non_configurable_reason": f.non_configurable_reason,
                     "depends_on": f.depends_on,
                 }
                 for f in registry.tier_gap_flags()
@@ -847,9 +853,12 @@ async def get_feature_flag(
         currently_active = resolve_flag_for_flag(flag, org_override).active
         return {
             "name": flag.name,
+            "display_name": flag.display_name,
             "description": flag.description,
             "tier": flag.tier,
             "currently_active": currently_active,
+            "category": flag.category,
+            "non_configurable_reason": flag.non_configurable_reason,
             "depends_on": flag.depends_on,
         }
     except HTTPException:
@@ -964,9 +973,12 @@ async def toggle_feature_flag(
         )
         return {
             "name": flag.name,
+            "display_name": flag.display_name,
             "description": flag.description,
             "tier": flag.tier,
             "currently_active": resolve_flag_for_flag(flag, enabled_bool).active,
+            "category": flag.category,
+            "non_configurable_reason": flag.non_configurable_reason,
             "depends_on": flag.depends_on,
             "overridden": True,
             "position": position,
