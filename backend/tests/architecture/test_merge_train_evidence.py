@@ -317,8 +317,8 @@ def test_admit_and_build_fingerprint_environments_are_identical() -> None:
         violations.append("  merge-queue.yml/build: no fingerprint step")
     else:
         fp_run = str(fingerprint.get("run") or "")
-        if "python3 .github/scripts/merge_train_fingerprint.py compute" not in fp_run:
-            violations.append("  merge-queue.yml/build: fingerprint step does not run with the shared python3 interpreter")
+        if 'python3 "$TRUSTED_SCRIPTS_ROOT"/.github/scripts/merge_train_fingerprint.py compute' not in fp_run:
+            violations.append("  merge-queue.yml/build: fingerprint step does not run with the shared python3 interpreter from the trusted main script capture")
         if "--env" in fp_run:
             violations.append("  merge-queue.yml/build: fingerprint overrides the shared observed environment with --env")
         if build_uv and build_steps.index(build_uv[0]) > build_steps.index(fingerprint):
