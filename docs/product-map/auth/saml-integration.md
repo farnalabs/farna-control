@@ -72,8 +72,8 @@ signature verification, wired into the SSO ACS flow (`feat-sso`).
 
 - 2026-12-20: **Improve Architecture product-map walk**: wrote the missing proof
   for the signed-vs-unsigned fail-closed behaviour (`saml-integration-05`) - a
-  new `test_unsigned_response_rejected` unit test drives the real
-  `ModuloSamlAuth.process_response` with a real IdP certificate in the metadata
+  new `test_unsigned_response_rejected` unit test drives the real SAML
+  handler's `process_response` with a real IdP certificate in the metadata
   and NO signature stub, asserting python3-saml's real signature validation
   refuses the unsigned response with `SamlAuthError` (the same meeting the
   stubbed-signature path accepts). The entry is now fully bound and its derived

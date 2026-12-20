@@ -269,8 +269,12 @@ class TestModuloSamlAuthAudienceEnforcement:
     ENTITY_A = "urn:modulo:sp:org-a:provider-1"
     ENTITY_B = "urn:modulo:sp:org-b:provider-2"
 
-    def _handler(self, entity_id: str) -> ModuloSamlAuth:
-        return ModuloSamlAuth(entity_id=entity_id, acs_url="http://localhost", idp_metadata_xml=self.IDP_METADATA)
+    def _handler(self, entity_id: str, idp_metadata_xml: str | None = None) -> ModuloSamlAuth:
+        return ModuloSamlAuth(
+            entity_id=entity_id,
+            acs_url="http://localhost",
+            idp_metadata_xml=idp_metadata_xml or self.IDP_METADATA,
+        )
 
     def _process(self, handler: ModuloSamlAuth, xml: etree._Element) -> dict[str, Any]:
         b64 = _to_b64(xml)
@@ -324,11 +328,7 @@ class TestModuloSamlAuthAudienceEnforcement:
             "  </md:IDPSSODescriptor>"
             "</md:EntityDescriptor>"
         )
-        handler = ModuloSamlAuth(
-            entity_id=self.ENTITY_A,
-            acs_url="http://localhost",
-            idp_metadata_xml=metadata_with_cert,
-        )
+        handler = self._handler(self.ENTITY_A, idp_metadata_xml=metadata_with_cert)
         xml = _build_saml_response(audience=self.ENTITY_A, add_audience_restriction=True)
         with pytest.raises(SamlAuthError, match="SAML response validation failed"):
             handler.process_response(_to_b64(xml))
