@@ -58,14 +58,19 @@ DEFAULT_STATIC_TOOL_TIMEOUT = 60
 DEFAULT_TEST_STYLE_TIMEOUT = 180
 
 BACKEND_SRC_PREFIX = "backend/src/"
+BACKEND_API_PREFIX = "backend/src/farna/api/"
 FRONTEND_SRC_PREFIX = "frontend/src/"
+FRONTEND_E2E_PREFIX = "frontend/tests/e2e/"
 BACKEND_TESTS_PREFIX = "backend/tests/"
+GITHUB_WORKFLOWS_PREFIX = ".github/workflows/"
 PRODUCT_PREFIXES = (BACKEND_SRC_PREFIX, FRONTEND_SRC_PREFIX)
 MIGRATIONS_PREFIX = "backend/src/farna/db/migrations/versions/"
 SCHEMA_TS = "frontend/src/lib/api/schema.ts"
 MANIFEST = "frontend/src/manifest.yaml"
 LOCALE_FILE = "frontend/src/locales/en-US.js"
 NAV_TS = "frontend/src/config/navigation.ts"
+_YAML_SUFFIXES = (".yml", ".yaml")
+E2E_ROUTE_METHODS_SCRIPT = "scripts/run_check_e2e_route_methods.py"
 
 #: Vitest owns specs under frontend/src (``vitest run src``); Playwright owns
 #: frontend/tests/e2e.  The vitest spec suffixes mirror the repo's actual specs.
@@ -424,7 +429,7 @@ def _is_vitest_spec(path: str) -> bool:
 
 def _is_e2e_spec(path: str) -> bool:
     """True for a Playwright spec under frontend/tests/e2e."""
-    return path.startswith("frontend/tests/e2e/") and path.endswith(_FRONTEND_SPEC_SUFFIXES)
+    return path.startswith(FRONTEND_E2E_PREFIX) and path.endswith(_FRONTEND_SPEC_SUFFIXES)
 
 
 def _spec_base_name(path: str) -> str:
@@ -591,7 +596,7 @@ def _related_tests_for_changed(repo: Path, changed: list[str]) -> set[str]:
             selected.add("backend/tests/unit/scripts/test_run_check_migration_heads.py")
         if rel == MANIFEST:
             selected.add("backend/tests/architecture/test_product_map_consistency.py")
-        if rel.startswith(".github/workflows/"):
+        if rel.startswith(GITHUB_WORKFLOWS_PREFIX):
             selected.update(_tests_mentioning_name(repo, Path(rel).name))
             selected.add("backend/tests/unit/scripts/test_ci_workflow_contract.py")
         if rel == LOCALE_FILE:
@@ -921,7 +926,7 @@ def check_metadata(report: Report, changed: list[str], pr_body: str | None) -> N
 
 
 def check_generated_schema(report: Report, changed: list[str]) -> None:
-    api_changed = [path for path in changed if path.startswith("backend/src/farna/api/") and path.endswith(".py")]
+    api_changed = [path for path in changed if path.startswith(BACKEND_API_PREFIX) and path.endswith(".py")]
     if not api_changed:
         report.check("generated-schema", "pass", "no backend API source changed")
         return
@@ -1685,7 +1690,7 @@ def _workflow_file_problems(repo: Path, rel: str, yaml_module: ModuleType) -> li
 
 def check_workflow_contracts(repo: Path, changed: list[str], report: Report) -> None:
     """Check changed workflows parse and reference scripts that exist."""
-    workflows = [path for path in changed if path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))]
+    workflows = [path for path in changed if path.startswith(GITHUB_WORKFLOWS_PREFIX) and path.endswith(_YAML_SUFFIXES)]
     if not workflows:
         report.check("workflow", "pass", "no workflow changed")
         return
@@ -1827,7 +1832,26 @@ def _frontend_graph_sources(changed: list[str]) -> list[str]:
 
 
 def _changed_workflows(changed: list[str]) -> list[str]:
-    return [path for path in changed if path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))]
+    return [path for path in changed if path.startswith(GITHUB_WORKFLOWS_PREFIX) and path.endswith(_YAML_SUFFIXES)]
+
+
+def _check_e2e_route_methods(repo: Path, changed: list[str], report: Report, nav_note: str) -> None:
+    e2e_trigger_files = frozenset({E2E_ROUTE_METHODS_SCRIPT, ".github/workflows/ci.yml"})
+    e2e_prefixes = (FRONTEND_E2E_PREFIX, BACKEND_API_PREFIX)
+    e2e_trigger = any(path.startswith(e2e_prefixes) or path in e2e_trigger_files for path in changed)
+    if e2e_trigger:
+        status, detail = _run_repo_script(repo, E2E_ROUTE_METHODS_SCRIPT, [], timeout=DEFAULT_STATIC_TOOL_TIMEOUT, cwd=repo / "backend")
+        _record_static_script_result(
+            report,
+            "e2e-route-methods",
+            E2E_ROUTE_METHODS_SCRIPT,
+            status,
+            detail,
+            [path for path in changed if path.startswith(e2e_prefixes)],
+            "Run python scripts/run_check_e2e_route_methods.py from backend/ and align the E2E methods with the live API routes.",
+        )
+    else:
+        report.check("e2e-route-methods", "skipped", nav_note, reason=nav_note)
 
 
 def check_architecture_contracts(repo: Path, changed: list[str], report: Report) -> None:
@@ -1869,28 +1893,14 @@ def check_architecture_contracts(repo: Path, changed: list[str], report: Report)
     else:
         report.check("ticket-id-comments", "skipped", nav_note, reason=nav_note)
 
-    semgrep_rules = [path for path in changed if path.startswith(".semgrep/") and path.endswith((".yml", ".yaml"))]
+    semgrep_rules = [path for path in changed if path.startswith(".semgrep/") and path.endswith(_YAML_SUFFIXES)]
     if semgrep_rules:
         status, detail = _run_repo_script(repo, "scripts/run_validate_semgrep_rules.py", [], timeout=DEFAULT_STATIC_TOOL_TIMEOUT)
         _record_static_script_result(report, "semgrep-rules", "scripts/run_validate_semgrep_rules.py", status, detail, semgrep_rules, "Run python scripts/run_validate_semgrep_rules.py and fix the rule-file shape (no BOM, top-level rules:).")
     else:
         report.check("semgrep-rules", "skipped", nav_note, reason=nav_note)
 
-    e2e_trigger_files = frozenset({"scripts/run_check_e2e_route_methods.py", ".github/workflows/ci.yml"})
-    e2e_trigger = any(path.startswith(("frontend/tests/e2e/", "backend/src/farna/api/")) or path in e2e_trigger_files for path in changed)
-    if e2e_trigger:
-        status, detail = _run_repo_script(repo, "scripts/run_check_e2e_route_methods.py", [], timeout=DEFAULT_STATIC_TOOL_TIMEOUT, cwd=repo / "backend")
-        _record_static_script_result(
-            report,
-            "e2e-route-methods",
-            "scripts/run_check_e2e_route_methods.py",
-            status,
-            detail,
-            [path for path in changed if path.startswith(("frontend/tests/e2e/", "backend/src/farna/api/"))],
-            "Run python scripts/run_check_e2e_route_methods.py from backend/ and align the E2E methods with the live API routes.",
-        )
-    else:
-        report.check("e2e-route-methods", "skipped", nav_note, reason=nav_note)
+    _check_e2e_route_methods(repo, changed, report, nav_note)
 
 
 def check_test_style(repo: Path, changed: list[str], base: str, report: Report) -> None:
