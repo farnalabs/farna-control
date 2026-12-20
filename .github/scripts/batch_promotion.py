@@ -1148,7 +1148,7 @@ def transfer_authority(
 
     def operation(state: dict[str, Any]) -> dict[str, Any]:
         return cast(
-            "dict[str, Any]",
+            dict[str, Any],
             batch_state.record_authority_transfer(state, batch_id, batch_head=batch_head, transferred_at=transferred_at),
         )
 
@@ -1187,7 +1187,7 @@ def _record_late_events(
         return {}, ""
 
     def operation(state: dict[str, Any]) -> dict[str, Any]:
-        return cast("dict[str, Any]", batch_state.record_late_events(state, batch_id, list(events)))
+        return cast(dict[str, Any], batch_state.record_late_events(state, batch_id, list(events)))
 
     manifest, _result, new_ref = _apply_transition(
         state_path=state_path,
@@ -1278,7 +1278,7 @@ def _record_batch_approval(
 ) -> str:
     def approval_operation(state: dict[str, Any]) -> dict[str, Any]:
         return cast(
-            "dict[str, Any]",
+            dict[str, Any],
             batch_state.record_approval(state, batch_id, batch_head=batch_head, approver=approver),
         )
 
