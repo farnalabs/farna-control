@@ -997,6 +997,42 @@ def _orphan_stale_reservations(
     return orphaned
 
 
+def _reconcile_operation(
+    working: dict[str, Any],
+    *,
+    parsed: Sequence[Mapping[str, Any]],
+    current: datetime,
+    validated_config: Mapping[str, Any],
+) -> dict[str, Any]:
+    changed = False
+    settled: list[str] = []
+    unmatched_added: list[str] = []
+    for record in parsed:
+        observation = record["observation"]
+        target = _match_reservation(working, record)
+        if target is None:
+            if _add_unmatched_record(working, record, observation):
+                unmatched_added.append(record["record_id"])
+                changed = True
+            continue
+        result = _settle_impl(working, target, observation)
+        if result["changed"]:
+            changed = True
+            if result["status"] == STATUS_SETTLED:
+                settled.append(target)
+    orphaned = _orphan_stale_reservations(working, current, validated_config)
+    if orphaned:
+        changed = True
+    return {
+        "changed": changed,
+        "settled": settled,
+        "orphaned": orphaned,
+        "unmatched_added": unmatched_added,
+        "unmatched": sorted(working["unmatched"].keys()),
+        "blocked": bool(working["unmatched"]),
+    }
+
+
 def reconcile_ledger(
     state: dict[str, Any],
     *,
@@ -1018,33 +1054,7 @@ def reconcile_ledger(
     current = _normalise_now(now)
 
     def operation(working: dict[str, Any]) -> dict[str, Any]:
-        changed = False
-        settled: list[str] = []
-        unmatched_added: list[str] = []
-        for record in parsed:
-            observation = record["observation"]
-            target = _match_reservation(working, record)
-            if target is None:
-                if _add_unmatched_record(working, record, observation):
-                    unmatched_added.append(record["record_id"])
-                    changed = True
-                continue
-            result = _settle_impl(working, target, observation)
-            if result["changed"]:
-                changed = True
-                if result["status"] == STATUS_SETTLED:
-                    settled.append(target)
-        orphaned = _orphan_stale_reservations(working, current, validated_config)
-        if orphaned:
-            changed = True
-        return {
-            "changed": changed,
-            "settled": settled,
-            "orphaned": orphaned,
-            "unmatched_added": unmatched_added,
-            "unmatched": sorted(working["unmatched"].keys()),
-            "blocked": bool(working["unmatched"]),
-        }
+        return _reconcile_operation(working, parsed=parsed, current=current, validated_config=validated_config)
 
     return _apply_transition(state, operation)
 

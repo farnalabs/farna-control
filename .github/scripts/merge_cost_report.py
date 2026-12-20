@@ -460,8 +460,6 @@ def _monetary_section(
     *,
     rate: float,
     total_runner_minutes: float,
-    current_runner_usd: float,
-    baseline_runner_usd: float,
     current_sandbox: float,
     current_model: float,
     current_total_usd: float,
@@ -473,6 +471,8 @@ def _monetary_section(
     comparison_status: str,
     reason: str | None,
 ) -> dict[str, Any]:
+    current_runner_usd = total_runner_minutes * rate
+    baseline_runner_usd = float(BASELINE["total_runner_minutes"]) * rate
     no_net_increase_claimable = comparison_status == "no_net_increase"
     delta_usd = None if baseline_total_usd is None else _round(current_total_usd - baseline_total_usd)
     return {
@@ -605,8 +605,6 @@ def compute_report(
     monetary = _monetary_section(
         rate=rate,
         total_runner_minutes=total_runner_minutes,
-        current_runner_usd=current_runner_usd,
-        baseline_runner_usd=baseline_runner_usd,
         current_sandbox=current_sandbox,
         current_model=current_model,
         current_total_usd=current_total_usd,
