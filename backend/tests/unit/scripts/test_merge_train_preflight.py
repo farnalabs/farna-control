@@ -585,16 +585,41 @@ def test_workflow_runs_targeted_preflight_before_full_validation() -> None:
     preflight_with = preflight.get("with") or {}
     assert preflight_with.get("test_selection") == "${{ needs.build.outputs.preflight_selection }}"
 
+    # Preflight-before-cost: build must not reserve full-validation spend when a
+    # reliable targeted preflight is required; the reservation runs only AFTER
+    # the preflight and only when the full validation is allowed to proceed.
+    build_reserve_step = next(step for step in _steps(build) if step.get("id") == "cost_reserve")
+    build_reserve_if = str(build_reserve_step.get("if") or "")
+    assert "steps.preflight_plan.outputs.preflight_required != 'true'" in build_reserve_if
+    assert "steps.preflight_plan.outputs.preflight_selection == ''" in build_reserve_if
+
+    reserve_validation = jobs["reserve-validation"]
+    assert reserve_validation.get("needs") == ["build", "preflight"]
+    reserve_validation_if = str(reserve_validation.get("if") or "")
+    assert "needs.preflight.outputs.preflight_fast_fail != 'true'" in reserve_validation_if
+    assert "needs.build.outputs.cost_validation_reserved != 'true'" in reserve_validation_if
+    reserve_validation_step = next(step for step in _steps(reserve_validation) if step.get("id") == "cost_reserve")
+    assert "merge_cost_ledger.py reserve" in str(reserve_validation_step.get("run") or "")
+    assert "--kind validation" in str(reserve_validation_step.get("run") or "")
+
     validate_if = str(validate.get("if") or "")
     assert "needs.build.result == 'success'" in validate_if
     assert "needs.build.outputs.should_validate == 'true'" in validate_if
     assert "needs.build.outputs.revalidation_blocked != 'true'" in validate_if
     assert "needs.preflight.outputs.preflight_fast_fail != 'true'" in validate_if
+    assert "needs.build.outputs.cost_validation_reserved == 'true'" in validate_if
+    assert "needs.reserve-validation.outputs.reserved == 'true'" in validate_if
     assert validate.get("uses") == "./.github/workflows/merge-validate.yml"
     assert "preflight" in str(validate.get("needs") or "")
+    assert "reserve-validation" in str(validate.get("needs") or "")
 
     merge = jobs["merge"]
     assert "preflight" in str(merge.get("needs") or "")
+    assert "reserve-validation" in str(merge.get("needs") or "")
+    settle = next(step for step in _steps(merge) if step.get("name") == "Settle merge-cost ledger reservations from GitHub records")
+    validation_reserved = str((settle.get("env") or {}).get("VALIDATION_RESERVED") or "")
+    assert "needs.build.outputs.cost_validation_reserved == 'true'" in validation_reserved
+    assert "needs.reserve-validation.outputs.reserved == 'true'" in validation_reserved
     ghmerge = next(step for step in _steps(merge) if step.get("id") == "ghmerge")
     assert "needs.validate.result == 'success'" in str(ghmerge.get("if") or "")
     stale = next(step for step in _steps(merge) if step.get("id") == "stale_train")

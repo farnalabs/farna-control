@@ -75,10 +75,46 @@ def test_validation_spend_is_reserved_before_validate_job_can_run() -> None:
     assert (build_job.get("outputs") or {}).get("cost_validation_reserved") == "${{ steps.cost_reserve.outputs.reserved }}"
     validate_job = workflow["jobs"]["validate"]
     assert "build" in (validate_job.get("needs") or [])
+    assert "preflight" in (validate_job.get("needs") or [])
+    assert "reserve-validation" in (validate_job.get("needs") or [])
     assert "merge-validate.yml" in str(validate_job.get("uses") or "")
     condition = str(reserve.get("if") or "")
     assert "steps.build.outputs.should_validate == 'true'" in condition
     assert "steps.fingerprint_guard.outputs.blocked != 'true'" in condition
+    # Preflight-before-cost: build defers the full-validation reservation when
+    # the targeted preflight job will actually run (required AND selection).
+    assert "steps.preflight_plan.outputs.preflight_required != 'true'" in condition
+    assert "steps.preflight_plan.outputs.preflight_selection == ''" in condition
+
+    reserve_job = workflow["jobs"]["reserve-validation"]
+    assert "build" in (reserve_job.get("needs") or [])
+    assert "preflight" in (reserve_job.get("needs") or [])
+    assert (reserve_job.get("outputs") or {}).get("reserved") == "${{ steps.cost_reserve.outputs.reserved }}"
+    reserve_job_if = str(reserve_job.get("if") or "")
+    for fragment in (
+        "needs.build.result == 'success'",
+        "needs.build.outputs.should_validate == 'true'",
+        "needs.build.outputs.revalidation_blocked != 'true'",
+        "needs.build.outputs.cost_validation_reserved != 'true'",
+        "needs.build.outputs.preflight_required == 'true'",
+        "needs.build.outputs.preflight_selection != ''",
+        "needs.preflight.outputs.preflight_fast_fail != 'true'",
+    ):
+        assert fragment in reserve_job_if, f"reserve-validation condition is missing {fragment!r}"
+    post_reserve_steps = _steps("reserve-validation")
+    post_reserve_step = next(step for step in post_reserve_steps if step.get("id") == "cost_reserve")
+    post_reserve_run = str(post_reserve_step.get("run") or "")
+    for fragment in (
+        ".github/scripts/merge_cost_ledger.py reserve",
+        '--reservation-id "$MERGE_COST_VALIDATION_RESERVATION"',
+        "--kind validation",
+        '--config "$MERGE_COST_LEDGER_CONFIG"',
+        "--branch merge-cost-ledger",
+    ):
+        assert fragment in post_reserve_run, f"post-preflight validation reserve is missing {fragment!r}"
+    validate_condition = str(validate_job.get("if") or "")
+    assert "needs.build.outputs.cost_validation_reserved == 'true'" in validate_condition
+    assert "needs.reserve-validation.outputs.reserved == 'true'" in validate_condition
 
 
 def test_repair_and_diagnostic_spend_is_reserved_before_dispatch() -> None:

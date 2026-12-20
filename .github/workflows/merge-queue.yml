@@ -999,9 +999,20 @@ jobs:
       # accounting state fails this build job closed so the validate job never
       # runs; a reservation left behind by a later failure stays held and is
       # reconciled/orphaned, never silently released.
+      #
+      # Preflight-before-cost: when a reliable targeted preflight IS required,
+      # build must NOT reserve full-validation spend here. The cheap preflight
+      # runs first (a cost refusal must not prevent it, and a fast-failing
+      # preflight must not hold a full-validation reservation), and the
+      # `reserve-validation` job reserves the worst-case validation spend after
+      # the preflight only if the full validation is allowed to proceed.
       - name: Reserve worst-case validation spend in the merge-cost ledger
         id: cost_reserve
-        if: always() && steps.build.outputs.should_validate == 'true' && steps.fingerprint_guard.outputs.blocked != 'true'
+        if: >-
+          always()
+          && steps.build.outputs.should_validate == 'true'
+          && steps.fingerprint_guard.outputs.blocked != 'true'
+          && (steps.preflight_plan.outputs.preflight_required != 'true' || steps.preflight_plan.outputs.preflight_selection == '')
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -1159,20 +1170,91 @@ jobs:
       test_selection: ${{ needs.build.outputs.preflight_selection }}
     secrets: inherit
 
+  reserve-validation:
+    name: "Merge train: reserve validation cost"
+    # Preflight-before-cost (FAR-3478 / FAR-3469): when a reliable targeted
+    # preflight is required, the build job deliberately skipped the
+    # full-validation reservation. This job runs AFTER the targeted preflight
+    # and reserves the worst-case full-validation spend ONLY when the full
+    # validation is allowed to proceed.
+    #
+    # Ordering guarantees:
+    #   * preflight fast-fail (reproduced failing tests) -> this job is skipped,
+    #     so no full-validation reservation is made or held; the full validation
+    #     is skipped and any optional diagnostic keeps its own diagnostic
+    #     accounting.
+    #   * preflight passed/inconclusive/preflight-not-run OR the preflight job
+    #     failed to execute on infrastructure (not a reproduced test failure) ->
+    #     the full validation path is preserved and this job reserves before the
+    #     validate job can run. A ledger refusal fails this job closed, so
+    #     validate never runs.
+    #   * when no targeted preflight is required, the build job reserved as
+    #     before and this job is skipped (`cost_validation_reserved == 'true'`).
+    needs: [build, preflight]
+    if: >-
+      always()
+      && needs.build.result == 'success'
+      && needs.build.outputs.should_validate == 'true'
+      && needs.build.outputs.revalidation_blocked != 'true'
+      && needs.build.outputs.cost_validation_reserved != 'true'
+      && needs.build.outputs.preflight_required == 'true'
+      && needs.build.outputs.preflight_selection != ''
+      && needs.preflight.outputs.preflight_fast_fail != 'true'
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 10
+    permissions:
+      # contents: write pushes the atomic merge-cost-ledger reservation commit.
+      contents: write
+    outputs:
+      reserved: ${{ steps.cost_reserve.outputs.reserved }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Reserve worst-case validation spend after targeted preflight
+        id: cost_reserve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/merge_cost_ledger.py reserve \
+            --state /tmp/merge_cost_ledger.json \
+            --ref-file /tmp/merge_cost_ledger.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-cost-ledger \
+            --config "$MERGE_COST_LEDGER_CONFIG" \
+            --reservation-id "$MERGE_COST_VALIDATION_RESERVATION" \
+            --kind validation \
+            --dispatch-ref "merge-queue:${{ github.run_id }}:${{ github.run_attempt }}" \
+            --github-output "$GITHUB_OUTPUT"
+
   validate:
     name: "Merge train: validate"
-    needs: [eligibility-gate, build, preflight]
+    needs: [eligibility-gate, build, preflight, reserve-validation]
     # The FULL validation is skipped ONLY when a reliable targeted preflight
     # reproduced failing tests (preflight_fast_fail == 'true'). A passed or
     # inconclusive/preflight-not-run path always proceeds to the full required
     # validation, and a candidate can never land on a preflight result: every
     # merge step below additionally requires needs.validate.result == 'success'.
+    #
+    # A full-validation reservation made in build (no targeted preflight) OR
+    # accepted by the post-preflight reserve-validation job is also required, so
+    # a refused reservation never dispatches validation. When the targeted
+    # preflight is required, the reservation is made BEFORE this job — never
+    # after validation.
     if: >-
       always()
       && needs.build.result == 'success'
       && needs.build.outputs.should_validate == 'true'
       && needs.build.outputs.revalidation_blocked != 'true'
       && needs.preflight.outputs.preflight_fast_fail != 'true'
+      && (needs.build.outputs.cost_validation_reserved == 'true' || needs.reserve-validation.outputs.reserved == 'true')
     # The full suite as independent parallel jobs, against the train branch.
     # permissions here are the CEILING for the called workflow; actions: read is
     # what its sonar/coverage jobs need to download artifacts.
@@ -1189,7 +1271,7 @@ jobs:
 
   merge:
     name: "Merge train: merge"
-    needs: [eligibility-gate, admit, build, preflight, validate]
+    needs: [eligibility-gate, admit, build, preflight, reserve-validation, validate]
     # Runs whenever the train admitted PRs, regardless of build/validate result,
     # so the failure path can triage (the job's individual steps gate on the
     # upstream results). A skipped admit leaves `admitted` empty and skips this.
@@ -3019,7 +3101,11 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           VALIDATE_RESULT: ${{ needs.validate.result }}
-          VALIDATION_RESERVED: ${{ needs.build.outputs.cost_validation_reserved }}
+          # A validation reservation may have been made in build (no targeted
+          # preflight) or in the post-preflight reserve-validation job. Settlement
+          # observes whether one exists: a preflight fast-fail made none, so no
+          # validation observation is fabricated and nothing is held.
+          VALIDATION_RESERVED: ${{ needs.build.outputs.cost_validation_reserved == 'true' || needs.reserve-validation.outputs.reserved == 'true' }}
           REPAIR_RESERVED: ${{ steps.triage_failure.outputs.repair_reserved }}
           REPAIR_DELIVERED: ${{ steps.triage_failure.outputs.repair_delivered }}
           DIAGNOSTIC_RESERVED: ${{ steps.cost_diagnostic.outputs.diag_reserved }}

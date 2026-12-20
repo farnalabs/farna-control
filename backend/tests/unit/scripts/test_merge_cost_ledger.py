@@ -552,6 +552,53 @@ def test_build_run_observations_fails_closed_on_missing_validation_timing() -> N
         )
 
 
+def test_preflight_fast_fail_without_validation_reservation_keeps_only_diagnostic_accounting() -> None:
+    """No validation reservation is fabricated when validate never ran.
+
+    Preflight-before-cost: a reliable targeted preflight fast-fail makes no
+    full-validation reservation, so run settlement must produce NO validation
+    observation (and must not fail closed demanding validation job timings).
+    Any optional diagnostic reservation keeps its own diagnostic accounting.
+    """
+    records = ledger.build_run_observations(
+        {"jobs": []},
+        run_id="55",
+        run_attempt="1",
+        validation_reserved="false",
+        validation_reservation_id="cost-validation-55-1",
+        validation_result="skipped",
+        repair_reserved="false",
+        repair_reservation_id="",
+        repair_delivered="false",
+        diagnostic_reserved="true",
+        diagnostic_reservation_id="cost-diagnostic-55-1",
+        diagnostic_delivered="false",
+        observed_at=NOW,
+    )
+    by_reservation = {record["reservation_id"]: record for record in records}
+    assert "cost-validation-55-1" not in by_reservation
+    assert sorted(by_reservation) == ["cost-diagnostic-55-1"]
+    assert by_reservation["cost-diagnostic-55-1"]["observed_state"] == "not_dispatched"
+    assert by_reservation["cost-diagnostic-55-1"]["runner_minutes"] == 0.0
+
+    none_reserved = ledger.build_run_observations(
+        {"jobs": []},
+        run_id="56",
+        run_attempt="1",
+        validation_reserved="false",
+        validation_reservation_id="",
+        validation_result="skipped",
+        repair_reserved="false",
+        repair_reservation_id="",
+        repair_delivered="false",
+        diagnostic_reserved="false",
+        diagnostic_reservation_id="",
+        diagnostic_delivered="false",
+        observed_at=NOW,
+    )
+    assert not none_reserved
+
+
 # --- durable git store / single writer --------------------------------------
 
 
