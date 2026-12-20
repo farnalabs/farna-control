@@ -20,6 +20,7 @@ from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context
 from farna.core.feature_flags import CommunityTier, DbPlanContext, FeatureFlagRegistry
 from farna.core.principals import KIND_MACHINE
 from farna.db.crud.last_admin_guard import LastAdminLockoutError, LastAdminLockoutUnavailableError
+from farna.scim.schema import SCIM_STRING_MAX_LENGTH
 from farna.settings import get_settings
 from tests.unit.scim.helpers import (
     AUTH_HEADERS,
@@ -494,6 +495,54 @@ class TestPatchValidation:
         ):
             resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
         assert_scim_error(resp, 400, scim_type="mutability")
+
+    def test_patch_user_overlong_display_name_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "displayName", "value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}],
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_patch_user_combined_name_parts_over_bound_returns_400_invalid_value(self, client: TestClient) -> None:
+        body = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [
+                {
+                    "op": "replace",
+                    "path": "name",
+                    "value": {
+                        "givenName": "x" * SCIM_STRING_MAX_LENGTH,
+                        "familyName": "y" * SCIM_STRING_MAX_LENGTH,
+                    },
+                }
+            ],
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_patch_user_sequential_name_parts_over_bound_return_400_invalid_value(self, client: TestClient) -> None:
+        body = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [
+                {"op": "replace", "path": "name.givenName", "value": "x" * SCIM_STRING_MAX_LENGTH},
+                {"op": "replace", "path": "name.familyName", "value": "y" * SCIM_STRING_MAX_LENGTH},
+            ],
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
 
 
 class TestPatchEdgeCases:
@@ -1278,6 +1327,48 @@ class TestCreateUser:
         resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
         assert_scim_error(resp, 400, scim_type="invalidValue")
 
+    def test_rejects_display_name_longer_than_the_column_bound(self, client: TestClient) -> None:
+        body = {**USER_CREATE_BODY, "displayName": "x" * (SCIM_STRING_MAX_LENGTH + 1)}
+        resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_rejects_combined_name_parts_longer_than_the_column_bound(self, client: TestClient) -> None:
+        body = {
+            **USER_CREATE_BODY,
+            "name": {"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": "y" * SCIM_STRING_MAX_LENGTH},
+        }
+        resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_accepts_combined_name_parts_at_the_column_bound(self, client: TestClient) -> None:
+        body = {
+            **USER_CREATE_BODY,
+            "name": {"givenName": "x" * 127, "familyName": "y" * 127},
+        }
+        with (
+            patch("farna.api.routes.scim.scim_create_user", return_value=_MOCK_USER) as create_mock,
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 201
+        assert create_mock.await_args.kwargs["display_name"] == "x" * 127 + " " + "y" * 127
+
+    def test_long_user_name_fallback_uses_a_bounded_display_name(self, client: TestClient) -> None:
+        user_name = "u" * 320
+        body = {**USER_CREATE_BODY, "userName": user_name}
+        body.pop("name")
+        with (
+            patch("farna.api.routes.scim.scim_create_user", return_value=_MOCK_USER) as create_mock,
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 201
+        assert create_mock.await_args.kwargs["display_name"] == "u" * SCIM_STRING_MAX_LENGTH
+
 
 class TestGetUser:
     def test_returns_200(self, client: TestClient) -> None:
@@ -1350,6 +1441,14 @@ class TestReplaceUser:
 
     def test_replace_rejects_external_id_longer_than_the_column_bound(self, client: TestClient) -> None:
         body = {**USER_CREATE_BODY, "externalId": "x" * 256}
+        resp = client.put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_replace_rejects_combined_name_parts_longer_than_the_column_bound(self, client: TestClient) -> None:
+        body = {
+            **USER_CREATE_BODY,
+            "name": {"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": "y" * SCIM_STRING_MAX_LENGTH},
+        }
         resp = client.put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
         assert_scim_error(resp, 400, scim_type="invalidValue")
 
