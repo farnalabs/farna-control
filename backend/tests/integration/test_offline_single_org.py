@@ -259,9 +259,6 @@ async def test_single_organisation_run_completes_offline_from_farnalabs_services
         set_model_backend_hub(None)
         await hub.__aexit__(None, None, None)
         RuntimeConfigStore.reset()
-        # Drop the env-stripped Settings cached for this test so the next test
-        # in the process rebuilds from its own environment.
-        get_settings.cache_clear()
 
     assert final.status == "complete"
     assert not observer.external_attempts

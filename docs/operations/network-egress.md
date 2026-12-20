@@ -62,7 +62,7 @@ analytics, the instance switch resolves off. All four gates must be on:
 |---|---|---|
 | `FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL` | empty | Required; empty disables delivery. |
 | `FARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET` | empty | Required HMAC signing secret; empty disables delivery. The native launcher mints one only when an endpoint is configured. |
-| Effective instance switch | off | Resolved by `core/product_analytics/consent.py`, first match wins: (1) stored `system_config.product_analytics_enabled` (set or cleared by a system admin); (2) `FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED` env when set - a set-but-blank value reads OFF (fail-closed), and an unset env var falls through rather than reading OFF; (3) installed licence `product_analytics_required` claim (a partner licence sets the default ON); (4) otherwise off. An explicit operator value (stored or env) wins over the licence claim, including an explicit OFF. |
+| Effective instance switch | off | Resolved by `core/product_analytics/consent.py`, first match wins: (1) stored `system_config.product_analytics_enabled` while the row exists (set by a system admin; clearing removes the row and falls through to the next rule); (2) `FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED` env when set - a set-but-blank value reads OFF (fail-closed), and an unset env var falls through rather than reading OFF; (3) installed licence `product_analytics_required` claim (a partner licence sets the default ON); (4) otherwise off. An explicit operator value (stored or env) wins over the licence claim, including an explicit OFF. |
 | Organisation consent level | `off` | Must be `all`; the shipped default consent state is `off`. |
 
 When every gate is on, the daily `metrics_dump` POSTs a signed batch to

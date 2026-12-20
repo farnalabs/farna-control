@@ -221,14 +221,41 @@ def test_default_configuration_keeps_external_telemetry_off(default_settings: Se
     assert is_egress_allowed(False, str(consent["level"])) is False
 
 
+#: The Settings fields asserted as off by the shipped-default tests. Their env
+#: aliases are derived from the model itself, independently of the cleanup
+#: tuple, so a key dropped from ``_ENV_KEYS_TO_CLEAR`` fails this proof.
+_ASSERTED_DEFAULT_FIELDS: tuple[str, ...] = (
+    "telemetry_enabled",
+    "otlp_traces_endpoint",
+    "product_analytics_endpoint_url",
+    "product_analytics_instance_secret",
+    "update_check_enabled",
+    "update_check_feed_url",
+    "multi_org_enabled",
+)
+
+
+def _asserted_default_env_keys() -> tuple[str, ...]:
+    keys: list[str] = []
+    for field_name in _ASSERTED_DEFAULT_FIELDS:
+        field = Settings.model_fields[field_name]
+        alias = field.validation_alias if isinstance(field.validation_alias, str) else field.alias
+        assert isinstance(alias, str)
+        keys.append(alias)
+    return tuple(keys)
+
+
 def test_default_settings_are_independent_of_ambient_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Setting every egress-affecting env var truthy cannot leak into the defaults.
+    """Setting every asserted default's env alias truthy cannot leak into the defaults.
 
     This is the writer-side isolation proof for the default_settings fixture:
-    even with the operator switch variables exported, the helper clears them
-    before building Settings so the shipped-default assertions stay stable.
+    the env aliases come from ``Settings.model_fields`` (not from the cleanup
+    tuple), so removing a key from ``_ENV_KEYS_TO_CLEAR`` would leave it set and
+    fail the assertions instead of passing vacuously.
     """
-    for key in _ENV_KEYS_TO_CLEAR:
+    env_keys = _asserted_default_env_keys()
+    assert set(env_keys).issubset(_ENV_KEYS_TO_CLEAR)
+    for key in env_keys:
         monkeypatch.setenv(key, "true")
 
     settings = _build_default_settings(monkeypatch)
@@ -245,16 +272,18 @@ def test_default_settings_are_independent_of_ambient_env(monkeypatch: pytest.Mon
 @pytest.mark.asyncio
 async def test_stored_admin_update_check_config_beats_env_defaults(default_settings: Settings) -> None:
     """Stored admin config can enable the check with no env, and off beats env on."""
-    stored = UpdateCheckConfig(enabled=True, feed_url="https://updates.example.test/feed.json")
+    stored = UpdateCheckConfig(enabled=True, feed_url="https://updates.example.test/feed.json", interval_seconds=7200)
     resolved = await UpdateCheckService(settings=default_settings).resolve_config(DictStore(config=stored))
     assert resolved.enabled is True
     assert resolved.feed_url == "https://updates.example.test/feed.json"
+    assert resolved.interval_seconds == 7200
 
     env_enabled = default_settings.model_copy(update={"update_check_enabled": True, "update_check_feed_url": "https://env.example.test/feed.json"})
     disabled_stored = UpdateCheckConfig(enabled=False)
     resolved_off = await UpdateCheckService(settings=env_enabled).resolve_config(DictStore(config=disabled_stored))
     assert resolved_off.enabled is False
     assert not resolved_off.feed_url
+    assert resolved_off.interval_seconds == 86400
 
 
 @pytest.mark.asyncio
