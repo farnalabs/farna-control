@@ -352,6 +352,17 @@ class ReadinessResponse(BaseModel):
     checks: dict[str, CheckResult]
 
 
+# FAR-3483: coalesce concurrent /healthz/ready evaluations.
+# Pollers (the desktop launcher polls every 1s with a 2s timeout) can overlap
+# an in-flight evaluation; each evaluation runs 17 sub-checks and creates ~13
+# fresh Redis clients, so uncoalesced retries pile up connection churn and
+# event-loop pressure. One shared evaluation per overlap, and a short TTL for
+# immediate re-polls, bounds that cost without changing any check itself.
+_READINESS_COALESCE_TTL_SECONDS = 1.0
+_readiness_inflight: asyncio.Task[ReadinessResponse] | None = None
+_readiness_cached: tuple[float, ReadinessResponse] | None = None
+
+
 def _check_break_glass() -> CheckResult:
     """ADVISORY break-glass watchdog exposure — never contributes to readiness.
 
@@ -2166,6 +2177,48 @@ async def evaluate_readiness() -> ReadinessResponse:
     )
 
 
+def _store_readiness_result(task: asyncio.Task[ReadinessResponse]) -> None:
+    """Record a finished shared readiness evaluation and clear in-flight state.
+
+    A failed or cancelled evaluation is not cached; clearing the in-flight
+    reference lets the next call start a fresh evaluation.
+    """
+    global _readiness_inflight, _readiness_cached
+    if _readiness_inflight is task:
+        _readiness_inflight = None
+    if task.cancelled():
+        return
+    if task.exception() is not None:
+        return
+    _readiness_cached = (time.monotonic(), task.result())
+
+
+async def _coalesced_readiness() -> ReadinessResponse:
+    """Return readiness, coalescing concurrent /healthz/ready evaluations.
+
+    FAR-3483: pollers overlap a slow cold evaluation (each runs 17 sub-checks
+    and ~13 fresh Redis clients), so one shared evaluation per in-flight
+    window — reused for a short TTL — bounds connection churn and loop
+    pressure. The shared task is awaited through ``asyncio.shield`` so a
+    cancelled waiter (client timeout) never cancels the evaluation for other
+    waiters; consecutive-probe counters advance once per real evaluation.
+    """
+    global _readiness_inflight
+
+    if _readiness_cached is not None:
+        cached_at, cached = _readiness_cached
+        if time.monotonic() - cached_at < _READINESS_COALESCE_TTL_SECONDS:
+            return cached
+
+    task = _readiness_inflight
+    if task is None:
+        task = asyncio.create_task(evaluate_readiness())
+        task.add_done_callback(_store_readiness_result)
+        _readiness_inflight = task
+
+    return await asyncio.shield(task)
+
+
 @router.get("/healthz/ready")
 @handle_db_errors("health.readiness")
 async def readiness(response: Response) -> ReadinessResponse:
@@ -2176,7 +2229,7 @@ async def readiness(response: Response) -> ReadinessResponse:
     # every deploy gate key on. Deliberately NO docstring — FastAPI would
     # publish it as the OpenAPI operation description and stale
     # frontend/src/lib/api/schema.ts.
-    result = await evaluate_readiness()
+    result = await _coalesced_readiness()
     if result.status == "unavailable":
         response.status_code = 503
     return result
