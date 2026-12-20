@@ -191,11 +191,13 @@
       </div>
 
       <template v-else>
-        <section
+        <Notice
           v-if="uncategorisedRows.length > 0"
-          class="mt-6 rounded-lg border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive-text"
+          variant="danger"
+          live="assertive"
+          :icon="false"
+          class="mt-6 text-sm"
           data-testid="features-uncategorised"
-          role="alert"
         >
           <h2 class="font-medium">{{ $t('views.AdminFeaturesView.uncategorised_title') }}</h2>
           <p class="mt-1">{{ $t('views.AdminFeaturesView.uncategorised_description') }}</p>
@@ -207,7 +209,7 @@
               </span>
             </li>
           </ul>
-        </section>
+        </Notice>
 
         <div v-if="visibleSections.length > 0" class="mt-6 space-y-4" data-testid="features-list">
           <section
@@ -215,13 +217,16 @@
             :key="section.category"
             :data-testid="`features-group-${section.category}`"
           >
-            <div
+            <Notice
               v-if="section.category === 'core'"
-              class="mb-3 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-warning-text"
+              variant="warning"
+              :icon="false"
+              padding="sm"
+              class="mb-3 text-sm"
               data-testid="features-core-warning"
             >
               {{ $t('views.AdminFeaturesView.core_warning') }}
-            </div>
+            </Notice>
             <Disclosure
               :open="isSectionOpen(section.category)"
               class="flex w-full flex-col items-start gap-0.5 rounded-lg border border-input bg-background px-3 py-2 text-left text-sm font-medium text-foreground hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -337,6 +342,7 @@ import CardSkeleton from '../components/ui/CardSkeleton.vue'
 import Disclosure from '../components/ui/Disclosure.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import Notice from '../components/shared/Notice.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import SearchInput from '../components/ui/SearchInput.vue'
 import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
@@ -607,9 +613,12 @@ const rows = computed<FeatureRow[]>(() =>
     const state = computeFeatureState(flag, entitlements.value, position)
     const higherLayerBlocks = state === 'not_licensed' || state === 'not_available'
     const orgListAllows = orgListState.value === 'known' ? Boolean(orgItem) : orgListState.value === 'unknown'
-    const rawCategory = typeof flag.category === 'string'
-      ? flag.category
-      : (typeof orgItem?.category === 'string' ? orgItem.category : null)
+    let rawCategory: string | null = null
+    if (typeof flag.category === 'string') {
+      rawCategory = flag.category
+    } else if (typeof orgItem?.category === 'string') {
+      rawCategory = orgItem.category
+    }
     const category = parseFeatureCategory(rawCategory)
     const reason = flag.non_configurable_reason ?? orgItem?.non_configurable_reason ?? null
     return {
