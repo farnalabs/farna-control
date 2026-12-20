@@ -74,6 +74,7 @@ from farna.db.crud.model_backend import (
     create_model_backend,
     delete_model_backend,
     get_model_backend,
+    get_model_backend_by_name_for_update,
     list_backends_referencing_fallback,
     list_model_backends,
     list_pipeline_references_for_backend,
@@ -1069,16 +1070,11 @@ async def _create_backend_in_transaction(
         # C4 (FAR-1825): the uniqueness SELECT ... FOR UPDATE is this
         # transaction's first row lock; the bound above keeps a contended row
         # from parking the connection.
-        existing = (
-            await session.execute(
-                select(ModelBackend)
-                .where(
-                    ModelBackend.organisation_id == principal.organisation_id,
-                    ModelBackend.name == req.name,
-                )
-                .with_for_update()
-            )
-        ).scalar_one_or_none()
+        existing = await get_model_backend_by_name_for_update(
+            session,
+            org_id=principal.organisation_id,
+            name=req.name,
+        )
         if existing is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
