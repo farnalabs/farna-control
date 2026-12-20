@@ -138,7 +138,7 @@ def test_merge_queue_cleans_up_batch_pr_after_durable_outcome() -> None:
     cleanup = _step_named(merge, "Clean up the temporary batch PR and branch")
     cleanup_run = str(cleanup.get("run") or "")
     cleanup_env = cleanup.get("env") or {}
-    assert cleanup_env.get("BATCH_PR_SCRIPT") == ".github/scripts/batch_pr.py"
+    assert cleanup_env.get("BATCH_PR_SCRIPT") == "${{ env.TRUSTED_SCRIPTS_ROOT }}/.github/scripts/batch_pr.py"
     assert '"$BATCH_PR_SCRIPT" cleanup' in cleanup_run
     assert '--batch-id "$MERGE_BATCH_ID"' in cleanup_run
     assert "--state /tmp/batch_state.json" in cleanup_run

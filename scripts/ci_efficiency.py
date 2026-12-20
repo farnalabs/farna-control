@@ -547,8 +547,11 @@ _KNOWN_INTENTIONAL_REPEATS: dict[tuple[str, str], str] = {
         TRAIN_WORKFLOW,
         "script:train_evidence.py",
     ): "the build job only names train_evidence.py as a fingerprint --asset for the composed-tree provenance; the merge job invokes it to record the targeted preflight outcome (preflight-record) and the durable known-failing failure record (failure-record)",
-    (VALIDATE_WORKFLOW, "frontend-build"): "the frontend job builds for coverage; the bdd job builds the app the live BDD suite serves",
-    (VALIDATE_WORKFLOW, "frontend-unit-tests"): "the frontend job runs vitest with coverage (--coverage, maxWorkers=2); the frontend-unit-parity job re-runs the exact merge-queue invocation without coverage to guard parity between PR and train runs",
+    (VALIDATE_WORKFLOW, "frontend-build"): "the frontend-checks job builds the production bundle; the bdd job builds the app the live BDD suite serves",
+    (
+        VALIDATE_WORKFLOW,
+        "frontend-unit-tests",
+    ): "the frontend job runs vitest with coverage in two deterministic file shards (--coverage, maxWorkers=2, per-shard thresholds disabled); frontend-coverage-merge runs vitest --merge-reports --coverage to merge the shard coverage maps and enforce the configured thresholds; frontend-unit-parity re-runs the exact merge-queue invocation without coverage to guard parity between PR and train runs",
     (VALIDATE_WORKFLOW, "script:train_evidence.py"): "each validation job emits its own per-job sanitized evidence artifact (distinct --shard and --out) for merge-train triage; the jobs run on independent runners, so one collector per shard is required",
     (VALIDATE_WORKFLOW, "script:train_shards.py"): "the train-shard-plan job builds one sanitized timing snapshot artifact and the unit/integration shard jobs invoke the helper to select their exact-once partition from that shared snapshot, so the repeat is required",
 }
@@ -766,7 +769,7 @@ def _classify_check(check: str, by_workflow: dict[str, list[str]]) -> dict[str, 
     elif within_workflows:
         classification = "intentional-parity"
         scope = "within-workflow-guard"
-        rationale = "; ".join(read for read in known_read if read)
+        rationale = "; ".join(reason for reason in known_read if reason)
     elif len(by_workflow) > 1:
         # Multiple-workflow occurrences are NOT assumed intentional: only an
         # explicit rationale makes a repeat deliberate.
