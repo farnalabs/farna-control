@@ -77,14 +77,46 @@ async def _new_redis(url: str) -> aioredis.Redis:
 
 
 async def _shutdown(worker: Worker[Any], task: asyncio.Task[Any]) -> None:
-    """Stop a worker task cleanly (bounded) and close its queue connection."""
+    """Stop a started worker task cleanly (bounded)."""
     await worker.stop()
     if not task.done():
         task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
+    with contextlib.suppress(asyncio.CancelledError, Exception):
         await task
+
+
+async def _cleanup_test(
+    redis_client: aioredis.Redis,
+    queues: tuple[RedisQueue, ...],
+    workers: tuple[Worker[Any], ...],
+    tasks: tuple[asyncio.Task[Any] | None, ...],
+    *,
+    abort_keys: tuple[str, ...] = (),
+) -> None:
+    """Stop every worker, close every queue/client, and clear abort keys.
+
+    SAQ's abort key ``saq:abort:<job.key>`` is global (not queue-scoped), so a
+    leftover abort marker can make a later test's enqueue for the same cron key
+    fail. Every test uses a unique cron function/key and clears its abort keys
+    here as belt-and-braces.
+    """
+    for worker, task in zip(workers, tasks, strict=True):
+        if task is not None:
+            if not task.done():
+                await worker.stop()
+                task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        with contextlib.suppress(Exception):
+            worker.pool.shutdown(wait=False)
+    for queue in queues:
+        with contextlib.suppress(Exception):
+            await queue.disconnect()
+    if abort_keys:
+        with contextlib.suppress(Exception):
+            await redis_client.delete(*(f"saq:abort:{key}" for key in abort_keys))
     with contextlib.suppress(Exception):
-        await worker.queue.disconnect()
+        await redis_client.aclose()
 
 
 async def _wait_until(predicate: Any, *, budget_seconds: float = 5.0) -> None:
@@ -109,6 +141,10 @@ async def _once_cron(_ctx: dict[str, Any]) -> str:
 
 async def _refresh_cron(_ctx: dict[str, Any]) -> str:
     _REFRESH_RUNS.append("run")
+    return "ok"
+
+
+async def _retry_cron(_ctx: dict[str, Any]) -> str:
     return "ok"
 
 
@@ -161,13 +197,14 @@ async def test_unique_cron_fires_once_across_two_workers(saq_redis_url: str) -> 
     """Two polling workers share one queue; a unique=True cron executes ONCE."""
     name = _queue_name()
     redis_client = await _new_redis(saq_redis_url)
+    q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+    q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+    cron = CronJob(_once_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+    w1 = Worker(queue=q1, functions=[], cron_jobs=[cron], concurrency=1)
+    w2 = Worker(queue=q2, functions=[], cron_jobs=[cron], concurrency=1)
+    t1: asyncio.Task[Any] | None = None
+    t2: asyncio.Task[Any] | None = None
     try:
-        q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        cron = CronJob(_once_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
-        w1 = Worker(queue=q1, functions=[], cron_jobs=[cron], concurrency=1)
-        w2 = Worker(queue=q2, functions=[], cron_jobs=[cron], concurrency=1)
-
         # Both replicas register their crons concurrently — the enqueue Lua
         # dedupes on the fixed `cron:<qualname>` key, so only ONE job exists.
         await asyncio.gather(w1.schedule(), w2.schedule())
@@ -184,15 +221,11 @@ async def test_unique_cron_fires_once_across_two_workers(saq_redis_url: str) -> 
 
         t1 = asyncio.create_task(w1.start())
         t2 = asyncio.create_task(w2.start())
-        try:
-            await _wait_until(lambda: len(_ONCE_RUNS) >= 1)
-            await asyncio.sleep(0.3)
-            assert len(_ONCE_RUNS) == 1
-        finally:
-            await _shutdown(w1, t1)
-            await _shutdown(w2, t2)
+        await _wait_until(lambda: len(_ONCE_RUNS) >= 1)
+        await asyncio.sleep(0.3)
+        assert len(_ONCE_RUNS) == 1
     finally:
-        await redis_client.aclose()
+        await _cleanup_test(redis_client, (q1, q2), (w1, w2), (t1, t2), abort_keys=("cron:_once_cron",))
 
 
 async def test_boot_reconcile_does_not_duplicate_active_cron(saq_redis_url: str) -> None:
@@ -205,58 +238,56 @@ async def test_boot_reconcile_does_not_duplicate_active_cron(saq_redis_url: str)
     """
     name = _queue_name()
     redis_client = await _new_redis(saq_redis_url)
+    q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+    q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+    cron = CronJob(_slow_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+    w1 = Worker(queue=q1, functions=[], cron_jobs=[cron], concurrency=1)
+    w2 = Worker(queue=q2, functions=[], cron_jobs=[cron], concurrency=1)
+    t1: asyncio.Task[Any] | None = None
+    t2: asyncio.Task[Any] | None = None
     try:
-        q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        cron = CronJob(_slow_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
-        w1 = Worker(queue=q1, functions=[], cron_jobs=[cron], concurrency=1)
-        w2 = Worker(queue=q2, functions=[], cron_jobs=[cron], concurrency=1)
-
         await w1.schedule()
         await _promote_due_job(q1, redis_client, "cron:_slow_cron")
         t1 = asyncio.create_task(w1.start())
-        try:
-            await asyncio.wait_for(_SLOW_STARTED.wait(), timeout=5)
-            assert _SLOW_EVENTS == ["start"]
+        await asyncio.wait_for(_SLOW_STARTED.wait(), timeout=5)
+        assert _SLOW_EVENTS == ["start"]
 
-            # Replica 2 boots while the peer's cron is active.
-            await reconcile_cron_registrations(q2, [cron])
-            incomplete = q2.namespace("incomplete")
-            active = q2.namespace("active")
-            job_id = q2.job_id("cron:_slow_cron")
-            assert await redis_client.exists(job_id) == 1
-            assert await redis_client.zscore(incomplete, job_id) is not None
-            assert await redis_client.lpos(active, job_id) is not None
+        # Replica 2 boots while the peer's cron is active.
+        await reconcile_cron_registrations(q2, [cron])
+        incomplete = q2.namespace("incomplete")
+        active = q2.namespace("active")
+        job_id = q2.job_id("cron:_slow_cron")
+        assert await redis_client.exists(job_id) == 1
+        assert await redis_client.zscore(incomplete, job_id) is not None
+        assert await redis_client.lpos(active, job_id) is not None
 
-            # A manual enqueue under the same unique key is also refused while
-            # the first job is active/queued.
-            duplicate = await q2.enqueue(
-                "_slow_cron",
-                key="cron:_slow_cron",
-                scheduled=1,
-                timeout=30,
-                heartbeat=10,
-                retries=0,
-                ttl=300,
-            )
-            assert duplicate is None
+        # A manual enqueue under the same unique key is also refused while
+        # the first job is active/queued.
+        duplicate = await q2.enqueue(
+            "_slow_cron",
+            key="cron:_slow_cron",
+            scheduled=1,
+            timeout=30,
+            heartbeat=10,
+            retries=0,
+            ttl=300,
+        )
+        assert duplicate is None
 
-            await w2.schedule()
-            t2 = asyncio.create_task(w2.start())
-            try:
-                await asyncio.sleep(0.5)
-                assert _SLOW_EVENTS == ["start"]
-            finally:
-                await _shutdown(w2, t2)
+        await w2.schedule()
+        t2 = asyncio.create_task(w2.start())
+        await asyncio.sleep(0.5)
+        assert _SLOW_EVENTS == ["start"]
 
-            _SLOW_RELEASE.set()
-            await _wait_until(lambda: len(_SLOW_EVENTS) >= 2)
-            assert _SLOW_EVENTS == ["start", "end"]
-        finally:
-            _SLOW_RELEASE.set()
-            await _shutdown(w1, t1)
+        # Stop the peer before releasing the job so only one execution ends.
+        await _shutdown(w2, t2)
+        t2 = None
+        _SLOW_RELEASE.set()
+        await _wait_until(lambda: len(_SLOW_EVENTS) >= 2)
+        assert _SLOW_EVENTS == ["start", "end"]
     finally:
-        await redis_client.aclose()
+        _SLOW_RELEASE.set()
+        await _cleanup_test(redis_client, (q1, q2), (w1, w2), (t1, t2), abort_keys=("cron:_slow_cron",))
 
 
 async def test_boot_reconcile_preserves_pending_retry_cron(saq_redis_url: str) -> None:
@@ -269,31 +300,31 @@ async def test_boot_reconcile_preserves_pending_retry_cron(saq_redis_url: str) -
     """
     name = _queue_name()
     redis_client = await _new_redis(saq_redis_url)
-    try:
-        q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        incomplete = q1.namespace("incomplete")
-        job_id = q1.job_id("cron:_slow_cron")
-        retry_job = Job(
-            function="_slow_cron",
-            key="cron:_slow_cron",
-            scheduled=1,
-            timeout=30,
-            heartbeat=10,
-            retries=3,
-            ttl=300,
-            attempts=1,
-            error="transient failure",
-            status=Status.QUEUED,
-            queue=q1,
-        )
-        serialized = q1.serialize(retry_job)
-        await redis_client.set(job_id, serialized)
-        retry_score = time.time() + 30
-        await redis_client.zadd(incomplete, {job_id: retry_score})
+    q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+    q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+    incomplete = q1.namespace("incomplete")
+    job_id = q1.job_id("cron:_retry_cron")
+    retry_job = Job(
+        function="_retry_cron",
+        key="cron:_retry_cron",
+        scheduled=1,
+        timeout=30,
+        heartbeat=10,
+        retries=3,
+        ttl=300,
+        attempts=1,
+        error="transient failure",
+        status=Status.QUEUED,
+        queue=q1,
+    )
+    serialized = q1.serialize(retry_job)
+    await redis_client.set(job_id, serialized)
+    retry_score = time.time() + 30
+    await redis_client.zadd(incomplete, {job_id: retry_score})
 
-        cron = CronJob(_slow_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
-        w1 = Worker(queue=q1, functions=[], cron_jobs=[cron], concurrency=1)
+    cron = CronJob(_retry_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+    w1 = Worker(queue=q1, functions=[], cron_jobs=[cron], concurrency=1)
+    try:
         await reconcile_cron_registrations(q2, [cron])
 
         assert await redis_client.exists(job_id) == 1
@@ -306,11 +337,7 @@ async def test_boot_reconcile_preserves_pending_retry_cron(saq_redis_url: str) -
         assert await redis_client.zcard(incomplete) == 1
         assert await redis_client.zscore(incomplete, job_id) == pytest.approx(retry_score)
     finally:
-        w1.pool.shutdown(wait=False)
-        for q in (q1, q2):
-            with contextlib.suppress(Exception):
-                await q.disconnect()
-        await redis_client.aclose()
+        await _cleanup_test(redis_client, (q1, q2), (w1,), (None,), abort_keys=("cron:_retry_cron",))
 
 
 async def test_boot_reconcile_refreshes_changed_cron_expression_atomically(saq_redis_url: str) -> None:
@@ -323,14 +350,13 @@ async def test_boot_reconcile_refreshes_changed_cron_expression_atomically(saq_r
     """
     name = _queue_name()
     redis_client = await _new_redis(saq_redis_url)
+    q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+    q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+    old_cron = CronJob(_refresh_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+    new_cron = CronJob(_refresh_cron, cron="* * * * *", unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
+    w1 = Worker(queue=q1, functions=[], cron_jobs=[old_cron], concurrency=1)
+    w2 = Worker(queue=q2, functions=[], cron_jobs=[new_cron], concurrency=1)
     try:
-        q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        old_cron = CronJob(_refresh_cron, cron=_FAR_FUTURE_CRON, unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
-        new_cron = CronJob(_refresh_cron, cron="* * * * *", unique=True, timeout=30, heartbeat=10, retries=0, ttl=300)
-        w1 = Worker(queue=q1, functions=[], cron_jobs=[old_cron], concurrency=1)
-        w2 = Worker(queue=q2, functions=[], cron_jobs=[new_cron], concurrency=1)
-
         await w1.schedule()
         incomplete = q1.namespace("incomplete")
         job_id = q1.job_id("cron:_refresh_cron")
@@ -358,39 +384,32 @@ async def test_boot_reconcile_refreshes_changed_cron_expression_atomically(saq_r
         assert await redis_client.zscore(incomplete, job_id) == new_score
         assert await redis_client.zcard(incomplete) == 1
     finally:
-        for worker in (w1, w2):
-            worker.pool.shutdown(wait=False)
-        for q in (q1, q2):
-            with contextlib.suppress(Exception):
-                await q.disconnect()
-        await redis_client.aclose()
+        await _cleanup_test(redis_client, (q1, q2), (w1, w2), (None, None), abort_keys=("cron:_refresh_cron",))
 
 
 async def test_shared_queue_job_is_executed_once_by_two_workers(saq_redis_url: str) -> None:
     """A job enqueued once is executed exactly ONCE across two polling workers."""
     name = _queue_name()
     redis_client = await _new_redis(saq_redis_url)
+    q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+    q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
+    w1 = Worker(queue=q1, functions=[_record_job], concurrency=2)
+    w2 = Worker(queue=q2, functions=[_record_job], concurrency=2)
+    t1: asyncio.Task[Any] | None = None
+    t2: asyncio.Task[Any] | None = None
     try:
-        q1 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        q2 = RedisQueue(await _new_redis(saq_redis_url), name=name)
-        w1 = Worker(queue=q1, functions=[_record_job], concurrency=2)
-        w2 = Worker(queue=q2, functions=[_record_job], concurrency=2)
         expected = [f"job-{i}" for i in range(8)]
         for marker in expected:
             await q1.enqueue("_record_job", marker=marker, timeout=30, heartbeat=10, retries=0, ttl=300)
 
         t1 = asyncio.create_task(w1.start())
         t2 = asyncio.create_task(w2.start())
-        try:
-            await _wait_until(lambda: len(_RECORDED) >= len(expected), budget_seconds=10.0)
-            await asyncio.sleep(0.2)
-            assert sorted(_RECORDED) == expected
-            assert len(_RECORDED) == len(expected)
-        finally:
-            await _shutdown(w1, t1)
-            await _shutdown(w2, t2)
+        await _wait_until(lambda: len(_RECORDED) >= len(expected), budget_seconds=10.0)
+        await asyncio.sleep(0.2)
+        assert sorted(_RECORDED) == expected
+        assert len(_RECORDED) == len(expected)
     finally:
-        await redis_client.aclose()
+        await _cleanup_test(redis_client, (q1, q2), (w1, w2), (t1, t2))
 
 
 async def test_dispatcher_reconcile_lease_single_flight_across_clients(saq_redis_url: str) -> None:

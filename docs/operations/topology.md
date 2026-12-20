@@ -34,7 +34,7 @@ invariants:
    zset (which includes scheduled, queued, active and retrying jobs). Across two
    workers polling the same queue only one job exists and only one execution
    runs per cron slot. All 27 system crons have `unique=True`
-   (`backend/src/farna/core/saq_worker.py:2885`); the unit suite pins the
+   (`backend/src/farna/core/saq_worker.py:2944`); the unit suite pins the
    invariant (`backend/tests/unit/test_saq_worker.py:143`).
 2. **`dispatcher_reconcile` has a Redis single-flight lease.** The cron itself
    is unique-keyed, but the takeover/drain-release nudge enqueues it under a
@@ -45,7 +45,7 @@ invariants:
    returns `{"status": "skipped", "reason": "in_flight"}` without writing stats.
 3. **Startup cron reconciliation never clears an owned job.** A newly started
    replica runs `reconcile_cron_registrations` before `worker.start()`
-   (`backend/src/farna/core/saq_worker.py:448`). The old pipeline blindly deleted
+   (`backend/src/farna/core/saq_worker.py:3437`). The old pipeline blindly deleted
    the hash and removed the job from `incomplete`/`queued`, which deleted the
    dedupe key of a job the peer worker was actively running and let the next
    `schedule()` enqueue a duplicate concurrent execution (reproduced against
@@ -69,10 +69,10 @@ functions from a second non-unique path without adding its own guard.
 |---|---|---|
 | `fire_due_triggers` (scheduler + due scans) | Atomic per-row `next_fire_at` advance (`UPDATE ... RETURNING`), Redis `SET NX EX` catch-up marker; unique cron | `backend/src/farna/core/cron_helpers.py:3688`, `:3698`, `:3818`, `:4102`; `backend/tests/integration/saq/test_fire_due_triggers.py:85`; `backend/tests/integration/saq/test_saq_recovery.py:404` |
 | `dispatcher_reconcile` (reconcile, age gate, re-dispatch) | Redis single-flight lease; re-dispatch uses a fresh key suffix and the atomic run claim for at-most-once execution; unique cron | `backend/src/farna/core/cron_helpers.py:882`, `:8994`; `backend/tests/integration/saq/test_dispatcher_reconcile.py:291` |
-| `takeover` nudge (alternate `dispatcher_reconcile` invoker) | Enqueues the same reconcile on a 15s dedupe bucket; the lease serialises it against the cron | `backend/src/farna/core/takeover_redispatch.py:95`, `:113`; `backend/tests/integration/saq/test_two_system_workers.py:266` |
+| `takeover` nudge (alternate `dispatcher_reconcile` invoker) | Enqueues the same reconcile on a 15s dedupe bucket; the lease serialises it against the cron | `backend/src/farna/core/takeover_redispatch.py:95`, `:113`; `backend/tests/integration/saq/test_two_system_workers.py:415` |
 | `claim_expiry` | Per-org `pg_try_advisory_xact_lock`; shared with the API process's `ClaimExpiryJob`; idempotent status guards; unique cron | `backend/src/farna/core/hitl_manager/expiry_job.py:52`, `:83`, `:275` |
 | `hitl_overdue` | Per-org `pg_try_advisory_xact_lock`; unique cron | `backend/src/farna/core/hitl_manager/overdue_warning.py:96`, `:171` |
-| `hitl_deadline_warning` | Per-org `pg_try_advisory_xact_lock` plus per-claim Redis `SET NX EX` fire-once claim; unique cron | `backend/src/farna/core/hitl_manager/deadline_warning.py:206`, `:291`, `:589`; `backend/tests/integration/saq/test_two_system_workers.py:292` |
+| `hitl_deadline_warning` | Per-org `pg_try_advisory_xact_lock` plus per-claim Redis `SET NX EX` fire-once claim; unique cron | `backend/src/farna/core/hitl_manager/deadline_warning.py:206`, `:291`, `:589`; `backend/tests/integration/saq/test_two_system_workers.py:441` |
 | `hitl_park_sweep` | Status-guarded `UPDATE runs ... WHERE status = 'awaiting_human'` (idempotent; a parked run no longer matches); unique cron | `backend/src/farna/core/run_admission.py:379`, `:737` |
 | `slot_reconciliation` | Per-org transaction with bounded row lock and status/heartbeat-guarded `UPDATE runs`; unique cron | `backend/src/farna/core/run_admission.py:1004`, `:652` |
 | `stale_run_recovery` | Status-guarded `UPDATE runs` arms (a terminalised row no longer matches); unique cron | `backend/src/farna/core/pipeline_execution.py:4502`, `:3944` |
@@ -87,15 +87,15 @@ functions from a second non-unique path without adding its own guard.
 | `journey_reconcile` | Bounded, idempotent (a reconciled ref is no longer drift); unique cron | `backend/src/farna/core/lifecycle_map/reconcile.py:602` |
 | `decision_record_reconcile` | Read-only corruption detection; unique cron | `backend/src/farna/core/check_engine/decision_reconcile.py:113` |
 | `check_missed_fire_alerts_cron` | Per-trigger Redis `SET NX EX` cooldown; multi-machine safe even concurrent | `backend/src/farna/core/error_tracking/__init__.py:951`, `:1064` |
-| `retention_cleanup` | Relies on unique cron single execution for its audit pre-image; batch deletes are idempotent and checkpoint/artifact cleanup is best-effort | `backend/src/farna/core/saq_worker.py:1517`; `backend/src/farna/db/crud/run.py:5651` |
-| `webhook_dedup_cleanup`, `expired_webhook_dedup_purge`, `trigger_events_cleanup` | Bounded select-then-delete batches; idempotent; unique cron (the dedup-hash purge also honours the shared advisory-locked helper) | `backend/src/farna/core/cleanup_jobs/webhook_dedup_cleanup.py:23`; `backend/src/farna/core/cleanup_jobs/trigger_events_cleanup.py:40`; `backend/src/farna/core/saq_worker.py:1683`, `:1717`, `:1759` |
+| `retention_cleanup` | Relies on unique cron single execution for its audit pre-image; batch deletes are idempotent and checkpoint/artifact cleanup is best-effort | `backend/src/farna/core/saq_worker.py:1584`; `backend/src/farna/db/crud/run.py:5651` |
+| `webhook_dedup_cleanup`, `expired_webhook_dedup_purge`, `trigger_events_cleanup` | Bounded select-then-delete batches; idempotent; unique cron (the dedup-hash purge also honours the shared advisory-locked helper) | `backend/src/farna/core/cleanup_jobs/webhook_dedup_cleanup.py:23`; `backend/src/farna/core/cleanup_jobs/trigger_events_cleanup.py:40`; `backend/src/farna/core/saq_worker.py:1750`, `:1784`, `:1826` |
 | `run_kill_switch_drill` | Appends one system audit fact per invocation; relies on unique cron for once-per-day | `backend/src/farna/core/guardrails/kill_switch_drill.py:172`, `:182` |
 | `legacy_agent_return_sweep` | Read-only scan; unique cron | `backend/src/farna/core/cron_helpers.py:12497` |
 | `memory_monitor_cron` | Per-process `/proc` capture and advisory log; unique cron picks one host per slot; no shared mutation | `backend/src/farna/core/worker_memory.py:163` |
-| `demo_daily_refresh` | Idempotent demo seed convergence; unique cron | `backend/src/farna/core/saq_worker.py:1356`; `backend/src/farna/db/seed_demo.py:2684`, `:3405` |
+| `demo_daily_refresh` | Idempotent demo seed convergence; unique cron | `backend/src/farna/core/saq_worker.py:1423`; `backend/src/farna/db/seed_demo.py:2684`, `:3405` |
 | `reconcile_cron_registrations` (startup, not a cron) | Atomic Lua guard skips `active`, `queued`, already-due and pending-retry jobs; a stale future-scheduled registration is atomically replaced with the current expression's payload and next score | `backend/src/farna/core/saq_worker.py:394`, `:448`; `backend/tests/integration/saq/test_cron_reconcile.py:104`, `:142`, `:191` |
-| `_set_duplicate_terminal_cooldown` (startup task) | Writes the same `system_config` cooldown timestamp; idempotent last-writer-wins | `backend/src/farna/core/cost_controller/probe.py:472`; `backend/src/farna/core/saq_worker.py:3333` |
-| SAQ worker upkeep (`schedule`, `sweep`, `worker_info`, `abort`) | `queue.schedule` and `queue.sweep` take short Redis locks; per-worker stats keys; each worker aborts only its own job tasks | SAQ 0.26.5 `saq/queue/redis.py`; `backend/tests/integration/saq/test_two_system_workers.py:137` |
+| `_set_duplicate_terminal_cooldown` (startup task) | Writes the same `system_config` cooldown timestamp; idempotent last-writer-wins | `backend/src/farna/core/cost_controller/probe.py:472`; `backend/src/farna/core/saq_worker.py:3392` |
+| SAQ worker upkeep (`schedule`, `sweep`, `worker_info`, `abort`) | `queue.schedule` and `queue.sweep` take short Redis locks; per-worker stats keys; each worker aborts only its own job tasks | SAQ 0.26.5 `saq/queue/redis.py`; `backend/tests/integration/saq/test_two_system_workers.py:196` |
 | Worker-liveness watchdog (API process, both backend replicas) | Multi-machine safe: alert edge `SET NX`, recovery edge `GETDEL` on shared Redis state | `backend/src/farna/core/watchdog/worker_liveness.py:246`, `:274`, `:714` |
 | In-process `_run_retention_loop` (API process) | Runs per backend replica already; batch delete idempotent; no audit record (the system cron owns the audit record) | `backend/src/farna/api/main.py:989`, `:1260` |
 
