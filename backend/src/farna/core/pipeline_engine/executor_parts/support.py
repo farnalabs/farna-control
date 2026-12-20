@@ -34,6 +34,7 @@ from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.error_codes import sanitize_error_text
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.runaway_protection import RunawayGuard
+from farna.core.pipeline_engine.sandbox_errors import SandboxCapacityExceededError as SandboxCapacityExceededError  # noqa: PLC0414 - explicit re-export
 from farna.db.crud.run_node_outputs import DualWriteError
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -225,14 +226,6 @@ class RunNotFoundError(KeyError):
     def __init__(self, run_id: uuid.UUID) -> None:
         super().__init__(str(run_id))
         self.run_id = run_id
-
-
-class SandboxCapacityExceededError(Exception):
-    """Raised when the org sandbox concurrency cap blocks a resume."""
-
-    def __init__(self, org_id: uuid.UUID) -> None:
-        self.org_id = org_id
-        super().__init__(f"Sandbox concurrency limit reached for org {org_id}; gate left undecided. Retry when capacity frees up.")
 
 
 # The outcome of the fenced pending-reset that follows a two-timeout admission
