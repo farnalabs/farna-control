@@ -38,18 +38,11 @@ image tag) always runs in a `finally`.
 
 ## Run locally
 
-Docker must be running. From the repository root:
+Docker must be running. From `backend/`:
 
 ```bash
-cd backend
 uv sync --frozen
 uv run --no-build --no-sync pytest tests/e2e/scim_frontdoor -m e2e -q --tb=short --timeout=1800 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
-```
-
-Or from the repository root:
-
-```bash
-uv run --project backend pytest backend/tests/e2e/scim_frontdoor -m e2e -q --tb=short --timeout=1800
 ```
 
 When Docker is unavailable locally the test skips with the reason; when `CI` is

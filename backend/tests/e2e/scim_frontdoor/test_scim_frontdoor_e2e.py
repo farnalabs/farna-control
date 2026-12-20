@@ -26,9 +26,9 @@ behaves end-to-end:
   - the API SCIM rate limit returns the SCIM ``429 tooMany`` envelope with
     ``Retry-After``.
 
-Local run (from the repository root):
+Local run (from ``backend/``):
 
-    uv run --project backend pytest backend/tests/e2e/scim_frontdoor \\
+    uv run --no-build --no-sync pytest tests/e2e/scim_frontdoor \\
         -m e2e -q --tb=short --timeout=1800
 
 Docker is required. The stack uses a unique compose project name, a unique
