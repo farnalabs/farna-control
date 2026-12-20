@@ -1033,9 +1033,9 @@ def _observe_mergeability(repo: str, number: int) -> dict[str, str]:
         if attempt >= MERGEABILITY_POLL_ATTEMPTS:
             break
         remaining = MERGEABILITY_POLL_MAX_SECONDS - (_monotonic() - started)
-        if remaining <= 0:
+        if remaining < MERGEABILITY_POLL_SLEEP_SECONDS:
             break
-        _sleep(min(MERGEABILITY_POLL_SLEEP_SECONDS, remaining))
+        _sleep(MERGEABILITY_POLL_SLEEP_SECONDS)
     return last
 
 
