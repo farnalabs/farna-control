@@ -95,7 +95,7 @@ unavailable. The AI agent can also be redirected to this infra-health surface vi
       during the first 120s boot grace (first-boot warm-up, FAR-3482) and
       `unavailable` after it; the >300s stale tier is NEVER graced (a present key is
       a content reading, so it always gates)
-      <!-- behaviour: health-checks-11 | tests: backend/tests/unit/api/routes/test_health.py::test_single_slow_tick_is_not_stale, backend/tests/unit/api/routes/test_health.py::test_just_past_unavailable_tier_is_unavailable, backend/tests/unit/api/routes/test_health.py::test_long_stale_unavailable -->
+      <!-- behaviour: health-checks-11 | tests: backend/tests/unit/api/routes/test_health.py::test_single_slow_tick_is_not_stale, backend/tests/unit/api/routes/test_health.py::test_just_past_unavailable_tier_is_unavailable, backend/tests/unit/api/routes/test_health.py::test_long_stale_unavailable, backend/tests/unit/api/routes/test_health.py::test_missing_stats_inside_boot_grace_ok, backend/tests/unit/api/routes/test_health.py::test_missing_stats_outside_boot_grace_unavailable, backend/tests/unit/api/routes/test_health.py::test_stale_beyond_unavailable_inside_boot_grace_still_unavailable -->
 - [x] Dispatcher reconcile detail counters (FAR-1621) – `_format_reconcile_detail`
       renders the outcome counters on every tier, including the per-org
       bounded-failure family so an alert email can tell the cases apart without
