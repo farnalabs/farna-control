@@ -198,7 +198,7 @@ def test_real_checker_is_invoked_for_a_valid_body(tmp_path):
 
 
 def test_real_checker_accepts_a_body_path_with_spaces_under_tmp():
-    directory = tempfile.mkdtemp(prefix="pr ready body ", dir="/tmp")
+    directory = tempfile.mkdtemp(prefix="pr ready body ")
     try:
         body = Path(directory) / "body file.md"
         body.write_text("Proves: backend/tests/unit/scripts/test_pr_ready.py::test_clean_empty_scope_is_ready\n", encoding="utf-8")

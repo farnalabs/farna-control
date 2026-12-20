@@ -226,7 +226,7 @@ class TestFingerprints:
         agent.description = None
         agent.prompt_template = "one"
         agent.connector_type_refs = []
-        agent.evals = None
+        agent.checks = None
         agent.retry_policy = {}
         agent.token_budget = None
         agent.input_schema_id = None

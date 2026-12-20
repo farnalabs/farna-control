@@ -12,7 +12,7 @@ shared write transaction itself
 ``reconcile_graph_policy_gates``), so EVERY graph writer — these REST routes,
 the MCP ``update_pipeline_graph`` tool, node conversions, snapshot rollback,
 onboarding and the demo seed — translates. The row operations acquire the
-per-eval advisory lock shared with the FAR-1106 authoring routes so the
+per-check advisory lock shared with the FAR-1106 authoring routes so the
 declarative and in-product surfaces serialise against each other.
 """
 
@@ -31,7 +31,9 @@ from typing import Annotated, Any, Literal, NoReturn, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
 from pydantic import (
+    AliasChoices,
     BaseModel,
+    ConfigDict,
     Field,
     StrictBool,
     ValidationError,
@@ -827,7 +829,7 @@ class PipelineCreate(TeamVisibilityMixin):
     retry_policy: dict[str, Any] | None = Field(
         None,
         description=(
-            f"Retry policy: {{on: [stall|timeout|failure|eval_failed], "
+            f"Retry policy: {{on: [stall|timeout|failure|check_failed], "
             f"max_retries: 0-{RETRY_POLICY_MAX_RETRIES}, "
             "backoff: seconds?, backoff_schedule?: {delay_seconds: 1-300, multiplier?: 1.0-10.0}}. "
             "'on' absent (or null) = ALL retryable events; an explicit list = granular; "
@@ -971,7 +973,7 @@ class PipelineUpdate(TeamVisibilityMixin):
     retry_policy: dict[str, Any] | None = Field(
         None,
         description=(
-            f"Retry policy: {{on: [stall|timeout|failure|eval_failed], "
+            f"Retry policy: {{on: [stall|timeout|failure|check_failed], "
             f"max_retries: 0-{RETRY_POLICY_MAX_RETRIES}, "
             "backoff: seconds?, backoff_schedule?: {delay_seconds: 1-300, multiplier?: 1.0-10.0}}. "
             "'on' absent (or null) = ALL retryable events; an explicit list = granular; "
@@ -1456,8 +1458,8 @@ class PipelineGraphPolicyGate(BaseModel):
     Declared on a :class:`PipelineGraphNode` so a declarative ``farna-control apply``
     config can carry the gate as part of the graph write. ``action`` is the
     gate's configured action (the ``policy_gates.action`` CHECK vocabulary);
-    ``eval_id`` references the eval bound to this node (the CLI never
-    auto-creates evals, so an unresolved ``eval_id`` blocks the entity at plan
+    ``check_id`` references the check bound to this node (the CLI never
+    auto-creates checks, so an unresolved ``check_id`` blocks the entity at plan
     time).
 
     The node model previously had no field for this block, so Pydantic's
@@ -1473,14 +1475,14 @@ class PipelineGraphPolicyGate(BaseModel):
     # of the generated OpenAPI schema, so the enforcement note lives here as a
     # plain comment (and in the module docstring above) rather than in the
     # docstring — keeping frontend/src/lib/api/schema.ts fresh. The runtime
-    # engine resolves gating only from ``policy_gates`` rows joined to evals, so
+    # engine resolves gating only from ``policy_gates`` rows joined to checks, so
     # the shared graph-write transaction ALSO translates each declared block into
     # the gate-row lifecycle (create / update / soft-delete) via
     # ``db.crud.pipeline.reconcile_graph_policy_gates`` — a stored block with no
     # row governs nothing.
 
     action: Literal["warn", "block"]
-    eval_id: uuid.UUID
+    check_id: uuid.UUID
 
 
 class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
@@ -1680,7 +1682,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         default=None,
         description="HITL node config (mode, form_schema_ref, reject_target, on_reject, claim_team_id, "
         "claim_expiry_min, "
-        "human_only, eval_before_interrupt, required_team_id, overdue_threshold_minutes, eval_condition, "
+        "human_only, check_before_interrupt, required_team_id, overdue_threshold_minutes, check_condition, "
         "condition). Compiles to the existing synthetic-gate path. Required for node_type='hitl'.",
     )
     # FAR-2935: licence_gate node config — the run-input keys the deterministic
@@ -1702,7 +1704,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     # never carry the gate. Absent = no gate declared on this node.
     policy_gate: PipelineGraphPolicyGate | None = Field(
         default=None,
-        description="Node-attached policy gate: {action: 'warn'|'block', eval_id: <uuid>}. Absent means no gate is declared on this node.",
+        description="Node-attached policy gate: {action: 'warn'|'block', check_id: <uuid>}. Absent means no gate is declared on this node.",
     )
     # FAR-402 P3 / FAR-417: scatter (fan-out). A property on an agent /
     # sandbox_agent / composite node (NOT a new node_type). When set, the node
@@ -2386,11 +2388,17 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
                 raise ValueError(f"Sandbox agent context_files source '{source_path}' must not contain empty, '.' or '..' path segments")
 
 
-class EvalCondition(BaseModel):
-    eval_name: str = Field(
+class CheckCondition(BaseModel):
+    # check-rename (Eval->Check): accept the legacy ``eval_name`` key from
+    # pre-rename stored edge JSON during the 14-day read-both window; the field
+    # name stays ``check_name`` for serialization.
+    model_config = ConfigDict(populate_by_name=True)
+
+    check_name: str = Field(
         min_length=1,
         max_length=255,
-        description="Name of the eval definition to reference.",
+        validation_alias=AliasChoices("check_name", "eval_name"),
+        description="Name of the check definition to reference.",
     )
     threshold: float = Field(
         ge=0.0,
@@ -2435,6 +2443,10 @@ class HitlResponseContract(BaseModel):
 
 
 class HitlReviewConfig(BaseModel):
+    # check-rename (Eval->Check): validation aliases below accept legacy keys;
+    # populate_by_name keeps field-name construction serialization-compatible.
+    model_config = ConfigDict(populate_by_name=True)
+
     label: str = Field(min_length=1, max_length=255)
     description: str = Field(max_length=2000)
     reject_target: uuid.UUID | None = None
@@ -2467,10 +2479,12 @@ class HitlReviewConfig(BaseModel):
         max_length=500,
         description="JMESPath expression evaluated against the upstream node output. If it returns true, gate activates. If false/empty/null, gate is skipped.",
     )
-    eval_condition: EvalCondition | None = Field(
+    check_condition: CheckCondition | None = Field(
         default=None,
-        description="Eval-reference condition: references an eval definition by name "
-        "with threshold and operator. Evaluated after eval-before-interrupt runs. "
+        # check-rename: accept legacy ``eval_condition`` from pre-rename edge JSON.
+        validation_alias=AliasChoices("check_condition", "eval_condition"),
+        description="Check-reference condition: references an check definition by name "
+        "with threshold and operator. Evaluated after check-before-interrupt runs. "
         "If the condition evaluates to true (e.g., score < threshold with operator lt), "
         "the gate fires. If false, execution continues without interrupting.",
     )
@@ -3615,7 +3629,7 @@ async def _validate_graph_save(
 ) -> list[GraphValidationIssue]:
     """Run save-time graph validation, returning the advisory issue list.
 
-    Loads the pipeline's guardrail eval rows so the graph-save validation can
+    Loads the pipeline's guardrail check rows so the graph-save validation can
     reject a per-node guardrail-cap violation (FAR-223 item 7) — the
     authoring-time rejection that the create_run fail-closed backstop also
     enforces at run start.
@@ -5902,7 +5916,7 @@ class QualityReportResponse(BaseModel):
     summary: dict[str, Any]
     week_over_week: dict[str, Any]
     trend: list[dict[str, Any]]
-    eval_breakdown: dict[str, Any]
+    check_breakdown: dict[str, Any]
     deliveries: list[dict[str, Any]]
 
 
@@ -5972,7 +5986,7 @@ async def trigger_quality_report(
         summary=report["summary"],
         week_over_week=report["week_over_week"],
         trend=report["trend"],
-        eval_breakdown=report["eval_breakdown"],
+        check_breakdown=report["check_breakdown"],
         deliveries=deliveries,
     )
 

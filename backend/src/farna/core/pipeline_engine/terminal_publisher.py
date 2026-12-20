@@ -1,8 +1,8 @@
 """Terminal verdict publisher — pure helpers for the hard-stop external verdict.
 
-FAR-2888. A blocking eval or guardrail gate raises ``EvalBlockedError`` /
+FAR-2888. A blocking check or guardrail gate raises ``CheckBlockedError`` /
 ``GuardrailBlockedError``; the streaming exception wrapper maps it to the
-terminal pair ``eval_failed`` / ``eval_blocked`` and the graph ends there. No
+terminal pair ``check_failed`` / ``check_blocked`` and the graph ends there. No
 downstream node runs, so a "publish the failure" connector node on the same
 graph can never execute. A pipeline that must report the verdict externally —
 the GitHub pull-request recipe publishes the required

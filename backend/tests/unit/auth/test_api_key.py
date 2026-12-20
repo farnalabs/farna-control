@@ -30,6 +30,7 @@ from farna.auth.api_key import (
 )
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.run import TERMINAL_STATUSES
+from farna.vocab_compat import to_storage_status
 
 # ---------------------------------------------------------------------------
 # generate_api_key
@@ -1024,7 +1025,7 @@ async def test_revoke_run_api_key_sweep_skips_non_terminal_runs() -> None:
     stmt = session.executed[0][0]
     compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
     for status in sorted(TERMINAL_STATUSES):
-        assert f"'{status}'" in compiled
+        assert f"'{to_storage_status(status)}'" in compiled
     for status in ("running", "pending", "awaiting_human", "claimed"):
         assert f"'{status}'" not in compiled
 

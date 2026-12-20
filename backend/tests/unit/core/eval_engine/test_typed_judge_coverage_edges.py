@@ -20,13 +20,13 @@ import pytest
 from langchain_core.messages import AIMessage
 
 import farna.core.pipeline_engine.llm_judge as llm_judge
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
-from farna.core.eval_engine.eval_definition_write import (
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
+from farna.core.check_engine.check_definition_write import (
     _resolve_typed_backings,
     _typed_backend_refs,
 )
-from farna.core.eval_engine.execute_suite_run import _case_results_async, _run_suite_cases
-from farna.core.eval_engine.typed_judge import (
+from farna.core.check_engine.execute_suite_run import _case_results_async, _run_suite_cases
+from farna.core.check_engine.typed_judge import (
     JudgeConfigWriteError,
     JudgeErrorCode,
     JudgeExecutionError,
@@ -39,9 +39,9 @@ from farna.core.eval_engine.typed_judge import (
     transport,
     verdict_from_typed_response,
 )
-from farna.core.eval_engine.typed_judge import bridge as judge_bridge
-from farna.core.eval_engine.typed_judge.config import typed_config_questions
-from farna.core.eval_engine.typed_judge.transport import JudgeBackendHandle, judge_questions, reset_circuit_breaker
+from farna.core.check_engine.typed_judge import bridge as judge_bridge
+from farna.core.check_engine.typed_judge.config import typed_config_questions
+from farna.core.check_engine.typed_judge.transport import JudgeBackendHandle, judge_questions, reset_circuit_breaker
 
 
 @pytest.fixture(autouse=True)
@@ -452,12 +452,12 @@ class TestTransportRejections:
 
 
 class TestLlmJudgeAsyncEdges:
-    def _eval_def(self, **config: Any) -> EvalDefinition:
-        return EvalDefinition(
+    def _check_def(self, **config: Any) -> CheckDefinition:
+        return CheckDefinition(
             id=uuid.uuid4(),
             org_id=uuid.uuid4(),
             name="typed",
-            eval_type=EvalType.MODEL_JUDGE,
+            check_type=CheckType.MODEL_JUDGE,
             config={
                 "answer_contract": "typed_questions",
                 "field": "output",
@@ -478,7 +478,7 @@ class TestLlmJudgeAsyncEdges:
         judge = llm_judge.build_model_judge_callable(_SlowHub(), str(uuid.uuid4()))
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            await judge.ajudge({"output": "x"}, self._eval_def())
+            await judge.ajudge({"output": "x"}, self._check_def())
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_TIMEOUT
 
@@ -494,7 +494,7 @@ class TestLlmJudgeAsyncEdges:
         judge = llm_judge.build_model_judge_callable(_Hub(), str(uuid.uuid4()))
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            await judge.ajudge({"output": "x"}, self._eval_def())
+            await judge.ajudge({"output": "x"}, self._check_def())
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_TIMEOUT
 
@@ -510,7 +510,7 @@ class TestLlmJudgeAsyncEdges:
         judge = llm_judge.build_model_judge_callable(_Hub(), str(uuid.uuid4()))
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            await judge.ajudge({"output": "x"}, self._eval_def())
+            await judge.ajudge({"output": "x"}, self._check_def())
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_UNAVAILABLE
 
@@ -526,7 +526,7 @@ class TestLlmJudgeAsyncEdges:
         judge = llm_judge.build_model_judge_callable(_Hub(), str(uuid.uuid4()))
 
         with pytest.raises(asyncio.CancelledError):
-            await judge.ajudge({"output": "x"}, self._eval_def())
+            await judge.ajudge({"output": "x"}, self._check_def())
 
     async def test_a_native_backend_receives_the_output_schema(self) -> None:
         seen: dict[str, Any] = {}
@@ -543,7 +543,7 @@ class TestLlmJudgeAsyncEdges:
                 return _Backend()
 
         judge = llm_judge.build_model_judge_callable(_Hub(), str(uuid.uuid4()))
-        verdict = await judge.ajudge({"output": "x"}, self._eval_def())
+        verdict = await judge.ajudge({"output": "x"}, self._check_def())
 
         assert verdict["outcome"] == "pass"
         assert seen["kwargs"]["output_schema"] is not None
@@ -560,7 +560,7 @@ class TestLlmJudgeAsyncEdges:
         judge = llm_judge.build_model_judge_callable(_Hub(), str(uuid.uuid4()))
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            await judge.ajudge({"output": "x"}, self._eval_def())
+            await judge.ajudge({"output": "x"}, self._check_def())
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_MALFORMED_RESPONSE
 
@@ -579,16 +579,16 @@ class TestLlmJudgeAsyncEdges:
                 return _Backend()
 
         judge = llm_judge.build_model_judge_callable(_Hub(), str(uuid.uuid4()))
-        verdict = await judge.ajudge({"output": "x"}, self._eval_def())
+        verdict = await judge.ajudge({"output": "x"}, self._check_def())
 
         assert verdict["outcome"] == "pass"
         assert "output_schema" not in seen["kwargs"]
 
     def test_an_unresolvable_dotted_field_is_configuration(self) -> None:
-        eval_def = self._eval_def(field="missing.path")
+        check_def = self._check_def(field="missing.path")
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            llm_judge._judge_content({"output": "x"}, eval_def.config)
+            llm_judge._judge_content({"output": "x"}, check_def.config)
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
 
@@ -600,7 +600,7 @@ class TestLlmJudgeAsyncEdges:
         judge = llm_judge.build_model_judge_callable(object(), str(uuid.uuid4()))
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            judge({"output": "x"}, self._eval_def())
+            judge({"output": "x"}, self._check_def())
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_UNAVAILABLE
 
@@ -612,11 +612,11 @@ class TestLlmJudgeAsyncEdges:
 
 class TestEngineAsyncErrors:
     async def _result(self, judge: Any, **config: Any) -> Any:
-        eval_def = EvalDefinition(
+        check_def = CheckDefinition(
             id=uuid.uuid4(),
             org_id=uuid.uuid4(),
             name="typed",
-            eval_type=EvalType.MODEL_JUDGE,
+            check_type=CheckType.MODEL_JUDGE,
             config={
                 "answer_contract": "typed_questions",
                 "field": "output",
@@ -626,7 +626,7 @@ class TestEngineAsyncErrors:
             },
             failure_behaviour="warn",
         )
-        return await EvalEngine().evaluate_result_async({"output": "x"}, eval_def, model_judge_callable=judge)
+        return await CheckEngine().evaluate_result_async({"output": "x"}, check_def, model_judge_callable=judge)
 
     async def test_an_absent_async_judge_is_an_error(self) -> None:
         result = await self._result(None)
@@ -637,7 +637,7 @@ class TestEngineAsyncErrors:
 
     async def test_a_generic_async_judge_failure_is_an_error(self) -> None:
         class _Boom:
-            async def ajudge(self, output: dict[str, Any], eval_def: Any) -> Any:
+            async def ajudge(self, output: dict[str, Any], check_def: Any) -> Any:
                 raise RuntimeError("boom")
 
         result = await self._result(_Boom())
@@ -648,18 +648,18 @@ class TestEngineAsyncErrors:
 
     async def test_a_cancellation_from_an_async_judge_propagates(self) -> None:
         class _Interrupt:
-            async def ajudge(self, output: dict[str, Any], eval_def: Any) -> Any:
+            async def ajudge(self, output: dict[str, Any], check_def: Any) -> Any:
                 raise asyncio.CancelledError
 
         with pytest.raises(asyncio.CancelledError):
             await self._result(_Interrupt())
 
     async def test_an_over_bound_payload_is_an_async_error(self) -> None:
-        eval_def = EvalDefinition(
+        check_def = CheckDefinition(
             id=uuid.uuid4(),
             org_id=uuid.uuid4(),
             name="typed",
-            eval_type=EvalType.MODEL_JUDGE,
+            check_type=CheckType.MODEL_JUDGE,
             config={
                 "answer_contract": "typed_questions",
                 "field": "output",
@@ -670,9 +670,9 @@ class TestEngineAsyncErrors:
             failure_behaviour="warn",
         )
 
-        result = await EvalEngine().evaluate_result_async(
+        result = await CheckEngine().evaluate_result_async(
             {"output": "x", "scenario": {"payload": "y" * 100_001}},
-            eval_def,
+            check_def,
             model_judge_callable=object(),
         )
 
@@ -737,11 +737,11 @@ class TestSuiteAsyncEdges:
 
         run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
         case = SimpleNamespace(id=uuid.uuid4(), input_payload={"content": "x"})
-        definition = EvalDefinition(
+        definition = CheckDefinition(
             id=uuid.uuid4(),
             org_id=run.organisation_id,
             name="judge",
-            eval_type=EvalType.MODEL_JUDGE,
+            check_type=CheckType.MODEL_JUDGE,
             config={"field": "output", "questions": [{"id": "q", "type": "noul"}]},
             failure_behaviour="warn",
         )
@@ -753,7 +753,7 @@ class TestSuiteAsyncEdges:
             _BoomEngine(),  # type: ignore[arg-type]
             None,
             None,
-            eval_definition_version=1,
+            check_definition_version=1,
         )
 
         assert errored == 1
@@ -761,17 +761,17 @@ class TestSuiteAsyncEdges:
 
     async def test_the_suite_loop_uses_the_async_path_for_an_async_judge(self) -> None:
         class _AsyncJudge:
-            async def ajudge(self, output: dict[str, Any], eval_def: Any) -> Any:
+            async def ajudge(self, output: dict[str, Any], check_def: Any) -> Any:
                 return {"outcome": "pass", "score": 1.0}
 
         session: Any = SimpleNamespace(add=lambda row: None)
         run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4(), claimed_cost=None)
         case = SimpleNamespace(id=uuid.uuid4(), input_payload={"content": "x"})
-        definition = EvalDefinition(
+        definition = CheckDefinition(
             id=uuid.uuid4(),
             org_id=run.organisation_id,
             name="judge",
-            eval_type=EvalType.MODEL_JUDGE,
+            check_type=CheckType.MODEL_JUDGE,
             config={"field": "output", "questions": [{"id": "q", "type": "noul"}]},
             failure_behaviour="warn",
         )
@@ -781,10 +781,10 @@ class TestSuiteAsyncEdges:
             run,  # type: ignore[arg-type]
             cases=[case],  # type: ignore[list-item]
             suite_defs=[definition],
-            engine=EvalEngine(),
+            engine=CheckEngine(),
             model_judge_callable=_AsyncJudge(),
             scenario_inputs=None,
-            eval_definition_version=1,
+            check_definition_version=1,
             claims_llm=False,
             suite_ceiling=None,
             cost_per_llm_case=0,  # type: ignore[arg-type]

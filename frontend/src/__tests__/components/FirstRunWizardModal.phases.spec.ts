@@ -67,12 +67,12 @@ function makeFirstRunState() {
     runResult: ref(null),
     runAudit: ref(null),
     runAuditError: ref(false),
-    runEvals: ref(null),
-    runEvalsError: ref(false),
+    runChecks: ref(null),
+    runChecksError: ref(false),
     checkModelBackend: vi.fn(),
     startFirstRun: vi.fn(),
     loadRunAudit: vi.fn(),
-    loadRunEvals: vi.fn(),
+    loadRunChecks: vi.fn(),
     reset: vi.fn(),
     dispose: vi.fn(),
   }
@@ -230,7 +230,7 @@ describe('FirstRunWizardModal - driven phase branches', () => {
     wrapper.unmount()
   })
 
-  it('ignores retry-audit and retry-evals events when there is no run id', async () => {
+  it('ignores retry-audit and retry-checks events when there is no run id', async () => {
     const wrapper = mountShell()
     await settle(5)
     await click('first-run-wizard-run')
@@ -238,18 +238,18 @@ describe('FirstRunWizardModal - driven phase branches', () => {
 
     const result = wrapper.findComponent(FirstRunWizardResultScreen)
     result.vm.$emit('retry-audit')
-    result.vm.$emit('retry-evals')
+    result.vm.$emit('retry-checks')
     await settle(2)
     expect(state.loadRunAudit).not.toHaveBeenCalled()
-    expect(state.loadRunEvals).not.toHaveBeenCalled()
+    expect(state.loadRunChecks).not.toHaveBeenCalled()
 
     state.runId.value = 'run-9'
     await settle(2)
     wrapper.findComponent(FirstRunWizardResultScreen).vm.$emit('retry-audit')
-    wrapper.findComponent(FirstRunWizardResultScreen).vm.$emit('retry-evals')
+    wrapper.findComponent(FirstRunWizardResultScreen).vm.$emit('retry-checks')
     await settle(2)
     expect(state.loadRunAudit).toHaveBeenCalledWith('run-9')
-    expect(state.loadRunEvals).toHaveBeenCalledWith('run-9')
+    expect(state.loadRunChecks).toHaveBeenCalledWith('run-9')
     wrapper.unmount()
   })
 

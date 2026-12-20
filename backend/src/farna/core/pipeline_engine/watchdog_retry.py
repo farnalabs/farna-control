@@ -475,7 +475,7 @@ async def watchdog_retry_after_policy(
     ``{on: ["failure"]}``, which does not cover a ``stalled``/
     ``executor_stalled`` outcome), consult the SAME shared matcher once more
     for a failure-covered budget — ``_retry_after_policy(policy, "failed",
-    "")`` matches ONLY the failure arm for an empty code (stall/timeout/eval
+    "")`` matches ONLY the failure arm for an empty code (stall/timeout/check
     arms cannot fire) and fail-closes on absent/empty ``on``, a malformed
     policy, or a 0 budget, so the carve-out can never pull in the FAR-649
     all-events default. This mirrors the dispatcher_reconcile cron path's

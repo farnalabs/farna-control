@@ -78,7 +78,10 @@ class PromotionBlockedError(BatchPromotionError):
 def _load_sibling(script_name: str, module_name: str) -> Any:
     path = Path(__file__).with_name(script_name)
     loader = SourceFileLoader(module_name, str(path))
-    module = module_from_spec(spec_from_loader(module_name, loader))
+    spec = spec_from_loader(module_name, loader)
+    if spec is None or spec.loader is None:
+        raise BatchPromotionError(f"cannot load sibling module {script_name} from {path}")
+    module = module_from_spec(spec)
     loader.exec_module(module)
     return module
 
@@ -1068,7 +1071,7 @@ def _record_late_events(
         operation=operation,
         message=f"batch_state: record {len(events)} late event(s) after authority transfer for {batch_id}",
     )
-    return cast("dict[str, Any]", manifest), new_ref
+    return manifest, new_ref
 
 
 def promote_batch(

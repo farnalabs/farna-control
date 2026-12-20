@@ -32,8 +32,9 @@ Cleanup
 ``cleanup`` closes the batch PR and deletes its branch only for a landed batch or
 a confirmed (recorded) abort, and only after the whole state and remote identity
 validate. Each remote action is idempotent, so repeating cleanup is safe. Any
-unknown, active, uncertain, parked, malformed or inconsistent state fails closed
-without touching a PR or branch. No path in this module merges a batch PR.
+unknown, active, uncertain, partially landed, malformed or inconsistent state
+fails closed without touching a PR or branch. No path in this module merges a
+batch PR.
 """
 
 from __future__ import annotations

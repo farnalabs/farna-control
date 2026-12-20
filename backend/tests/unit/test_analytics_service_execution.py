@@ -436,6 +436,12 @@ class TestExportFilters:
         assert len(conditions) == 8  # org, date_from, date_to + 5 optional filters
         assert needs_join is False  # no team boundary → no Pipeline join needed
 
+    def test_check_failed_status_filter_uses_legacy_storage_spelling(self) -> None:
+        from_, to_ = self._bounds()
+        params = svc.AnalyticsParams(status=AnalyticsStatus.CHECK_FAILED)
+        _conditions, bind, _needs_join = _export_filters(org_id=_ORG, params=params, effective_from=from_, effective_to=to_)
+        assert bind["status"] == "eval_failed"
+
     def test_team_boundary_flags_pipeline_join_and_binds_scoped_ids(self) -> None:
         # #1795: a team-scoped export coalesces the effective owner and binds
         # the caller's memberships — plus any explicit team_id filter merged in.

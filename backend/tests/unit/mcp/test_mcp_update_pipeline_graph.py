@@ -48,7 +48,7 @@ def _guardrail_row(node_id: uuid.UUID) -> SimpleNamespace:
         id=uuid.uuid4(),
         node_id=node_id,
         name="no-aws-keys",
-        eval_type="guardrail",
+        check_type="guardrail",
     )
 
 
