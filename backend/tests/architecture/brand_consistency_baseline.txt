@@ -1067,3 +1067,8 @@ backend/tests/integration/test_flag_model_composition.py	1
 # named in its docstrings - internal identifiers, not brand copy. Count frozen
 # at the nine occurrences in that file.
 backend/tests/integration/test_checkpointer_ddl_setup.py	9
+# Added for FAR-3494 native runner matrix proof: `modulo-workspace-` is the
+# LocalRuntimeProvider workspace directory prefix (an internal runtime layout
+# identifier, not brand copy) named in the harness constant and its docstring.
+# Count frozen at the three occurrences in that file.
+backend/tests/native/_native_matrix.py	3
