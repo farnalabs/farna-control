@@ -166,7 +166,7 @@
     {
       "workflow": "native-runner-matrix.yml",
       "expected_max_silence_minutes": 11520,
-      "note": "Weekly native runner matrix proof (Sunday 04:20) against a freshly built bundle. Also runs on workflow_dispatch and on push to the proof's own inputs; only a schedule or workflow_dispatch run counts as evidence. Eight days so one skipped run is not an alert."
+      "note": "Weekly native runner matrix proof (Sunday 04:20) against a freshly built bundle. Also runs on workflow_dispatch (main only) and on push to main touching the proof or its product inputs (local provider, capacity gate, launcher, installer, MXC pin, runner image Dockerfile, bundle-release). Never on pull_request; only a schedule or workflow_dispatch run counts as evidence. Eight days so one skipped run is not an alert."
     }
   ]
 }

@@ -37,20 +37,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from aiodocker.exceptions import DockerError
+
+from farna.core.runtime_provider.local import WORKSPACE_DIR_PREFIX
+from farna.core.runtime_provider.process_sandbox import MXC_PROBE_CONTAINER_PREFIX
+from farna.core.workspace_labels import RUN_ID as RUN_LABEL_KEY
 
 #: ``runs`` statuses that mean the run will make no further progress.
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "rejected", "superseded"})
-
-#: The container-id prefix the adapter's own discovery probe uses; probe
-#: executions are not node executions and are excluded from process evidence.
-MXC_PROBE_CONTAINER_PREFIX = "farna-control-mxc-probe-"
-
-#: The prefix ``LocalRuntimeProvider.create_workspace`` gives a workspace dir:
-#: ``modulo-workspace-<environment_profile_id>-<random>``.
-WORKSPACE_DIR_PREFIX = "modulo-workspace-"
-
-#: The Docker label the provider stamps on every workspace container.
-RUN_LABEL_KEY = "farna-control.run.id"
 
 
 class NativeMatrixError(AssertionError):
@@ -280,11 +274,17 @@ def _in_clause(run_ids: tuple[uuid.UUID, ...]) -> tuple[str, dict[str, str]]:
     return clause, params
 
 
-async def live_marker_entries(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, str]:
+async def live_marker_entries(
+    engine: Any,
+    run_ids: tuple[uuid.UUID, ...],
+    *,
+    conn: Any | None = None,
+) -> dict[uuid.UUID, str]:
     """``run_id -> marker provider`` for the gate's LIVE marker population.
 
     Uses the shipped tombstone-exclusion predicate so the population matches
-    ``count_active_runner_dispatches_for_org`` exactly.
+    ``count_active_runner_dispatches_for_org`` exactly. Pass *conn* to reuse an
+    existing connection (the sampler holds one); omit it to open a connection.
     """
     from sqlalchemy import select, text
 
@@ -297,8 +297,11 @@ async def live_marker_entries(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> di
         Run.sandbox_dispatch_state.isnot(None),
         text(RUNNER_TOMBSTONE_EXCLUSION_SQL),
     )
-    async with engine.connect() as conn:
+    if conn is not None:
         rows = (await conn.execute(stmt)).all()
+    else:
+        async with engine.connect() as own_conn:
+            rows = (await own_conn.execute(stmt)).all()
     entries: dict[uuid.UUID, str] = {}
     for row in rows:
         provider = "unknown"
@@ -329,14 +332,22 @@ async def run_statuses(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid
     return {run_id: status for run_id, (status, _error_code) in rows.items()}
 
 
-async def run_status_and_errors(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, tuple[str, str | None]]:
+async def run_status_and_errors(
+    engine: Any,
+    run_ids: tuple[uuid.UUID, ...],
+    *,
+    conn: Any | None = None,
+) -> dict[uuid.UUID, tuple[str, str | None]]:
     from sqlalchemy import select
 
     from farna.db.models import Run
 
     stmt = select(Run.id, Run.status, Run.error_code).where(Run.id.in_(run_ids))
-    async with engine.connect() as conn:
+    if conn is not None:
         rows = (await conn.execute(stmt)).all()
+    else:
+        async with engine.connect() as own_conn:
+            rows = (await own_conn.execute(stmt)).all()
     return {row[0]: (row[1], row[2]) for row in rows}
 
 
@@ -490,37 +501,43 @@ async def sample_markers_until_terminal(
     run_ids: tuple[uuid.UUID, ...],
     *,
     deadline_seconds: float,
-    poll_seconds: float = 0.1,
+    poll_seconds: float = 0.2,
 ) -> MarkerObservation:
-    """Sample the gate's LIVE marker population until every run is terminal."""
+    """Sample the gate's LIVE marker population until every run is terminal.
+
+    One database connection is held for the whole wait (one short read
+    transaction per sample) instead of opening new connections on each poll.
+    """
     deadline = time.monotonic() + deadline_seconds
     peak = 0
     peak_ids: frozenset[uuid.UUID] = frozenset()
     peak_providers: dict[uuid.UUID, str] = {}
     parked_errors: dict[uuid.UUID, str] = {}
     samples = 0
-    while time.monotonic() < deadline:
-        entries = await live_marker_entries(engine, run_ids)
-        status_rows = await run_status_and_errors(engine, run_ids)
-        samples += 1
-        if len(entries) > peak:
-            peak = len(entries)
-            peak_ids = frozenset(entries)
-            peak_providers = dict(entries)
-        for run_id, (status, error_code) in status_rows.items():
-            if status == "pending" and error_code and run_id not in parked_errors:
-                parked_errors[run_id] = error_code
-        statuses = {run_id: status for run_id, (status, _error_code) in status_rows.items()}
-        if len(statuses) == len(run_ids) and all(status in TERMINAL_STATUSES for status in statuses.values()):
-            return MarkerObservation(
-                peak=peak,
-                peak_run_ids=peak_ids,
-                peak_providers=peak_providers,
-                samples=samples,
-                statuses=statuses,
-                parked_errors=parked_errors,
-            )
-        await asyncio.sleep(poll_seconds)
+    async with engine.connect() as conn:
+        while time.monotonic() < deadline:
+            async with conn.begin():
+                entries = await live_marker_entries(engine, run_ids, conn=conn)
+                status_rows = await run_status_and_errors(engine, run_ids, conn=conn)
+            samples += 1
+            if len(entries) > peak:
+                peak = len(entries)
+                peak_ids = frozenset(entries)
+                peak_providers = dict(entries)
+            for run_id, (status, error_code) in status_rows.items():
+                if status == "pending" and error_code and run_id not in parked_errors:
+                    parked_errors[run_id] = error_code
+            statuses = {run_id: status for run_id, (status, _error_code) in status_rows.items()}
+            if len(statuses) == len(run_ids) and all(status in TERMINAL_STATUSES for status in statuses.values()):
+                return MarkerObservation(
+                    peak=peak,
+                    peak_run_ids=peak_ids,
+                    peak_providers=peak_providers,
+                    samples=samples,
+                    statuses=statuses,
+                    parked_errors=parked_errors,
+                )
+            await asyncio.sleep(poll_seconds)
     raise NativeMatrixError(f"runs did not all finish within {deadline_seconds:.0f}s while sampling live dispatch markers\n" + await run_diagnostics(engine, run_ids))
 
 
@@ -558,8 +575,9 @@ class MxcProcessObserver:
 
     Real process evidence, not a mock: a process counts only when its
     ``/proc/<pid>/exe`` resolves to the bundled executor AND the request file it
-    was started with names a node workspace (``modulo-workspace-<profile>-...``)
-    - the adapter's own discovery probes are excluded. One execution is one
+    was started with names a node workspace (the shared
+    :data:`farna.core.runtime_provider.local.WORKSPACE_DIR_PREFIX` layout) -
+    the adapter's own discovery probes are excluded. One execution is one
     distinct ``containerId`` from that request.
     """
 
@@ -712,12 +730,13 @@ class DockerEngineObserver:
         self._stopped = True
         for task in self._tasks:
             task.cancel()
-        for task in self._tasks:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        results = await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
         with contextlib.suppress(Exception):
             await self._docker.events.stop()
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                raise result
 
     async def _consume_events(self) -> None:
         if self._subscriber is None:
@@ -732,10 +751,18 @@ class DockerEngineObserver:
             attributes = actor.get("Attributes") or {}
             run_id = attributes.get(RUN_LABEL_KEY)
             container_id = str(actor.get("ID") or event.get("id") or "")
+            time_nano = event.get("timeNano")
             try:
-                ts = float(event.get("time") or time.time())
-            except (TypeError, ValueError):
-                ts = time.time()
+                if time_nano is not None:
+                    ts = int(time_nano) / 1_000_000_000
+                elif event.get("time") is not None:
+                    ts = float(event["time"])
+                else:
+                    raise NativeMatrixError(f"docker event carries neither timeNano nor time: {event!r}")
+            except NativeMatrixError:
+                raise
+            except (TypeError, ValueError) as exc:
+                raise NativeMatrixError(f"docker event carries an unparseable timestamp: {event!r}") from exc
             self.events.append(
                 DockerEventRecord(
                     action=str(event.get("Action") or ""),
@@ -746,12 +773,12 @@ class DockerEngineObserver:
             )
 
     async def _sample_containers(self) -> None:
+        # A failed list is a real engine/transport error: let it propagate out
+        # of the sampler task so stop() re-raises it and a liveness assertion
+        # can never pass on an empty sample fabricated from an error.
         filters = json.dumps({"label": [RUN_LABEL_KEY]})
         while not self._stopped:
-            try:
-                containers = await self._docker.containers.list(filters=filters)
-            except Exception:
-                containers = []
+            containers = await self._docker.containers.list(filters=filters)
             live = frozenset(run_id for container in containers for run_id in (_container_labels(container).get(RUN_LABEL_KEY),) if run_id)
             self.samples.append(live)
             await asyncio.sleep(self._poll_seconds)
@@ -771,24 +798,34 @@ class DockerEngineObserver:
         return max((len(sample & targets) for sample in self.samples), default=0)
 
     def activity_interval(self, run_id: uuid.UUID) -> tuple[float, float] | None:
-        """(first create/start ts, last die/destroy ts) for a run, if seen."""
+        """(first create/start ts, last die/destroy ts) for a run, if fully observed.
+
+        Returns ``None`` unless BOTH a start and a die/destroy event were
+        observed: an unobserved end is never fabricated from the current clock.
+        """
         events = self.events_for_run(run_id)
         starts = [event.ts for event in events if event.action in ("create", "start")]
         ends = [event.ts for event in events if event.action in ("die", "destroy")]
-        if not starts:
+        if not starts or not ends:
             return None
-        end = max(ends) if ends else time.time()
-        return min(starts), end
+        return min(starts), max(ends)
 
 
 async def container_absent(docker: Any, container_id: str, *, deadline_seconds: float = 30.0) -> bool:
-    """Wait until the container id is gone from the engine (bounded)."""
+    """Wait until the container id is gone from the engine (bounded).
+
+    Only a Docker 404 ("no such container") counts as absent; every other
+    engine/client failure re-raises so a teardown check can never pass on an
+    engine error.
+    """
     deadline = time.monotonic() + deadline_seconds
     while time.monotonic() < deadline:
         try:
             await docker.containers.get(container_id)
-        except Exception:
-            return True
+        except DockerError as exc:
+            if getattr(exc, "status", None) == 404:
+                return True
+            raise
         await asyncio.sleep(0.5)
     return False
 

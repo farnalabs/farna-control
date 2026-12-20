@@ -71,6 +71,11 @@ _log = logging.getLogger(__name__)
 #: Env var naming an explicit executor path (highest-priority resolution step).
 MXC_EXECUTOR_ENV = "FARNA_CONTROL_MXC_EXECUTOR"
 
+#: Prefix of the temp dir and container id the executor discovery probe uses.
+#: The native matrix excludes this prefix from its execution evidence: probes
+#: are not node executions.
+MXC_PROBE_CONTAINER_PREFIX = "farna-control-mxc-probe-"
+
 #: The ONE shared stdlib-only contract module: the pure
 #: request builder, per-platform quoting, environment allowlists and probe
 #: argv/parse helpers live there and are re-exported here under the adapter's
@@ -370,11 +375,11 @@ async def _probe_trivial_execution(executor: str, *, platform_label: str, platfo
     binary rejects or from a config it cannot run. The command and parse rule
     come from the shared stdlib-only MXC contract module.
     """
-    with tempfile.TemporaryDirectory(prefix="farna-control-mxc-probe-") as probe_dir:
+    with tempfile.TemporaryDirectory(prefix=MXC_PROBE_CONTAINER_PREFIX) as probe_dir:
         request = build_sandbox_request(
             SandboxPolicy(workspace_dir=probe_dir, command_timeout_seconds=_PROBE_TIMEOUT_SECONDS),
             _mxc_contract.execution_probe_command(),
-            container_id=f"farna-control-mxc-probe-{uuid.uuid4().hex[:8]}",
+            container_id=f"{MXC_PROBE_CONTAINER_PREFIX}{uuid.uuid4().hex[:8]}",
             platform=platform,
         )
         config_path = str(Path(probe_dir) / "probe-request.json")
