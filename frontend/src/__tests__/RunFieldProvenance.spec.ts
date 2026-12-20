@@ -124,7 +124,7 @@ describe('RunFieldProvenance', () => {
     expect(formatFieldProvenanceValue({ legacy: true })).toBe('{"legacy":true}')
     const circular: Record<string, unknown> = {}
     circular.self = circular
-    expect(formatFieldProvenanceValue(circular)).toBe('[object Object]')
+    expect(formatFieldProvenanceValue(circular)).toBe('[unserializable]')
   })
 
   it('builds rows preserving the field order and each class', () => {
