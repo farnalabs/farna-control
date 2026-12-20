@@ -257,6 +257,48 @@ def parse_request_log(text: str) -> RequestMeasurement:
     return measurement
 
 
+def count_stub_events(text: str, marker: str, case: str) -> int:
+    """Count slow-stub log events for one case and lifecycle marker."""
+    needle = f"{marker} /slow/{case}"
+    return sum(1 for line in text.splitlines() if line.startswith(needle))
+
+
+@dataclass(frozen=True)
+class StubExecutionCounts:
+    """Node executions observed at the slow stub after one injection."""
+
+    started: int
+    completed: int
+    aborted: int
+    interrupted: int
+
+
+def derive_stub_executions(
+    text: str,
+    case: str,
+    *,
+    baseline_start: int,
+    baseline_done: int,
+    baseline_abort: int,
+) -> StubExecutionCounts:
+    """Derive per-injection execution counts from baseline-subtracted stub events.
+
+    The slow stub is shared across the whole rehearsal, so counts taken before
+    the injection are subtracted to isolate this case's START/DONE/ABORT events.
+    """
+    started = count_stub_events(text, "START", case) - baseline_start
+    completed = count_stub_events(text, "DONE", case) - baseline_done
+    aborted = count_stub_events(text, "ABORT", case) - baseline_abort
+    if started < 0 or completed < 0 or aborted < 0:
+        raise ValueError(f"slow-stub event counts regressed against baseline: started={started}, completed={completed}, aborted={aborted}")
+    return StubExecutionCounts(
+        started=started,
+        completed=completed,
+        aborted=aborted,
+        interrupted=max(0, started - completed),
+    )
+
+
 def redact(text: str, secrets: set[str] | frozenset[str]) -> str:
     """Replace every known secret value with ``[REDACTED]`` (longest first)."""
     redacted = text

@@ -27,6 +27,7 @@ from failure_injection_lib import (  # noqa: E402
     VERDICT_OUTSIDE,
     CaseResult,
     Evidence,
+    derive_stub_executions,
     evaluate_case,
     parse_request_log,
     redact,
@@ -177,6 +178,49 @@ def test_parse_request_log_rejects_malformed_lines() -> None:
         parse_request_log("REQ 100.0 200")
     with pytest.raises(ValueError, match="malformed"):
         parse_request_log("REQ not-a-time 200 200")
+
+
+def test_derive_stub_executions_subtracts_baselines_and_counts_events() -> None:
+    logs = "\n".join(
+        [
+            "START /slow/graceful 100.000",
+            "DONE /slow/graceful 100.500",
+            "START /slow/graceful 101.000",
+            "ABORT /slow/graceful 101.500",
+            "START /slow/graceful 102.000",
+            "DONE /slow/graceful 102.500",
+            "START /slow/sigkill 103.000",
+            "DONE /slow/sigkill 103.500",
+        ]
+    )
+    counts = derive_stub_executions(logs, "graceful", baseline_start=1, baseline_done=1, baseline_abort=0)
+    assert (counts.started, counts.completed, counts.aborted, counts.interrupted) == (2, 1, 1, 1)
+
+
+def test_derive_stub_executions_rejects_counts_below_baseline() -> None:
+    with pytest.raises(ValueError, match="regressed against baseline"):
+        derive_stub_executions("START /slow/sigkill 1.0", "sigkill", baseline_start=2, baseline_done=0, baseline_abort=0)
+
+
+def test_duplicate_completion_derived_from_stub_events_is_a_defect() -> None:
+    logs = "\n".join(
+        [
+            "START /slow/sigkill 100.000",
+            "ABORT /slow/sigkill 100.001",
+            "START /slow/sigkill 101.000",
+            "DONE /slow/sigkill 101.500",
+            "START /slow/sigkill 102.000",
+            "DONE /slow/sigkill 102.500",
+        ]
+    )
+    counts = derive_stub_executions(logs, "sigkill", baseline_start=0, baseline_done=0, baseline_abort=0)
+    assert counts.completed == 2
+    facts = _inside_case("worker-hard-kill")
+    facts["completed_executions"] = counts.completed
+    facts["work"] = {"lost_committed": 0, "duplicated_completed": max(0, counts.completed - 1), "stranded": 0}
+    verdict = evaluate_case("worker-hard-kill", facts)
+    assert verdict.verdict == VERDICT_DEFECT
+    assert any("completed 2 times" in item for item in verdict.defects)
 
 
 def test_redact_replaces_longest_secret_first() -> None:

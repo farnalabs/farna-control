@@ -70,6 +70,8 @@ from failure_injection_lib import (  # noqa: E402
     CaseResult,
     Evidence,
     RequestMeasurement,
+    count_stub_events,
+    derive_stub_executions,
     evaluate_case,
     parse_request_log,
     redact,
@@ -1431,8 +1433,7 @@ class Rehearsal:
         return self.kube("slow-stub-logs", "-n", NAMESPACE, "logs", self.slow_stub_pod, timeout=60, record=False).stdout
 
     def count_stub(self, text: str, marker: str, case: str) -> int:
-        needle = f"{marker} /slow/{case}"
-        return sum(1 for line in text.splitlines() if line.startswith(needle))
+        return count_stub_events(text, marker, case)
 
     def wait_inflight_start(self, case: str, *, baseline: int, timeout: float = 120.0) -> None:
         self.wait_for(
@@ -1758,12 +1759,15 @@ class Rehearsal:
         with self.phase(name):
             case = "graceful"
             pipeline_id = self.pipeline_runs[case]
-            baseline = self.count_stub(self.slow_stub_logs(), "START", case)
+            baseline_logs = self.slow_stub_logs()
+            baseline_start = self.count_stub(baseline_logs, "START", case)
+            baseline_done = self.count_stub(baseline_logs, "DONE", case)
+            baseline_abort = self.count_stub(baseline_logs, "ABORT", case)
             worker = self._runs_worker_pod()
             client = self.start_client("worker-graceful", duration=45.0)
             run_id = self.trigger_run("trigger-graceful-run", pipeline_id)
             self.wait_run_status("graceful-running", run_id, {"running"}, timeout=90)
-            self.wait_inflight_start(case, baseline=baseline, timeout=90)
+            self.wait_inflight_start(case, baseline=baseline_start, timeout=90)
             time.sleep(1.0)
             injection_ts = time.time()
             injection = f"kubectl delete pod {worker} (graceful SIGTERM path; terminationGracePeriodSeconds 180) while run {run_id} is executing a REST connector query against the slow stub ({SLOW_DELAY_SECONDS}s response)"
@@ -1794,11 +1798,17 @@ class Rehearsal:
                 },
             )
             stub_logs = self.slow_stub_logs()
-            started_executions = self.count_stub(stub_logs, "START", case) - baseline
-            completed_executions = 1 if str(final.get("status")) == "complete" else 0
-            stub_done_events = self.count_stub(stub_logs, "DONE", case)
-            stub_abort_events = self.count_stub(stub_logs, "ABORT", case)
-            interrupted = max(0, started_executions - completed_executions)
+            executions = derive_stub_executions(
+                stub_logs,
+                case,
+                baseline_start=baseline_start,
+                baseline_done=baseline_done,
+                baseline_abort=baseline_abort,
+            )
+            completed_executions = executions.completed
+            stub_done_events = executions.completed
+            stub_abort_events = executions.aborted
+            interrupted = executions.interrupted
             timings["steady_healthy_seconds"] = completion_seconds
             intact, intact_detail = self.seeded_state_intact()
             handback_observed = pending_seconds is not None or "worker_lost" in str(final.get("error_code") or "")
@@ -1906,10 +1916,16 @@ class Rehearsal:
                 extra_timings={"recovery_seconds": recovery_seconds},
             )
             stub_logs = self.slow_stub_logs()
-            started_executions = self.count_stub(stub_logs, "START", case) - baseline_start
-            completed_executions = 1 if final_status == "complete" else 0
-            stub_done_events = self.count_stub(stub_logs, "DONE", case) - baseline_done
-            stub_abort_events = self.count_stub(stub_logs, "ABORT", case) - baseline_abort
+            executions = derive_stub_executions(
+                stub_logs,
+                case,
+                baseline_start=baseline_start,
+                baseline_done=baseline_done,
+                baseline_abort=baseline_abort,
+            )
+            completed_executions = executions.completed
+            stub_done_events = executions.completed
+            stub_abort_events = executions.aborted
             timings["steady_healthy_seconds"] = recovery_seconds
             intact, intact_detail = self.seeded_state_intact()
             recovered_within = final_status in {"complete", "failed"} and recovery_seconds is not None and recovery_seconds <= HARD_KILL_RECOVERY_BOUND_SECONDS
@@ -1920,7 +1936,7 @@ class Rehearsal:
                 "run_id": run_id,
                 "run_final_status": final_status,
                 "run_error_code": final.get("error_code"),
-                "interrupted_node_executions": max(0, started_executions - completed_executions),
+                "interrupted_node_executions": executions.interrupted,
                 "completed_node_executions": completed_executions,
                 "stub_done_events": stub_done_events,
                 "stub_abort_events": stub_abort_events,
