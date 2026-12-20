@@ -1,12 +1,12 @@
 # PR readiness
 
 `scripts/pr_ready.py` checks what can be decided before a PR exists. The default
-mode is static: it reads git and the working tree only. It runs no application
-test suites (unit, integration, BDD, E2E, mutation or Docker), makes no network
-calls and triggers no git hooks. The one pytest-backed static check is the
-changed-test AST/style scanner, which runs serially on the changed test files
-only with a bounded timeout. The default text output and `--json` both include
-an explicit `checks` list with clear status names and a `reason` field when a
+mode is static: it reads git and the working tree only. It runs no tests, no
+pytest, no xdist workers and no subprocess-based scanner, makes no network
+calls and triggers no git hooks. The changed-test style scan runs a bounded
+subset of the repository scanner's pure-AST lenses in-process against the
+changed files only. The default text output and `--json` both include an
+explicit `checks` list with clear status names and a `reason` field when a
 check is deferred or skipped.
 
 The static preflight runs these cheap checks whenever their inputs changed:
@@ -16,8 +16,7 @@ and expand-only migration classification using the real
 guard (`scripts/run_check_ratchet_baseline.py --base <merge-base>`); changed workflow
 YAML/action/script contracts; cheap architecture-contract scripts for nav
 config, translations, graph schema, workflow characters and ticket-id comments;
-and the changed-test AST/style scanner via
-`scripts/run_test_suite_quality.py --changed-files <merge-base> --jobs 1`.
+and a bounded in-process AST-only subset of the changed-test style lenses.
 
 Coverage measurement and the slow backend/frontend suites are deliberately
 **not** run locally by this tool. They are always reported as deferred with a
@@ -107,15 +106,13 @@ Useful flags: `--base REF` (default `origin/main`), `--repo PATH`,
   (`run_validate_semgrep_rules.py`) and `e2e-route-methods`
   (`run_check_e2e_route_methods.py`). Checks whose trigger files did not change
   are reported as skipped; unavailable scripts or dependencies are deferred.
-- **test-style**: changed backend test files are scanned by the existing
-  changed-test AST/style scanner (`scripts/run_test_suite_quality.py
-  --changed-files <merge-base> --jobs 1`), run serially in its own process group
-  and bounded by timeout so no pytest-xdist workers survive a timeout. Untracked
-  test files (which that scanner's git diff cannot see) are explicitly deferred
-  rather than reported clean, deleted test files are excluded from the reported
-  scanned count, and a deletion-only change reports `0 changed test file(s)
-  scanned`. A missing scanner, missing pytest plugin/usage error or timeout is
-  deferred, never a pass.
+- **test-style**: changed backend test files are scanned in-process by a
+  bounded subset of the repository scanner's pure-AST lenses. No pytest, xdist
+  worker or subprocess is started and no tests are run. The diff filter is ACMR,
+  so deleted test files are excluded from the scanned count and a deletion-only
+  change reports `0 changed test file(s) scanned`. Untracked test files are
+  explicitly deferred rather than reported clean; a missing scanner or a lens
+  error is deferred, never a pass.
 - **shared-state**: `os.environ` writes or `os.chdir` calls at module scope
   (including inside nested top-level `if`/`try`/`with`/`for` blocks) in changed
   unit tests (including `conftest.py`) are blockers; later tests in the same

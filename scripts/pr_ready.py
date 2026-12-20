@@ -55,7 +55,6 @@ DEFAULT_MAX_FILES = 40
 DEFAULT_TIME_BUDGET_SECONDS = 600
 DEFAULT_PER_FILE_TIMEOUT = 120
 DEFAULT_STATIC_TOOL_TIMEOUT = 60
-DEFAULT_TEST_STYLE_TIMEOUT = 180
 
 BACKEND_SRC_PREFIX = "backend/src/"
 API_SRC_PREFIX = "backend/src/farna/api/"
@@ -118,6 +117,23 @@ _SCRIPT_RELATIVE_PREFIXES = ("./", "../")
 _SCRIPT_ROOT_PREFIXES = ("scripts/", ".github/scripts/")
 _SCRIPT_SUFFIXES = ("py", "sh", "ps1")
 OWNED_PAGES_TEST = "backend/tests/architecture/test_product_map_consistency.py"
+TEST_STYLE_SCANNER = "backend/tests/architecture/test_test_suite_quality.py"
+#: A bounded, pure-AST subset of the scanner's lenses run in-process. They
+#: never import pytest, spawn subprocesses or start xdist workers.
+_TEST_STYLE_LENS_NAMES = (
+    "test_no_always_pass_or_fail_assertions",
+    "test_no_bare_except",
+    "test_no_debugger_remnants",
+    "test_no_stray_print_in_test_code",
+    "test_no_empty_container_literal_equality",
+    "test_no_empty_container_membership",
+    "test_no_compound_boolean_assertions",
+    "test_no_computed_wall_clock_sleep",
+    "test_no_redundant_bool_in_assert",
+    "test_no_negated_comparison_asserts",
+    "test_no_environ_mutation_without_monkeypatch",
+    "test_no_cwd_mutation_without_monkeypatch",
+)
 
 
 class Scope:
@@ -1209,11 +1225,11 @@ def _new_testids_for_file(repo: Path, rel: str, merge_base: str | None) -> set[s
     text = _save_text(repo, rel)
     if scanner is None or text is None:
         return None
-    testids = scanner.static_testids_in_text(text)
+    testids: set[str] = set(scanner.static_testids_in_text(text))
     if merge_base is not None:
         base_text = _run_git(repo, "show", f"{merge_base}:{rel}", strip=False)
         if base_text is not None:
-            testids -= scanner.static_testids_in_text(base_text)
+            testids -= set(scanner.static_testids_in_text(base_text))
     return testids
 
 
@@ -2004,8 +2020,78 @@ def _defer_untracked_test_files(report: Report, untracked: list[str], *, only_ch
     report.defer("test-style", f"some changed test files were not scanned: {reason}", untracked, "Commit or stage them before relying on the scanner.", reason=reason)
 
 
+def _load_test_style_scanner(repo: Path, scannable: list[str]) -> tuple[ModuleType | None, str | None]:
+    """Load the scanner module with a scoped AST warm-up, no pytest/subprocess.
+
+    The module warms its AST cache at import, so the scope env var is set to
+    the exact changed files before loading it and restored immediately after.
+    A hidden module copy is loaded so no stale cached module or scope survives
+    between runs.
+    """
+    scanner_path = repo / TEST_STYLE_SCANNER
+    if not scanner_path.is_file():
+        return None, f"{TEST_STYLE_SCANNER} is unavailable in this repository"
+    hidden_path = scanner_path.parent / f".pr_ready_test_style_scanner_{os.getpid()}.py"
+    env_var = "FARNA_CONTROL_TEST_STYLE_SCOPE"
+    previous = os.environ.get(env_var)
+    os.environ[env_var] = os.pathsep.join(str((repo / rel).resolve()) for rel in scannable)
+    try:
+        shutil.copyfile(scanner_path, hidden_path)
+        return _load_module(hidden_path, "pr_ready_test_style_scanner"), None
+    except Exception as exc:
+        return None, f"test-style scanner could not be loaded: {type(exc).__name__}: {exc}"
+    finally:
+        hidden_path.unlink(missing_ok=True)
+        if previous is None:
+            os.environ.pop(env_var, None)
+        else:
+            os.environ[env_var] = previous
+
+
+def _run_test_style_lenses(scanner: ModuleType, scannable: list[str], report: Report) -> None:
+    violations: list[tuple[str, str]] = []
+    lens_errors: list[tuple[str, str]] = []
+    for name in _TEST_STYLE_LENS_NAMES:
+        lens = getattr(scanner, name, None)
+        if not callable(lens):
+            lens_errors.append((name, "lens is unavailable in the repository scanner"))
+            continue
+        try:
+            lens()
+        except AssertionError as exc:
+            violations.append((name, str(exc).strip()))
+        except Exception as exc:  # tool failure must defer, never fail silently
+            lens_errors.append((name, f"{type(exc).__name__}: {exc}"))
+    for name, reason in lens_errors:
+        report.defer("test-style", f"AST lens {name} could not run: {reason}", scannable, reason=reason)
+    if violations:
+        for name, message in violations:
+            report.blocker(
+                "test-style",
+                f"{name}: {message[:4000]}",
+                scannable,
+                "Fix the reported test-style violations in place (never suppress or delete tests); run the changed-test scanner via pytest in CI.",
+            )
+        detail = f"{len(violations)} AST lens(es) reported violations"
+        if lens_errors:
+            detail += f"; {len(lens_errors)} lens error(s)"
+        report.check("test-style", "blocker", detail)
+        return
+    if lens_errors:
+        reason = "; ".join(f"{name}: {message}" for name, message in lens_errors)
+        report.check("test-style", "deferred", reason, reason=reason)
+        return
+    report.check("test-style", "pass", f"{len(scannable)} changed test file(s) scanned by {len(_TEST_STYLE_LENS_NAMES)} AST lens(es)")
+
+
 def check_test_style(repo: Path, changed: list[str], base: str, report: Report) -> None:
-    """Run the existing changed-test AST/style scanner serially with a bounded timeout."""
+    """Scan changed backend test files with cheap in-process AST lenses.
+
+    No pytest, xdist worker or subprocess is started: the repository scanner's
+    pure-AST lens functions run directly against the scoped changed files. The
+    diff filter is ACMR, matching the scanner, so deletions are neither scanned
+    nor counted as changed files.
+    """
     test_files = [path for path in changed if path.startswith(BACKEND_TESTS_PREFIX) and path.endswith(".py")]
     if not test_files:
         report.check("test-style", "skipped", "no changed backend test files", reason="no changed backend test files")
@@ -2016,12 +2102,6 @@ def check_test_style(repo: Path, changed: list[str], base: str, report: Report) 
         report.defer("test-style", f"changed test-style scanner deferred: {exc}", test_files, reason=str(exc))
         report.check("test-style", "deferred", str(exc), reason=str(exc))
         return
-    script_rel = "scripts/run_test_suite_quality.py"
-    if not (repo / script_rel).is_file():
-        reason = f"{script_rel} is unavailable in this repository"
-        report.defer("test-style", f"changed test-style scanner deferred: {reason}", test_files, reason=reason)
-        report.check("test-style", "deferred", reason, reason=reason)
-        return
     existing_tracked, untracked = _classify_test_style_targets(repo, test_files)
     if not existing_tracked:
         if untracked:
@@ -2029,13 +2109,20 @@ def check_test_style(repo: Path, changed: list[str], base: str, report: Report) 
             return
         report.check("test-style", "pass", "0 changed test file(s) scanned")
         return
-    scanned_count = len(_scanner_changed_test_files(repo, safe_base))
-    status, detail = _run_repo_script(repo, script_rel, ["--changed-files", safe_base, "--jobs", "1"], timeout=DEFAULT_TEST_STYLE_TIMEOUT)
+    acmr = _scanner_changed_test_files(repo, safe_base)
+    scannable = [path for path in existing_tracked if path in acmr]
     if untracked:
         _defer_untracked_test_files(report, untracked, only_changes=False)
-    if status == "pass":
-        detail = f"{scanned_count} changed test file(s) scanned"
-    _record_static_script_result(report, "test-style", script_rel, status, detail, existing_tracked, "Fix the reported test-style violations in place (never suppress or delete tests); rerun python scripts/run_test_suite_quality.py --changed-files <base>.")
+    if not scannable:
+        report.check("test-style", "pass", "0 changed test file(s) scanned")
+        return
+    scanner, load_error = _load_test_style_scanner(repo, scannable)
+    if scanner is None:
+        reason = load_error or "test-style scanner could not be loaded"
+        report.defer("test-style", f"changed test-style scanner deferred: {reason}", scannable, reason=reason)
+        report.check("test-style", "deferred", reason, reason=reason)
+        return
+    _run_test_style_lenses(scanner, scannable, report)
 
 
 def record_static_deferrals(report: Report) -> None:

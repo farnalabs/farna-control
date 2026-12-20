@@ -1769,18 +1769,25 @@ def test_architecture_contract_missing_script_is_deferred_with_reason(tmp_path):
     assert deferred[0].get("reason")
 
 
-def test_test_style_scanner_runs_for_changed_test_file(tmp_path):
+def _install_real_test_style_scanner(tmp_path: Path) -> None:
+    target = tmp_path / mod.TEST_STYLE_SCANNER
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(_REAL_REPO / mod.TEST_STYLE_SCANNER, target)
+
+
+def _changed_clean_test_file(tmp_path: Path) -> str:
     _init_repo(tmp_path)
     rel = "backend/tests/unit/test_widget.py"
-    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 1\n")
+    _write(tmp_path, rel, "def test_widget(result):\n    assert result is not None\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "add test")
-    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 2\n")
-    _write(
-        tmp_path,
-        "scripts/run_test_suite_quality.py",
-        "import sys\nargs = sys.argv[1:]\nif '--jobs' not in args or '1' not in args:\n    print('missing serial jobs flag: ' + repr(args), file=sys.stderr)\n    sys.exit(1)\nprint('Scoped to 1 changed test file(s)', file=sys.stderr)\nsys.exit(0)\n",
-    )
+    _write(tmp_path, rel, "def test_widget(result):\n    assert result is not None\n    assert isinstance(result, object)\n")
+    return rel
+
+
+def test_test_style_scanner_runs_for_changed_test_file(tmp_path):
+    rel = _changed_clean_test_file(tmp_path)
+    _install_real_test_style_scanner(tmp_path)
     report = _report(tmp_path)
 
     mod.check_test_style(tmp_path, [rel], "HEAD", report)
@@ -1788,22 +1795,17 @@ def test_test_style_scanner_runs_for_changed_test_file(tmp_path):
     assert not report.blockers
     check = next(entry for entry in report.checks if entry["name"] == "test-style")
     assert check["status"] == "pass"
-    assert check["detail"] == "1 changed test file(s) scanned"
+    assert check["detail"] == f"1 changed test file(s) scanned by {len(mod._TEST_STYLE_LENS_NAMES)} AST lens(es)"
 
 
 def test_test_style_scanner_deletion_only_reports_zero_scanned(tmp_path):
     _init_repo(tmp_path)
     rel = "backend/tests/unit/test_widget.py"
-    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 1\n")
+    _write(tmp_path, rel, "def test_widget(result):\n    assert result is not None\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "add test")
     _git(tmp_path, "rm", "-q", rel)
     _git(tmp_path, "commit", "-q", "-m", "delete test")
-    _write(
-        tmp_path,
-        "scripts/run_test_suite_quality.py",
-        "import sys\nprint('scanner should not run for a deletion-only change', file=sys.stderr)\nsys.exit(1)\n",
-    )
     report = _report(tmp_path)
 
     mod.check_test_style(tmp_path, [rel], "HEAD~1", report)
@@ -1814,26 +1816,22 @@ def test_test_style_scanner_deletion_only_reports_zero_scanned(tmp_path):
     assert check["detail"] == "0 changed test file(s) scanned"
 
 
-def test_test_style_scanner_unrecognized_plugin_arguments_are_deferred(tmp_path):
-    _init_repo(tmp_path)
-    rel = "backend/tests/unit/test_widget.py"
-    _write(tmp_path, rel, "def test_widget():\n    assert True\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-q", "-m", "add test")
-    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 1\n")
-    _write(
-        tmp_path,
-        "scripts/run_test_suite_quality.py",
-        "import sys\nprint('pytest: error: unrecognized arguments: --timeout=120 -n 1', file=sys.stderr)\nsys.exit(4)\n",
-    )
+def test_test_style_scanner_does_not_invoke_subprocess_runner(tmp_path, monkeypatch):
+    rel = _changed_clean_test_file(tmp_path)
+    _install_real_test_style_scanner(tmp_path)
+
+    def fail_runner(*_args, **_kwargs):
+        raise AssertionError("static test-style must not spawn a script runner")
+
+    monkeypatch.setattr(mod, "_run_static_command", fail_runner)
+    monkeypatch.setattr(mod, "_run_repo_script", fail_runner)
     report = _report(tmp_path)
 
     mod.check_test_style(tmp_path, [rel], "HEAD", report)
 
     assert not report.blockers
     check = next(entry for entry in report.checks if entry["name"] == "test-style")
-    assert check["status"] == "deferred"
-    assert "unrecognized arguments" in check["detail"]
+    assert check["status"] == "pass"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group killpg semantics")
@@ -1870,37 +1868,20 @@ def test_run_static_command_timeout_kills_the_whole_child_process_group(tmp_path
 
 
 def test_test_style_scanner_failure_is_a_blocker(tmp_path):
-    _init_repo(tmp_path)
-    rel = "backend/tests/unit/test_widget.py"
-    _write(tmp_path, rel, "def test_widget():\n    assert True\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-q", "-m", "add test")
-    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 1\n")
-    _write(
-        tmp_path,
-        "scripts/run_test_suite_quality.py",
-        "import sys\nprint('Found 1 compound boolean assertion(s)', file=sys.stderr)\nsys.exit(1)\n",
-    )
+    rel = _changed_clean_test_file(tmp_path)
+    _install_real_test_style_scanner(tmp_path)
+    _write(tmp_path, rel, "def test_widget(result):\n    assert result.get() == []\n")
     report = _report(tmp_path)
 
     mod.check_test_style(tmp_path, [rel], "HEAD", report)
 
     assert any(entry["check"] == "test-style" for entry in report.blockers)
     assert any(entry["name"] == "test-style" and entry["status"] == "blocker" for entry in report.checks)
+    assert "empty-container" in str(report.blockers[0]["message"])
 
 
 def test_test_style_scanner_dependency_error_is_deferred(tmp_path):
-    _init_repo(tmp_path)
-    rel = "backend/tests/unit/test_widget.py"
-    _write(tmp_path, rel, "def test_widget():\n    assert True\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-q", "-m", "add test")
-    _write(tmp_path, rel, "def test_widget():\n    assert 1 == 1\n")
-    _write(
-        tmp_path,
-        "scripts/run_test_suite_quality.py",
-        "import sys\nprint('No module named pytest', file=sys.stderr)\nsys.exit(1)\n",
-    )
+    rel = _changed_clean_test_file(tmp_path)
     report = _report(tmp_path)
 
     mod.check_test_style(tmp_path, [rel], "HEAD", report)
@@ -1912,12 +1893,7 @@ def test_test_style_scanner_dependency_error_is_deferred(tmp_path):
 def test_test_style_scanner_defers_untracked_test_files(tmp_path):
     _init_repo(tmp_path)
     rel = "backend/tests/unit/test_new.py"
-    _write(tmp_path, rel, "def test_new():\n    assert 1 == 1\n")
-    _write(
-        tmp_path,
-        "scripts/run_test_suite_quality.py",
-        "import sys\nprint('scanner should not run for untracked-only changes', file=sys.stderr)\nsys.exit(1)\n",
-    )
+    _write(tmp_path, rel, "def test_new(result):\n    assert result is not None\n")
     report = _report(tmp_path)
 
     mod.check_test_style(tmp_path, [rel], "HEAD", report)
