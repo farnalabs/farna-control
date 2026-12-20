@@ -88,6 +88,21 @@ PR_CONFLICT_YML = WORKFLOWS / "pr-conflict-reconcile.yml"
 MERGE_TRAIN_ADMIT_PY = REPO / ".github" / "scripts" / "merge_train_admit.py"
 MERGE_TRAIN_ELIGIBILITY_PY = REPO / ".github" / "scripts" / "merge_train_eligibility.py"
 MERGE_TRAIN_BUILD_PY = REPO / ".github" / "scripts" / "merge_train_build.py"
+PROMOTION_MODULE = REPO / ".github" / "scripts" / "batch_promotion.py"
+PROMOTION_COMMAND = ".github/scripts/batch_promotion.py promote"
+TRANSFER_COMMAND = ".github/scripts/batch_promotion.py transfer"
+
+
+def _promotion_source() -> str:
+    return _code(PROMOTION_MODULE.read_text(encoding="utf-8"))
+
+
+def _promotion_function_source(function_name: str, next_marker: str) -> str:
+    raw = PROMOTION_MODULE.read_text(encoding="utf-8")
+    start = raw.index(f"def {function_name}(")
+    end = raw.index(next_marker, start)
+    return _code(raw[start:end])
+
 
 #: The product-CI workflow's display name — the only workflow the merge
 #: queue's per-branch CI gate may consult.
@@ -573,7 +588,7 @@ def test_merge_queue_serialises_the_whole_train_at_workflow_level() -> None:
     def _merges_to_main(job: object) -> bool:
         if not isinstance(job, dict):
             return False
-        return any(isinstance(step, dict) and "gh pr merge" in (step.get("run") or "") for step in (job.get("steps") or []))
+        return any(isinstance(step, dict) and ("gh pr merge" in (step.get("run") or "") or PROMOTION_COMMAND in (step.get("run") or "")) for step in (job.get("steps") or []))
 
     merging_jobs = {name: job for name, job in jobs.items() if _merges_to_main(job)}
     assert merging_jobs, "merge-queue.yml: no job runs `gh pr merge` — the merge jobs moved; update this test deliberately"
@@ -633,61 +648,77 @@ _MERGE_COMMAND_RE = re.compile(
 
 
 def _landing_steps(workflow: dict) -> list[tuple[str, str, dict]]:
-    """``(job_id, step_name, step)`` for every step that runs ``gh pr merge``."""
+    """``(job_id, step_name, step)`` for every step that lands a validated batch."""
     found: list[tuple[str, str, dict]] = []
     for job_id, job in (workflow.get("jobs") or {}).items():
         if not isinstance(job, dict):
             continue
         for step in job.get("steps") or []:
-            if isinstance(step, dict) and _MERGE_COMMAND_RE.search(step.get("run") or ""):
+            if not isinstance(step, dict):
+                continue
+            run = step.get("run") or ""
+            if _MERGE_COMMAND_RE.search(run) or PROMOTION_COMMAND in run:
                 found.append((job_id, step.get("name") or "<unnamed>", step))
     return found
 
 
 def test_merge_queue_required_verdict_gates_every_landing_path() -> None:
-    """Every `gh pr merge` path must post `merge-gate/verified` before merging.
+    """Every landing path must be the protected batch promotion and post merge-gate/verified first.
 
-    The status is what a repository required check on main will enforce. If any
-    landing path merges without posting it, that path silently reopens the
-    direct-merge bypass, and the required check no longer proves the queue ran.
+    FAR-3472: the single landing path calls ``batch_promotion.py promote``; the
+    module posts ``merge-gate/verified`` on the exact combined batch head only
+    after the fresh independent approval and required checks pass and
+    immediately before the one protected merge call (which carries the expected
+    batch-head SHA precondition and no bypass flag). The merge job grants
+    ``statuses: write`` so the verdict can be posted.
     """
     workflow = _load_yaml(MERGE_QUEUE_YML)
     landing = _landing_steps(workflow)
-    assert landing, "merge-queue.yml: no step runs `gh pr merge` - the landing paths moved; update this test deliberately"
+    assert landing, "merge-queue.yml: no step promotes/merges the validated batch - the landing paths moved; update this test deliberately"
 
     landing_jobs = {job_id for job_id, _name, _step in landing}
     missing_jobs = sorted(REQUIRED_LANDING_JOBS - landing_jobs)
-    assert not missing_jobs, f"merge-queue.yml: the expected landing job(s) no longer run `gh pr merge`: {missing_jobs}. The train's merge job is the sole merge-to-main path; if it was renamed or removed, update this test deliberately."
+    assert not missing_jobs, f"merge-queue.yml: the expected landing job(s) no longer land the batch: {missing_jobs}. The train's merge job is the sole merge-to-main path; if it was renamed or removed, update this test deliberately."
 
     jobs = workflow.get("jobs") or {}
+    module = _promotion_source()
+    promote = _promotion_function_source("promote_batch", "def _add_state_args(")
+    status_call = '_post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success"'
+    merge_call = "execute_merge(repo=repo"
+    status_index = promote.find(status_call)
+    merge_index = promote.find(merge_call)
+    approval_index = promote.find("evaluate_independent_approval(")
+    head_index = promote.find("_verify_batch_pr(")
     violations: list[str] = []
     for job_id, step_name, step in landing:
         run = step.get("run") or ""
         permissions = jobs[job_id].get("permissions")
         if not isinstance(permissions, dict) or permissions.get("statuses") != "write":
-            violations.append(f"  jobs.{job_id}: runs `gh pr merge` but does not grant `statuses: write`, so it cannot create the merge-gate/verified status")
-
-        merge_match = _MERGE_COMMAND_RE.search(run)
-        assert merge_match is not None, "merge-queue.yml: landing step lost its `gh pr merge` command between detection and inspection; update this test deliberately"
-        merge_index = merge_match.start()
-        context_index = run.find(MERGE_GATE_STATUS_CONTEXT)
-        if context_index == -1:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: runs `gh pr merge` without posting the merge-gate/verified status - a direct merge can bypass the queue on this path")
-            continue
-        if context_index > merge_index:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: merge-gate/verified is posted AFTER `gh pr merge` - the status must gate the merge, not follow it")
-        if MERGE_GATE_STATUS_URL_FRAGMENT not in run:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: merge-gate/verified is not posted to {MERGE_GATE_STATUS_URL_FRAGMENT!r} (the guarded PR head SHA)")
-        review_index = run.find("reviewDecision")
-        if review_index == -1 or review_index > context_index:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: merge-gate/verified is posted before the review-decision re-check")
-        head_index = run.find("HEAD_OID=")
-        if head_index == -1 or head_index > context_index:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: merge-gate/verified is posted before the head-SHA (HEAD_OID) resolution")
-        failure_arm = run[context_index:merge_index]
-        if "exit 1" not in failure_arm:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: a failed merge-gate/verified post does not fail the job before merging - the status must fail closed")
-
+            violations.append(f"  jobs.{job_id}: lands a batch PR but does not grant `statuses: write`, so it cannot create the merge-gate/verified status")
+        if PROMOTION_COMMAND not in run:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: lands without the protected batch promotion module - another merge path is reachable")
+        if _MERGE_COMMAND_RE.search(run):
+            violations.append(f"  jobs.{job_id} / {step_name!r}: runs `gh pr merge` directly instead of the protected promotion module")
+        if "batch_promotion.py promote" not in run or '--batch-id "$MERGE_BATCH_ID"' not in run:
+            violations.append(f"  jobs.{job_id} / {step_name!r}: does not invoke batch_promotion.py promote with the durable batch id")
+    if status_index == -1:
+        violations.append("  batch_promotion.py: promote does not post merge-gate/verified on the exact batch head")
+    if merge_index == -1:
+        violations.append("  batch_promotion.py: promote has no protected merge call")
+    if status_index != -1 and merge_index != -1 and status_index > merge_index:
+        violations.append("  batch_promotion.py: merge-gate/verified is posted after the merge call - the status must gate the merge")
+    if approval_index == -1 or (status_index != -1 and approval_index > status_index):
+        violations.append("  batch_promotion.py: merge-gate/verified is posted before the independent approval gate")
+    if head_index == -1 or (status_index != -1 and head_index > status_index):
+        violations.append("  batch_promotion.py: merge-gate/verified is posted before the batch-head verification")
+    if "repos/{repo}/statuses/{sha}" not in module:
+        violations.append("  batch_promotion.py: merge-gate/verified is not posted through the exact-SHA status endpoint")
+    if "Merge queue refused promotion" not in module:
+        violations.append("  batch_promotion.py: a failed post-gate check does not clear the gate fail-closed")
+    if "--match-head-commit" not in module:
+        violations.append("  batch_promotion.py: the merge call carries no expected-head SHA precondition")
+    if "--admin" in module:
+        violations.append("  batch_promotion.py: contains an administrator bypass flag")
     assert not violations, "merge-queue.yml no longer makes its own verification a required gate on every landing path:\n" + "\n".join(violations)
 
 
@@ -880,7 +911,8 @@ def test_merge_queue_configures_the_git_credential_exactly_once() -> None:
 
 STALE_TRAIN_STEP_NAME = "Refuse to merge a stale train (main moved since build)"
 TREE_PROOF_STEP_NAME = "Verify the landed tree matches the validated train tree"
-MERGE_STEP_NAME = "Merge source PRs via gh pr merge"
+MERGE_STEP_NAME = "Promote the validated batch via protected batch promotion"
+TRANSFER_STEP_NAME = "Record authority transfer for the validated batch"
 TRAIN_VALIDATED_STATUS_CONTEXT = "merge-train/validated"
 
 
@@ -959,149 +991,80 @@ def test_landing_integrity_merge_chain_is_gated_on_the_stale_train_guard() -> No
 
 
 def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> None:
-    """The mergeability-race poll sits between the verdict and the merge (FAR-2943).
+    """The mergeability race poll sits between the verdict and the merge (FAR-2943, FAR-3472).
 
     GitHub recomputes a PR's mergeability asynchronously, so a
-    `merge-gate/verified` status posted immediately before `gh pr merge` can be
+    `merge-gate/verified` status posted immediately before the merge can be
     invisible to the very next call: the merge then fails with "the base branch
     policy prohibits the merge" for a PR that is in fact mergeable (observed on
-    #3732, which merged unchanged on the next cycle). The landing step must
-    therefore poll `mergeStateStatus` after posting the verdict and before
-    merging, and a poll timeout must still fall through to the merge attempt -
-    the poll is advisory, the merge itself is the authority.
+    #3732, which merged unchanged on the next cycle). The protected promotion
+    module therefore posts merge-gate/verified on the exact batch head, polls
+    mergeability between the verdict and the one merge call (bounded retry with
+    back-off), and fails closed on a conflict or uncertain mergeability -
+    unknown state never merges.
     """
-    workflow = _load_yaml(MERGE_QUEUE_YML)
-    landing = _landing_steps(workflow)
-    train = [(job_id, step_name, step) for job_id, step_name, step in landing if job_id in REQUIRED_LANDING_JOBS]
-    assert train, "merge-queue.yml: the expected landing job(s) no longer run `gh pr merge` - the landing paths moved; update this test deliberately"
-
+    promote = _promotion_function_source("promote_batch", "def _add_state_args(")
+    poller = _promotion_function_source("_observe_mergeability", "def _post_commit_status(")
+    status_index = promote.find('_post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success"')
+    poll_index = promote.find("_observe_mergeability(repo, batch_pr)")
+    merge_index = promote.find("execute_merge(repo=repo")
     violations: list[str] = []
-    for job_id, step_name, step in train:
-        run = step.get("run") or ""
-        merge_match = _MERGE_COMMAND_RE.search(run)
-        assert merge_match is not None, "merge-queue.yml: landing step lost its `gh pr merge` command between detection and inspection; update this test deliberately"
-        merge_index = merge_match.start()
-        verdict_index = run.find(MERGE_GATE_STATUS_CONTEXT)
-        poll_index = run.find("MERGE_STATE=")
-        if verdict_index == -1:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: does not post {MERGE_GATE_STATUS_CONTEXT!r}, so there is no verdict for the poll to precede")
-            continue
-        if poll_index == -1:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: does not poll mergeStateStatus - a status posted just before `gh pr merge` can be invisible to GitHub's asynchronous mergeability recompute and the merge then fails on a mergeable PR")
-            continue
-        if not verdict_index < poll_index < merge_index:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: the mergeStateStatus poll does not sit between the {MERGE_GATE_STATUS_CONTEXT!r} post and `gh pr merge`")
-        poll_block = run[poll_index:merge_index]
-        if "--json mergeStateStatus" not in poll_block:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: the poll does not read `gh pr view --json mergeStateStatus`")
-        if "for ATTEMPT in" not in poll_block or "sleep 5" not in poll_block:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: the poll is not a bounded retry loop with a back-off sleep")
-        if "attempting the merge anyway" not in poll_block:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: a poll timeout does not fall through to the merge attempt - the poll must be advisory, never a reason to skip the merge")
-        if "continue" in poll_block or "exit 1" in poll_block:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: a poll timeout skips or aborts instead of attempting the merge - the merge itself is the authority")
-
-    assert not violations, "merge-queue.yml can fail to land a mergeable PR on GitHub's asynchronous mergeability recompute (FAR-2943):\n" + "\n".join(violations)
+    if status_index == -1:
+        violations.append("  batch_promotion.py/promote: does not post merge-gate/verified on the exact batch head")
+    if poll_index == -1:
+        violations.append("  batch_promotion.py/promote: does not poll mergeability before the merge")
+    if merge_index == -1:
+        violations.append("  batch_promotion.py/promote: has no protected merge call")
+    if status_index != -1 and poll_index != -1 and merge_index != -1 and not status_index < poll_index < merge_index:
+        violations.append("  batch_promotion.py/promote: the mergeability poll does not sit between the merge-gate/verified post and the merge call")
+    if "A mergeability poll" in poller or "for attempt in range(1, MERGEABILITY_POLL_ATTEMPTS + 1)" not in poller:
+        violations.append("  batch_promotion.py/_observe_mergeability: not a bounded retry loop")
+    if "get_mergeability(repo, number)" not in poller:
+        violations.append("  batch_promotion.py/_observe_mergeability: does not observe mergeable/mergeStateStatus")
+    if "_sleep(MERGEABILITY_POLL_SLEEP_SECONDS)" not in poller:
+        violations.append("  batch_promotion.py/_observe_mergeability: has no back-off sleep between attempts")
+    if "def _mergeability_conflicting(" not in _promotion_source() or "def _mergeability_acceptable(" not in _promotion_source():
+        violations.append("  batch_promotion.py: missing mergeability classification helpers")
+    if "has a merge conflict" not in promote or "mergeability is uncertain" not in promote:
+        violations.append("  batch_promotion.py/promote: does not fail closed on a conflict or uncertain mergeability")
+    if "failing closed" not in promote:
+        violations.append("  batch_promotion.py/promote: uncertain mergeability does not fail closed")
+    assert not violations, "merge-queue.yml can fail to handle the asynchronous mergeability window safely (FAR-2943/FAR-3472):\n" + "\n".join(violations)
 
 
 def test_landing_integrity_retries_only_transient_post_status_merge_refusal() -> None:
-    """The merge command retries a transient not-mergeable refusal, bounded and fail-closed.
+    """The protected merge retries only a transient refusal, bounded and fail-closed.
 
-    Even after the mergeStateStatus poll reports CLEAN, GitHub's asynchronous
-    mergeability recompute can reject the next `gh pr merge` with "the base
-    branch policy prohibits the merge" immediately after the status post
-    (observed 2026-12-15 on PR #4368), leaving a validated PR open. The landing
-    step must retry the ACTUAL merge command, bounded, with the same squash
-    method and same MERGE_TOKEN - never `--admin` and never a bypass - and only
-    for that transient refusal. A non-transient refusal is not retried. A
-    successful merge is recorded once, after the attempt succeeds.
+    FAR-3472: the one merge call is built with the expected batch-head SHA
+    precondition and no administrator bypass flag; transient post-status
+    refusals are retried a bounded number of times, while a non-transient
+    refusal (for example a moved head) fails closed on its first attempt.
     """
-    steps = _merge_job_steps()
-    merge = _merge_step_named(steps, MERGE_STEP_NAME)
-    run = merge.get("run") or ""
-    merge_match = _MERGE_COMMAND_RE.search(run)
-    assert merge_match is not None, "merge-queue.yml: landing step lost its `gh pr merge` command between detection and inspection; update this test deliberately"
-    merge_index = merge_match.start()
-    line_end = run.find("\n", merge_index)
-    merge_line = run[run.rfind("\n", 0, merge_index) + 1 : line_end if line_end != -1 else len(run)]
-
+    module = _promotion_source()
+    command_source = _promotion_function_source("build_merge_command", "def _mergeability_acceptable(")
+    execute_source = _promotion_function_source("execute_merge", "# ---------------------------------------------------------------------------\n# Durable-state orchestration")
     violations: list[str] = []
-    if 'GH_TOKEN="$MERGE_TOKEN" gh pr merge --squash "$NUM"' not in merge_line:
-        violations.append("  landing step no longer runs the real `gh pr merge --squash` with the per-PR MERGE_TOKEN")
-    command_lines = "\n".join(line for line in run.splitlines() if line.strip() and not line.lstrip().startswith("#"))
-    if "--admin" in command_lines:
-        violations.append("  landing step uses --admin - a retry must never bypass the merge gate")
-    if run.count("gh pr merge --squash") != 1:
-        violations.append("  landing step no longer has exactly one squash-merge command to retry in place")
-
-    attempts_index = run.find("MERGE_ATTEMPTS=5")
-    loop_index = run.find('while [ "$MERGE_ATTEMPT" -lt "$MERGE_ATTEMPTS" ]')
-    if attempts_index == -1:
-        violations.append("  landing step has no bounded attempt count (MERGE_ATTEMPTS=5)")
-    if loop_index == -1:
-        violations.append("  landing step has no bounded retry loop around the merge command")
-    if attempts_index != -1 and loop_index != -1 and attempts_index > loop_index:
-        violations.append("  the attempt bound is declared after the retry loop")
-    if loop_index != -1 and loop_index > merge_index:
-        violations.append("  the retry loop does not wrap the `gh pr merge` command")
-
-    retry_end_index = run.find("done", merge_index)
-    if retry_end_index == -1:
-        violations.append("  the merge retry loop is not terminated after the merge command")
-        retry_block = ""
-    else:
-        retry_block = run[merge_index:retry_end_index]
-    if '> "$MERGE_OUT_FILE" 2>&1' not in merge_line:
-        violations.append("  the merge attempt output is not captured for classification and logging")
-    if "PR #$NUM merge attempt" not in retry_block:
-        violations.append("  each merge attempt is not logged")
-    grep_index = retry_block.find("grep -Eqi")
-    if grep_index == -1:
-        violations.append("  the merge refusal is not classified before deciding to retry")
-        transient_arm = ""
-        else_arm = ""
-    else:
-        else_index = retry_block.find("else", grep_index)
-        if else_index == -1:
-            violations.append("  the transient-refusal classification has no non-transient arm")
-            transient_arm = retry_block[grep_index:]
-            else_arm = ""
-        else:
-            transient_arm = retry_block[grep_index:else_index]
-            else_arm = retry_block[else_index:]
-    if "base branch policy prohibits the merge" not in transient_arm:
-        violations.append("  the transient classification does not match 'the base branch policy prohibits the merge'")
-    if "not mergeable" not in transient_arm:
-        violations.append("  the transient classification does not match the not-mergeable refusal")
-    if "sleep 5" not in transient_arm:
-        violations.append("  a transient refusal is not retried after a bounded 5s sleep")
-    if '"$MERGE_ATTEMPT" -lt "$MERGE_ATTEMPTS"' not in transient_arm:
-        violations.append("  the final retry attempt is not prevented from sleeping again")
-    if "break" not in else_arm:
-        violations.append("  a non-transient refusal is retried instead of failing closed on its first attempt")
-    if "sleep" in else_arm:
-        violations.append("  a non-transient refusal sleeps before failing closed")
-
-    gh_merged_index = run.find('GH_MERGED="$GH_MERGED $NUM"')
-    success_arm_index = run.find('if [ "$MERGE_OK" = "true" ]')
-    if run.count('GH_MERGED="$GH_MERGED $NUM"') != 1:
-        violations.append("  a successful merge is not recorded exactly once")
-    if success_arm_index == -1:
-        violations.append("  there is no success arm after the retry loop")
-    if gh_merged_index != -1 and retry_end_index != -1 and gh_merged_index < retry_end_index:
-        violations.append("  a successful merge is recorded inside the retry loop instead of once after success")
-    if gh_merged_index != -1 and success_arm_index != -1 and gh_merged_index < success_arm_index:
-        violations.append("  a successful merge is recorded before the merge-success guard")
-    failure_index = run.find("failed to merge via gh after ${MERGE_ATTEMPT} attempt(s)")
-    if failure_index == -1:
-        violations.append("  merge exhaustion does not fail closed with the current attempt count message")
-    elif 'FAILED="$FAILED $NUM"' not in run[failure_index:]:
-        violations.append("  an exhausted merge is not recorded as failed for the pass summary")
-    warning_index = run.find("squash-merge failed after ${MERGE_ATTEMPT} attempt(s)")
-    if warning_index == -1:
-        violations.append("  merge exhaustion does not surface the captured refusal in a ::warning::")
-
-    assert not violations, "merge-queue.yml no longer retries a transient post-status merge refusal safely:\n" + "\n".join(violations)
+    if '"--squash"' not in command_source:
+        violations.append("  batch_promotion.py/build_merge_command: merge command is not a squash merge")
+    if '"--match-head-commit", head' not in command_source:
+        violations.append("  batch_promotion.py/build_merge_command: merge command carries no expected batch-head SHA precondition")
+    if "--admin" in module:
+        violations.append("  batch_promotion.py: uses an administrator bypass flag")
+    if module.count('"pr", "merge"') != 1:
+        violations.append("  batch_promotion.py: expected exactly ONE merge command definition")
+    if "MERGE_ATTEMPTS = 5" not in module:
+        violations.append("  batch_promotion.py: no bounded merge attempt count (MERGE_ATTEMPTS = 5)")
+    if "for attempt in range(1, MERGE_ATTEMPTS + 1)" not in execute_source:
+        violations.append("  batch_promotion.py/execute_merge: has no bounded retry loop around the merge command")
+    if "TRANSIENT_MERGE_REFUSAL_RE.search(last_error)" not in execute_source:
+        violations.append("  batch_promotion.py/execute_merge: does not classify transient refusals before retrying")
+    if "base branch policy prohibits the merge|not mergeable" not in module:
+        violations.append("  batch_promotion.py: transient refusal pattern lost its known messages")
+    if "_sleep(MERGE_RETRY_SLEEP_SECONDS)" not in execute_source:
+        violations.append("  batch_promotion.py/execute_merge: does not sleep between transient retries")
+    if "batch merge refused after" not in execute_source:
+        violations.append("  batch_promotion.py/execute_merge: a non-transient refusal does not fail closed")
+    assert not violations, "batch_promotion.py no longer retries a transient merge refusal safely:\n" + "\n".join(violations)
 
 
 # --- FAR-2949: a batch of four, repaired in place on failure -----------------
@@ -1249,34 +1212,39 @@ def test_merge_train_has_a_single_locked_merge_path() -> None:
 
 
 def test_merge_train_pins_the_validated_head_at_merge_time() -> None:
-    """A moved head is refused, and the verdict is pinned to the validated head.
+    """A moved batch head is refused, and the verdict is pinned to the batch head.
 
-    FAR-3032: the build records each accepted PR's validated head SHA. At merge
-    time the job re-reads the PR's head and refuses THIS PR when it differs (a
-    comment, the PR left open, no hold label), and posts `merge-gate/verified`
-    against the recorded validated commit rather than a freshly resolved one.
+    FAR-3472: the build records the combined batch head. At promotion time the
+    protected module verifies the batch PR and remote batch branch still point
+    at that exact head and refuses an outdated head before any status post or
+    merge. It posts merge-gate/verified against the exact batch head and the
+    one merge call carries the expected-head SHA precondition.
     """
     steps = _merge_job_steps()
-    run = _code(_merge_step_named(steps, MERGE_STEP_NAME).get("run") or "")
+    merge = _merge_step_named(steps, MERGE_STEP_NAME)
+    run = _code(merge.get("run") or "")
+    module = _promotion_source()
+    promote = _promotion_function_source("promote_batch", "def _add_state_args(")
+    verify = _promotion_function_source("_verify_batch_pr", "def _observe_mergeability(")
+    command = _promotion_function_source("build_merge_command", "def _mergeability_acceptable(")
     violations: list[str] = []
-    if ".validated_heads" not in run:
-        violations.append(f"  {MERGE_STEP_NAME!r}: does not read the recorded validated heads from train-state")
-    if "--json headRefOid" not in run:
-        violations.append(f"  {MERGE_STEP_NAME!r}: does not re-read the PR's current head")
-    if '"$HEAD_OID" != "$VALIDATED_HEAD"' not in run:
-        violations.append(f"  {MERGE_STEP_NAME!r}: does not refuse a PR whose head moved since the train validated it")
-    moved_arm = run.split('"$HEAD_OID" != "$VALIDATED_HEAD"', 1)[1] if '"$HEAD_OID" != "$VALIDATED_HEAD"' in run else ""
-    if 'gh pr comment "$NUM"' not in moved_arm:
-        violations.append(f"  {MERGE_STEP_NAME!r}: the moved-head arm does not comment on the PR")
-    if "merge-queue-failed" in moved_arm:
-        violations.append(f"  {MERGE_STEP_NAME!r}: the moved-head arm applies the hold label - the PR is not at fault and must not be skipped for an hour")
-    if "continue" not in moved_arm:
-        violations.append(f"  {MERGE_STEP_NAME!r}: the moved-head arm does not skip THIS PR (continue) and leave it open")
-    if "statuses/${VALIDATED_HEAD}" not in run:
-        violations.append(f"  {MERGE_STEP_NAME!r}: posts the verdict against a freshly resolved head instead of the recorded validated head")
-    if "statuses/${HEAD_OID}" in run:
-        violations.append(f"  {MERGE_STEP_NAME!r}: still posts a status against the freshly resolved head")
-    assert not violations, "merge-queue.yml no longer pins the merge to the validated head (FAR-3032):\n" + "\n".join(violations)
+    if PROMOTION_COMMAND not in run:
+        violations.append(f"  {MERGE_STEP_NAME!r}: does not invoke the protected batch promotion module")
+    if '--batch-id "$MERGE_BATCH_ID"' not in run:
+        violations.append(f"  {MERGE_STEP_NAME!r}: does not pass the durable batch id")
+    if "outdated batch head" not in verify:
+        violations.append("  batch_promotion.py: does not refuse a batch PR whose head differs from the recorded combined head")
+    if "outdated batch branch head" not in verify:
+        violations.append("  batch_promotion.py: does not refuse a batch branch whose remote head differs from the recorded combined head")
+    if 'pull["head_sha"] != batch_head' not in verify:
+        violations.append("  batch_promotion.py: missing the explicit batch PR head equality pin")
+    if '"--match-head-commit", head' not in command:
+        violations.append("  batch_promotion.py: merge command lost the expected batch-head SHA precondition")
+    if '_post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success"' not in promote:
+        violations.append("  batch_promotion.py: merge-gate/verified is not pinned to the exact batch head")
+    if "repos/{repo}/statuses/{sha}" not in module:
+        violations.append("  batch_promotion.py: status endpoint is not pinned to the exact SHA parameter")
+    assert not violations, "merge-queue.yml no longer pins the merge to the validated batch head (FAR-3032/FAR-3472):\n" + "\n".join(violations)
 
 
 def test_premerge_tree_equality_gate_precedes_the_merge() -> None:

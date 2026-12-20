@@ -15,17 +15,24 @@ The manifest is strict JSON:
     {
       "schema_version": 1,
       "revision": 0,
-      "batches": { "<batch_id>": { ...batch record... } }
+      "batches": { "<batch_id>": { ...batch record... } },
+      "artefacts": { "<pr_number>": { ...batch-artefact record... } }
     }
+
+``artefacts`` is additive and optional: a legacy schema_version-1 manifest
+written before batch artefacts existed (the live merge-train-state manifest)
+validates with an empty artefact map and is materialised on its next write.
 
 A batch record holds the base main SHA, 1..8 admitted source revisions pinned
 to their reviewed commit SHAs (``head_sha``), each source's squash commit, the
 combined batch head, bounded validation attempts, the approval binding the
 exact combined batch head, the final landing commit and the manifest revision
-at which the batch was created (deterministic retention ordering). Transitions
-are idempotent and confined to one locked writer transaction; a missing,
-malformed, partial or internally inconsistent manifest is rejected (fail
-closed) rather than interpreted.
+at which the batch was created (deterministic retention ordering). FAR-3472
+adds optional authority-transfer and late-event audit records bound to that
+exact head and the pinned source revisions. Transitions are idempotent and
+confined to one locked writer transaction; a missing, malformed, partial or
+internally inconsistent manifest is rejected (fail closed) rather than
+interpreted.
 
 Terminal batches (landed, partially landed and aborted) are bounded by
 ``MAX_RETAINED_TERMINAL_BATCHES`` and pruned oldest-first on every write
@@ -83,6 +90,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Self, cast
 
@@ -97,15 +105,25 @@ MAX_REASON_LENGTH = 500
 MAX_APPROVER_LENGTH = 128
 MAX_ATTEMPT_KEY_LENGTH = 128
 MAX_BATCH_ID_LENGTH = 128
+MAX_ARTEFACTS = 512
+MAX_LATE_EVENTS = 128
+MAX_EVENT_FIELD_LENGTH = 500
+MAX_TIMESTAMP_LENGTH = 64
 GIT_TIMEOUT_SECONDS = 120
 STATE_BRANCH_FILE = "batch_state.json"
 DEFAULT_MAIN_REF = "origin/main"
 
 #: Head-branch prefix reserved for batch automation branches (merge-queue.yml
-#: names its temporary train branch ``merge-train-<run_id>``).
+#: names its temporary train branch from the batch identity).
 BATCH_BRANCH_PREFIX = "merge-train-"
 #: Label identifying a PR that is itself a batch artefact, never a source.
 BATCH_ARTEFACT_LABEL = "merge-train-artefact"
+#: The dedicated single-writer branch storing the durable manifest.
+STATE_BRANCH_NAME = "merge-train-state"
+#: The machine-controlled GitHub identity that authors reserved batch PRs.
+#: A human or PAT-authored PR cannot carry this login, so workflows verifying
+#: it are checking an identity that cannot be edited on the PR.
+BATCH_PR_AUTHOR_LOGIN = "github-actions[bot]"
 
 BATCH_ACTIVE = "active"
 BATCH_UNCERTAIN = "uncertain"
@@ -126,6 +144,10 @@ SOURCE_STATES = SOURCE_UNRESOLVED_STATES | frozenset({SOURCE_LANDED, SOURCE_RELE
 ATTEMPT_STARTED = "started"
 ATTEMPT_OUTCOMES = frozenset({ATTEMPT_STARTED})
 
+ARTEFACT_ACTIVE = "active"
+ARTEFACT_ABANDONED = "abandoned"
+ARTEFACT_STATUSES = frozenset({ARTEFACT_ACTIVE, ARTEFACT_ABANDONED})
+
 _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _BATCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _STATE_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -133,6 +155,13 @@ _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 _REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 MANIFEST_KEYS = frozenset({"schema_version", "revision", "batches"})
+#: Additive optional manifest field (FAR-3471/FAR-3472). The live
+#: ``merge-train-state`` manifest (schema_version 1, revision 4) was written
+#: before the batch-artefact schema existed and carries only
+#: batches/revision/schema_version; an absent ``artefacts`` map normalises to an
+#: empty one rather than wedging eligibility and admission. A present value is
+#: still validated strictly.
+MANIFEST_OPTIONAL_KEYS = frozenset({"artefacts"})
 BATCH_KEYS = frozenset(
     {
         "batch_id",
@@ -147,9 +176,18 @@ BATCH_KEYS = frozenset(
         "created_revision",
     }
 )
+#: Additive optional batch fields (FAR-3472). A manifest written before the
+#: authority-transfer/late-event schema existed validates without them and they
+#: are materialised when their transitions run.
+BATCH_OPTIONAL_KEYS = frozenset({"authority_transfer", "late_events"})
+AUTHORITY_TRANSFER_KEYS = frozenset({"batch_head", "transferred_at", "sources"})
+TRANSFER_SOURCE_KEYS = frozenset({"number", "head_sha"})
+LATE_EVENT_KEYS = frozenset({"kind", "source", "detail", "observed_at"})
+LATE_EVENT_KINDS = frozenset({"review", "closure", "freeze", "source_change"})
 SOURCE_KEYS = frozenset({"number", "head_sha", "squash_commit", "state"})
 ATTEMPT_KEYS = frozenset({"attempt_key", "head_sha", "outcome"})
 APPROVAL_KEYS = frozenset({"batch_head", "approver"})
+ARTEFACT_KEYS = frozenset({"number", "head_sha", "batch_id", "status", "reason"})
 
 
 class BatchStateError(Exception):
@@ -175,17 +213,36 @@ def _require_dict(value: object, field: str) -> dict[str, Any]:
     return value
 
 
-def _require_exact_keys(obj: Mapping[str, object], expected: frozenset[str], field: str) -> None:
+def _require_exact_keys(
+    obj: Mapping[str, object],
+    expected: frozenset[str],
+    field: str,
+    *,
+    optional: frozenset[str] = frozenset(),
+) -> None:
     actual = set(obj.keys())
-    if actual != expected:
+    allowed = expected | optional
+    if not expected <= actual or not actual <= allowed:
         missing = sorted(expected - actual)
-        extra = sorted(actual - expected)
+        extra = sorted(actual - allowed)
         parts: list[str] = []
         if missing:
             parts.append(f"missing {missing}")
         if extra:
             parts.append(f"unknown {extra}")
         raise ManifestInvalidError(f"{field} has invalid keys ({'; '.join(parts)})")
+
+
+def _parse_iso_timestamp(value: object, field: str) -> datetime:
+    text = _require_str(value, field, max_length=MAX_TIMESTAMP_LENGTH)
+    normalised = f"{text[:-1]}+00:00" if text.endswith("Z") else text
+    try:
+        parsed = datetime.fromisoformat(normalised)
+    except ValueError as exc:
+        raise ManifestInvalidError(f"{field} is not an ISO-8601 timestamp: {value!r}") from exc
+    if parsed.tzinfo is None:
+        raise ManifestInvalidError(f"{field} must include a timezone offset")
+    return parsed
 
 
 def _require_str(value: object, field: str, *, max_length: int, allow_empty: bool = False) -> str:
@@ -214,6 +271,102 @@ def _validate_batch_id(value: object, field: str = "batch_id") -> str:
     if not isinstance(value, str) or not _BATCH_ID_RE.match(value):
         raise ManifestInvalidError(f"{field} must match {_BATCH_ID_RE.pattern}")
     return value
+
+
+def batch_branch_name(batch_id: str) -> str:
+    """Return the deterministic temporary branch name for a reserved batch.
+
+    The branch lives in the reserved ``merge-train-`` namespace and embeds the
+    batch id, so a batch's branch and its durable manifest entry can be matched
+    mechanically rather than trusting an editable PR label.
+    """
+    _validate_batch_id(batch_id)
+    branch = batch_id if batch_id.startswith(BATCH_BRANCH_PREFIX) else f"{BATCH_BRANCH_PREFIX}{batch_id}"
+    if branch == STATE_BRANCH_NAME:
+        raise BatchStateError(f"batch id {batch_id!r} maps onto the reserved state branch {STATE_BRANCH_NAME!r}")
+    if not _BRANCH_RE.match(branch) or ".." in branch or branch.startswith("-"):
+        raise BatchStateError(f"batch id {batch_id!r} does not yield a valid batch branch name {branch!r}")
+    return branch
+
+
+def is_batch_branch_name(branch_ref: object) -> bool:
+    """True when ``branch_ref`` is a valid reserved batch branch name."""
+    if not isinstance(branch_ref, str):
+        return False
+    if not branch_ref.startswith(BATCH_BRANCH_PREFIX) or branch_ref == STATE_BRANCH_NAME:
+        return False
+    suffix = branch_ref[len(BATCH_BRANCH_PREFIX) :]
+    if not suffix:
+        return False
+    try:
+        return batch_branch_name(suffix) == branch_ref
+    except BatchStateError:
+        return False
+
+
+def reserved_batch_identity_problem(
+    *,
+    author_login: object,
+    head_ref: object,
+    base_ref: object = "main",
+) -> str | None:
+    """Return why a machine-controlled PR identity is NOT a reserved batch PR.
+
+    ``None`` means the PR carries the unforgeable machine identity (the GitHub
+    Actions bot login) on a reserved batch branch targeting ``main``. An
+    editable label can never satisfy this check on its own.
+    """
+    if not isinstance(author_login, str) or author_login != BATCH_PR_AUTHOR_LOGIN:
+        return f"PR author {author_login!r} is not the machine identity {BATCH_PR_AUTHOR_LOGIN!r}"
+    if not isinstance(base_ref, str) or base_ref != "main":
+        return f"batch PR base ref is {base_ref!r}, not 'main'"
+    if not is_batch_branch_name(head_ref):
+        return f"batch PR head ref {head_ref!r} is not a reserved batch branch name"
+    return None
+
+
+def batch_artefact_problem(
+    manifest: Mapping[str, Any],
+    *,
+    number: object,
+    head_sha: object,
+    head_ref: object,
+    author_login: object,
+    base_ref: object = "main",
+) -> str | None:
+    """Return why a PR is NOT a verified reserved batch PR, or None when it is.
+
+    Verification requires ALL of: the machine-controlled author identity, the
+    reserved branch namespace on ``main``, and a durable manifest artefact whose
+    recorded ``batch_id``, derived branch name and recorded head SHA match this
+    exact PR revision. Partial or inconsistent state fails closed.
+    """
+    state = validate_manifest(dict(manifest))
+    identity_problem = reserved_batch_identity_problem(author_login=author_login, head_ref=head_ref, base_ref=base_ref)
+    if identity_problem is not None:
+        return identity_problem
+    try:
+        pr_number = _validate_pr_number(number, "number")
+    except ManifestInvalidError as exc:
+        return str(exc)
+    try:
+        sha = _require_sha(head_sha, "head_sha")
+    except ManifestInvalidError as exc:
+        return str(exc)
+    if not isinstance(head_ref, str):
+        return f"batch PR head ref {head_ref!r} is not a reserved batch branch name"
+    artefact = state["artefacts"].get(str(pr_number))
+    if artefact is None:
+        return f"PR #{pr_number} is not recorded in the durable batch manifest"
+    batch_id = artefact["batch_id"]
+    if batch_id is None:
+        return f"batch artefact PR #{pr_number} carries no batch_id in the durable manifest"
+    expected_branch = batch_branch_name(batch_id)
+    if head_ref != expected_branch:
+        return f"batch PR head ref {head_ref!r} does not match batch {batch_id!r} branch {expected_branch!r}"
+    if artefact["head_sha"] is None or artefact["head_sha"] != sha:
+        return f"batch PR head {sha} does not match the durable manifest head {artefact['head_sha']!r}"
+    return None
 
 
 def _validate_pr_number(value: object, field: str) -> int:
@@ -251,6 +404,52 @@ def _validate_approval(value: object, field: str) -> dict[str, Any]:
     batch_head = _require_sha(approval["batch_head"], f"{field}.batch_head")
     approver = _require_str(approval["approver"], f"{field}.approver", max_length=MAX_APPROVER_LENGTH)
     return {"batch_head": batch_head, "approver": approver}
+
+
+def _validate_authority_transfer(
+    value: object,
+    field: str,
+    *,
+    batch_head: str | None,
+    batch_sources: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    transfer = _require_dict(value, field)
+    _require_exact_keys(transfer, AUTHORITY_TRANSFER_KEYS, field)
+    transfer_head = _require_sha(transfer["batch_head"], f"{field}.batch_head")
+    if batch_head is None or transfer_head != batch_head:
+        raise ManifestInvalidError(f"{field}.batch_head must bind the exact recorded batch_head")
+    _parse_iso_timestamp(transfer["transferred_at"], f"{field}.transferred_at")
+    sources_raw = transfer["sources"]
+    if not isinstance(sources_raw, list) or not 1 <= len(sources_raw) <= MAX_SOURCES:
+        raise ManifestInvalidError(f"{field}.sources must contain between 1 and {MAX_SOURCES} source snapshots")
+    snapshots: list[dict[str, Any]] = []
+    for index, item in enumerate(sources_raw):
+        item_field = f"{field}.sources[{index}]"
+        source = _require_dict(item, item_field)
+        _require_exact_keys(source, TRANSFER_SOURCE_KEYS, item_field)
+        snapshots.append(
+            {
+                "number": _validate_pr_number(source["number"], f"{item_field}.number"),
+                "head_sha": _require_sha(source["head_sha"], f"{item_field}.head_sha"),
+            }
+        )
+    expected = [{"number": source["number"], "head_sha": source["head_sha"]} for source in batch_sources]
+    if snapshots != expected:
+        raise ManifestInvalidError(f"{field}.sources must match the reserved batch source revisions in order")
+    return {"batch_head": transfer_head, "transferred_at": transfer["transferred_at"], "sources": snapshots}
+
+
+def _validate_late_event(value: object, field: str) -> dict[str, str]:
+    event = _require_dict(value, field)
+    _require_exact_keys(event, LATE_EVENT_KEYS, field)
+    kind = event["kind"]
+    if not isinstance(kind, str) or kind not in LATE_EVENT_KINDS:
+        raise ManifestInvalidError(f"{field}.kind is not a recognised late-event kind: {kind!r}")
+    source = _require_str(event["source"], f"{field}.source", max_length=MAX_EVENT_FIELD_LENGTH)
+    detail = _require_str(event["detail"], f"{field}.detail", max_length=MAX_EVENT_FIELD_LENGTH)
+    observed_at = _require_str(event["observed_at"], f"{field}.observed_at", max_length=MAX_TIMESTAMP_LENGTH)
+    _parse_iso_timestamp(observed_at, f"{field}.observed_at")
+    return {"kind": kind, "source": source, "detail": detail, "observed_at": observed_at}
 
 
 def _validate_batch_sources(batch: Mapping[str, object], field: str) -> list[dict[str, Any]]:
@@ -331,7 +530,7 @@ def _validate_batch_status(
 def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     field = f"batches[{batch_id_key!r}]"
     batch = _require_dict(input_value, field)
-    _require_exact_keys(batch, BATCH_KEYS, field)
+    _require_exact_keys(batch, BATCH_KEYS, field, optional=BATCH_OPTIONAL_KEYS)
     batch_id = _validate_batch_id(batch["batch_id"], f"{field}.batch_id")
     if batch_id != batch_id_key:
         raise ManifestInvalidError(f"{field}.batch_id {batch_id!r} does not match its map key {batch_id_key!r}")
@@ -353,6 +552,24 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     if approval is not None and (batch_head is None or approval["batch_head"] != batch_head):
         raise ManifestInvalidError(f"{field}.approval must bind the exact recorded batch_head")
 
+    authority_transfer_raw = batch.get("authority_transfer")
+    authority_transfer = (
+        None
+        if authority_transfer_raw is None
+        else _validate_authority_transfer(
+            authority_transfer_raw,
+            f"{field}.authority_transfer",
+            batch_head=batch_head,
+            batch_sources=sources,
+        )
+    )
+    late_events_raw = batch.get("late_events", [])
+    if not isinstance(late_events_raw, list) or len(late_events_raw) > MAX_LATE_EVENTS:
+        raise ManifestInvalidError(f"{field}.late_events must be a list of at most {MAX_LATE_EVENTS} events")
+    late_events = [_validate_late_event(item, f"{field}.late_events[{index}]") for index, item in enumerate(late_events_raw)]
+    if late_events and authority_transfer is None:
+        raise ManifestInvalidError(f"{field}.late_events require a recorded authority_transfer")
+
     _validate_batch_status(field, status, {source["state"] for source in sources}, landing_commit)
     return {
         "batch_id": batch_id,
@@ -365,6 +582,8 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
         "landing_commit": landing_commit,
         "reason": reason,
         "created_revision": created_revision,
+        "authority_transfer": authority_transfer,
+        "late_events": late_events,
     }
 
 
@@ -416,10 +635,65 @@ def _check_source_invariants(
     return source_numbers
 
 
+def _validate_artefact(key: str, input_value: object) -> tuple[dict[str, Any], str]:
+    field = f"artefacts[{key!r}]"
+    artefact = _require_dict(input_value, field)
+    _require_exact_keys(artefact, ARTEFACT_KEYS, field)
+    number = _validate_pr_number(artefact["number"], f"{field}.number")
+    if key != str(number):
+        raise ManifestInvalidError(f"{field}: map key {key!r} does not match artefact PR number {number}")
+    head_sha = _optional_sha(artefact["head_sha"], f"{field}.head_sha")
+    batch_id_raw = artefact["batch_id"]
+    batch_id = None if batch_id_raw is None else _validate_batch_id(batch_id_raw, f"{field}.batch_id")
+    status = artefact["status"]
+    if not isinstance(status, str) or status not in ARTEFACT_STATUSES:
+        raise ManifestInvalidError(f"{field}.status is not a recognised artefact status: {status!r}")
+    reason = _require_str(artefact["reason"], f"{field}.reason", max_length=MAX_REASON_LENGTH, allow_empty=True)
+    return {"number": number, "head_sha": head_sha, "batch_id": batch_id, "status": status, "reason": reason}, str(number)
+
+
+def _artefact_invariant_problem(
+    key: str,
+    artefact: Mapping[str, Any],
+    batches: Mapping[str, Any],
+    seen_heads: Mapping[str, str],
+    source_numbers: set[int],
+) -> str | None:
+    batch_id = artefact["batch_id"]
+    if batch_id is not None and batch_id not in batches:
+        return f"artefact PR #{artefact['number']} references unknown batch {batch_id!r}"
+    if artefact["number"] in source_numbers:
+        return f"artefact PR #{artefact['number']} is also recorded as a batch source"
+    if artefact["head_sha"] is not None and artefact["head_sha"] in seen_heads:
+        return f"artefact revision {artefact['head_sha']} is also recorded as a batch source"
+    if key != str(artefact["number"]):
+        return "artefact map key mismatch"
+    return None
+
+
+def _check_artefact_invariants(
+    artefacts: Mapping[str, Mapping[str, Any]],
+    batches: Mapping[str, Any],
+    seen_heads: Mapping[str, str],
+    source_numbers: set[int],
+) -> None:
+    for key, artefact in artefacts.items():
+        problem = _artefact_invariant_problem(key, artefact, batches, seen_heads, source_numbers)
+        if problem is not None:
+            raise ManifestInvalidError(problem)
+
+
 def validate_manifest(manifest: object) -> dict[str, Any]:
-    """Strictly validate a manifest; raise ``ManifestInvalidError`` on any defect."""
+    """Strictly validate a manifest; raise ``ManifestInvalidError`` on any defect.
+
+    ``artefacts`` is additive and optional: a legacy schema_version-1 manifest
+    written before batch artefacts existed (the live ``merge-train-state``
+    manifest is one) validates with an empty artefact map. The returned mapping
+    is the canonical validated form, which always carries ``artefacts`` (and the
+    optional batch fields) so a transition persists the migrated shape.
+    """
     data = _require_dict(manifest, "manifest")
-    _require_exact_keys(data, MANIFEST_KEYS, "manifest")
+    _require_exact_keys(data, MANIFEST_KEYS, "manifest", optional=MANIFEST_OPTIONAL_KEYS)
     schema_version = data["schema_version"]
     if not _is_int(schema_version) or schema_version != SCHEMA_VERSION:
         raise ManifestInvalidError(f"manifest schema_version must be {SCHEMA_VERSION}, got {schema_version!r}")
@@ -427,15 +701,28 @@ def validate_manifest(manifest: object) -> dict[str, Any]:
     if not _is_int(revision) or revision < 0:
         raise ManifestInvalidError("manifest revision must be a non-negative integer")
     batches = _validate_batches(data["batches"])
+    artefacts_raw = _require_dict(data.get("artefacts", {}), "artefacts")
+    if len(artefacts_raw) > MAX_ARTEFACTS:
+        raise ManifestInvalidError(f"manifest carries more than {MAX_ARTEFACTS} artefacts")
+    artefacts: dict[str, Any] = {}
+    for key, artefact_value in artefacts_raw.items():
+        artefact, canonical_key = _validate_artefact(key, artefact_value)
+        artefacts[canonical_key] = artefact
 
     # Cross-batch invariants: a revision may be held by only one batch at a
     # time (released revisions from an aborted or partially landed batch may be
     # re-reserved); an unresolved batch owns its source PR numbers exclusively;
-    # landed revisions are never re-reserved.
+    # landed revisions are never re-reserved; artefact PRs are never sources.
     seen_heads: dict[str, str] = {}
     unresolved_owner: dict[int, str] = {}
-    _check_source_invariants(batches, seen_heads, unresolved_owner)
-    return data
+    source_numbers = _check_source_invariants(batches, seen_heads, unresolved_owner)
+    _check_artefact_invariants(artefacts, batches, seen_heads, source_numbers)
+    return {
+        "schema_version": schema_version,
+        "revision": revision,
+        "batches": batches,
+        "artefacts": artefacts,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -476,7 +763,7 @@ def serialize_manifest(manifest: Mapping[str, Any]) -> bytes:
 
 def initial_manifest() -> dict[str, Any]:
     """Return a fresh empty manifest."""
-    return {"schema_version": SCHEMA_VERSION, "revision": 0, "batches": {}}
+    return {"schema_version": SCHEMA_VERSION, "revision": 0, "batches": {}, "artefacts": {}}
 
 
 def _read_bounded_bytes(path: Path, *, max_bytes: int, label: str) -> bytes:
@@ -650,14 +937,18 @@ def _prune_terminal_batches(working: dict[str, Any]) -> None:
     if excess <= 0:
         return
     terminal.sort(key=lambda item: (_TERMINAL_PRUNE_PRIORITY[item[1]["status"]], item[1]["created_revision"], item[0]))
-    for batch_id, _batch in terminal[:excess]:
+    pruned = {batch_id for batch_id, _batch in terminal[:excess]}
+    for batch_id in pruned:
         del batches[batch_id]
+    artefacts = working.get("artefacts")
+    if isinstance(artefacts, dict):
+        for key in [key for key, artefact in artefacts.items() if isinstance(artefact, Mapping) and artefact.get("batch_id") in pruned]:
+            del artefacts[key]
 
 
 def _apply_transition(state: dict[str, Any], operation: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
     """Apply one transition atomically in memory; leave ``state`` untouched on error."""
-    validate_manifest(state)
-    working = copy.deepcopy(state)
+    working = copy.deepcopy(validate_manifest(state))
     result = operation(working)
     changed = bool(result.get("changed"))
     if changed:
@@ -751,6 +1042,8 @@ def _reserve_impl(working: dict[str, Any], batch_id: str, base_sha: str, sources
 
     landed_revisions = _index_landed_revisions(working["batches"])
     unresolved_numbers, unresolved_revisions = _index_unresolved_sources(working["batches"])
+    artefact_numbers = {int(number) for number in working.get("artefacts", {})}
+    artefact_heads = {entry["head_sha"] for entry in working.get("artefacts", {}).values() if entry["head_sha"] is not None}
     for source in sources:
         _reject_reservation_conflict(
             source,
@@ -758,6 +1051,8 @@ def _reserve_impl(working: dict[str, Any], batch_id: str, base_sha: str, sources
             unresolved_numbers=unresolved_numbers,
             unresolved_revisions=unresolved_revisions,
         )
+        if source["number"] in artefact_numbers or source["head_sha"] in artefact_heads:
+            raise BatchStateError(f"PR #{source['number']} / revision {source['head_sha']} is a batch artefact and cannot be reserved as a source")
 
     batch = {
         "batch_id": batch_id,
@@ -770,6 +1065,8 @@ def _reserve_impl(working: dict[str, Any], batch_id: str, base_sha: str, sources
         "landing_commit": None,
         "reason": "",
         "created_revision": int(working["revision"]) + 1,
+        "authority_transfer": None,
+        "late_events": [],
     }
     working["batches"][batch_id] = batch
     return {"changed": True, "batch_id": batch_id, "reserved_count": len(sources), "status": BATCH_ACTIVE}
@@ -890,6 +1187,85 @@ def record_validation_attempt(
 ) -> dict[str, Any]:
     """Append one idempotent validation attempt (started)."""
     return _apply_transition(state, lambda working: _record_validation_attempt_impl(working, batch_id, attempt_key, outcome=outcome, head_sha=head_sha))
+
+
+def _record_approval_impl(working: dict[str, Any], batch_id: str, batch_head: str, approver: str) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch["status"] != BATCH_ACTIVE:
+        raise BatchStateError(f"cannot record an approval for batch {batch_id!r} in status {batch['status']!r}")
+    batch_head = _require_sha(batch_head, "batch_head")
+    approver = _require_str(approver, "approver", max_length=MAX_APPROVER_LENGTH)
+    if batch["batch_head"] is None:
+        raise BatchStateError(f"batch {batch_id!r} has no recorded batch head; approval must bind the exact combined batch head")
+    if batch["batch_head"] != batch_head:
+        raise BatchStateError(f"approval batch_head {batch_head} does not match the recorded combined batch head {batch['batch_head']}")
+    existing = batch["approval"]
+    if existing is not None:
+        if existing["batch_head"] == batch_head and existing["approver"] == approver:
+            return {"changed": False, "batch_id": batch_id, "approval": existing}
+        raise BatchStateError(f"batch {batch_id!r} already carries a different approval; refusing to overwrite it")
+    batch["approval"] = {"batch_head": batch_head, "approver": approver}
+    return {"changed": True, "batch_id": batch_id, "approval": batch["approval"]}
+
+
+def record_approval(state: dict[str, Any], batch_id: str, *, batch_head: str, approver: str) -> dict[str, Any]:
+    """Record an approval binding the exact combined batch head (idempotent)."""
+    return _apply_transition(state, lambda working: _record_approval_impl(working, batch_id, batch_head, approver))
+
+
+def _record_authority_transfer_impl(working: dict[str, Any], batch_id: str, batch_head: str, transferred_at: str) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch["status"] != BATCH_ACTIVE:
+        raise BatchStateError(f"cannot transfer authority for batch {batch_id!r} in status {batch['status']!r}; only an active batch can transfer")
+    batch_head = _require_sha(batch_head, "batch_head")
+    recorded_head = batch["batch_head"]
+    if recorded_head is None:
+        raise BatchStateError(f"batch {batch_id!r} has no recorded combined batch head; authority cannot transfer")
+    if recorded_head != batch_head:
+        raise BatchStateError(f"authority transfer head {batch_head} does not match the recorded combined batch head {recorded_head}")
+    _parse_iso_timestamp(transferred_at, "transferred_at")
+    snapshots = [{"number": source["number"], "head_sha": source["head_sha"]} for source in batch["sources"]]
+    existing = batch.get("authority_transfer")
+    if existing is not None:
+        if existing["batch_head"] == batch_head and existing["sources"] == snapshots:
+            return {"changed": False, "batch_id": batch_id, "authority_transfer": existing}
+        raise BatchStateError(f"batch {batch_id!r} already carries a different authority transfer; refusing to rewrite it")
+    batch["authority_transfer"] = {
+        "batch_head": batch_head,
+        "transferred_at": transferred_at,
+        "sources": snapshots,
+    }
+    return {"changed": True, "batch_id": batch_id, "authority_transfer": batch["authority_transfer"]}
+
+
+def record_authority_transfer(state: dict[str, Any], batch_id: str, *, batch_head: str, transferred_at: str) -> dict[str, Any]:
+    """Record the explicit authority transfer binding the batch head and pinned sources (idempotent)."""
+    return _apply_transition(state, lambda working: _record_authority_transfer_impl(working, batch_id, batch_head, transferred_at))
+
+
+def _record_late_events_impl(working: dict[str, Any], batch_id: str, events: Sequence[object]) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch.get("authority_transfer") is None:
+        raise BatchStateError(f"cannot record late events for batch {batch_id!r} before its authority transfer")
+    if not isinstance(events, Sequence) or isinstance(events, (str, bytes)):
+        raise ManifestInvalidError("late events must be a sequence")
+    validated = [_validate_late_event(item, f"late_events[{index}]") for index, item in enumerate(events)]
+    existing = batch.setdefault("late_events", [])
+    if not isinstance(existing, list):
+        raise ManifestInvalidError(f"batch {batch_id!r} late_events is malformed")
+    added = 0
+    for event in validated:
+        if event not in existing:
+            existing.append(event)
+            added += 1
+    if len(existing) > MAX_LATE_EVENTS:
+        raise BatchStateError(f"batch {batch_id!r} has more than the maximum {MAX_LATE_EVENTS} late events")
+    return {"changed": added > 0, "batch_id": batch_id, "recorded": len(existing), "added": added}
+
+
+def record_late_events(state: dict[str, Any], batch_id: str, events: Sequence[object]) -> dict[str, Any]:
+    """Append idempotent late-event audit records after authority transfer (never alters landing)."""
+    return _apply_transition(state, lambda working: _record_late_events_impl(working, batch_id, events))
 
 
 def _bind_landing_approval(batch: dict[str, Any], batch_id: str, batch_head: str, approver: str | None) -> None:
@@ -1020,12 +1396,62 @@ def _abort_batch_impl(working: dict[str, Any], batch_id: str, confirmed: bool, r
     batch["landing_commit"] = None
     for source in batch["sources"]:
         source["state"] = SOURCE_RELEASED
+    for artefact in working.get("artefacts", {}).values():
+        if artefact["batch_id"] == batch_id and artefact["status"] == ARTEFACT_ACTIVE:
+            artefact["status"] = ARTEFACT_ABANDONED
+            if not artefact["reason"]:
+                artefact["reason"] = f"batch {batch_id} aborted: {reason}"[:MAX_REASON_LENGTH]
     return {"changed": True, "batch_id": batch_id, "status": BATCH_ABORTED, "released": len(batch["sources"])}
 
 
 def abort_batch(state: dict[str, Any], batch_id: str, *, confirmed: bool, reason: str) -> dict[str, Any]:
     """Confirmed abort: the ONLY path that releases reserved sources."""
     return _apply_transition(state, lambda working: _abort_batch_impl(working, batch_id, confirmed, reason))
+
+
+def _register_artefact_impl(working: dict[str, Any], number: int, head_sha: str | None, batch_id: str | None) -> dict[str, Any]:
+    number = _validate_pr_number(number, "number")
+    head_sha = _optional_sha(head_sha, "head_sha")
+    if batch_id is not None:
+        batch_id = _validate_batch_id(batch_id)
+        if batch_id not in working["batches"]:
+            raise BatchStateError(f"artefact references unknown batch {batch_id!r}")
+    key = str(number)
+    existing = working["artefacts"].get(key)
+    if existing is not None:
+        if existing["head_sha"] == head_sha and existing["batch_id"] == batch_id:
+            return {"changed": False, "number": number, "status": existing["status"]}
+        raise BatchStateError(f"artefact PR #{number} is already registered with different details")
+    for batch in working["batches"].values():
+        for source in batch["sources"]:
+            if source["number"] == number or (head_sha is not None and source["head_sha"] == head_sha):
+                raise BatchStateError(f"PR #{number} is already recorded as a batch source; it cannot be registered as an artefact")
+    working["artefacts"][key] = {"number": number, "head_sha": head_sha, "batch_id": batch_id, "status": ARTEFACT_ACTIVE, "reason": ""}
+    return {"changed": True, "number": number, "status": ARTEFACT_ACTIVE}
+
+
+def register_artefact(state: dict[str, Any], number: int, *, head_sha: str | None = None, batch_id: str | None = None) -> dict[str, Any]:
+    """Record a batch-artefact PR so admission never treats it as a source."""
+    return _apply_transition(state, lambda working: _register_artefact_impl(working, number, head_sha, batch_id))
+
+
+def _abandon_artefact_impl(working: dict[str, Any], number: int, reason: str) -> dict[str, Any]:
+    number = _validate_pr_number(number, "number")
+    reason = _require_str(reason, "reason", max_length=MAX_REASON_LENGTH)
+    key = str(number)
+    artefact = working["artefacts"].get(key)
+    if artefact is None:
+        raise BatchStateError(f"unknown batch artefact PR #{number}")
+    if artefact["status"] == ARTEFACT_ABANDONED:
+        return {"changed": False, "number": number, "status": ARTEFACT_ABANDONED}
+    artefact["status"] = ARTEFACT_ABANDONED
+    artefact["reason"] = reason
+    return {"changed": True, "number": number, "status": ARTEFACT_ABANDONED}
+
+
+def abandon_artefact(state: dict[str, Any], number: int, *, reason: str) -> dict[str, Any]:
+    """Mark a batch-artefact PR abandoned (it stays excluded from admission)."""
+    return _apply_transition(state, lambda working: _abandon_artefact_impl(working, number, reason))
 
 
 # ---------------------------------------------------------------------------
@@ -1258,9 +1684,14 @@ def exclusion_reason(
         raise ManifestInvalidError("head_sha must be a string or None")
     if head_sha:
         _require_sha(head_sha, "head_sha")
-    # Batch-artefact PRs are detected by branch namespace or label.
+    # Batch-artefact PRs (registered, abandoned or detected by namespace/label).
     if is_batch_artefact(head_ref, label_set):
         return f"batch-artefact PR (head ref {head_ref!r} / labels {sorted(label_set)}); never a train source"
+    for artefact in state["artefacts"].values():
+        if number is not None and artefact["number"] == number:
+            return f"batch-artefact PR #{number} ({artefact['status']}); never a train source"
+        if head_sha and artefact["head_sha"] == head_sha:
+            return f"batch-artefact revision {head_sha} (PR #{artefact['number']} {artefact['status']})"
     landed = landed_revision_reason(state, number=number, head_sha=head_sha or None)
     if landed is not None:
         return landed
@@ -1490,6 +1921,71 @@ def _push_if_changed(
     )
     write_state_ref(ref_path, new_ref)
     return new_ref
+
+
+def load_or_fetch_state(
+    state_path: str | Path,
+    ref_path: str | Path,
+    *,
+    repo_root: str | Path,
+    remote: str = "origin",
+    branch: str = STATE_BRANCH_NAME,
+    path_in_branch: str = STATE_BRANCH_FILE,
+) -> tuple[dict[str, Any], str]:
+    """Return the local durable state + state-branch ref, fetching when absent."""
+    return _ensure_state_local(
+        state_path,
+        ref_path,
+        repo_root=Path(repo_root).resolve(),
+        remote=remote,
+        branch=branch,
+        path_in_branch=path_in_branch,
+    )
+
+
+def apply_state_transition(
+    state_path: str | Path,
+    ref_path: str | Path,
+    *,
+    repo_root: str | Path,
+    remote: str = "origin",
+    branch: str = STATE_BRANCH_NAME,
+    path_in_branch: str = STATE_BRANCH_FILE,
+    operation: Callable[[dict[str, Any]], dict[str, Any]],
+    message: str,
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """Apply one transition under the file lock and push it with a lease.
+
+    Mirrors the CLI's simple-transition path: fetch local state, validate under
+    the lock, persist and push only when ``operation`` reports a change.
+    Returns ``(manifest, result, state_ref)``.
+    """
+    root = Path(repo_root).resolve()
+    manifest, ref = _ensure_state_local(
+        state_path,
+        ref_path,
+        repo_root=root,
+        remote=remote,
+        branch=branch,
+        path_in_branch=path_in_branch,
+    )
+    with FileLock(_lock_path_for(state_path)):
+        manifest = load_manifest(state_path)
+        result = operation(manifest)
+        new_ref = ref
+        if result.get("changed"):
+            save_manifest(state_path, manifest)
+            new_ref = write_state_to_git(
+                root,
+                remote=remote,
+                branch=branch,
+                path_in_branch=path_in_branch,
+                manifest=manifest,
+                expected_ref=ref,
+                message=message,
+            )
+            write_state_ref(ref_path, new_ref)
+    return manifest, result, new_ref
 
 
 # ---------------------------------------------------------------------------
