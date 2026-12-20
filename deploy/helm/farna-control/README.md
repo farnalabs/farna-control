@@ -590,7 +590,7 @@ kubectl delete namespace farna-control  # If namespace.create=true
   multi-node Kubernetes. Two gaps found and fixed during this run: SAQ system
   auth was documented as optional (it is fail-closed required — see Required
   Values), and `FARNA_CONTROL_SYSTEM_DATABASE_URL` was not wired by the chart
-  (without it `dispatcher_reconcile` never runs and readiness stays 503 after the post-start warm-up grace).
+  (without it `dispatcher_reconcile` never runs and readiness passes only during the post-start warm-up grace, then becomes 503).
 - [x] **Live EKS re-validation (FAR-2770, 2026-11-26): PASSED.** A fresh install
   migrated its database, became Ready, served `/healthz/ready`, signed in through
   the UI, created a model backend and ran a pipeline to completion, then survived
