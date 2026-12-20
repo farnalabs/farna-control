@@ -451,23 +451,25 @@ jobs:
           # throttle window - so a plain dispatch after a failure re-runs full
           # pre-deploy CI and deploys once CI passes; the throttle is never an
           # obstacle here. The only runaway-retry protection needed is a cap:
-          # when the last 3 completed deploy runs ALL failed (every one tried
-          # and failed), further re-dispatches would only churn CI and re-fire
-          # the Branch Fixer webhook - stop and escalate instead. Fewer than 3
-          # completed runs (fresh history) or any success among them ->
-          # dispatch (a throttled no-op success counts as a success: bounded
-          # churn is accepted and staleness-check escalates if it persists).
+          # when the last 3 completed deploy attempts ALL failed (every one
+          # tried and failed), further re-dispatches would only churn CI and
+          # re-fire the Branch Fixer webhook - stop and escalate instead. Fewer
+          # than 3 completed attempts (fresh history) or any success among them
+          # -> dispatch. A throttle-only no-op is neutral and does not break the
+          # streak (bounded churn is accepted and staleness-check escalates if
+          # staleness persists).
           #
-          # FAR-954: throttled runs (Deploy to control.farna.dev skipped) are NOT
-          # failures — they did not attempt a deploy. Counting them as failures
-          # would cap the re-dispatch after just 3 throttle events, even though
-          # no deploy was attempted. Filter them out of the consecutive-failure
-          # check: only runs where the deploy job actually ran and failed count.
-          # FAR-2152: attach each completed run's "Deploy to control.farna.dev"
-          # JOB conclusion. A throttled run's RUN conclusion is success while
-          # its deploy job is skipped - it deployed nothing. The enrichment
-          # fails open: without the field the walk below falls back to the run
-          # conclusion (the pre-FAR-2152 behaviour).
+          # FAR-954 / FAR-3502: throttled runs are NOT failures only when BOTH
+          # deploy jobs (staging and production) were skipped - they did not
+          # attempt a deploy. A staging deploy followed by a staging-E2E failure
+          # leaves production skipped but is still a real attempted failure.
+          # Counting that run as neutral would hide a failed attempt from the
+          # consecutive-failure cap. FAR-2152: attach the combined deploy-attempt
+          # conclusion produced from both deploy-job conclusions. A throttled
+          # run's RUN conclusion is success while both deploy jobs are skipped;
+          # the enrichment marks that combined conclusion as skipped. The
+          # enrichment fails open: without the fields the walk below falls back
+          # to the run conclusion (the pre-FAR-2152 behaviour).
           if [ -n "$RUNS_JSON" ]; then
             RUNS_JSON_FILE="$(mktemp)"
             ENRICHED_RUNS_FILE="$(mktemp)"
@@ -498,11 +500,15 @@ jobs:
                   return None
               return value != "skipped"
 
-          # FAR-954 / FAR-2152: a throttled run (deploy job SKIPPED) deployed
-          # nothing. With the job conclusion we can now tell it apart from a
-          # real success, so it is NEUTRAL - skipped entirely rather than
-          # counted as "ok" (which would break a streak of real failures) or
-          # as a failure (which would cap the re-dispatch on no-ops).
+          # FAR-954 / FAR-2152 / FAR-3502: a throttle-only run (BOTH the
+          # staging and production deploy jobs SKIPPED, so the combined
+          # deploy-attempt conclusion is "skipped") deployed nothing. With that
+          # combined conclusion we can tell it apart from a real success, so it
+          # is NEUTRAL - skipped entirely rather than counted as "ok" (which
+          # would break a streak of real failures) or as a failure (which would
+          # cap the re-dispatch on no-ops). A staging deployment followed by a
+          # staging-E2E failure has a non-skipped combined conclusion, so it is
+          # an attempted failure and counts.
           completed = [r for r in runs if r.get("status") == "completed"]
           attempted_runs = [r for r in completed if attempted(r) is not False][:3]
           conclusions = []
