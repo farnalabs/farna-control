@@ -5,8 +5,13 @@
   "warn_runner_minutes": 3000,
   "max_cost_usd": 30.0,
   "warn_cost_usd": 24.0,
+  "validation_warn_runner_minutes": 3750,
+  "validation_warn_cost_usd": 30.0,
+  "validation_max_runner_minutes": 7500,
+  "validation_max_cost_usd": 60.0,
   "runner_usd_per_minute": 0.008,
   "orphan_after_minutes": 120,
+  "orphan_release_after_minutes": 240,
   "worst_case": {
     "validation": {
       "runner_minutes": 535,

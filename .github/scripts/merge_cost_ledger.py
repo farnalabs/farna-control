@@ -7,11 +7,22 @@ account of committed and consumed runner, sandbox and model spend:
 
 ``reserve``
     Atomically reserve the worst-case cost of ``validation``, ``repair`` or
-    ``diagnostic`` work BEFORE that work is dispatched. A reservation is refused
-    when the projected rolling-window spend exceeds the agreed budget or when
-    the accounting state is unknown (malformed state, invalid/missing config or
-    an unmatched provider record). A warning threshold still reserves, with a
-    loud warning; block and unknown always fail closed.
+    ``diagnostic`` work BEFORE that work is dispatched. Budget selection is by
+    kind:
+
+    * ``repair`` and ``diagnostic`` are optional work and use the optional
+      thresholds (``max_runner_minutes`` / ``max_cost_usd`` and their warn
+      pair). A projection above the optional max is refused; at or above the
+      warn threshold it reserves with a warning.
+    * ``validation`` is required work and uses the validation thresholds. A
+      projection between the validation warn threshold (normally the optional
+      max) and the validation hard safety ceiling reserves with a loud warning
+      (never refuses inside the ceiling); a projection above the hard ceiling
+      is refused.
+
+    A reservation is also refused when the accounting state is unknown
+    (malformed state, invalid/missing config or an unmatched provider record).
+    Block and unknown always fail closed; strictest verdict wins.
 
 ``settle`` / ``reconcile``
     Reconcile reservations against actuals supplied from provider/GitHub
@@ -21,8 +32,20 @@ account of committed and consumed runner, sandbox and model spend:
     retained as provisional evidence and releases nothing. A reservation with
     no terminal record after ``orphan_after_minutes`` becomes ``orphan``: it
     keeps its full worst-case hold (nothing is released) and can still be
-    settled later when a record arrives. An observed record with no matching
-    reservation is recorded as an unmatched accounting unknown and blocks new
+    settled later when a record arrives.
+
+    Orphan holds are bounded. An orphan older than
+    ``orphan_release_after_minutes`` (which must be no less than
+    ``orphan_after_minutes``) with no terminal observation is moved to the
+    terminal ``released`` state: its worst-case hold is removed from active
+    rolling-window projections so an unobservable dispatch cannot pin the
+    budget forever. ``actual`` stays null - release reimburses the worst-case
+    hold and never pretends the true usage is known. Keys are sized so the
+    budget is split deliberately: repairs/diagnostics hard-refuse above the
+    optional max, while required validation may warn and run up to the hard
+    safety ceiling. A late terminal observation for a released hold settles it
+    normally (recording its evidence and actual charge); an unmatched observed
+    record remains recorded as an accounting unknown and blocks new
     reservations until resolved explicitly.
 
 ``build-records`` / ``reconcile-run``
@@ -88,7 +111,8 @@ ALL_KINDS = DISPATCH_KINDS | frozenset({KIND_UNMATCHED})
 STATUS_RESERVED = "reserved"
 STATUS_ORPHAN = "orphan"
 STATUS_SETTLED = "settled"
-RESERVATION_STATUSES = frozenset({STATUS_RESERVED, STATUS_ORPHAN, STATUS_SETTLED})
+STATUS_RELEASED = "released"
+RESERVATION_STATUSES = frozenset({STATUS_RESERVED, STATUS_ORPHAN, STATUS_SETTLED, STATUS_RELEASED})
 
 SOURCE_GITHUB = "github_actions"
 SOURCE_PROVIDER = "provider"
@@ -152,11 +176,17 @@ CONFIG_KEYS = frozenset(
         "warn_runner_minutes",
         "max_cost_usd",
         "warn_cost_usd",
+        "validation_warn_runner_minutes",
+        "validation_warn_cost_usd",
+        "validation_max_runner_minutes",
+        "validation_max_cost_usd",
         "runner_usd_per_minute",
         "orphan_after_minutes",
+        "orphan_release_after_minutes",
         "worst_case",
     }
 )
+RATE_CONSISTENCY_TOLERANCE = 1e-6
 
 _RESERVATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _RECORD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$")
@@ -447,6 +477,32 @@ def _validate_settled_reservation(
     return actual, settled_at, released
 
 
+def _validate_released_reservation(
+    field: str,
+    *,
+    actual_raw: object,
+    observed_state: object,
+    settled_at_raw: object,
+    released_raw: object,
+    worst_case: Mapping[str, float],
+    evidence: Sequence[Mapping[str, Any]],
+) -> dict[str, float]:
+    if actual_raw is not None:
+        raise LedgerInvalidError(f"{field}: a released orphan must not record actual cost (usage is unknown)")
+    if observed_state is not None:
+        raise LedgerInvalidError(f"{field}: a released orphan must not record an observed_state")
+    if settled_at_raw is not None:
+        raise LedgerInvalidError(f"{field}: a released orphan must not record settled_at")
+    if released_raw is None:
+        raise LedgerInvalidError(f"{field}: a released orphan must record the released hold")
+    released = validate_cost_vector(released_raw, f"{field}.released")
+    if not _vectors_close(released, worst_case):
+        raise LedgerInvalidError(f"{field}.released must equal the full worst-case hold for a released orphan")
+    if any(observation["terminal"] for observation in evidence):
+        raise LedgerInvalidError(f"{field}: a released orphan must not carry terminal evidence; a terminal observation settles")
+    return released
+
+
 def _validate_reservation_settlement(
     field: str,
     *,
@@ -469,6 +525,17 @@ def _validate_reservation_settlement(
             evidence=evidence,
         )
         return actual, settled_at, released
+    if status == STATUS_RELEASED:
+        released = _validate_released_reservation(
+            field,
+            actual_raw=actual_raw,
+            observed_state=observed_state,
+            settled_at_raw=settled_at_raw,
+            released_raw=released_raw,
+            worst_case=worst_case,
+            evidence=evidence,
+        )
+        return None, None, released
     unresolved_fields = (actual_raw, observed_state, settled_at_raw, released_raw)
     if any(value is not None for value in unresolved_fields):
         raise LedgerInvalidError(f"{field}: an unresolved reservation must not carry settlement fields")
@@ -498,6 +565,8 @@ def _validate_reservation(key: str, value: object) -> dict[str, Any]:
         raise LedgerInvalidError(f"{field}.evidence must be a list of at most {MAX_EVIDENCE} observations")
     evidence = [validate_observation(item, f"{field}.evidence[{index}]") for index, item in enumerate(evidence_raw)]
     reason = _require_str(data["reason"], f"{field}.reason", max_length=MAX_REASON_LENGTH, allow_empty=True)
+    if status == STATUS_RELEASED and not reason.strip():
+        raise LedgerInvalidError(f"{field}: a released orphan must record the release reason")
     observed_state = data["observed_state"]
     actual, settled_at, released = _validate_reservation_settlement(
         field,
@@ -585,6 +654,12 @@ def serialize_ledger(ledger: Mapping[str, Any]) -> bytes:
     return (text + "\n").encode("utf-8")
 
 
+def _require_rate_consistent(runner_minutes: float, cost_usd: float, rate: float, runner_field: str, cost_field: str) -> None:
+    expected = runner_minutes * rate
+    if not math.isclose(expected, cost_usd, rel_tol=0.0, abs_tol=RATE_CONSISTENCY_TOLERANCE):
+        raise LedgerConfigError(f"config.{cost_field} must equal config.{runner_field} * config.runner_usd_per_minute ({cost_usd!r} != {expected!r})")
+
+
 def validate_config(raw: object) -> dict[str, Any]:
     try:
         data = _require_dict(raw, "config")
@@ -602,8 +677,23 @@ def validate_config(raw: object) -> dict[str, Any]:
         warn_cost = _require_number(data["warn_cost_usd"], "config.warn_cost_usd")
         if warn_cost > max_cost:
             raise LedgerConfigError("config.warn_cost_usd must not exceed config.max_cost_usd")
+        validation_warn_runner = _require_number(data["validation_warn_runner_minutes"], "config.validation_warn_runner_minutes")
+        validation_max_runner = _require_number(data["validation_max_runner_minutes"], "config.validation_max_runner_minutes", positive=True)
+        if validation_warn_runner > validation_max_runner:
+            raise LedgerConfigError("config.validation_warn_runner_minutes must not exceed config.validation_max_runner_minutes")
+        validation_warn_cost = _require_number(data["validation_warn_cost_usd"], "config.validation_warn_cost_usd")
+        validation_max_cost = _require_number(data["validation_max_cost_usd"], "config.validation_max_cost_usd", positive=True)
+        if validation_warn_cost > validation_max_cost:
+            raise LedgerConfigError("config.validation_warn_cost_usd must not exceed config.validation_max_cost_usd")
         rate = _require_number(data["runner_usd_per_minute"], "config.runner_usd_per_minute", positive=True)
+        _require_rate_consistent(max_runner, max_cost, rate, "max_runner_minutes", "max_cost_usd")
+        _require_rate_consistent(warn_runner, warn_cost, rate, "warn_runner_minutes", "warn_cost_usd")
+        _require_rate_consistent(validation_max_runner, validation_max_cost, rate, "validation_max_runner_minutes", "validation_max_cost_usd")
+        _require_rate_consistent(validation_warn_runner, validation_warn_cost, rate, "validation_warn_runner_minutes", "validation_warn_cost_usd")
         orphan_minutes = _require_number(data["orphan_after_minutes"], "config.orphan_after_minutes", positive=True)
+        orphan_release_minutes = _require_number(data["orphan_release_after_minutes"], "config.orphan_release_after_minutes", positive=True)
+        if orphan_release_minutes < orphan_minutes:
+            raise LedgerConfigError("config.orphan_release_after_minutes must not be less than config.orphan_after_minutes")
         worst_raw = _require_dict(data["worst_case"], "config.worst_case")
         _require_exact_keys(worst_raw, DISPATCH_KINDS, "config.worst_case")
         worst: dict[str, dict[str, float]] = {}
@@ -623,8 +713,13 @@ def validate_config(raw: object) -> dict[str, Any]:
         "warn_runner_minutes": warn_runner,
         "max_cost_usd": max_cost,
         "warn_cost_usd": warn_cost,
+        "validation_warn_runner_minutes": validation_warn_runner,
+        "validation_warn_cost_usd": validation_warn_cost,
+        "validation_max_runner_minutes": validation_max_runner,
+        "validation_max_cost_usd": validation_max_cost,
         "runner_usd_per_minute": rate,
         "orphan_after_minutes": orphan_minutes,
+        "orphan_release_after_minutes": orphan_release_minutes,
         "worst_case": worst,
     }
 
@@ -685,8 +780,12 @@ def _effective_reservation_charge(reservation: Mapping[str, Any]) -> dict[str, f
 def current_consumption(state: Mapping[str, Any], *, now: datetime, config: Mapping[str, Any]) -> dict[str, Any]:
     """Spend committed/consumed in the rolling window.
 
-    Unresolved reservations always count (a hold never silently ages out);
-    settled charges count when their ``settled_at`` is inside the window.
+    Active holds (``reserved`` and unreleased ``orphan`` reservations) count
+    their worst-case charge; settled charges count when their ``settled_at`` is
+    inside the window. A ``released`` orphan contributes nothing to active
+    projections: its bounded hold was reimbursed and its actual usage is
+    unknown (never guessed). Unmatched observed records still count when in
+    the window and continue to block new reservations.
     """
     validated = validate_ledger(dict(state))
     current = _normalise_now(now)
@@ -694,13 +793,17 @@ def current_consumption(state: Mapping[str, Any], *, now: datetime, config: Mapp
     totals = zero_cost_vector()
     active_reservations = 0
     settled_in_window = 0
+    released_orphans = 0
     unmatched_in_window = 0
     for reservation in validated["reservations"].values():
-        if reservation["status"] == STATUS_SETTLED:
+        status = reservation["status"]
+        if status == STATUS_SETTLED:
             settled_at = _require_timestamp(reservation["settled_at"], "settled_at")
             if settled_at >= window_start:
                 totals = _vector_add(totals, reservation["actual"])
                 settled_in_window += 1
+        elif status == STATUS_RELEASED:
+            released_orphans += 1
         else:
             totals = _vector_add(totals, _effective_reservation_charge(reservation))
             active_reservations += 1
@@ -716,6 +819,7 @@ def current_consumption(state: Mapping[str, Any], *, now: datetime, config: Mapp
         "cost_usd": _cost_usd(totals, float(config["runner_usd_per_minute"])),
         "active_reservations": active_reservations,
         "settled_in_window": settled_in_window,
+        "released_orphans": released_orphans,
         "unmatched_in_window": unmatched_in_window,
     }
 
@@ -730,14 +834,41 @@ def strictest_verdict(verdicts: Iterable[str]) -> str:
     return VERDICT_PRECEDENCE[worst_index]
 
 
+def _budget_limits(config: Mapping[str, Any], kind: str | None) -> tuple[str, dict[str, Any], dict[str, str]]:
+    if kind is not None and kind not in DISPATCH_KINDS:
+        raise LedgerInvalidError(f"cannot evaluate budget for unknown kind {kind!r}")
+    if kind == KIND_VALIDATION:
+        keys = {
+            "max_runner_minutes": "validation_max_runner_minutes",
+            "warn_runner_minutes": "validation_warn_runner_minutes",
+            "max_cost_usd": "validation_max_cost_usd",
+            "warn_cost_usd": "validation_warn_cost_usd",
+        }
+        return "validation", {name: float(config[config_key]) for name, config_key in keys.items()}, keys
+    keys = {
+        "max_runner_minutes": "max_runner_minutes",
+        "warn_runner_minutes": "warn_runner_minutes",
+        "max_cost_usd": "max_cost_usd",
+        "warn_cost_usd": "warn_cost_usd",
+    }
+    return "optional", {name: float(config[config_key]) for name, config_key in keys.items()}, keys
+
+
 def evaluate_budget(
     state: Mapping[str, Any],
     proposed: Mapping[str, Any],
     *,
     now: datetime,
     config: Mapping[str, Any],
+    kind: str | None = None,
 ) -> dict[str, Any]:
-    """Evaluate projected rolling-window spend against warn/block thresholds.
+    """Evaluate projected rolling-window spend against the thresholds for ``kind``.
+
+    Validation uses the validation warn and hard safety-ceiling thresholds so
+    required work between the two reserves with a warning instead of refusing.
+    Optional repair/diagnostic work uses the optional warn/max thresholds.
+    ``kind=None`` (the legacy batch-isolation adapter) evaluates against the
+    optional thresholds because it proposes diagnostic work.
 
     Strictest verdict wins: block beats warn, and unknown (checked by callers via
     :func:`_require_accounting_known` before reserve) beats everything.
@@ -748,39 +879,41 @@ def evaluate_budget(
     consumption = current_consumption(validated, now=now, config=validation_config)
     projected_vector = _vector_add(consumption, vector)
     projected_cost = float(consumption["cost_usd"]) + _cost_usd(vector, float(validation_config["runner_usd_per_minute"]))
+    budget_scope, limits, keys = _budget_limits(validation_config, kind)
     findings: list[tuple[str, str]] = []
-    if projected_vector["runner_minutes"] > float(validation_config["max_runner_minutes"]):
+    if projected_vector["runner_minutes"] > limits["max_runner_minutes"]:
         findings.append(
             (
                 VERDICT_BLOCK,
-                f"projected runner minutes {projected_vector['runner_minutes']:.3f} exceed max_runner_minutes {validation_config['max_runner_minutes']:.3f}",
+                f"projected runner minutes {projected_vector['runner_minutes']:.3f} exceed {keys['max_runner_minutes']} {limits['max_runner_minutes']:.3f}",
             )
         )
-    elif projected_vector["runner_minutes"] >= float(validation_config["warn_runner_minutes"]):
+    elif projected_vector["runner_minutes"] >= limits["warn_runner_minutes"]:
         findings.append(
             (
                 VERDICT_WARN,
-                f"projected runner minutes {projected_vector['runner_minutes']:.3f} reached warn_runner_minutes {validation_config['warn_runner_minutes']:.3f}",
+                f"projected runner minutes {projected_vector['runner_minutes']:.3f} reached warn threshold {keys['warn_runner_minutes']} {limits['warn_runner_minutes']:.3f}",
             )
         )
-    if projected_cost > float(validation_config["max_cost_usd"]):
+    if projected_cost > limits["max_cost_usd"]:
         findings.append(
             (
                 VERDICT_BLOCK,
-                f"projected cost USD {projected_cost:.4f} exceeds max_cost_usd {validation_config['max_cost_usd']:.4f}",
+                f"projected cost USD {projected_cost:.4f} exceed {keys['max_cost_usd']} {limits['max_cost_usd']:.4f}",
             )
         )
-    elif projected_cost >= float(validation_config["warn_cost_usd"]):
+    elif projected_cost >= limits["warn_cost_usd"]:
         findings.append(
             (
                 VERDICT_WARN,
-                f"projected cost USD {projected_cost:.4f} reached warn_cost_usd {validation_config['warn_cost_usd']:.4f}",
+                f"projected cost USD {projected_cost:.4f} reached warn threshold {keys['warn_cost_usd']} {limits['warn_cost_usd']:.4f}",
             )
         )
     verdict = strictest_verdict([severity for severity, _ in findings])
     return {
         "verdict": verdict,
         "reasons": [reason for _, reason in findings],
+        "budget": budget_scope,
         "projected": {
             "runner_minutes": projected_vector["runner_minutes"],
             "sandbox_usd": projected_vector["sandbox_usd"],
@@ -788,12 +921,7 @@ def evaluate_budget(
             "cost_usd": projected_cost,
         },
         "consumption": consumption,
-        "limits": {
-            "max_runner_minutes": validation_config["max_runner_minutes"],
-            "warn_runner_minutes": validation_config["warn_runner_minutes"],
-            "max_cost_usd": validation_config["max_cost_usd"],
-            "warn_cost_usd": validation_config["warn_cost_usd"],
-        },
+        "limits": limits,
     }
 
 
@@ -837,7 +965,7 @@ def reserve_cost(
             }
         if len(working["reservations"]) >= MAX_RESERVATIONS:
             raise LedgerStateError(f"ledger already holds the maximum {MAX_RESERVATIONS} reservations")
-        budget = evaluate_budget(working, vector, now=current, config=validated_config)
+        budget = evaluate_budget(working, vector, now=current, config=validated_config, kind=kind)
         if budget["verdict"] == VERDICT_BLOCK:
             raise LedgerBudgetError(f"reservation {reservation_id!r} refused: " + "; ".join(budget["reasons"]))
         working["reservations"][reservation_id] = {
@@ -859,6 +987,7 @@ def reserve_cost(
             "reservation_id": reservation_id,
             "status": STATUS_RESERVED,
             "verdict": budget["verdict"],
+            "budget": budget["budget"],
             "reasons": budget["reasons"],
             "projected": budget["projected"],
         }
@@ -882,6 +1011,7 @@ def _settle_impl(working: dict[str, Any], reservation_id: str, observation: Mapp
         raise LedgerStateError(f"reservation {reservation_id!r} is already settled with different evidence")
     if len(reservation["evidence"]) >= MAX_EVIDENCE:
         raise LedgerStateError(f"reservation {reservation_id!r} already holds the maximum {MAX_EVIDENCE} evidence records")
+    prior_status = reservation["status"]
     reservation["evidence"].append(dict(observation))
     if not observation["terminal"]:
         return {
@@ -899,7 +1029,7 @@ def _settle_impl(working: dict[str, Any], reservation_id: str, observation: Mapp
     reservation["observed_state"] = observation["observed_state"]
     reservation["settled_at"] = observation["observed_at"]
     reservation["released"] = released
-    reservation["reason"] = ""
+    reservation["reason"] = "settled from late observation after orphan release" if prior_status == STATUS_RELEASED else ""
     return {
         "changed": True,
         "reservation_id": reservation_id,
@@ -997,6 +1127,36 @@ def _orphan_stale_reservations(
     return orphaned
 
 
+def _release_stale_orphans(
+    working: dict[str, Any],
+    current: datetime,
+    validated_config: Mapping[str, Any],
+) -> list[str]:
+    """Release orphan holds older than the bounded release age.
+
+    Release is a terminal, auditable state: the worst-case hold is removed from
+    active projections, ``actual`` stays null because the true usage is unknown,
+    and the reason records why the hold was released. A late terminal
+    observation can still settle the reservation afterwards.
+    """
+    released: list[str] = []
+    release_minutes = float(validated_config["orphan_release_after_minutes"])
+    threshold = timedelta(minutes=release_minutes)
+    for reservation_id in sorted(working["reservations"]):
+        reservation = working["reservations"][reservation_id]
+        if reservation["status"] != STATUS_ORPHAN:
+            continue
+        if any(observation["terminal"] for observation in reservation["evidence"]):
+            raise LedgerStateError(f"orphan reservation {reservation_id!r} carries terminal evidence; it must be settled, not released")
+        created_at = _require_timestamp(reservation["created_at"], "created_at")
+        if current - created_at >= threshold:
+            reservation["status"] = STATUS_RELEASED
+            reservation["released"] = dict(reservation["worst_case"])
+            reservation["reason"] = f"released orphan: no terminal provider/GitHub record after {release_minutes:.0f} minutes; worst-case hold removed from active projections, actual usage remains unknown"
+            released.append(reservation_id)
+    return released
+
+
 def _reconcile_operation(
     working: dict[str, Any],
     *,
@@ -1023,10 +1183,14 @@ def _reconcile_operation(
     orphaned = _orphan_stale_reservations(working, current, validated_config)
     if orphaned:
         changed = True
+    released = _release_stale_orphans(working, current, validated_config)
+    if released:
+        changed = True
     return {
         "changed": changed,
         "settled": settled,
         "orphaned": orphaned,
+        "released": released,
         "unmatched_added": unmatched_added,
         "unmatched": sorted(working["unmatched"].keys()),
         "blocked": bool(working["unmatched"]),
@@ -1040,12 +1204,15 @@ def reconcile_ledger(
     now: datetime,
     config: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Apply provider/GitHub observation records and mark stale reservations orphan.
+    """Apply provider/GitHub observation records, orphan stale holds and release aged orphans.
 
     Unmatched records are recorded (never dropped) and make the accounting state
     unknown so later reservations fail closed. Stale reservations become
-    ``orphan`` and keep their full worst-case hold; nothing is released without
-    a terminal record.
+    ``orphan`` and first keep their full worst-case hold. An orphan older than
+    ``orphan_release_after_minutes`` with no terminal observation moves to the
+    terminal ``released`` state: the hold leaves active projections while
+    ``actual`` remains null (unknown). A late terminal observation still settles
+    a released reservation and records its evidence and actual charge.
     """
     if not isinstance(records, Sequence) or isinstance(records, (str, bytes)):
         raise LedgerInvalidError("records must be a sequence of observation records")
@@ -1762,6 +1929,7 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
         [
             ("settled", str(len(result["settled"]))),
             ("orphaned", str(len(result["orphaned"]))),
+            ("released", str(len(result["released"]))),
             ("unmatched", str(len(result["unmatched"]))),
             ("blocked", "true" if result["blocked"] else "false"),
             ("changed", "true" if result["changed"] else "false"),
@@ -1771,7 +1939,7 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
     if result["blocked"]:
         print("::error::merge_cost_ledger: accounting state is unknown (unmatched observed record(s): " + ", ".join(result["unmatched"]) + "); failing closed.")
         return 1
-    print(f"merge_cost_ledger: reconciled settled={result['settled']} orphaned={result['orphaned']} unmatched={result['unmatched']} revision={ledger['revision']}")
+    print(f"merge_cost_ledger: reconciled settled={result['settled']} orphaned={result['orphaned']} released={result['released']} unmatched={result['unmatched']} revision={ledger['revision']}")
     return 0
 
 

@@ -55,8 +55,13 @@ def _config() -> dict[str, Any]:
         "warn_runner_minutes": 3000.0,
         "max_cost_usd": 30.0,
         "warn_cost_usd": 24.0,
+        "validation_warn_runner_minutes": 3750.0,
+        "validation_warn_cost_usd": 30.0,
+        "validation_max_runner_minutes": 7500.0,
+        "validation_max_cost_usd": 60.0,
         "runner_usd_per_minute": 0.008,
         "orphan_after_minutes": 120.0,
+        "orphan_release_after_minutes": 240.0,
         "worst_case": {
             "validation": {"runner_minutes": 535.0, "sandbox_usd": 0.0, "model_usd": 0.0},
             "repair": {"runner_minutes": 20.0, "sandbox_usd": 2.0, "model_usd": 1.0},
@@ -304,6 +309,58 @@ def test_report_marks_missing_records_and_ledger_partial_without_crashing() -> N
     summary = report_mod.render_summary(report)
     assert "Merge-queue cost ledger and performance report" in summary
     assert "No-net-increase claim: provider_billing_required" in summary
+
+
+def test_report_discloses_unresolved_and_reimbursed_orphan_holds_without_hiding_unknown_actuals() -> None:
+    config = ledger.validate_config(_config())
+    state = ledger.initial_ledger()
+    ledger.reserve_cost(state, "repair-released", ledger.KIND_REPAIR, _vector_repair(), now=NOW - timedelta(hours=4), config=config)
+    ledger.reconcile_ledger(state, records=[], now=NOW - timedelta(hours=3), config=config)
+    ledger.reconcile_ledger(state, records=[], now=NOW, config=config)
+    ledger.reserve_cost(
+        state,
+        "validation-still-orphan",
+        ledger.KIND_VALIDATION,
+        {"runner_minutes": 535.0, "sandbox_usd": 0.0, "model_usd": 0.0},
+        now=NOW - timedelta(minutes=150),
+        config=config,
+    )
+    ledger.reconcile_ledger(state, records=[], now=NOW, config=config)
+    ledger.reserve_cost(state, "repair-active", ledger.KIND_REPAIR, _vector_repair(), now=NOW - timedelta(minutes=10), config=config)
+
+    report = report_mod.compute_report(_records(), state, config, now=NOW)
+    orphan = report["metrics"]["orphan_reconciliation"]
+    assert orphan["available"] is True
+    assert orphan["reserved_count"] == 1
+    assert orphan["unresolved_orphan_count"] == 1
+    assert orphan["unresolved_orphan_runner_minutes"] == 535.0
+    assert orphan["reimbursed_orphan_count"] == 1
+    assert orphan["reimbursed_orphan_runner_minutes"] == 20.0
+    assert orphan["reimbursed_actual_usage"] == "unknown"
+    assert orphan["reimbursed_orphans"][0]["reservation_id"] == "repair-released"
+    assert orphan["reimbursed_orphans"][0]["actual"] is None
+    assert orphan["unresolved_orphans"][0]["reservation_id"] == "validation-still-orphan"
+    assert orphan["unresolved_orphans"][0]["actual"] is None
+    notes = "; ".join(report["quality"]["notes"])
+    assert "unresolved orphan hold" in notes
+    assert "actual usage remains unknown" in notes
+    repair = report["metrics"]["repair_cost"]
+    assert repair["released"] == 1
+    assert repair["reimbursed_runner_minutes"] == 20.0
+    assert repair["held_runner_minutes"] == 20.0
+    summary = report_mod.render_summary(report)
+    assert "Orphan reconciliation: unresolved holds 1" in summary
+    assert "reimbursed holds 1" in summary
+    assert "actual unknown" in summary
+
+
+def test_report_marks_unavailable_orphan_reconciliation_when_ledger_missing() -> None:
+    config = ledger.validate_config(_config())
+    report = report_mod.compute_report(None, None, config, now=NOW)
+    orphan = report["metrics"]["orphan_reconciliation"]
+    assert orphan["available"] is False
+    assert orphan["unresolved_orphan_count"] is None
+    assert orphan["reimbursed_orphan_count"] is None
 
 
 def test_records_validation_rejects_unknown_shapes() -> None:
@@ -605,49 +662,121 @@ def test_shipped_config_is_valid_and_matches_budget_shape() -> None:
     assert config["warn_runner_minutes"] == 3000.0
     assert config["max_cost_usd"] == 30.0
     assert config["warn_cost_usd"] == 24.0
+    assert config["validation_warn_runner_minutes"] == 3750.0
+    assert config["validation_warn_cost_usd"] == 30.0
+    assert config["validation_max_runner_minutes"] == 7500.0
+    assert config["validation_max_cost_usd"] == 60.0
     assert config["runner_usd_per_minute"] == pytest.approx(0.008)
-    assert config["max_runner_minutes"] * config["runner_usd_per_minute"] == pytest.approx(config["max_cost_usd"])
-    assert config["warn_runner_minutes"] * config["runner_usd_per_minute"] == pytest.approx(config["warn_cost_usd"])
+    assert config["orphan_after_minutes"] == 120.0
+    assert config["orphan_release_after_minutes"] == 240.0
+    assert config["orphan_release_after_minutes"] >= config["orphan_after_minutes"]
+    for runner_key, cost_key in (
+        ("max_runner_minutes", "max_cost_usd"),
+        ("warn_runner_minutes", "warn_cost_usd"),
+        ("validation_warn_runner_minutes", "validation_warn_cost_usd"),
+        ("validation_max_runner_minutes", "validation_max_cost_usd"),
+    ):
+        assert config[runner_key] * config["runner_usd_per_minute"] == pytest.approx(config[cost_key])
     assert config["worst_case"]["validation"]["runner_minutes"] == 535.0
 
 
-def test_shipped_config_allows_warning_only_projection_and_refuses_over_max() -> None:
+def test_shipped_config_validation_warns_and_reserves_between_limits_then_refuses_above_ceiling() -> None:
     config = ledger.load_config(CONFIG_PATH)
     state = ledger.initial_ledger()
+    # $31 and 3875 minutes: above validation warn ($30 / 3750) but below $60 / 7500.
     result = ledger.reserve_cost(
         state,
-        "cost-warning-projection",
+        "validation-warning-projection",
         ledger.KIND_VALIDATION,
-        {"runner_minutes": 3260.0, "sandbox_usd": 0.0, "model_usd": 0.0},
+        {"runner_minutes": 3875.0, "sandbox_usd": 0.0, "model_usd": 0.0},
         now=NOW,
         config=config,
     )
     assert result["verdict"] == ledger.VERDICT_WARN
     assert result["changed"] is True
-    assert result["projected"]["runner_minutes"] == pytest.approx(3260.0)
-    assert result["projected"]["cost_usd"] == pytest.approx(26.08)
-    assert any("reached warn" in reason for reason in result["reasons"])
+    assert result["budget"] == "validation"
+    assert result["projected"]["runner_minutes"] == pytest.approx(3875.0)
+    assert result["projected"]["cost_usd"] == pytest.approx(31.0)
+    assert any("reached warn threshold" in reason for reason in result["reasons"])
+    assert state["reservations"]["validation-warning-projection"]["status"] == ledger.STATUS_RESERVED
 
+    # Exactly at the hard ceiling warns and reserves.
+    at_ceiling = ledger.reserve_cost(
+        ledger.initial_ledger(),
+        "validation-at-ceiling",
+        ledger.KIND_VALIDATION,
+        {"runner_minutes": 7500.0, "sandbox_usd": 0.0, "model_usd": 0.0},
+        now=NOW,
+        config=config,
+    )
+    assert at_ceiling["verdict"] == ledger.VERDICT_WARN
+    assert at_ceiling["projected"]["cost_usd"] == pytest.approx(60.0)
+
+    # Above validation max runner minutes refuses.
     over_runner = ledger.initial_ledger()
     with pytest.raises(ledger.LedgerBudgetError):
         ledger.reserve_cost(
             over_runner,
-            "cost-over-runner-max",
+            "validation-over-runner-max",
             ledger.KIND_VALIDATION,
-            {"runner_minutes": 3751.0, "sandbox_usd": 0.0, "model_usd": 0.0},
+            {"runner_minutes": 7501.0, "sandbox_usd": 0.0, "model_usd": 0.0},
             now=NOW,
             config=config,
         )
     assert not over_runner["reservations"]
 
+    # Above validation max cost refuses ($60.01).
     over_dollar = ledger.initial_ledger()
     with pytest.raises(ledger.LedgerBudgetError):
         ledger.reserve_cost(
             over_dollar,
-            "cost-over-dollar-max",
+            "validation-over-dollar-max",
             ledger.KIND_VALIDATION,
-            {"runner_minutes": 3000.0, "sandbox_usd": 6.01, "model_usd": 0.0},
+            {"runner_minutes": 3750.0, "sandbox_usd": 30.01, "model_usd": 0.0},
             now=NOW,
             config=config,
         )
     assert not over_dollar["reservations"]
+
+    # Exactly at the validation warn threshold also warns (not blocks).
+    at_warn = ledger.reserve_cost(
+        ledger.initial_ledger(),
+        "validation-at-warn",
+        ledger.KIND_VALIDATION,
+        {"runner_minutes": 3750.0, "sandbox_usd": 0.0, "model_usd": 0.0},
+        now=NOW,
+        config=config,
+    )
+    assert at_warn["verdict"] == ledger.VERDICT_WARN
+
+
+def test_shipped_config_optional_repair_and_diagnostic_still_refuse_above_optional_max() -> None:
+    config = ledger.load_config(CONFIG_PATH)
+    # Repair and diagnostic above $30 / 3750 minutes refuse.
+    for kind, vector in (
+        (ledger.KIND_REPAIR, {"runner_minutes": 3751.0, "sandbox_usd": 0.0, "model_usd": 0.0}),
+        (ledger.KIND_DIAGNOSTIC, {"runner_minutes": 3751.0, "sandbox_usd": 0.0, "model_usd": 0.0}),
+        (ledger.KIND_REPAIR, {"runner_minutes": 20.0, "sandbox_usd": 29.0, "model_usd": 2.0}),
+    ):
+        with pytest.raises(ledger.LedgerBudgetError):
+            ledger.reserve_cost(ledger.initial_ledger(), f"{kind}-over-optional-max", kind, vector, now=NOW, config=config)
+    # Optional warn pair stays $24 / 3000 minutes.
+    warn_runner = ledger.reserve_cost(
+        ledger.initial_ledger(),
+        "repair-warn-runner",
+        ledger.KIND_REPAIR,
+        {"runner_minutes": 3000.0, "sandbox_usd": 0.0, "model_usd": 0.0},
+        now=NOW,
+        config=config,
+    )
+    assert warn_runner["verdict"] == ledger.VERDICT_WARN
+    assert warn_runner["budget"] == "optional"
+    warn_cost = ledger.reserve_cost(
+        ledger.initial_ledger(),
+        "diagnostic-warn-cost",
+        ledger.KIND_DIAGNOSTIC,
+        {"runner_minutes": 1.0, "sandbox_usd": 23.993, "model_usd": 0.0},
+        now=NOW,
+        config=config,
+    )
+    assert warn_cost["verdict"] == ledger.VERDICT_WARN

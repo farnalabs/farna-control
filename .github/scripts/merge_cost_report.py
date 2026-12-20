@@ -10,12 +10,19 @@ Internal reporting for the batch integration queue. It reads:
   client in ``collect``) for observed runner minutes, queue outcomes,
   creation/approval-to-merge medians and repeated-validation avoidance;
 * the budget config for the runner USD rate (actual provider pricing is set in
-  ``.github/scripts/merge_cost_ledger_config.json``). The runner-minute and USD
-  thresholds in that config mirror the same limits at ``runner_usd_per_minute``
-  (``max_runner_minutes * rate == max_cost_usd`` and likewise for the warn
-  pair). Budget verdict precedence is strictest-wins (unknown > block > warn >
-  ok), so a projection between warn and max reserves with a warning, while a
-  projection above either max is refused.
+  ``.github/scripts/merge_cost_ledger_config.json``). Every runner-minute/USD
+  threshold pair is rate-consistent at ``runner_usd_per_minute``
+  (``max_runner_minutes * rate == max_cost_usd`` and likewise for the warn and
+  mandatory-validation pairs). Optional repair/diagnostic work warns above its
+  warn pair and refuses above its max pair; required validation warns above
+  the validation warn pair (the normal max) and reserves with a warning up to
+  its hard safety ceiling, refusing only above that ceiling. Budget verdict
+  precedence is strictest-wins (unknown > block > warn > ok).
+* the ledger's orphan reconciliation section discloses unresolved (still
+  held) and reimbursed (released, actual usage unknown) orphan holds. Released
+  holds are removed from active projections by policy, never recorded as a
+  guessed actual, and a report with any orphan discharge says so in its
+  quality notes.
 
 The report compares against the measured 15-17 Dec baseline (87 runs: 26
 success / 39 failure / 22 cancelled; 11,220 runner minutes in 48h; 68 PRs
@@ -260,11 +267,13 @@ def _repair_cost_section(
             "settled": None,
             "reserved": None,
             "orphan": None,
+            "released": None,
             "runner_minutes": None,
             "sandbox_usd": None,
             "model_usd": None,
             "cost_usd": None,
             "held_runner_minutes": None,
+            "reimbursed_runner_minutes": None,
             "baseline_runner_minutes": BASELINE["consecutive_failure_runner_minutes"],
             "delta_runner_minutes": None,
             "better": None,
@@ -277,7 +286,10 @@ def _repair_cost_section(
     actual_runner = sum(float(reservation["actual"]["runner_minutes"]) for reservation in settled)
     sandbox = sum(float(reservation["actual"]["sandbox_usd"]) for reservation in settled)
     model = sum(float(reservation["actual"]["model_usd"]) for reservation in settled)
-    held_runner = sum(float(reservation["worst_case"]["runner_minutes"]) for reservation in reservations if reservation["status"] != ledger.STATUS_SETTLED)
+    active = [reservation for reservation in reservations if reservation["status"] in (ledger.STATUS_RESERVED, ledger.STATUS_ORPHAN)]
+    released = [reservation for reservation in reservations if reservation["status"] == ledger.STATUS_RELEASED]
+    held_runner = sum(float(reservation["worst_case"]["runner_minutes"]) for reservation in active)
+    reimbursed_runner = sum(float(reservation["worst_case"]["runner_minutes"]) for reservation in released)
     cost_usd = actual_runner * rate + sandbox + model
     baseline = float(BASELINE["consecutive_failure_runner_minutes"])
     return {
@@ -285,14 +297,67 @@ def _repair_cost_section(
         "settled": len(settled),
         "reserved": sum(1 for reservation in reservations if reservation["status"] == ledger.STATUS_RESERVED),
         "orphan": sum(1 for reservation in reservations if reservation["status"] == ledger.STATUS_ORPHAN),
+        "released": len(released),
         "runner_minutes": _round(actual_runner),
         "sandbox_usd": _round(sandbox),
         "model_usd": _round(model),
         "cost_usd": _round(cost_usd),
         "held_runner_minutes": _round(held_runner),
+        "reimbursed_runner_minutes": _round(reimbursed_runner),
         "baseline_runner_minutes": baseline,
         "delta_runner_minutes": _round(actual_runner - baseline),
         "better": actual_runner <= baseline,
+    }
+
+
+def _orphan_reconciliation_section(ledger_state: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Disclose unresolved and reimbursed orphan holds without inventing actuals."""
+    if ledger_state is None:
+        return {
+            "available": False,
+            "reserved_count": None,
+            "unresolved_orphan_count": None,
+            "unresolved_orphan_runner_minutes": None,
+            "reimbursed_orphan_count": None,
+            "reimbursed_orphan_runner_minutes": None,
+            "reimbursed_actual_usage": None,
+            "unresolved_orphans": None,
+            "reimbursed_orphans": None,
+        }
+    validated = ledger.validate_ledger(dict(ledger_state))
+    reservations = sorted(validated["reservations"].values(), key=lambda reservation: str(reservation["reservation_id"]))
+    unresolved = [reservation for reservation in reservations if reservation["status"] == ledger.STATUS_ORPHAN]
+    reimbursed = [reservation for reservation in reservations if reservation["status"] == ledger.STATUS_RELEASED]
+    unresolved_runner = sum(float(reservation["worst_case"]["runner_minutes"]) for reservation in unresolved)
+    reimbursed_runner = sum(float(reservation["worst_case"]["runner_minutes"]) for reservation in reimbursed)
+    return {
+        "available": True,
+        "reserved_count": sum(1 for reservation in reservations if reservation["status"] == ledger.STATUS_RESERVED),
+        "unresolved_orphan_count": len(unresolved),
+        "unresolved_orphan_runner_minutes": _round(unresolved_runner),
+        "reimbursed_orphan_count": len(reimbursed),
+        "reimbursed_orphan_runner_minutes": _round(reimbursed_runner),
+        "reimbursed_actual_usage": "unknown" if reimbursed else None,
+        "unresolved_orphans": [
+            {
+                "reservation_id": reservation["reservation_id"],
+                "kind": reservation["kind"],
+                "created_at": reservation["created_at"],
+                "held_runner_minutes": _round(float(reservation["worst_case"]["runner_minutes"])),
+                "actual": None,
+            }
+            for reservation in unresolved
+        ],
+        "reimbursed_orphans": [
+            {
+                "reservation_id": reservation["reservation_id"],
+                "kind": reservation["kind"],
+                "created_at": reservation["created_at"],
+                "released_runner_minutes": _round(float(reservation["released"]["runner_minutes"])),
+                "actual": None,
+            }
+            for reservation in reimbursed
+        ],
     }
 
 
@@ -516,7 +581,12 @@ def compute_report(
     *,
     now: datetime,
 ) -> dict[str, Any]:
-    """Compute the merge-queue performance and cost report (pure)."""
+    """Compute the merge-queue performance and cost report (pure).
+
+    Orphan reimbursement is disclosed, not hidden: unresolved orphans show the
+    worst-case budget they still hold, while reimbursed orphans show the
+    released worst-case amount with actual usage explicitly unknown.
+    """
     if now.tzinfo is None:
         raise ReportError("now must be timezone-aware")
     current = now.astimezone(UTC)
@@ -540,6 +610,11 @@ def compute_report(
     validation = _validation_avoidance(runs, delivered_prs)
     max_consecutive = _max_consecutive_failures(runs)
     repair = _repair_cost_section(ledger_state, since=since, config=validated_config)
+    orphan_reconciliation = _orphan_reconciliation_section(ledger_state)
+    if orphan_reconciliation["unresolved_orphan_count"]:
+        quality_notes.append(f"{orphan_reconciliation['unresolved_orphan_count']} unresolved orphan hold(s) still reserve {_fmt(orphan_reconciliation['unresolved_orphan_runner_minutes'])} runner minutes; actual usage is unknown")
+    if orphan_reconciliation["reimbursed_orphan_count"]:
+        quality_notes.append(f"{orphan_reconciliation['reimbursed_orphan_count']} reimbursed orphan hold(s) released {_fmt(orphan_reconciliation['reimbursed_orphan_runner_minutes'])} runner minutes worst case from active projections; actual usage remains unknown")
     ledger_settled_sandbox, ledger_settled_model = _ledger_settled_actuals(ledger_state, since=since, quality_notes=quality_notes)
     current_runner_usd = total_runner_minutes * rate
     baseline_runner_usd = float(BASELINE["total_runner_minutes"]) * rate
@@ -602,6 +677,7 @@ def compute_report(
             "better": max_consecutive < int(BASELINE["consecutive_failures"]),
         },
         "repair_cost": repair,
+        "orphan_reconciliation": orphan_reconciliation,
         "total_runner_minutes_vs_baseline": _comparison_metric(
             total_runner_minutes,
             baseline=float(BASELINE["total_runner_minutes"]),
@@ -649,6 +725,7 @@ def render_summary(report: Mapping[str, Any]) -> str:
     success = metrics["queue_success_rate"]
     avoidance = metrics["repeated_validation_avoidance"]
     repair = metrics["repair_cost"]
+    orphan = metrics["orphan_reconciliation"]
     lines = [
         "## Merge-queue cost ledger and performance report",
         "",
@@ -661,7 +738,14 @@ def render_summary(report: Mapping[str, Any]) -> str:
         f"- Approval-to-merge median (min): {_fmt(metrics['approval_to_merge_median_minutes']['value'])} (sample {metrics['approval_to_merge_median_minutes']['sample']}, unknown {metrics['approval_to_merge_median_minutes']['unknown']})",
         f"- Repeated-validation avoidance: blocked {avoidance['revalidation_blocked']} of {avoidance['denominator_label']} ({_fmt(avoidance['avoidance_rate'])}); validations/delivered PR {_fmt(avoidance['validations_per_delivered_pr'])}",
         f"- Consecutive failures max: {metrics['consecutive_failures_max']['value']} (baseline {metrics['consecutive_failures_max']['baseline']})",
-        f"- Repair cost: runner minutes {_fmt(repair['runner_minutes'])} (baseline {_fmt(repair['baseline_runner_minutes'])}), cost USD {_fmt(repair['cost_usd'])}, held runner minutes {_fmt(repair['held_runner_minutes'])}",
+        f"- Repair cost: runner minutes {_fmt(repair['runner_minutes'])} (baseline {_fmt(repair['baseline_runner_minutes'])}), cost USD {_fmt(repair['cost_usd'])}, held runner minutes {_fmt(repair['held_runner_minutes'])}, reimbursed runner minutes {_fmt(repair['reimbursed_runner_minutes'])}",
+        (
+            f"- Orphan reconciliation: unresolved holds {_fmt(orphan['unresolved_orphan_count'])} "
+            f"(held runner minutes {_fmt(orphan['unresolved_orphan_runner_minutes'])}), "
+            f"reimbursed holds {_fmt(orphan['reimbursed_orphan_count'])} "
+            f"(released worst-case runner minutes {_fmt(orphan['reimbursed_orphan_runner_minutes'])}, "
+            f"actual {orphan['reimbursed_actual_usage'] or _fmt(None)})"
+        ),
         f"- Monetary current: ${_fmt(monetary['current']['total_usd'])} (runner ${_fmt(monetary['current']['runner_cost_usd'])}, sandbox ${_fmt(monetary['current']['sandbox_usd'])}, model ${_fmt(monetary['current']['model_usd'])})",
         f"- Monetary baseline: {monetary['baseline']['status']} (total ${_fmt(monetary['baseline']['total_usd'])})",
         f"- No-net-increase claim: {monetary['comparison']['status']} (claimable={monetary['comparison']['no_net_increase_claimable']})",

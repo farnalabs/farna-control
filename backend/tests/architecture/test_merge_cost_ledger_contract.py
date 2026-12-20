@@ -10,7 +10,8 @@ wiring that makes spend control real:
   settles reservations from GitHub records;
 * the ledger and report modules are stdlib-only, perform no direct network or
   paid-provider egress, and keep the durable single-writer lease store;
-* the shipped config declares the budget and worst-case profiles;
+* the shipped config declares optional and mandatory-validation budget
+  profiles, rate-consistent thresholds and bounded orphan release;
 * the queue reporting steps exist and are advisory (never a merge gate).
 
 Executable behaviour is covered by ``tests/unit/scripts/test_merge_cost_ledger.py``
@@ -191,8 +192,10 @@ def test_ledger_and_report_modules_are_stdlib_only_with_no_paid_egress() -> None
 def test_merge_cost_ledger_config_declares_budget_and_worst_case_profiles() -> None:
     """Runner-minute caps mirror the dollar caps; strictest verdict wins.
 
-    Precedence is unknown > block > warn > ok. A projection between the warn and
-    max thresholds reserves with a warning; exceeding either max refuses.
+    Optional repair/diagnostic thresholds keep the original caps (hard-refuse
+    above max, warn above warn); required validation splits into a warn at the
+    normal max and a hard safety ceiling, reserving with a warning between the
+    two. Precedence is unknown > block > warn > ok.
     """
     raw = json.loads(CONFIG.read_text(encoding="utf-8"))
     assert raw["schema_version"] == 1
@@ -201,11 +204,18 @@ def test_merge_cost_ledger_config_declares_budget_and_worst_case_profiles() -> N
     assert raw["warn_runner_minutes"] <= raw["max_runner_minutes"]
     assert raw["max_cost_usd"] > 0
     assert raw["warn_cost_usd"] <= raw["max_cost_usd"]
+    assert raw["validation_warn_runner_minutes"] <= raw["validation_max_runner_minutes"]
+    assert raw["validation_max_runner_minutes"] > raw["validation_warn_runner_minutes"]
+    assert raw["validation_warn_cost_usd"] <= raw["validation_max_cost_usd"]
+    assert raw["validation_max_cost_usd"] > raw["validation_warn_cost_usd"]
     assert raw["runner_usd_per_minute"] > 0
     assert raw["orphan_after_minutes"] > 0
+    assert raw["orphan_release_after_minutes"] >= raw["orphan_after_minutes"]
     rate = raw["runner_usd_per_minute"]
     assert raw["max_runner_minutes"] * rate == pytest.approx(raw["max_cost_usd"])
     assert raw["warn_runner_minutes"] * rate == pytest.approx(raw["warn_cost_usd"])
+    assert raw["validation_warn_runner_minutes"] * rate == pytest.approx(raw["validation_warn_cost_usd"])
+    assert raw["validation_max_runner_minutes"] * rate == pytest.approx(raw["validation_max_cost_usd"])
     assert sorted(raw["worst_case"]) == ["diagnostic", "repair", "validation"]
     for profile in raw["worst_case"].values():
         total = profile["runner_minutes"] + profile["sandbox_usd"] + profile["model_usd"]

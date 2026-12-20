@@ -14,6 +14,7 @@ Covers the internal rolling merge-queue cost ledger:
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -50,12 +51,17 @@ def _config(**overrides: Any) -> dict[str, Any]:
     raw: dict[str, Any] = {
         "schema_version": 1,
         "window_hours": 48,
-        "max_runner_minutes": 100.0,
-        "warn_runner_minutes": 80.0,
+        "max_runner_minutes": 1000.0,
+        "warn_runner_minutes": 800.0,
         "max_cost_usd": 1.0,
         "warn_cost_usd": 0.8,
+        "validation_warn_runner_minutes": 1000.0,
+        "validation_warn_cost_usd": 1.0,
+        "validation_max_runner_minutes": 2000.0,
+        "validation_max_cost_usd": 2.0,
         "runner_usd_per_minute": 0.001,
         "orphan_after_minutes": 60.0,
+        "orphan_release_after_minutes": 180.0,
         "worst_case": {
             "validation": {"runner_minutes": 50.0, "sandbox_usd": 0.0, "model_usd": 0.0},
             "repair": {"runner_minutes": 10.0, "sandbox_usd": 0.2, "model_usd": 0.1},
@@ -181,9 +187,16 @@ def test_reserve_takes_worst_case_hold_before_dispatch_and_is_idempotent() -> No
 
 def test_reserve_refuses_over_budget_and_leaves_state_untouched() -> None:
     state = ledger.initial_ledger()
-    config = ledger.validate_config(_config(max_runner_minutes=100.0, warn_runner_minutes=80.0, max_cost_usd=10.0, warn_cost_usd=8.0))
+    config = ledger.validate_config(
+        _config(
+            validation_warn_runner_minutes=80.0,
+            validation_warn_cost_usd=0.08,
+            validation_max_runner_minutes=100.0,
+            validation_max_cost_usd=0.1,
+        )
+    )
     ledger.reserve_cost(state, "r1", ledger.KIND_VALIDATION, _vector(50.0), now=NOW, config=config)
-    # Exactly at the limit is allowed (not over budget) and crosses warn.
+    # Exactly at hard max with warning threshold crossed reserves with WARN.
     warning = ledger.reserve_cost(state, "r2", ledger.KIND_VALIDATION, _vector(50.0), now=NOW, config=config)
     assert warning["verdict"] == ledger.VERDICT_WARN
     assert warning["changed"] is True
@@ -196,17 +209,80 @@ def test_reserve_refuses_over_budget_and_leaves_state_untouched() -> None:
 
 def test_reserve_refuses_cost_budget_overage() -> None:
     state = ledger.initial_ledger()
-    config = ledger.validate_config(_config(max_runner_minutes=1000.0, warn_runner_minutes=900.0, max_cost_usd=0.04, warn_cost_usd=0.03))
+    config = ledger.validate_config(_config(max_runner_minutes=40.0, warn_runner_minutes=30.0, max_cost_usd=0.04, warn_cost_usd=0.03))
     with pytest.raises(ledger.LedgerBudgetError):
         ledger.reserve_cost(state, "repair-1", ledger.KIND_REPAIR, _vector(10.0, 0.2, 0.1), now=NOW, config=config)
     assert not state["reservations"]
+
+
+def test_validation_use_validation_thresholds_while_optional_kinds_use_optional_thresholds() -> None:
+    config = ledger.validate_config(_config())
+    warned = ledger.reserve_cost(ledger.initial_ledger(), "v-warn", ledger.KIND_VALIDATION, _vector(1000.0), now=NOW, config=config)
+    assert warned["changed"] is True
+    assert warned["verdict"] == ledger.VERDICT_WARN
+    assert warned["budget"] == "validation"
+    assert any("reached warn threshold" in reason for reason in warned["reasons"])
+
+    # Between validation warn (1000) and validation hard max (2000) still reserves with a warning.
+    between = ledger.reserve_cost(ledger.initial_ledger(), "v-between", ledger.KIND_VALIDATION, _vector(1500.0), now=NOW, config=config)
+    assert between["verdict"] == ledger.VERDICT_WARN
+    assert between["projected"]["runner_minutes"] == pytest.approx(1500.0)
+
+    # Above the validation hard max is refused.
+    with pytest.raises(ledger.LedgerBudgetError):
+        ledger.reserve_cost(ledger.initial_ledger(), "v-over", ledger.KIND_VALIDATION, _vector(2001.0), now=NOW, config=config)
+
+    # Validation cost above the hard ceiling refuses; cost between warn and max warns.
+    with pytest.raises(ledger.LedgerBudgetError):
+        ledger.reserve_cost(
+            ledger.initial_ledger(),
+            "v-cost-over",
+            ledger.KIND_VALIDATION,
+            _vector(1.0, 2.0, 0.0),
+            now=NOW,
+            config=config,
+        )
+    cost_warn = ledger.reserve_cost(ledger.initial_ledger(), "v-cost-warn", ledger.KIND_VALIDATION, _vector(1.0, 1.0, 0.0), now=NOW, config=config)
+    assert cost_warn["verdict"] == ledger.VERDICT_WARN
+
+    # Optional work still hard-refuses above the optional max and warns at its own warn threshold.
+    for kind, vector in (
+        (ledger.KIND_REPAIR, _vector(1001.0)),
+        (ledger.KIND_DIAGNOSTIC, _vector(1001.0)),
+    ):
+        with pytest.raises(ledger.LedgerBudgetError):
+            ledger.reserve_cost(ledger.initial_ledger(), f"{kind}-over", kind, vector, now=NOW, config=config)
+    repair_warn = ledger.reserve_cost(ledger.initial_ledger(), "repair-warn", ledger.KIND_REPAIR, _vector(800.0), now=NOW, config=config)
+    assert repair_warn["verdict"] == ledger.VERDICT_WARN
+    assert repair_warn["budget"] == "optional"
+    diagnostic_warn = ledger.reserve_cost(ledger.initial_ledger(), "diag-warn", ledger.KIND_DIAGNOSTIC, _vector(800.0), now=NOW, config=config)
+    assert diagnostic_warn["verdict"] == ledger.VERDICT_WARN
+
+
+def test_unmatched_observation_blocks_validation_reservation() -> None:
+    config = ledger.validate_config(_config())
+    state = ledger.initial_ledger()
+    ledger.reconcile_ledger(
+        state,
+        records=[
+            _record(
+                "provider-unknown",
+                reservation_id="missing-reservation",
+                **_observation(state="complete", terminal=True, runner_minutes=1.0),
+            )
+        ],
+        now=NOW,
+        config=config,
+    )
+    with pytest.raises(ledger.LedgerAccountingUnknownError):
+        ledger.reserve_cost(state, "v-blocked", ledger.KIND_VALIDATION, _vector(10.0), now=NOW, config=config)
 
 
 # --- settlement -------------------------------------------------------------
 
 
 def test_partial_cancelled_failed_settlement_releases_only_confirmed_unused() -> None:
-    config = ledger.validate_config(_config(max_cost_usd=10.0, warn_cost_usd=8.0))
+    config = ledger.validate_config(_config(max_runner_minutes=10000.0, warn_runner_minutes=8000.0, max_cost_usd=10.0, warn_cost_usd=8.0))
     state = ledger.initial_ledger()
     ledger.reserve_cost(state, "r-cancelled", ledger.KIND_VALIDATION, _vector(50.0), now=NOW, config=config)
     provisional = ledger.settle_reservation(
@@ -332,6 +408,166 @@ def test_orphan_reconciliation_holds_worst_case_and_never_releases_unconfirmed()
     assert state["reservations"]["r1"]["actual"]["runner_minutes"] == 2.0
 
 
+def test_orphan_release_after_threshold_reimburses_hold_without_inventing_actual() -> None:
+    config = ledger.validate_config(_config(orphan_after_minutes=60.0, orphan_release_after_minutes=240.0))
+    state = ledger.initial_ledger()
+    ledger.reserve_cost(state, "r1", ledger.KIND_VALIDATION, _vector(50.0), now=NOW, config=config)
+
+    early = ledger.reconcile_ledger(state, records=[], now=NOW + timedelta(minutes=120), config=config)
+    assert early["orphaned"] == ["r1"]
+    assert not early["released"]
+    assert state["reservations"]["r1"]["status"] == ledger.STATUS_ORPHAN
+    held = ledger.current_consumption(state, now=NOW + timedelta(minutes=120), config=config)
+    assert held["runner_minutes"] == 50.0
+
+    before_release = ledger.reconcile_ledger(state, records=[], now=NOW + timedelta(minutes=239), config=config)
+    assert not before_release["released"]
+    assert state["reservations"]["r1"]["status"] == ledger.STATUS_ORPHAN
+
+    released = ledger.reconcile_ledger(state, records=[], now=NOW + timedelta(minutes=240), config=config)
+    assert released["released"] == ["r1"]
+    assert released["blocked"] is False
+    reservation = state["reservations"]["r1"]
+    assert reservation["status"] == ledger.STATUS_RELEASED
+    assert reservation["actual"] is None
+    assert reservation["observed_state"] is None
+    assert reservation["settled_at"] is None
+    assert reservation["released"] == _vector(50.0)
+    assert "actual usage remains unknown" in reservation["reason"]
+    consumption = ledger.current_consumption(state, now=NOW + timedelta(minutes=240), config=config)
+    assert consumption["runner_minutes"] == 0.0
+    assert consumption["active_reservations"] == 0
+    assert consumption["released_orphans"] == 1
+    # Serialized state round-trips through the validator.
+    assert ledger.parse_ledger_text(ledger.serialize_ledger(state).decode("utf-8")) == state
+    # Reconciling again is idempotent.
+    again = ledger.reconcile_ledger(state, records=[], now=NOW + timedelta(minutes=300), config=config)
+    assert again["changed"] is False
+
+
+def test_reservation_exceeding_release_age_releases_on_first_reconcile() -> None:
+    config = ledger.validate_config(_config(orphan_after_minutes=60.0, orphan_release_after_minutes=180.0))
+    state = ledger.initial_ledger()
+    ledger.reserve_cost(state, "r-old", ledger.KIND_VALIDATION, _vector(50.0), now=NOW, config=config)
+    result = ledger.reconcile_ledger(state, records=[], now=NOW + timedelta(minutes=181), config=config)
+    assert result["orphaned"] == ["r-old"]
+    assert result["released"] == ["r-old"]
+    assert state["reservations"]["r-old"]["status"] == ledger.STATUS_RELEASED
+
+
+def test_released_orphan_late_observation_is_preserved_and_settles() -> None:
+    config = ledger.validate_config(_config(orphan_after_minutes=60.0, orphan_release_after_minutes=180.0))
+    state = ledger.initial_ledger()
+    ledger.reserve_cost(
+        state,
+        "r1",
+        ledger.KIND_VALIDATION,
+        _vector(50.0),
+        now=NOW,
+        config=config,
+        dispatch_ref="merge-queue:1:1",
+    )
+    ledger.reconcile_ledger(state, records=[], now=NOW + timedelta(minutes=181), config=config)
+    assert state["reservations"]["r1"]["status"] == ledger.STATUS_RELEASED
+
+    late_provisional = _observation(
+        state="partial",
+        terminal=False,
+        runner_minutes=12.0,
+        observed_at="2026-12-20T16:05:00Z",
+    )
+    provisional = ledger.settle_reservation(state, "r1", late_provisional)
+    assert provisional["status"] == ledger.STATUS_RELEASED
+    assert provisional["provisional"] is True
+    assert len(state["reservations"]["r1"]["evidence"]) == 1
+    assert state["reservations"]["r1"]["actual"] is None
+    assert ledger.current_consumption(state, now=NOW + timedelta(minutes=250), config=config)["runner_minutes"] == 0.0
+
+    late_terminal = _record(
+        "provider-late-r1",
+        dispatch_ref="merge-queue:1:1",
+        **_observation(
+            state="complete",
+            terminal=True,
+            runner_minutes=8.0,
+            observed_at="2026-12-20T16:10:00Z",
+        ),
+    )
+    settled = ledger.reconcile_ledger(state, records=[late_terminal], now=NOW + timedelta(minutes=260), config=config)
+    assert settled["settled"] == ["r1"]
+    reservation = state["reservations"]["r1"]
+    assert reservation["status"] == ledger.STATUS_SETTLED
+    assert reservation["actual"] == _vector(8.0)
+    assert reservation["released"] == _vector(42.0)
+    assert reservation["reason"] == "settled from late observation after orphan release"
+    assert len(reservation["evidence"]) == 2
+    consumption = ledger.current_consumption(state, now=NOW + timedelta(minutes=260), config=config)
+    assert consumption["runner_minutes"] == 8.0
+    assert consumption["settled_in_window"] == 1
+    assert consumption["released_orphans"] == 0
+
+
+def test_released_orphan_mismatched_late_observation_stays_unmatched_and_blocks() -> None:
+    config = ledger.validate_config(_config(orphan_after_minutes=60.0, orphan_release_after_minutes=180.0))
+    state = ledger.initial_ledger()
+    ledger.reserve_cost(state, "r1", ledger.KIND_VALIDATION, _vector(50.0), now=NOW, config=config)
+    ledger.reconcile_ledger(state, records=[], now=NOW + timedelta(minutes=181), config=config)
+    result = ledger.reconcile_ledger(
+        state,
+        records=[
+            _record(
+                "provider-late-unknown",
+                reservation_id="missing-reservation",
+                **_observation(state="complete", terminal=True, runner_minutes=9.0),
+            )
+        ],
+        now=NOW + timedelta(minutes=200),
+        config=config,
+    )
+    assert result["blocked"] is True
+    assert result["unmatched"] == ["provider-late-unknown"]
+    assert state["unmatched"]["provider-late-unknown"]["runner_minutes"] == 9.0
+    with pytest.raises(ledger.LedgerAccountingUnknownError):
+        ledger.reserve_cost(state, "r-new", ledger.KIND_VALIDATION, _vector(50.0), now=NOW + timedelta(minutes=200), config=config)
+
+
+def _released_state() -> tuple[dict[str, Any], dict[str, Any]]:
+    config = ledger.validate_config(_config(orphan_after_minutes=60.0, orphan_release_after_minutes=180.0))
+    state = ledger.initial_ledger()
+    ledger.reserve_cost(state, "r1", ledger.KIND_VALIDATION, _vector(50.0), now=NOW, config=config)
+    ledger.reconcile_ledger(state, records=[], now=NOW + timedelta(minutes=181), config=config)
+    return state, config
+
+
+def test_released_reservation_validator_rejects_inconsistent_unknown_actual_state() -> None:
+    valid, _config_value = _released_state()
+    ledger.validate_ledger(valid)
+    mutations: list[tuple[str, Any]] = [
+        ("actual", _vector(1.0)),
+        ("observed_state", "complete"),
+        ("settled_at", "2026-12-20T16:00:00Z"),
+        ("released", None),
+        ("released", _vector(49.0)),
+        ("reason", ""),
+        ("evidence", [_observation(state="complete", terminal=True, runner_minutes=1.0)]),
+    ]
+    for field, value in mutations:
+        broken = copy.deepcopy(valid)
+        broken["reservations"]["r1"][field] = value
+        with pytest.raises(ledger.LedgerInvalidError):
+            ledger.validate_ledger(broken)
+
+
+def test_orphan_with_terminal_evidence_fails_closed_instead_of_releasing() -> None:
+    config = ledger.validate_config(_config(orphan_after_minutes=60.0, orphan_release_after_minutes=180.0))
+    state = ledger.initial_ledger()
+    ledger.reserve_cost(state, "r1", ledger.KIND_VALIDATION, _vector(50.0), now=NOW, config=config)
+    ledger.reconcile_ledger(state, records=[], now=NOW + timedelta(minutes=61), config=config)
+    state["reservations"]["r1"]["evidence"].append(ledger.validate_observation(_observation(state="complete", terminal=True, runner_minutes=1.0), "evidence[0]"))
+    with pytest.raises(ledger.LedgerStateError):
+        ledger.reconcile_ledger(state, records=[], now=NOW + timedelta(minutes=200), config=config)
+
+
 def test_unmatched_observed_record_blocks_reservations_until_confirmed_resolution() -> None:
     config = ledger.validate_config(_config())
     state = ledger.initial_ledger()
@@ -384,7 +620,7 @@ def test_unknown_state_refuses_reservation_for_invalid_ledger_and_config() -> No
     with pytest.raises(ledger.LedgerConfigError):
         ledger.validate_config(_config(max_runner_minutes=0.0))
     with pytest.raises(ledger.LedgerConfigError):
-        ledger.validate_config(_config(warn_runner_minutes=101.0))
+        ledger.validate_config(_config(warn_runner_minutes=1001.0))
     bad = _config()
     bad.pop("max_cost_usd")
     with pytest.raises(ledger.LedgerConfigError):
@@ -392,6 +628,46 @@ def test_unknown_state_refuses_reservation_for_invalid_ledger_and_config() -> No
     assert not state["reservations"]
     with pytest.raises(ledger.LedgerInvalidError):
         ledger.reserve_cost(state, "r1", ledger.KIND_VALIDATION, _vector(0.0), now=NOW, config=config)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"validation_warn_runner_minutes": 3000.0}, "validation_warn_runner_minutes must not exceed"),
+        ({"validation_max_runner_minutes": 0.0}, "validation_max_runner_minutes must be positive"),
+        ({"validation_warn_cost_usd": 3.0}, "validation_warn_cost_usd must not exceed"),
+        ({"validation_max_cost_usd": 0.0}, "validation_max_cost_usd must be positive"),
+        ({"warn_cost_usd": 2.0}, "warn_cost_usd must not exceed"),
+        ({"max_cost_usd": 0.0}, "max_cost_usd must be positive"),
+        ({"max_cost_usd": 2.0}, "max_cost_usd must equal"),
+        ({"warn_cost_usd": 0.9}, "warn_cost_usd must equal"),
+        ({"validation_max_cost_usd": 3.0}, "validation_max_cost_usd must equal"),
+        ({"validation_warn_cost_usd": 1.5}, "validation_warn_cost_usd must equal"),
+        ({"orphan_release_after_minutes": 30.0}, "orphan_release_after_minutes must not be less"),
+    ],
+    ids=[
+        "validation-warn-runner-order",
+        "validation-max-runner-positive",
+        "validation-warn-cost-order",
+        "validation-max-cost-positive",
+        "warn-cost-order",
+        "max-cost-positive",
+        "max-cost-rate",
+        "warn-cost-rate",
+        "validation-max-cost-rate",
+        "validation-warn-cost-rate",
+        "orphan-release-age-order",
+    ],
+)
+def test_config_rejects_invalid_thresholds_and_rate_mismatches(overrides: dict[str, Any], message: str) -> None:
+    with pytest.raises(ledger.LedgerConfigError, match=message):
+        ledger.validate_config(_config(**overrides))
+
+
+def test_evaluate_budget_rejects_unknown_kind() -> None:
+    config = ledger.validate_config(_config())
+    with pytest.raises(ledger.LedgerInvalidError):
+        ledger.evaluate_budget(ledger.initial_ledger(), _vector(10.0), now=NOW, config=config, kind="bogus")
 
 
 # --- threshold precedence ---------------------------------------------------
@@ -407,32 +683,23 @@ def test_threshold_precedence_block_outranks_warn_and_unknown_outranks_all() -> 
         ledger.strictest_verdict(["ok", "bogus"])
 
     state = ledger.initial_ledger()
-    # Runner block (50 > 45) and cost warn (0.05 >= 0.04) both trigger: block wins.
+    # Runner block (50 > 45) and cost block (0.05 > 0.045) both trigger: block wins.
     config = ledger.validate_config(
         _config(
             max_runner_minutes=45.0,
             warn_runner_minutes=40.0,
-            max_cost_usd=0.1,
+            max_cost_usd=0.045,
             warn_cost_usd=0.04,
         )
     )
     verdict = ledger.evaluate_budget(state, _vector(50.0), now=NOW, config=config)
     assert verdict["verdict"] == ledger.VERDICT_BLOCK
     assert len(verdict["reasons"]) == 2
-    # Runner warn and cost block also collapse to block.
-    config2 = ledger.validate_config(
-        _config(
-            max_runner_minutes=100.0,
-            warn_runner_minutes=40.0,
-            max_cost_usd=0.04,
-            warn_cost_usd=0.03,
-        )
-    )
-    verdict2 = ledger.evaluate_budget(state, _vector(50.0), now=NOW, config=config2)
+    # Runner warn (40 >= 40) and cost block (0.05 > 0.045) collapse to block.
+    verdict2 = ledger.evaluate_budget(state, _vector(40.0, 0.01, 0.0), now=NOW, config=config)
     assert verdict2["verdict"] == ledger.VERDICT_BLOCK
     # Warning threshold is reached at equality and does not block.
-    config3 = ledger.validate_config(_config(max_runner_minutes=100.0, warn_runner_minutes=50.0, max_cost_usd=10.0, warn_cost_usd=5.0))
-    verdict3 = ledger.evaluate_budget(state, _vector(50.0), now=NOW, config=config3)
+    verdict3 = ledger.evaluate_budget(state, _vector(40.0), now=NOW, config=config)
     assert verdict3["verdict"] == ledger.VERDICT_WARN
 
 
