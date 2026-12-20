@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from farna.core.pipeline_engine.node_runner import _build_sandbox_envs
@@ -199,16 +201,46 @@ def test_precedence_runner_bindings_stay_host_side_behind_broker_token(monkeypat
 
 
 def test_sandbox_exceptions_are_single_definitions():
-    """FAR-1085: exactly ONE class per exception — no duplicated definitions.
+    """FAR-1085 / FAR-3302: exactly ONE class per exception — no duplicated definitions.
 
     Duplicated exception classes break isinstance/except matching across
     modules (the FAR-996/997 lesson).  node_runner must re-export the
-    canonical classes from sandbox_errors.
+    canonical classes from sandbox_errors, and the capacity exception must be
+    the same class from every import path (executor, node_inflight, node_runner).
     """
-    from farna.core.pipeline_engine import node_runner, sandbox_errors
+    from farna.core.pipeline_engine import executor, node_inflight, node_runner, sandbox_errors
+    from farna.core.pipeline_engine.executor_parts import run_shape, support
 
     assert node_runner.SandboxNodeFailedError is sandbox_errors.SandboxNodeFailedError
     assert node_runner.SandboxTierRefusedError is sandbox_errors.SandboxTierRefusedError
+    canonical_capacity = sandbox_errors.SandboxCapacityExceededError
+    assert executor.SandboxCapacityExceededError is canonical_capacity
+    assert support.SandboxCapacityExceededError is canonical_capacity
+    assert run_shape.SandboxCapacityExceededError is canonical_capacity
+    assert node_inflight.SandboxCapacityExceededError is canonical_capacity
+    assert node_runner.SandboxCapacityExceededError is canonical_capacity
+
+
+def test_sandbox_capacity_exception_cross_module_catchable():
+    """FAR-3302: a capacity refusal raised via node_inflight IS caught by the
+    executor-side spelling, and a resume-path refusal is the same class.
+
+    Before unification the two classes shared a name while being distinct types,
+    so isinstance/except matching silently failed across the dispatch seam and
+    the resume path.
+    """
+    from farna.core.pipeline_engine import executor, node_inflight, sandbox_errors
+
+    seam_refusal = node_inflight.SandboxCapacityExceededError("Runner dispatch denied: org at capacity")
+    assert isinstance(seam_refusal, executor.SandboxCapacityExceededError)
+    assert isinstance(seam_refusal, sandbox_errors.SandboxNodeFailedError)
+
+    with pytest.raises(executor.SandboxCapacityExceededError) as caught:
+        raise seam_refusal
+    assert caught.value is seam_refusal
+
+    resume_refusal = executor.SandboxCapacityExceededError(uuid.uuid4())
+    assert isinstance(resume_refusal, node_inflight.SandboxCapacityExceededError)
 
 
 def test_sandbox_exceptions_cross_module_catchable():
