@@ -479,12 +479,11 @@ observations:
     population reached 2 and was never sampled above 2; at most 2 real bundled
     MXC executor processes (`<install_root>/mxc/lxc-exec`) were observed
     overlapping. These are samples, not a zero-tolerance claim.
-  - *Asserted from product records (deterministic):* exactly two of the four runs
-    (cap 2 with four runs) were observed `pending` with
-    `error_code='org_capacity_limited'` (the claim-time admission demotion);
-    each parked run had `claim_count=2` and each directly admitted run
-    `claim_count=1` (the parked runs were re-claimed); every run recorded exactly
-    one execution-attempt row, the completed one, so the denied claim opened no
+  - *Asserted from product records (deterministic):* runs were observed
+    `pending` with `error_code='org_capacity_limited'` (the claim-time admission
+    demotion); every parked run had `claim_count >= 2` and the parked set was
+    exactly the re-claimed set (`claim_count > 1`); every run recorded exactly
+    one execution-attempt row, the completed one, so a denied claim opened no
     execution attempt (no run started while the cap was full); all four runs
     completed once each in their own workspace, both profiles were used, and no
     dispatch marker survived the terminal transition.
