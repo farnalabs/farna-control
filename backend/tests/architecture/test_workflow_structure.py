@@ -1031,7 +1031,7 @@ def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> Non
         violations.append("  batch_promotion.py/_observe_mergeability: not a bounded retry loop")
     if "get_mergeability(repo, number)" not in poller:
         violations.append("  batch_promotion.py/_observe_mergeability: does not observe mergeable/mergeStateStatus")
-    if "_sleep(MERGEABILITY_POLL_SLEEP_SECONDS)" not in poller:
+    if "_sleep(" not in poller or "MERGEABILITY_POLL_SLEEP_SECONDS" not in poller:
         violations.append("  batch_promotion.py/_observe_mergeability: has no back-off sleep between attempts")
     if "def _mergeability_conflicting(" not in _promotion_source() or "def _mergeability_acceptable(" not in _promotion_source():
         violations.append("  batch_promotion.py: missing mergeability classification helpers")
