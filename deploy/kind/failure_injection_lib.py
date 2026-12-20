@@ -264,13 +264,51 @@ def count_stub_events(text: str, marker: str, case: str) -> int:
 
 
 @dataclass(frozen=True)
+class _StubEvent:
+    marker: str
+    timestamp: float
+
+
+_STUB_MARKERS = ("START", "DONE", "ABORT")
+
+
+@dataclass(frozen=True)
 class StubExecutionCounts:
-    """Node executions observed at the slow stub after one injection."""
+    """Node executions and external-write events observed at the slow stub."""
 
     started: int
-    completed: int
+    done: int
     aborted: int
+    completed: int
     interrupted: int
+
+
+def _stub_events_after_baseline(
+    text: str,
+    case: str,
+    *,
+    baseline_start: int,
+    baseline_done: int,
+    baseline_abort: int,
+) -> list[_StubEvent]:
+    baselines = {"START": baseline_start, "DONE": baseline_done, "ABORT": baseline_abort}
+    seen = {"START": 0, "DONE": 0, "ABORT": 0}
+    path = f"/slow/{case}"
+    events: list[_StubEvent] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) != 3 or parts[0] not in _STUB_MARKERS or parts[1] != path:
+            continue
+        marker = parts[0]
+        try:
+            timestamp = float(parts[2])
+        except ValueError:
+            continue
+        seen[marker] += 1
+        if seen[marker] <= baselines[marker]:
+            continue
+        events.append(_StubEvent(marker=marker, timestamp=timestamp))
+    return events
 
 
 def derive_stub_executions(
@@ -280,23 +318,63 @@ def derive_stub_executions(
     baseline_start: int,
     baseline_done: int,
     baseline_abort: int,
+    injection_epoch: float,
 ) -> StubExecutionCounts:
-    """Derive per-injection execution counts from baseline-subtracted stub events.
+    """Derive per-injection node execution counts from baseline-subtracted stub events.
 
     The slow stub is shared across the whole rehearsal, so counts taken before
     the injection are subtracted to isolate this case's START/DONE/ABORT events.
+    A ``DONE`` is a completed node execution only when its request started
+    *after* the injection: a request that started before the injection and whose
+    server-side write finished afterwards belongs to the interrupted execution
+    (the documented ``fail_open`` ambiguous-write exposure), not a second
+    completion.
     """
     started = count_stub_events(text, "START", case) - baseline_start
-    completed = count_stub_events(text, "DONE", case) - baseline_done
+    done = count_stub_events(text, "DONE", case) - baseline_done
     aborted = count_stub_events(text, "ABORT", case) - baseline_abort
-    if started < 0 or completed < 0 or aborted < 0:
-        raise ValueError(f"slow-stub event counts regressed against baseline: started={started}, completed={completed}, aborted={aborted}")
+    if started < 0 or done < 0 or aborted < 0:
+        raise ValueError(f"slow-stub event counts regressed against baseline: started={started}, completed={done}, aborted={aborted}")
+    events = _stub_events_after_baseline(
+        text,
+        case,
+        baseline_start=baseline_start,
+        baseline_done=baseline_done,
+        baseline_abort=baseline_abort,
+    )
+    order = {"START": 0, "DONE": 1, "ABORT": 1}
+    pending_starts: list[_StubEvent] = []
+    completed = 0
+    interrupted = 0
+    for event in sorted(events, key=lambda item: (item.timestamp, order[item.marker])):
+        if event.marker == "START":
+            pending_starts.append(event)
+            continue
+        if not pending_starts:
+            continue
+        start = pending_starts.pop(0)
+        if start.timestamp <= injection_epoch < event.timestamp:
+            interrupted += 1
+        elif event.marker == "DONE" and start.timestamp > injection_epoch:
+            completed += 1
+    interrupted += sum(1 for start in pending_starts if start.timestamp <= injection_epoch)
     return StubExecutionCounts(
         started=started,
-        completed=completed,
+        done=done,
         aborted=aborted,
-        interrupted=max(0, started - completed),
+        completed=completed,
+        interrupted=interrupted,
     )
+
+
+def observed_rpo(intact: bool, noun: str, detail: str = "") -> str:
+    """Build the RPO text from the observed seeded-state fact.
+
+    A static "0 ... lost" claim is truthful only when the seeded state was
+    verified intact; otherwise the RPO says the committed state is not intact.
+    """
+    clause = f"0 {noun} lost" if intact else f"seeded committed state NOT intact ({noun} may be lost)"
+    return f"{clause}; {detail}" if detail else clause
 
 
 def redact(text: str, secrets: set[str] | frozenset[str]) -> str:
@@ -500,6 +578,8 @@ def _redis_restart_findings(facts: dict[str, Any]) -> tuple[bool, list[str], lis
 def _migration_db_failure_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[str]]:
     notes = ["Helm takes no pre-upgrade database snapshot (FAR-2675); only fix-forward or an operator's out-of-band dump recovers data"]
     defects: list[str] = []
+    defects += _boolean_defect(facts, "migration_job_failed", "the migration Job never failed, so the database outage was not demonstrated")
+    defects += _boolean_defect(facts, "postgres_kill_issued", "no Postgres kill was issued, so the database outage was not injected")
     defects += _boolean_defect(facts, "schema_revision_stable_at_k", "the database schema did not remain at revision K during the failed migration")
     defects += _boolean_defect(facts, "partial_objects_absent", "partial migration objects were visible after the database failure")
     defects += _boolean_defect(facts, "old_release_serving_during_failure", "the previous release did not serve once the database was restored before fix-forward")

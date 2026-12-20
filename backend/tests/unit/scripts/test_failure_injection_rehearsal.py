@@ -29,6 +29,7 @@ from failure_injection_lib import (  # noqa: E402
     Evidence,
     derive_stub_executions,
     evaluate_case,
+    observed_rpo,
     parse_request_log,
     redact,
     render_matrix_table,
@@ -111,6 +112,8 @@ def _inside_case(case_id: str) -> dict:
         return {
             "work": _clean_work(),
             "requests": _clean_requests(),
+            "migration_job_failed": True,
+            "postgres_kill_issued": True,
             "schema_revision_stable_at_k": True,
             "partial_objects_absent": True,
             "old_release_serving_during_failure": True,
@@ -183,44 +186,128 @@ def test_parse_request_log_rejects_malformed_lines() -> None:
 def test_derive_stub_executions_subtracts_baselines_and_counts_events() -> None:
     logs = "\n".join(
         [
+            "START /slow/graceful 99.000",
+            "DONE /slow/graceful 99.500",
             "START /slow/graceful 100.000",
-            "DONE /slow/graceful 100.500",
-            "START /slow/graceful 101.000",
-            "ABORT /slow/graceful 101.500",
-            "START /slow/graceful 102.000",
-            "DONE /slow/graceful 102.500",
-            "START /slow/sigkill 103.000",
-            "DONE /slow/sigkill 103.500",
+            "ABORT /slow/graceful 145.000",
+            "START /slow/graceful 191.000",
+            "DONE /slow/graceful 236.000",
+            "START /slow/sigkill 300.000",
+            "DONE /slow/sigkill 345.000",
         ]
     )
-    counts = derive_stub_executions(logs, "graceful", baseline_start=1, baseline_done=1, baseline_abort=0)
-    assert (counts.started, counts.completed, counts.aborted, counts.interrupted) == (2, 1, 1, 1)
+    counts = derive_stub_executions(
+        logs,
+        "graceful",
+        baseline_start=1,
+        baseline_done=1,
+        baseline_abort=0,
+        injection_epoch=101.0,
+    )
+    assert (counts.started, counts.done, counts.aborted, counts.completed, counts.interrupted) == (2, 1, 1, 1, 1)
 
 
 def test_derive_stub_executions_rejects_counts_below_baseline() -> None:
     with pytest.raises(ValueError, match="regressed against baseline"):
-        derive_stub_executions("START /slow/sigkill 1.0", "sigkill", baseline_start=2, baseline_done=0, baseline_abort=0)
+        derive_stub_executions(
+            "START /slow/sigkill 1.0",
+            "sigkill",
+            baseline_start=2,
+            baseline_done=0,
+            baseline_abort=0,
+            injection_epoch=0.0,
+        )
+
+
+def test_documented_graceful_two_start_two_done_zero_abort_is_inside_contract() -> None:
+    logs = "\n".join(
+        [
+            "START /slow/graceful 100.000",
+            "DONE /slow/graceful 145.000",
+            "START /slow/graceful 191.000",
+            "DONE /slow/graceful 236.000",
+        ]
+    )
+    counts = derive_stub_executions(
+        logs,
+        "graceful",
+        baseline_start=0,
+        baseline_done=0,
+        baseline_abort=0,
+        injection_epoch=101.0,
+    )
+    assert (counts.started, counts.done, counts.aborted) == (2, 2, 0)
+    assert (counts.completed, counts.interrupted) == (1, 1)
+    facts = _inside_case("worker-graceful-stop")
+    facts["interrupted_executions"] = counts.interrupted
+    facts["completed_executions"] = counts.completed
+    facts["work"] = {"lost_committed": 0, "duplicated_completed": max(0, counts.completed - 1), "stranded": 0}
+    verdict = evaluate_case("worker-graceful-stop", facts)
+    assert verdict.verdict == VERDICT_INSIDE
+    assert not verdict.defects
+
+
+def test_documented_hard_kill_one_start_one_done_reports_zero_completed() -> None:
+    logs = "\n".join(
+        [
+            "START /slow/sigkill 100.000",
+            "DONE /slow/sigkill 145.000",
+        ]
+    )
+    counts = derive_stub_executions(
+        logs,
+        "sigkill",
+        baseline_start=0,
+        baseline_done=0,
+        baseline_abort=0,
+        injection_epoch=101.0,
+    )
+    assert (counts.started, counts.done, counts.aborted) == (1, 1, 0)
+    assert (counts.completed, counts.interrupted) == (0, 1)
+    facts = _inside_case("worker-hard-kill")
+    facts["completed_executions"] = counts.completed
+    facts["work"] = {"lost_committed": 0, "duplicated_completed": max(0, counts.completed - 1), "stranded": 0}
+    verdict = evaluate_case("worker-hard-kill", facts)
+    assert verdict.verdict == VERDICT_OUTSIDE
+    assert not verdict.defects
 
 
 def test_duplicate_completion_derived_from_stub_events_is_a_defect() -> None:
     logs = "\n".join(
         [
-            "START /slow/sigkill 100.000",
-            "ABORT /slow/sigkill 100.001",
-            "START /slow/sigkill 101.000",
-            "DONE /slow/sigkill 101.500",
-            "START /slow/sigkill 102.000",
-            "DONE /slow/sigkill 102.500",
+            "START /slow/graceful 100.000",
+            "DONE /slow/graceful 145.000",
+            "START /slow/graceful 191.000",
+            "DONE /slow/graceful 236.000",
+            "START /slow/graceful 237.000",
+            "DONE /slow/graceful 282.000",
         ]
     )
-    counts = derive_stub_executions(logs, "sigkill", baseline_start=0, baseline_done=0, baseline_abort=0)
+    counts = derive_stub_executions(
+        logs,
+        "graceful",
+        baseline_start=0,
+        baseline_done=0,
+        baseline_abort=0,
+        injection_epoch=101.0,
+    )
     assert counts.completed == 2
-    facts = _inside_case("worker-hard-kill")
+    facts = _inside_case("worker-graceful-stop")
     facts["completed_executions"] = counts.completed
     facts["work"] = {"lost_committed": 0, "duplicated_completed": max(0, counts.completed - 1), "stranded": 0}
-    verdict = evaluate_case("worker-hard-kill", facts)
+    verdict = evaluate_case("worker-graceful-stop", facts)
     assert verdict.verdict == VERDICT_DEFECT
-    assert any("completed 2 times" in item for item in verdict.defects)
+    assert any("completed 2 time(s)" in item for item in verdict.defects)
+    assert any("duplicated" in item for item in verdict.defects)
+
+
+def test_observed_rpo_reflects_seeded_state_fact() -> None:
+    assert observed_rpo(True, "committed rows") == "0 committed rows lost"
+    intact_with_detail = observed_rpo(True, "committed rows", "schema stayed at K")
+    assert intact_with_detail == "0 committed rows lost; schema stayed at K"
+    lost = observed_rpo(False, "committed rows")
+    assert "NOT intact" in lost
+    assert "0 committed rows lost" not in lost
 
 
 def test_redact_replaces_longest_secret_first() -> None:
@@ -375,6 +462,19 @@ def test_migration_failure_requires_k_preserved_absence_of_partial_and_fix_forwa
     facts = _inside_case("migration-db-failure")
     facts["chart_snapshot_absent"] = False
     assert evaluate_case("migration-db-failure", facts).verdict == VERDICT_DEFECT
+
+
+def test_migration_failure_requires_the_outage_was_actually_injected() -> None:
+    facts = _inside_case("migration-db-failure")
+    facts["migration_job_failed"] = False
+    verdict = evaluate_case("migration-db-failure", facts)
+    assert verdict.verdict == VERDICT_DEFECT
+    assert any("never failed" in item for item in verdict.defects)
+    facts = _inside_case("migration-db-failure")
+    facts["postgres_kill_issued"] = False
+    verdict = evaluate_case("migration-db-failure", facts)
+    assert verdict.verdict == VERDICT_DEFECT
+    assert any("no Postgres kill was issued" in item for item in verdict.defects)
 
 
 def _result(case_id: str) -> CaseResult:

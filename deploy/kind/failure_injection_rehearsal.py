@@ -73,6 +73,7 @@ from failure_injection_lib import (  # noqa: E402
     count_stub_events,
     derive_stub_executions,
     evaluate_case,
+    observed_rpo,
     parse_request_log,
     redact,
     render_report,
@@ -1574,7 +1575,7 @@ class Rehearsal:
                 verdict=verdict,
                 elapsed_seconds=time.monotonic() - started,
                 rto_seconds=timings.get("first_success_seconds"),
-                rpo="0 committed items lost (stateless API pod; Postgres-backed committed run intact)",
+                rpo=observed_rpo(intact, "committed items", "stateless API pod; Postgres-backed committed run"),
                 required_infrastructure=REQUIRED_INFRASTRUCTURE[name],
                 errors=stats,
                 work=work,
@@ -1693,7 +1694,7 @@ class Rehearsal:
                 verdict=verdict,
                 elapsed_seconds=time.monotonic() - started,
                 rto_seconds=timings.get("first_success_seconds"),
-                rpo="0 committed items lost (graceful drain with 2 replicas and PDB minAvailable 1)",
+                rpo=observed_rpo(intact, "committed items", "graceful drain with 2 replicas and PDB minAvailable 1"),
                 required_infrastructure=REQUIRED_INFRASTRUCTURE[name],
                 errors=stats,
                 work=work,
@@ -1804,9 +1805,10 @@ class Rehearsal:
                 baseline_start=baseline_start,
                 baseline_done=baseline_done,
                 baseline_abort=baseline_abort,
+                injection_epoch=injection_ts,
             )
             completed_executions = executions.completed
-            stub_done_events = executions.completed
+            stub_done_events = executions.done
             stub_abort_events = executions.aborted
             interrupted = executions.interrupted
             timings["steady_healthy_seconds"] = completion_seconds
@@ -1846,7 +1848,11 @@ class Rehearsal:
                 verdict=verdict,
                 elapsed_seconds=time.monotonic() - started,
                 rto_seconds=pending_seconds if pending_seconds is not None else completion_seconds,
-                rpo=(f"0 committed runs lost; interrupted node re-executed after handback (1 interruption, {completed_executions} completed execution(s))"),
+                rpo=observed_rpo(
+                    intact,
+                    "committed runs",
+                    f"interrupted node re-executed after handback ({interrupted} interruption(s), {completed_executions} completed execution(s))",
+                ),
                 required_infrastructure=REQUIRED_INFRASTRUCTURE[name],
                 errors=stats,
                 work=work,
@@ -1922,9 +1928,10 @@ class Rehearsal:
                 baseline_start=baseline_start,
                 baseline_done=baseline_done,
                 baseline_abort=baseline_abort,
+                injection_epoch=injection_ts,
             )
             completed_executions = executions.completed
-            stub_done_events = executions.completed
+            stub_done_events = executions.done
             stub_abort_events = executions.aborted
             timings["steady_healthy_seconds"] = recovery_seconds
             intact, intact_detail = self.seeded_state_intact()
@@ -1962,7 +1969,11 @@ class Rehearsal:
                 verdict=verdict,
                 elapsed_seconds=time.monotonic() - started,
                 rto_seconds=recovery_seconds,
-                rpo=(f"0 committed runs lost; in-flight run recovered by the stale-heartbeat backstop (2 x SAQ_JOB_HEARTBEAT = 600s + 60s reconcile); completed executions={completed_executions}"),
+                rpo=observed_rpo(
+                    intact,
+                    "committed runs",
+                    f"in-flight run recovered by the stale-heartbeat backstop (2 x SAQ_JOB_HEARTBEAT = 600s + 60s reconcile); completed executions={completed_executions}",
+                ),
                 required_infrastructure=REQUIRED_INFRASTRUCTURE[name],
                 errors=stats,
                 work=work,
@@ -2123,7 +2134,7 @@ class Rehearsal:
                 verdict=verdict,
                 elapsed_seconds=time.monotonic() - started,
                 rto_seconds=timings.get("first_success_after_last_failure_seconds", timings.get("first_success_seconds")),
-                rpo="0 committed Postgres rows lost (WAL crash recovery on the same volume); no standby => no failover",
+                rpo=observed_rpo(intact, "committed Postgres rows", "WAL crash recovery on the same volume; no standby => no failover"),
                 required_infrastructure=REQUIRED_INFRASTRUCTURE[name],
                 errors=stats,
                 work=work,
@@ -2246,7 +2257,11 @@ class Rehearsal:
                 verdict=verdict,
                 elapsed_seconds=time.monotonic() - started,
                 rto_seconds=timings.get("first_success_after_last_failure_seconds", timings.get("first_success_seconds")),
-                rpo=(f"0 committed Postgres items lost; volatile Redis queue keys reset ({keys_before} -> {keys_after}); queue durability requires customer Redis HA/persistence"),
+                rpo=observed_rpo(
+                    intact,
+                    "committed Postgres items",
+                    f"volatile Redis queue keys reset ({keys_before} -> {keys_after}); queue durability requires customer Redis HA/persistence",
+                ),
                 required_infrastructure=REQUIRED_INFRASTRUCTURE[name],
                 errors=stats,
                 work=work,
@@ -2683,6 +2698,9 @@ class Rehearsal:
         upgrade_log = data["upgrade_log"]
         kill_count = data["kill_count"]
         db_restored = data["db_restored"]
+        schema_stable = current_revision == revision_k
+        migration_job_failed = job_failed_at is not None
+        postgres_kill_issued = kill_count >= 1
         work = {
             "lost_committed": 0 if seeded_ok else 1,
             "duplicated_completed": 0,
@@ -2695,7 +2713,9 @@ class Rehearsal:
         facts = {
             "work": {key: work[key] for key in ("lost_committed", "duplicated_completed", "stranded")},
             "requests": stats,
-            "schema_revision_stable_at_k": current_revision == revision_k,
+            "migration_job_failed": migration_job_failed,
+            "postgres_kill_issued": postgres_kill_issued,
+            "schema_revision_stable_at_k": schema_stable,
             "partial_objects_absent": not partial,
             "old_release_serving_during_failure": old_serving,
             "fix_forward_succeeded": fix_forward_ok and final_revision != revision_k,
@@ -2703,6 +2723,12 @@ class Rehearsal:
             "chart_snapshot_absent": not chart_sets_snapshot,
         }
         verdict = evaluate_case("migration-db-failure", facts)
+        schema_detail = f"schema stayed at K={revision_k} during the failed migration" if schema_stable else f"schema moved from K={revision_k} to {current_revision} during the failed migration"
+        rpo = observed_rpo(
+            seeded_ok,
+            "committed rows",
+            schema_detail + "; no chart-owned snapshot (FAR-2675), so data recovery relies on an out-of-band pg_dump",
+        )
         return CaseResult(
             case_id=name,
             title=CASE_TITLES[name],
@@ -2711,7 +2737,7 @@ class Rehearsal:
             verdict=verdict,
             elapsed_seconds=time.monotonic() - started,
             rto_seconds=timings.get("first_success_after_last_failure_seconds", timings.get("first_success_seconds")),
-            rpo=(f"0 committed rows lost; schema stayed at K={revision_k} during the failed migration; no chart-owned snapshot (FAR-2675), so data recovery relies on an out-of-band pg_dump"),
+            rpo=rpo,
             required_infrastructure=REQUIRED_INFRASTRUCTURE[name],
             errors=stats,
             work=work,
