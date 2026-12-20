@@ -42,7 +42,7 @@ def _load_promotion() -> Any:
 def _write_github_output(path: str, pairs: Sequence[tuple[str, str]]) -> None:
     if not path:
         return
-    with Path(path).open("a", encoding="utf-8") as handle:
+    with Path(path).open("a", encoding="utf-8") as handle:  # NOSONAR pythonsecurity:S8707 - --github-output is the workflow-provided $GITHUB_OUTPUT path
         handle.writelines(f"{key}={value}\n" for key, value in pairs)
 
 

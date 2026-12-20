@@ -867,7 +867,7 @@ def _apply_check_runs(sha: str, valid_runs: Sequence[dict[str, Any]], states: di
         states[name] = _normalised_check_state(run)
 
 
-def read_required_check_states(repo: str, sha: str, required_checks: Sequence[str] = REQUIRED_CHECKS) -> dict[str, str]:
+def read_required_check_states(repo: str, sha: str) -> dict[str, str]:
     """Read status contexts and check runs on the exact commit, normalised by name."""
     repo = validate_repo(repo)
     sha = _validate_sha(sha, "check commit sha")
@@ -1297,7 +1297,7 @@ def _record_batch_approval(
 
 
 def _require_pre_merge_checks(repo: str, batch_pr: int, batch_head: str, workflow_pat: str) -> bool:
-    checks = read_required_check_states(repo, batch_head, REQUIRED_CHECKS)
+    checks = read_required_check_states(repo, batch_head)
     pre_problems = pre_gate_check_problems(checks)
     if pre_problems:
         raise PromotionBlockedError("required checks gate failed before merge-gate post: " + "; ".join(pre_problems))
@@ -1318,7 +1318,7 @@ def wait_for_prove_fix_check(repo: str, batch_head: str) -> dict[str, Any]:
     """
     last_state = ""
     for attempt in range(1, PROVE_CHECK_WAIT_ATTEMPTS + 1):
-        checks = read_required_check_states(repo, batch_head, (PROVE_FIX_CHECK_NAME,))
+        checks = read_required_check_states(repo, batch_head)
         raw_state = checks.get(PROVE_FIX_CHECK_NAME)
         last_state = "" if raw_state is None else str(raw_state).strip().lower()
         if last_state not in CHECK_PENDING_STATES:
@@ -1445,7 +1445,7 @@ def promote_batch(
             raise PromotionBlockedError(f"batch PR #{batch_pr} has a merge conflict (mergeable={mergeability['mergeable']}, state={mergeability['merge_state_status']}); refusing to merge")
         if not _mergeability_acceptable(mergeability):
             raise PromotionBlockedError(f"batch PR #{batch_pr} mergeability is uncertain ({mergeability['mergeable']}/{mergeability['merge_state_status']}); failing closed")
-        checks = read_required_check_states(repo, batch_head, REQUIRED_CHECKS)
+        checks = read_required_check_states(repo, batch_head)
         check_problems = required_check_problems(checks)
         if check_problems:
             raise PromotionBlockedError("required checks gate failed after merge-gate post: " + "; ".join(check_problems))

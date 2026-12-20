@@ -78,7 +78,7 @@ REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-SOURCE_COMMIT_RE = re.compile(r"^squash! Merge PR #([1-9][0-9]*)$")
+SOURCE_COMMIT_RE = re.compile(r"^squash! Merge PR #([1-9]\d*)$")
 #: GitHub closing-keyword syntax: close/fix/resolve followed by an issue or URL.
 CLOSING_KEYWORD_RE = re.compile(
     r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s*"
@@ -247,7 +247,7 @@ def build_batch_pr_metadata(
         batch_state.batch_branch_name(batch_id)
     except batch_state.BatchStateError as exc:
         raise BatchPrError(str(exc)) from exc
-    numbers = _validate_source_numbers(list(source_numbers))
+    numbers = _validate_source_numbers(source_numbers)
     base = _require_sha(base_sha, "base_sha")
     head = _require_sha(head_sha, "head_sha")
     refs: list[str] = []
@@ -310,7 +310,7 @@ def validate_branch_commits(
     _require_sha(base_sha, "base_sha")
     _require_sha(head_sha, "head_sha")
     try:
-        numbers = _validate_source_numbers(list(source_numbers))
+        numbers = _validate_source_numbers(source_numbers)
     except BatchPrError as exc:
         return [str(exc)]
     if len(commit_subjects) != len(numbers):
