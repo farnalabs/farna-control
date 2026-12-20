@@ -1,0 +1,18 @@
+{
+  "events": [],
+  "freeze": {
+    "sha": null,
+    "status": "unknown"
+  },
+  "last_recovery": {
+    "action": "no-op",
+    "at": "2026-12-20T12:30:23.501707Z",
+    "freeze": "absent"
+  },
+  "lock": null,
+  "promote_pr": null,
+  "publication_intent": null,
+  "revision": 1,
+  "schema_version": 1,
+  "transaction": null
+}
