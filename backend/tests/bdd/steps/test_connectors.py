@@ -3930,8 +3930,6 @@ def step_real_gitlab_write_file(ctx):
         respx.get(token_info).mock(
             return_value=httpx.Response(200, json={"scope": [ctx["gitlab_declared_scope"]]}),
         )
-        write_route = respx.put(f"{api}/projects/group%2Fproject/repository/files/src%2Fmain.py")
-        write_route.mock(return_value=httpx.Response(200, json={"file_path": "src/main.py"}))
         try:
             ctx["write_result"] = asyncio.run(
                 ctx["connector"].write(
@@ -3950,7 +3948,7 @@ def step_real_gitlab_write_file(ctx):
         except Exception as exc:
             ctx["write_result"] = None
             ctx["query_error"] = str(exc)
-        ctx["gitlab_write_endpoint_called"] = write_route.called
+        ctx["gitlab_write_endpoint_called"] = any(call.request.method == "PUT" for call in respx.calls)
 
 
 @then("the GitLab write endpoint was not called")
