@@ -54,7 +54,7 @@ SHIPPED_PROJECTIONS: dict[str, frozenset[str]] = {
             "complete",
             "failed",
             "cancelled",
-            "eval_failed",
+            "check_failed",
             "stalled",
             "budget_exceeded",
             "router_no_match",
@@ -87,7 +87,7 @@ SHIPPED_VOCABULARY: frozenset[str] = frozenset(
         "complete",
         "failed",
         "cancelled",
-        "eval_failed",
+        "check_failed",
         "stalled",
         "budget_exceeded",
         "router_no_match",
@@ -171,13 +171,18 @@ class TestTheConstraintIsDerived:
     """``ck_runs_status`` is built from the vocabulary, never hand-written twice."""
 
     def test_the_check_constraint_equals_the_lifecycle_vocabulary(self) -> None:
-        assert _ck_runs_status_values() == set(lifecycle.ALL_RUN_STATUSES)
+        from farna.vocab_compat import to_storage_status
+
+        expected = {to_storage_status(status) for status in lifecycle.ALL_RUN_STATUSES}
+        assert _ck_runs_status_values() == expected
 
     def test_the_model_renders_the_constraint_from_the_vocabulary(self) -> None:
         from farna.db.models import run as model
+        from farna.vocab_compat import to_storage_status
 
         assert "status IN (" in model.CK_RUNS_STATUS_SQL
-        assert set(re.findall(r"'([^']+)'", model.CK_RUNS_STATUS_SQL)) == set(lifecycle.ALL_RUN_STATUSES)
+        expected = {to_storage_status(status) for status in lifecycle.ALL_RUN_STATUSES}
+        assert set(re.findall(r"'([^']+)'", model.CK_RUNS_STATUS_SQL)) == expected
 
     def test_the_constraint_is_not_a_second_literal_list(self) -> None:
         """The model source must not spell the status values in the constraint call."""
@@ -214,8 +219,8 @@ class TestTableStructure:
         assert all(transition.from_status in lifecycle.TERMINAL_STATUSES for transition in recovery)
         assert {(transition.from_status, transition.to_status) for transition in recovery} == {
             (lifecycle.STATUS_FAILED, lifecycle.STATUS_RUNNING),
-            (lifecycle.STATUS_EVAL_FAILED, lifecycle.STATUS_RUNNING),
-            (lifecycle.STATUS_EVAL_FAILED, lifecycle.STATUS_PENDING),
+            (lifecycle.STATUS_CHECK_FAILED, lifecycle.STATUS_RUNNING),
+            (lifecycle.STATUS_CHECK_FAILED, lifecycle.STATUS_PENDING),
         }
 
     def test_a_recovery_edge_may_not_reopen_an_arbitrary_terminal_status(self) -> None:
@@ -225,7 +230,7 @@ class TestTableStructure:
         relation; if the flag were unconstrained, any ``cancelled -> ...`` (or
         ``complete -> ...``) edge could declare it and pass the structural pins.
         Both bounds are pinned: a recovery edge may only re-open
-        ``failed``/``eval_failed`` and may only re-enter ``running``/``pending``.
+        ``failed``/``check_failed`` and may only re-enter ``running``/``pending``.
         """
         injected = (
             *TRANSITIONS,
@@ -439,7 +444,7 @@ class TestWritersUseDeclaredEdges:
                 STATUS_HITL_PARKED,
                 # Operator recovery deliberately re-opens a terminal run.
                 lifecycle.STATUS_FAILED,
-                lifecycle.STATUS_EVAL_FAILED,
+                lifecycle.STATUS_CHECK_FAILED,
             }
         )
         assert allowed_from_for_target(lifecycle.STATUS_COMPLETE) == frozenset({STATUS_RUNNING, lifecycle.STATUS_UNKNOWN})

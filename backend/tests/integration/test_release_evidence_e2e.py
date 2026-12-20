@@ -2,7 +2,7 @@
 
 This is the composed-system proof. It runs against a real Docker Postgres
 (testcontainers, the existing integration harness), seeds the product records a
-release covers (runs with work-item refs, eval results, seam-scoped guardrail
+release covers (runs with work-item refs, check results, seam-scoped guardrail
 coverage, and a licence-gate waiver), creates a real git repository with a tag
 pair, and drives the REAL ``farna-control release-evidence build`` command in a
 separate process so the manifest is assembled from the real rows and signed with
@@ -35,9 +35,9 @@ from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.evidence_pack.signing import public_key_pem_from_private
 from farna.core.release_evidence.verify import verify_release_manifest
 from farna.db.models.account import Account
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.collection_install import CollectionInstall
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.licence_gate import LicenceGateWaiver
 from farna.db.models.organisation import Organisation
@@ -60,7 +60,7 @@ async def _seed(db_engine: AsyncEngine) -> dict[str, uuid.UUID]:
     snapshot_id = uuid.uuid4()
     run_1 = uuid.uuid4()
     run_2 = uuid.uuid4()
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     install_id = uuid.uuid4()
     collection_id = uuid.uuid4()
 
@@ -125,12 +125,12 @@ async def _seed(db_engine: AsyncEngine) -> dict[str, uuid.UUID]:
                 ),
             ]
         )
-        session.add(Eval(id=eval_id, organisation_id=org_id, pipeline_id=pipeline_id, account_id=account_id, eval_type="regex", config_json={}, version=1))
+        session.add(Check(id=check_id, organisation_id=org_id, pipeline_id=pipeline_id, account_id=account_id, check_type="regex", config_json={}, version=1))
         await session.flush()
         session.add_all(
             [
-                EvalResult(id=uuid.uuid4(), organisation_id=org_id, run_id=run_1, eval_id=eval_id, passed=True, outcome="pass", score=1.0),
-                EvalResult(id=uuid.uuid4(), organisation_id=org_id, run_id=run_2, eval_id=eval_id, passed=False, outcome="fail", score=0.0),
+                CheckResult(id=uuid.uuid4(), organisation_id=org_id, run_id=run_1, check_id=check_id, passed=True, outcome="pass", score=1.0),
+                CheckResult(id=uuid.uuid4(), organisation_id=org_id, run_id=run_2, check_id=check_id, passed=False, outcome="fail", score=0.0),
             ]
         )
         session.add(
@@ -286,7 +286,7 @@ async def test_real_release_range_produces_a_manifest_that_verifies_offline(
         expected_digest = sha256_hex(encode_run_record(run_1))
     run_1_ref = next(run for run in manifest["runs"] if run["run_id"] == str(seeded["run_1"]))
     assert run_1_ref["record_sha256"] == expected_digest
-    # Negative evidence: real eval outcomes, a skipped check and the waiver.
+    # Negative evidence: real check outcomes, a skipped check and the waiver.
     evaluations = manifest["negative_evidence"]["evaluations"]
     assert evaluations["ran"] == 2
     assert evaluations["passed"] == 1

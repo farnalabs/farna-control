@@ -25,7 +25,7 @@ A module is a **background reader** when it BOTH
    ``engine_session_factory()``, ``get_or_create_session_factory()``); AND
 2. references at least one TEAM-SCOPED model by name (``Run``, ``Pipeline``,
    ``ConnectorInstance``, ``ModelBackend``, ``EnvironmentProfile``, ``Agent``,
-   ``ExternalAgent``, ``EvalSuite``, ``EvalDataset``, ``LibraryPrimitive``,
+   ``ExternalAgent``, ``CheckSuite``, ``CheckDataset``, ``LibraryPrimitive``,
    ``LifecycleMap``, ``McpServer``, ``SystemMap``, ``Trigger``, ``PipelineEdge``
    and the runs-family children ``RunAttempt``, ``RunEvidence``,
    ``RunNodeOutput``) - by import / attribute reference in the AST, never by
@@ -125,8 +125,8 @@ TEAM_SCOPED_MODELS: frozenset[str] = frozenset(
         "Agent",
         "ConnectorInstance",
         "EnvironmentProfile",
-        "EvalDataset",
-        "EvalSuite",
+        "CheckDataset",
+        "CheckSuite",
         "ExternalAgent",
         "LibraryPrimitive",
         "LifecycleMap",

@@ -13387,7 +13387,7 @@ def test_self_asserting_bdd_step_lens_flags_fabricated_responses():
     positive_sources = [
         ("@when('I request the list')\ndef request_list(request):\n    resp = MagicMock()\n    resp.status_code = 200\n    resp.json = lambda: {'items': []}\n    request.node._resp = resp\n"),
         ("@when('I view pipelines')\ndef view_pipelines(request):\n    allowed = check_membership()\n    resp = MagicMock()\n    resp.status_code = 200 if allowed else 404\n    request.node._resp = resp\n"),
-        ("@when('I POST /api/evals')\ndef trigger_eval(request):\n    request.node._resp = {'status': 'pending'}\n    request.node._resp_status = 202\n"),
+        ("@when('I POST /api/checks')\ndef trigger_check(request):\n    request.node._resp = {'status': 'pending'}\n    request.node._resp_status = 202\n"),
         ("@when('I browse the library')\ndef browse(ctx, request):\n    body = {'items': [], 'total': 0}\n    request.node._resp_body = body\n    ctx['response'] = body\n"),
         ("@given('an admin client exists')\ndef admin_client(request):\n    request.node._resp = build_fabricated_response(403)\n"),
         ("@when('I request the connector')\ndef request_connector(request):\n    request.node.response = {'status': 'ok'}\n"),

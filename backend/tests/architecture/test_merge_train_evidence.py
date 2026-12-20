@@ -171,8 +171,13 @@ def test_merge_queue_consumes_evidence_and_never_scrapes_the_run_log() -> None:
         violations.append("  merge-queue.yml/merge: the build/validation triage step is missing")
     else:
         triage_run = str(triage[0].get("run") or "")
-        if "merge-train-failure-fingerprint:" not in triage_run:
-            violations.append("  merge-queue.yml/merge: triage never records the failure fingerprint marker")
+        train_evidence_source = (REPO_ROOT / "scripts" / "train_evidence.py").read_text(encoding="utf-8")
+        if "train_evidence.py failure-record" not in triage_run:
+            violations.append("  merge-queue.yml/merge: triage never renders the durable failure record comment")
+        if "merge-train-failure-fingerprint:" not in train_evidence_source:
+            violations.append("  train_evidence.py: the durable failure fingerprint marker is missing")
+        if "merge-train-failing-files:" not in train_evidence_source:
+            violations.append("  train_evidence.py: the failing-test selection marker is missing from the failure record")
     assert not violations, "merge-queue.yml no longer consumes sanitized evidence:\n" + "\n".join(violations)
 
 

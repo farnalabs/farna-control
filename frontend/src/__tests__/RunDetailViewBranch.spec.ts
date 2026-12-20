@@ -28,7 +28,7 @@ describe('RunDetailView — branch coverage sweep', () => {
   // -- submitOverride: 422 error path --
   it('shows re-blocked message for 422 override errors', async () => {
     getMock.mockImplementation((url: string) => {
-      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'eval_failed', error_code: 'eval_blocked' }), error: undefined })
+      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'check_failed', error_code: 'check_blocked' }), error: undefined })
       if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: { outputs_json: null }, error: undefined })
       return Promise.resolve({ data: null, error: undefined })
     })
@@ -53,7 +53,7 @@ describe('RunDetailView — branch coverage sweep', () => {
   // -- submitOverride: invalid JSON path --
   it('shows invalid JSON error when input is malformed', async () => {
     getMock.mockImplementation((url: string) => {
-      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'eval_failed', error_code: 'eval_blocked' }), error: undefined })
+      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'check_failed', error_code: 'check_blocked' }), error: undefined })
       if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: { outputs_json: null }, error: undefined })
       return Promise.resolve({ data: null, error: undefined })
     })
@@ -73,7 +73,7 @@ describe('RunDetailView — branch coverage sweep', () => {
   // -- submitOverride: success auto-closes dialog --
   it('auto-closes override dialog after success', async () => {
     getMock.mockImplementation((url: string) => {
-      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'eval_failed', error_code: 'eval_blocked' }), error: undefined })
+      if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun({ status: 'check_failed', error_code: 'check_blocked' }), error: undefined })
       if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: { outputs_json: null }, error: undefined })
       return Promise.resolve({ data: null, error: undefined })
     })

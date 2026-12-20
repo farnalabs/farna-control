@@ -1,8 +1,8 @@
-"""FAR-1009: soft-deleted EvalDefinitions must be excluded from coverage/gap signals.
+"""FAR-1009: soft-deleted CheckDefinitions must be excluded from coverage/gap signals.
 
 Covers:
-  - ``variant_group.get_coverage_gaps`` (eval gap detection)
-  - ``variant_group.has_pipeline_default_evals`` (pipeline has-eval signal)
+  - ``variant_group.get_coverage_gaps`` (check gap detection)
+  - ``variant_group.has_pipeline_default_checks`` (pipeline has-check signal)
 
 Each test asserts the emitted WHERE clause contains ``deleted_at`` so a future
 regression that drops the filter is caught. Tests use mocked sessions — no DB
@@ -62,7 +62,7 @@ async def test_get_coverage_gaps_includes_deleted_at_filter():
 
     pipeline_id = uuid.uuid4()
 
-    # Build a mock VariantGroup with no eval_definition_ids on variants
+    # Build a mock VariantGroup with no check_definition_ids on variants
     group = MagicMock()
     group.pipeline_id = pipeline_id
     group.variants = [{"id": "v1", "name": "A"}]
@@ -77,18 +77,18 @@ async def test_get_coverage_gaps_includes_deleted_at_filter():
 
 
 # ---------------------------------------------------------------------------
-# variant_group.has_pipeline_default_evals
+# variant_group.has_pipeline_default_checks
 # ---------------------------------------------------------------------------
 
 
-async def test_has_pipeline_default_evals_includes_deleted_at_filter():
-    """has_pipeline_default_evals must add deleted_at IS NULL to the WHERE."""
-    from farna.db.crud.variant_group import has_pipeline_default_evals
+async def test_has_pipeline_default_checks_includes_deleted_at_filter():
+    """has_pipeline_default_checks must add deleted_at IS NULL to the WHERE."""
+    from farna.db.crud.variant_group import has_pipeline_default_checks
 
     pipeline_id = uuid.uuid4()
 
     session = _make_session(_scalar_result(None))
-    result = await has_pipeline_default_evals(session, pipeline_id)
+    result = await has_pipeline_default_checks(session, pipeline_id)
 
     assert result is False
 

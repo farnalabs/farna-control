@@ -1,6 +1,6 @@
 """PolicyGate ORM model — decision layer (FAR-1060, chunk 1).
 
-Net-new table.  Absorbs EvalDefinition.failure_behaviour.
+Net-new table.  Absorbs CheckDefinition.failure_behaviour.
 """
 
 import uuid
@@ -37,7 +37,7 @@ class PolicyGate(SoftDeleteMixin, OrgScoped):
         # 0316_policy_gate_evaluation_mode. The predicate and name match that
         # migration's SQLite batch definition EXACTLY so metadata.create_all()
         # / SQLite-mirror CTAS parity holds against the shipped contract:
-        # 'automatic' (current behaviour — automated evals govern) or
+        # 'automatic' (current behaviour — automated checks govern) or
         # 'human' (the human's HITL decision is the evaluation result).
         CheckConstraint(
             "evaluation_mode IN ('automatic', 'human')",
@@ -54,15 +54,15 @@ class PolicyGate(SoftDeleteMixin, OrgScoped):
             name="ck_policy_gates_enabled_timestamps",
         ),
         ForeignKeyConstraint(
-            ["eval_id", "organisation_id"],
-            ["evals.id", "evals.organisation_id"],
+            ["check_id", "organisation_id"],
+            ["checks.id", "checks.organisation_id"],
             ondelete="CASCADE",
-            name="fk_policy_gates_eval_org",
+            name="fk_policy_gates_check_org",
         ),
         UniqueConstraint("id", "organisation_id", name="uq_policy_gates_id_organisation_id"),
         Index(
-            "uq_policy_gates_eval_id_live",
-            "eval_id",
+            "uq_policy_gates_check_id_live",
+            "check_id",
             unique=True,
             postgresql_where=text("deleted_at IS NULL"),
             sqlite_where=text("deleted_at IS NULL"),
@@ -71,8 +71,8 @@ class PolicyGate(SoftDeleteMixin, OrgScoped):
 
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
     pre_version_raw: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
-    eval_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
-    # Deliberately NOT a FK — denormalised copy of the referenced Eval's node_id.
+    check_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
+    # Deliberately NOT a FK — denormalised copy of the referenced Check's node_id.
     # JSON-graph identifier (pipelines.graph_nodes_json), not a materialised row.
     node_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
     action: Mapped[str] = mapped_column(Text, nullable=False)
@@ -80,10 +80,10 @@ class PolicyGate(SoftDeleteMixin, OrgScoped):
     # part of the mutable policy configuration and is snapshotted on update.
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     # FAR-939 chunk 12 — evaluation mode (migration 0316_policy_gate_evaluation_mode):
-    # 'automatic' = the gate's evaluation result comes from the automated eval
+    # 'automatic' = the gate's evaluation result comes from the automated check
     # loop (current behaviour); 'human' = it comes from the human's decision at
-    # the existing HITL pause, and the automated evals this gate governs
-    # are skipped (no EvalResult / PolicyGateDecision rows). NOT NULL with
+    # the existing HITL pause, and the automated checks this gate governs
+    # are skipped (no CheckResult / PolicyGateDecision rows). NOT NULL with
     # a server default so OLD containers inserting during a rolling deploy
     # (pre-0316 model knows no such column) store 'automatic' — today's
     # behaviour — rather than failing NOT NULL.
@@ -101,8 +101,8 @@ class PolicyGate(SoftDeleteMixin, OrgScoped):
     # FAR-967 §4.3 creation semantics: a freshly-inserted gate is ENABLED with
     # ``enabled_at`` stamped at creation, so the symmetric CHECK
     # (ck_policy_gates_enabled_timestamps) is satisfied by construction on
-    # EVERY ORM insert path — including ``eval_definition_write``'s
-    # Eval+PolicyGate persistence, which sets no audit columns itself.
+    # EVERY ORM insert path — including ``check_definition_write``'s
+    # Check+PolicyGate persistence, which sets no audit columns itself.
     # Toggles write both timestamps explicitly on UPDATE, where defaults do
     # not apply (CO-2).
     #

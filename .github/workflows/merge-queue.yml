@@ -62,6 +62,14 @@ on:
         required: false
         default: ""
         type: string
+      # FAR-3470: operator recovery path for an uncertain durable batch. A
+      # confirmed abort is the only way reservations are released without a
+      # recorded landing; empty keeps normal operation.
+      abort_batch_id:
+        description: "DANGEROUS: confirmed-abort this uncertain/active durable batch id, releasing its source reservations (empty = normal run)"
+        required: false
+        default: ""
+        type: string
   # Trigger design (FAR-1428; supersedes the FAR-492 event-driven design):
   # the merge train runs ONLY on schedule, workflow_dispatch and the
   # repository_dispatch self-chain below. GitHub's scheduler drops most
@@ -116,6 +124,10 @@ env:
   # lives in exactly one place.
   MERGE_BOT_GIT_NAME: modulo-merge-bot
   MERGE_BOT_GIT_EMAIL: bot@farna.dev
+  # Stable per-run batch identity for the durable batch manifest (FAR-3470).
+  # A re-run of failed jobs keeps the same run_id, so the batch stays addressable;
+  # attempts are scoped by the separate attempt-key, never by the batch id.
+  MERGE_BATCH_ID: merge-train-${{ github.run_id }}
 
 
 permissions:
@@ -185,11 +197,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # FAR-3470: read the durable batch manifest so reserved sources, landed
+      # revisions and batch-artefact PRs cannot launch a train.
+      - name: Fetch the durable batch state
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py fetch \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root .
       - name: Decide whether any open PR is eligible for the merge train
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          # FAR-3470: exclude reserved, landed-revision and batch-artefact PRs.
+          BATCH_STATE_PATH: /tmp/batch_state.json
           # FAR-3024: a nomination forces the train to run so admission decides,
           # even if this cheap auto-check finds nothing.
           NOMINATED_PRS: ${{ github.event.inputs.nominated_prs || github.event.client_payload.nominated_prs }}
@@ -427,7 +451,8 @@ jobs:
     runs-on: ubicloud-standard-2
     timeout-minutes: 15
     permissions:
-      contents: read
+      # contents: write updates the durable batch-state branch under the lock.
+      contents: write
       # pull-requests: write posts the nominated-override audit comment when a
       # nomination admits a held/hotfix PR (FAR-3032). Admission never merges or
       # labels; the comment is the durable record of the override.
@@ -443,6 +468,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          fetch-depth: 0
           persist-credentials: false
 
       # FAR-3468: keep admission's observed environment identical to the build
@@ -454,6 +480,72 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
+      # FAR-3470: operator-confirmed abort of an uncertain/active batch. Runs
+      # before reconciliation so an operator can release reservations that have
+      # no recorded landing after confirming the batch did not land.
+      - name: Confirm-abort an operator-nominated batch
+        id: confirm_abort
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.abort_batch_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ABORT_BATCH_ID: ${{ github.event.inputs.abort_batch_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py abort \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --batch-id "$ABORT_BATCH_ID" \
+            --reason "operator confirmed abort via workflow_dispatch (run ${{ github.run_id }})" \
+            --confirmed
+
+      # FAR-3470: reconcile active/uncertain/landed batches under the workflow
+      # lock BEFORE admitting; malformed or uncertain state fails closed. The
+      # current run's batch id is treated as live so a re-run of failed jobs
+      # resumes its own batch instead of marking it uncertain.
+      - name: Reconcile the durable batch state before admitting
+        id: batch_state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py reconcile \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --main-ref origin/main \
+            --live-batch "$MERGE_BATCH_ID" \
+            --github-output "$GITHUB_OUTPUT"
+
+      # FAR-3470: uncertain batches hold their source reservations (fail closed)
+      # and would otherwise be silently unmergeable. Surface them loudly with
+      # the operator recovery path on every tick until they are confirmed aborted.
+      - name: Surface uncertain batch reservations and the recovery path
+        env:
+          UNCERTAIN_BATCHES: ${{ steps.batch_state.outputs.uncertain_batches }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$UNCERTAIN_BATCHES" ]; then
+            exit 0
+          fi
+          echo "::warning::Durable batch state has uncertain batch(es): ${UNCERTAIN_BATCHES}. Their source reservations are held (fail closed) until an operator confirms an abort."
+          {
+            echo "## Merge train: uncertain durable batch reservations"
+            echo ""
+            echo "The durable batch manifest holds uncertain batch(es): \`${UNCERTAIN_BATCHES}\`."
+            echo "Their source PRs stay excluded from admission until released."
+            echo ""
+            echo "If a batch definitely did not land, confirm its abort by dispatching this workflow with:"
+            echo "\`abort_batch_id=<one of: ${UNCERTAIN_BATCHES}>\` (or run \`python3 .github/scripts/batch_state.py abort\` with \`--batch-id <id> --confirmed\`)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Admit a batch of PRs onto the train manifest
         id: collect
         # One sizing knob: TRAIN_BATCH_SIZE (repository variable, default 4).
@@ -463,6 +555,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TRAIN_BATCH_SIZE: ${{ vars.TRAIN_BATCH_SIZE }}
+          BATCH_STATE_PATH: /tmp/batch_state.json
           NOMINATED_PRS: ${{ github.event.inputs.nominated_prs || github.event.client_payload.nominated_prs }}
           # FAR-3468: the same bounded known-failing TTL the build guard uses.
           TRAIN_FINGERPRINT_TTL_MINUTES: ${{ vars.TRAIN_FINGERPRINT_TTL_MINUTES || '120' }}
@@ -483,6 +576,26 @@ jobs:
             echo "remaining_nominated=$REMAINING_NOMINATED"
           } >> "$GITHUB_OUTPUT"
           echo "Admitted ${ADMITTED} PR(s) onto the merge train (batch size ${BATCH}; ${DEFERRED} other eligible PR(s) deferred to the next run)."
+
+      # FAR-3470: reserve the admitted source revisions atomically BEFORE any
+      # validation. Double admission or a landed revision is refused loudly.
+      - name: Reserve admitted sources in the durable batch manifest
+        id: reserve
+        if: always() && steps.collect.outputs.admitted != '' && steps.collect.outputs.admitted != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py reserve \
+            --state /tmp/batch_state.json \
+            --ref-file /tmp/batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --manifest /tmp/train_manifest.json \
+            --batch-id "$MERGE_BATCH_ID" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Upload train manifest
         if: always()
@@ -538,6 +651,8 @@ jobs:
       inputs_fingerprint: ${{ steps.fingerprint.outputs.inputs_fingerprint }}
       revalidation_blocked: ${{ steps.fingerprint_guard.outputs.blocked }}
       revalidation_reason: ${{ steps.fingerprint_guard.outputs.reason }}
+      preflight_required: ${{ steps.preflight_plan.outputs.preflight_required }}
+      preflight_selection: ${{ steps.preflight_plan.outputs.preflight_selection }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -703,6 +818,38 @@ jobs:
             echo "Revalidation allowed: ${REASON}"
           fi
 
+      - name: Plan a targeted preflight from recorded failing tests
+        id: preflight_plan
+        # FAR-3469: when the admitted PRs carry a recorded failing-test selection
+        # (from a prior reliable failure record) and the current composition has
+        # no cached passed preflight for its exact inputs fingerprint, run ONLY
+        # that selection against the candidate before spending the full
+        # validation. Fail open: any unreadable/absent record means full
+        # validation runs.
+        if: >-
+          steps.build.outputs.should_validate == 'true'
+          && steps.fingerprint_guard.outputs.blocked != 'true'
+          && steps.fingerprint.outputs.inputs_fingerprint != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          TRAIN_TMPDIR="${TRAIN_TMPDIR:-/tmp}"
+          PLAN_OUT="${RUNNER_TEMP:-/tmp}/train_preflight_plan_output.txt"
+          rm -f "$PLAN_OUT"
+          if python3 .github/scripts/merge_train_fingerprint.py preflight-plan \
+              --current /tmp/train_fingerprint.json \
+              --comments "${TRAIN_TMPDIR}/train_fingerprint_comments.json" \
+              --out /tmp/train_preflight_plan.json \
+              --github-output "$PLAN_OUT"; then
+            cat "$PLAN_OUT" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Could not compute the targeted preflight plan; the full required validation will run."
+            {
+              echo "preflight_required=false"
+              echo "preflight_selection="
+            } >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Push the train branch
         # Only a build that produced at least one merged PR is worth validating.
         # An unchanged deterministic failure fingerprint blocks revalidation (and
@@ -718,12 +865,66 @@ jobs:
         run: |
           git push origin "${{ steps.build.outputs.branch_ref }}:refs/heads/${{ steps.build.outputs.branch_ref }}"
 
-  validate:
-    name: "Merge train: validate"
+      # FAR-3470: record the composed batch head, each source's squash commit
+      # and the validation attempt BEFORE validation runs.
+      - name: Record the composed batch in the durable batch manifest
+        if: always() && steps.build.outputs.should_validate == 'true' && steps.fingerprint_guard.outputs.blocked != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_state.py record-build \
+            --state /tmp/train_batch_state.json \
+            --ref-file /tmp/train_batch_state.ref \
+            --repo-root . \
+            --remote origin \
+            --branch merge-train-state \
+            --batch-id "$MERGE_BATCH_ID" \
+            --branch-ref "${{ steps.build.outputs.branch_ref }}" \
+            --attempt-key "run-${{ github.run_id }}-attempt-${{ github.run_attempt }}" \
+            --train-state /tmp/train_state.json
+
+  preflight:
+    name: "Merge train: targeted preflight"
+    # FAR-3469: run ONLY the previously failing test selection against the
+    # candidate before a full validation when a recorded failing-test selection
+    # exists for the admitted PRs and the composition's inputs fingerprint has no
+    # cached passed preflight outcome. Reuses the reusable validate workflow with
+    # a test selection input (its bounded preflight job) rather than duplicating
+    # the test-environment setup. Read-only: it can only fail fast, never merge.
     needs: [eligibility-gate, build]
     if: >-
-      needs.build.outputs.should_validate == 'true'
+      needs.build.result == 'success'
+      && needs.build.outputs.should_validate == 'true'
       && needs.build.outputs.revalidation_blocked != 'true'
+      && needs.build.outputs.preflight_required == 'true'
+      && needs.build.outputs.preflight_selection != ''
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/merge-validate.yml
+    with:
+      ref: ${{ needs.build.outputs.branch_ref }}
+      base_ref: main
+      pr_number: ""
+      test_selection: ${{ needs.build.outputs.preflight_selection }}
+    secrets: inherit
+
+  validate:
+    name: "Merge train: validate"
+    needs: [eligibility-gate, build, preflight]
+    # The FULL validation is skipped ONLY when a reliable targeted preflight
+    # reproduced failing tests (preflight_fast_fail == 'true'). A passed or
+    # inconclusive/preflight-not-run path always proceeds to the full required
+    # validation, and a candidate can never land on a preflight result: every
+    # merge step below additionally requires needs.validate.result == 'success'.
+    if: >-
+      always()
+      && needs.build.result == 'success'
+      && needs.build.outputs.should_validate == 'true'
+      && needs.build.outputs.revalidation_blocked != 'true'
+      && needs.preflight.outputs.preflight_fast_fail != 'true'
     # The full suite as independent parallel jobs, against the train branch.
     # permissions here are the CEILING for the called workflow; actions: read is
     # what its sonar/coverage jobs need to download artifacts.
@@ -735,11 +936,12 @@ jobs:
       ref: ${{ needs.build.outputs.branch_ref }}
       base_ref: main
       pr_number: ""
+      test_selection: ""
     secrets: inherit
 
   merge:
     name: "Merge train: merge"
-    needs: [eligibility-gate, admit, build, validate]
+    needs: [eligibility-gate, admit, build, preflight, validate]
     # Runs whenever the train admitted PRs, regardless of build/validate result,
     # so the failure path can triage (the job's individual steps gate on the
     # upstream results). A skipped admit leaves `admitted` empty and skips this.
@@ -939,6 +1141,80 @@ jobs:
           fi
           COUNT=$(find /tmp/train-evidence -type f -name 'train-evidence-*.json' 2>/dev/null | wc -l | xargs)
           echo "Downloaded ${COUNT} train-evidence artifact file(s)."
+
+      - name: Download preflight decision (best effort)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          rm -rf /tmp/train-preflight-decision
+          mkdir -p /tmp/train-preflight-decision
+          rm -f /tmp/train_preflight_decision.json
+          if gh run download "$RUN_ID" --repo "$REPO" --name train-preflight-decision --dir /tmp/train-preflight-decision > /dev/null 2>&1; then
+            for cand in /tmp/train-preflight-decision/decision.json /tmp/train-preflight-decision/train-preflight-decision/decision.json; do
+              if [ -f "$cand" ]; then
+                cp "$cand" /tmp/train_preflight_decision.json
+                break
+              fi
+            done
+          fi
+          if [ -f /tmp/train_preflight_decision.json ]; then
+            echo "preflight_decision_present=true" >> "$GITHUB_ENV"
+          else
+            echo "preflight_decision_present=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Record the targeted preflight outcome
+        # Best-effort durable record of the preflight diagnostic outcome, keyed
+        # to the composition inputs fingerprint so a changed input invalidates
+        # (and the runner re-runs) the preflight. This never blocks the train.
+        if: >-
+          always()
+          && (needs.preflight.outputs.preflight_outcome == 'passed'
+              || needs.preflight.outputs.preflight_outcome == 'failed')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFLIGHT_OUTCOME: ${{ needs.preflight.outputs.preflight_outcome }}
+          PREFLIGHT_REASON: ${{ needs.preflight.outputs.preflight_reason }}
+          PREFLIGHT_FAILING_FILES: ${{ needs.preflight.outputs.preflight_failing_files }}
+          INPUTS_FINGERPRINT: ${{ needs.build.outputs.inputs_fingerprint }}
+        shell: bash
+        run: |
+          ADMITTED=""
+          if [ "${manifest_present:-false}" = "true" ] && [ -f /tmp/train_manifest.json ]; then
+            ADMITTED=$(jq -r '(.admitted // []) | map(.number) | join(" ")' /tmp/train_manifest.json 2>/dev/null || true)
+          fi
+          if [ -z "$ADMITTED" ] && [ -f /tmp/train_state.json ]; then
+            ADMITTED=$(jq -r '(.admitted_prs // []) | join(" ")' /tmp/train_state.json 2>/dev/null || true)
+          fi
+          if [ -z "$ADMITTED" ]; then
+            echo "::warning::Could not determine the admitted PRs to record the targeted preflight outcome."
+            exit 0
+          fi
+          if [ -z "${INPUTS_FINGERPRINT:-}" ]; then
+            echo "::warning::No composition inputs fingerprint available; not recording the targeted preflight outcome for reuse."
+            exit 0
+          fi
+          NOW=$(date -u +%s)
+          if ! BODY=$(python3 scripts/train_evidence.py preflight-record \
+              --inputs-fingerprint "$INPUTS_FINGERPRINT" \
+              --outcome "$PREFLIGHT_OUTCOME" \
+              --epoch "$NOW" \
+              --reason "$PREFLIGHT_REASON" \
+              --files "$PREFLIGHT_FAILING_FILES"); then
+            echo "::warning::Could not render the targeted preflight outcome record; the preflight result still applies to this run."
+            exit 0
+          fi
+          for NUM in $ADMITTED; do
+            if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
+              echo "  PR #$NUM: recorded the targeted preflight outcome (${PREFLIGHT_OUTCOME})."
+            else
+              echo "::warning::PR #$NUM: could not record the targeted preflight outcome (a later run will rerun the preflight)."
+            fi
+          done
 
       # --- No-op path: the admitted PR's content is already on main ----------
       # A squash that produces no diff means the PR's content is ALREADY on
@@ -1311,7 +1587,8 @@ jobs:
           always()
           && (contains(fromJSON('["failure","cancelled","timed_out"]'), needs.build.result)
               || contains(fromJSON('["failure","cancelled","timed_out"]'), needs.validate.result)
-              || needs.build.outputs.revalidation_blocked == 'true')
+              || needs.build.outputs.revalidation_blocked == 'true'
+              || needs.preflight.outputs.preflight_fast_fail == 'true')
           && steps.coverage_culprits.outputs.handled != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1330,12 +1607,19 @@ jobs:
           FINGERPRINT_INPUTS: ${{ needs.build.outputs.inputs_fingerprint }}
           FINGERPRINT_FULL: ${{ needs.build.outputs.train_fingerprint }}
           VALIDATE_RESULT: ${{ needs.validate.result }}
+          PREFLIGHT_FAST_FAIL: ${{ needs.preflight.outputs.preflight_fast_fail }}
+          PREFLIGHT_OUTCOME: ${{ needs.preflight.outputs.preflight_outcome }}
+          PREFLIGHT_REASON: ${{ needs.preflight.outputs.preflight_reason }}
         shell: bash
         run: |
           BLOCKED="${FINGERPRINT_BLOCKED:-false}"
+          PREFLIGHT_FAST_FAIL="${PREFLIGHT_FAST_FAIL:-false}"
           FAILING="${FAILED_JOBS:-build}"
           if [ "$BLOCKED" = "true" ]; then
             FAILING="revalidation-skipped (no validation ran this pass)"
+          fi
+          if [ "$PREFLIGHT_FAST_FAIL" = "true" ]; then
+            FAILING="preflight (failure)"
           fi
           TRAIN_BRANCH="${{ needs.build.outputs.branch_ref }}"
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
@@ -1376,7 +1660,7 @@ jobs:
           TRAIN_TMPDIR="${TRAIN_TMPDIR:-/tmp}"
           PR_FILES_MAP="${TRAIN_TMPDIR}/train_pr_files.json"
           echo '{}' > "$PR_FILES_MAP"
-          if [ "$BLOCKED" != "true" ]; then
+          if [ "$BLOCKED" != "true" ] && [ "${PREFLIGHT_FAST_FAIL:-false}" != "true" ]; then
             for NUM in "${ADMITTED_ARR[@]}"; do
               FILES_PATH="${TRAIN_TMPDIR}/train_pr_files_${NUM}.json"
               FILES_NEXT="${TRAIN_TMPDIR}/train_pr_files.next.json"
@@ -1415,7 +1699,18 @@ jobs:
           # sanitized train-evidence artifacts only. It is conservative: a
           # missing/empty failed job list, a non-test failing job, a missing or
           # unparseable report, or any unattributed failing file is inconclusive.
-          if ! python3 .github/scripts/merge_train_triage.py \
+          # On the targeted-preflight fast-fail path the preflight decision
+          # (already evidence-backed) is turned into the same decision shape:
+          # reliable but NEVER attributed to a PR (candidate-only signal).
+          if [ "$PREFLIGHT_FAST_FAIL" = "true" ]; then
+            if ! python3 .github/scripts/merge_train_triage.py \
+                 --preflight-decision /tmp/train_preflight_decision.json \
+                 --admitted "$ADMITTED" \
+                 --out /tmp/train_triage_decision.json > /dev/null; then
+              echo "::warning::The preflight triage helper failed; treating attribution as unknown."
+              printf '%s' '{"conclusive": false, "reliable": false, "reason": "preflight triage decision helper failed", "failed_jobs": ["preflight"], "failing_files": [], "failing_selection": [], "failing_origin_jobs": [], "implicated": [], "notify": []}' > /tmp/train_triage_decision.json
+            fi
+          elif ! python3 .github/scripts/merge_train_triage.py \
                --evidence-dir /tmp/train-evidence \
                --pr-files "$PR_FILES_MAP" \
                --failed-jobs "$FAILED_JOBS" \
@@ -1423,7 +1718,7 @@ jobs:
                --blocked "$BLOCKED" \
                --out /tmp/train_triage_decision.json > /dev/null; then
             echo "::warning::The triage decision helper failed; treating attribution as unknown."
-            printf '%s' '{"conclusive": false, "reliable": false, "reason": "triage decision helper failed", "failed_jobs": [], "failing_files": [], "implicated": [], "notify": []}' > /tmp/train_triage_decision.json
+            printf '%s' '{"conclusive": false, "reliable": false, "reason": "triage decision helper failed", "failed_jobs": [], "failing_files": [], "failing_selection": [], "failing_origin_jobs": [], "implicated": [], "notify": []}' > /tmp/train_triage_decision.json
           fi
           ATTRIBUTION_CONCLUSIVE=$(jq -r '.conclusive // false' /tmp/train_triage_decision.json)
           FAILURE_RELIABLE=$(jq -r '.reliable // false' /tmp/train_triage_decision.json)
@@ -1432,6 +1727,8 @@ jobs:
           PARSED_FAILED_JOBS=$(jq -r '(.failed_jobs // []) | join(", ")' /tmp/train_triage_decision.json)
           NOTIFY=$(jq -r '(.notify // []) | map(tostring) | join(" ")' /tmp/train_triage_decision.json)
           IMPLICATED=$(jq -r '(.implicated // []) | map(tostring) | join(" ")' /tmp/train_triage_decision.json)
+          FAIL_SELECTION=$(jq -r '(.failing_selection // []) | join(",")' /tmp/train_triage_decision.json)
+          FAIL_ORIGIN_JOBS=$(jq -r '(.failing_origin_jobs // []) | join(",")' /tmp/train_triage_decision.json)
           NOTIFY=$(echo "$NOTIFY" | xargs)
           IMPLICATED=$(echo "$IMPLICATED" | xargs)
           if [ "$ATTRIBUTION_CONCLUSIVE" = "true" ]; then
@@ -1460,16 +1757,29 @@ jobs:
           # pass (no hold label, no penalty). A changed input, cleared record or
           # TTL expiry re-admits it.
           FP_RECORDED="no"
-          if [ "$BLOCKED" != "true" ] && [ "$FAILURE_RELIABLE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure" ] && [ -n "$FAIL_FILES" ]; then
+          RECORD_KNOWN_FAILING="no"
+          if [ "$BLOCKED" != "true" ] && [ -n "$FAIL_FILES" ] && { { [ "$FAILURE_RELIABLE" = "true" ] && [ "${VALIDATE_RESULT:-}" = "failure" ]; } || [ "$PREFLIGHT_FAST_FAIL" = "true" ]; }; then
+            RECORD_KNOWN_FAILING="yes"
+          fi
+          if [ "$RECORD_KNOWN_FAILING" = "yes" ]; then
             if [ -n "${FINGERPRINT_FULL:-}" ] && [ -n "${FINGERPRINT_INPUTS:-}" ]; then
               FP_NOW=$(date -u +%s)
-              FP_MARKER="<!-- merge-train-failure-fingerprint:${FINGERPRINT_INPUTS}:${FINGERPRINT_FULL}:${FP_NOW} -->"
               FP_RECORDED="yes"
-              for NUM in "${ADMITTED_ARR[@]}"; do
-                if ! gh pr comment "$NUM" --body "$FP_MARKER" > /dev/null 2>&1; then
-                  echo "::warning::PR #$NUM: could not record the failure fingerprint."
-                fi
-              done
+              if FP_BODY=$(python3 scripts/train_evidence.py failure-record \
+                  --inputs-fingerprint "$FINGERPRINT_INPUTS" \
+                  --train-fingerprint "$FINGERPRINT_FULL" \
+                  --epoch "$FP_NOW" \
+                  --files "$FAIL_SELECTION" \
+                  --jobs "$FAIL_ORIGIN_JOBS"); then
+                for NUM in "${ADMITTED_ARR[@]}"; do
+                  if ! gh pr comment "$NUM" --body "$FP_BODY" > /dev/null 2>&1; then
+                    echo "::warning::PR #$NUM: could not record the failure fingerprint."
+                  fi
+                done
+              else
+                FP_RECORDED="no"
+                echo "::warning::Could not render the failure record comment; the known-failing composition was not recorded."
+              fi
             else
               echo "::warning::No train fingerprint was recorded for this failure (build did not publish one); the next pass will revalidate."
             fi
@@ -1498,6 +1808,10 @@ jobs:
           fi
 
           FILES_TEXT="${FAIL_FILES:-no failing test file recorded in the sanitized evidence}"
+          FAILURE_LEAD="validation of \`main\` + the admitted batch failed, but failure attribution is NOT conclusive (${UNKNOWN_REASON})."
+          if [ "$PREFLIGHT_FAST_FAIL" = "true" ]; then
+            FAILURE_LEAD="the targeted preflight of the previously failing tests failed reliably on \`main\` + the admitted batch, so the full validation was skipped. This is a candidate-only regression signal and failure attribution is NOT inferred (${UNKNOWN_REASON})."
+          fi
           for NUM in $NOTIFY; do
             if [ "$BLOCKED" = "true" ]; then
               BODY=$(printf '%s\n' \
@@ -1529,7 +1843,7 @@ jobs:
                 "Train branch: \`${TRAIN_BRANCH}\`")
             else
               BODY=$(printf '%s\n' \
-                "The merge train did not merge this PR: validation of \`main\` + the admitted batch failed, but failure attribution is NOT conclusive (${UNKNOWN_REASON})." \
+                "The merge train did not merge this PR: ${FAILURE_LEAD}" \
                 "" \
                 "**Failing job(s):** ${PARSED_FAILED_JOBS:-${FAILING}}" \
                 "" \
@@ -1603,8 +1917,23 @@ jobs:
           {
             echo "## Merge train failure triage"
             echo ""
-            echo "- Validation ran this pass: $( [ "$BLOCKED" = "true" ] && echo no || echo yes )"
-            echo "- Candidate status: $( [ "$BLOCKED" = "true" ] && echo revalidation-skipped-unchanged-fingerprint || echo validation-failed )"
+            if [ "$BLOCKED" = "true" ]; then
+              VALIDATION_RAN="no"
+            elif [ "$PREFLIGHT_FAST_FAIL" = "true" ]; then
+              VALIDATION_RAN="no (targeted preflight failed reliably; full validation skipped)"
+            else
+              VALIDATION_RAN="yes"
+            fi
+            if [ "$BLOCKED" = "true" ]; then
+              CANDIDATE_STATUS="revalidation-skipped-unchanged-fingerprint"
+            elif [ "$PREFLIGHT_FAST_FAIL" = "true" ]; then
+              CANDIDATE_STATUS="preflight-failed-fast"
+            else
+              CANDIDATE_STATUS="validation-failed"
+            fi
+            echo "- Validation ran this pass: ${VALIDATION_RAN}"
+            echo "- Candidate status: ${CANDIDATE_STATUS}"
+            echo "- Targeted preflight outcome: ${PREFLIGHT_OUTCOME:-not run}"
             echo "- Failing job(s): ${PARSED_FAILED_JOBS:-${FAILING}}"
             echo "- Admitted PR(s): ${ADMITTED}"
             echo "- Notified PR(s): ${NOTIFY}"
@@ -1626,6 +1955,11 @@ jobs:
 
           if [ "$BLOCKED" = "true" ]; then
             echo "::error::Revalidation was skipped for an unchanged deterministic failure fingerprint; this train made no landing progress (bounded escapes: changed inputs change the fingerprint, or the configured TTL expires the record)."
+            exit 1
+          fi
+
+          if [ "$PREFLIGHT_FAST_FAIL" = "true" ]; then
+            echo "::error::The targeted preflight of the previously failing tests failed reliably on the candidate; the full validation was skipped, the known-failing composition record was refreshed, and no PR was blamed."
             exit 1
           fi
 
@@ -2184,6 +2518,63 @@ jobs:
             exit 1
           fi
           echo "verified=true" >> "$GITHUB_OUTPUT"
+
+      # FAR-3470: record the durable batch outcome. Any observed landed PRs are
+      # recorded as the landing (or partial landing, releasing unmerged sources)
+      # even when the landed-tree verification did not certify the outcome, so
+      # merged revisions stay landed and unmerged sources are released instead
+      # of wedging the train. A confirmed non-landing abort is taken ONLY when
+      # ghmerge definitely merged nothing (outcome success with an empty merged
+      # list, or skipped before running). When ghmerge FAILED its merged-PR
+      # output may be empty after a partial merge, so the batch is left active
+      # for reconciliation (fail closed) and is never confirmed-aborted.
+      - name: Record the durable batch outcome
+        id: batch_outcome
+        if: always() && needs.admit.outputs.admitted != '' && needs.admit.outputs.admitted != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
+          VERIFIED: ${{ steps.tree_proof.outputs.verified }}
+          GHMERGE_OUTCOME: ${{ steps.ghmerge.outcome }}
+          MERGED_PRS: ${{ steps.ghmerge.outputs.gh_merged_pr_nums }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --state /tmp/batch_state.json
+            --ref-file /tmp/batch_state.ref
+            --repo-root .
+            --remote origin
+            --branch merge-train-state
+            --batch-id "$MERGE_BATCH_ID"
+          )
+          if [ -n "$MERGED_PRS" ]; then
+            if [ "$BUILD_RESULT" != "success" ] || [ "$VALIDATE_RESULT" != "success" ] || [ "$VERIFIED" != "true" ]; then
+              echo "::warning::Merged PR(s) ($MERGED_PRS) landed without a verified tree outcome (build=${BUILD_RESULT}, validate=${VALIDATE_RESULT}, verified=${VERIFIED:-false}); recording the observed landing and releasing any unmerged sources (fail closed on the unverified tree)."
+            fi
+            git fetch --no-tags origin main
+            MAIN_SHA=$(git rev-parse origin/main)
+            python3 .github/scripts/batch_state.py record-landing \
+              "${ARGS[@]}" \
+              --landing-commit "$MAIN_SHA" \
+              --approver "merge-queue" \
+              --merged-prs "$MERGED_PRS" \
+              --github-output "$GITHUB_OUTPUT"
+          elif [ "$GHMERGE_OUTCOME" = "success" ] || [ "$GHMERGE_OUTCOME" = "skipped" ]; then
+            python3 .github/scripts/batch_state.py abort \
+              "${ARGS[@]}" \
+              --confirmed \
+              --reason "train did not land a verified batch (ghmerge=${GHMERGE_OUTCOME}, build=${BUILD_RESULT}, validate=${VALIDATE_RESULT}, verified=${VERIFIED:-false})" \
+              --github-output "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ghmerge outcome was '${GHMERGE_OUTCOME:-unknown}' with no confirmed merged-PR list; leaving durable batch ${MERGE_BATCH_ID} active for fail-closed reconciliation instead of a confirmed abort."
+            {
+              echo "### Merge train: durable batch left active (fail closed)"
+              echo ""
+              echo "ghmerge outcome was \`${GHMERGE_OUTCOME:-unknown}\` and no confirmed merged-PR list was produced, so batch \`${MERGE_BATCH_ID}\` stays active for reconciliation instead of a confirmed abort. No reservation was released."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Close Linear tickets for merged PRs
         if: success() && needs.build.result == 'success' && needs.validate.result == 'success' && steps.toctou.outputs.aborted != 'true'

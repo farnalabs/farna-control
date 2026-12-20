@@ -156,6 +156,26 @@ def test_contract_version_mismatch_fails_closed() -> None:
     assert decision.refusal_code == REFUSAL_CONTRACT_VERSION_MISMATCH
 
 
+def test_minor_contract_version_is_compatible_within_the_major() -> None:
+    decision = decide_binding(
+        _manifest(("a",), contract_version="1.0"),
+        _probe(("a",), contract_version="1.1"),
+        required_capabilities=("a",),
+    )
+    assert decision.eligible is True
+    assert decision.refusal_code is None
+
+
+def test_malformed_contract_version_fails_closed() -> None:
+    decision = decide_binding(
+        _manifest(("a",), contract_version="1.0"),
+        _probe(("a",), contract_version="v-one"),
+        required_capabilities=("a",),
+    )
+    assert decision.eligible is False
+    assert decision.refusal_code == REFUSAL_CONTRACT_VERSION_MISMATCH
+
+
 def test_undeclared_observed_capability_fails_closed() -> None:
     decision = decide_binding(
         _manifest(("a",)),

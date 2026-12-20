@@ -22,7 +22,7 @@ from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.node_output_split import node_return
-from farna.db.crud.eval_run import non_guardrail_eval_results_clause
+from farna.db.crud.check_run import non_guardrail_check_results_clause
 from farna.db.crud.run_node_outputs import read_run_node_outputs_raw
 from farna.db.crud.variant_group import (
     get_all_state_batch_ids,
@@ -34,7 +34,7 @@ from farna.db.crud.variant_group import (
     run_variant_batch,
     soft_delete_batch_state,
 )
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check_result import CheckResult
 from farna.db.models.run import Run
 from farna.db.models.run import Run as RunModel
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -56,8 +56,8 @@ MSG_BATCH_NOT_FOUND = "Variant batch not found"
 # ---------------------------------------------------------------------------
 
 
-class VariantBatchRunEvalResponse(BaseModel):
-    eval_id: str
+class VariantBatchRunCheckResponse(BaseModel):
+    check_id: str
     node_id: str | None
     passed: bool
     score: float | None
@@ -77,7 +77,7 @@ class VariantBatchRunResponse(BaseModel):
     total_tokens: int | None
     # Per-node dicts, plus an integer ``node_count`` entry when truncated.
     node_token_usage: dict[str, Any] | None
-    eval_results: list[VariantBatchRunEvalResponse]
+    check_results: list[VariantBatchRunCheckResponse]
     node_outputs: dict[str, Any] | None
 
 
@@ -99,7 +99,7 @@ class VariantBatchDetailResponse(BaseModel):
 
 # Statuses treated as terminal for batch completion calculation.
 _COMPLETE = {"complete"}
-_FAILED = {"failed", "eval_failed"}
+_FAILED = {"failed", "check_failed"}
 # FAR-1487: a HITL-rejected run is a terminal "stopped, not failed" outcome
 # exactly like cancelled for batch aggregation.
 _CANCELLED = {"cancelled", "rejected"}
@@ -150,46 +150,46 @@ async def _load_run_blobs(
     return result or None
 
 
-async def _batch_load_eval_results(
+async def _batch_load_check_results(
     session: Any,
     run_ids: list[uuid.UUID],
 ) -> dict[uuid.UUID, list[dict[str, Any]]]:
-    """Batch-load eval results for multiple runs in ONE query.
+    """Batch-load check results for multiple runs in ONE query.
 
-    Excludes guardrail rows per the eval_results consumer contract.
-    Returns ``{run_id: [{eval_id, node_id, passed, score, detail}, ...]}``.
+    Excludes guardrail rows per the check_results consumer contract.
+    Returns ``{run_id: [{check_id, node_id, passed, score, detail}, ...]}``.
     """
     if not run_ids:
         return {}
 
     er_result = await session.execute(
-        select(EvalResult)
+        select(CheckResult)
         .where(
-            EvalResult.run_id.in_(run_ids),
-            non_guardrail_eval_results_clause(),
+            CheckResult.run_id.in_(run_ids),
+            non_guardrail_check_results_clause(),
         )
-        .order_by(EvalResult.run_id, EvalResult.evaluated_at)
+        .order_by(CheckResult.run_id, CheckResult.evaluated_at)
     )
-    eval_results_by_run: dict[uuid.UUID, list[dict[str, Any]]] = defaultdict(list)
+    check_results_by_run: dict[uuid.UUID, list[dict[str, Any]]] = defaultdict(list)
     for er in er_result.scalars().all():
         run_id = uuid.UUID(str(er.run_id))
-        eval_results_by_run[run_id].append(
+        check_results_by_run[run_id].append(
             {
-                "eval_id": str(er.eval_id),
+                "check_id": str(er.check_id),
                 "node_id": str(er.node_id) if er.node_id is not None else None,
                 "passed": er.passed,
                 "score": er.score,
                 "detail": er.detail,
             }
         )
-    return dict(eval_results_by_run)
+    return dict(check_results_by_run)
 
 
 def _run_to_variant_run(
     run: Run,
     *,
-    eval_stats: dict[uuid.UUID, tuple[int, int]],
-    eval_results: list[dict[str, Any]],
+    check_stats: dict[uuid.UUID, tuple[int, int]],
+    check_results: list[dict[str, Any]],
     node_outputs: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Map a Run ORM object to the frontend VariantBatchRun shape."""
@@ -201,7 +201,7 @@ def _run_to_variant_run(
     overrides = frozen.get("run_context_overrides") or {}
     input_label = str(overrides) if overrides else None
 
-    total, passed = eval_stats.get(run.id, (0, 0))
+    total, passed = check_stats.get(run.id, (0, 0))
 
     return {
         "run_id": str(run.id),
@@ -218,18 +218,18 @@ def _run_to_variant_run(
         # compare surface never echoes a hostile raw cost and stays bounded for
         # huge graphs. Null when the run has no recorded per-node usage.
         "node_token_usage": _serialize_node_token_usage(run.node_token_usage),
-        "eval_results": eval_results,
+        "check_results": check_results,
         "node_outputs": node_outputs,
     }
 
 
-async def _batch_load_eval_stats(
+async def _batch_load_check_stats(
     session: Any,
     run_ids: list[uuid.UUID],
 ) -> dict[uuid.UUID, tuple[int, int]]:
-    """Batch-load eval pass-rate stats for multiple runs in ONE query.
+    """Batch-load check pass-rate stats for multiple runs in ONE query.
 
-    Excludes guardrail rows per the eval_results consumer contract.
+    Excludes guardrail rows per the check_results consumer contract.
     Returns ``{run_id: (total, passed)}``.
     """
     if not run_ids:
@@ -237,20 +237,20 @@ async def _batch_load_eval_stats(
 
     er_result = await session.execute(
         select(
-            EvalResult.run_id,
-            func.count(EvalResult.id),
-            func.sum(case((EvalResult.passed, 1), else_=0)),
+            CheckResult.run_id,
+            func.count(CheckResult.id),
+            func.sum(case((CheckResult.passed, 1), else_=0)),
         )
         .where(
-            EvalResult.run_id.in_(run_ids),
-            non_guardrail_eval_results_clause(),
+            CheckResult.run_id.in_(run_ids),
+            non_guardrail_check_results_clause(),
         )
-        .group_by(EvalResult.run_id)
+        .group_by(CheckResult.run_id)
     )
-    eval_stats: dict[uuid.UUID, tuple[int, int]] = {}
+    check_stats: dict[uuid.UUID, tuple[int, int]] = {}
     for run_id, total, passed in er_result.all():
-        eval_stats[uuid.UUID(str(run_id))] = (int(total or 0), int(passed or 0))
-    return eval_stats
+        check_stats[uuid.UUID(str(run_id))] = (int(total or 0), int(passed or 0))
+    return check_stats
 
 
 def _resolve_batch_meta(
@@ -308,12 +308,12 @@ async def _load_batch_detail(
     batch_name, pipeline_id = _resolve_batch_meta(state, runs)
     created_at, updated_at = _resolve_batch_timestamps(state, runs)
 
-    # Eval stats: one grouped query across the whole batch (no N+1).
+    # Check stats: one grouped query across the whole batch (no N+1).
     run_ids = [r.id for r in runs]
-    eval_stats = await _batch_load_eval_stats(session, run_ids)
+    check_stats = await _batch_load_check_stats(session, run_ids)
 
-    # Batch-load eval results for all runs in one query (no N+1).
-    eval_results_by_run = await _batch_load_eval_results(session, run_ids)
+    # Batch-load check results for all runs in one query (no N+1).
+    check_results_by_run = await _batch_load_check_results(session, run_ids)
 
     # Load node outputs for each run (N queries but each is a simple blob read).
     variant_runs: list[dict[str, Any]] = []
@@ -322,8 +322,8 @@ async def _load_batch_detail(
         variant_runs.append(
             _run_to_variant_run(
                 run,
-                eval_stats=eval_stats,
-                eval_results=eval_results_by_run.get(run.id, []),
+                check_stats=check_stats,
+                check_results=check_results_by_run.get(run.id, []),
                 node_outputs=node_outputs,
             )
         )

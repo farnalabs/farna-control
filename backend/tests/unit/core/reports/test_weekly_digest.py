@@ -177,7 +177,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
                 ),
                 _run(
                     _Ids.policy_stop,
-                    status="eval_failed",
+                    status="check_failed",
                     run_number=4,
                     classification={"value": "no_delivery", "reason": "benign_outcome"},
                     created_at=datetime(2026, 1, 5, tzinfo=UTC),

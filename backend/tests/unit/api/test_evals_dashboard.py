@@ -1,4 +1,4 @@
-"""Unit tests for GET /api/v1/admin/evals/dashboard."""
+"""Unit tests for GET /api/v1/admin/checks/dashboard."""
 
 import uuid
 from collections.abc import AsyncGenerator, Generator
@@ -21,9 +21,9 @@ _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 _PIPELINE_ID_2 = uuid.UUID("00000000-0000-0000-0000-000000000011")
 _NODE_1 = uuid.UUID("00000000-0000-0000-0000-000000000020")
 _NODE_2 = uuid.UUID("00000000-0000-0000-0000-000000000021")
-_EVAL_DEF_ID = uuid.UUID("00000000-0000-0000-0000-000000000030")
-_EVAL_RESULT_1 = uuid.UUID("00000000-0000-0000-0000-000000000040")
-_EVAL_RESULT_2 = uuid.UUID("00000000-0000-0000-0000-000000000041")
+_CHECK_DEF_ID = uuid.UUID("00000000-0000-0000-0000-000000000030")
+_CHECK_RESULT_1 = uuid.UUID("00000000-0000-0000-0000-000000000040")
+_CHECK_RESULT_2 = uuid.UUID("00000000-0000-0000-0000-000000000041")
 
 
 def _make_settings() -> Settings:
@@ -79,14 +79,14 @@ def _configure_execute(
     trend_rows: list | None = None,
     type_rows: list | None = None,
     pipeline_rows: list | None = None,
-    eval_def_rows: list | None = None,
+    check_def_rows: list | None = None,
     recent_rows: list | None = None,
 ) -> None:
     if trend_rows is None:
         trend_rows = [_make_row(bucket="2025-06-01", total=5, passed=3, failed=2)]
 
     if type_rows is None:
-        type_rows = [_make_row(eval_type="model_judge", total=6, passed=4, failed=2)]
+        type_rows = [_make_row(check_type="model_judge", total=6, passed=4, failed=2)]
 
     if pipeline_rows is None:
         pipeline_rows = [
@@ -97,16 +97,16 @@ def _configure_execute(
             )
         ]
 
-    if eval_def_rows is None:
-        eval_def_rows = [_make_row(pipeline_id=_PIPELINE_ID, node_id=_NODE_1)]
+    if check_def_rows is None:
+        check_def_rows = [_make_row(pipeline_id=_PIPELINE_ID, node_id=_NODE_1)]
 
     if recent_rows is None:
         recent_rows = [
             _make_row(
-                id=_EVAL_RESULT_1,
-                eval_id=_EVAL_DEF_ID,
-                eval_name="Test Eval",
-                eval_type="model_judge",
+                id=_CHECK_RESULT_1,
+                check_id=_CHECK_DEF_ID,
+                check_name="Test Check",
+                check_type="model_judge",
                 passed=True,
                 score=0.95,
                 detail="All good",
@@ -127,7 +127,7 @@ def _configure_execute(
         _make_result(all_value=trend_rows),
         _make_result(all_value=type_rows),
         _make_result(all_value=pipeline_rows),
-        _make_result(all_value=eval_def_rows),
+        _make_result(all_value=check_def_rows),
         _make_result(all_value=recent_rows),
     ]
 
@@ -214,8 +214,8 @@ def runner_client() -> Generator[TestClient, None, None]:
     app.dependency_overrides.clear()
 
 
-class TestEvalDashboardAuth:
-    URL = "/api/v1/admin/evals/dashboard"
+class TestCheckDashboardAuth:
+    URL = "/api/v1/admin/checks/dashboard"
 
     def test_unauthorized_returns_401(self, unauth_client: TestClient) -> None:
         resp = unauth_client.get(self.URL)
@@ -234,8 +234,8 @@ class TestEvalDashboardAuth:
         assert resp.status_code == 200
 
 
-class TestEvalDashboardSections:
-    URL = "/api/v1/admin/evals/dashboard"
+class TestCheckDashboardSections:
+    URL = "/api/v1/admin/checks/dashboard"
 
     def test_summary_section(self, client: TestClient) -> None:
         resp = client.get(self.URL)
@@ -262,7 +262,7 @@ class TestEvalDashboardSections:
         data = resp.json()
         assert len(data["by_type"]) == 1
         bt = data["by_type"][0]
-        assert bt["eval_type"] == "model_judge"
+        assert bt["check_type"] == "model_judge"
         assert bt["total"] == 6
         assert bt["passed"] == 4
         assert bt["failed"] == 2
@@ -280,7 +280,7 @@ class TestEvalDashboardSections:
         mock_session = _make_mock_session()
         _configure_execute(
             mock_session,
-            eval_def_rows=[
+            check_def_rows=[
                 _make_row(pipeline_id=_PIPELINE_ID, node_id=_NODE_1),
                 _make_row(pipeline_id=_PIPELINE_ID, node_id=_NODE_2),
             ],
@@ -299,8 +299,8 @@ class TestEvalDashboardSections:
         data = resp.json()
         assert len(data["recent_results"]) == 1
         rr = data["recent_results"][0]
-        assert rr["eval_name"] == "Test Eval"
-        assert rr["eval_type"] == "model_judge"
+        assert rr["check_name"] == "Test Check"
+        assert rr["check_type"] == "model_judge"
         assert rr["passed"] is True
         assert rr["score"] == pytest.approx(0.95)
 
@@ -316,8 +316,8 @@ class TestEvalDashboardSections:
         }
 
 
-class TestEvalDashboardEmptyState:
-    URL = "/api/v1/admin/evals/dashboard"
+class TestCheckDashboardEmptyState:
+    URL = "/api/v1/admin/checks/dashboard"
 
     def test_empty_database(self, client: TestClient) -> None:
         mock_session = _make_mock_session()
@@ -352,16 +352,16 @@ class TestEvalDashboardEmptyState:
         assert not data["recent_results"]
 
 
-class TestEvalDashboardMultiType:
-    URL = "/api/v1/admin/evals/dashboard"
+class TestCheckDashboardMultiType:
+    URL = "/api/v1/admin/checks/dashboard"
 
     def test_multiple_type_breakdown(self, client: TestClient) -> None:
         mock_session = _make_mock_session()
 
         summary_row = _make_row(total_results=10, passed=6, failed=4)
-        t1 = _make_row(eval_type="model_judge", total=5, passed=4, failed=1)
-        t2 = _make_row(eval_type="regex", total=3, passed=1, failed=2)
-        t3 = _make_row(eval_type="json_schema", total=2, passed=1, failed=1)
+        t1 = _make_row(check_type="model_judge", total=5, passed=4, failed=1)
+        t2 = _make_row(check_type="regex", total=3, passed=1, failed=2)
+        t3 = _make_row(check_type="json_schema", total=2, passed=1, failed=1)
 
         mock_session.execute.side_effect = [
             _make_result(scalar_value=None),  # set_rls_org
@@ -384,7 +384,7 @@ class TestEvalDashboardMultiType:
         assert resp.status_code == 200
         by_type = resp.json()["by_type"]
         assert len(by_type) == 3
-        types = {bt["eval_type"]: bt for bt in by_type}
+        types = {bt["check_type"]: bt for bt in by_type}
         assert types["model_judge"]["passed"] == 4
         assert types["regex"]["failed"] == 2
         assert types["json_schema"]["total"] == 2

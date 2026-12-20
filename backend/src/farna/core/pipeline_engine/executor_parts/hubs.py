@@ -34,11 +34,19 @@ from __future__ import annotations
 import asyncio
 import uuid
 from contextlib import suppress
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.binding_snapshot import (
+    BindingSnapshotError,
+    ensure_run_binding_snapshot_in_session,
+    frozen_model_backends,
+    set_run_binding_snapshot,
+    slot_snapshot,
+)
 from farna.connectors._rate_bucket import SharedBudgetUnavailableError
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.terminal_publisher import (
@@ -61,31 +69,62 @@ class HubsMixin:
     _run_connector_scope: list[str] | None
     _registry_gated_agents: set[str]
 
-    async def _init_model_backend_hub(self, org_id: uuid.UUID) -> ModelBackendHub | None:
+    async def _init_model_backend_hub(self, org_id: uuid.UUID, *, run_id: uuid.UUID | None = None) -> ModelBackendHub | None:  # NOSONAR S3776 - one hub initialisation step; frozen snapshot and live arms are one documented contract
         """Load active model backends for the org and initialise ModelBackendHub.
 
         Sets the hub on the current ContextVar so node_runner can access it.
-        Returns the hub (or None if no backends are configured) for cleanup
-        in the caller's finally block.
+        When *run_id* is supplied, the run's immutable binding snapshot is
+        loaded (or minted once for a legacy run) and its frozen model identity
+        is applied to the backend rows before the hub builds them.
         """
         hub: ModelBackendHub | None = None
         try:
             async with self._session_factory() as session, session.begin():
                 await _ref("set_rls_org")(session, org_id)
                 await _ref("set_rls_execution_context")(session)
-                backend_rows = (
-                    (
-                        await session.execute(
-                            select(ModelBackend).where(
-                                ModelBackend.organisation_id == org_id,
-                                ModelBackend.status == "active",
+                snapshot_loaded = False
+                if run_id is not None:
+                    snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
+                    if snapshots is None:
+                        raise BindingSnapshotError(f"Binding snapshot could not be loaded for run {run_id}; refusing live model backend resolution.")
+                    set_run_binding_snapshot(snapshots, run_id=run_id)
+                    snapshot_loaded = True
+                backend_rows: list[Any] = []
+                if snapshot_loaded:
+                    frozen_backends = frozen_model_backends(slot_snapshot("model_endpoint"))
+                    frozen_ids = _frozen_model_backend_ids(frozen_backends)
+                    if frozen_ids:
+                        loaded = (
+                            (
+                                await session.execute(
+                                    select(ModelBackend).where(
+                                        ModelBackend.organisation_id == org_id,
+                                        ModelBackend.id.in_(frozen_ids),
+                                        ModelBackend.status == "active",
+                                    )
+                                )
+                            )
+                            .scalars()
+                            .all()
+                        )
+                        if isinstance(loaded, list):
+                            backend_rows = _apply_frozen_model_backends(loaded, frozen_backends)
+                else:
+                    loaded = (
+                        (
+                            await session.execute(
+                                select(ModelBackend).where(
+                                    ModelBackend.organisation_id == org_id,
+                                    ModelBackend.status == "active",
+                                )
                             )
                         )
+                        .scalars()
+                        .all()
                     )
-                    .scalars()
-                    .all()
-                )
-                if isinstance(backend_rows, list) and backend_rows:
+                    if isinstance(loaded, list):
+                        backend_rows = loaded
+                if backend_rows:
                     from farna.settings import get_settings
 
                     _settings = get_settings()
@@ -99,7 +138,7 @@ class HubsMixin:
                     await hub.__aenter__()
                     await hub.initialise(backend_rows, secrets_backend=secrets_backend)
                     _ref("set_model_backend_hub")(hub)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, BindingSnapshotError):
             raise
         except Exception:
             _log.exception("pipeline.model_backend_hub_init_failed")
@@ -108,7 +147,7 @@ class HubsMixin:
             hub = None
         return hub
 
-    async def _load_connector_scope_grants(
+    async def _load_connector_scope_grants(  # NOSONAR S3776 - one connector-scope grant load step; each branch is a documented ACL arm
         self,
         session: Any,
         org_id: uuid.UUID,
@@ -131,6 +170,29 @@ class HubsMixin:
         gated: set[str] = set()
         if not agent_ids:
             return grants, gated
+
+        from farna.binding_snapshot import get_run_binding_snapshot, snapshot_by_slot
+
+        active_snapshots = get_run_binding_snapshot()
+        if active_snapshots is not None:
+            environment_slot = snapshot_by_slot(active_snapshots).get("execution_environment")
+            raw_entries = environment_slot.binding_config.get("conformance_agents") if environment_slot is not None and isinstance(environment_slot.binding_config, dict) else None
+            entries: dict[str, dict[str, Any]] = {}
+            if isinstance(raw_entries, list):
+                for entry in raw_entries:
+                    if isinstance(entry, dict) and entry.get("agent_id") is not None:
+                        entries[str(entry.get("agent_id"))] = entry
+            for agent_id in agent_ids:
+                entry = entries.get(str(agent_id))
+                if entry is None or not entry.get("present", False):
+                    continue
+                agent_key = str(agent_id)
+                if entry.get("registry_gated", False):
+                    gated.add(agent_key)
+                    continue
+                grants[agent_key] = agent_granted_connector_types(entry.get("connector_type_refs") or [])
+            return grants, gated
+
         agent_rows = (await session.execute(select(Agent).where(Agent.id.in_(agent_ids), Agent.organisation_id == org_id))).scalars().all()
         install_ids = {cid for agent in agent_rows if (cid := getattr(agent, "collection_install_id", None)) is not None}
         install_rows = []
@@ -431,7 +493,7 @@ class HubsMixin:
                     guardrail_block=run.error_detail or "",
                     connector_hub=hub,
                     executed_nodes=executed_nodes,
-                    blocking_eval_name="",
+                    blocking_check_name="",
                 )
         except asyncio.CancelledError:
             raise
@@ -451,7 +513,7 @@ class HubsMixin:
     ) -> None:
         """Publish the hard-stop verdict to the pipeline's configured connector (FAR-2888).
 
-        A blocking eval / guardrail ends the graph, so a downstream "publish the
+        A blocking check / guardrail ends the graph, so a downstream "publish the
         failure" node never runs. A pipeline can opt in through its
         ``run_context_defaults.terminal_verdict`` (frozen on the run's snapshot);
         the engine then publishes the verdict itself from the ONE shared
@@ -556,7 +618,7 @@ class HubsMixin:
         """Public seam over :meth:`_publish_terminal_verdict` (FAR-2950).
 
         A run terminalised at the ingestion edge (a block-action guardrail
-        creates it ``eval_failed`` / ``eval_blocked``) is never dispatched, so
+        creates it ``check_failed`` / ``check_blocked``) is never dispatched, so
         it never reaches the executor's terminal tail and the pipeline's
         configured ``run_context_defaults.terminal_verdict`` publisher would
         never fire. ``dispatch_run`` calls this after the run row and its
@@ -569,3 +631,40 @@ class HubsMixin:
         tail and this ingestion seam.
         """
         await self._publish_terminal_verdict(org_id=org_id, run_id=run_id, final_run=final_run)
+
+
+def _frozen_model_backend_ids(frozen: dict[str, dict[str, Any]]) -> list[uuid.UUID]:
+    ids: list[uuid.UUID] = []
+    for backend_id in frozen:
+        try:
+            ids.append(uuid.UUID(str(backend_id)))
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return ids
+
+
+def _apply_frozen_model_backends(rows: list[Any], frozen: dict[str, dict[str, Any]]) -> list[Any]:
+    if not frozen:
+        return []
+    applied: list[Any] = []
+    for row in rows:
+        entry = frozen.get(str(getattr(row, "id", "")))
+        if entry is None:
+            continue
+        fallback = entry.get("fallback_backend_ids")
+        default_params = entry.get("default_params")
+        provider = entry.get("provider")
+        model_id = entry.get("model_id")
+        frozen_name = entry.get("name")
+        applied.append(
+            SimpleNamespace(
+                id=row.id,
+                provider=provider if isinstance(provider, str) else "",
+                model_id=model_id if isinstance(model_id, str) else "",
+                default_params=default_params if isinstance(default_params, dict) else {},
+                credentials_ciphertext=getattr(row, "credentials_ciphertext", None),
+                name=frozen_name if isinstance(frozen_name, str) and frozen_name.strip() else getattr(row, "name", None),
+                fallback_backend_ids=fallback if isinstance(fallback, list) else [],
+            )
+        )
+    return applied
