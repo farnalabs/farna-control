@@ -404,9 +404,12 @@ class TestListFeatureFlags:
         assert body["flags"]
         for flag in body["flags"]:
             assert "name" in flag
+            assert "display_name" in flag
             assert "description" in flag
             assert "tier" in flag
             assert "currently_active" in flag
+            assert flag["category"] in {"optional", "core", "not_configurable"}
+            assert "non_configurable_reason" in flag
 
     def test_returns_would_activate(self, client: TestClient) -> None:
         with patch(
@@ -416,6 +419,11 @@ class TestListFeatureFlags:
             resp = client.get("/api/v1/admin/feature-flags")
         body = resp.json()
         assert "would_activate" in body
+        assert body["would_activate"]
+        for flag in body["would_activate"]:
+            assert "display_name" in flag
+            assert flag["category"] in {"optional", "core", "not_configurable"}
+            assert "non_configurable_reason" in flag
 
     def test_community_tier_has_team_flags_in_would_activate(self, client: TestClient) -> None:
         with patch(
@@ -595,6 +603,9 @@ class TestGetFeatureFlag:
         body = resp.json()
         assert body["name"] == "sso"
         assert body["tier"] == "team"
+        assert body["display_name"] == "Single sign-on (SSO)"
+        assert body["category"] == "not_configurable"
+        assert body["non_configurable_reason"] == "team_entitlement"
 
     def test_returns_404_for_unknown_flag(self, client: TestClient) -> None:
         with patch(
@@ -856,6 +867,9 @@ class TestToggleFeatureFlag:
         assert resp.status_code == 200
         body = resp.json()
         assert body["name"] == "webhook_trigger"
+        assert body["display_name"] == "Webhook trigger"
+        assert body["category"] == "not_configurable"
+        assert body["non_configurable_reason"] == "system_admin_only"
         assert "overridden" in body
 
     def test_toggle_reports_inactive_when_catalog_instance_kills_flag(self, client: TestClient) -> None:
