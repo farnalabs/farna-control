@@ -135,6 +135,14 @@ describe('AdminModelBackendsView — list', () => {
     expect(wrapper.text()).not.toContain('private')
   })
 
+  it('renders an em dash when a backend has no display name', async () => {
+    mockBackendsGet([backend('mb-1', { display_name: '' })])
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    expect(wrapper.find('[data-testid="model-backend-row-mb-1"]').text()).toContain('—')
+  })
+
   it('falls back to the raw visibility value or an em dash for unknown scopes', async () => {
     mockBackendsGet([
       backend('mb-1', { visibility: 'team' }),
@@ -905,14 +913,30 @@ describe('AdminModelBackendsView — pipeline references dialog', () => {
     expect(wrapper.find('[data-testid="admin-model-backends-pipelines-count-mb-1"]').text()).toBe('0')
   })
 
-  it('shows the count action on preview backends too', async () => {
-    mockBackendsGet([backend('preview-1', { pipeline_count: 3, tier: 'preview' })])
+  it('shows the count action and row menu on preview backends too', async () => {
+    mockGet.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/model-backends') return { data: { items: [backend('preview-1', { pipeline_count: 3, tier: 'preview' })] }, error: undefined }
+      if (url === '/api/v1/model-backends/{backend_id}/pipeline-references') {
+        return { data: { items: [{ pipeline_id: 'p-1', pipeline_name: 'Pipeline p-1', agent_id: null, agent_name: null, reference_type: 'direct_node' }], total: 1, page: 1, page_size: 20 }, error: undefined }
+      }
+      return { data: undefined, error: { detail: 'unrouted' } }
+    })
     const wrapper = mountView()
     await nextTick()
     await nextTick()
     const countButton = wrapper.find('[data-testid="admin-model-backends-pipelines-count-preview-1"]')
     expect(countButton.text()).toBe('3')
     expect(countButton.attributes('aria-label')).toBe('View pipelines using preview-1')
+
+    await countButton.trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="admin-model-backends-refs-table"]').text()).toContain('Pipeline p-1')
+    await wrapper.find('[data-testid="admin-model-backends-refs-close"]').trigger('click')
+    await nextTick()
+
+    await openRowMenu(wrapper, 'preview-1')
+    await chooseRowMenuItem(wrapper, 'Edit')
+    expect(wrapper.find('[data-testid="admin-model-backends-edit-name"]').exists()).toBe(true)
   })
 
   it('shows the empty message when the backend has no references', async () => {
@@ -1056,6 +1080,23 @@ describe('AdminModelBackendsView — pipeline references dialog', () => {
     resolvers['mb-2']()
     await nextTick()
     expect(wrapper.find('[data-testid="admin-model-backends-refs-table"]').text()).toContain('Pipeline p-mb-2')
+  })
+
+  it('closes and clears the dialog when the modal reports visibility false', async () => {
+    mockRefsGet(() => ({
+      data: { items: [refItem('p-1')], total: 1, page: 1, page_size: 20 },
+      error: undefined,
+    }))
+    const wrapper = mountView()
+    await nextTick()
+    await nextTick()
+    await openRefs(wrapper)
+    expect(wrapper.find('[data-testid="admin-model-backends-refs-table"]').exists()).toBe(true)
+
+    wrapper.findComponent(ModalDialogStub).vm.$emit('update:visible', false)
+    await nextTick()
+    expect(wrapper.find('[data-testid="admin-model-backends-refs-dialog"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-model-backends-refs-table"]').exists()).toBe(false)
   })
 
   it('closes the dialog, clears the loaded refs and refetches on reopen', async () => {

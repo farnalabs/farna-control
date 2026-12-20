@@ -406,7 +406,7 @@
         >
           <template #header>
             <div :id="`${refsDialogId}_header`" class="text-lg font-semibold">
-              {{ $t('views.AdminModelBackendsView.pipeline_references_for', { name: refsDialogBackend?.name ?? '' }) }}
+              {{ $t('views.AdminModelBackendsView.pipeline_references_for', { name: refsDialogName }) }}
             </div>
           </template>
           <div class="min-h-24">
@@ -424,7 +424,7 @@
             </div>
             <div v-else-if="refsState.data">
               <div
-                v-if="(refsState.data?.items.length ?? 0) === 0"
+                v-if="refsState.data.items.length === 0"
                 class="text-sm text-muted-foreground"
                 data-testid="admin-model-backends-refs-empty"
               >
@@ -441,7 +441,7 @@
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-border">
-                      <tr v-for="ref in refsState.data?.items ?? []" :key="`${ref.pipeline_id}-${ref.agent_id ?? 'direct'}`" class="hover:bg-muted/30">
+                      <tr v-for="ref in refsState.data.items" :key="`${ref.pipeline_id}-${ref.agent_id ?? 'direct'}`" class="hover:bg-muted/30">
                         <td class="table-cell font-medium">{{ ref.pipeline_name }}</td>
                         <td class="table-cell text-muted-foreground">{{ ref.agent_name || '\u2014' }}</td>
                         <td class="table-cell">
@@ -618,6 +618,7 @@ interface RefsPanelState {
 const refsState = reactive<RefsPanelState>({ loading: false, error: null, data: null })
 const refsDialogOpen = ref(false)
 const refsDialogBackend = ref<ModelBackendItem | null>(null)
+const refsDialogName = ref('')
 const refsDialogId = useId()
 const actionMenuForId = ref<string | null>(null)
 let refsRequestGeneration = 0
@@ -628,6 +629,7 @@ function pipelineCount(backend: ModelBackendItem): number {
 
 function openRefsDialog(backend: ModelBackendItem): void {
   refsDialogBackend.value = backend
+  refsDialogName.value = backend.name
   refsDialogOpen.value = true
   void fetchPipelineRefs(backend.id, 1)
 }
@@ -750,6 +752,7 @@ watch(refsDialogOpen, (open) => {
   if (!open) {
     refsRequestGeneration += 1
     refsDialogBackend.value = null
+    refsDialogName.value = ''
     refsState.loading = false
     refsState.error = null
     refsState.data = null
