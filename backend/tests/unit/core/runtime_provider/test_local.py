@@ -441,6 +441,12 @@ class TestExec:
         assert await local_mod._acquire_semaphore_or_abort(semaphore, None) is True
         semaphore.release()
 
+        # An unset abort event on a free semaphore acquires normally.
+        pending_abort = asyncio.Event()
+        assert await local_mod._acquire_semaphore_or_abort(semaphore, pending_abort) is True
+        assert semaphore.locked()
+        semaphore.release()
+
         pre_set_abort = asyncio.Event()
         pre_set_abort.set()
         assert await local_mod._acquire_semaphore_or_abort(semaphore, pre_set_abort) is False

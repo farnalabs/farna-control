@@ -169,27 +169,30 @@ async def _acquire_semaphore_or_abort(
         return True
     if abort_event.is_set():
         return False
-    acquire_task: asyncio.Task[bool] = asyncio.create_task(semaphore.acquire())
+    held = False
+
+    async def _acquire() -> None:
+        nonlocal held
+        await semaphore.acquire()
+        # Set only once a slot is actually held, so the unwind path can never
+        # release a slot this call did not obtain.
+        held = True
+
+    acquire_task: asyncio.Task[None] = asyncio.create_task(_acquire())
     abort_task: asyncio.Task[bool] = asyncio.create_task(abort_event.wait())
-    slot_held = False
     keep = False
     try:
-        done, _pending = await asyncio.wait(
+        await asyncio.wait(
             {acquire_task, abort_task},
             return_when=asyncio.FIRST_COMPLETED,
         )
-        if acquire_task in done and not acquire_task.cancelled() and acquire_task.exception() is None:
-            slot_held = bool(acquire_task.result())
-            keep = slot_held and not abort_event.is_set()
+        keep = held and not abort_event.is_set()
     finally:
         abort_task.cancel()
-        await asyncio.gather(abort_task, return_exceptions=True)
         if not acquire_task.done():
             acquire_task.cancel()
-        await asyncio.gather(acquire_task, return_exceptions=True)
-        if not slot_held and acquire_task.done() and not acquire_task.cancelled() and acquire_task.exception() is None:
-            slot_held = bool(acquire_task.result())
-        if slot_held and not keep:
+        await asyncio.gather(acquire_task, abort_task, return_exceptions=True)
+        if held and not keep:
             semaphore.release()
     return keep
 

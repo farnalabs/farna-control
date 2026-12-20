@@ -447,14 +447,13 @@ rather than containers.
     (0.2s DB poll, 0.2s `/proc` poll) the live dispatch-marker population reached
     2 and was never sampled above 2, and at most 2 real bundled-executor
     processes (`<install_root>/mxc/lxc-exec`) were seen overlapping; *asserted
-    from product records* exactly two runs were observed `pending` with
-    `error_code='org_capacity_limited'`, each parked run had `claim_count=2`
-    against `claim_count=1` for the directly admitted runs, and every run
-    recorded exactly one execution-attempt row (the completed one) - so no run
-    started while the cap was full; all four completed once each in their own
-    workspace, both profiles were used, and no marker leaked after terminal or
-    after the shipped reconciliation sweep cleared a seeded stale terminal
-    marker;
+    from product records* runs were observed `pending` with
+    `error_code='org_capacity_limited'`, every parked run had `claim_count >= 2`
+    and the parked set matched the re-claimed set, and every run recorded
+    exactly one execution-attempt row (the completed one) - so no run started
+    while the cap was full; all four completed once each in their own workspace,
+    both profiles were used, and no marker leaked after terminal or after the
+    shipped reconciliation sweep cleared a seeded stale terminal marker;
   - the capacity-parked runs completed after roughly 300s; the shipped
     `dispatcher_reconcile` cron owns re-dispatch and its per-row job gate waits
     for the denied attempt's finished SAQ job record to expire (`SAQ_RUN_TTL`
