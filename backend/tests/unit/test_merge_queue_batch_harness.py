@@ -9,8 +9,8 @@ validated batch through the single protected promotion module
 module pins the replacement behaviours against the REAL module and step text so
 a refactor cannot silently drop them:
 
-* a batch whose review decision or fresh independent approval is not APPROVED
-  is refused fail-closed (nothing merges);
+* an ineligible source PR (non-APPROVED review decision) is refused
+  fail-closed at authority transfer (nothing merges);
 * the required ``merge-gate/verified`` status is posted on the exact batch head
   BEFORE the protected merge call; and
 * a failed status post fails CLOSED before any merge.
@@ -61,26 +61,38 @@ def test_the_train_admits_a_batch_of_four_by_default() -> None:
         assert knob not in source, f"the removed multi-knob sizing is back ({knob})"
 
 
-def test_a_pr_that_fails_the_review_decision_recheck_blocks_promotion_fail_closed() -> None:
-    """A non-APPROVED batch review decision refuses promotion (nothing merges)."""
+def test_an_ineligible_source_pr_blocks_authority_transfer_and_promotion_fail_closed() -> None:
+    """A non-APPROVED source refuses authority transfer and promotion (nothing merges)."""
     run = _ghmerge_run()
     assert ".github/scripts/batch_promotion.py promote" in run, "the ghmerge step no longer invokes the protected promotion module"
+    promotion = PROMOTION.read_text(encoding="utf-8")
+    transfer = _promotion_function_source("transfer_authority", "def _record_late_events(")
+    transfer_gate = _promotion_function_source("_transfer_for_head", "def _handle_late_events(")
     promote = _promotion_function_source("promote_batch", "def _add_state_args(")
-    approval = _promotion_function_source("evaluate_independent_approval", "def _dedupe(")
-    assert "reviewDecision is" in approval, "the independent approval gate no longer rejects a non-APPROVED review decision"
-    assert "not APPROVED" in approval, "the non-APPROVED refusal reason is no longer named"
-    assert "fresh independent approval gate failed" in promote, "promote no longer fails closed when the approval gate rejects"
-    assert "raise PromotionBlockedError" in promote, "a rejected approval no longer aborts promotion"
+    eligibility = _promotion_function_source("source_eligibility_problems", "def required_check_problems(")
+    observation = _promotion_function_source("_source_observation_problems", "def source_eligibility_problems(")
+    trusted = _promotion_function_source("_trusted_approver_problems", "def _source_observation_problems(")
+    assert 'review_decision != "APPROVED"' in observation, "source eligibility no longer rejects a non-APPROVED review decision"
+    assert "has no APPROVED review from a trusted repository approver" in trusted, "the trusted source-approval requirement is no longer named"
+    assert "_source_observation_problems(" in eligibility, "source eligibility no longer checks every source observation"
+    assert "source_eligibility_problems(" in transfer, "transfer_authority no longer re-checks source eligibility before recording the transfer"
+    assert "source eligibility re-check failed before authority transfer" in transfer, "an ineligible source no longer refuses authority transfer"
+    assert "_transfer_for_head(" in promote, "promotion no longer requires the recorded authority transfer"
+    assert "has no recorded authority transfer" in transfer_gate, "the authority transfer gate is no longer fail-closed"
+    assert "raise PromotionBlockedError" in promote, "a rejected precondition no longer aborts promotion"
+    assert "def evaluate_independent_approval(" not in promotion, "promotion grew back a batch-head review gate that no workflow can produce"
 
 
 def test_the_merge_gate_status_is_posted_before_the_merge() -> None:
     """The required landing status is posted on the batch head before the merge."""
     module = PROMOTION.read_text(encoding="utf-8")
     promote = _promotion_function_source("promote_batch", "def _add_state_args(")
+    merge_helper = _promotion_function_source("_merge_after_gate", "def _landed_batch_result(")
     status_call = '_post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success"'
     status_post = promote.index(status_call)
-    merge = promote.index("execute_merge(repo=repo")
+    merge = promote.index("_merge_after_gate(")
     assert status_post < merge, "merge-gate/verified is no longer posted before the merge"
+    assert "execute_merge(repo=repo" in merge_helper, "the guarded merge helper no longer runs the protected merge"
     assert "merge-gate/verified" in module, "the status context is no longer merge-gate/verified"
     assert "repos/{repo}/statuses/{sha}" in module, "the status is no longer posted on the exact head SHA"
 
@@ -90,10 +102,12 @@ def test_a_failed_merge_gate_status_post_fails_closed_before_merging() -> None:
     module = PROMOTION.read_text(encoding="utf-8")
     status_helper = _promotion_function_source("_post_commit_status", "def execute_merge(")
     promote = _promotion_function_source("promote_batch", "def _add_state_args(")
+    merge_helper = _promotion_function_source("_merge_after_gate", "def _landed_batch_result(")
     assert "def _post_commit_status(" in module
     assert "_gh(" in status_helper, "the status post no longer goes through the fail-closed gh runner"
     assert "BatchPromotionError" in module, "a failed status post no longer raises fail-closed"
     status_call = promote.index('_post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success"')
-    merge = promote.index("execute_merge(repo=repo")
+    merge = promote.index("_merge_after_gate(")
     assert status_call < merge, "the merge runs even when the status post is not ordered before it"
-    assert "Merge queue refused promotion" in module, "a post-gate failure does not clear the gate fail-closed"
+    assert "execute_merge(repo=repo" in merge_helper
+    assert "Merge queue refused promotion" in merge_helper, "a post-gate failure or failed merge does not clear the gate fail-closed"

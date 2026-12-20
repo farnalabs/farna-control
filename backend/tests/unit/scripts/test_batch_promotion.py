@@ -5,10 +5,11 @@ Covers the single protected batch promotion with final authority transfer:
 * authority transfer re-checks every source PR's eligibility (approved, head
   unchanged at the pinned reviewed commit, open, freeze state) and records an
   explicit durable transfer bound to the combined batch head;
-* a fresh independent approval must bind the exact combined batch head, with a
-  reviewer distinct from source, repair and batch authors;
-* both required checks (merge-gate/verified, Prove the fix marker), strict
-  up-to-date main and mergeability must pass before landing;
+* the reserved batch PR is machine-authored and isolated from ordinary review
+  and Prove-the-fix automation, so promotion needs neither a batch-head review
+  nor a ``Prove the fix marker`` run;
+* the required ``merge-gate/verified`` check, strict up-to-date main and
+  mergeability must pass before landing;
 * the single merge call carries the expected batch-head SHA precondition and
   never uses an administrator bypass;
 * late source changes after authority transfer are recorded and alerted but do
@@ -186,12 +187,8 @@ class FakeGh:
             }
         )
 
-    def add_required_checks(self, sha: str, *, prove: str = "SUCCESS", merge_gate: str | None = None) -> None:
-        runs = [{"name": "Prove the fix marker", "status": "COMPLETED", "conclusion": prove, "head_sha": sha, "id": 1, "started_at": "2026-12-19T12:20:00Z"}]
-        self.check_runs[sha] = runs
-        self.statuses[sha] = []
-        if merge_gate is not None:
-            self.statuses[sha].append({"context": "merge-gate/verified", "state": merge_gate, "created_at": "2026-12-19T12:25:00Z"})
+    def set_merge_gate_status(self, sha: str, state: str, *, created_at: str = "2026-12-19T12:25:00Z") -> None:
+        self.statuses.setdefault(sha, []).append({"context": "merge-gate/verified", "state": state, "created_at": created_at})
 
     def __call__(self, *args: str, **kwargs: Any) -> str:
         self.calls.append(tuple(args))
@@ -201,7 +198,7 @@ class FakeGh:
             json_index = args.index("--json")
             fields = args[json_index + 1]
             if fields == "reviewDecision":
-                return json.dumps({"reviewDecision": self.review_decisions.get(number, "APPROVED")})
+                return json.dumps({"reviewDecision": self.review_decisions.get(number, "")})
             if fields == "mergeable,mergeStateStatus":
                 data = self.mergeability.get(number, {"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"})
                 return json.dumps(data)
@@ -275,15 +272,15 @@ class FakeGh:
 
 def _default_fake(*, head: str = BATCH_HEAD) -> FakeGh:
     fake = FakeGh()
+    # Real reserved-batch lifecycle: machine-authored PR, no reviews, no
+    # Prove-the-fix check run (GITHUB_TOKEN creation triggers no pull_request
+    # workflows and pr-review/prove-the-fix skip reserved batch PRs).
     fake.add_pull(BATCH_PR, head_sha=head)
-    fake.add_review(BATCH_PR, reviewer="farna-reviewbot", commit_id=head)
     fake.add_pull(101, author_login="author-one", head_ref="feature/one", head_sha=S1)
     fake.add_pull(102, author_login="author-two", head_ref="feature/two", head_sha=S2)
     for number, sha in ((101, S1), (102, S2)):
         fake.add_review(number, reviewer="farna-reviewbot", commit_id=sha, submitted_at="2026-12-18T10:00:00Z")
         fake.review_decisions[number] = "APPROVED"
-    fake.review_decisions[BATCH_PR] = "APPROVED"
-    fake.add_required_checks(head)
     fake.files[BATCH_PR] = [{"filename": "docs/readme.md"}]
     fake.mergeability[BATCH_PR] = {"mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}
     return fake
@@ -358,22 +355,21 @@ def _setup_transferred(
 # --- pure decision helpers ---------------------------------------------------
 
 
-def test_required_check_problems_require_both_named_checks() -> None:
-    assert not batch_promotion.required_check_problems({"merge-gate/verified": "success", "Prove the fix marker": "success"})
-    missing_prove = batch_promotion.required_check_problems({"merge-gate/verified": "success"})
-    assert any("Prove the fix marker" in problem for problem in missing_prove)
-    missing_gate = batch_promotion.required_check_problems({"Prove the fix marker": "success"})
+def test_required_check_problems_only_require_merge_gate() -> None:
+    assert not batch_promotion.required_check_problems({"merge-gate/verified": "success"})
+    assert not batch_promotion.required_check_problems({"merge-gate/verified": "success", "Prove the fix marker": "failure"})
+    missing_gate = batch_promotion.required_check_problems({})
     assert any("merge-gate/verified" in problem for problem in missing_gate)
-    failing = batch_promotion.required_check_problems({"merge-gate/verified": "success", "Prove the fix marker": "failure"})
+    failing = batch_promotion.required_check_problems({"merge-gate/verified": "failure"})
     assert any("failure" in problem for problem in failing)
 
 
-def test_pre_gate_check_problems_require_prove_before_posting_gate() -> None:
-    assert not batch_promotion.pre_gate_check_problems({"Prove the fix marker": "success"})
-    assert not batch_promotion.pre_gate_check_problems({"Prove the fix marker": "success", "merge-gate/verified": "success"})
-    pending_gate = batch_promotion.pre_gate_check_problems({"Prove the fix marker": "success", "merge-gate/verified": "pending"})
-    assert pending_gate
-    assert batch_promotion.pre_gate_check_problems({})
+def test_pre_gate_check_problems_only_rejects_existing_nonpassing_gate() -> None:
+    assert not batch_promotion.pre_gate_check_problems({})
+    assert not batch_promotion.pre_gate_check_problems({"Prove the fix marker": "failure"})
+    assert not batch_promotion.pre_gate_check_problems({"merge-gate/verified": "success"})
+    assert batch_promotion.pre_gate_check_problems({"merge-gate/verified": "pending"})
+    assert batch_promotion.pre_gate_check_problems({"merge-gate/verified": "failure"})
 
 
 def test_validate_up_to_date_main_requires_the_exact_recorded_base() -> None:
@@ -390,89 +386,6 @@ def test_build_merge_command_binds_expected_head_and_has_no_bypass() -> None:
     assert command[command.index("--match-head-commit") + 1] == BATCH_HEAD
     assert str(BATCH_PR) in command
     assert not any("admin" in token.lower() for token in command)
-
-
-def test_evaluate_independent_approval_requires_the_exact_combined_commit() -> None:
-    stale = batch_promotion.evaluate_independent_approval(
-        batch_head=BATCH_HEAD,
-        reviews=[
-            {
-                "reviewer": "farna-reviewbot",
-                "state": "APPROVED",
-                "commit_id": OUTDATED_HEAD,
-                "submitted_at": "2026-12-19T12:30:00Z",
-            }
-        ],
-        review_decision="APPROVED",
-        batch_author="github-actions[bot]",
-        source_authors=["author-one", "author-two"],
-        repair_authors=[],
-    )
-    assert stale["ok"] is False
-    assert any("not the combined batch head" in problem for problem in stale["problems"])
-    fresh = batch_promotion.evaluate_independent_approval(
-        batch_head=BATCH_HEAD,
-        reviews=[
-            {
-                "reviewer": "farna-reviewbot",
-                "state": "APPROVED",
-                "commit_id": BATCH_HEAD,
-                "submitted_at": "2026-12-19T12:30:00Z",
-            }
-        ],
-        review_decision="APPROVED",
-        batch_author="github-actions[bot]",
-        source_authors=["author-one", "author-two"],
-        repair_authors=[],
-    )
-    assert fresh["ok"] is True
-    assert fresh["approver"] == "farna-reviewbot"
-
-
-@pytest.mark.parametrize("forbidden_reviewer", ["author-one", "repair-bot", "github-actions[bot]"])
-def test_evaluate_independent_approval_rejects_non_independent_reviewers(forbidden_reviewer: str) -> None:
-    result = batch_promotion.evaluate_independent_approval(
-        batch_head=BATCH_HEAD,
-        reviews=[
-            {
-                "reviewer": forbidden_reviewer,
-                "state": "APPROVED",
-                "commit_id": BATCH_HEAD,
-                "submitted_at": "2026-12-19T12:30:00Z",
-            }
-        ],
-        review_decision="APPROVED",
-        batch_author="github-actions[bot]",
-        source_authors=["author-one", "author-two"],
-        repair_authors=["repair-bot"],
-    )
-    assert result["ok"] is False
-    assert any("not independent" in problem for problem in result["problems"])
-
-
-def test_evaluate_independent_approval_respects_later_changes_requested() -> None:
-    result = batch_promotion.evaluate_independent_approval(
-        batch_head=BATCH_HEAD,
-        reviews=[
-            {
-                "reviewer": "farna-reviewbot",
-                "state": "APPROVED",
-                "commit_id": BATCH_HEAD,
-                "submitted_at": "2026-12-19T12:30:00Z",
-            },
-            {
-                "reviewer": "farna-reviewbot",
-                "state": "CHANGES_REQUESTED",
-                "commit_id": BATCH_HEAD,
-                "submitted_at": "2026-12-19T12:35:00Z",
-            },
-        ],
-        review_decision="CHANGES_REQUESTED",
-        batch_author="github-actions[bot]",
-        source_authors=["author-one"],
-        repair_authors=[],
-    )
-    assert result["ok"] is False
 
 
 def test_source_eligibility_checks_every_precondition() -> None:
@@ -667,46 +580,25 @@ def test_promote_requires_authority_transfer(tmp_path: Path, monkeypatch: pytest
     assert not fake.merge_calls
 
 
-def test_promote_blocks_stale_approval_and_non_independent_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_promote_succeeds_with_real_batch_lifecycle_without_batch_review_or_prove_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, fake, _main = _setup_transferred(tmp_path, monkeypatch)
-    fake.reviews[BATCH_PR] = [
-        {
-            "user": {"login": "farna-reviewbot"},
-            "state": "APPROVED",
-            "commit_id": OUTDATED_HEAD,
-            "submitted_at": "2026-12-19T12:30:00Z",
-        }
-    ]
-    with pytest.raises(batch_promotion.PromotionBlockedError) as stale_exc:
-        _promote(tmp_path, repo)
-    assert "fresh independent approval gate failed" in str(stale_exc.value)
-    assert not fake.merge_calls
-    fake.reviews[BATCH_PR] = [
-        {
-            "user": {"login": "author-one"},
-            "state": "APPROVED",
-            "commit_id": fake.pulls[BATCH_PR]["head_sha"],
-            "submitted_at": "2026-12-19T12:30:00Z",
-        }
-    ]
-    with pytest.raises(batch_promotion.PromotionBlockedError) as independent_exc:
-        _promote(tmp_path, repo)
-    assert "not independent" in str(independent_exc.value)
-    assert not fake.merge_calls
+    head = fake.pulls[BATCH_PR]["head_sha"]
+    assert fake.reviews.get(BATCH_PR, []) == []
+    assert fake.review_decisions.get(BATCH_PR, "") == ""
+    assert fake.check_runs.get(head, []) == []
+    result = _promote(tmp_path, repo)
+    assert result["landing_commit"] == LANDING
+    assert result["approver"] is None
+    assert len(fake.merge_calls) == 1
 
 
-def test_promote_blocks_when_required_checks_missing_or_failing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_promote_blocks_when_existing_merge_gate_failed_before_post(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, fake, _main = _setup_transferred(tmp_path, monkeypatch)
-    fake.add_required_checks(fake.pulls[BATCH_PR]["head_sha"], prove="FAILURE")
+    fake.set_merge_gate_status(fake.pulls[BATCH_PR]["head_sha"], "failure")
     with pytest.raises(batch_promotion.PromotionBlockedError) as excinfo:
         _promote(tmp_path, repo)
-    assert "required checks gate failed" in str(excinfo.value)
+    assert "required checks gate failed before merge-gate post" in str(excinfo.value)
     assert not fake.status_posts
-    assert not fake.merge_calls
-    fake.check_runs[fake.pulls[BATCH_PR]["head_sha"]] = []
-    with pytest.raises(batch_promotion.PromotionBlockedError) as missing_exc:
-        _promote(tmp_path, repo)
-    assert "missing" in str(missing_exc.value)
     assert not fake.merge_calls
 
 
@@ -749,7 +641,7 @@ def test_promote_merges_once_with_expected_head_precondition(tmp_path: Path, mon
     assert result["batch_pr_number"] == BATCH_PR
     assert result["batch_head"] == fake.pulls[BATCH_PR]["head_sha"]
     assert result["landing_commit"] == LANDING
-    assert result["approver"] == "farna-reviewbot"
+    assert result["approver"] is None
     assert len(fake.merge_calls) == 1
     command = fake.merge_calls[0]
     assert command[:2] == ("pr", "merge")
@@ -760,7 +652,7 @@ def test_promote_merges_once_with_expected_head_precondition(tmp_path: Path, mon
     assert any(post["context"] == "merge-gate/verified" and post["state"] == "success" and post["sha"] == fake.pulls[BATCH_PR]["head_sha"] for post in fake.status_posts)
     manifest, _ref = batch_state.fetch_state_from_git(repo, remote="origin", branch="merge-train-state")
     batch = manifest["batches"][BATCH_ID]
-    assert batch["approval"] == {"batch_head": fake.pulls[BATCH_PR]["head_sha"], "approver": "farna-reviewbot"}
+    assert batch["approval"] is None
     assert batch["status"] == batch_state.BATCH_ACTIVE
     main_holder["sha"] = LANDING
 
@@ -770,7 +662,7 @@ def test_promote_is_idempotent_after_landing_without_a_second_merge(tmp_path: Pa
     _promote(tmp_path, repo)
     state_path, _ref = _state_paths(tmp_path)
     manifest = batch_state.load_manifest(state_path)
-    batch_state.record_landing(manifest, BATCH_ID, landing_commit=LANDING)
+    batch_state.record_landing(manifest, BATCH_ID, landing_commit=LANDING, approver="merge-queue")
     batch_state.save_manifest(state_path, manifest)
     repeat = _promote(tmp_path, repo)
     assert repeat["already_landed"] is True
@@ -813,6 +705,10 @@ def test_promote_non_transient_merge_refusal_does_not_retry(tmp_path: Path, monk
         _promote(tmp_path, repo)
     assert "batch merge refused after 1 attempt(s)" in str(excinfo.value)
     assert len(fake.merge_calls) == 1
+    assert [(post["state"], post["context"]) for post in fake.status_posts] == [
+        ("success", "merge-gate/verified"),
+        ("failure", "merge-gate/verified"),
+    ]
 
 
 def test_execute_merge_retries_only_transient_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -879,13 +775,13 @@ def test_late_source_change_after_transfer_is_recorded_and_does_not_veto_landing
     batch = manifest["batches"][BATCH_ID]
     assert batch["batch_head"] == head
     assert batch["authority_transfer"]["batch_head"] == head
-    assert batch["approval"]["batch_head"] == head
+    assert batch["approval"] is None
     assert batch["late_events"] == result["late_events"]
     # The workflow records landing after the tree proof; a late source change
     # must not prevent or alter that landing record.
     state_path, _ref_path = _state_paths(tmp_path)
     local = batch_state.load_manifest(state_path)
-    batch_state.record_landing(local, BATCH_ID, landing_commit=LANDING)
+    batch_state.record_landing(local, BATCH_ID, landing_commit=LANDING, approver="merge-queue")
     batch_state.save_manifest(state_path, local)
     landed = batch_state.load_manifest(state_path)["batches"][BATCH_ID]
     assert landed["status"] == batch_state.BATCH_LANDED
@@ -1007,21 +903,3 @@ def test_promote_fails_closed_when_batch_branch_head_moved(tmp_path: Path, monke
         _promote(tmp_path, repo)
     assert "outdated batch branch head" in str(excinfo.value)
     assert not fake.merge_calls
-
-
-def test_repair_commit_authors_are_collected_for_independence() -> None:
-    fake = FakeGh()
-    sha = "a" * 40
-    fake.commit_authors[sha] = {
-        "author": {"login": "repair-agent"},
-        "committer": {"login": "merge-bot"},
-        "commit": {"author": {"name": "Repair", "email": "repair@example.com"}},
-    }
-    original_gh = batch_promotion._gh
-    try:
-        batch_promotion._gh = fake  # type: ignore[assignment]
-        authors = batch_promotion._repair_commit_authors(REPO, sha)
-    finally:
-        batch_promotion._gh = original_gh
-    assert "repair-agent" in authors
-    assert "merge-bot" in authors

@@ -109,15 +109,14 @@ def test_exactly_one_merge_path_across_workflows_and_scripts() -> None:
     assert "batch_promotion" not in BATCH_STATE.read_text(encoding="utf-8")
 
 
-def test_promotion_module_requires_transfer_independent_approval_and_both_checks() -> None:
+def test_promotion_module_requires_transfer_check_and_merge_gate_only() -> None:
     source = PROMOTION.read_text(encoding="utf-8")
     for fragment in (
         'MERGE_GATE_CONTEXT = "merge-gate/verified"',
-        'PROVE_FIX_CHECK_NAME = "Prove the fix marker"',
-        "REQUIRED_CHECKS: tuple[str, ...] = (MERGE_GATE_CONTEXT, PROVE_FIX_CHECK_NAME)",
-        "def evaluate_independent_approval(",
+        "REQUIRED_CHECKS: tuple[str, ...] = (MERGE_GATE_CONTEXT,)",
         "def source_eligibility_problems(",
         "def required_check_problems(",
+        "def pre_gate_check_problems(",
         "def validate_up_to_date_main(",
         "def audit_late_events(",
         "batch_state.record_authority_transfer(",
@@ -126,6 +125,72 @@ def test_promotion_module_requires_transfer_independent_approval_and_both_checks
         "failing closed",
     ):
         assert fragment in source, f"batch_promotion.py is missing {fragment!r}"
+    assert "PROVE_FIX_CHECK_NAME" not in source
+    assert "evaluate_independent_approval" not in source
+
+
+def test_reserved_batch_pr_isolation_matches_promotion_gates() -> None:
+    merge_queue = _load(MERGE_QUEUE)
+    build_steps = {step.get("id"): step for step in _steps(merge_queue["jobs"]["build"]) if step.get("id")}
+    ensure_pr = build_steps["batch_pr"]
+    assert (ensure_pr.get("env") or {}).get("GH_TOKEN") == "${{ github.token }}", "batch PR creation no longer uses the workflow GITHUB_TOKEN identity"
+
+    pr_review = _load(WORKFLOWS / "pr-review.yml")
+    review_jobs = pr_review.get("jobs") or {}
+    review_steps = [step for job in review_jobs.values() if isinstance(job, dict) for step in _steps(job)]
+    guard = next(step for step in review_steps if step.get("name") == "Skip reserved merge-train batch PRs (FAR-3471)")
+    assert guard.get("id") == "batch-pr-guard"
+    webhook = next(step for step in review_steps if step.get("id") == "webhook")
+    assert "steps.batch-pr-guard.outputs.reserved != 'true'" in str(webhook.get("if") or "")
+
+    prove = _load(WORKFLOWS / "prove-the-fix.yml")
+    triggers = prove.get("on", prove.get(True))
+    assert isinstance(triggers, dict)
+    assert set(triggers) == {"pull_request"}, "prove-the-fix.yml grew a trigger that could run on a reserved batch PR"
+    assert "pull_request" in set(triggers)
+
+    batch_pr_source = BATCH_PR.read_text(encoding="utf-8")
+    assert "Proves:" not in batch_pr_source
+    assert "closing_keyword_problem" in batch_pr_source
+    assert "repos/{repo}/pulls" in batch_pr_source
+
+
+def test_merge_queue_closes_landed_source_prs_and_cleans_branches_after_promotion() -> None:
+    workflow = _load(MERGE_QUEUE)
+    merge = workflow["jobs"]["merge"]
+    promote_index = _step_index(merge, "Promote the validated batch via protected batch promotion")
+    cleanup_index = _step_index(merge, "Close landed source PRs and clean up their branches")
+    assert promote_index < cleanup_index
+    step = _steps(merge)[cleanup_index]
+    run = str(step.get("run") or "")
+    condition = str(step.get("if") or "")
+    assert ".github/scripts/batch_source_cleanup.py" in run
+    for gate in (
+        "steps.ghmerge.outputs.gh_merged_pr_nums != ''",
+        "steps.ghmerge.outputs.batch_pr_number != ''",
+        "steps.ghmerge.outputs.landing_commit != ''",
+    ):
+        assert gate in condition
+    for value in (
+        '--batch-pr "${{ steps.ghmerge.outputs.batch_pr_number }}"',
+        '--landing-commit "${{ steps.ghmerge.outputs.landing_commit }}"',
+        '--source-prs "${{ steps.ghmerge.outputs.gh_merged_pr_nums }}"',
+    ):
+        assert value in run
+    assert (step.get("env") or {}).get("GH_TOKEN") == "${{ github.token }}"
+
+    script = (SCRIPTS / "batch_source_cleanup.py").read_text(encoding="utf-8")
+    for fragment in (
+        "def cleanup_landed_sources(",
+        'f"repos/{repo}/pulls/{number}"',
+        '"-f", "state=closed"',
+        'f"repos/{repo}/issues/{number}/comments"',
+        'f"repos/{repo}/git/refs/heads/{branch}"',
+        "base of an open stacked PR",
+        "head of another open PR",
+        "if branch not in remote_branches:",
+    ):
+        assert fragment in script, f"batch_source_cleanup.py is missing {fragment!r}"
 
 
 def test_durable_state_has_authority_transfer_and_late_event_transitions() -> None:

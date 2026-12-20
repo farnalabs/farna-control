@@ -185,7 +185,6 @@ def test_batch_state_module_is_stdlib_only_and_bounds_sources() -> None:
     for wired in ("def _cmd_fetch", "def _cmd_reconcile", "def _cmd_reserve", "def _cmd_record_build", "def _cmd_record_landing", "def _cmd_abort"):
         assert wired in source
     for wired_helper in (
-        "def record_approval(",
         "def register_artefact(",
         "def abandon_artefact(",
         "def record_authority_transfer(",
@@ -197,7 +196,6 @@ def test_batch_state_module_is_stdlib_only_and_bounds_sources() -> None:
     promotion_source = (scripts / "batch_promotion.py").read_text(encoding="utf-8")
     assert "batch_state.register_artefact(" in batch_pr_source
     assert "batch_state.abandon_artefact(" in batch_pr_source
-    assert "batch_state.record_approval(" in promotion_source
     assert "batch_state.record_authority_transfer(" in promotion_source
     assert "batch_state.record_late_events(" in promotion_source
 

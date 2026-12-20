@@ -18,6 +18,7 @@ recovery and the admission/eligibility exclusion integration:
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import json
 import subprocess
@@ -597,7 +598,7 @@ _VALID_BATCH = {
 
 
 def _valid_manifest() -> dict[str, Any]:
-    return {"schema_version": 1, "revision": 0, "batches": {"batch-1": dict(_VALID_BATCH)}, "artefacts": {}}
+    return {"schema_version": 1, "revision": 0, "batches": {"batch-1": copy.deepcopy(_VALID_BATCH)}, "artefacts": {}}
 
 
 def _mutations() -> list[tuple[str, Callable[[dict[str, Any]], None]]]:
@@ -740,6 +741,48 @@ def test_malformed_text_variants_fail_closed(tmp_path: Path) -> None:
         path.write_text(text, encoding="utf-8")
         with pytest.raises(batch_state.ManifestInvalidError):
             batch_state.load_manifest(path)
+
+
+def test_legacy_manifest_without_artefacts_map_validates_and_defaults_empty() -> None:
+    legacy = _valid_manifest()
+    del legacy["artefacts"]
+    validated = batch_state.validate_manifest(legacy)
+    assert validated["artefacts"] == {}
+    assert "artefacts" in validated
+    parsed = batch_state.parse_manifest_text(json.dumps(legacy))
+    assert parsed == validated
+    serialised = json.loads(batch_state.serialize_manifest(legacy))
+    assert serialised["artefacts"] == {}
+    assert batch_state.exclusion_reason(legacy, number=101, head_sha=S1) is not None
+
+
+def test_real_merge_train_state_legacy_shape_validates_without_artefacts(tmp_path: Path) -> None:
+    live_legacy = {
+        "schema_version": 1,
+        "revision": 4,
+        "batches": {
+            "merge-train-50557148369": {
+                "approval": None,
+                "base_sha": BASE,
+                "batch_head": BATCH_HEAD,
+                "batch_id": "merge-train-50557148369",
+                "created_revision": 1,
+                "landing_commit": None,
+                "reason": "train did not land a verified batch",
+                "sources": [
+                    {"head_sha": S1, "number": 101, "squash_commit": None, "state": "released"},
+                ],
+                "status": "aborted",
+                "validation_attempts": [{"attempt_key": "run-1-attempt-1", "head_sha": BATCH_HEAD, "outcome": "started"}],
+            }
+        },
+    }
+    path = tmp_path / "batch_state.json"
+    path.write_text(json.dumps(live_legacy), encoding="utf-8")
+    loaded = batch_state.load_manifest(path)
+    assert loaded["artefacts"] == {}
+    assert loaded["revision"] == 4
+    assert loaded["batches"]["merge-train-50557148369"]["status"] == "aborted"
 
 
 def test_oversized_manifest_and_missing_state_fail_closed(tmp_path: Path) -> None:

@@ -667,7 +667,7 @@ def test_merge_queue_required_verdict_gates_every_landing_path() -> None:
 
     FAR-3472: the single landing path calls ``batch_promotion.py promote``; the
     module posts ``merge-gate/verified`` on the exact combined batch head only
-    after the fresh independent approval and required checks pass and
+    after the recorded authority transfer and required checks pass and
     immediately before the one protected merge call (which carries the expected
     batch-head SHA precondition and no bypass flag). The merge job grants
     ``statuses: write`` so the verdict can be posted.
@@ -683,11 +683,13 @@ def test_merge_queue_required_verdict_gates_every_landing_path() -> None:
     jobs = workflow.get("jobs") or {}
     module = _promotion_source()
     promote = _promotion_function_source("promote_batch", "def _add_state_args(")
+    transfer_helper = _promotion_function_source("_transfer_for_head", "def _handle_late_events(")
     status_call = '_post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success"'
+    merge_helper = _promotion_function_source("_merge_after_gate", "def _landed_batch_result(")
     merge_call = "execute_merge(repo=repo"
     status_index = promote.find(status_call)
-    merge_index = promote.find(merge_call)
-    approval_index = promote.find("evaluate_independent_approval(")
+    merge_index = promote.find("_merge_after_gate(")
+    transfer_index = promote.find("_transfer_for_head(")
     head_index = promote.find("_verify_batch_pr(")
     violations: list[str] = []
     for job_id, step_name, step in landing:
@@ -707,14 +709,18 @@ def test_merge_queue_required_verdict_gates_every_landing_path() -> None:
         violations.append("  batch_promotion.py: promote has no protected merge call")
     if status_index != -1 and merge_index != -1 and status_index > merge_index:
         violations.append("  batch_promotion.py: merge-gate/verified is posted after the merge call - the status must gate the merge")
-    if approval_index == -1 or (status_index != -1 and approval_index > status_index):
-        violations.append("  batch_promotion.py: merge-gate/verified is posted before the independent approval gate")
+    if transfer_index == -1 or (status_index != -1 and transfer_index > status_index):
+        violations.append("  batch_promotion.py: merge-gate/verified is posted before the authority transfer gate")
+    if 'transfer.get("batch_head") != batch_head' not in transfer_helper:
+        violations.append("  batch_promotion.py: the authority transfer helper no longer binds the combined batch head")
     if head_index == -1 or (status_index != -1 and head_index > status_index):
         violations.append("  batch_promotion.py: merge-gate/verified is posted before the batch-head verification")
     if "repos/{repo}/statuses/{sha}" not in module:
         violations.append("  batch_promotion.py: merge-gate/verified is not posted through the exact-SHA status endpoint")
+    if merge_call not in merge_helper:
+        violations.append("  batch_promotion.py: the guarded merge helper has no protected merge call")
     if "Merge queue refused promotion" not in module:
-        violations.append("  batch_promotion.py: a failed post-gate check does not clear the gate fail-closed")
+        violations.append("  batch_promotion.py: a failed post-gate check or merge does not clear the gate fail-closed")
     if "--match-head-commit" not in module:
         violations.append("  batch_promotion.py: the merge call carries no expected-head SHA precondition")
     if "--admin" in module:
@@ -1005,17 +1011,24 @@ def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> Non
     """
     promote = _promotion_function_source("promote_batch", "def _add_state_args(")
     poller = _promotion_function_source("_observe_mergeability", "def _post_commit_status(")
+    post_gates = _promotion_function_source("_verify_post_merge_gates", "def _merge_after_gate(")
+    merge_helper = _promotion_function_source("_merge_after_gate", "def _landed_batch_result(")
     status_index = promote.find('_post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success"')
-    poll_index = promote.find("_observe_mergeability(repo, batch_pr)")
-    merge_index = promote.find("execute_merge(repo=repo")
+    merge_helper_index = promote.find("_merge_after_gate(")
+    poll_index = merge_helper.find("_verify_post_merge_gates(")
+    merge_index = merge_helper.find("execute_merge(repo=repo")
     violations: list[str] = []
     if status_index == -1:
         violations.append("  batch_promotion.py/promote: does not post merge-gate/verified on the exact batch head")
-    if poll_index == -1:
+    if merge_helper_index == -1:
+        violations.append("  batch_promotion.py/promote: has no guarded merge call")
+    if "_observe_mergeability(repo, batch_pr)" not in post_gates:
         violations.append("  batch_promotion.py/promote: does not poll mergeability before the merge")
     if merge_index == -1:
         violations.append("  batch_promotion.py/promote: has no protected merge call")
-    if status_index != -1 and poll_index != -1 and merge_index != -1 and not status_index < poll_index < merge_index:
+    if status_index != -1 and merge_helper_index != -1 and not status_index < merge_helper_index:
+        violations.append("  batch_promotion.py/promote: the mergeability poll does not sit between the merge-gate/verified post and the merge call")
+    if poll_index == -1 or merge_index == -1 or not poll_index < merge_index:
         violations.append("  batch_promotion.py/promote: the mergeability poll does not sit between the merge-gate/verified post and the merge call")
     if "A mergeability poll" in poller or "for attempt in range(1, MERGEABILITY_POLL_ATTEMPTS + 1)" not in poller:
         violations.append("  batch_promotion.py/_observe_mergeability: not a bounded retry loop")
@@ -1025,9 +1038,9 @@ def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> Non
         violations.append("  batch_promotion.py/_observe_mergeability: has no back-off sleep between attempts")
     if "def _mergeability_conflicting(" not in _promotion_source() or "def _mergeability_acceptable(" not in _promotion_source():
         violations.append("  batch_promotion.py: missing mergeability classification helpers")
-    if "has a merge conflict" not in promote or "mergeability is uncertain" not in promote:
+    if "has a merge conflict" not in post_gates or "mergeability is uncertain" not in post_gates:
         violations.append("  batch_promotion.py/promote: does not fail closed on a conflict or uncertain mergeability")
-    if "failing closed" not in promote:
+    if "failing closed" not in post_gates:
         violations.append("  batch_promotion.py/promote: uncertain mergeability does not fail closed")
     assert not violations, "merge-queue.yml can fail to handle the asynchronous mergeability window safely (FAR-2943/FAR-3472):\n" + "\n".join(violations)
 

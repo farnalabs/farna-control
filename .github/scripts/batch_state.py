@@ -19,6 +19,10 @@ The manifest is strict JSON:
       "artefacts": { "<pr_number>": { ...batch-artefact record... } }
     }
 
+The top-level ``artefacts`` map was added with the batch-PR lifecycle and is
+optional on read: a manifest written before it existed validates with an empty
+map and is normalised to carry ``"artefacts": {}`` on the next write.
+
 A batch record holds the base main SHA, 1..8 admitted source revisions pinned
 to their reviewed commit SHAs (``head_sha``), each source's squash commit, the
 combined batch head, bounded validation attempts, the approval binding the
@@ -151,6 +155,10 @@ _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 _REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 MANIFEST_KEYS = frozenset({"schema_version", "revision", "batches", "artefacts"})
+#: Additive top-level manifest key (FAR-3471). A legacy schema_version 1
+#: manifest written before the batch-PR lifecycle has no ``artefacts`` map and
+#: validates as if it were empty.
+MANIFEST_OPTIONAL_KEYS = frozenset({"artefacts"})
 BATCH_KEYS = frozenset(
     {
         "batch_id",
@@ -211,7 +219,7 @@ def _require_exact_keys(
 ) -> None:
     actual = set(obj.keys())
     allowed = expected | optional
-    if actual < expected or actual > allowed:
+    if not expected <= actual or not actual <= allowed:
         missing = sorted(expected - actual)
         extra = sorted(actual - allowed)
         parts: list[str] = []
@@ -675,7 +683,7 @@ def _check_artefact_invariants(
 def validate_manifest(manifest: object) -> dict[str, Any]:
     """Strictly validate a manifest; raise ``ManifestInvalidError`` on any defect."""
     data = _require_dict(manifest, "manifest")
-    _require_exact_keys(data, MANIFEST_KEYS, "manifest")
+    _require_exact_keys(data, MANIFEST_KEYS - MANIFEST_OPTIONAL_KEYS, "manifest", optional=MANIFEST_OPTIONAL_KEYS)
     schema_version = data["schema_version"]
     if not _is_int(schema_version) or schema_version != SCHEMA_VERSION:
         raise ManifestInvalidError(f"manifest schema_version must be {SCHEMA_VERSION}, got {schema_version!r}")
@@ -683,7 +691,7 @@ def validate_manifest(manifest: object) -> dict[str, Any]:
     if not _is_int(revision) or revision < 0:
         raise ManifestInvalidError("manifest revision must be a non-negative integer")
     batches = _validate_batches(data["batches"])
-    artefacts_raw = _require_dict(data["artefacts"], "artefacts")
+    artefacts_raw = _require_dict(data.get("artefacts", {}), "artefacts")
     if len(artefacts_raw) > MAX_ARTEFACTS:
         raise ManifestInvalidError(f"manifest carries more than {MAX_ARTEFACTS} artefacts")
     artefacts: dict[str, Any] = {}
@@ -699,7 +707,7 @@ def validate_manifest(manifest: object) -> dict[str, Any]:
     unresolved_owner: dict[int, str] = {}
     source_numbers = _check_source_invariants(batches, seen_heads, unresolved_owner)
     _check_artefact_invariants(artefacts, batches, seen_heads, source_numbers)
-    return data
+    return {**data, "artefacts": artefacts}
 
 
 # ---------------------------------------------------------------------------
@@ -1165,30 +1173,6 @@ def record_validation_attempt(
 ) -> dict[str, Any]:
     """Append one idempotent validation attempt (started)."""
     return _apply_transition(state, lambda working: _record_validation_attempt_impl(working, batch_id, attempt_key, outcome=outcome, head_sha=head_sha))
-
-
-def _record_approval_impl(working: dict[str, Any], batch_id: str, batch_head: str, approver: str) -> dict[str, Any]:
-    batch = _get_batch(working, batch_id)
-    if batch["status"] != BATCH_ACTIVE:
-        raise BatchStateError(f"cannot record an approval for batch {batch_id!r} in status {batch['status']!r}")
-    batch_head = _require_sha(batch_head, "batch_head")
-    approver = _require_str(approver, "approver", max_length=MAX_APPROVER_LENGTH)
-    if batch["batch_head"] is None:
-        raise BatchStateError(f"batch {batch_id!r} has no recorded batch head; approval must bind the exact combined batch head")
-    if batch["batch_head"] != batch_head:
-        raise BatchStateError(f"approval batch_head {batch_head} does not match the recorded combined batch head {batch['batch_head']}")
-    existing = batch["approval"]
-    if existing is not None:
-        if existing["batch_head"] == batch_head and existing["approver"] == approver:
-            return {"changed": False, "batch_id": batch_id, "approval": existing}
-        raise BatchStateError(f"batch {batch_id!r} already carries a different approval; refusing to overwrite it")
-    batch["approval"] = {"batch_head": batch_head, "approver": approver}
-    return {"changed": True, "batch_id": batch_id, "approval": batch["approval"]}
-
-
-def record_approval(state: dict[str, Any], batch_id: str, *, batch_head: str, approver: str) -> dict[str, Any]:
-    """Record an approval binding the exact combined batch head (idempotent)."""
-    return _apply_transition(state, lambda working: _record_approval_impl(working, batch_id, batch_head, approver))
 
 
 def _record_authority_transfer_impl(working: dict[str, Any], batch_id: str, batch_head: str, transferred_at: str) -> dict[str, Any]:

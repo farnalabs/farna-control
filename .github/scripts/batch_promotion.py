@@ -13,13 +13,16 @@ decision and the one merge call:
   transfer, later source-branch changes cannot alter or veto the batch; they are
   audited against the transfer timeline and recorded as late events with
   explicit alerts.
-* **Authorisation.** Promotion requires a fresh independent approval binding the
-  exact combined batch head (the reviewer identity differs from every source PR
-  author, the repair-commit authors and the batch PR author), the required
-  checks (``merge-gate/verified`` posted on that exact head and
-  ``Prove the fix marker`` passing), strict up-to-date ``main`` (``main`` equals
-  the recorded batch base), a verified batch PR/branch at the recorded head and
-  an acceptable mergeability state.
+* **Authorisation.** Promotion requires the recorded authority transfer, the
+  required check (``merge-gate/verified`` posted on that exact head), strict
+  up-to-date ``main`` (``main`` equals the recorded batch base), a verified
+  batch PR/branch at the recorded head and an acceptable mergeability state.
+  A reserved batch PR is machine-authored and deliberately isolated from
+  ordinary PR automation (``prove-the-fix.yml`` and ``pr-review.yml`` skip it,
+  and GITHUB_TOKEN PR creation triggers no ``pull_request`` workflows), so
+  promotion does not require a batch-head review or a ``Prove the fix marker``
+  run: the source approvals were re-checked at authority transfer and the
+  combined tree is validated by the merge-train validation jobs.
 * **One merge call.** The batch PR is landed with a single protected squash
   merge carrying the expected batch-head SHA precondition
   (``--match-head-commit``) so a branch push between the check and the merge is
@@ -52,8 +55,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 MERGE_GATE_CONTEXT = "merge-gate/verified"
-PROVE_FIX_CHECK_NAME = "Prove the fix marker"
-REQUIRED_CHECKS: tuple[str, ...] = (MERGE_GATE_CONTEXT, PROVE_FIX_CHECK_NAME)
+REQUIRED_CHECKS: tuple[str, ...] = (MERGE_GATE_CONTEXT,)
 TRUSTED_SOURCE_APPROVERS = frozenset({"farnalabs", "farna-reviewbot"})
 DECISIVE_REVIEW_STATES = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
 PASSING_CHECK_STATES = frozenset({"success"})
@@ -320,93 +322,6 @@ def source_eligibility_problems(
     return problems
 
 
-def _approval_candidates(
-    timeline: Mapping[str, Mapping[str, str]],
-    head: str,
-    forbidden: set[str],
-) -> tuple[list[dict[str, str]], list[str]]:
-    candidates: list[dict[str, str]] = []
-    ignored_reasons: list[str] = []
-    for key, entry in timeline.items():
-        if entry["state"] != "APPROVED":
-            continue
-        if entry["commit_id"] != head:
-            ignored_reasons.append(f"approval by {entry['reviewer']} binds commit {entry['commit_id'] or 'unknown'}, not the combined batch head {head}")
-            continue
-        if key in forbidden:
-            ignored_reasons.append(f"approver {entry['reviewer']} is not independent of the source, repair or batch authors")
-            continue
-        candidates.append(entry)
-    return candidates, ignored_reasons
-
-
-def _failed_independent_approval(
-    timeline: Mapping[str, Mapping[str, str]],
-    head: str,
-    ignored_reasons: Sequence[str],
-    problems: list[str],
-) -> dict[str, Any]:
-    if not any(entry["state"] == "APPROVED" for entry in timeline.values()):
-        problems.append("no APPROVED review exists on the batch PR")
-    elif not any(entry["state"] == "APPROVED" and entry["commit_id"] == head for entry in timeline.values()):
-        problems.append("no fresh APPROVED review binds the exact combined batch head")
-    problems.extend(ignored_reasons)
-    return {"ok": False, "approver": None, "submitted_at": None, "problems": _dedupe(problems)}
-
-
-def evaluate_independent_approval(
-    *,
-    batch_head: str,
-    reviews: object,
-    review_decision: object,
-    batch_author: object,
-    source_authors: Sequence[object],
-    repair_authors: Sequence[object],
-) -> dict[str, Any]:
-    """Evaluate a fresh independent approval binding the exact combined batch head.
-
-    The approval must be an APPROVED review whose ``commit_id`` is the exact
-    combined batch head, not superseded by a later decisive review from the same
-    reviewer, from a login that is none of the source PR authors, repair-commit
-    authors or the batch PR author. ``review_decision`` must be ``APPROVED``.
-    """
-    head = _validate_sha(batch_head, "batch_head")
-    problems: list[str] = []
-    if review_decision != "APPROVED":
-        problems.append(f"batch PR reviewDecision is {review_decision!r}, not APPROVED")
-    if not isinstance(batch_author, str) or not batch_author:
-        raise BatchPromotionError("batch PR author is unknown")
-    source_list = [str(value) for value in source_authors if isinstance(value, str) and value]
-    if not source_list:
-        problems.append("source PR authors are unknown; cannot establish reviewer independence")
-    repair_list = [str(value) for value in repair_authors if isinstance(value, str) and value]
-    forbidden = {batch_author.lower(), *(value.lower() for value in source_list), *(value.lower() for value in repair_list)}
-    timeline = _review_timeline(reviews)
-    candidates, ignored_reasons = _approval_candidates(timeline, head, forbidden)
-    if review_decision != "APPROVED":
-        problems.extend(ignored_reasons)
-    if not candidates:
-        return _failed_independent_approval(timeline, head, ignored_reasons, problems)
-    candidates.sort(key=lambda entry: str(entry["submitted_at"]))
-    best = candidates[-1]
-    return {
-        "ok": not problems,
-        "approver": best["reviewer"],
-        "submitted_at": best["submitted_at"],
-        "problems": _dedupe(problems),
-    }
-
-
-def _dedupe(values: Sequence[str]) -> list[str]:
-    seen: set[str] = set()
-    out: list[str] = []
-    for value in values:
-        if value not in seen:
-            seen.add(value)
-            out.append(value)
-    return out
-
-
 def required_check_problems(
     checks: object,
     *,
@@ -429,18 +344,14 @@ def required_check_problems(
 def pre_gate_check_problems(checks: object) -> list[str]:
     """Checks required before the queue posts its own ``merge-gate/verified``.
 
-    ``Prove the fix marker`` must already be successful, and any pre-existing
-    ``merge-gate/verified`` status must not be a failure/pending value.
+    A pre-existing ``merge-gate/verified`` status must not be a failure or
+    pending value. No external batch-head check is required: the reserved batch
+    PR is machine-authored and isolated from ordinary PR workflows, and its
+    source approvals were re-checked at authority transfer.
     """
     if not isinstance(checks, Mapping):
         raise BatchPromotionError("check states must be a mapping of check name to state")
     problems: list[str] = []
-    prove_raw = checks.get(PROVE_FIX_CHECK_NAME)
-    prove_state = "" if prove_raw is None else str(prove_raw).strip().lower()
-    if not prove_state:
-        problems.append(f"required check {PROVE_FIX_CHECK_NAME!r} is missing")
-    elif prove_state not in PASSING_CHECK_STATES:
-        problems.append(f"required check {PROVE_FIX_CHECK_NAME!r} is {prove_state!r}, not success")
     gate_raw = checks.get(MERGE_GATE_CONTEXT)
     if gate_raw is not None:
         gate_state = str(gate_raw).strip().lower()
@@ -897,47 +808,6 @@ def _batch_changes_workflows(repo: str, pr_number: int) -> bool:
     return False
 
 
-def _actor_logins(data: Mapping[str, Any]) -> list[str]:
-    logins: list[str] = []
-    for key in ("author", "committer"):
-        actor = data.get(key)
-        if isinstance(actor, Mapping):
-            login = actor.get("login")
-            if isinstance(login, str) and login:
-                logins.append(login)
-    return logins
-
-
-def _person_identities(person: object) -> list[str]:
-    if not isinstance(person, Mapping):
-        return []
-    identities: list[str] = []
-    for field in ("name", "email"):
-        value = person.get(field)
-        if isinstance(value, str) and value:
-            identities.append(value)
-    return identities
-
-
-def _commit_person_identities(data: Mapping[str, Any]) -> list[str]:
-    commit = data.get("commit")
-    if not isinstance(commit, Mapping):
-        return []
-    identities: list[str] = []
-    for role in ("author", "committer"):
-        identities.extend(_person_identities(commit.get(role)))
-    return identities
-
-
-def _repair_commit_authors(repo: str, commit_sha: str) -> list[str]:
-    sha = _validate_sha(commit_sha, "repair_commit")
-    data = _parse_json_object(_gh("api", f"repos/{repo}/commits/{sha}"), f"repair commit {sha}")
-    identities = _actor_logins(data) + _commit_person_identities(data)
-    if not identities:
-        raise BatchPromotionError(f"could not determine any author identity for repair commit {sha}; reviewer independence cannot be verified")
-    return _dedupe(identities)
-
-
 def _verify_batch_pr(
     *,
     manifest: Mapping[str, Any],
@@ -1247,64 +1117,6 @@ def _handle_late_events(
     return late_events, alerts, state_ref
 
 
-def _repair_commit_author_identities(repo: str, batch: Mapping[str, Any]) -> list[str]:
-    repair_commit = batch.get("repair_commit")
-    if isinstance(repair_commit, str) and repair_commit:
-        return _repair_commit_authors(repo, repair_commit)
-    return []
-
-
-def _batch_independent_approval(
-    *,
-    repo: str,
-    batch: Mapping[str, Any],
-    batch_head: str,
-    batch_pr: int,
-    pull: Mapping[str, Any],
-    observed_sources: Mapping[int, Mapping[str, Any]],
-) -> dict[str, Any]:
-    source_authors = [str(observation["author_login"]) for observation in observed_sources.values()]
-    return evaluate_independent_approval(
-        batch_head=batch_head,
-        reviews=get_reviews(repo, batch_pr),
-        review_decision=get_review_decision(repo, batch_pr),
-        batch_author=pull["author_login"],
-        source_authors=source_authors,
-        repair_authors=_repair_commit_author_identities(repo, batch),
-    )
-
-
-def _record_batch_approval(
-    *,
-    batch_id: str,
-    batch_head: str,
-    approver: str,
-    state_path: str | Path,
-    ref_path: str | Path,
-    repo_root: str | Path,
-    remote: str,
-    state_branch: str,
-    path_in_branch: str,
-) -> str:
-    def approval_operation(state: dict[str, Any]) -> dict[str, Any]:
-        return cast(
-            DICT_ANY_TYPE,
-            batch_state.record_approval(state, batch_id, batch_head=batch_head, approver=approver),
-        )
-
-    _manifest, _approval_result, state_ref = _apply_transition(
-        state_path=state_path,
-        ref_path=ref_path,
-        repo_root=repo_root,
-        remote=remote,
-        state_branch=state_branch,
-        path_in_branch=path_in_branch,
-        operation=approval_operation,
-        message=f"batch_state: record independent approval by {approver} for {batch_id}",
-    )
-    return state_ref
-
-
 def _require_pre_merge_checks(repo: str, batch_pr: int, batch_head: str, workflow_pat: str) -> bool:
     checks = read_required_check_states(repo, batch_head, REQUIRED_CHECKS)
     pre_problems = pre_gate_check_problems(checks)
@@ -1316,17 +1128,31 @@ def _require_pre_merge_checks(repo: str, batch_pr: int, batch_head: str, workflo
     return workflows_changed
 
 
-def _verify_post_merge_gates(repo: str, batch_pr: int, batch_head: str, batch_id: str) -> None:
+def _verify_post_merge_gates(repo: str, batch_pr: int, batch_head: str) -> None:
+    mergeability = _observe_mergeability(repo, batch_pr)
+    if _mergeability_conflicting(mergeability):
+        raise PromotionBlockedError(f"batch PR #{batch_pr} has a merge conflict (mergeable={mergeability['mergeable']}, state={mergeability['merge_state_status']}); refusing to merge")
+    if not _mergeability_acceptable(mergeability):
+        raise PromotionBlockedError(f"batch PR #{batch_pr} mergeability is uncertain ({mergeability['mergeable']}/{mergeability['merge_state_status']}); failing closed")
+    checks = read_required_check_states(repo, batch_head, REQUIRED_CHECKS)
+    check_problems = required_check_problems(checks)
+    if check_problems:
+        raise PromotionBlockedError("required checks gate failed after merge-gate post: " + "; ".join(check_problems))
+
+
+def _merge_after_gate(
+    repo: str,
+    batch_pr: int,
+    batch_head: str,
+    batch_id: str,
+    workflow_pat: str,
+    workflows_changed: bool,
+) -> dict[str, Any]:
+    """Verify post-gate state and execute the one merge; revert the gate on failure."""
     try:
-        mergeability = _observe_mergeability(repo, batch_pr)
-        if _mergeability_conflicting(mergeability):
-            raise PromotionBlockedError(f"batch PR #{batch_pr} has a merge conflict (mergeable={mergeability['mergeable']}, state={mergeability['merge_state_status']}); refusing to merge")
-        if not _mergeability_acceptable(mergeability):
-            raise PromotionBlockedError(f"batch PR #{batch_pr} mergeability is uncertain ({mergeability['mergeable']}/{mergeability['merge_state_status']}); failing closed")
-        checks = read_required_check_states(repo, batch_head, REQUIRED_CHECKS)
-        check_problems = required_check_problems(checks)
-        if check_problems:
-            raise PromotionBlockedError("required checks gate failed after merge-gate post: " + "; ".join(check_problems))
+        _verify_post_merge_gates(repo, batch_pr, batch_head)
+        merge_token = workflow_pat.strip() if workflows_changed else None
+        return execute_merge(repo=repo, pr_number=batch_pr, batch_head=batch_head, token=merge_token)
     except BatchPromotionError:
         try:
             _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "failure", f"Merge queue refused promotion of batch {batch_id}")
@@ -1414,38 +1240,13 @@ def promote_batch(
     if freeze_observation.get("verdict") != "open":
         raise PromotionBlockedError(f"release freeze verdict is {freeze_observation.get('verdict')!r}; refusing to promote")
 
-    decision = _batch_independent_approval(
-        repo=repo,
-        batch=batch,
-        batch_head=batch_head,
-        batch_pr=batch_pr,
-        pull=pull,
-        observed_sources=observed_sources,
-    )
-    if not decision["ok"]:
-        raise PromotionBlockedError("fresh independent approval gate failed: " + "; ".join(decision["problems"]))
-    state_ref = _record_batch_approval(
-        batch_id=batch_id,
-        batch_head=batch_head,
-        approver=str(decision["approver"]),
-        state_path=state_path,
-        ref_path=ref_path,
-        repo_root=repo_root,
-        remote=remote,
-        state_branch=state_branch,
-        path_in_branch=path_in_branch,
-    )
-
     main_problems = validate_up_to_date_main(base_sha=str(batch["base_sha"]), current_main_sha=_current_main_sha(repo_root, remote))
     if main_problems:
         raise PromotionBlockedError("strict up-to-date main gate failed: " + "; ".join(main_problems))
 
     workflows_changed = _require_pre_merge_checks(repo, batch_pr, batch_head, workflow_pat)
     _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success", f"Merge queue verified batch {batch_id}")
-    _verify_post_merge_gates(repo, batch_pr, batch_head, batch_id)
-
-    merge_token = workflow_pat.strip() if workflows_changed else None
-    merge_result = execute_merge(repo=repo, pr_number=batch_pr, batch_head=batch_head, token=merge_token)
+    merge_result = _merge_after_gate(repo, batch_pr, batch_head, batch_id, workflow_pat, workflows_changed)
     landing_commit = _current_main_sha(repo_root, remote)
     return {
         "batch_id": batch_id,
@@ -1453,7 +1254,7 @@ def promote_batch(
         "batch_pr_number": batch_pr,
         "merged_source_numbers": source_numbers,
         "landing_commit": landing_commit,
-        "approver": decision["approver"],
+        "approver": None,
         "late_events": late_events,
         "alerts": alerts,
         "merge_attempts": merge_result["attempts"],

@@ -18,12 +18,14 @@ name: "Merge: Queue"
 #     validated heads and refuses to merge unless the result is byte-for-byte the
 #     validated train tree (the post-merge tree proof remains as a backstop);
 #   * the protected promotion module verifies the reserved batch PR and branch
-#     still point at the recorded combined batch head, requires a fresh
-#     independent approval binding that exact head plus both required checks
-#     (merge-gate/verified and Prove the fix marker) and a strict up-to-date
-#     main, posts `merge-gate/verified` on that exact head, and lands the batch
-#     with ONE squash merge carrying --match-head-commit so a branch push
-#     between the check and the merge is refused.
+#     still point at the recorded combined batch head, requires the recorded
+#     authority transfer and the required merge-gate/verified check plus a strict
+#     up-to-date main, posts `merge-gate/verified` on that exact head, and lands
+#     the batch with ONE squash merge carrying --match-head-commit so a branch
+#     push between the check and the merge is refused;
+#   * after the batch PR lands, every source PR it carried is closed with a
+#     landing comment and its branch cleaned up (the batch PR carries no
+#     closing keywords and is the only merged PR).
 # The promotion (and its only merge call) lives in `.github/scripts/
 # batch_promotion.py`, invoked solely by this workflow's `merge` job inside the
 # workflow-level `merge-queue` concurrency lock, so the base-SHA check-to-merge
@@ -2252,14 +2254,16 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       # THE SINGLE LANDING PATH (FAR-3472, ADR 074). The reserved batch PR is
-      # promoted through .github/scripts/batch_promotion.py: fresh independent
-      # approval binding the exact combined batch head, both required checks
-      # (merge-gate/verified on that head and Prove the fix marker), strict
-      # up-to-date main, mergeability/conflict handling, and one protected
-      # squash merge carrying --match-head-commit so a branch push between the
-      # check and the merge is refused. Unknown or uncertain state fails closed.
-      # No other workflow or script merges a batch PR; ordinary PR paths are
-      # unchanged.
+      # promoted through .github/scripts/batch_promotion.py after the recorded
+      # authority transfer: the required merge-gate/verified check on that head,
+      # strict up-to-date main, mergeability/conflict handling, and one
+      # protected squash merge carrying --match-head-commit so a branch push
+      # between the check and the merge is refused. The batch PR is
+      # machine-authored and isolated from ordinary PR workflows, so source
+      # approvals are re-checked at authority transfer instead of requiring a
+      # batch-head review or Prove-the-fix marker. Unknown or uncertain state
+      # fails closed. No other workflow or script merges a batch PR; ordinary
+      # PR paths are unchanged.
       - name: Promote the validated batch via protected batch promotion
         id: ghmerge
         if: >-
@@ -2425,6 +2429,29 @@ jobs:
               echo "ghmerge outcome was \`${GHMERGE_OUTCOME:-unknown}\` and no confirmed merged-PR list was produced, so batch \`${MERGE_BATCH_ID}\` stays active for reconciliation instead of a confirmed abort. No reservation was released."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # FAR-3472: after the batch PR merges, every source PR it carried is still
+      # open (only the batch PR has a merged_at timestamp, so the FAR-917 sweep
+      # never sees them). Close each landed source PR with a landing comment
+      # and delete its same-repo branch once no open PR uses it as head or base.
+      - name: Close landed source PRs and clean up their branches
+        id: source_cleanup
+        if: >-
+          !cancelled()
+          && steps.ghmerge.outputs.gh_merged_pr_nums != ''
+          && steps.ghmerge.outputs.batch_pr_number != ''
+          && steps.ghmerge.outputs.landing_commit != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/batch_source_cleanup.py \
+            --repo "${{ github.repository }}" \
+            --batch-pr "${{ steps.ghmerge.outputs.batch_pr_number }}" \
+            --landing-commit "${{ steps.ghmerge.outputs.landing_commit }}" \
+            --source-prs "${{ steps.ghmerge.outputs.gh_merged_pr_nums }}" \
+            --github-output "$GITHUB_OUTPUT"
 
       # FAR-3471: clean up the temporary batch PR and branch. Idempotent on a
       # landed or confirmed-aborted batch; unknown/active/partial state fails
