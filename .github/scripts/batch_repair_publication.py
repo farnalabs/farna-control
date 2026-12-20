@@ -47,7 +47,6 @@ from typing import Any, cast
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 FP_RE = re.compile(r"^[0-9a-f]{64}$")
-DIFF_GIT_RE = re.compile(r"^diff --git a/(.+?) b/(.+?)$")
 MINUS_PATH_RE = re.compile(r"^--- a/(.+)$")
 PLUS_PATH_RE = re.compile(r"^\+\+\+ b/(.+)$")
 DELETED_FILE_RE = re.compile(r"^deleted file mode\b", re.MULTILINE)
@@ -181,14 +180,23 @@ def _path_is_test(path: str) -> bool:
     return path.startswith(("backend/tests/", "frontend/src/__tests__/", "frontend/tests/"))
 
 
+def _parse_diff_git_line(line: str) -> tuple[str, str] | None:
+    if not line.startswith("diff --git a/"):
+        return None
+    left, separator, right = line.removeprefix("diff --git a/").partition(" b/")
+    if not separator or not left or not right:
+        return None
+    return left, right
+
+
 def _declared_patch_paths(patch: str) -> list[str]:
     """Extract every path named by a unified git diff (renames included)."""
     paths: set[str] = set()
     for line in patch.splitlines():
-        match = DIFF_GIT_RE.match(line)
-        if match:
-            paths.add(match.group(1))
-            paths.add(match.group(2))
+        git_paths = _parse_diff_git_line(line)
+        if git_paths is not None:
+            paths.add(git_paths[0])
+            paths.add(git_paths[1])
             continue
         minus = MINUS_PATH_RE.match(line)
         if minus and minus.group(1) != "/dev/null":
@@ -246,6 +254,66 @@ def _load_result(result: Mapping[str, Any] | str | Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _validate_publication_batch_state(
+    *,
+    batch_id: str,
+    batch: Mapping[str, Any],
+    batch_branch_ref: str,
+    expected_branch: str,
+) -> None:
+    if batch_branch_ref != expected_branch:
+        raise RepairPublicationError(f"repair patch may only apply to the exact batch branch {expected_branch!r}, not {batch_branch_ref!r}")
+    if batch.get("batch_id") != batch_id:
+        raise RepairPublicationError("repair publication batch id does not match the durable batch record")
+    if batch.get("status") != batch_state.BATCH_ACTIVE:
+        raise RepairPublicationError(f"batch {batch_id!r} is in status {batch.get('status')!r}; refusing repair publication")
+    if batch.get("authority_transfer") is not None:
+        raise RepairPublicationError(f"batch {batch_id!r} already transferred authority; refusing repair publication")
+    if batch.get("repair_commit") is not None:
+        raise RepairPublicationError(f"batch {batch_id!r} already recorded its single repair cycle; refusing a second repair")
+
+
+def _validate_publication_candidate(
+    batch: Mapping[str, Any],
+    *,
+    batch_branch_ref: str,
+    remote_branch_head: str,
+    candidate: str,
+    expected_base_sha: object,
+) -> None:
+    recorded_head = batch.get("batch_head")
+    if recorded_head != candidate:
+        raise RepairPublicationError(f"stale repair result: durable batch head is {recorded_head!r}, expected candidate {candidate}")
+    recorded_base = batch.get("base_sha")
+    if expected_base_sha is not None and expected_base_sha != recorded_base:
+        raise RepairPublicationError(f"stale batch base: expected {expected_base_sha!r}, durable batch base is {recorded_base!r}")
+    if remote_branch_head != candidate:
+        raise RepairPublicationError(f"stale repair result: remote batch branch {batch_branch_ref!r} is at {remote_branch_head}, expected candidate {candidate}")
+
+
+def _reviewed_publication_patch(
+    result: Mapping[str, Any],
+    *,
+    batch_id: str,
+    candidate: str,
+    composition: str,
+    reviewed: Mapping[str, Any],
+) -> tuple[list[str], str, list[str]]:
+    if result.get("candidate_sha") != candidate:
+        raise RepairPublicationError("stale repair result: output does not bind the expected candidate head")
+    if result.get("composition_fingerprint") != composition:
+        raise RepairPublicationError("stale repair result: output does not bind the expected composition fingerprint")
+    if "batch_id" in result and result.get("batch_id") != batch_id:
+        raise RepairPublicationError("stale repair result: output binds a different batch id")
+    patch = result.get("patch")
+    if not isinstance(patch, str):
+        raise RepairPublicationError("repair output must carry an inline patch for restricted publication")
+    files = list(reviewed["files"])
+    if not files:
+        raise RepairPublicationError("repair output must declare the files its patch edits")
+    return files, patch, _validate_patch_text(patch, files)
+
+
 def validate_publication_request(
     result: Mapping[str, Any],
     *,
@@ -271,25 +339,19 @@ def validate_publication_request(
     candidate = _validate_sha(expected_candidate_sha, "expected_candidate_sha")
     composition = _validate_fingerprint(expected_composition_fingerprint, "expected_composition_fingerprint")
     expected_branch = batch_state.batch_branch_name(batch_id)
-    if batch_branch_ref != expected_branch:
-        raise RepairPublicationError(f"repair patch may only apply to the exact batch branch {expected_branch!r}, not {batch_branch_ref!r}")
-    if batch.get("batch_id") != batch_id:
-        raise RepairPublicationError("repair publication batch id does not match the durable batch record")
-    if batch.get("status") != batch_state.BATCH_ACTIVE:
-        raise RepairPublicationError(f"batch {batch_id!r} is in status {batch.get('status')!r}; refusing repair publication")
-    if batch.get("authority_transfer") is not None:
-        raise RepairPublicationError(f"batch {batch_id!r} already transferred authority; refusing repair publication")
-    if batch.get("repair_commit") is not None:
-        raise RepairPublicationError(f"batch {batch_id!r} already recorded its single repair cycle; refusing a second repair")
-    recorded_head = batch.get("batch_head")
-    if recorded_head != candidate:
-        raise RepairPublicationError(f"stale repair result: durable batch head is {recorded_head!r}, expected candidate {candidate}")
-    recorded_base = batch.get("base_sha")
-    if expected_base_sha is not None and expected_base_sha != recorded_base:
-        raise RepairPublicationError(f"stale batch base: expected {expected_base_sha!r}, durable batch base is {recorded_base!r}")
-    if remote_branch_head != candidate:
-        raise RepairPublicationError(f"stale repair result: remote batch branch {batch_branch_ref!r} is at {remote_branch_head}, expected candidate {candidate}")
-
+    _validate_publication_batch_state(
+        batch_id=batch_id,
+        batch=batch,
+        batch_branch_ref=batch_branch_ref,
+        expected_branch=expected_branch,
+    )
+    _validate_publication_candidate(
+        batch,
+        batch_branch_ref=batch_branch_ref,
+        remote_branch_head=remote_branch_head,
+        candidate=candidate,
+        expected_base_sha=expected_base_sha,
+    )
     # The shared patch-only contract checks forbidden actions/files and patch presence.
     try:
         reviewed = batch_repair.review_repair_output(
@@ -299,27 +361,18 @@ def validate_publication_request(
         )
     except batch_repair.RepairDecisionError as exc:
         raise RepairPublicationError(str(exc)) from exc
-
-    # Publication additionally REQUIRES explicit bindings (an omitted binding is stale/untrusted).
-    if result.get("candidate_sha") != candidate:
-        raise RepairPublicationError("stale repair result: output does not bind the expected candidate head")
-    if result.get("composition_fingerprint") != composition:
-        raise RepairPublicationError("stale repair result: output does not bind the expected composition fingerprint")
-    if "batch_id" in result and result.get("batch_id") != batch_id:
-        raise RepairPublicationError("stale repair result: output binds a different batch id")
-
-    patch = result.get("patch")
-    if not isinstance(patch, str):
-        raise RepairPublicationError("repair output must carry an inline patch for restricted publication")
-    files = list(reviewed["files"])
-    if not files:
-        raise RepairPublicationError("repair output must declare the files its patch edits")
-    diff_paths = _validate_patch_text(patch, files)
+    files, patch, diff_paths = _reviewed_publication_patch(
+        result,
+        batch_id=batch_id,
+        candidate=candidate,
+        composition=composition,
+        reviewed=reviewed,
+    )
     patch_sha256 = hashlib.sha256(patch.encode("utf-8")).hexdigest()
     return {
         "batch_id": batch_id,
         "batch_branch_ref": expected_branch,
-        "base_sha": str(recorded_base),
+        "base_sha": str(batch.get("base_sha")),
         "candidate_sha": candidate,
         "composition_fingerprint": composition,
         "files": sorted(set(files) | set(diff_paths)),
@@ -417,6 +470,25 @@ def _prepare_worktree_at_candidate(repo_root: str | Path, *, remote: str, branch
     _git(repo_root, "checkout", "--detach", "--force", candidate)
 
 
+_PUBLISH_OPTION_DEFAULTS: dict[str, Any] = {
+    "remote": "origin",
+    "state_branch": batch_state.STATE_BRANCH_NAME,
+    "path_in_branch": batch_state.STATE_BRANCH_FILE,
+    "publisher": TRUSTED_PUBLISHER,
+    "commit_name": MERGE_BOT_GIT_NAME,
+    "commit_email": MERGE_BOT_GIT_EMAIL,
+    "expected_base_sha": None,
+    "applied_at": None,
+}
+
+
+def _resolve_publish_options(options: Mapping[str, Any]) -> dict[str, Any]:
+    unexpected = sorted(set(options) - set(_PUBLISH_OPTION_DEFAULTS))
+    if unexpected:
+        raise RepairPublicationError("unexpected publish_repair option(s): " + ", ".join(unexpected))
+    return {**_PUBLISH_OPTION_DEFAULTS, **options}
+
+
 def publish_repair(
     *,
     batch_id: str,
@@ -426,16 +498,18 @@ def publish_repair(
     state_path: str | Path,
     ref_path: str | Path,
     repo_root: str | Path,
-    remote: str = "origin",
-    state_branch: str = batch_state.STATE_BRANCH_NAME,
-    path_in_branch: str = batch_state.STATE_BRANCH_FILE,
-    publisher: str = TRUSTED_PUBLISHER,
-    commit_name: str = MERGE_BOT_GIT_NAME,
-    commit_email: str = MERGE_BOT_GIT_EMAIL,
-    expected_base_sha: str | None = None,
-    applied_at: str | None = None,
+    **options: Any,
 ) -> dict[str, Any]:
     """Validate, apply, push and durably record ONE repair patch publication."""
+    settings = _resolve_publish_options(options)
+    remote = settings["remote"]
+    state_branch = settings["state_branch"]
+    path_in_branch = settings["path_in_branch"]
+    publisher = settings["publisher"]
+    commit_name = settings["commit_name"]
+    commit_email = settings["commit_email"]
+    expected_base_sha = settings["expected_base_sha"]
+    applied_at = settings["applied_at"]
     try:
         batch_id = batch_state._validate_batch_id(batch_id)
     except batch_state.BatchStateError as exc:
@@ -642,7 +716,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (RepairPublicationError, batch_state.BatchStateError, OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (batch_state.BatchStateError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"::error::batch_repair_publication: {exc}", file=sys.stderr)
         return 1
 

@@ -220,6 +220,172 @@ def _batch_record(batch_state: Mapping[str, Any] | str | Path | None, batch_id: 
     return dict(batch), None
 
 
+def _triage_intro_denial(
+    triage: Mapping[str, Any] | None,
+    validation_result: object,
+    revalidation_blocked: bool,
+) -> str | None:
+    if revalidation_blocked:
+        return "revalidation skipped for an unchanged failure fingerprint; no validation failure evidence"
+    if validation_result != "failure":
+        return f"infrastructure or non-validation failure (validation result: {validation_result or 'unknown'})"
+    if not isinstance(triage, Mapping):
+        return "inconclusive evidence: triage decision is unavailable"
+    triage_reason = str(triage.get("reason") or "no triage reason recorded")
+    if triage.get("reliable") is not True:
+        return f"inconclusive or infrastructure failure evidence: {triage_reason}"
+    if triage.get("conclusive") is not True:
+        return f"inconclusive evidence: attribution not conclusive: {triage_reason}"
+    return None
+
+
+def _triage_loop_denial(triage: Mapping[str, Any]) -> str | None:
+    failed_jobs = triage.get("failed_jobs")
+    if not isinstance(failed_jobs, list) or not failed_jobs or any(not isinstance(job, str) or not job for job in failed_jobs):
+        return "inconclusive evidence: failed job list is empty or malformed"
+    unknown_jobs = [job for job in failed_jobs if job not in triage_mod.JOB_SHARDS]
+    if unknown_jobs:
+        return f"infrastructure failure: failing job(s) without test-level evidence: {', '.join(unknown_jobs)}"
+    failing_files = triage.get("failing_files")
+    if not isinstance(failing_files, list) or not failing_files or any(not isinstance(name, str) or not name for name in failing_files):
+        return "inconclusive evidence: triage names no failing test files"
+    return None
+
+
+def _validate_triage_evidence(
+    triage: Mapping[str, Any] | None,
+    validation_result: object,
+    revalidation_blocked: bool,
+) -> tuple[str | None, dict[str, Any]]:
+    denial = _triage_intro_denial(triage, validation_result, revalidation_blocked)
+    if denial is not None:
+        return denial, {}
+    if not isinstance(triage, Mapping):
+        return "inconclusive evidence: triage decision is unavailable", {}
+    loop_denial = _triage_loop_denial(triage)
+    if loop_denial is not None:
+        return loop_denial, {}
+    return None, {
+        "triage_reason": str(triage.get("reason") or "no triage reason recorded"),
+        "failed_jobs": list(triage["failed_jobs"]),
+        "expected_failing": set(triage["failing_files"]),
+    }
+
+
+def _check_repair_hashes(
+    *,
+    expected_base_sha: object,
+    expected_candidate_sha: object,
+    composition_fingerprint: object,
+    current_main_sha: object,
+) -> tuple[dict[str, Any] | None, str, str, str]:
+    try:
+        expected_base = _sha(expected_base_sha, "expected_base_sha")
+        expected_candidate = _sha(expected_candidate_sha, "expected_candidate_sha")
+        composition = _fingerprint(composition_fingerprint, "composition_fingerprint")
+    except RepairDecisionError as exc:
+        return _deny(f"stale or malformed evidence hash: {exc}"), "", "", ""
+    if current_main_sha is not None:
+        try:
+            current_main = _sha(current_main_sha, "current_main_sha")
+        except RepairDecisionError:
+            denial = _deny("stale or unavailable main hash: cannot prove the validated base is still main", composition_fingerprint=composition)
+            return denial, "", "", ""
+        if current_main != expected_base:
+            denial = _deny(f"stale base hash: main is {current_main}, validated base is {expected_base}", composition_fingerprint=composition)
+            return denial, "", "", ""
+    return None, expected_base, expected_candidate, composition
+
+
+def _check_repair_markers(
+    comments: Sequence[Mapping[str, Any]] | str | Path | None,
+    composition: str,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    try:
+        comment_list = _normalise_comments(comments)
+    except RepairDecisionError as exc:
+        return _deny(f"inconclusive evidence: {exc}", composition_fingerprint=composition), []
+    known_markers = [marker for marker in te.parse_markers(comment_list) if marker["inputs_fingerprint"] == composition]
+    if not known_markers:
+        denial = _deny("inconclusive evidence: no recorded known-failing fingerprint matches this composition", composition_fingerprint=composition)
+        return denial, []
+    if repair_already_recorded(comment_list, composition):
+        denial = _deny("already-repaired composition: one repair dispatch is already recorded for this composition", composition_fingerprint=composition)
+        return denial, []
+    return None, comment_list
+
+
+def _check_repair_batch(
+    batch_state: Mapping[str, Any] | str | Path | None,
+    batch_id: object,
+    *,
+    expected_candidate: str,
+    expected_base: str,
+    composition: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    batch, batch_problem = _batch_record(batch_state, batch_id)
+    if batch_problem or batch is None:
+        return _deny(batch_problem or "inconclusive batch state", composition_fingerprint=composition), None
+    if batch.get("status") != "active":
+        denial = _deny(f"already-repaired or inactive batch: status is {batch.get('status')!r}", composition_fingerprint=composition)
+        return denial, None
+    if batch.get("repair_commit") is not None:
+        denial = _deny("already-repaired composition: the batch already recorded a repair commit", composition_fingerprint=composition)
+        return denial, None
+    if batch.get("batch_head") != expected_candidate:
+        denial = _deny(f"stale candidate hash: batch head is {batch.get('batch_head')}, expected {expected_candidate}", composition_fingerprint=composition)
+        return denial, None
+    if batch.get("base_sha") != expected_base:
+        denial = _deny(f"stale base hash: batch base is {batch.get('base_sha')}, expected {expected_base}", composition_fingerprint=composition)
+        return denial, None
+    return None, batch
+
+
+def _check_repair_diagnostics(
+    *,
+    base_evidence: Mapping[str, Any] | str | Path | None,
+    candidate_evidence: Mapping[str, Any] | str | Path | None,
+    expected_base: str,
+    expected_candidate: str,
+    composition: str,
+    expected_failing: set[str],
+) -> tuple[dict[str, Any] | None, set[str]]:
+    try:
+        base_payload, base_failed = _load_diagnostic(base_evidence, "base")
+        candidate_payload, candidate_failed = _load_diagnostic(candidate_evidence, "candidate")
+    except RepairDecisionError as exc:
+        return _deny(f"inconclusive diagnostic evidence: {exc}", composition_fingerprint=composition), set()
+    base_subset = base_payload["subset"]
+    candidate_subset = candidate_payload["subset"]
+    if base_subset.get("head_sha") != expected_base:
+        denial = _deny(f"stale base diagnostic hash: diagnostic ran {base_subset.get('head_sha')}, expected {expected_base}", composition_fingerprint=composition)
+        return denial, set()
+    if candidate_subset.get("head_sha") != expected_candidate:
+        denial = _deny(f"stale candidate diagnostic hash: diagnostic ran {candidate_subset.get('head_sha')}, expected {expected_candidate}", composition_fingerprint=composition)
+        return denial, set()
+    if base_subset.get("composition_fingerprint") != composition or candidate_subset.get("composition_fingerprint") != composition:
+        denial = _deny("stale composition fingerprint in diagnostic evidence", composition_fingerprint=composition)
+        return denial, set()
+    base_files = base_subset.get("files")
+    candidate_files = candidate_subset.get("files")
+    if not isinstance(base_files, list) or not isinstance(candidate_files, list) or base_files != candidate_files or not base_files:
+        denial = _deny("inconclusive diagnostic evidence: base and candidate subsets differ or are empty", composition_fingerprint=composition)
+        return denial, set()
+    if not expected_failing.issubset({str(name) for name in base_files}):
+        denial = _deny("inconclusive diagnostic evidence: bounded subset does not cover all failing test files", composition_fingerprint=composition)
+        return denial, set()
+    if base_failed:
+        denial = _deny(f"failure also reproduces on base/main: {', '.join(sorted(base_failed))}", composition_fingerprint=composition)
+        return denial, set()
+    if not candidate_failed:
+        denial = _deny("intermittent or unreproduced failure: candidate diagnostic recorded no failing test", composition_fingerprint=composition)
+        return denial, set()
+    if candidate_failed != expected_failing:
+        detail = f"intermittent or inconsistent failure: diagnostic reproduced {', '.join(sorted(candidate_failed))}, expected {', '.join(sorted(expected_failing))}"
+        return _deny(detail, composition_fingerprint=composition), set()
+    return None, candidate_failed
+
+
 def decide(
     *,
     triage: Mapping[str, Any] | None,
@@ -237,93 +403,43 @@ def decide(
     now_epoch: int | None = None,
 ) -> dict[str, Any]:
     """Return a strict allow/deny decision for one batch composition."""
-    if revalidation_blocked:
-        return _deny("revalidation skipped for an unchanged failure fingerprint; no validation failure evidence")
-    if validation_result != "failure":
-        return _deny(f"infrastructure or non-validation failure (validation result: {validation_result or 'unknown'})")
-    if not isinstance(triage, Mapping):
-        return _deny("inconclusive evidence: triage decision is unavailable")
-    triage_reason = str(triage.get("reason") or "no triage reason recorded")
-    if triage.get("reliable") is not True:
-        return _deny(f"inconclusive or infrastructure failure evidence: {triage_reason}")
-    if triage.get("conclusive") is not True:
-        return _deny(f"inconclusive evidence: attribution not conclusive: {triage_reason}")
-    failed_jobs = triage.get("failed_jobs")
-    if not isinstance(failed_jobs, list) or not failed_jobs or any(not isinstance(job, str) or not job for job in failed_jobs):
-        return _deny("inconclusive evidence: failed job list is empty or malformed")
-    unknown_jobs = [job for job in failed_jobs if job not in triage_mod.JOB_SHARDS]
-    if unknown_jobs:
-        return _deny(f"infrastructure failure: failing job(s) without test-level evidence: {', '.join(unknown_jobs)}")
-    failing_files = triage.get("failing_files")
-    if not isinstance(failing_files, list) or not failing_files or any(not isinstance(name, str) or not name for name in failing_files):
-        return _deny("inconclusive evidence: triage names no failing test files")
-    expected_failing = set(failing_files)
-
-    try:
-        expected_base = _sha(expected_base_sha, "expected_base_sha")
-        expected_candidate = _sha(expected_candidate_sha, "expected_candidate_sha")
-        composition = _fingerprint(composition_fingerprint, "composition_fingerprint")
-    except RepairDecisionError as exc:
-        return _deny(f"stale or malformed evidence hash: {exc}")
-    if current_main_sha is not None:
-        try:
-            current_main = _sha(current_main_sha, "current_main_sha")
-        except RepairDecisionError:
-            return _deny("stale or unavailable main hash: cannot prove the validated base is still main", composition_fingerprint=composition)
-        if current_main != expected_base:
-            return _deny(f"stale base hash: main is {current_main}, validated base is {expected_base}", composition_fingerprint=composition)
-
-    try:
-        comment_list = _normalise_comments(comments)
-    except RepairDecisionError as exc:
-        return _deny(f"inconclusive evidence: {exc}", composition_fingerprint=composition)
-    known_markers = [marker for marker in te.parse_markers(comment_list) if marker["inputs_fingerprint"] == composition]
-    if not known_markers:
-        return _deny("inconclusive evidence: no recorded known-failing fingerprint matches this composition", composition_fingerprint=composition)
-    if repair_already_recorded(comment_list, composition):
-        return _deny("already-repaired composition: one repair dispatch is already recorded for this composition", composition_fingerprint=composition)
-
-    batch, batch_problem = _batch_record(batch_state, batch_id)
-    if batch_problem or batch is None:
-        return _deny(batch_problem or "inconclusive batch state", composition_fingerprint=composition)
-    if batch.get("status") != "active":
-        return _deny(f"already-repaired or inactive batch: status is {batch.get('status')!r}", composition_fingerprint=composition)
-    if batch.get("repair_commit") is not None:
-        return _deny("already-repaired composition: the batch already recorded a repair commit", composition_fingerprint=composition)
-    if batch.get("batch_head") != expected_candidate:
-        return _deny(f"stale candidate hash: batch head is {batch.get('batch_head')}, expected {expected_candidate}", composition_fingerprint=composition)
-    if batch.get("base_sha") != expected_base:
-        return _deny(f"stale base hash: batch base is {batch.get('base_sha')}, expected {expected_base}", composition_fingerprint=composition)
-
-    try:
-        base_payload, base_failed = _load_diagnostic(base_evidence, "base")
-        candidate_payload, candidate_failed = _load_diagnostic(candidate_evidence, "candidate")
-    except RepairDecisionError as exc:
-        return _deny(f"inconclusive diagnostic evidence: {exc}", composition_fingerprint=composition)
-    base_subset = base_payload["subset"]
-    candidate_subset = candidate_payload["subset"]
-    if base_subset.get("head_sha") != expected_base:
-        return _deny(f"stale base diagnostic hash: diagnostic ran {base_subset.get('head_sha')}, expected {expected_base}", composition_fingerprint=composition)
-    if candidate_subset.get("head_sha") != expected_candidate:
-        return _deny(f"stale candidate diagnostic hash: diagnostic ran {candidate_subset.get('head_sha')}, expected {expected_candidate}", composition_fingerprint=composition)
-    if base_subset.get("composition_fingerprint") != composition or candidate_subset.get("composition_fingerprint") != composition:
-        return _deny("stale composition fingerprint in diagnostic evidence", composition_fingerprint=composition)
-    base_files = base_subset.get("files")
-    candidate_files = candidate_subset.get("files")
-    if not isinstance(base_files, list) or not isinstance(candidate_files, list) or base_files != candidate_files or not base_files:
-        return _deny("inconclusive diagnostic evidence: base and candidate subsets differ or are empty", composition_fingerprint=composition)
-    if not expected_failing.issubset({str(name) for name in base_files}):
-        return _deny("inconclusive diagnostic evidence: bounded subset does not cover all failing test files", composition_fingerprint=composition)
-    if base_failed:
-        return _deny(f"failure also reproduces on base/main: {', '.join(sorted(base_failed))}", composition_fingerprint=composition)
-    if not candidate_failed:
-        return _deny("intermittent or unreproduced failure: candidate diagnostic recorded no failing test", composition_fingerprint=composition)
-    if candidate_failed != expected_failing:
-        return _deny(
-            f"intermittent or inconsistent failure: diagnostic reproduced {', '.join(sorted(candidate_failed))}, expected {', '.join(sorted(expected_failing))}",
-            composition_fingerprint=composition,
-        )
-
+    denial, triage_facts = _validate_triage_evidence(triage, validation_result, revalidation_blocked)
+    if denial is not None:
+        return _deny(denial)
+    blocked, expected_base, expected_candidate, composition = _check_repair_hashes(
+        expected_base_sha=expected_base_sha,
+        expected_candidate_sha=expected_candidate_sha,
+        composition_fingerprint=composition_fingerprint,
+        current_main_sha=current_main_sha,
+    )
+    if blocked is not None:
+        return blocked
+    blocked, _comment_list = _check_repair_markers(comments, composition)
+    if blocked is not None:
+        return blocked
+    blocked, batch = _check_repair_batch(
+        batch_state,
+        batch_id,
+        expected_candidate=expected_candidate,
+        expected_base=expected_base,
+        composition=composition,
+    )
+    if blocked is not None:
+        return blocked
+    if batch is None:
+        return _deny("inconclusive batch state", composition_fingerprint=composition)
+    blocked, candidate_failed = _check_repair_diagnostics(
+        base_evidence=base_evidence,
+        candidate_evidence=candidate_evidence,
+        expected_base=expected_base,
+        expected_candidate=expected_candidate,
+        composition=composition,
+        expected_failing=triage_facts["expected_failing"],
+    )
+    if blocked is not None:
+        return blocked
+    failed_jobs = triage_facts["failed_jobs"]
+    triage_reason = triage_facts["triage_reason"]
     epoch = int(time.time()) if now_epoch is None else now_epoch
     if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 0:
         return _deny("invalid repair-dispatch timestamp", composition_fingerprint=composition)

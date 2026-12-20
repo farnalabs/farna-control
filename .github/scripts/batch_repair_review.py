@@ -125,6 +125,20 @@ def _parse_json_object(text: str, label: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _parse_source_pr_item(item: object) -> int | None:
+    if isinstance(item, bool):
+        return None
+    if isinstance(item, int):
+        return item if item > 0 else None
+    if isinstance(item, str):
+        cleaned = item.strip().lstrip("#")
+        if not cleaned.isdigit():
+            return None
+        value = int(cleaned)
+        return value if value >= 1 else None
+    return None
+
+
 def _normalise_source_prs(raw: object) -> list[int] | None:
     if raw is None:
         return None
@@ -132,20 +146,10 @@ def _normalise_source_prs(raw: object) -> list[int] | None:
         return []
     numbers: list[int] = []
     for item in raw:
-        if isinstance(item, bool):
+        number = _parse_source_pr_item(item)
+        if number is None:
             return []
-        if isinstance(item, int) and item > 0:
-            numbers.append(item)
-        elif isinstance(item, str):
-            cleaned = item.strip().lstrip("#")
-            if not cleaned.isdigit():
-                return []
-            value = int(cleaned)
-            if value < 1:
-                return []
-            numbers.append(value)
-        else:
-            return []
+        numbers.append(number)
     if len(set(numbers)) != len(numbers):
         return []
     return numbers
@@ -156,6 +160,143 @@ def _decision_field(decision: Mapping[str, Any], *names: str) -> object:
         if name in decision:
             return decision[name]
     return None
+
+
+def _head_binding_problems(
+    *,
+    head: object,
+    batch: Mapping[str, Any],
+    repair_commit: object,
+    expected_batch_head: object,
+    expected_repair_commit: object,
+) -> list[str]:
+    problems: list[str] = []
+    batch_head = batch.get("batch_head")
+    batch_repair_commit = batch.get("repair_commit")
+    if not isinstance(head, str) or head != batch_head:
+        problems.append(f"reviewer decision head {head!r} does not bind the exact repaired batch head {batch_head!r}")
+    if expected_batch_head is not None and head != expected_batch_head:
+        problems.append(f"reviewer decision head {head!r} does not match expected repaired head {expected_batch_head!r}")
+    if not isinstance(repair_commit, str) or repair_commit != batch_repair_commit:
+        problems.append(f"reviewer decision repair_commit {repair_commit!r} does not bind the recorded repair commit {batch_repair_commit!r}")
+    if expected_repair_commit is not None and repair_commit != expected_repair_commit:
+        problems.append(f"reviewer decision repair_commit {repair_commit!r} does not match expected {expected_repair_commit!r}")
+    return problems
+
+
+def _hash_binding_problems(
+    *,
+    composition: object,
+    candidate: object,
+    expected_composition_fingerprint: object,
+    expected_candidate_sha: object,
+) -> list[str]:
+    problems: list[str] = []
+    if not isinstance(composition, str) or not FP_RE.fullmatch(composition):
+        problems.append("reviewer decision does not carry a valid composition_fingerprint")
+    if expected_composition_fingerprint is not None and composition != expected_composition_fingerprint:
+        problems.append("reviewer decision composition_fingerprint does not match the expected composition")
+    if not isinstance(candidate, str) or not SHA_RE.fullmatch(candidate):
+        problems.append("reviewer decision does not carry a valid pre-repair candidate_sha")
+    if expected_candidate_sha is not None and candidate != expected_candidate_sha:
+        problems.append("reviewer decision candidate_sha does not match the expected candidate head")
+    return problems
+
+
+def _proof_field_problems(
+    *,
+    candidate: object,
+    composition: object,
+    head: object,
+    repair_commit: object,
+    repair_proof: Mapping[str, Any] | None,
+) -> list[str]:
+    if not isinstance(repair_proof, Mapping):
+        return []
+    problems: list[str] = []
+    if candidate != repair_proof.get("candidate_sha"):
+        problems.append("reviewer decision candidate_sha does not match the repair proof")
+    if composition != repair_proof.get("composition_fingerprint"):
+        problems.append("reviewer decision composition_fingerprint does not match the repair proof")
+    if head != repair_proof.get("repaired_head"):
+        problems.append("reviewer decision head does not match the repair proof")
+    if repair_commit != repair_proof.get("repair_commit"):
+        problems.append("reviewer decision repair_commit does not match the repair proof")
+    return problems
+
+
+def _source_and_diff_problems(
+    *,
+    source_prs: list[int] | None,
+    diff_raw: object,
+    batch: Mapping[str, Any],
+    combined_diff_sha256: object,
+) -> list[str]:
+    problems: list[str] = []
+    batch_numbers = sorted(int(source["number"]) for source in batch.get("sources", []))
+    if source_prs is None or sorted(source_prs) != batch_numbers:
+        problems.append(f"reviewer decision must judge the original PR requirements {batch_numbers}, got {source_prs!r}")
+    if not isinstance(diff_raw, str) or not FP_RE.fullmatch(diff_raw):
+        problems.append("reviewer decision does not carry a valid combined_diff_sha256 for the combined diff")
+    elif combined_diff_sha256 is not None and diff_raw != combined_diff_sha256:
+        problems.append("reviewer decision is stale: combined_diff_sha256 does not match the reviewed combined diff")
+    return problems
+
+
+def _reviewer_identity_state(
+    reviewer_raw: object,
+    decision_raw: object,
+) -> tuple[str, str, bool, list[str]]:
+    problems: list[str] = []
+    reviewer = reviewer_raw.strip() if isinstance(reviewer_raw, str) else ""
+    if not reviewer:
+        problems.append("reviewer decision carries no reviewer identity")
+    try:
+        normalised_decision = batch_state.normalise_review_decision(decision_raw)
+    except batch_state.ManifestInvalidError as exc:
+        normalised_decision = ""
+        problems.append(str(exc))
+    approved = bool(reviewer and normalised_decision == "approved")
+    if normalised_decision and normalised_decision != "approved":
+        problems.append(f"reviewer decision is {normalised_decision!r}, not approved")
+    return reviewer, normalised_decision, approved, problems
+
+
+def _has_author_evidence(values: Sequence[object]) -> bool:
+    return any(isinstance(value, str) and value.strip() for value in values)
+
+
+def _author_evidence_problems(
+    *,
+    source_authors: Sequence[object],
+    repair_authors: Sequence[object],
+    require_author_evidence: bool,
+) -> list[str]:
+    if not require_author_evidence:
+        return []
+    problems: list[str] = []
+    if not _has_author_evidence(source_authors):
+        problems.append("source PR authors are unknown; cannot establish reviewer independence")
+    if not _has_author_evidence(repair_authors):
+        problems.append("repair commit authors are unknown; cannot establish reviewer independence")
+    return problems
+
+
+def _forbidden_reviewer_identities(
+    *,
+    source_authors: Sequence[object],
+    repair_authors: Sequence[object],
+    batch_author: object,
+    publisher: object,
+    repair_proof: Mapping[str, Any] | None,
+) -> set[str]:
+    forbidden: set[str] = set()
+    for value in (*source_authors, *repair_authors, batch_author, publisher):
+        if isinstance(value, str) and value.strip():
+            forbidden.add(value.strip().lower())
+    if isinstance(repair_proof, Mapping) and isinstance(repair_proof.get("published_by"), str):
+        forbidden.add(str(repair_proof["published_by"]).strip().lower())
+    return forbidden
 
 
 def evaluate_reviewer_decision(
@@ -175,7 +316,6 @@ def evaluate_reviewer_decision(
     require_author_evidence: bool = True,
 ) -> dict[str, Any]:
     """Evaluate a reviewer decision bound to the repaired head with no self-approval."""
-    problems: list[str] = []
     if not isinstance(reviewer_decision, Mapping):
         return {"ok": False, "approved": False, "reviewer": None, "problems": ["missing independent reviewer decision"]}
     candidate = _decision_field(reviewer_decision, "candidate_sha", "pre_repair_sha")
@@ -187,68 +327,60 @@ def evaluate_reviewer_decision(
     source_prs = _normalise_source_prs(_decision_field(reviewer_decision, "source_prs", "requirements", "original_prs"))
     diff_raw = _decision_field(reviewer_decision, "combined_diff_sha256", "combined_diff_digest")
 
-    batch_head = batch.get("batch_head")
-    batch_repair_commit = batch.get("repair_commit")
-    if not isinstance(head, str) or head != batch_head:
-        problems.append(f"reviewer decision head {head!r} does not bind the exact repaired batch head {batch_head!r}")
-    if expected_batch_head is not None and head != expected_batch_head:
-        problems.append(f"reviewer decision head {head!r} does not match expected repaired head {expected_batch_head!r}")
-    if not isinstance(repair_commit, str) or repair_commit != batch_repair_commit:
-        problems.append(f"reviewer decision repair_commit {repair_commit!r} does not bind the recorded repair commit {batch_repair_commit!r}")
-    if expected_repair_commit is not None and repair_commit != expected_repair_commit:
-        problems.append(f"reviewer decision repair_commit {repair_commit!r} does not match expected {expected_repair_commit!r}")
-    if not isinstance(composition, str) or not FP_RE.fullmatch(composition):
-        problems.append("reviewer decision does not carry a valid composition_fingerprint")
-    if expected_composition_fingerprint is not None and composition != expected_composition_fingerprint:
-        problems.append("reviewer decision composition_fingerprint does not match the expected composition")
-    if not isinstance(candidate, str) or not SHA_RE.fullmatch(candidate):
-        problems.append("reviewer decision does not carry a valid pre-repair candidate_sha")
-    if expected_candidate_sha is not None and candidate != expected_candidate_sha:
-        problems.append("reviewer decision candidate_sha does not match the expected candidate head")
-    if isinstance(repair_proof, Mapping):
-        if candidate != repair_proof.get("candidate_sha"):
-            problems.append("reviewer decision candidate_sha does not match the repair proof")
-        if composition != repair_proof.get("composition_fingerprint"):
-            problems.append("reviewer decision composition_fingerprint does not match the repair proof")
-        if head != repair_proof.get("repaired_head"):
-            problems.append("reviewer decision head does not match the repair proof")
-        if repair_commit != repair_proof.get("repair_commit"):
-            problems.append("reviewer decision repair_commit does not match the repair proof")
-
-    batch_numbers = sorted(int(source["number"]) for source in batch.get("sources", []))
-    if source_prs is None or sorted(source_prs) != batch_numbers:
-        problems.append(f"reviewer decision must judge the original PR requirements {batch_numbers}, got {source_prs!r}")
-    if not isinstance(diff_raw, str) or not FP_RE.fullmatch(diff_raw):
-        problems.append("reviewer decision does not carry a valid combined_diff_sha256 for the combined diff")
-    elif combined_diff_sha256 is not None and diff_raw != combined_diff_sha256:
-        problems.append("reviewer decision is stale: combined_diff_sha256 does not match the reviewed combined diff")
-
-    reviewer = reviewer_raw.strip() if isinstance(reviewer_raw, str) else ""
-    if not reviewer:
-        problems.append("reviewer decision carries no reviewer identity")
-    try:
-        normalised_decision = batch_state.normalise_review_decision(decision_raw)
-    except batch_state.ManifestInvalidError as exc:
-        normalised_decision = ""
-        problems.append(str(exc))
-    approved = bool(reviewer and normalised_decision == "approved")
-    if normalised_decision and normalised_decision != "approved":
-        problems.append(f"reviewer decision is {normalised_decision!r}, not approved")
-
-    forbidden: set[str] = set()
-    for value in (*source_authors, *repair_authors, batch_author, publisher):
-        if isinstance(value, str) and value.strip():
-            forbidden.add(value.strip().lower())
-    if isinstance(repair_proof, Mapping) and isinstance(repair_proof.get("published_by"), str):
-        forbidden.add(str(repair_proof["published_by"]).strip().lower())
-    if require_author_evidence:
-        if not any(isinstance(value, str) and value.strip() for value in source_authors):
-            problems.append("source PR authors are unknown; cannot establish reviewer independence")
-        if not any(isinstance(value, str) and value.strip() for value in repair_authors):
-            problems.append("repair commit authors are unknown; cannot establish reviewer independence")
+    problems: list[str] = []
+    problems.extend(
+        _head_binding_problems(
+            head=head,
+            batch=batch,
+            repair_commit=repair_commit,
+            expected_batch_head=expected_batch_head,
+            expected_repair_commit=expected_repair_commit,
+        )
+    )
+    problems.extend(
+        _hash_binding_problems(
+            composition=composition,
+            candidate=candidate,
+            expected_composition_fingerprint=expected_composition_fingerprint,
+            expected_candidate_sha=expected_candidate_sha,
+        )
+    )
+    problems.extend(
+        _proof_field_problems(
+            candidate=candidate,
+            composition=composition,
+            head=head,
+            repair_commit=repair_commit,
+            repair_proof=repair_proof,
+        )
+    )
+    problems.extend(
+        _source_and_diff_problems(
+            source_prs=source_prs,
+            diff_raw=diff_raw,
+            batch=batch,
+            combined_diff_sha256=combined_diff_sha256,
+        )
+    )
+    reviewer, normalised_decision, approved, identity_problems = _reviewer_identity_state(reviewer_raw, decision_raw)
+    problems.extend(identity_problems)
+    forbidden = _forbidden_reviewer_identities(
+        source_authors=source_authors,
+        repair_authors=repair_authors,
+        batch_author=batch_author,
+        publisher=publisher,
+        repair_proof=repair_proof,
+    )
+    problems.extend(
+        _author_evidence_problems(
+            source_authors=source_authors,
+            repair_authors=repair_authors,
+            require_author_evidence=require_author_evidence,
+        )
+    )
     if reviewer and reviewer.lower() in forbidden:
         problems.append(f"reviewer {reviewer!r} is not independent of the source, repair, batch or publication authors (self-approval refused)")
-    if not problems and require_author_evidence and not any(isinstance(value, str) and value.strip() for value in source_authors):
+    if not problems and require_author_evidence and not _has_author_evidence(source_authors):
         approved = False
     if problems:
         approved = False
@@ -266,22 +398,14 @@ def evaluate_independent_review(**kwargs: Any) -> dict[str, Any]:
     return evaluate_reviewer_decision(**kwargs)
 
 
-def repair_proof_problems(
-    batch: Mapping[str, Any],
+def _proof_revision_problems(
+    proof: Mapping[str, Any],
     *,
-    expected_batch_head: object = None,
-    expected_repair_commit: object = None,
-    expected_composition_fingerprint: object = None,
-    expected_candidate_sha: object = None,
+    batch: Mapping[str, Any],
+    batch_head: object,
+    repair_commit: object,
 ) -> list[str]:
-    """Return why the durable repair proof is missing or does not bind this repair."""
-    proof_raw = batch.get("repair_proof")
-    if not isinstance(proof_raw, Mapping):
-        return ["missing repair proof: no trusted patch publication is recorded for this repair"]
-    proof = proof_raw
     problems: list[str] = []
-    batch_head = batch.get("batch_head")
-    repair_commit = batch.get("repair_commit")
     if not isinstance(batch_head, str) or not SHA_RE.fullmatch(batch_head):
         problems.append("repaired batch head is missing or malformed")
     if not isinstance(repair_commit, str) or not SHA_RE.fullmatch(repair_commit):
@@ -294,6 +418,20 @@ def repair_proof_problems(
         problems.append(f"repair proof repaired_head {proof.get('repaired_head')!r} does not match the repaired batch head {batch_head!r}")
     if proof.get("repair_commit") != repair_commit:
         problems.append(f"repair proof repair_commit {proof.get('repair_commit')!r} does not match the recorded repair commit {repair_commit!r}")
+    return problems
+
+
+def _proof_binding_problems(
+    proof: Mapping[str, Any],
+    *,
+    batch_head: object,
+    repair_commit: object,
+    expected_batch_head: object,
+    expected_repair_commit: object,
+    expected_composition_fingerprint: object,
+    expected_candidate_sha: object,
+) -> list[str]:
+    problems: list[str] = []
     candidate = proof.get("candidate_sha")
     if not isinstance(candidate, str) or not SHA_RE.fullmatch(candidate):
         problems.append("repair proof does not bind a valid pre-repair candidate_sha")
@@ -310,36 +448,67 @@ def repair_proof_problems(
         problems.append("repaired batch head does not match the expected repaired head")
     if expected_repair_commit is not None and repair_commit != expected_repair_commit:
         problems.append("repair commit does not match the expected repair commit")
+    return problems
+
+
+def _proof_metadata_problems(proof: Mapping[str, Any]) -> list[str]:
+    problems: list[str] = []
     patch_sha = proof.get("patch_sha256")
     if not isinstance(patch_sha, str) or not FP_RE.fullmatch(patch_sha):
         problems.append("repair proof does not carry a valid patch_sha256")
     files = proof.get("files")
     if not isinstance(files, list) or not files or any(not isinstance(name, str) or not name for name in files):
         problems.append("repair proof carries no published file list")
-    if not isinstance(proof.get("published_by"), str) or not str(proof.get("published_by")).strip():
+    published_by = proof.get("published_by")
+    if not isinstance(published_by, str) or not published_by.strip():
         problems.append("repair proof carries no trusted publisher identity")
-    if not isinstance(proof.get("applied_at"), str) or not str(proof.get("applied_at")).strip():
+    applied_at = proof.get("applied_at")
+    if not isinstance(applied_at, str) or not applied_at.strip():
         problems.append("repair proof carries no applied_at timestamp")
-    return _dedupe(problems)
+    return problems
 
 
-def repair_validation_problems(
+def repair_proof_problems(
     batch: Mapping[str, Any],
     *,
     expected_batch_head: object = None,
     expected_repair_commit: object = None,
     expected_composition_fingerprint: object = None,
+    expected_candidate_sha: object = None,
 ) -> list[str]:
-    """Return why the full validation run is missing, stale or not fully green."""
-    validation_raw = batch.get("repair_validation")
-    if not isinstance(validation_raw, Mapping):
-        return ["missing full validation run bound to the repaired head"]
-    validation = validation_raw
-    problems: list[str] = []
+    """Return why the durable repair proof is missing or does not bind this repair."""
+    proof_raw = batch.get("repair_proof")
+    if not isinstance(proof_raw, Mapping):
+        return ["missing repair proof: no trusted patch publication is recorded for this repair"]
+    proof = proof_raw
     batch_head = batch.get("batch_head")
     repair_commit = batch.get("repair_commit")
-    proof_raw = batch.get("repair_proof")
-    proof: Mapping[str, Any] = proof_raw if isinstance(proof_raw, Mapping) else {}
+    problems: list[str] = []
+    problems.extend(_proof_revision_problems(proof, batch=batch, batch_head=batch_head, repair_commit=repair_commit))
+    problems.extend(
+        _proof_binding_problems(
+            proof,
+            batch_head=batch_head,
+            repair_commit=repair_commit,
+            expected_batch_head=expected_batch_head,
+            expected_repair_commit=expected_repair_commit,
+            expected_composition_fingerprint=expected_composition_fingerprint,
+            expected_candidate_sha=expected_candidate_sha,
+        )
+    )
+    problems.extend(_proof_metadata_problems(proof))
+    return _dedupe(problems)
+
+
+def _validation_head_problems(
+    validation: Mapping[str, Any],
+    *,
+    batch_head: object,
+    repair_commit: object,
+    expected_batch_head: object,
+    expected_repair_commit: object,
+) -> list[str]:
+    problems: list[str] = []
     head_sha = validation.get("head_sha")
     if not isinstance(head_sha, str) or head_sha != batch_head:
         problems.append(f"validation run binds head {head_sha!r}, not the exact repaired head {batch_head!r}")
@@ -351,6 +520,17 @@ def repair_validation_problems(
         problems.append(f"validation run binds repair commit {validation.get('repair_commit')!r}, not {repair_commit!r}")
     if expected_repair_commit is not None and repair_commit != expected_repair_commit:
         problems.append("repair commit does not match the expected repair commit")
+    return problems
+
+
+def _validation_composition_problems(
+    validation: Mapping[str, Any],
+    proof: Mapping[str, Any],
+    *,
+    head_sha: object,
+    expected_composition_fingerprint: object,
+) -> list[str]:
+    problems: list[str] = []
     composition = validation.get("composition_fingerprint")
     if not isinstance(composition, str) or not FP_RE.fullmatch(composition):
         problems.append("validation run does not carry a valid composition_fingerprint")
@@ -361,6 +541,11 @@ def repair_validation_problems(
     proof_candidate = proof.get("candidate_sha")
     if isinstance(proof_candidate, str) and head_sha == proof_candidate:
         problems.append("validation run is bound to the pre-repair candidate head, not the repaired head")
+    return problems
+
+
+def _validation_run_problems(validation: Mapping[str, Any]) -> list[str]:
+    problems: list[str] = []
     try:
         outcome = batch_state.normalise_validation_outcome(validation.get("outcome"))
     except batch_state.ManifestInvalidError as exc:
@@ -379,6 +564,44 @@ def repair_validation_problems(
         problems.append("validation run carries no run url")
     if not isinstance(validation.get("completed_at"), str) or not str(validation.get("completed_at")).strip():
         problems.append("validation run carries no completed_at timestamp")
+    return problems
+
+
+def repair_validation_problems(
+    batch: Mapping[str, Any],
+    *,
+    expected_batch_head: object = None,
+    expected_repair_commit: object = None,
+    expected_composition_fingerprint: object = None,
+) -> list[str]:
+    """Return why the full validation run is missing, stale or not fully green."""
+    validation_raw = batch.get("repair_validation")
+    if not isinstance(validation_raw, Mapping):
+        return ["missing full validation run bound to the repaired head"]
+    validation = validation_raw
+    batch_head = batch.get("batch_head")
+    repair_commit = batch.get("repair_commit")
+    proof_raw = batch.get("repair_proof")
+    proof: Mapping[str, Any] = proof_raw if isinstance(proof_raw, Mapping) else {}
+    problems: list[str] = []
+    problems.extend(
+        _validation_head_problems(
+            validation,
+            batch_head=batch_head,
+            repair_commit=repair_commit,
+            expected_batch_head=expected_batch_head,
+            expected_repair_commit=expected_repair_commit,
+        )
+    )
+    problems.extend(
+        _validation_composition_problems(
+            validation,
+            proof,
+            head_sha=validation.get("head_sha"),
+            expected_composition_fingerprint=expected_composition_fingerprint,
+        )
+    )
+    problems.extend(_validation_run_problems(validation))
     return _dedupe(problems)
 
 
@@ -506,11 +729,7 @@ def source_pr_authors(repo: str, source_numbers: Sequence[int]) -> list[str]:
     return _dedupe(authors)
 
 
-def repair_commit_authors(repo: str, commit_sha: object) -> list[str]:
-    """Collect author/committer identities for a repair commit."""
-    sha = _sha(commit_sha, "repair_commit")
-    repo = validate_repo(repo)
-    data = _parse_json_object(_gh("api", f"repos/{repo}/commits/{sha}"), f"commit {sha}")
+def _commit_actor_logins(data: Mapping[str, Any]) -> list[str]:
     identities: list[str] = []
     for key in ("author", "committer"):
         actor = data.get(key)
@@ -518,15 +737,30 @@ def repair_commit_authors(repo: str, commit_sha: object) -> list[str]:
             login = actor.get("login")
             if isinstance(login, str) and login:
                 identities.append(login)
-    commit = data.get("commit")
-    if isinstance(commit, Mapping):
-        for role in ("author", "committer"):
-            person = commit.get(role)
-            if isinstance(person, Mapping):
-                for field in ("name", "email"):
-                    value = person.get(field)
-                    if isinstance(value, str) and value:
-                        identities.append(value)
+    return identities
+
+
+def _commit_person_identities(commit: object) -> list[str]:
+    if not isinstance(commit, Mapping):
+        return []
+    identities: list[str] = []
+    for role in ("author", "committer"):
+        person = commit.get(role)
+        if isinstance(person, Mapping):
+            for field in ("name", "email"):
+                value = person.get(field)
+                if isinstance(value, str) and value:
+                    identities.append(value)
+    return identities
+
+
+def repair_commit_authors(repo: str, commit_sha: object) -> list[str]:
+    """Collect author/committer identities for a repair commit."""
+    sha = _sha(commit_sha, "repair_commit")
+    repo = validate_repo(repo)
+    data = _parse_json_object(_gh("api", f"repos/{repo}/commits/{sha}"), f"commit {sha}")
+    identities = _commit_actor_logins(data)
+    identities.extend(_commit_person_identities(data.get("commit")))
     if not identities:
         raise RepairReviewError(f"could not determine any author identity for repair commit {sha}; independence cannot be verified")
     return _dedupe(identities)
@@ -550,6 +784,25 @@ def batch_artifact_pr_number(manifest: Mapping[str, Any], batch_id: str) -> int 
 # ---------------------------------------------------------------------------
 
 
+_REPAIR_REVIEW_OPTION_DEFAULTS: dict[str, Any] = {
+    "remote": "origin",
+    "state_branch": batch_state.STATE_BRANCH_NAME,
+    "path_in_branch": batch_state.STATE_BRANCH_FILE,
+    "reviewed_combined_diff_sha256": "",
+    "decided_at": "",
+    "source_authors": None,
+    "repair_authors": None,
+    "batch_author": None,
+}
+
+
+def _record_repair_review_options(options: Mapping[str, Any]) -> dict[str, Any]:
+    unexpected = sorted(set(options) - set(_REPAIR_REVIEW_OPTION_DEFAULTS))
+    if unexpected:
+        raise RepairReviewError("unexpected record_repair_review option(s): " + ", ".join(unexpected))
+    return {**_REPAIR_REVIEW_OPTION_DEFAULTS, **options}
+
+
 def record_repair_review(
     *,
     repo: str,
@@ -559,16 +812,18 @@ def record_repair_review(
     state_path: str | Path,
     ref_path: str | Path,
     repo_root: str | Path,
-    remote: str = "origin",
-    state_branch: str = batch_state.STATE_BRANCH_NAME,
-    path_in_branch: str = batch_state.STATE_BRANCH_FILE,
-    reviewed_combined_diff_sha256: str = "",
-    decided_at: str = "",
-    source_authors: Sequence[str] | None = None,
-    repair_authors: Sequence[str] | None = None,
-    batch_author: str | None = None,
+    **options: Any,
 ) -> dict[str, Any]:
     """Verify and record one independent reviewer decision on the repaired batch."""
+    settings = _record_repair_review_options(options)
+    remote = cast(str, settings["remote"])
+    state_branch = cast(str, settings["state_branch"])
+    path_in_branch = cast(str, settings["path_in_branch"])
+    reviewed_combined_diff_sha256 = cast(str, settings["reviewed_combined_diff_sha256"])
+    decided_at = cast(str, settings["decided_at"])
+    source_authors = cast("Sequence[str] | None", settings["source_authors"])
+    repair_authors = cast("Sequence[str] | None", settings["repair_authors"])
+    batch_author = cast("str | None", settings["batch_author"])
     repo = validate_repo(repo)
     try:
         batch_id = batch_state._validate_batch_id(batch_id)
@@ -678,6 +933,22 @@ def record_repair_review(
     }
 
 
+_VALIDATION_RUN_OPTION_DEFAULTS: dict[str, Any] = {
+    "failed_jobs": (),
+    "completed_at": "",
+    "remote": "origin",
+    "state_branch": batch_state.STATE_BRANCH_NAME,
+    "path_in_branch": batch_state.STATE_BRANCH_FILE,
+}
+
+
+def _record_validation_run_options(options: Mapping[str, Any]) -> dict[str, Any]:
+    unexpected = sorted(set(options) - set(_VALIDATION_RUN_OPTION_DEFAULTS))
+    if unexpected:
+        raise RepairReviewError("unexpected record_validation_run option(s): " + ", ".join(unexpected))
+    return {**_VALIDATION_RUN_OPTION_DEFAULTS, **options}
+
+
 def record_validation_run(
     *,
     batch_id: str,
@@ -687,16 +958,18 @@ def record_validation_run(
     run_id: str,
     run_url: str,
     outcome: str,
-    failed_jobs: Sequence[str] = (),
-    completed_at: str = "",
     state_path: str | Path,
     ref_path: str | Path,
     repo_root: str | Path,
-    remote: str = "origin",
-    state_branch: str = batch_state.STATE_BRANCH_NAME,
-    path_in_branch: str = batch_state.STATE_BRANCH_FILE,
+    **options: Any,
 ) -> dict[str, Any]:
     """Record the full validation run bound to the exact repaired head."""
+    settings = _record_validation_run_options(options)
+    failed_jobs = cast("Sequence[str]", settings["failed_jobs"])
+    completed_at = cast(str, settings["completed_at"])
+    remote = cast(str, settings["remote"])
+    state_branch = cast(str, settings["state_branch"])
+    path_in_branch = cast(str, settings["path_in_branch"])
     try:
         batch_id = batch_state._validate_batch_id(batch_id)
     except batch_state.BatchStateError as exc:
@@ -1008,7 +1281,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (RepairReviewError, batch_state.BatchStateError, OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (batch_state.BatchStateError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"::error::batch_repair_review: {exc}", file=sys.stderr)
         return 1
 

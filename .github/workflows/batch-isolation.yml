@@ -248,6 +248,7 @@ jobs:
           set -euo pipefail
           case "${MAX_SPLIT_RUNS:-8}" in
             ''|*[!0-9]*) MAX_SPLIT_RUNS=8 ;;
+            *) : ;;
           esac
           if [ "$MAX_SPLIT_RUNS" -lt 1 ]; then MAX_SPLIT_RUNS=1; fi
           python3 .github/scripts/batch_isolation.py run \
@@ -267,6 +268,8 @@ jobs:
       - name: Record the isolation partition in the durable batch manifest
         id: record
         if: steps.resolve.outputs.skip != 'true'
+        env:
+          BATCH_ID: ${{ inputs.batch_id }}
         shell: bash
         run: |
           set -euo pipefail
@@ -277,7 +280,7 @@ jobs:
             --remote origin \
             --state-branch merge-train-state \
             --path-in-branch batch_state.json \
-            --batch-id "${{ inputs.batch_id }}" \
+            --batch-id "$BATCH_ID" \
             --result /tmp/isolation_result.json \
             --github-output "$GITHUB_OUTPUT"
 
@@ -285,6 +288,7 @@ jobs:
         if: steps.resolve.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          BATCH_ID: ${{ inputs.batch_id }}
         shell: bash
         run: |
           set -euo pipefail
@@ -294,7 +298,7 @@ jobs:
             --repo-root . \
             --remote origin \
             --state-branch merge-train-state \
-            --batch-id "${{ inputs.batch_id }}" \
+            --batch-id "$BATCH_ID" \
             --repo "${{ github.repository }}"
 
       - name: Record the isolation summary

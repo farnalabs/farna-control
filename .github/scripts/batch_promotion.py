@@ -1349,6 +1349,60 @@ def _landed_batch_result(
     }
 
 
+def _promotion_repair_authors(
+    *,
+    repo: str,
+    batch: Mapping[str, Any],
+    batch_head: str,
+    source_authors: list[str],
+    batch_author: object,
+) -> list[str]:
+    repair_commit = batch.get("repair_commit")
+    pre_author_repair_problems = repair_review.repair_evidence_problems(batch, expected_batch_head=batch_head)
+    if pre_author_repair_problems:
+        raise PromotionBlockedError("repair evidence gate failed: " + "; ".join(pre_author_repair_problems))
+    repair_authors = _repair_commit_authors(repo, repair_commit) if isinstance(repair_commit, str) and repair_commit else []
+    repair_problems = repair_review.repair_evidence_problems(
+        batch,
+        expected_batch_head=batch_head,
+        source_authors=source_authors,
+        repair_authors=repair_authors,
+        batch_author=batch_author,
+    )
+    if repair_problems:
+        raise PromotionBlockedError("repair evidence gate failed: " + "; ".join(repair_problems))
+    return repair_authors
+
+
+def _execute_promotion_merge(
+    *,
+    repo: str,
+    batch_id: str,
+    batch_pr: int,
+    batch_head: str,
+    workflows_changed: bool,
+    workflow_pat: str,
+) -> dict[str, Any]:
+    try:
+        mergeability = _observe_mergeability(repo, batch_pr)
+        if _mergeability_conflicting(mergeability):
+            raise PromotionBlockedError(f"batch PR #{batch_pr} has a merge conflict (mergeable={mergeability['mergeable']}, state={mergeability['merge_state_status']}); refusing to merge")
+        if not _mergeability_acceptable(mergeability):
+            raise PromotionBlockedError(f"batch PR #{batch_pr} mergeability is uncertain ({mergeability['mergeable']}/{mergeability['merge_state_status']}); failing closed")
+        checks = read_required_check_states(repo, batch_head)
+        check_problems = required_check_problems(checks)
+        if check_problems:
+            raise PromotionBlockedError("required checks gate failed after merge-gate post: " + "; ".join(check_problems))
+        merge_token = workflow_pat.strip() if workflows_changed else None
+        return execute_merge(repo=repo, pr_number=batch_pr, batch_head=batch_head, token=merge_token)
+    except BatchPromotionError:
+        try:
+            _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "failure", f"Merge queue refused promotion of batch {batch_id}")
+        except BatchPromotionError as revert_exc:
+            print(f"::warning::batch_promotion: could not clear merge-gate/verified success on {batch_head}: {revert_exc}", file=sys.stderr)
+        raise
+
+
 def promote_batch(
     *,
     repo: str,
@@ -1408,26 +1462,19 @@ def promote_batch(
         raise PromotionBlockedError(f"release freeze verdict is {freeze_observation.get('verdict')!r}; refusing to promote")
 
     source_authors = [str(observation["author_login"]) for observation in observed_sources.values()]
-    repair_commit = batch.get("repair_commit")
     # FAR-3475: a repaired batch may only land on complete repair evidence -
     # trusted publication proof, an approved independent reviewer decision
     # bound to the repaired head, and a fully green validation run bound to
     # that exact repaired head. Missing or stale evidence fails closed before
     # any repair-author lookup; when evidence exists, reviewer independence is
     # also re-checked against every source/repair/batch/author identity.
-    pre_author_repair_problems = repair_review.repair_evidence_problems(batch, expected_batch_head=batch_head)
-    if pre_author_repair_problems:
-        raise PromotionBlockedError("repair evidence gate failed: " + "; ".join(pre_author_repair_problems))
-    repair_authors = _repair_commit_authors(repo, repair_commit) if isinstance(repair_commit, str) and repair_commit else []
-    repair_problems = repair_review.repair_evidence_problems(
-        batch,
-        expected_batch_head=batch_head,
+    repair_authors = _promotion_repair_authors(
+        repo=repo,
+        batch=batch,
+        batch_head=batch_head,
         source_authors=source_authors,
-        repair_authors=repair_authors,
         batch_author=pull["author_login"],
     )
-    if repair_problems:
-        raise PromotionBlockedError("repair evidence gate failed: " + "; ".join(repair_problems))
     decision = evaluate_independent_approval(
         batch_head=batch_head,
         reviews=get_reviews(repo, batch_pr),
@@ -1457,24 +1504,14 @@ def promote_batch(
     wait_for_prove_fix_check(repo, batch_head)
     workflows_changed = _require_pre_merge_checks(repo, batch_pr, batch_head, workflow_pat)
     _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success", f"Merge queue verified batch {batch_id}")
-    try:
-        mergeability = _observe_mergeability(repo, batch_pr)
-        if _mergeability_conflicting(mergeability):
-            raise PromotionBlockedError(f"batch PR #{batch_pr} has a merge conflict (mergeable={mergeability['mergeable']}, state={mergeability['merge_state_status']}); refusing to merge")
-        if not _mergeability_acceptable(mergeability):
-            raise PromotionBlockedError(f"batch PR #{batch_pr} mergeability is uncertain ({mergeability['mergeable']}/{mergeability['merge_state_status']}); failing closed")
-        checks = read_required_check_states(repo, batch_head)
-        check_problems = required_check_problems(checks)
-        if check_problems:
-            raise PromotionBlockedError("required checks gate failed after merge-gate post: " + "; ".join(check_problems))
-        merge_token = workflow_pat.strip() if workflows_changed else None
-        merge_result = execute_merge(repo=repo, pr_number=batch_pr, batch_head=batch_head, token=merge_token)
-    except BatchPromotionError:
-        try:
-            _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "failure", f"Merge queue refused promotion of batch {batch_id}")
-        except BatchPromotionError as revert_exc:
-            print(f"::warning::batch_promotion: could not clear merge-gate/verified success on {batch_head}: {revert_exc}", file=sys.stderr)
-        raise
+    merge_result = _execute_promotion_merge(
+        repo=repo,
+        batch_id=batch_id,
+        batch_pr=batch_pr,
+        batch_head=batch_head,
+        workflows_changed=workflows_changed,
+        workflow_pat=workflow_pat,
+    )
     landing_commit = _current_main_sha(repo_root, remote)
     return {
         "batch_id": batch_id,

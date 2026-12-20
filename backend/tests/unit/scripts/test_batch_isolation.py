@@ -549,6 +549,34 @@ def test_runner_rejects_incomplete_request_without_running_anything(tmp_path: Pa
     assert "incomplete" in result["detail"]
 
 
+def test_runner_rejects_malformed_base_sha_without_creating_a_worktree(tmp_path: Path) -> None:
+    result = runner_module.execute_request({"base_sha": "HEAD; rm -rf /", "sources": [{"number": 101}], "plan": {"files": [FAILING_FILE]}}, repo_root=tmp_path)
+    assert result["outcome"] == "indeterminate"
+    assert "base_sha" in result["detail"]
+    assert not any(tmp_path.iterdir())
+
+
+def test_runner_rejects_plan_commands_outside_the_bounded_suites(tmp_path: Path) -> None:
+    malicious_plan = {
+        "files": [FAILING_FILE],
+        "commands": [{"cwd": "backend", "argv": ["sh", "-c", "cat /etc/passwd"]}],
+    }
+    result = runner_module._run_plan(tmp_path, malicious_plan, repo_root=tmp_path, timeout=5)
+    assert result["outcome"] == "indeterminate"
+    assert "outside the bounded suites" in result["detail"]
+
+
+def test_record_isolation_rejects_a_path_instead_of_reading_it(tmp_path: Path) -> None:
+    with pytest.raises(isolation.IsolationError, match="mapping"):
+        isolation.record_isolation(
+            batch_id="batch-1",
+            result="/etc/passwd",
+            state_path=tmp_path / "state.json",
+            ref_path=tmp_path / "state.ref",
+            repo_root=tmp_path,
+        )
+
+
 def test_rolling_cost_ledger_adapter_stops_work_on_block_verdict(tmp_path: Path) -> None:
     fake_ledger = tmp_path / "merge_cost_ledger.py"
     fake_ledger.write_text(

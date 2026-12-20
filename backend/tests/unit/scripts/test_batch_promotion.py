@@ -45,6 +45,8 @@ def _load(script_name: str) -> Any:
 
 batch_promotion = _load("batch_promotion.py")
 batch_state = _load("batch_state.py")
+publication = _load("batch_repair_publication.py")
+TRUSTED_PUBLISHER = publication.TRUSTED_PUBLISHER
 
 
 def _sha(char: str) -> str:
@@ -1338,7 +1340,7 @@ def _complete_repair_state(base_sha: str, repaired_head: str) -> dict[str, Any]:
         repaired_head=repaired_head,
         patch_sha256="d" * 64,
         files=["backend/src/farna/example.py"],
-        published_by="modulo-merge-bot",
+        published_by=TRUSTED_PUBLISHER,
         applied_at="2026-12-19T12:00:00Z",
     )
     batch_state.record_reviewer_decision(
@@ -1386,7 +1388,7 @@ def test_promote_lands_repaired_batch_with_complete_green_evidence(tmp_path: Pat
     fake.commit_authors[head] = {
         "author": {"login": "github-actions[bot]"},
         "committer": {"login": "github-actions[bot]"},
-        "commit": {"author": {"name": "modulo-merge-bot", "email": "bot@farna.dev"}},
+        "commit": {"author": {"name": TRUSTED_PUBLISHER, "email": "bot@farna.dev"}},
     }
     main_holder = {"sha": base_sha}
     _patch_env(monkeypatch, fake, main_holder=main_holder, now="2026-12-19T12:00:00Z")

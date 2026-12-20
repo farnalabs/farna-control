@@ -626,8 +626,6 @@ backend/tests/unit/scripts/test_audit_chain_monitor.py	1
 backend/tests/unit/scripts/test_backup.py	4
 backend/tests/unit/scripts/test_backup_prune.py	16
 backend/tests/unit/scripts/test_backup_prune_classify_one.py	1
-# FAR-3475: the repair evidence tests pin the internal modulo-merge-bot identity.
-backend/tests/unit/scripts/test_batch_promotion.py	2
 backend/tests/unit/scripts/test_batch_repair_publication.py	3
 backend/tests/unit/scripts/test_batch_repair_review.py	5
 backend/tests/unit/scripts/test_branch_fixer_dispatch_retry.py	3

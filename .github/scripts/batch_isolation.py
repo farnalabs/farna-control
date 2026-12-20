@@ -57,6 +57,14 @@ MAX_FAILING_TESTS = 50
 MAX_DETAIL_LENGTH = 500
 MAX_SESSION_ID_LENGTH = 128
 DEFAULT_MAX_SPLIT_RUNS = 16
+FAILING_EVIDENCE_NOT_OBJECT = "failing evidence must be a JSON object"
+
+_PASS_TOKENS = frozenset({"passed", "pass", "ok", "success", "green"})
+_FAIL_TOKENS = frozenset({"failed", "fail", "failure", "error", "red"})
+_BUDGET_ALLOW_TOKENS = frozenset({"allow", "allowed", "ok", "warn", "warning", "continue", "true", "pass"})
+_BUDGET_STOP_TOKENS = frozenset({"stop", "stopped", "block", "blocked", "unknown", "exhausted", "false", "deny", "denied"})
+_BUDGET_BLOCK_VERDICTS = frozenset({"block", "blocked", "unknown", "exhausted", "stop", "stopped", "deny", "denied"})
+_BUDGET_ALLOW_VERDICTS = frozenset({"ok", "allow", "allowed", "warn", "warning", "continue"})
 
 OUTCOME_PASSED = "passed"
 OUTCOME_FAILED = "failed"
@@ -134,6 +142,42 @@ def _normalise_test_file(raw: object, field: str) -> str:
     return text
 
 
+def _normalise_failing_files(raw_files: object) -> list[str]:
+    if not isinstance(raw_files, list) or not raw_files:
+        raise IsolationError("failing evidence must name at least one failing test file")
+    if len(raw_files) > MAX_FAILING_FILES:
+        raise IsolationError(f"failing evidence names {len(raw_files)} files; isolation targets at most {MAX_FAILING_FILES}")
+    files: list[str] = []
+    for index, raw in enumerate(raw_files):
+        path = _normalise_test_file(raw, f"failing_files[{index}]")
+        if path not in files:
+            files.append(path)
+    return sorted(files)
+
+
+def _normalise_failing_tests(raw_tests: object) -> list[str]:
+    if raw_tests is None:
+        raw_tests = []
+    if not isinstance(raw_tests, list) or len(raw_tests) > MAX_FAILING_TESTS or any(not isinstance(item, str) or not item for item in raw_tests):
+        raise IsolationError(f"failing_tests must be a list of at most {MAX_FAILING_TESTS} non-empty test identifiers")
+    tests: list[str] = []
+    for index, raw in enumerate(raw_tests):
+        text = str(raw).strip().replace("\\", "/")
+        if not text or text.startswith("/") or ".." in text.split("/") or not _NODE_ID_RE.match(text):
+            raise IsolationError(f"failing_tests[{index}] is not a safe targeted test identifier: {raw!r}")
+        if text not in tests:
+            tests.append(text)
+    return tests
+
+
+def _normalise_failed_jobs(raw_jobs: object) -> list[str]:
+    if raw_jobs is None:
+        raw_jobs = []
+    if not isinstance(raw_jobs, list) or any(not isinstance(job, str) or not job for job in raw_jobs):
+        raise IsolationError("failed_jobs must be a list of non-empty job names")
+    return list(raw_jobs)
+
+
 def validate_failing_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
     """Validate and normalise failing-test evidence for targeted isolation.
 
@@ -143,35 +187,11 @@ def validate_failing_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
     never silently fall back to running full suites.
     """
     if not isinstance(evidence, Mapping):
-        raise IsolationError("failing evidence must be a JSON object")
-    files_raw = evidence.get("failing_files")
-    if not isinstance(files_raw, list) or not files_raw:
-        raise IsolationError("failing evidence must name at least one failing test file")
-    if len(files_raw) > MAX_FAILING_FILES:
-        raise IsolationError(f"failing evidence names {len(files_raw)} files; isolation targets at most {MAX_FAILING_FILES}")
-    files: list[str] = []
-    for index, raw in enumerate(files_raw):
-        path = _normalise_test_file(raw, f"failing_files[{index}]")
-        if path not in files:
-            files.append(path)
-    tests_raw = evidence.get("failing_tests", [])
-    if tests_raw is None:
-        tests_raw = []
-    if not isinstance(tests_raw, list) or len(tests_raw) > MAX_FAILING_TESTS or any(not isinstance(item, str) or not item for item in tests_raw):
-        raise IsolationError(f"failing_tests must be a list of at most {MAX_FAILING_TESTS} non-empty test identifiers")
-    tests: list[str] = []
-    for index, raw in enumerate(tests_raw):
-        text = str(raw).strip().replace("\\", "/")
-        if not text or text.startswith("/") or ".." in text.split("/") or not _NODE_ID_RE.match(text):
-            raise IsolationError(f"failing_tests[{index}] is not a safe targeted test identifier: {raw!r}")
-        if text not in tests:
-            tests.append(text)
-    jobs_raw = evidence.get("failed_jobs", [])
-    if jobs_raw is None:
-        jobs_raw = []
-    if not isinstance(jobs_raw, list) or any(not isinstance(job, str) or not job for job in jobs_raw):
-        raise IsolationError("failed_jobs must be a list of non-empty job names")
-    return {"failing_files": sorted(files), "failing_tests": tests, "failed_jobs": list(jobs_raw)}
+        raise IsolationError(FAILING_EVIDENCE_NOT_OBJECT)
+    files = _normalise_failing_files(evidence.get("failing_files"))
+    tests = _normalise_failing_tests(evidence.get("failing_tests"))
+    jobs = _normalise_failed_jobs(evidence.get("failed_jobs"))
+    return {"failing_files": files, "failing_tests": tests, "failed_jobs": jobs}
 
 
 def build_targeted_test_plan(failing_files: Sequence[str]) -> dict[str, Any]:
@@ -250,40 +270,51 @@ def _hook_accepts_payload(hook: Callable[..., Any], payload: Mapping[str, Any]) 
     return len(positional) == 1 and not keyword_names
 
 
+def _budget_decision(*, allow: bool, reason: str, exhausted: bool) -> dict[str, Any]:
+    return {"allow": allow, "reason": reason, "exhausted": exhausted}
+
+
+def _normalise_budget_string(raw: str, source: str) -> dict[str, Any]:
+    token = raw.strip().lower()
+    if token in _BUDGET_ALLOW_TOKENS:
+        return _budget_decision(allow=True, reason=f"{source}: {token}", exhausted=False)
+    if token in _BUDGET_STOP_TOKENS:
+        return _budget_decision(allow=False, reason=f"{source}: {token}", exhausted=True)
+    return _budget_decision(allow=False, reason=f"{source}: unrecognised decision {raw!r} (fail closed)", exhausted=True)
+
+
+def _normalise_budget_mapping(raw: Mapping[str, Any], source: str) -> dict[str, Any]:
+    if raw.get("stop") is True:
+        reason = str(raw.get("reason") or raw.get("stop_reason") or f"{source}: stop requested")
+        return _budget_decision(allow=False, reason=reason, exhausted=True)
+    verdict = str(raw.get("verdict") or raw.get("status") or "").strip().lower()
+    if verdict in _BUDGET_BLOCK_VERDICTS:
+        reason = str(raw.get("reason") or raw.get("reasons") or f"{source}: verdict {verdict} (fail closed)")
+        return _budget_decision(allow=False, reason=reason, exhausted=True)
+    if raw.get("exhausted") is True:
+        return _budget_decision(allow=False, reason=str(raw.get("reason") or f"{source}: exhausted"), exhausted=True)
+    if "allow" in raw:
+        allowed = raw.get("allow") is True
+        return _budget_decision(allow=allowed, reason=str(raw.get("reason") or f"{source}: allow={allowed}"), exhausted=not allowed)
+    if isinstance(raw.get("stop"), bool):
+        allowed = not raw["stop"]
+        return _budget_decision(allow=allowed, reason=str(raw.get("reason") or f"{source}: stop={raw['stop']}"), exhausted=not allowed)
+    if verdict in _BUDGET_ALLOW_VERDICTS:
+        return _budget_decision(allow=True, reason=str(raw.get("reason") or f"{source}: verdict {verdict}"), exhausted=False)
+    return _budget_decision(allow=False, reason=f"{source}: unrecognised decision mapping {sorted(raw.keys())} (fail closed)", exhausted=True)
+
+
 def _normalise_budget_decision(raw: object, *, source: str = "budget hook") -> dict[str, Any]:
     if raw is None:
-        return {"allow": True, "reason": f"{source} returned no decision (allow)", "exhausted": False}
+        return _budget_decision(allow=True, reason=f"{source} returned no decision (allow)", exhausted=False)
     if isinstance(raw, bool):
-        return {"allow": raw, "reason": f"{source}: {'allowed' if raw else 'stopped'}", "exhausted": not raw}
+        return _budget_decision(allow=raw, reason=f"{source}: {'allowed' if raw else 'stopped'}", exhausted=not raw)
     if isinstance(raw, str):
-        token = raw.strip().lower()
-        if token in {"allow", "allowed", "ok", "warn", "warning", "continue", "true", "pass"}:
-            return {"allow": True, "reason": f"{source}: {token}", "exhausted": False}
-        if token in {"stop", "stopped", "block", "blocked", "unknown", "exhausted", "false", "deny", "denied"}:
-            return {"allow": False, "reason": f"{source}: {token}", "exhausted": True}
-        return {"allow": False, "reason": f"{source}: unrecognised decision {raw!r} (fail closed)", "exhausted": True}
+        return _normalise_budget_string(raw, source)
     if isinstance(raw, Mapping):
-        if raw.get("stop") is True:
-            return {"allow": False, "reason": str(raw.get("reason") or raw.get("stop_reason") or f"{source}: stop requested"), "exhausted": True}
-        verdict = str(raw.get("verdict") or raw.get("status") or "").strip().lower()
-        if verdict in {"block", "blocked", "unknown", "exhausted", "stop", "stopped", "deny", "denied"}:
-            return {
-                "allow": False,
-                "reason": str(raw.get("reason") or raw.get("reasons") or f"{source}: verdict {verdict} (fail closed)"),
-                "exhausted": True,
-            }
-        if "exhausted" in raw and raw.get("exhausted") is True:
-            return {"allow": False, "reason": str(raw.get("reason") or f"{source}: exhausted"), "exhausted": True}
-        if "allow" in raw:
-            allowed = raw.get("allow") is True
-            return {"allow": allowed, "reason": str(raw.get("reason") or f"{source}: allow={allowed}"), "exhausted": not allowed}
-        if isinstance(raw.get("stop"), bool):
-            allowed = not raw["stop"]
-            return {"allow": allowed, "reason": str(raw.get("reason") or f"{source}: stop={raw['stop']}"), "exhausted": not allowed}
-        if verdict in {"ok", "allow", "allowed", "warn", "warning", "continue"}:
-            return {"allow": True, "reason": str(raw.get("reason") or f"{source}: verdict {verdict}"), "exhausted": False}
-        return {"allow": False, "reason": f"{source}: unrecognised decision mapping {sorted(raw.keys())} (fail closed)", "exhausted": True}
-    return {"allow": False, "reason": f"{source}: unrecognised decision type {type(raw).__name__} (fail closed)", "exhausted": True}
+        return _normalise_budget_mapping(raw, source)
+    reason = f"{source}: unrecognised decision type {type(raw).__name__} (fail closed)"
+    return _budget_decision(allow=False, reason=reason, exhausted=True)
 
 
 def call_budget_hook(hook: Callable[..., Any] | None, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -379,6 +410,35 @@ class IsolationBudget:
         }
 
 
+def _rolling_cost_ledger_decision(
+    module: Any,
+    *,
+    ledger_state: str | Path,
+    config_path: str | Path,
+    proposed: Mapping[str, Any] | None,
+    now: str | None,
+) -> dict[str, Any]:
+    ledger = module.load_ledger(ledger_state)
+    config = module.load_config(config_path)
+    proposed_vector = proposed or config["worst_case"].get("diagnostic")
+    if not isinstance(proposed_vector, Mapping):
+        return {"allow": False, "verdict": "unknown", "reason": "cost ledger worst_case profile is missing"}
+    current = module._parse_now(now)
+    try:
+        module._require_accounting_known(ledger)
+        result = module.evaluate_budget(ledger, proposed_vector, now=current, config=config)
+    except Exception as exc:
+        return {"allow": False, "verdict": "unknown", "reason": f"cost ledger accounting unknown: {exc}"}
+    verdict = str(result.get("verdict") or "unknown")
+    reasons = "; ".join(result.get("reasons") or [])
+    if verdict in {"block", "unknown"}:
+        return {"allow": False, "verdict": verdict, "reason": reasons or f"cost ledger verdict {verdict}"}
+    if verdict == "warn":
+        print(f"::warning::batch_isolation: rolling cost ledger warning: {reasons}", file=sys.stderr)
+        return {"allow": True, "verdict": verdict, "reason": reasons or "cost ledger warning"}
+    return {"allow": True, "verdict": verdict, "reason": reasons or "cost ledger ok"}
+
+
 def make_rolling_cost_ledger_hook(
     *,
     ledger_state: str | Path,
@@ -407,25 +467,13 @@ def make_rolling_cost_ledger_hook(
     loader.exec_module(module)
 
     def hook(**_payload: Any) -> dict[str, Any]:
-        ledger = module.load_ledger(ledger_state)
-        config = module.load_config(config_path)
-        proposed_vector = proposed or config["worst_case"].get("diagnostic")
-        if not isinstance(proposed_vector, Mapping):
-            return {"allow": False, "verdict": "unknown", "reason": "cost ledger worst_case profile is missing"}
-        current = module._parse_now(now)
-        try:
-            module._require_accounting_known(ledger)
-            result = module.evaluate_budget(ledger, proposed_vector, now=current, config=config)
-        except Exception as exc:
-            return {"allow": False, "verdict": "unknown", "reason": f"cost ledger accounting unknown: {exc}"}
-        verdict = str(result.get("verdict") or "unknown")
-        reasons = "; ".join(result.get("reasons") or [])
-        if verdict in {"block", "unknown"}:
-            return {"allow": False, "verdict": verdict, "reason": reasons or f"cost ledger verdict {verdict}"}
-        if verdict == "warn":
-            print(f"::warning::batch_isolation: rolling cost ledger warning: {reasons}", file=sys.stderr)
-            return {"allow": True, "verdict": verdict, "reason": reasons or "cost ledger warning"}
-        return {"allow": True, "verdict": verdict, "reason": reasons or "cost ledger ok"}
+        return _rolling_cost_ledger_decision(
+            module,
+            ledger_state=ledger_state,
+            config_path=config_path,
+            proposed=proposed,
+            now=now,
+        )
 
     return hook
 
@@ -469,35 +517,209 @@ def _normalise_sources(sources: Sequence[Mapping[str, Any]]) -> list[dict[str, A
     return normalised
 
 
+def _token_outcome(token: str) -> str | None:
+    if token in _PASS_TOKENS:
+        return OUTCOME_PASSED
+    if token in _FAIL_TOKENS:
+        return OUTCOME_FAILED
+    return None
+
+
+def _normalise_outcome_value(value: object) -> str:
+    if isinstance(value, bool):
+        return OUTCOME_PASSED if value else OUTCOME_FAILED
+    if isinstance(value, str):
+        token = value.strip().lower()
+        return _token_outcome(token) or OUTCOME_INDETERMINATE
+    return OUTCOME_INDETERMINATE
+
+
 def _normalise_runner_outcome(raw: object) -> dict[str, Any]:
     if isinstance(raw, bool):
         return {"outcome": OUTCOME_PASSED if raw else OUTCOME_FAILED, "detail": "", "failed_tests": []}
     if isinstance(raw, str):
-        token = raw.strip().lower()
-        if token in {"passed", "pass", "ok", "success", "green"}:
-            return {"outcome": OUTCOME_PASSED, "detail": "", "failed_tests": []}
-        if token in {"failed", "fail", "failure", "error", "red"}:
-            return {"outcome": OUTCOME_FAILED, "detail": "", "failed_tests": []}
-        return {"outcome": OUTCOME_INDETERMINATE, "detail": f"unrecognised runner outcome {raw!r}"[:MAX_DETAIL_LENGTH], "failed_tests": []}
+        outcome = _normalise_outcome_value(raw)
+        if outcome != OUTCOME_INDETERMINATE:
+            return {"outcome": outcome, "detail": "", "failed_tests": []}
+        detail = f"unrecognised runner outcome {raw!r}"[:MAX_DETAIL_LENGTH]
+        return {"outcome": OUTCOME_INDETERMINATE, "detail": detail, "failed_tests": []}
     if isinstance(raw, Mapping):
-        outcome_raw = raw.get("outcome", raw.get("result"))
-        if isinstance(outcome_raw, bool):
-            outcome = OUTCOME_PASSED if outcome_raw else OUTCOME_FAILED
-        elif isinstance(outcome_raw, str):
-            token = outcome_raw.strip().lower()
-            if token in {"passed", "pass", "ok", "success", "green"}:
-                outcome = OUTCOME_PASSED
-            elif token in {"failed", "fail", "failure", "error", "red"}:
-                outcome = OUTCOME_FAILED
-            else:
-                outcome = OUTCOME_INDETERMINATE
-        else:
-            outcome = OUTCOME_INDETERMINATE
+        outcome = _normalise_outcome_value(raw.get("outcome", raw.get("result")))
         detail = str(raw.get("detail") or raw.get("reason") or "")
         failed_raw = raw.get("failed_tests") or []
         failed_tests = [str(item) for item in failed_raw if isinstance(item, str)] if isinstance(failed_raw, list) else []
         return {"outcome": outcome, "detail": detail[:MAX_DETAIL_LENGTH], "failed_tests": failed_tests}
-    return {"outcome": OUTCOME_INDETERMINATE, "detail": f"unsupported runner result type {type(raw).__name__}"[:MAX_DETAIL_LENGTH], "failed_tests": []}
+    detail = f"unsupported runner result type {type(raw).__name__}"[:MAX_DETAIL_LENGTH]
+    return {"outcome": OUTCOME_INDETERMINATE, "detail": detail, "failed_tests": []}
+
+
+class _IsolationSession:
+    def __init__(
+        self,
+        *,
+        base_sha: str,
+        batch_head: str,
+        fingerprint: str,
+        evidence: Mapping[str, Any],
+        plan: Mapping[str, Any],
+        session_id: str,
+        batch_id: str,
+        source_by_number: Mapping[int, Mapping[str, Any]],
+        active_budget: IsolationBudget,
+        run_subset: Callable[[dict[str, Any]], Any],
+    ) -> None:
+        self.base_sha = base_sha
+        self.batch_head = batch_head
+        self.fingerprint = fingerprint
+        self.evidence = evidence
+        self.plan = plan
+        self.session_id = session_id
+        self.batch_id = batch_id
+        self.source_by_number = source_by_number
+        self.active_budget = active_budget
+        self.run_subset = run_subset
+        self.attempts: list[dict[str, Any]] = []
+        self.interactions: list[list[int]] = []
+
+    def unresolved(self, numbers: Sequence[int]) -> dict[int, str]:
+        return {int(number): MEMBER_UNRESOLVED for number in numbers}
+
+    def _build_request(self, subset: list[int], attempt_key: str) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "batch_id": self.batch_id,
+            "base_sha": self.base_sha,
+            "batch_head": self.batch_head,
+            "composition_fingerprint": self.fingerprint,
+            "attempt_key": attempt_key,
+            "subset": subset,
+            "sources": [dict(self.source_by_number[number]) for number in subset],
+            "failing_files": list(self.evidence["failing_files"]),
+            "failing_tests": list(self.evidence["failing_tests"]),
+            "plan": self.plan,
+        }
+
+    def _evaluate_outcome(self, request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            raw = self.run_subset(request)
+        except BudgetExhausted as exc:
+            self.active_budget.stopped = True
+            self.active_budget.exhausted = True
+            self.active_budget.stop_reason = str(exc) or "runner stopped on budget"
+            raise
+        except Exception as exc:
+            detail = f"targeted runner failed: {exc}"[:MAX_DETAIL_LENGTH]
+            return {"outcome": OUTCOME_INDETERMINATE, "detail": detail, "failed_tests": []}
+        return _normalise_runner_outcome(raw)
+
+    def evaluate(self, numbers: Sequence[int]) -> dict[str, Any]:
+        subset = [int(number) for number in numbers]
+        attempt_key = f"split-{len(self.attempts) + 1}-{'-'.join(str(number) for number in subset)}"
+        decision = self.active_budget.consume(kind="isolation_split", units=1, subset=subset, detail="targeted failing tests")
+        if not decision.get("allow"):
+            raise BudgetExhausted(str(decision.get("reason") or "isolation budget exhausted"))
+        result = self._evaluate_outcome(self._build_request(subset, attempt_key))
+        self.attempts.append(
+            {
+                "attempt_key": attempt_key,
+                "subset": subset,
+                "outcome": result["outcome"],
+                "tests": list(self.evidence["failing_files"]),
+                "detail": result["detail"],
+            }
+        )
+        return result
+
+    def try_evaluate(self, numbers: Sequence[int]) -> dict[str, Any] | None:
+        try:
+            return self.evaluate(numbers)
+        except BudgetExhausted:
+            return None
+
+    def _solve_left_passed(
+        self,
+        subset: list[int],
+        left: list[int],
+        right: list[int],
+    ) -> dict[int, str]:
+        right_result = self.try_evaluate(right)
+        if right_result is None:
+            return self.unresolved(subset)
+        if right_result["outcome"] == OUTCOME_PASSED:
+            self.interactions.append(subset)
+            return dict.fromkeys(subset, MEMBER_INTERACTION)
+        if right_result["outcome"] == OUTCOME_INDETERMINATE:
+            return self.unresolved(subset)
+        return {**dict.fromkeys(left, MEMBER_HEALTHY), **self.solve_failed(right)}
+
+    def _solve_left_failed(self, left: list[int], right: list[int]) -> dict[int, str]:
+        left_outcomes = self.solve_failed(left)
+        if self.active_budget.stopped:
+            return {**left_outcomes, **self.unresolved(right)}
+        right_result = self.try_evaluate(right)
+        if right_result is None:
+            return {**left_outcomes, **self.unresolved(right)}
+        if right_result["outcome"] == OUTCOME_PASSED:
+            return {**left_outcomes, **dict.fromkeys(right, MEMBER_HEALTHY)}
+        if right_result["outcome"] == OUTCOME_INDETERMINATE:
+            return {**left_outcomes, **self.unresolved(right)}
+        right_outcomes = self.solve_failed(right)
+        return {**left_outcomes, **right_outcomes}
+
+    def solve_failed(self, numbers: Sequence[int]) -> dict[int, str]:
+        subset = [int(number) for number in numbers]
+        if len(subset) == 1:
+            return {subset[0]: MEMBER_BROKEN}
+        left, right = split_halves(subset)
+        left_result = self.try_evaluate(left)
+        if left_result is None:
+            return self.unresolved(subset)
+        if left_result["outcome"] == OUTCOME_INDETERMINATE:
+            return self.unresolved(subset)
+        if left_result["outcome"] == OUTCOME_PASSED:
+            return self._solve_left_passed(subset, left, right)
+        return self._solve_left_failed(left, right)
+
+
+def _partition_outcomes(
+    outcomes: Mapping[int, str],
+    interactions: Sequence[Sequence[int]],
+) -> dict[str, Any]:
+    unresolved = sorted(number for number, outcome in outcomes.items() if outcome == MEMBER_UNRESOLVED)
+    broken = sorted(number for number, outcome in outcomes.items() if outcome == MEMBER_BROKEN)
+    healthy = sorted(number for number, outcome in outcomes.items() if outcome == MEMBER_HEALTHY)
+    interaction_members = sorted(number for number, outcome in outcomes.items() if outcome == MEMBER_INTERACTION)
+    parked = sorted(number for number, outcome in outcomes.items() if outcome in {MEMBER_BROKEN, MEMBER_INTERACTION, MEMBER_UNRESOLVED})
+    return {
+        "unresolved": unresolved,
+        "broken": broken,
+        "healthy": healthy,
+        "interaction_members": interaction_members,
+        "parked": parked,
+    }
+
+
+def _classify_isolation(
+    *,
+    active_budget: IsolationBudget,
+    partitions: Mapping[str, Any],
+    interactions: Sequence[Sequence[int]],
+) -> tuple[str, str]:
+    unresolved = partitions["unresolved"]
+    interaction_members = partitions["interaction_members"]
+    broken = partitions["broken"]
+    healthy = partitions["healthy"]
+    if active_budget.stopped:
+        reason = (active_budget.stop_reason or "isolation budget exhausted") + "; unresolved combination parked so other eligible work can proceed"
+        return CLASSIFICATION_BUDGET_EXHAUSTED, reason
+    if unresolved:
+        return CLASSIFICATION_INCONCLUSIVE, f"isolation could not conclude for PR(s) {unresolved}; unresolved combination parked"
+    if interaction_members:
+        groups = ", ".join("[" + ", ".join(str(n) for n in group) + "]" for group in interactions) or str(interaction_members)
+        return CLASSIFICATION_INTERACTION, f"interaction detected in combination {groups}: both halves passed independently, neither is blamed"
+    if broken:
+        return CLASSIFICATION_ISOLATED, f"isolated broken PR(s) {broken}; released healthy PR(s) {healthy}"
+    return CLASSIFICATION_INCONCLUSIVE, "isolation produced no conclusive outcome; unresolved combination parked"
 
 
 def run_isolation(
@@ -545,93 +767,22 @@ def run_isolation(
         active_budget.session_id = session_id
     source_by_number = {int(source["number"]): source for source in normalised_sources}
     order = [int(source["number"]) for source in normalised_sources]
-    attempts: list[dict[str, Any]] = []
-    interactions: list[list[int]] = []
-
-    def _unresolved(numbers: Sequence[int]) -> dict[int, str]:
-        return {int(number): MEMBER_UNRESOLVED for number in numbers}
-
-    def _evaluate(numbers: Sequence[int]) -> dict[str, Any]:
-        subset = [int(number) for number in numbers]
-        attempt_key = f"split-{len(attempts) + 1}-{'-'.join(str(number) for number in subset)}"
-        decision = active_budget.consume(kind="isolation_split", units=1, subset=subset, detail="targeted failing tests")
-        if not decision.get("allow"):
-            raise BudgetExhausted(str(decision.get("reason") or "isolation budget exhausted"))
-        request = {
-            "session_id": session_id,
-            "batch_id": batch_id,
-            "base_sha": base_sha,
-            "batch_head": batch_head,
-            "composition_fingerprint": fingerprint,
-            "attempt_key": attempt_key,
-            "subset": subset,
-            "sources": [dict(source_by_number[number]) for number in subset],
-            "failing_files": list(evidence["failing_files"]),
-            "failing_tests": list(evidence["failing_tests"]),
-            "plan": plan,
-        }
-        try:
-            raw = run_subset(request)
-        except BudgetExhausted as exc:
-            active_budget.stopped = True
-            active_budget.exhausted = True
-            active_budget.stop_reason = str(exc) or "runner stopped on budget"
-            raise
-        except Exception as exc:
-            result = {"outcome": OUTCOME_INDETERMINATE, "detail": f"targeted runner failed: {exc}"[:MAX_DETAIL_LENGTH], "failed_tests": []}
-        else:
-            result = _normalise_runner_outcome(raw)
-        attempts.append(
-            {
-                "attempt_key": attempt_key,
-                "subset": subset,
-                "outcome": result["outcome"],
-                "tests": list(evidence["failing_files"]),
-                "detail": result["detail"],
-            }
-        )
-        return result
-
-    def solve_failed(numbers: Sequence[int]) -> dict[int, str]:
-        subset = [int(number) for number in numbers]
-        if len(subset) == 1:
-            return {subset[0]: MEMBER_BROKEN}
-        left, right = split_halves(subset)
-        try:
-            left_result = _evaluate(left)
-        except BudgetExhausted:
-            return _unresolved(subset)
-        if left_result["outcome"] == OUTCOME_INDETERMINATE:
-            return _unresolved(subset)
-        if left_result["outcome"] == OUTCOME_PASSED:
-            try:
-                right_result = _evaluate(right)
-            except BudgetExhausted:
-                return _unresolved(subset)
-            if right_result["outcome"] == OUTCOME_PASSED:
-                interactions.append(subset)
-                return dict.fromkeys(subset, MEMBER_INTERACTION)
-            if right_result["outcome"] == OUTCOME_INDETERMINATE:
-                return _unresolved(subset)
-            return {**dict.fromkeys(left, MEMBER_HEALTHY), **solve_failed(right)}
-        # Left failed -> isolate its cause, then evaluate the right half too.
-        left_outcomes = solve_failed(left)
-        if active_budget.stopped:
-            return {**left_outcomes, **_unresolved(right)}
-        try:
-            right_result = _evaluate(right)
-        except BudgetExhausted:
-            return {**left_outcomes, **_unresolved(right)}
-        if right_result["outcome"] == OUTCOME_PASSED:
-            return {**left_outcomes, **dict.fromkeys(right, MEMBER_HEALTHY)}
-        if right_result["outcome"] == OUTCOME_INDETERMINATE:
-            return {**left_outcomes, **_unresolved(right)}
-        right_outcomes = solve_failed(right)
-        return {**left_outcomes, **right_outcomes}
+    session = _IsolationSession(
+        base_sha=base_sha,
+        batch_head=batch_head,
+        fingerprint=fingerprint,
+        evidence=evidence,
+        plan=plan,
+        session_id=session_id,
+        batch_id=batch_id,
+        source_by_number=source_by_number,
+        active_budget=active_budget,
+        run_subset=run_subset,
+    )
 
     # The full singleton composition already failed validation: it is the
     # broken member without spending a split run.
-    outcomes: dict[int, str] = {order[0]: MEMBER_BROKEN} if len(order) == 1 else solve_failed(order)
+    outcomes: dict[int, str] = {order[0]: MEMBER_BROKEN} if len(order) == 1 else session.solve_failed(order)
 
     # A half that was never resolved because the budget stopped earlier must be
     # present in the outcome map.
@@ -639,28 +790,12 @@ def run_isolation(
         outcomes.setdefault(number, MEMBER_UNRESOLVED)
 
     budget_summary = active_budget.summary()
-    unresolved = sorted(number for number, outcome in outcomes.items() if outcome == MEMBER_UNRESOLVED)
-    broken = sorted(number for number, outcome in outcomes.items() if outcome == MEMBER_BROKEN)
-    healthy = sorted(number for number, outcome in outcomes.items() if outcome == MEMBER_HEALTHY)
-    interaction_members = sorted(number for number, outcome in outcomes.items() if outcome == MEMBER_INTERACTION)
-    parked = sorted(number for number, outcome in outcomes.items() if outcome in {MEMBER_BROKEN, MEMBER_INTERACTION, MEMBER_UNRESOLVED})
-
-    if active_budget.stopped:
-        classification = CLASSIFICATION_BUDGET_EXHAUSTED
-        reason = (active_budget.stop_reason or "isolation budget exhausted") + "; unresolved combination parked so other eligible work can proceed"
-    elif unresolved:
-        classification = CLASSIFICATION_INCONCLUSIVE
-        reason = f"isolation could not conclude for PR(s) {unresolved}; unresolved combination parked"
-    elif interaction_members:
-        classification = CLASSIFICATION_INTERACTION
-        groups = ", ".join("[" + ", ".join(str(n) for n in group) + "]" for group in interactions) or str(interaction_members)
-        reason = f"interaction detected in combination {groups}: both halves passed independently, neither is blamed"
-    elif broken:
-        classification = CLASSIFICATION_ISOLATED
-        reason = f"isolated broken PR(s) {broken}; released healthy PR(s) {healthy}"
-    else:
-        classification = CLASSIFICATION_INCONCLUSIVE
-        reason = "isolation produced no conclusive outcome; unresolved combination parked"
+    partitions = _partition_outcomes(outcomes, session.interactions)
+    classification, reason = _classify_isolation(
+        active_budget=active_budget,
+        partitions=partitions,
+        interactions=session.interactions,
+    )
     reason = reason[:MAX_DETAIL_LENGTH]
     member_outcomes = {str(number): outcomes[number] for number in order}
     return {
@@ -672,24 +807,20 @@ def run_isolation(
         "composition_fingerprint": fingerprint,
         "failing_files": list(evidence["failing_files"]),
         "failing_tests": list(evidence["failing_tests"]),
-        "attempts": attempts,
+        "attempts": session.attempts,
         "classification": classification,
         "member_outcomes": member_outcomes,
-        "broken": broken,
-        "healthy": healthy,
-        "parked": parked,
-        "unresolved": unresolved,
-        "interactions": [list(group) for group in interactions],
+        "broken": partitions["broken"],
+        "healthy": partitions["healthy"],
+        "parked": partitions["parked"],
+        "unresolved": partitions["unresolved"],
+        "interactions": [list(group) for group in session.interactions],
         "reason": reason,
         "budget": budget_summary,
     }
 
 
-def isolation_record(result: Mapping[str, Any]) -> dict[str, Any]:
-    """Strip a ``run_isolation`` result to the durable batch-state schema."""
-    if not isinstance(result, Mapping):
-        raise IsolationError("isolation result must be an object")
-    outcomes_raw = result.get("member_outcomes")
+def _normalise_member_outcomes(outcomes_raw: object) -> dict[str, str]:
     if not isinstance(outcomes_raw, Mapping):
         raise IsolationError("isolation result has no member_outcomes mapping")
     outcomes: dict[str, str] = {}
@@ -700,7 +831,10 @@ def isolation_record(result: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(value, str) or value not in MEMBER_OUTCOMES:
             raise IsolationError(f"member_outcomes[{text_key!r}] is not a recognised outcome: {value!r}")
         outcomes[text_key] = value
-    attempts_raw = result.get("attempts")
+    return outcomes
+
+
+def _normalise_isolation_attempts(attempts_raw: object) -> list[dict[str, Any]]:
     if not isinstance(attempts_raw, list):
         raise IsolationError("isolation result has no attempts list")
     attempts: list[dict[str, Any]] = []
@@ -719,20 +853,37 @@ def isolation_record(result: Mapping[str, Any]) -> dict[str, Any]:
                 "detail": str(raw.get("detail") or "")[:MAX_DETAIL_LENGTH],
             }
         )
-    files_raw = result.get("failing_files")
+    return attempts
+
+
+def _normalise_isolation_files(files_raw: object) -> list[str]:
     if not isinstance(files_raw, list) or not files_raw:
         raise IsolationError("isolation result has no failing_files")
-    classification = result.get("classification")
+    return [str(name) for name in files_raw]
+
+
+def _normalise_isolation_classification(classification: object) -> str:
     if classification not in CLASSIFICATIONS:
         raise IsolationError(f"isolation result classification {classification!r} is not recognised")
+    return str(classification)
+
+
+def isolation_record(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Strip a ``run_isolation`` result to the durable batch-state schema."""
+    if not isinstance(result, Mapping):
+        raise IsolationError("isolation result must be an object")
+    outcomes = _normalise_member_outcomes(result.get("member_outcomes"))
+    attempts = _normalise_isolation_attempts(result.get("attempts"))
+    files = _normalise_isolation_files(result.get("failing_files"))
+    classification = _normalise_isolation_classification(result.get("classification"))
     return {
         "session_id": str(result.get("session_id") or ""),
         "base_sha": str(result.get("base_sha") or ""),
         "batch_head": str(result.get("batch_head") or ""),
         "composition_fingerprint": str(result.get("composition_fingerprint") or ""),
-        "failing_files": [str(name) for name in files_raw],
+        "failing_files": files,
         "attempts": attempts,
-        "classification": str(classification),
+        "classification": classification,
         "member_outcomes": outcomes,
         "reason": str(result.get("reason") or "")[:MAX_DETAIL_LENGTH],
     }
@@ -765,7 +916,7 @@ def apply_isolation_to_state(state: dict[str, Any], *, batch_id: str, result: Ma
 def record_isolation(
     *,
     batch_id: str,
-    result: Mapping[str, Any] | str | Path,
+    result: Mapping[str, Any],
     state_path: str | Path,
     ref_path: str | Path,
     repo_root: str | Path = ".",
@@ -774,16 +925,9 @@ def record_isolation(
     path_in_branch: str = "batch_state.json",
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     """Record a concluded isolation in the durable single-writer manifest."""
-    if isinstance(result, (str, Path)):
-        raw = json.loads(Path(result).read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raise IsolationError("isolation result file must contain a JSON object")
-        payload = raw
-    elif isinstance(result, Mapping):
-        payload = dict(result)
-    else:
-        raise IsolationError("isolation result must be a mapping or JSON file path")
-    record = isolation_record(payload)
+    if not isinstance(result, Mapping):
+        raise IsolationError("isolation result must be a mapping")
+    record = isolation_record(dict(result))
 
     def operation(manifest: dict[str, Any]) -> dict[str, Any]:
         return cast(
@@ -890,15 +1034,41 @@ def _make_command_runner(command: str, *, cwd: str | Path) -> Callable[[dict[str
     return runner
 
 
-def _cmd_validate_evidence(args: argparse.Namespace) -> int:
+def _split_failing_files(raw: str) -> list[str]:
+    return [item.strip() for item in re.split(r"[\n,;]+", raw) if item.strip()]
+
+
+def _evidence_from_args(args: argparse.Namespace) -> dict[str, Any]:
     evidence: object = _load_json_file(args.evidence, "failing evidence") if args.evidence else {}
     if not isinstance(evidence, Mapping):
-        raise IsolationError("failing evidence must be a JSON object")
-    evidence = dict(evidence)
+        raise IsolationError(FAILING_EVIDENCE_NOT_OBJECT)
+    payload = dict(evidence)
     if args.failing_files:
-        raw = args.failing_files
-        files = [item.strip() for item in re.split(r"[\n,;]+", raw) if item.strip()]
-        evidence = {**evidence, "failing_files": files}
+        payload = {**payload, "failing_files": _split_failing_files(args.failing_files)}
+    return payload
+
+
+def _cost_ledger_hook_from_args(args: argparse.Namespace) -> Callable[..., Any] | None:
+    if not (args.cost_ledger_state and args.cost_ledger_config):
+        return None
+    return make_rolling_cost_ledger_hook(
+        ledger_state=args.cost_ledger_state,
+        config_path=args.cost_ledger_config,
+        script_dir=args.scripts_dir or None,
+        now=args.now or None,
+    )
+
+
+def _runner_from_args(args: argparse.Namespace) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    if args.outcomes:
+        return _make_outcome_runner(_parse_outcomes(args.outcomes))
+    if args.runner_cmd:
+        return _make_command_runner(args.runner_cmd, cwd=args.repo_root)
+    raise IsolationError("run requires --outcomes or --runner-cmd (no untracked/ambiguous runner fallback)")
+
+
+def _cmd_validate_evidence(args: argparse.Namespace) -> int:
+    evidence = _evidence_from_args(args)
     normalised = validate_failing_evidence(evidence)
     plan = build_targeted_test_plan(normalised["failing_files"])
     payload = {"failing_evidence": normalised, "targeted_plan": plan}
@@ -912,27 +1082,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     sources_raw = _load_json_file(args.sources, "sources")
     if not isinstance(sources_raw, list):
         raise IsolationError("sources file must be a JSON list of {number, head_sha} records")
-    evidence: object = _load_json_file(args.evidence, "failing evidence") if args.evidence else {}
-    if not isinstance(evidence, Mapping):
-        raise IsolationError("failing evidence must be a JSON object")
-    evidence = dict(evidence)
-    if args.failing_files:
-        files = [item.strip() for item in re.split(r"[\n,;]+", args.failing_files) if item.strip()]
-        evidence = {**evidence, "failing_files": files}
-    budget_hook: Callable[..., Any] | None = None
-    if args.cost_ledger_state and args.cost_ledger_config:
-        budget_hook = make_rolling_cost_ledger_hook(
-            ledger_state=args.cost_ledger_state,
-            config_path=args.cost_ledger_config,
-            script_dir=args.scripts_dir or None,
-            now=args.now or None,
-        )
-    if args.outcomes:
-        runner = _make_outcome_runner(_parse_outcomes(args.outcomes))
-    elif args.runner_cmd:
-        runner = _make_command_runner(args.runner_cmd, cwd=args.repo_root)
-    else:
-        raise IsolationError("run requires --outcomes or --runner-cmd (no untracked/ambiguous runner fallback)")
+    evidence = _evidence_from_args(args)
+    budget_hook = _cost_ledger_hook_from_args(args)
+    runner = _runner_from_args(args)
     result = run_isolation(
         base_sha=args.base_sha,
         batch_head=args.batch_head,
@@ -1045,7 +1197,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (IsolationError, batch_state.BatchStateError, OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (batch_state.BatchStateError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"::error::batch_isolation: {exc}", file=sys.stderr)
         return 1
 

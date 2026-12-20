@@ -112,6 +112,7 @@ MAX_TIMESTAMP_LENGTH = 64
 GIT_TIMEOUT_SECONDS = 120
 STATE_BRANCH_FILE = "batch_state.json"
 DEFAULT_MAIN_REF = "origin/main"
+_SHA256_PATTERN = r"[0-9a-f]{64}"
 
 #: Head-branch prefix reserved for batch automation branches (merge-queue.yml
 #: names its temporary train branch from the batch identity).
@@ -635,7 +636,7 @@ def _validate_repair_proof(value: object, field: str) -> dict[str, Any]:
     _require_exact_keys(proof, REPAIR_PROOF_KEYS, field)
     batch_id = _validate_batch_id(proof["batch_id"], f"{field}.batch_id")
     composition = proof["composition_fingerprint"]
-    if not isinstance(composition, str) or not re.fullmatch(r"[0-9a-f]{64}", composition):
+    if not isinstance(composition, str) or not re.fullmatch(_SHA256_PATTERN, composition):
         raise ManifestInvalidError(f"{field}.composition_fingerprint must be a 64-character SHA-256 fingerprint")
     base_sha = _require_sha(proof["base_sha"], f"{field}.base_sha")
     candidate_sha = _require_sha(proof["candidate_sha"], f"{field}.candidate_sha")
@@ -644,7 +645,7 @@ def _validate_repair_proof(value: object, field: str) -> dict[str, Any]:
     if candidate_sha == repaired_head:
         raise ManifestInvalidError(f"{field}: a repair proof must bind a new repaired head, not the candidate head")
     patch_sha256 = proof["patch_sha256"]
-    if not isinstance(patch_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", patch_sha256):
+    if not isinstance(patch_sha256, str) or not re.fullmatch(_SHA256_PATTERN, patch_sha256):
         raise ManifestInvalidError(f"{field}.patch_sha256 must be a 64-character SHA-256 digest")
     files = proof["files"]
     if not isinstance(files, list) or not files or any(not isinstance(name, str) or not name for name in files) or len(set(files)) != len(files):
@@ -676,7 +677,7 @@ def _validate_reviewer_decision(value: object, field: str) -> dict[str, Any]:
     batch_head = _require_sha(decision_raw["batch_head"], f"{field}.batch_head")
     repair_commit = _require_sha(decision_raw["repair_commit"], f"{field}.repair_commit")
     composition = decision_raw["composition_fingerprint"]
-    if not isinstance(composition, str) or not re.fullmatch(r"[0-9a-f]{64}", composition):
+    if not isinstance(composition, str) or not re.fullmatch(_SHA256_PATTERN, composition):
         raise ManifestInvalidError(f"{field}.composition_fingerprint must be a 64-character SHA-256 fingerprint")
     candidate_sha = _require_sha(decision_raw["candidate_sha"], f"{field}.candidate_sha")
     reviewer = _require_str(decision_raw["reviewer"], f"{field}.reviewer", max_length=MAX_APPROVER_LENGTH)
@@ -688,7 +689,7 @@ def _validate_reviewer_decision(value: object, field: str) -> dict[str, Any]:
     if len(set(source_prs)) != len(source_prs):
         raise ManifestInvalidError(f"{field}.source_prs contains duplicate PR numbers")
     combined_diff_sha256 = decision_raw["combined_diff_sha256"]
-    if not isinstance(combined_diff_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", combined_diff_sha256):
+    if not isinstance(combined_diff_sha256, str) or not re.fullmatch(_SHA256_PATTERN, combined_diff_sha256):
         raise ManifestInvalidError(f"{field}.combined_diff_sha256 must be a 64-character SHA-256 digest")
     decided_at = _require_str(decision_raw["decided_at"], f"{field}.decided_at", max_length=MAX_TIMESTAMP_LENGTH)
     _parse_iso_timestamp(decided_at, f"{field}.decided_at")
@@ -711,7 +712,7 @@ def _validate_repair_validation(value: object, field: str) -> dict[str, Any]:
     batch_head = _require_sha(validation_raw["batch_head"], f"{field}.batch_head")
     repair_commit = _require_sha(validation_raw["repair_commit"], f"{field}.repair_commit")
     composition = validation_raw["composition_fingerprint"]
-    if not isinstance(composition, str) or not re.fullmatch(r"[0-9a-f]{64}", composition):
+    if not isinstance(composition, str) or not re.fullmatch(_SHA256_PATTERN, composition):
         raise ManifestInvalidError(f"{field}.composition_fingerprint must be a 64-character SHA-256 fingerprint")
     head_sha = _require_sha(validation_raw["head_sha"], f"{field}.head_sha")
     run_id_raw = validation_raw["run_id"]
@@ -760,6 +761,134 @@ def _validate_isolation_attempt(value: object, field: str) -> dict[str, Any]:
     return {"attempt_key": attempt_key, "subset": subset, "outcome": outcome, "tests": list(tests_raw), "detail": detail}
 
 
+def _validate_isolation_header(
+    isolation: Mapping[str, Any],
+    field: str,
+    *,
+    base_sha: str,
+    batch_head: str | None,
+) -> tuple[str, str, str, str]:
+    session_id = _require_str(isolation["session_id"], f"{field}.session_id", max_length=MAX_BATCH_ID_LENGTH)
+    if not _BATCH_ID_RE.match(session_id):
+        raise ManifestInvalidError(f"{field}.session_id must match {_BATCH_ID_RE.pattern}")
+    recorded_base = _require_sha(isolation["base_sha"], f"{field}.base_sha")
+    if recorded_base != base_sha:
+        raise ManifestInvalidError(f"{field}.base_sha must match the recorded batch base_sha")
+    recorded_head = _require_sha(isolation["batch_head"], f"{field}.batch_head")
+    if batch_head is None or recorded_head != batch_head:
+        raise ManifestInvalidError(f"{field}.batch_head must bind the exact recorded batch_head")
+    composition = isolation["composition_fingerprint"]
+    if not isinstance(composition, str) or not re.fullmatch(_SHA256_PATTERN, composition):
+        raise ManifestInvalidError(f"{field}.composition_fingerprint must be a 64-character SHA-256 fingerprint")
+    return session_id, recorded_base, recorded_head, str(composition)
+
+
+def _validate_isolation_files(files_raw: object, field: str) -> list[str]:
+    if not isinstance(files_raw, list) or not files_raw or len(files_raw) > MAX_ISOLATION_FILES:
+        raise ManifestInvalidError(f"{field}.failing_files must list 1..{MAX_ISOLATION_FILES} failing test files")
+    files: list[str] = []
+    for index, name in enumerate(files_raw):
+        text = _require_str(name, f"{field}.failing_files[{index}]", max_length=MAX_EVENT_FIELD_LENGTH)
+        if text.startswith("/") or ".." in text.replace("\\", "/").split("/"):
+            raise ManifestInvalidError(f"{field}.failing_files[{index}] is not repo-relative")
+        files.append(text)
+    if len(set(files)) != len(files):
+        raise ManifestInvalidError(f"{field}.failing_files contains duplicate entries")
+    return files
+
+
+def _validate_isolation_attempts(attempts_raw: object, field: str) -> list[dict[str, Any]]:
+    if not isinstance(attempts_raw, list) or len(attempts_raw) > MAX_ISOLATION_ATTEMPTS:
+        raise ManifestInvalidError(f"{field}.attempts must be a list of at most {MAX_ISOLATION_ATTEMPTS} split attempts")
+    attempts = [_validate_isolation_attempt(item, f"{field}.attempts[{index}]") for index, item in enumerate(attempts_raw)]
+    attempt_keys = [attempt["attempt_key"] for attempt in attempts]
+    if len(set(attempt_keys)) != len(attempt_keys):
+        raise ManifestInvalidError(f"{field}.attempts contains duplicate attempt keys")
+    return attempts
+
+
+def _validate_isolation_classification(classification: object, field: str) -> str:
+    if not isinstance(classification, str) or classification not in ISOLATION_CLASSIFICATIONS:
+        raise ManifestInvalidError(f"{field}.classification is not a recognised isolation classification: {classification!r}")
+    return classification
+
+
+def _validate_isolation_member_outcomes(
+    outcomes_raw: object,
+    field: str,
+    *,
+    sources: Sequence[Mapping[str, Any]],
+) -> dict[str, str]:
+    outcomes = _require_dict(outcomes_raw, f"{field}.member_outcomes")
+    expected_keys = {str(source["number"]) for source in sources}
+    if set(outcomes.keys()) != expected_keys:
+        raise ManifestInvalidError(f"{field}.member_outcomes must cover exactly the batch source PRs {sorted(int(key) for key in expected_keys)}")
+    member_outcomes: dict[str, str] = {}
+    for key, raw_outcome in outcomes.items():
+        if not isinstance(key, str) or not key.isdigit():
+            raise ManifestInvalidError(f"{field}.member_outcomes key {key!r} is not a PR number string")
+        if not isinstance(raw_outcome, str) or raw_outcome not in ISOLATION_MEMBER_OUTCOMES:
+            raise ManifestInvalidError(f"{field}.member_outcomes[{key!r}] is not a recognised member outcome: {raw_outcome!r}")
+        member_outcomes[key] = raw_outcome
+    return member_outcomes
+
+
+def _validate_partitioned_isolation(
+    field: str,
+    member_outcomes: Mapping[str, str],
+    source_states: set[str],
+) -> None:
+    healthy_members = [key for key, outcome in member_outcomes.items() if outcome == "healthy"]
+    parked_members = [key for key, outcome in member_outcomes.items() if outcome in ISOLATION_PARKED_OUTCOMES]
+    if not healthy_members or not parked_members:
+        raise ManifestInvalidError(f"{field}: a partitioned batch must have both healthy released and parked members")
+    if source_states != {SOURCE_RELEASED, SOURCE_PARKED}:
+        raise ManifestInvalidError(f"{field}: a partitioned batch must hold released and parked source states")
+
+
+def _validate_parked_isolation(
+    field: str,
+    member_outcomes: Mapping[str, str],
+    source_states: set[str],
+) -> None:
+    healthy_members = [key for key, outcome in member_outcomes.items() if outcome == "healthy"]
+    parked_members = [key for key, outcome in member_outcomes.items() if outcome in ISOLATION_PARKED_OUTCOMES]
+    if healthy_members or not parked_members:
+        raise ManifestInvalidError(f"{field}: a parked batch cannot release healthy members")
+    if source_states != {SOURCE_PARKED}:
+        raise ManifestInvalidError(f"{field}: a parked batch must have every source parked")
+
+
+def _validate_isolation_status(
+    field: str,
+    status: str,
+    member_outcomes: Mapping[str, str],
+    source_states: set[str],
+) -> None:
+    if status == BATCH_PARTITIONED:
+        _validate_partitioned_isolation(field, member_outcomes, source_states)
+    elif status == BATCH_PARKED:
+        _validate_parked_isolation(field, member_outcomes, source_states)
+    elif status != BATCH_ABORTED:
+        raise ManifestInvalidError(f"{field}: isolation may only be recorded on a parked, partitioned or aborted batch")
+
+
+def _validate_isolation_source_states(
+    field: str,
+    status: str,
+    batch_head: str | None,
+    sources: Sequence[Mapping[str, Any]],
+    member_outcomes: Mapping[str, str],
+) -> None:
+    if batch_head is None:
+        return
+    for source in sources:
+        outcome = member_outcomes[str(source["number"])]
+        expected_state = SOURCE_RELEASED if outcome == "healthy" else SOURCE_PARKED
+        if status in {BATCH_PARTITIONED, BATCH_PARKED} and source["state"] != expected_state:
+            raise ManifestInvalidError(f"{field}.member_outcomes[{source['number']}] conflicts with source state {source['state']!r}")
+
+
 def _validate_isolation(
     value: object,
     field: str,
@@ -772,73 +901,19 @@ def _validate_isolation(
 ) -> dict[str, Any]:
     isolation = _require_dict(value, field)
     _require_exact_keys(isolation, ISOLATION_KEYS, field)
-    session_id = _require_str(isolation["session_id"], f"{field}.session_id", max_length=MAX_BATCH_ID_LENGTH)
-    if not _BATCH_ID_RE.match(session_id):
-        raise ManifestInvalidError(f"{field}.session_id must match {_BATCH_ID_RE.pattern}")
-    recorded_base = _require_sha(isolation["base_sha"], f"{field}.base_sha")
-    if recorded_base != base_sha:
-        raise ManifestInvalidError(f"{field}.base_sha must match the recorded batch base_sha")
-    recorded_head = _require_sha(isolation["batch_head"], f"{field}.batch_head")
-    if batch_head is None or recorded_head != batch_head:
-        raise ManifestInvalidError(f"{field}.batch_head must bind the exact recorded batch_head")
-    composition = isolation["composition_fingerprint"]
-    if not isinstance(composition, str) or not re.fullmatch(r"[0-9a-f]{64}", composition):
-        raise ManifestInvalidError(f"{field}.composition_fingerprint must be a 64-character SHA-256 fingerprint")
-    files_raw = isolation["failing_files"]
-    if not isinstance(files_raw, list) or not files_raw or len(files_raw) > MAX_ISOLATION_FILES:
-        raise ManifestInvalidError(f"{field}.failing_files must list 1..{MAX_ISOLATION_FILES} failing test files")
-    files: list[str] = []
-    for index, name in enumerate(files_raw):
-        text = _require_str(name, f"{field}.failing_files[{index}]", max_length=MAX_EVENT_FIELD_LENGTH)
-        if text.startswith("/") or ".." in text.replace("\\", "/").split("/"):
-            raise ManifestInvalidError(f"{field}.failing_files[{index}] is not repo-relative")
-        files.append(text)
-    if len(set(files)) != len(files):
-        raise ManifestInvalidError(f"{field}.failing_files contains duplicate entries")
-    attempts_raw = isolation["attempts"]
-    if not isinstance(attempts_raw, list) or len(attempts_raw) > MAX_ISOLATION_ATTEMPTS:
-        raise ManifestInvalidError(f"{field}.attempts must be a list of at most {MAX_ISOLATION_ATTEMPTS} split attempts")
-    attempts = [_validate_isolation_attempt(item, f"{field}.attempts[{index}]") for index, item in enumerate(attempts_raw)]
-    attempt_keys = [attempt["attempt_key"] for attempt in attempts]
-    if len(set(attempt_keys)) != len(attempt_keys):
-        raise ManifestInvalidError(f"{field}.attempts contains duplicate attempt keys")
-    classification = isolation["classification"]
-    if not isinstance(classification, str) or classification not in ISOLATION_CLASSIFICATIONS:
-        raise ManifestInvalidError(f"{field}.classification is not a recognised isolation classification: {classification!r}")
-    outcomes_raw = _require_dict(isolation["member_outcomes"], f"{field}.member_outcomes")
-    expected_keys = {str(source["number"]) for source in sources}
-    if set(outcomes_raw.keys()) != expected_keys:
-        raise ManifestInvalidError(f"{field}.member_outcomes must cover exactly the batch source PRs {sorted(int(key) for key in expected_keys)}")
-    member_outcomes: dict[str, str] = {}
-    for key, raw_outcome in outcomes_raw.items():
-        if not isinstance(key, str) or not key.isdigit():
-            raise ManifestInvalidError(f"{field}.member_outcomes key {key!r} is not a PR number string")
-        if not isinstance(raw_outcome, str) or raw_outcome not in ISOLATION_MEMBER_OUTCOMES:
-            raise ManifestInvalidError(f"{field}.member_outcomes[{key!r}] is not a recognised member outcome: {raw_outcome!r}")
-        member_outcomes[key] = raw_outcome
+    session_id, recorded_base, recorded_head, composition = _validate_isolation_header(
+        isolation,
+        field,
+        base_sha=base_sha,
+        batch_head=batch_head,
+    )
+    files = _validate_isolation_files(isolation["failing_files"], field)
+    attempts = _validate_isolation_attempts(isolation["attempts"], field)
+    classification = _validate_isolation_classification(isolation["classification"], field)
+    member_outcomes = _validate_isolation_member_outcomes(isolation["member_outcomes"], field, sources=sources)
     reason = _require_str(isolation["reason"], f"{field}.reason", max_length=MAX_REASON_LENGTH)
-    healthy_members = [key for key, outcome in member_outcomes.items() if outcome == "healthy"]
-    parked_members = [key for key, outcome in member_outcomes.items() if outcome in ISOLATION_PARKED_OUTCOMES]
-    if status == BATCH_PARTITIONED:
-        if not healthy_members or not parked_members:
-            raise ManifestInvalidError(f"{field}: a partitioned batch must have both healthy released and parked members")
-        if source_states != {SOURCE_RELEASED, SOURCE_PARKED}:
-            raise ManifestInvalidError(f"{field}: a partitioned batch must hold released and parked source states")
-    elif status == BATCH_PARKED:
-        if healthy_members or not parked_members:
-            raise ManifestInvalidError(f"{field}: a parked batch cannot release healthy members")
-        if source_states != {SOURCE_PARKED}:
-            raise ManifestInvalidError(f"{field}: a parked batch must have every source parked")
-    elif status == BATCH_ABORTED:
-        pass
-    else:
-        raise ManifestInvalidError(f"{field}: isolation may only be recorded on a parked, partitioned or aborted batch")
-    if batch_head is not None:
-        for source in sources:
-            outcome = member_outcomes[str(source["number"])]
-            expected_state = SOURCE_RELEASED if outcome == "healthy" else SOURCE_PARKED
-            if status in {BATCH_PARTITIONED, BATCH_PARKED} and source["state"] != expected_state:
-                raise ManifestInvalidError(f"{field}.member_outcomes[{source['number']}] conflicts with source state {source['state']!r}")
+    _validate_isolation_status(field, status, member_outcomes, source_states)
+    _validate_isolation_source_states(field, status, batch_head, sources, member_outcomes)
     return {
         "session_id": session_id,
         "base_sha": recorded_base,
@@ -852,10 +927,11 @@ def _validate_isolation(
     }
 
 
-def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
-    field = f"batches[{batch_id_key!r}]"
-    batch = _require_dict(input_value, field)
-    _require_exact_keys(batch, BATCH_KEYS, field, optional=BATCH_OPTIONAL_KEYS)
+def _validate_batch_core_fields(
+    batch: Mapping[str, Any],
+    field: str,
+    batch_id_key: str,
+) -> dict[str, Any]:
     batch_id = _validate_batch_id(batch["batch_id"], f"{field}.batch_id")
     if batch_id != batch_id_key:
         raise ManifestInvalidError(f"{field}.batch_id {batch_id!r} does not match its map key {batch_id_key!r}")
@@ -868,6 +944,24 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     batch_head = _optional_sha(batch["batch_head"], f"{field}.batch_head")
     attempts = _validate_validation_attempts(batch, field)
     repair_commit = _optional_sha(batch.get("repair_commit"), f"{field}.repair_commit")
+    return {
+        "batch_id": batch_id,
+        "status": status,
+        "base_sha": base_sha,
+        "sources": sources,
+        "numbers": numbers,
+        "batch_head": batch_head,
+        "attempts": attempts,
+        "repair_commit": repair_commit,
+    }
+
+
+def _validate_batch_approval_and_metadata(
+    batch: Mapping[str, Any],
+    field: str,
+    *,
+    batch_head: str | None,
+) -> dict[str, Any]:
     approval_raw = batch["approval"]
     approval = None if approval_raw is None else _validate_approval(approval_raw, f"{field}.approval")
     landing_commit = _optional_sha(batch["landing_commit"], f"{field}.landing_commit")
@@ -875,10 +969,23 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     created_revision = batch["created_revision"]
     if not _is_int(created_revision) or created_revision < 0:
         raise ManifestInvalidError(f"{field}.created_revision must be a non-negative integer")
-
     if approval is not None and (batch_head is None or approval["batch_head"] != batch_head):
         raise ManifestInvalidError(f"{field}.approval must bind the exact recorded batch_head")
+    return {
+        "approval": approval,
+        "landing_commit": landing_commit,
+        "reason": reason,
+        "created_revision": created_revision,
+    }
 
+
+def _validate_batch_transfer_and_events(
+    batch: Mapping[str, Any],
+    field: str,
+    *,
+    batch_head: str | None,
+    sources: list[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     authority_transfer_raw = batch.get("authority_transfer")
     authority_transfer = (
         None
@@ -896,49 +1003,98 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
     late_events = [_validate_late_event(item, f"{field}.late_events[{index}]") for index, item in enumerate(late_events_raw)]
     if late_events and authority_transfer is None:
         raise ManifestInvalidError(f"{field}.late_events require a recorded authority_transfer")
+    return authority_transfer, late_events
 
+
+def _validate_batch_repair_proof(
+    batch: Mapping[str, Any],
+    field: str,
+    *,
+    batch_id: str,
+    base_sha: str,
+    batch_head: str | None,
+    repair_commit: str | None,
+) -> dict[str, Any] | None:
     repair_proof_raw = batch.get("repair_proof")
     repair_proof = None if repair_proof_raw is None else _validate_repair_proof(repair_proof_raw, f"{field}.repair_proof")
-    if repair_proof is not None:
-        if repair_proof["batch_id"] != batch_id:
-            raise ManifestInvalidError(f"{field}.repair_proof must bind batch {batch_id!r}")
-        if repair_proof["base_sha"] != base_sha:
-            raise ManifestInvalidError(f"{field}.repair_proof must bind the recorded batch base_sha")
-        if repair_commit is None:
-            raise ManifestInvalidError(f"{field}.repair_proof requires a recorded repair_commit")
-        if repair_proof["repair_commit"] != repair_commit:
-            raise ManifestInvalidError(f"{field}.repair_proof repair_commit must match the recorded repair_commit")
-        if batch_head is None or repair_proof["repaired_head"] != batch_head:
-            raise ManifestInvalidError(f"{field}.repair_proof must bind the exact recorded batch_head")
+    if repair_proof is None:
+        return None
+    if repair_proof["batch_id"] != batch_id:
+        raise ManifestInvalidError(f"{field}.repair_proof must bind batch {batch_id!r}")
+    if repair_proof["base_sha"] != base_sha:
+        raise ManifestInvalidError(f"{field}.repair_proof must bind the recorded batch base_sha")
+    if repair_commit is None:
+        raise ManifestInvalidError(f"{field}.repair_proof requires a recorded repair_commit")
+    if repair_proof["repair_commit"] != repair_commit:
+        raise ManifestInvalidError(f"{field}.repair_proof repair_commit must match the recorded repair_commit")
+    if batch_head is None or repair_proof["repaired_head"] != batch_head:
+        raise ManifestInvalidError(f"{field}.repair_proof must bind the exact recorded batch_head")
+    return repair_proof
+
+
+def _validate_batch_reviewer_decision(
+    batch: Mapping[str, Any],
+    field: str,
+    *,
+    batch_head: str | None,
+    repair_commit: str | None,
+    repair_proof: Mapping[str, Any] | None,
+    numbers: Sequence[int],
+) -> dict[str, Any] | None:
     reviewer_decision_raw = batch.get("reviewer_decision")
     reviewer_decision = None if reviewer_decision_raw is None else _validate_reviewer_decision(reviewer_decision_raw, f"{field}.reviewer_decision")
-    if reviewer_decision is not None:
-        if repair_proof is None:
-            raise ManifestInvalidError(f"{field}.reviewer_decision requires a recorded repair_proof")
-        if batch_head is None or reviewer_decision["batch_head"] != batch_head:
-            raise ManifestInvalidError(f"{field}.reviewer_decision must bind the exact repaired batch_head")
-        if reviewer_decision["repair_commit"] != (repair_commit or ""):
-            raise ManifestInvalidError(f"{field}.reviewer_decision repair_commit must match the recorded repair_commit")
-        if reviewer_decision["candidate_sha"] != repair_proof["candidate_sha"]:
-            raise ManifestInvalidError(f"{field}.reviewer_decision candidate_sha must match the pre-repair candidate head")
-        if reviewer_decision["composition_fingerprint"] != repair_proof["composition_fingerprint"]:
-            raise ManifestInvalidError(f"{field}.reviewer_decision composition_fingerprint must match the repair proof")
-        if sorted(reviewer_decision["source_prs"]) != sorted(numbers):
-            raise ManifestInvalidError(f"{field}.reviewer_decision source_prs must cover the original batch source PRs")
-        if reviewer_decision["reviewer"].lower() == repair_proof["published_by"].lower():
-            raise ManifestInvalidError(f"{field}.reviewer_decision reviewer must be independent of the publisher (no self-approval)")
+    if reviewer_decision is None:
+        return None
+    if repair_proof is None:
+        raise ManifestInvalidError(f"{field}.reviewer_decision requires a recorded repair_proof")
+    if batch_head is None or reviewer_decision["batch_head"] != batch_head:
+        raise ManifestInvalidError(f"{field}.reviewer_decision must bind the exact repaired batch_head")
+    if reviewer_decision["repair_commit"] != (repair_commit or ""):
+        raise ManifestInvalidError(f"{field}.reviewer_decision repair_commit must match the recorded repair_commit")
+    if reviewer_decision["candidate_sha"] != repair_proof["candidate_sha"]:
+        raise ManifestInvalidError(f"{field}.reviewer_decision candidate_sha must match the pre-repair candidate head")
+    if reviewer_decision["composition_fingerprint"] != repair_proof["composition_fingerprint"]:
+        raise ManifestInvalidError(f"{field}.reviewer_decision composition_fingerprint must match the repair proof")
+    if sorted(reviewer_decision["source_prs"]) != sorted(numbers):
+        raise ManifestInvalidError(f"{field}.reviewer_decision source_prs must cover the original batch source PRs")
+    if reviewer_decision["reviewer"].lower() == repair_proof["published_by"].lower():
+        raise ManifestInvalidError(f"{field}.reviewer_decision reviewer must be independent of the publisher (no self-approval)")
+    return reviewer_decision
+
+
+def _validate_batch_repair_validation(
+    batch: Mapping[str, Any],
+    field: str,
+    *,
+    batch_head: str | None,
+    repair_commit: str | None,
+    repair_proof: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
     repair_validation_raw = batch.get("repair_validation")
     repair_validation = None if repair_validation_raw is None else _validate_repair_validation(repair_validation_raw, f"{field}.repair_validation")
-    if repair_validation is not None:
-        if repair_proof is None:
-            raise ManifestInvalidError(f"{field}.repair_validation requires a recorded repair_proof")
-        if batch_head is None or repair_validation["batch_head"] != batch_head or repair_validation["head_sha"] != batch_head:
-            raise ManifestInvalidError(f"{field}.repair_validation must bind the exact repaired batch_head")
-        if repair_validation["repair_commit"] != (repair_commit or ""):
-            raise ManifestInvalidError(f"{field}.repair_validation repair_commit must match the recorded repair_commit")
-        if repair_validation["composition_fingerprint"] != repair_proof["composition_fingerprint"]:
-            raise ManifestInvalidError(f"{field}.repair_validation composition_fingerprint must match the repair proof")
+    if repair_validation is None:
+        return None
+    if repair_proof is None:
+        raise ManifestInvalidError(f"{field}.repair_validation requires a recorded repair_proof")
+    if batch_head is None or repair_validation["batch_head"] != batch_head or repair_validation["head_sha"] != batch_head:
+        raise ManifestInvalidError(f"{field}.repair_validation must bind the exact repaired batch_head")
+    if repair_validation["repair_commit"] != (repair_commit or ""):
+        raise ManifestInvalidError(f"{field}.repair_validation repair_commit must match the recorded repair_commit")
+    if repair_validation["composition_fingerprint"] != repair_proof["composition_fingerprint"]:
+        raise ManifestInvalidError(f"{field}.repair_validation composition_fingerprint must match the repair proof")
+    return repair_validation
 
+
+def _validate_batch_isolation_record(
+    batch: Mapping[str, Any],
+    field: str,
+    *,
+    base_sha: str,
+    batch_head: str | None,
+    sources: list[dict[str, Any]],
+    status: str,
+    landing_commit: str | None,
+) -> dict[str, Any] | None:
     source_states = {source["state"] for source in sources}
     _validate_batch_status(field, status, source_states, landing_commit)
     isolation_raw = batch.get("isolation")
@@ -959,18 +1115,65 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
         raise ManifestInvalidError(f"{field}: a partitioned batch requires a recorded isolation result")
     if status in {BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_LANDED, BATCH_PARTIALLY_LANDED} and isolation is not None:
         raise ManifestInvalidError(f"{field}: isolation cannot be recorded on a batch in status {status!r}")
+    return isolation
+
+
+def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
+    field = f"batches[{batch_id_key!r}]"
+    batch = _require_dict(input_value, field)
+    _require_exact_keys(batch, BATCH_KEYS, field, optional=BATCH_OPTIONAL_KEYS)
+    core = _validate_batch_core_fields(batch, field, batch_id_key)
+    metadata = _validate_batch_approval_and_metadata(batch, field, batch_head=core["batch_head"])
+    authority_transfer, late_events = _validate_batch_transfer_and_events(
+        batch,
+        field,
+        batch_head=core["batch_head"],
+        sources=core["sources"],
+    )
+    repair_proof = _validate_batch_repair_proof(
+        batch,
+        field,
+        batch_id=core["batch_id"],
+        base_sha=core["base_sha"],
+        batch_head=core["batch_head"],
+        repair_commit=core["repair_commit"],
+    )
+    reviewer_decision = _validate_batch_reviewer_decision(
+        batch,
+        field,
+        batch_head=core["batch_head"],
+        repair_commit=core["repair_commit"],
+        repair_proof=repair_proof,
+        numbers=core["numbers"],
+    )
+    repair_validation = _validate_batch_repair_validation(
+        batch,
+        field,
+        batch_head=core["batch_head"],
+        repair_commit=core["repair_commit"],
+        repair_proof=repair_proof,
+    )
+    isolation = _validate_batch_isolation_record(
+        batch,
+        field,
+        base_sha=core["base_sha"],
+        batch_head=core["batch_head"],
+        sources=core["sources"],
+        status=core["status"],
+        landing_commit=metadata["landing_commit"],
+    )
     return {
-        "batch_id": batch_id,
-        "status": status,
-        "base_sha": base_sha,
-        "sources": sources,
-        "batch_head": batch_head,
-        "validation_attempts": attempts,
-        "repair_commit": repair_commit,
-        "approval": approval,
-        "landing_commit": landing_commit,
-        "reason": reason,
-        "created_revision": created_revision,
+        "batch_id": core["batch_id"],
+        "status": core["status"],
+        "base_sha": core["base_sha"],
+        "sources": core["sources"],
+        "batch_head": core["batch_head"],
+        "validation_attempts": core["attempts"],
+        "repair_commit": core["repair_commit"],
+        "approval": metadata["approval"],
+        "landing_commit": metadata["landing_commit"],
+        "reason": metadata["reason"],
+        "created_revision": metadata["created_revision"],
         "authority_transfer": authority_transfer,
         "late_events": late_events,
         "repair_proof": repair_proof,
@@ -1617,28 +1820,38 @@ def record_validation_attempt(
     return _apply_transition(state, lambda working: _record_validation_attempt_impl(working, batch_id, attempt_key, outcome=outcome, head_sha=head_sha))
 
 
-def _record_repair_impl(
-    working: dict[str, Any],
+def _validated_repair_inputs(
+    batch: Mapping[str, Any],
     batch_id: str,
     repair_commit: str,
     batch_head: str,
-    repair_proof: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    batch = _get_batch(working, batch_id)
+    repair_proof: Mapping[str, Any] | None,
+) -> tuple[str, str, dict[str, Any] | None]:
     if batch["status"] != BATCH_ACTIVE:
         raise BatchStateError(f"cannot record a repair for batch {batch_id!r} in status {batch['status']!r}")
     if batch.get("authority_transfer") is not None:
         raise BatchStateError(f"cannot repair batch {batch_id!r}: authority has already transferred to the batch")
-    repair_commit = _require_sha(repair_commit, "repair_commit")
-    batch_head = _require_sha(batch_head, "batch_head")
+    validated_commit = _require_sha(repair_commit, "repair_commit")
+    validated_head = _require_sha(batch_head, "batch_head")
     proof = None if repair_proof is None else _validate_repair_proof(repair_proof, "repair_proof")
     if proof is not None:
         if proof["batch_id"] != batch_id:
             raise ManifestInvalidError(f"repair_proof must bind batch {batch_id!r}")
         if proof["base_sha"] != batch["base_sha"]:
             raise ManifestInvalidError("repair_proof must bind the recorded batch base_sha")
-        if proof["repair_commit"] != repair_commit or proof["repaired_head"] != batch_head:
+        if proof["repair_commit"] != validated_commit or proof["repaired_head"] != validated_head:
             raise ManifestInvalidError("repair_proof must bind the exact repair commit and repaired head")
+    return validated_commit, validated_head, proof
+
+
+def _check_existing_repair(
+    batch: Mapping[str, Any],
+    batch_id: str,
+    *,
+    repair_commit: str,
+    batch_head: str,
+    proof: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
     if batch.get("repair_commit") is not None:
         if batch.get("repair_commit") == repair_commit and batch["batch_head"] == batch_head:
             existing_proof = batch.get("repair_proof")
@@ -1653,6 +1866,21 @@ def _record_repair_impl(
         raise BatchStateError("a repair must bind a new batch head; refusing an unchanged repair head")
     if proof is not None and proof["candidate_sha"] != current_head:
         raise BatchStateError(f"stale repair proof: candidate {proof['candidate_sha']} does not match the recorded pre-repair batch head {current_head}")
+    return None
+
+
+def _record_repair_impl(
+    working: dict[str, Any],
+    batch_id: str,
+    repair_commit: str,
+    batch_head: str,
+    repair_proof: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    repair_commit, batch_head, proof = _validated_repair_inputs(batch, batch_id, repair_commit, batch_head, repair_proof)
+    existing = _check_existing_repair(batch, batch_id, repair_commit=repair_commit, batch_head=batch_head, proof=proof)
+    if existing is not None:
+        return existing
     batch["repair_commit"] = repair_commit
     batch["batch_head"] = batch_head
     batch["repair_proof"] = proof
@@ -1731,6 +1959,38 @@ def record_repair_proof(state: dict[str, Any], batch_id: str, *, proof: Mapping[
     return _apply_transition(state, lambda working: _record_repair_proof_impl(working, batch_id, proof))
 
 
+def _validate_reviewer_decision_against_batch(batch: Mapping[str, Any], validated: Mapping[str, Any]) -> None:
+    if validated["batch_head"] != batch["batch_head"]:
+        raise BatchStateError(f"reviewer decision binds {validated['batch_head']}, not the repaired batch head {batch['batch_head']}")
+    if validated["repair_commit"] != batch.get("repair_commit"):
+        raise BatchStateError(f"reviewer decision binds repair commit {validated['repair_commit']}, not {batch.get('repair_commit')}")
+    proof = batch.get("repair_proof")
+    if proof is not None:
+        if validated["candidate_sha"] != proof["candidate_sha"]:
+            raise BatchStateError("stale reviewer decision: candidate_sha does not match the repair proof")
+        if validated["composition_fingerprint"] != proof["composition_fingerprint"]:
+            raise BatchStateError("stale reviewer decision: composition_fingerprint does not match the repair proof")
+        if validated["reviewer"].lower() == proof["published_by"].lower():
+            raise BatchStateError("self-approval refused: reviewer must be independent of the publication identity")
+    source_numbers = [int(source["number"]) for source in batch["sources"]]
+    if sorted(validated["source_prs"]) != sorted(source_numbers):
+        raise BatchStateError("reviewer decision must cover every original source PR requirement")
+
+
+def _store_reviewer_decision(
+    batch: dict[str, Any],
+    batch_id: str,
+    validated: dict[str, Any],
+) -> dict[str, Any]:
+    existing = batch.get("reviewer_decision")
+    if existing is not None:
+        if existing == validated:
+            return {"changed": False, "batch_id": batch_id, "reviewer_decision": validated}
+        raise BatchStateError(f"batch {batch_id!r} already carries a different reviewer decision; refusing to rewrite it")
+    batch["reviewer_decision"] = validated
+    return {"changed": True, "batch_id": batch_id, "reviewer_decision": validated}
+
+
 def _record_reviewer_decision_impl(
     working: dict[str, Any],
     batch_id: str,
@@ -1762,28 +2022,8 @@ def _record_reviewer_decision_impl(
         "decided_at": decided_at,
     }
     validated = _validate_reviewer_decision(normalised, "reviewer_decision")
-    if validated["batch_head"] != batch["batch_head"]:
-        raise BatchStateError(f"reviewer decision binds {validated['batch_head']}, not the repaired batch head {batch['batch_head']}")
-    if validated["repair_commit"] != batch.get("repair_commit"):
-        raise BatchStateError(f"reviewer decision binds repair commit {validated['repair_commit']}, not {batch.get('repair_commit')}")
-    proof = batch.get("repair_proof")
-    if proof is not None:
-        if validated["candidate_sha"] != proof["candidate_sha"]:
-            raise BatchStateError("stale reviewer decision: candidate_sha does not match the repair proof")
-        if validated["composition_fingerprint"] != proof["composition_fingerprint"]:
-            raise BatchStateError("stale reviewer decision: composition_fingerprint does not match the repair proof")
-        if validated["reviewer"].lower() == proof["published_by"].lower():
-            raise BatchStateError("self-approval refused: reviewer must be independent of the publication identity")
-    source_numbers = [int(source["number"]) for source in batch["sources"]]
-    if sorted(validated["source_prs"]) != sorted(source_numbers):
-        raise BatchStateError("reviewer decision must cover every original source PR requirement")
-    existing = batch.get("reviewer_decision")
-    if existing is not None:
-        if existing == validated:
-            return {"changed": False, "batch_id": batch_id, "reviewer_decision": validated}
-        raise BatchStateError(f"batch {batch_id!r} already carries a different reviewer decision; refusing to rewrite it")
-    batch["reviewer_decision"] = validated
-    return {"changed": True, "batch_id": batch_id, "reviewer_decision": validated}
+    _validate_reviewer_decision_against_batch(batch, validated)
+    return _store_reviewer_decision(batch, batch_id, validated)
 
 
 def record_reviewer_decision(
@@ -2126,49 +2366,87 @@ def mark_parked(state: dict[str, Any], batch_id: str, *, reason: str) -> dict[st
     return _apply_transition(state, lambda working: _mark_parked_impl(working, batch_id, reason))
 
 
-def _record_batch_isolation_impl(working: dict[str, Any], batch_id: str, isolation: Mapping[str, Any]) -> dict[str, Any]:
-    batch = _get_batch(working, batch_id)
-    if batch["status"] in {BATCH_PARKED, BATCH_PARTITIONED}:
-        validated = _validate_isolation(
-            isolation,
-            "isolation",
-            base_sha=batch["base_sha"],
-            batch_head=batch["batch_head"],
-            sources=batch["sources"],
-            status=batch["status"],
-            source_states={source["state"] for source in batch["sources"]},
-        )
-        if batch.get("isolation") == validated:
-            return {
-                "changed": False,
-                "batch_id": batch_id,
-                "status": batch["status"],
-                "partitioned": batch["status"] == BATCH_PARTITIONED,
-                "parked_count": sum(1 for outcome in validated["member_outcomes"].values() if outcome != "healthy"),
-                "released_count": sum(1 for outcome in validated["member_outcomes"].values() if outcome == "healthy"),
-            }
-        raise BatchStateError(f"batch {batch_id!r} already carries a different isolation result; refusing to rewrite it")
+def _normalise_outcome_key(key: object) -> object:
+    if isinstance(key, int) and not isinstance(key, bool):
+        return str(key)
+    return key
+
+
+def _isolation_outcome_counts(validated: Mapping[str, Any]) -> tuple[int, int]:
+    outcomes = validated["member_outcomes"].values()
+    parked_count = sum(1 for outcome in outcomes if outcome != "healthy")
+    released_count = sum(1 for outcome in outcomes if outcome == "healthy")
+    return parked_count, released_count
+
+
+def _isolation_transition_result(
+    batch_id: str,
+    status: str,
+    validated: Mapping[str, Any],
+    *,
+    changed: bool,
+) -> dict[str, Any]:
+    parked_count, released_count = _isolation_outcome_counts(validated)
+    return {
+        "changed": changed,
+        "batch_id": batch_id,
+        "status": status,
+        "partitioned": status == BATCH_PARTITIONED,
+        "parked_count": parked_count,
+        "released_count": released_count,
+    }
+
+
+def _existing_isolation_result(
+    batch: Mapping[str, Any],
+    batch_id: str,
+    isolation: Mapping[str, Any],
+) -> dict[str, Any]:
+    validated = _validate_isolation(
+        isolation,
+        "isolation",
+        base_sha=batch["base_sha"],
+        batch_head=batch["batch_head"],
+        sources=batch["sources"],
+        status=batch["status"],
+        source_states={source["state"] for source in batch["sources"]},
+    )
+    if batch.get("isolation") == validated:
+        return _isolation_transition_result(batch_id, str(batch["status"]), validated, changed=False)
+    raise BatchStateError(f"batch {batch_id!r} already carries a different isolation result; refusing to rewrite it")
+
+
+def _normalised_isolation_outcomes(isolation: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    normalised = copy.deepcopy(dict(isolation))
+    outcomes_raw = normalised.get("member_outcomes")
+    if isinstance(outcomes_raw, dict):
+        normalised["member_outcomes"] = {_normalise_outcome_key(key): value for key, value in outcomes_raw.items()}
+    outcomes = normalised.get("member_outcomes")
+    if not isinstance(outcomes, dict):
+        raise ManifestInvalidError("isolation.member_outcomes must be a JSON object")
+    return normalised, outcomes
+
+
+def _validate_isolation_outcome_keys(outcomes: Mapping[str, Any], expected_numbers: set[Any]) -> None:
+    actual_keys = set(outcomes.keys())
+    if not all(isinstance(key, str) and key.isdigit() for key in actual_keys) or {int(key) for key in actual_keys} != expected_numbers:
+        raise ManifestInvalidError(f"isolation.member_outcomes must cover exactly the batch source PRs {sorted(expected_numbers)}")
+
+
+def _prepare_new_isolation(
+    batch: dict[str, Any],
+    batch_id: str,
+    isolation: Mapping[str, Any],
+) -> tuple[str, dict[str, Any]]:
     if batch["status"] != BATCH_ACTIVE:
         raise BatchStateError(f"cannot record failure isolation for batch {batch_id!r} in status {batch['status']!r}")
     if batch.get("authority_transfer") is not None:
         raise BatchStateError(f"cannot isolate batch {batch_id!r}: authority has already transferred to the batch")
     if batch["batch_head"] is None:
         raise BatchStateError(f"cannot isolate batch {batch_id!r}: no recorded combined batch head")
-    normalised = copy.deepcopy(dict(isolation))
-    outcomes_raw = normalised.get("member_outcomes")
-    if isinstance(outcomes_raw, dict):
-        normalised_outcomes: dict[str, Any] = {}
-        for key, value in outcomes_raw.items():
-            normalised_key = str(key) if isinstance(key, int) and not isinstance(key, bool) else key
-            normalised_outcomes[normalised_key] = value
-        normalised["member_outcomes"] = normalised_outcomes
-    outcomes = normalised.get("member_outcomes")
-    if not isinstance(outcomes, dict):
-        raise ManifestInvalidError("isolation.member_outcomes must be a JSON object")
+    normalised, outcomes = _normalised_isolation_outcomes(isolation)
     expected_numbers = {source["number"] for source in batch["sources"]}
-    actual_keys = set(outcomes.keys())
-    if not all(isinstance(key, str) and key.isdigit() for key in actual_keys) or {int(key) for key in actual_keys} != expected_numbers:
-        raise ManifestInvalidError(f"isolation.member_outcomes must cover exactly the batch source PRs {sorted(expected_numbers)}")
+    _validate_isolation_outcome_keys(outcomes, expected_numbers)
     # Set the source states that the status validator will require.
     any_healthy = any(value == "healthy" for value in outcomes.values())
     for source in batch["sources"]:
@@ -2184,22 +2462,32 @@ def _record_batch_isolation_impl(working: dict[str, Any], batch_id: str, isolati
         status=status,
         source_states={source["state"] for source in batch["sources"]},
     )
-    batch["status"] = status
-    batch["reason"] = validated["reason"]
-    batch["isolation"] = validated
+    return status, validated
+
+
+def _abandon_isolation_artefacts(
+    working: dict[str, Any],
+    batch_id: str,
+    status: str,
+    validated: Mapping[str, Any],
+) -> None:
     for artefact in working["artefacts"].values():
         if artefact["batch_id"] == batch_id and artefact["status"] == ARTEFACT_ACTIVE:
             artefact["status"] = ARTEFACT_ABANDONED
             if not artefact["reason"]:
                 artefact["reason"] = f"batch {batch_id} {status} after failure isolation: {validated['reason']}"[:MAX_REASON_LENGTH]
-    return {
-        "changed": True,
-        "batch_id": batch_id,
-        "status": status,
-        "partitioned": status == BATCH_PARTITIONED,
-        "parked_count": sum(1 for outcome in validated["member_outcomes"].values() if outcome != "healthy"),
-        "released_count": sum(1 for outcome in validated["member_outcomes"].values() if outcome == "healthy"),
-    }
+
+
+def _record_batch_isolation_impl(working: dict[str, Any], batch_id: str, isolation: Mapping[str, Any]) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch["status"] in {BATCH_PARKED, BATCH_PARTITIONED}:
+        return _existing_isolation_result(batch, batch_id, isolation)
+    status, validated = _prepare_new_isolation(batch, batch_id, isolation)
+    batch["status"] = status
+    batch["reason"] = validated["reason"]
+    batch["isolation"] = validated
+    _abandon_isolation_artefacts(working, batch_id, status, validated)
+    return _isolation_transition_result(batch_id, status, validated, changed=True)
 
 
 def record_batch_isolation(state: dict[str, Any], batch_id: str, *, isolation: Mapping[str, Any]) -> dict[str, Any]:
@@ -2531,6 +2819,20 @@ def has_unresolved_batches(manifest: Mapping[str, Any]) -> bool:
     return any(batch["status"] in UNRESOLVED_BATCH_STATUSES for batch in manifest["batches"].values())
 
 
+def _artefact_exclusion_reason(
+    state: Mapping[str, Any],
+    *,
+    number: int | None,
+    head_sha: str | None,
+) -> str | None:
+    for artefact in state["artefacts"].values():
+        if number is not None and artefact["number"] == number:
+            return f"batch-artefact PR #{number} ({artefact['status']}); never a train source"
+        if head_sha and artefact["head_sha"] == head_sha:
+            return f"batch-artefact revision {head_sha} (PR #{artefact['number']} {artefact['status']})"
+    return None
+
+
 def exclusion_reason(
     manifest: Mapping[str, Any],
     *,
@@ -2553,11 +2855,9 @@ def exclusion_reason(
     # Batch-artefact PRs (registered, abandoned or detected by namespace/label).
     if is_batch_artefact(head_ref, label_set):
         return f"batch-artefact PR (head ref {head_ref!r} / labels {sorted(label_set)}); never a train source"
-    for artefact in state["artefacts"].values():
-        if number is not None and artefact["number"] == number:
-            return f"batch-artefact PR #{number} ({artefact['status']}); never a train source"
-        if head_sha and artefact["head_sha"] == head_sha:
-            return f"batch-artefact revision {head_sha} (PR #{artefact['number']} {artefact['status']})"
+    artefact_reason = _artefact_exclusion_reason(state, number=number, head_sha=head_sha)
+    if artefact_reason is not None:
+        return artefact_reason
     landed = landed_revision_reason(state, number=number, head_sha=head_sha or None)
     if landed is not None:
         return landed

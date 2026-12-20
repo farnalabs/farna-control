@@ -202,12 +202,17 @@ def test_isolation_workflow_is_bounded_records_before_cleanup_and_never_merges()
         ".github/scripts/batch_isolation.py record",
         "--state /tmp/batch_state.json",
         "--ref-file /tmp/batch_state.ref",
-        '--batch-id "${{ inputs.batch_id }}"',
+        '--batch-id "$BATCH_ID"',
         "--result /tmp/isolation_result.json",
     ):
         assert fragment in record, f"isolation record step is missing {fragment!r}"
+    assert (steps[record_index].get("env") or {}).get("BATCH_ID") == "${{ inputs.batch_id }}"
     cleanup = str(steps[cleanup_index].get("run") or "")
     assert ".github/scripts/batch_pr.py cleanup" in cleanup
+    assert '--batch-id "$BATCH_ID"' in cleanup
+    assert (steps[cleanup_index].get("env") or {}).get("BATCH_ID") == "${{ inputs.batch_id }}"
+    assert "${{ inputs.batch_id }}" not in record
+    assert "${{ inputs.batch_id }}" not in cleanup
     env = workflow.get("env") or {}
     assert str(env.get("GIT_CONFIG_COUNT")) == "1"
     assert "insteadOf" in str(env.get("GIT_CONFIG_KEY_0") or "")
