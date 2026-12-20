@@ -1588,15 +1588,8 @@ def _already_has_delivery_comment(repo: str, number: int, marker: str) -> bool:
 
 
 def _validate_source_branch(value: object) -> str:
-    if (
-        not isinstance(value, str)
-        or not BRANCH_REF_RE.match(value)
-        or value.startswith("-")
-        or ".." in value
-        or value == "main"
-        or value == batch_state.STATE_BRANCH_NAME
-        or value.startswith(batch_state.BATCH_BRANCH_PREFIX)
-    ):
+    invalid = not isinstance(value, str) or not BRANCH_REF_RE.match(value) or value.startswith(("-", batch_state.BATCH_BRANCH_PREFIX)) or ".." in value or value in ("main", batch_state.STATE_BRANCH_NAME)
+    if invalid:
         raise BatchPromotionError(f"refusing to clean up source branch {value!r}: not a safe source branch name")
     return value
 
@@ -1698,21 +1691,13 @@ def close_landed_source_prs(
             preserved.append({"number": number, "reason": f"base is {pull['base_ref']!r}, not 'main'"})
             continue
         if pull["head_sha"] != pinned_head:
-            preserved.append(
-                {"number": number, "reason": f"head {pull['head_sha']} has newer commits than the landed pinned commit {pinned_head}"}
-            )
+            preserved.append({"number": number, "reason": f"head {pull['head_sha']} has newer commits than the landed pinned commit {pinned_head}"})
             continue
         if remote_head is not None and remote_head != pinned_head:
-            preserved.append(
-                {"number": number, "reason": f"branch {head_ref!r} head {remote_head} has newer commits than the landed pinned commit {pinned_head}"}
-            )
+            preserved.append({"number": number, "reason": f"branch {head_ref!r} head {remote_head} has newer commits than the landed pinned commit {pinned_head}"})
             continue
         if not _already_has_delivery_comment(repo, number, marker):
-            comment = (
-                f"{marker}\n\n"
-                f"The merge train squash-merged this source PR's pinned reviewed commit `{pinned_head}` as part of the validated batch. "
-                "The source PR is closed; newer commits on this branch, if ever pushed, are preserved separately."
-            )
+            comment = f"{marker}\n\nThe merge train squash-merged this source PR's pinned reviewed commit `{pinned_head}` as part of the validated batch. The source PR is closed; newer commits on this branch, if ever pushed, are preserved separately."
             _gh("pr", "comment", str(number), "--repo", repo, "--body", comment)
         _gh("pr", "close", str(number), "--repo", repo)
         closed.append(number)
@@ -1736,37 +1721,6 @@ def close_landed_source_prs(
     }
 
 
-def _cmd_close_sources(args: argparse.Namespace) -> int:
-    result = close_landed_source_prs(
-        repo=args.repo,
-        batch_id=args.batch_id,
-        state_path=args.state,
-        ref_path=args.ref_file,
-        repo_root=args.repo_root,
-        remote=args.remote,
-        state_branch=args.state_branch,
-        path_in_branch=args.path_in_branch,
-    )
-    closed = " ".join(str(number) for number in result["closed_prs"])
-    preserved = " ".join(str(item["number"]) for item in result["preserved_prs"])
-    deleted = " ".join(result["deleted_branches"])
-    _write_github_output(
-        args.github_output,
-        [
-            ("closed_prs", closed),
-            ("preserved_prs", preserved),
-            ("deleted_branches", deleted),
-            ("state_ref", str(result["state_ref"])),
-        ],
-    )
-    print(
-        f"batch_promotion: closed {len(result['closed_prs'])} landed source PR(s) ({closed or 'none'}), "
-        f"preserved {len(result['preserved_prs'])} ({preserved or 'none'}), "
-        f"deleted {len(result['deleted_branches'])} branch(es) ({deleted or 'none'})"
-    )
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Protected single batch promotion with final authority transfer (FAR-3472)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1778,10 +1732,6 @@ def build_parser() -> argparse.ArgumentParser:
     promote_parser = sub.add_parser("promote", help="Authorise and execute the single protected batch merge")
     _add_state_args(promote_parser)
     promote_parser.set_defaults(func=_cmd_promote)
-
-    close_parser = sub.add_parser("close-landed-sources", help="Close landed source PRs and clean up their merged branches")
-    _add_state_args(close_parser)
-    close_parser.set_defaults(func=_cmd_close_sources)
     return parser
 
 

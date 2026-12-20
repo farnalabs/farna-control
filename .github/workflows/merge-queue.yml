@@ -2507,7 +2507,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/scripts/batch_promotion.py close-landed-sources \
+          python3 .github/scripts/batch_source_cleanup.py \
             --state /tmp/batch_state.json \
             --ref-file /tmp/batch_state.ref \
             --repo-root . \

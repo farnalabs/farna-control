@@ -177,7 +177,7 @@ def test_merge_queue_closes_landed_source_prs_after_the_durable_outcome() -> Non
     assert outcome_index < closure_index < cleanup_index
     closure = _steps(merge)[closure_index]
     run = str(closure.get("run") or "")
-    assert ".github/scripts/batch_promotion.py close-landed-sources" in run
+    assert ".github/scripts/batch_source_cleanup.py" in run
     assert '--batch-id "$MERGE_BATCH_ID"' in run
     assert "--state /tmp/batch_state.json" in run
     assert '--repo "${{ github.repository }}"' in run
@@ -189,3 +189,5 @@ def test_merge_queue_closes_landed_source_prs_after_the_durable_outcome() -> Non
     assert "newer commits" in module
     assert "stacked PR" in module
     assert "already_closed_prs" in module
+    cleanup = (SCRIPTS / "batch_source_cleanup.py").read_text(encoding="utf-8")
+    assert "promotion.close_landed_source_prs(" in cleanup
