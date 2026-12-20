@@ -94,7 +94,7 @@
         "openapi-fetch": "^0.17.0",
         "openapi-typescript": "^7.13.0",
         "postcss": "^8.5.15",
-        "rollup": "^4.62.2",
+        "rollup": "^5.0.0",
         "tailwindcss": "^4.0.0",
         "typescript": "npm:@typescript/typescript6@^6.0.2",
         "v8-to-istanbul": "^9.3.0",
