@@ -752,7 +752,7 @@ class RuntimeProvider(ABC):
         exit (missing path) raises the typed :class:`RuntimeProviderError`.
         E2B uses ``sandbox.files.get_info``.
         """
-        script = f"stat -c {shlex.quote('%F\t%s')} {shlex.quote(path)}"
+        script = "stat -c " + shlex.quote("%F\t%s") + " " + shlex.quote(path)
         result = await self.exec_command(
             provider_ref,
             ["sh", "-c", script],
