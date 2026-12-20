@@ -203,15 +203,20 @@ async def test_native_bundle_provides_bundled_executor_and_docker_path(
     assert status.get("local_runner_proven") is True, f"Runners status does not report the local sandbox proven: {status}"
     assert status.get("execution_path") == "local_sandboxed", f"Runners status execution_path is {status.get('execution_path')!r}"
     seeded = await _seeded_bundled_runner_profile(api)
-    assert seeded.get("placeholder_digest") is False, f"the seeded Bundled Runner profile still carries the placeholder digest: {seeded}"
-    assert seeded.get("available") is True, f"the seeded Bundled Runner profile is not dispatchable: {seeded}"
+    image_ref = str(seeded.get("image_ref") or "")
+    assert image_ref.startswith("ghcr.io/farnalabs/farna-control/runner-opencode@sha256:"), f"the seeded Bundled Runner profile carries no first-party image pin: {seeded}"
+    assert not image_ref.endswith("sha256:" + "0" * 64), f"the seeded Bundled Runner profile still carries the placeholder digest: {seeded}"
+    status_profiles = {str(profile.get("id")): profile for profile in status.get("profiles", [])}
+    seeded_health = status_profiles.get(str(seeded.get("id")))
+    assert seeded_health is not None, f"Runners status does not list the seeded Bundled Runner profile {seeded.get('id')}: {sorted(status_profiles)}"
+    assert seeded_health.get("placeholder_digest") is False, f"Runners status flags the seeded Bundled Runner profile as a placeholder digest: {seeded_health}"
     _log_evidence(
         "preconditions",
         {
             "executor": executor,
             "execution_path": status.get("execution_path"),
             "engine_configured": status.get("engine_configured"),
-            "seeded_profile_available": seeded.get("available"),
+            "seeded_image_ref": image_ref,
         },
     )
 

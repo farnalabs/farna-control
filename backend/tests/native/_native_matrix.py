@@ -262,6 +262,7 @@ def script_node(node_id: str, *, hold_seconds: int) -> dict[str, Any]:
         "position": {"x": 0, "y": 0},
         "label": "native-matrix-sandbox",
         "mode": "script",
+        "template_id": "opencode",
         "script_command": command,
         "timeout_seconds": 180,
     }
