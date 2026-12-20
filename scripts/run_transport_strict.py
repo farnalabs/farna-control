@@ -107,14 +107,19 @@ def _is_safe_module(path: Path) -> bool:
 #: Repo-relative globs that the changed-module scan must never auto-select.
 #: The Tier-1b suites (``tests/integration/test_tier1b_*.py``) pull multi-GB
 #: container images (GitLab CE, vLLM, TGI) with multi-minute boot times and a
-#: *session-scoped* ``SSRF_ALLOW_PRIVATE_RANGES`` loopback opt-in. Every other
-#: PR CI job runs them in a dedicated job or nightly and ignores this glob
-#: (see ci.yml, merge-validate.yml, main-integration.yml); a single PR pytest
-#: process that also contains them would (a) time the heavy images out and
-#: (b) let their session-scoped env fixture leak into the unit modules that
+#: *session-scoped* ``SSRF_ALLOW_PRIVATE_RANGES`` loopback opt-in. The SCIM
+#: front-door e2e suite boots the shipped Docker compose stack and makes real
+#: HTTP calls through the published proxy port; it runs in its own dedicated CI
+#: job. Every other PR CI job runs them in a dedicated job or nightly and ignores
+#: this glob (see ci.yml, merge-validate.yml, main-integration.yml); a single PR
+#: pytest process that also contains them would (a) time the heavy images out
+#: and (b) let their session-scoped env fixture leak into the unit modules that
 #: run later in the same process. An explicitly requested path is still
 #: honoured - this only constrains the automatic changed-module selection.
-EXCLUDED_CHANGED_MODULE_GLOBS = ("backend/tests/integration/test_tier1b_*.py",)
+EXCLUDED_CHANGED_MODULE_GLOBS = (
+    "backend/tests/integration/test_tier1b_*.py",
+    "backend/tests/e2e/scim_frontdoor/test_*.py",
+)
 
 
 def _is_collectable(name: str) -> bool:
