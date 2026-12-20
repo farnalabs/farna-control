@@ -830,6 +830,7 @@ def _mutations() -> list[tuple[str, Callable[[dict[str, Any]], None]]]:
         ("schema_version", set_field("schema_version", 2)),
         ("missing_batches", no_batches),
         ("extra_key", set_field("unexpected", True)),
+        ("artefacts_not_object", set_field("artefacts", [])),
         ("negative_revision", set_field("revision", -1)),
         ("bool_revision", set_field("revision", True)),
         ("unknown_status", batch_field("status", "merging")),
@@ -892,6 +893,53 @@ def test_oversized_manifest_and_missing_state_fail_closed(tmp_path: Path) -> Non
     with pytest.raises(batch_state.BatchStateError):
         batch_state.load_manifest(missing)
     assert batch_state.load_manifest(missing, missing_ok=True) == batch_state.initial_manifest()
+
+
+def test_legacy_manifest_without_artefacts_loads_and_transitions(tmp_path: Path) -> None:
+    """The live merge-train-state manifest predates the artefact field.
+
+    It carries schema_version 1, revision 4 and only batches/revision/
+    schema_version. It must load, participate in eligibility exclusion, and be
+    migrated with an empty artefact map on the next transition rather than
+    wedging the train with "manifest has invalid keys (missing ['artefacts'])".
+    """
+    legacy = {
+        "schema_version": 1,
+        "revision": 4,
+        "batches": {
+            "batch-1": {
+                "batch_id": "batch-1",
+                "status": "active",
+                "base_sha": BASE,
+                "sources": [{"number": 101, "head_sha": S1, "squash_commit": None, "state": "reserved"}],
+                "batch_head": None,
+                "validation_attempts": [],
+                "approval": None,
+                "landing_commit": None,
+                "reason": "",
+                "created_revision": 1,
+            }
+        },
+    }
+    assert set(legacy) == {"schema_version", "revision", "batches"}
+    state_path = tmp_path / "batch_state.json"
+    state_path.write_text(json.dumps(legacy), encoding="utf-8")
+    loaded = batch_state.load_manifest(state_path)
+    assert not loaded["artefacts"]
+    assert loaded["revision"] == 4
+    assert "reserved" in str(batch_state.exclusion_reason(loaded, number=101, head_sha=S1))
+    result = batch_state.register_artefact(loaded, 900, head_sha=BATCH_HEAD, batch_id="batch-1")
+    assert result["changed"] is True
+    assert loaded["artefacts"]["900"]["batch_id"] == "batch-1"
+    persisted = batch_state.serialize_manifest(loaded).decode(encoding="utf-8")
+    assert '"artefacts"' in persisted
+    parsed = batch_state.parse_manifest_text(persisted)
+    assert parsed["artefacts"]["900"]["number"] == 900
+    # A legacy manifest with a present-but-malformed artefact map still fails closed.
+    broken = dict(legacy)
+    broken["artefacts"] = []
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(broken)
 
 
 def test_manifest_store_persists_atomically_and_only_writes_on_change(tmp_path: Path) -> None:

@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import subprocess
+import sys
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -45,6 +46,13 @@ batch_pr = _load("batch_pr.py")
 batch_state = _load("batch_state.py")
 eligibility = _load("merge_train_eligibility.py")
 admit = _load("merge_train_admit.py")
+
+
+def _repo_root() -> Path:
+    for parent in Path(__file__).resolve().parents:
+        if (parent / ".github" / "scripts" / "batch_pr.py").exists():
+            return parent
+    raise RuntimeError("Could not find repo root")
 
 
 def _sha(char: str) -> str:
@@ -127,6 +135,7 @@ def _pull_json(pull: dict[str, Any]) -> str:
             "user": {"login": pull["author_login"]},
             "head": {"ref": pull["head_ref"], "sha": pull["head_sha"]},
             "base": {"ref": pull["base_ref"]},
+            "body": pull.get("body", ""),
         }
     )
 
@@ -151,6 +160,7 @@ class FakeGh:
         head_ref: str = BRANCH,
         head_sha: str | None = None,
         base_ref: str = "main",
+        body: str = "",
     ) -> None:
         self.pulls[number] = {
             "number": number,
@@ -159,6 +169,7 @@ class FakeGh:
             "head_ref": head_ref,
             "head_sha": self.default_head_sha if head_sha is None else head_sha,
             "base_ref": base_ref,
+            "body": body,
         }
 
     def __call__(self, *args: str) -> str:
@@ -186,7 +197,12 @@ class FakeGh:
             self.create_fields.append(fields)
             number = self.next_number
             self.next_number += 1
-            self.add_pull(number, head_ref=fields["head"], head_sha=self.default_head_sha)
+            self.add_pull(
+                number,
+                head_ref=fields["head"],
+                head_sha=self.default_head_sha,
+                body=fields.get("body", ""),
+            )
             return json.dumps({"number": number})
         endpoint = args[0]
         if "?" in endpoint:
@@ -283,6 +299,109 @@ def test_generated_metadata_rejects_duplicate_or_empty_sources() -> None:
         batch_pr.build_batch_pr_metadata(batch_id="batch-1", source_numbers=[101, 101], head_sha=HEAD, base_sha=BASE)
     with pytest.raises(batch_pr.BatchPrError):
         batch_pr.build_batch_pr_metadata(batch_id="batch-1", source_numbers=[], head_sha=HEAD, base_sha=BASE)
+
+
+def test_extract_proves_refs_ignores_documentation_and_off_diff_modules() -> None:
+    body = (
+        "Some prose\n"
+        "```\nProves: backend/tests/unit/test_fenced.py::test_x\n```\n"
+        "<!-- Proves: backend/tests/unit/test_commented.py::test_y -->\n"
+        "Proves: backend/tests/unit/test_app.py::test_ok\n"
+        "- Proves: `backend/tests/unit/test_app.py::test_ok`\n"
+        "Proves: backend/tests/unit/test_app.py::test_a, backend/tests/unit/test_app.py::test_b\n"
+        "Proves: backend/tests/unit/test_untouched.py::test_z\n"
+    )
+    refs = batch_pr.extract_proves_refs(
+        body,
+        changed_files=["backend/tests/unit/test_app.py", "backend/src/app.py"],
+    )
+    assert refs == ["backend/tests/unit/test_app.py::test_ok"]
+
+
+def test_build_batch_pr_metadata_carries_proves_refs() -> None:
+    metadata = batch_pr.build_batch_pr_metadata(
+        batch_id="batch-1",
+        source_numbers=[101, 102],
+        head_sha=HEAD,
+        base_sha=BASE,
+        proves_refs=["backend/tests/unit/test_app.py::test_ok"],
+    )
+    assert "Proves: backend/tests/unit/test_app.py::test_ok" in metadata["body"]
+    assert batch_pr.closing_keyword_problem(f"{metadata['title']}\n{metadata['body']}") is None
+    with pytest.raises(batch_pr.BatchPrError):
+        batch_pr.build_batch_pr_metadata(
+            batch_id="batch-1",
+            source_numbers=[101],
+            head_sha=HEAD,
+            base_sha=BASE,
+            proves_refs=["backend/tests/unit/test_app.py::test_a, backend/tests/unit/test_app.py::test_b"],
+        )
+    with pytest.raises(batch_pr.BatchPrError):
+        batch_pr.build_batch_pr_metadata(
+            batch_id="batch-1",
+            source_numbers=[101],
+            head_sha=HEAD,
+            base_sha=BASE,
+            proves_refs=["   "],
+        )
+
+
+def test_ensure_derives_batch_proves_refs_and_the_real_checker_accepts_them(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _remote, base_sha = _repo_with_remote(tmp_path)
+    _git(repo, "checkout", "-q", "-B", BRANCH, base_sha)
+    src = repo / "backend" / "src"
+    src.mkdir(parents=True)
+    (src / "app.py").write_text("def answer():\n    return 42\n", encoding="utf-8")
+    tests_dir = repo / "backend" / "tests" / "unit"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_app.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    _git(repo, "add", "backend/src/app.py", "backend/tests/unit/test_app.py")
+    _git(repo, "commit", "-q", "-m", "squash! Merge PR #101")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "squash! Merge PR #102")
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "push", "-q", "origin", f"{BRANCH}:refs/heads/{BRANCH}")
+    _git(repo, "checkout", "-q", base_sha)
+    _seed_state(repo, _reserved_state(base_sha))
+    fake = FakeGh(head_sha=head)
+    fake.add_pull(101, author_login="author-one", head_ref="feature/one", head_sha=S1, body="Proves: backend/tests/unit/test_app.py::test_ok\n")
+    fake.add_pull(102, author_login="author-two", head_ref="feature/two", head_sha=S2, body="Docs only.")
+    monkeypatch.setattr(batch_pr, "_gh", fake)
+    result = _ensure(tmp_path, repo, fake)
+    assert result["created"] is True
+    created_body = fake.create_fields[0]["body"]
+    assert "Proves: backend/tests/unit/test_app.py::test_ok" in created_body
+    assert batch_pr.closing_keyword_problem(created_body) is None
+
+    # The real prove-the-fix checker accepts the generated batch body against
+    # the actual combined diff (the source PR's proving test is in the diff).
+    _git(repo, "checkout", "-q", head)
+    body_file = repo / "batch_body.md"
+    body_file.write_text(created_body, encoding="utf-8")
+    changed_file = repo / "changed_files.txt"
+    changed_file.write_text(_git(repo, "diff", "--name-only", f"{base_sha}...{head}") + "\n", encoding="utf-8")
+    proc = subprocess.run(  # noqa: S603 - fixed argv against the real checker
+        [
+            sys.executable,
+            str(_repo_root() / "scripts" / "run_check_prove_the_fix.py"),
+            "--pr-body",
+            str(body_file),
+            "--changed-files",
+            str(changed_file),
+            "--repo-root",
+            str(repo),
+            "--base-ref",
+            base_sha,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "1 proving test" in proc.stdout
 
 
 # --- one commit per source --------------------------------------------------

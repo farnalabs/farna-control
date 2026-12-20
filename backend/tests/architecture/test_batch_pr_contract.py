@@ -8,8 +8,12 @@ wiring that isolates a reserved merge-train batch PR from ordinary automation:
   the PR/branch up after the durable landing/abort outcome;
 * ci.yml classifies a reserved batch PR in the shared current-head gate and the
   unconditional PR-tier gates skip it;
-* pr-review.yml and branch-fixer.yml verify the machine identity through the
-  shared helper before dispatching;
+* pr-review.yml keeps automatic review paths off a reserved batch PR but lets
+  the merge train's explicit workflow_dispatch review it (the independent
+  review producer promotion requires); branch-fixer.yml skips it entirely;
+* the build job dispatches prove-the-fix.yml against the batch branch/head and
+  pr-review.yml for the batch PR (both are real producers for promotion gates
+  that GITHUB_TOKEN-created PRs never trigger automatically);
 * batch_pr.py contains no path that merges a PR (FAR-3472 owns promotion).
 """
 
@@ -94,6 +98,35 @@ def test_merge_queue_opens_reserved_batch_pr_after_branch_and_reservation() -> N
     permissions = build.get("permissions") or {}
     assert permissions.get("contents") == "write"
     assert permissions.get("pull-requests") == "write"
+    assert permissions.get("actions") == "write"
+
+    # FAR-3472: the two required promotion gates are produced by workflows the
+    # GITHUB_TOKEN-created batch PR never triggers automatically, so the build
+    # job dispatches both real producers against the exact batch head.
+    prove_index = _step_index(build, "Dispatch the Prove the fix marker check for the batch PR")
+    review_index = _step_index(build, "Dispatch the independent review for the batch PR")
+    assert ensure_index < prove_index
+    assert ensure_index < review_index
+    prove = steps[prove_index]
+    prove_run = str(prove.get("run") or "")
+    assert "gh workflow run prove-the-fix.yml --ref" in prove_run
+    assert '-f pr_number="$PR_NUMBER"' in prove_run
+    assert '-f head_sha="$HEAD_SHA"' in prove_run
+    assert (prove.get("env") or {}).get("PR_NUMBER") == "${{ steps.batch_pr.outputs.pr_number }}"
+    assert (prove.get("env") or {}).get("HEAD_SHA") == "${{ steps.batch_pr.outputs.head_sha }}"
+    review = steps[review_index]
+    review_run = str(review.get("run") or "")
+    assert "repos/${REPO}/dispatches" in review_run
+    assert "event_type=batch-review" in review_run
+    assert "client_payload[pr_number]=$PR_NUMBER" in review_run
+    assert "client_payload[head_sha]=$HEAD_SHA" in review_run
+    assert "client_payload[head_branch]=$BRANCH_REF" in review_run
+    pr_review = _load(PR_REVIEW)
+    on = pr_review.get("on") if isinstance(pr_review.get("on"), dict) else pr_review.get(True)
+    assert isinstance(on, dict)
+    repo_dispatch = on.get("repository_dispatch")
+    assert isinstance(repo_dispatch, dict)
+    assert "batch-review" in (repo_dispatch.get("types") or [])
 
 
 def test_merge_queue_cleans_up_batch_pr_after_durable_outcome() -> None:
@@ -147,23 +180,35 @@ def test_ci_skips_reserved_batch_prs_in_the_current_head_gate_and_pr_tier() -> N
     assert (superseded.get("env") or {}).get("HEAD_STATUS") == "${{ needs.current-head-gate.outputs.current }}"
 
 
-def test_pr_review_skips_reserved_batch_prs_after_shared_checkout() -> None:
+def test_pr_review_skips_reserved_batch_prs_automatically_but_allows_explicit_dispatch() -> None:
     workflow = _load(PR_REVIEW)
     job = _job_named(workflow, "Trigger Farna Control PR Review")
     steps = _steps(job)
     checkout_index = _step_index(job, "Checkout repository (for the gate scripts)")
-    guard_index = _step_index(job, "Skip reserved merge-train batch PRs (FAR-3471)")
+    guard_index = _step_index(job, "Classify reserved merge-train batch PR for review dispatch (FAR-3471)")
     assert checkout_index < guard_index
     guard = steps[guard_index]
     guard_run = str(guard.get("run") or "")
     assert ".github/scripts/batch_pr.py is-reserved-pr" in guard_run
-    for step_name in (
-        "Skip when head already reviewed (dedup)",
-        "Same-repo author gate (FAR-264)",
-        "Send webhook to Farna Control PR Review Agent",
-    ):
-        condition = str(_step_named(job, step_name).get("if") or "")
-        assert "steps.batch-pr-guard.outputs.reserved != 'true'" in condition
+    # Automatic paths skip a reserved batch PR; the explicit dispatches the
+    # merge train's build job sends (repository_dispatch type batch-review, and
+    # a manual workflow_dispatch) are the independent review producer, so `skip`
+    # must be false for those events only.
+    assert "EVENT_NAME" in guard_run
+    assert '[ "$EVENT_NAME" != "workflow_dispatch" ]' in guard_run
+    assert '[ "$EVENT_NAME" != "repository_dispatch" ]' in guard_run
+    assert 'echo "skip=true"' in guard_run
+    assert 'echo "skip=false"' in guard_run
+    assert 'echo "explicit_batch=true"' in guard_run
+    dedup_condition = str(_step_named(job, "Skip when head already reviewed (dedup)").get("if") or "")
+    assert "steps.batch-pr-guard.outputs.skip != 'true'" in dedup_condition
+    assert "github.event_name != 'repository_dispatch'" in dedup_condition
+    author_condition = str(_step_named(job, "Same-repo author gate (FAR-264)").get("if") or "")
+    assert "steps.batch-pr-guard.outputs.skip != 'true'" in author_condition
+    assert "steps.batch-pr-guard.outputs.explicit_batch != 'true'" in author_condition
+    webhook_condition = str(_step_named(job, "Send webhook to Farna Control PR Review Agent").get("if") or "")
+    assert "steps.batch-pr-guard.outputs.skip != 'true'" in webhook_condition
+    assert "steps.batch-pr-guard.outputs.explicit_batch != 'true'" not in webhook_condition
 
 
 def test_branch_fixer_skips_reserved_batch_prs_before_dispatch() -> None:

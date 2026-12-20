@@ -62,6 +62,14 @@ on:
         required: false
         default: ''
         type: string
+  # FAR-3472: the merge train explicitly requests independent review of its
+  # reserved batch PR through repository_dispatch (event type `batch-review`).
+  # The batch PR is created with GITHUB_TOKEN so no pull_request/CI event fires
+  # for it; this explicit path produces the fresh APPROVED review bound to the
+  # exact combined batch head that protected promotion requires. It is not a CI
+  # gate and does not reference the reviewer workflow from merge-queue.yml.
+  repository_dispatch:
+    types: [batch-review]
   # FAR-2111 / FAR-3067: the EARLY dispatch — start the review when product CI
   # STARTS, in parallel with the ~50-minute CI run instead of behind it.
   # Nothing the reviewer needs depends on CI's verdict (see the header), so
@@ -151,6 +159,9 @@ jobs:
           PR_NUMBER_INPUT: ${{ inputs.pr_number }}
           HEAD_SHA_INPUT: ${{ inputs.head_sha }}
           HEAD_BRANCH_INPUT: ${{ inputs.head_branch }}
+          CLIENT_PAYLOAD_PR_NUMBER: ${{ github.event.client_payload.pr_number }}
+          CLIENT_PAYLOAD_HEAD_SHA: ${{ github.event.client_payload.head_sha }}
+          CLIENT_PAYLOAD_HEAD_BRANCH: ${{ github.event.client_payload.head_branch }}
           # `in_progress` (early) vs `completed` (post-CI): the workflow_run
           # activity type. Everything the reviewer needs (head sha/branch) is
           # carried on BOTH, so they share one resolution path below.
@@ -207,9 +218,9 @@ jobs:
             fi
             HEAD_BRANCH=$(printf '%s' "$PR_JSON" | jq -r ".head_ref // \"${WORKFLOW_RUN_HEAD_BRANCH}\"")
           else
-            PR_NUM="${PR_NUMBER_INPUT}"
-            HEAD_SHA="${HEAD_SHA_INPUT}"
-            HEAD_BRANCH="${HEAD_BRANCH_INPUT}"
+            PR_NUM="${PR_NUMBER_INPUT:-${CLIENT_PAYLOAD_PR_NUMBER:-}}"
+            HEAD_SHA="${HEAD_SHA_INPUT:-${CLIENT_PAYLOAD_HEAD_SHA:-}}"
+            HEAD_BRANCH="${HEAD_BRANCH_INPUT:-${CLIENT_PAYLOAD_HEAD_BRANCH:-}}"
             if [ -z "$HEAD_SHA" ] || [ -z "$HEAD_BRANCH" ]; then
               PR_JSON=$(gh api "repos/${REPO}/pulls/${PR_NUM}" --jq '{head_sha: .head.sha, head_branch: .head.ref}')
               HEAD_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head_sha')
@@ -260,23 +271,51 @@ jobs:
         with:
           persist-credentials: false
 
-      # FAR-3471: a reserved merge-train batch PR (machine-authored
+      # FAR-3471/FAR-3472: a reserved merge-train batch PR (machine-authored
       # github-actions[bot] on a reserved merge-train- branch targeting main)
-      # is isolated from ordinary PR review automation. This runs after the
-      # shared checkout so every dispatch path shares the one guard.
-      - name: Skip reserved merge-train batch PRs (FAR-3471)
+      # is isolated from ordinary automatic PR review paths (workflow_run).
+      # The promotion precondition requires a fresh independent APPROVED review
+      # binding the exact combined batch head, so the merge train's build job
+      # explicitly dispatches THIS workflow for the batch PR with its exact
+      # head (`repository_dispatch` type `batch-review`, and manual
+      # `workflow_dispatch`, FAR-3472). `skip` is therefore true only for the
+      # automatic paths, never for that explicit dispatch: the batch PR's
+      # review is produced by the same real reviewer identity, never by the
+      # batch author or a source PR author. For the verified reserved batch
+      # identity the explicit dispatch also bypasses the ordinary same-repo
+      # author-association gate (github-actions[bot] carries association NONE
+      # although its branch lives in this repository); the reserved-batch
+      # predicate above is the stricter machine-identity check.
+      - name: Classify reserved merge-train batch PR for review dispatch (FAR-3471)
         id: batch-pr-guard
         if: steps.pr-details.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ steps.pr-details.outputs.repo }}
           PR_NUMBER: ${{ steps.pr-details.outputs.pr_number }}
+          EVENT_NAME: ${{ github.event_name }}
         shell: bash
         run: |
+          set -euo pipefail
+          OUT_FILE=$(mktemp)
           python3 .github/scripts/batch_pr.py is-reserved-pr \
             --repo "$REPO" \
             --pr "$PR_NUMBER" \
-            --github-output "$GITHUB_OUTPUT"
+            --github-output "$OUT_FILE"
+          cat "$OUT_FILE" >> "$GITHUB_OUTPUT"
+          RESERVED=$(sed -n 's/^reserved=//p' "$OUT_FILE" | tail -1)
+          if [ "$RESERVED" = "true" ] && [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "$EVENT_NAME" != "repository_dispatch" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "explicit_batch=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::PR #${PR_NUMBER} is a reserved merge-train batch PR - automatic review dispatch is skipped (only the merge train's explicit dispatch reviews it)."
+          elif [ "$RESERVED" = "true" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "explicit_batch=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "explicit_batch=false" >> "$GITHUB_OUTPUT"
+          fi
+          rm -f "$OUT_FILE"
 
       # Dedup: do not re-review a head SHA the reviewer already reviewed.
       # FAR-2111: this runs on EVERY automatic path. The early dispatch
@@ -296,7 +335,7 @@ jobs:
         # Expressed as a `workflow_dispatch` exclusion rather than an
         # allow-list: a future trigger must inherit dedup by default, because a
         # MISSING dedup doubles reviews while a redundant one only skips one.
-        if: github.event_name != 'workflow_dispatch' && steps.pr-details.outputs.ready == 'true' && steps.batch-pr-guard.outputs.reserved != 'true'
+        if: github.event_name != 'workflow_dispatch' && github.event_name != 'repository_dispatch' && steps.pr-details.outputs.ready == 'true' && steps.batch-pr-guard.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr-details.outputs.pr_number }}
@@ -325,7 +364,7 @@ jobs:
 
       - name: Same-repo author gate (FAR-264)
         id: author-gate
-        if: steps.pr-details.outputs.ready == 'true' && steps.batch-pr-guard.outputs.reserved != 'true' && steps.dedup.outputs.skip != 'true'
+        if: steps.pr-details.outputs.ready == 'true' && steps.batch-pr-guard.outputs.skip != 'true' && steps.batch-pr-guard.outputs.explicit_batch != 'true' && steps.dedup.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr-details.outputs.pr_number }}
@@ -355,7 +394,7 @@ jobs:
 
       - name: Send webhook to Farna Control PR Review Agent
         id: webhook
-        if: steps.pr-details.outputs.ready == 'true' && steps.batch-pr-guard.outputs.reserved != 'true' && steps.dedup.outputs.skip != 'true' && steps.author-gate.outputs.skipped != 'true'
+        if: steps.pr-details.outputs.ready == 'true' && steps.batch-pr-guard.outputs.skip != 'true' && steps.dedup.outputs.skip != 'true' && steps.author-gate.outputs.skipped != 'true'
         env:
           DISPATCH_URL: ${{ secrets.FARNA_CONTROL_PR_REVIEW_WEBHOOK_URL }}
           DISPATCH_SECRET: ${{ secrets.FARNA_CONTROL_PR_REVIEW_WEBHOOK_SECRET }}

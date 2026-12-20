@@ -766,7 +766,7 @@ def _classify_check(check: str, by_workflow: dict[str, list[str]]) -> dict[str, 
     elif within_workflows:
         classification = "intentional-parity"
         scope = "within-workflow-guard"
-        rationale = "; ".join(known_read[i] for i in range(len(within_workflows)) if known_read[i])
+        rationale = "; ".join(read for read in known_read if read)
     elif len(by_workflow) > 1:
         # Multiple-workflow occurrences are NOT assumed intentional: only an
         # explicit rationale makes a repeat deliberate.
@@ -1644,8 +1644,10 @@ def _error_reasons(fetch_stats: _FetchStats, pr_ci: dict[str, int], train: dict[
 
 
 def _sample_counts(sample: dict[str, Any]) -> dict[str, Any]:
-    sample_ci = sample.get("ci") if isinstance(sample.get("ci"), dict) else {}
-    sample_train = sample.get("train") if isinstance(sample.get("train"), dict) else {}
+    sample_ci_raw = sample.get("ci")
+    sample_train_raw = sample.get("train")
+    sample_ci: dict[str, Any] = sample_ci_raw if isinstance(sample_ci_raw, dict) else {}
+    sample_train: dict[str, Any] = sample_train_raw if isinstance(sample_train_raw, dict) else {}
     return {
         "ci_runs_truncated": int(sample_ci.get("runs_truncated", 0) or 0),
         "train_runs_truncated": int(sample_train.get("runs_truncated", 0) or 0),
