@@ -6,13 +6,13 @@
   },
   "last_recovery": {
     "action": "no-op",
-    "at": "2026-12-20T16:16:01.150274Z",
+    "at": "2026-12-20T16:30:22.643283Z",
     "freeze": "absent"
   },
   "lock": null,
   "promote_pr": null,
   "publication_intent": null,
-  "revision": 8,
+  "revision": 9,
   "schema_version": 1,
   "transaction": null
 }
