@@ -186,6 +186,7 @@ class GroupPatchTarget:
     list_member_ids: Callable[[], Awaitable[list[uuid.UUID]]]
     add_member: Callable[[uuid.UUID], Awaitable[None]]
     remove_member: Callable[[uuid.UUID], Awaitable[None]]
+    resolve_members: Callable[[Sequence[str]], Awaitable[list[uuid.UUID]]] | None = None
     set_external_id: Callable[[str | None], Awaitable[None]] | None = None
 
 
@@ -861,7 +862,7 @@ async def _apply_group_members(target: GroupPatchTarget, operation: ParsedOperat
     if operation.op == "remove":
         await _remove_group_members(target, operation.value)
         return
-    desired = _member_ids(operation.value)
+    desired = await _resolve_target_members(target, _member_values(operation.value))
     if operation.op == "add":
         await _add_group_members(target, desired)
         return
@@ -884,6 +885,19 @@ async def _remove_group_members(target: GroupPatchTarget, value: Any) -> None:
         member_ids = _member_ids(value)
     for member_id in member_ids:
         await target.remove_member(member_id)
+
+
+async def _resolve_target_members(target: GroupPatchTarget, raw_values: Sequence[str]) -> list[uuid.UUID]:
+    """Resolve requested member values through the caller's strict resolver.
+
+    The route supplies ``resolve_members`` so PATCH add/replace share the exact
+    org-scoped validation that create and full replace use, and a mixed
+    valid/invalid request is refused before any member is mutated. Engine-level
+    callers without a resolver fall back to UUID parsing only.
+    """
+    if target.resolve_members is not None:
+        return await target.resolve_members(raw_values)
+    return _member_ids([{"value": raw_value} for raw_value in raw_values])
 
 
 async def _add_group_members(target: GroupPatchTarget, member_ids: Sequence[uuid.UUID]) -> None:
@@ -909,6 +923,21 @@ def _entry_matches_filter(value_filter: ValueFilter, entry: Mapping[str, Any]) -
     if actual is None:
         return False
     return str(actual).lower() == value_filter.value.lower()
+
+
+def _member_values(values: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Validate member UUID syntax and return first-seen raw values (deduped)."""
+    raw_values: list[str] = []
+    seen: set[uuid.UUID] = set()
+    for member in values:
+        raw = member["value"]
+        parsed = parse_member_uuid(raw)
+        if parsed is None:
+            raise patch_error(f"Invalid member value '{raw}'", SCIM_TYPE_INVALID_VALUE)
+        if parsed not in seen:
+            seen.add(parsed)
+            raw_values.append(str(raw))
+    return raw_values
 
 
 def _member_ids(values: Sequence[Mapping[str, Any]]) -> list[uuid.UUID]:
