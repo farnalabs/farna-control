@@ -171,7 +171,11 @@ class NativeMatrixApi:
             timeout=httpx.Timeout(120.0, connect=15.0),
             trust_env=False,
         )
-        self._token_issued_at = 0.0
+        #: ``None`` means no login has happened yet, so the first API call
+        #: always authenticates regardless of host uptime (``time.monotonic``
+        #: starts near 0 on a freshly booted host, which a 0.0 sentinel would
+        #: misread as a token issued inside the refresh window).
+        self._token_issued_at: float | None = None
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -189,8 +193,8 @@ class NativeMatrixApi:
         self._token_issued_at = time.monotonic()
 
     async def _ensure_fresh_token(self) -> None:
-        """Refresh the login before the access token can expire mid-run."""
-        if time.monotonic() - self._token_issued_at >= self._TOKEN_REFRESH_SECONDS:
+        """Log in on first use, then refresh before the access token expires mid-run."""
+        if self._token_issued_at is None or time.monotonic() - self._token_issued_at >= self._TOKEN_REFRESH_SECONDS:
             await self.login()
 
     async def set_concurrency(self, limit: int | None) -> dict[str, Any]:

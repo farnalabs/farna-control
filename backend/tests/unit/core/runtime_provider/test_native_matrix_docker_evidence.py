@@ -11,10 +11,13 @@ import asyncio
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 from aiodocker.exceptions import DockerError
 
+from tests.native import _native_matrix
 from tests.native._native_matrix import (
     DockerEngineObserver,
     DockerEventRecord,
@@ -101,8 +104,31 @@ def test_docker_observer_never_fabricates_an_interval_end() -> None:
     assert observer.activity_interval(run_id) == (100.25, 130.75)
 
 
+class _PinnedClock:
+    """Stand-in for the ``time`` module with a pinned ``monotonic`` clock.
+
+    Replaces only the module under test's ``time`` reference: patching the
+    stdlib ``time.monotonic`` directly would also pin asyncio's event-loop clock.
+    """
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+
 async def test_api_reauthenticates_before_the_access_token_expires(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The matrix outlives one access token (a park waits ~300s): refresh it."""
+    """A fresh client logs in on first use; the token refreshes only after the window.
+
+    The pinned clock starts 120s after boot: a ``0.0`` issued-at sentinel would
+    read that as "issued 120s ago" and skip the first login on a freshly booted
+    host. The first call goes through a real API method (``get_concurrency``), so
+    deleting its ``_ensure_fresh_token()`` call leaves it unauthenticated.
+    """
     config = NativeMatrixConfig(
         base_url="http://127.0.0.1:1",
         data_dir=tmp_path / "data",
@@ -110,22 +136,41 @@ async def test_api_reauthenticates_before_the_access_token_expires(tmp_path: Pat
         admin_email="matrix@example.test",
         admin_password="secret",
     )
+    clock = _PinnedClock(120.0)
+    monkeypatch.setattr(_native_matrix, "time", clock)
+    requests: list[tuple[str, str, str | None]] = []
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        requests.append((request.method, request.url.path, request.headers.get("Authorization")))
+        if request.url.path == "/api/v1/auth/login":
+            return httpx.Response(200, json={"access_token": "matrix-token"})
+        return httpx.Response(200, json={"sandbox_concurrency_limit": 2})
+
     api = NativeMatrixApi(config)
-    logins = 0
-
-    async def _fake_login() -> None:
-        nonlocal logins
-        logins += 1
-        api._token_issued_at = time.monotonic()
-
-    monkeypatch.setattr(api, "login", _fake_login)
+    await api._client.aclose()
+    api._client = httpx.AsyncClient(
+        base_url=config.base_url,
+        transport=httpx.MockTransport(_handler),
+        trust_env=False,
+    )
+    window = api._TOKEN_REFRESH_SECONDS
     try:
-        await api._ensure_fresh_token()
-        assert logins == 1
-        await api._ensure_fresh_token()
-        assert logins == 1, "a fresh token must not trigger another login"
-        api._token_issued_at = time.monotonic() - (api._TOKEN_REFRESH_SECONDS + 1.0)
-        await api._ensure_fresh_token()
-        assert logins == 2, "a token past the refresh window must be renewed"
+        payload = await api.get_concurrency()
+        assert payload == {"sandbox_concurrency_limit": 2}
+        assert requests == [
+            ("POST", "/api/v1/auth/login", None),
+            ("GET", "/api/v1/admin/org/sandbox-concurrency", "Bearer matrix-token"),
+        ]
+
+        clock.now = 120.0 + window - 1.0
+        await api.get_concurrency()
+        assert len(requests) == 3, "a call inside the refresh window must not log in again"
+        assert requests[-1] == ("GET", "/api/v1/admin/org/sandbox-concurrency", "Bearer matrix-token")
+
+        clock.now = 120.0 + window + 1.0
+        await api.get_concurrency()
+        assert len(requests) == 5, "a call past the refresh window must re-authenticate before the API call"
+        assert requests[-2][0:2] == ("POST", "/api/v1/auth/login")
+        assert requests[-1] == ("GET", "/api/v1/admin/org/sandbox-concurrency", "Bearer matrix-token")
     finally:
         await api.close()
