@@ -17,6 +17,12 @@ CI never executes ``.github/workflows/`` itself, so these static checks pin:
 
 from __future__ import annotations
 
+import json
+import os
+import re
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -197,6 +203,10 @@ def test_isolation_workflow_is_bounded_records_before_cleanup_and_never_merges()
         "--out /tmp/isolation_result.json",
     ):
         assert fragment in run, f"isolation run step is missing {fragment!r}"
+    resolve = str(steps[resolve_index].get("run") or "")
+    assert "module.included_sources(batch)" in resolve
+    assert 'for source in batch["sources"]:' not in resolve
+    assert "has no included sources to isolate" in resolve
     record = str(steps[record_index].get("run") or "")
     for fragment in (
         ".github/scripts/batch_isolation.py record",
@@ -218,3 +228,91 @@ def test_isolation_workflow_is_bounded_records_before_cleanup_and_never_merges()
     assert "insteadOf" in str(env.get("GIT_CONFIG_KEY_0") or "")
     for forbid_extra in ("http.https://github.com/.extraheader", "extraheader"):
         assert forbid_extra not in raw
+
+
+def _isolation_resolver_code() -> str:
+    workflow = _load(ISOLATION_WORKFLOW)
+    steps = _steps(workflow["jobs"]["isolate"])
+    resolve = str(_step_named(steps, "Resolve the frozen failed batch and its pinned source revisions").get("run") or "")
+    match = re.search(r"RESOLVED=\$\(python3 - <<'PY'\n(?P<code>.*?)\n\s*PY\n\)", resolve, re.DOTALL)
+    assert match is not None, "could not extract the isolation resolver Python block"
+    return textwrap.dedent(match.group("code"))
+
+
+def _isolation_resolver_manifest(*, excluded_squash: str | None = None, include_squash: bool = True) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "revision": 1,
+        "batches": {
+            "batch-1": {
+                "batch_id": "batch-1",
+                "status": "active",
+                "base_sha": "b" * 40,
+                "sources": [
+                    {
+                        "number": 101,
+                        "head_sha": "1" * 40,
+                        "squash_commit": "c" * 40 if include_squash else None,
+                        "state": "validating",
+                    },
+                    {
+                        "number": 102,
+                        "head_sha": "2" * 40,
+                        "squash_commit": "d" * 40,
+                        "state": "validating",
+                    },
+                    {
+                        "number": 103,
+                        "head_sha": "3" * 40,
+                        "squash_commit": excluded_squash,
+                        "state": "released",
+                    },
+                ],
+                "batch_head": "9" * 40,
+                "validation_attempts": [{"attempt_key": "run-1-attempt-1", "head_sha": "9" * 40, "outcome": "started"}],
+                "approval": None,
+                "landing_commit": None,
+                "reason": "",
+                "created_revision": 1,
+            }
+        },
+        "artefacts": {},
+    }
+
+
+def test_isolation_workflow_resolver_skips_released_excluded_source_and_requires_included_squash(tmp_path: Path) -> None:
+    code = _isolation_resolver_code()
+    state_path = tmp_path / "batch_state.json"
+    out_path = tmp_path / "isolation_sources.json"
+    state_path.write_text(json.dumps(_isolation_resolver_manifest()), encoding="utf-8")
+    prepared = code.replace('"/tmp/batch_state.json"', json.dumps(str(state_path))).replace('"/tmp/isolation_sources.json"', json.dumps(str(out_path)))
+    env = {**os.environ, "BATCH_ID": "batch-1", "BASE_SHA": "", "BATCH_HEAD": "", "BRANCH_REF": ""}
+    proc = subprocess.run(  # noqa: S603 - fixed interpreter argv against the checked-in resolver block
+        [sys.executable, "-c", prepared],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "skip=false" in proc.stdout
+    resolved = json.loads(out_path.read_text(encoding="utf-8"))
+    assert [source["number"] for source in resolved] == [101, 102]
+
+    missing_squash = _isolation_resolver_manifest(include_squash=False)
+    state_path.write_text(json.dumps(missing_squash), encoding="utf-8")
+    out_path.unlink()
+    failed = subprocess.run(  # noqa: S603 - fixed interpreter argv against the checked-in resolver block
+        [sys.executable, "-c", prepared],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert failed.returncode == 1
+    assert "source PR #101 has no recorded squash commit; refusing isolation" in failed.stderr
+    assert not out_path.exists()
