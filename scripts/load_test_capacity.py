@@ -40,6 +40,7 @@ import json
 import math
 import os
 import platform
+import re
 import secrets
 import shutil
 import socket
@@ -61,6 +62,9 @@ RUNS_ENDPOINT = "/api/v1/runs?page_size=20"
 PIPELINES_ENDPOINT = "/api/v1/pipelines?page_size=20"
 # Every fifth request hits the pipelines list; the rest hit the heavier runs list.
 PIPELINES_EVERY_N = 5
+APPLICATION_JSON = "application/json"
+SERVICE_HEALTHY = "        condition: service_healthy"
+IMAGE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
 
 POOL_SIZE_PER_REPLICA = 20
 MAX_OVERFLOW_PER_REPLICA = 10
@@ -127,6 +131,12 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _validate_image_name(image: str) -> str:
+    if not IMAGE_NAME_PATTERN.fullmatch(image):
+        raise HarnessError(f"invalid Docker image name: {image!r}")
+    return image
 
 
 def _percentile(values: list[float], fraction: float) -> float | None:
@@ -340,7 +350,7 @@ def _compose_document(
         ]
         if command is not None:
             lines.append(f"    command: {json.dumps(command.split())}")
-        depends = ["      db:", "        condition: service_healthy", "      redis:", "        condition: service_healthy"]
+        depends = ["      db:", SERVICE_HEALTHY, "      redis:", SERVICE_HEALTHY]
         if depends_backend:
             depends += ["      backend-a:", "        condition: service_healthy"]
         lines += ["    depends_on:", *depends, env_block(extra_env)]
@@ -493,7 +503,7 @@ def _api(
     expected: tuple[int, ...] = (200, 201, 202),
     timeout: float = 60.0,
 ) -> httpx.Response:
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": APPLICATION_JSON}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     try:
@@ -757,7 +767,7 @@ async def _open_loop(
     total = max(1, round(rate_rps * duration_s))
     interval = 1.0 / rate_rps
     semaphore = asyncio.Semaphore(concurrency)
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    headers = {"Authorization": f"Bearer {token}", "Accept": APPLICATION_JSON}
     limits = httpx.Limits(max_connections=concurrency + 16, max_keepalive_connections=concurrency + 16)
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=httpx.Timeout(timeout_s, connect=5.0), limits=limits) as client:
         start = time.perf_counter()
@@ -796,7 +806,7 @@ async def _closed_loop(
     run_duration_s: float,
     timeout_s: float,
 ) -> tuple[list[Sample], float]:
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    headers = {"Authorization": f"Bearer {token}", "Accept": APPLICATION_JSON}
     limits = httpx.Limits(max_connections=workers + 16, max_keepalive_connections=workers + 16)
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=httpx.Timeout(timeout_s, connect=5.0), limits=limits) as client:
         samples: list[Sample] = []
@@ -816,86 +826,90 @@ async def _closed_loop(
     return samples, elapsed
 
 
-def _summarise_samples(samples: list[Sample]) -> dict[str, Any]:
-    successes = [sample for sample in samples if sample.success]
-    failures = [sample for sample in samples if not sample.success]
+def _sample_counts(samples: list[Sample]) -> tuple[dict[str, int], dict[str, int], dict[str, str], dict[str, int]]:
     status_counts: dict[str, int] = {}
     error_counts: dict[str, int] = {}
-    upstream_counts: dict[str, int] = {}
-    latencies = [sample.latency_ms for sample in samples]
-    success_latencies = [sample.latency_ms for sample in successes]
-    bytes_values = [sample.response_bytes for sample in samples if sample.status is not None]
     error_bodies: dict[str, str] = {}
+    upstream_counts: dict[str, int] = {}
     for sample in samples:
         status_key = str(sample.status) if sample.status is not None else "no_response"
         status_counts[status_key] = status_counts.get(status_key, 0) + 1
         if sample.body_sample and status_key not in error_bodies:
             error_bodies[status_key] = sample.body_sample
         if not sample.success:
-            if sample.status is not None and sample.status != 200:
-                error_key = f"http_{sample.status}"
-            elif sample.status is None:
-                error_key = sample.error or "transport_error"
-            else:
-                error_key = sample.error or "invalid_response"
+            error_key = _sample_error_key(sample)
             error_counts[error_key] = error_counts.get(error_key, 0) + 1
-        key = sample.upstream or "none"
-        upstream_counts[key] = upstream_counts.get(key, 0) + 1
-    by_endpoint: dict[str, Any] = {}
-    for endpoint in ("runs-list", "pipelines-list"):
-        group = [sample for sample in samples if sample.endpoint == endpoint]
-        group_success = [sample for sample in group if sample.success]
-        by_endpoint[endpoint] = {
-            "attempted": len(group),
-            "successes": len(group_success),
-            "errors": len(group) - len(group_success),
-            "error_rate": round((len(group) - len(group_success)) / len(group), 6) if group else 0.0,
-            "latency": _distribution([sample.latency_ms for sample in group]),
-            "bytes_mean": round(statistics.fmean([sample.response_bytes for sample in group if sample.status is not None]), 1) if any(sample.status is not None for sample in group) else None,
-        }
+        upstream = sample.upstream or "none"
+        upstream_counts[upstream] = upstream_counts.get(upstream, 0) + 1
+    return status_counts, error_counts, error_bodies, upstream_counts
+
+
+def _sample_error_key(sample: Sample) -> str:
+    if sample.status is not None and sample.status != 200:
+        return f"http_{sample.status}"
+    if sample.status is None:
+        return sample.error or "transport_error"
+    return sample.error or "invalid_response"
+
+
+def _endpoint_summary(samples: list[Sample], endpoint: str) -> dict[str, Any]:
+    group = [sample for sample in samples if sample.endpoint == endpoint]
+    successes = [sample for sample in group if sample.success]
+    response_bytes = [sample.response_bytes for sample in group if sample.status is not None]
     return {
-        "attempted": len(samples),
+        "attempted": len(group),
         "successes": len(successes),
-        "errors": len(failures),
-        "error_rate": round(len(failures) / len(samples), 6) if samples else 1.0,
-        "status_counts": dict(sorted(status_counts.items())),
-        "error_counts": dict(sorted(error_counts.items())),
-        "error_body_examples": dict(sorted(error_bodies.items())),
-        "latency": _distribution(latencies),
-        "success_latency": _distribution(success_latencies),
-        "bytes_mean": round(statistics.fmean(bytes_values), 1) if bytes_values else None,
-        "upstreams": dict(sorted(upstream_counts.items())),
-        "by_endpoint": by_endpoint,
+        "errors": len(group) - len(successes),
+        "error_rate": round((len(group) - len(successes)) / len(group), 6) if group else 0.0,
+        "latency": _distribution([sample.latency_ms for sample in group]),
+        "bytes_mean": round(statistics.fmean(response_bytes), 1) if response_bytes else None,
     }
 
 
+def _summarise_samples(samples: list[Sample]) -> dict[str, Any]:
+    successes = [sample for sample in samples if sample.success]
+    failures = len(samples) - len(successes)
+    status_counts, error_counts, error_bodies, upstream_counts = _sample_counts(samples)
+    response_bytes = [sample.response_bytes for sample in samples if sample.status is not None]
+    return {
+        "attempted": len(samples),
+        "successes": len(successes),
+        "errors": failures,
+        "error_rate": round(failures / len(samples), 6) if samples else 1.0,
+        "status_counts": dict(sorted(status_counts.items())),
+        "error_counts": dict(sorted(error_counts.items())),
+        "error_body_examples": dict(sorted(error_bodies.items())),
+        "latency": _distribution([sample.latency_ms for sample in samples]),
+        "success_latency": _distribution([sample.latency_ms for sample in successes]),
+        "bytes_mean": round(statistics.fmean(response_bytes), 1) if response_bytes else None,
+        "upstreams": dict(sorted(upstream_counts.items())),
+        "by_endpoint": {endpoint: _endpoint_summary(samples, endpoint) for endpoint in ("runs-list", "pipelines-list")},
+    }
+
+
+def _container_cgroup(stack: Stack, service: str) -> Path | None:
+    info = stack.container_info(service)
+    if not info:
+        return None
+    try:
+        pid = int(info["pid"])
+    except ValueError:
+        return None
+    if pid <= 0:
+        return None
+    try:
+        lines = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    relative = next((line.split("::", 1)[1].strip().lstrip("/") for line in lines if line.startswith("0::")), None)
+    if not relative:
+        return None
+    candidate = Path("/sys/fs/cgroup") / relative
+    return candidate if (candidate / "cpu.stat").is_file() else None
+
+
 def _resolve_cgroups(stack: Stack, services: list[str]) -> dict[str, Path]:
-    result: dict[str, Path] = {}
-    for service in services:
-        info = stack.container_info(service)
-        if not info:
-            continue
-        try:
-            pid = int(info["pid"])
-        except ValueError:
-            continue
-        if pid <= 0:
-            continue
-        try:
-            lines = Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").splitlines()
-        except OSError:
-            continue
-        relative = None
-        for line in lines:
-            if line.startswith("0::"):
-                relative = line.split("::", 1)[1].strip().lstrip("/")
-                break
-        if not relative:
-            continue
-        candidate = Path("/sys/fs/cgroup") / relative
-        if (candidate / "cpu.stat").is_file():
-            result[service] = candidate
-    return result
+    return {service: cgroup for service in services if (cgroup := _container_cgroup(stack, service)) is not None}
 
 
 def _read_cpu_usec(cgroup: Path) -> int | None:
@@ -1129,7 +1143,7 @@ async def _run_replica_set(
             flush=True,
         )
     fixed = results[0]
-    error_free = [result for result in results if result["error_rate"] == 0.0]
+    error_free = [result for result in results if math.isclose(result["error_rate"], 0.0)]
     peak = max(results, key=lambda item: item["throughput_rps"])
     peak_error_free = max(error_free, key=lambda item: item["throughput_rps"]) if error_free else None
     peak_rate = peak_error_free["throughput_rps"] if peak_error_free is not None else peak["throughput_rps"]
@@ -1196,6 +1210,7 @@ def _environment_info(repo_root: Path, image: str, built: bool) -> dict[str, Any
 
 
 def _build_image(repo_root: Path, *, image: str, timeout: float) -> None:
+    image = _validate_image_name(image)
     print(f"building backend image {image} ...", file=sys.stderr, flush=True)
     try:
         result = subprocess.run(  # nosec B603 - fixed argv list, never shell
@@ -1253,7 +1268,7 @@ def _prepare_stack(args: argparse.Namespace, repo_root: Path) -> tuple[Stack, st
     run_tag = secrets.token_hex(4)
     project = args.project_name or f"capacity-{run_tag}"
     built = args.backend_image is None
-    image = args.backend_image or f"farna-control-capacity:{project}"
+    image = _validate_image_name(args.backend_image or f"farna-control-capacity:{project}")
     if built:
         _build_image(repo_root, image=image, timeout=args.build_timeout)
     else:
