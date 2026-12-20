@@ -2384,8 +2384,7 @@ def _counts_session(pipelines: list[object], agents: list[object]) -> AsyncMock:
             return _ScalarRows(agents)
         return _ScalarRows(pipelines)
 
-    session = AsyncMock()
-    configure_mock_session(session)
+    session = configure_mock_session(AsyncMock())
     session.execute = AsyncMock(side_effect=_execute)
     session.statements = statements
     return session

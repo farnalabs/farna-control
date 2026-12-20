@@ -227,10 +227,18 @@
                       <MoreVertical class="h-3.5 w-3.5" aria-hidden="true" />
                     </template>
                     <template #panel="{ close }">
-                      <MenuItem class="flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent" data-testid="admin-model-backends-menu-edit" @click="runRowAction(close, () => openEditForm(backend))"> <!-- NOSONAR (Web:MouseEventWithoutKeyboardEquivalentCheck): MenuItem renders a native button role=menuitem and handles Enter/Space activation internally; @click listens to its emitted activation, not a raw mouse handler. -->
+                      <MenuItem
+                        class="flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent"
+                        data-testid="admin-model-backends-menu-edit"
+                        @click="runRowAction(close, () => openEditForm(backend))"
+                      >
                         {{ $t('views.AdminModelBackendsView.edit_action') }}
                       </MenuItem>
-                      <MenuItem class="flex w-full items-center px-3 py-2 text-left text-sm text-destructive hover:bg-accent" data-testid="admin-model-backends-menu-delete" @click="runRowAction(close, () => confirmDelete(backend))"> <!-- NOSONAR (Web:MouseEventWithoutKeyboardEquivalentCheck): MenuItem renders a native button role=menuitem and handles Enter/Space activation internally; @click listens to its emitted activation, not a raw mouse handler. -->
+                      <MenuItem
+                        class="flex w-full items-center px-3 py-2 text-left text-sm text-destructive hover:bg-accent"
+                        data-testid="admin-model-backends-menu-delete"
+                        @click="runRowAction(close, () => confirmDelete(backend))"
+                      >
                         {{ $t('views.AdminModelBackendsView.delete_action') }}
                       </MenuItem>
                     </template>
@@ -309,10 +317,18 @@
                       <MoreVertical class="h-3.5 w-3.5" aria-hidden="true" />
                     </template>
                     <template #panel="{ close }">
-                      <MenuItem class="flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent" data-testid="admin-model-backends-menu-edit" @click="runRowAction(close, () => openEditForm(backend))"> <!-- NOSONAR (Web:MouseEventWithoutKeyboardEquivalentCheck): MenuItem renders a native button role=menuitem and handles Enter/Space activation internally; @click listens to its emitted activation, not a raw mouse handler. -->
+                      <MenuItem
+                        class="flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent"
+                        data-testid="admin-model-backends-menu-edit"
+                        @click="runRowAction(close, () => openEditForm(backend))"
+                      >
                         {{ $t('views.AdminModelBackendsView.edit_action') }}
                       </MenuItem>
-                      <MenuItem class="flex w-full items-center px-3 py-2 text-left text-sm text-destructive hover:bg-accent" data-testid="admin-model-backends-menu-delete" @click="runRowAction(close, () => confirmDelete(backend))"> <!-- NOSONAR (Web:MouseEventWithoutKeyboardEquivalentCheck): MenuItem renders a native button role=menuitem and handles Enter/Space activation internally; @click listens to its emitted activation, not a raw mouse handler. -->
+                      <MenuItem
+                        class="flex w-full items-center px-3 py-2 text-left text-sm text-destructive hover:bg-accent"
+                        data-testid="admin-model-backends-menu-delete"
+                        @click="runRowAction(close, () => confirmDelete(backend))"
+                      >
                         {{ $t('views.AdminModelBackendsView.delete_action') }}
                       </MenuItem>
                     </template>
