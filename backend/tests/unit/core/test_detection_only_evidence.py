@@ -134,3 +134,10 @@ def test_evidence_check_reports_problems_for_every_record() -> None:
 def test_evidence_check_accepts_a_negated_disclaimer() -> None:
     payload = _wire_record(summary="Detection-only reported data; not prevention.")
     assert not check_detection_only_evidence([payload])
+
+
+@pytest.mark.parametrize("author", ["security-bot", "prevent-hook-runner", "guard-agent"])
+def test_evidence_check_ignores_prevention_words_in_author_metadata(author: str) -> None:
+    record = record_hook_output(hook_name="pre-commit", output={"violations": 0}, author=author)
+    assert record.author == author
+    assert not check_detection_only_evidence([record, _wire_record(author=author)])

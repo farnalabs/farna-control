@@ -101,6 +101,22 @@ describe('RunDetectionOnlyOutputs (FLOOR-03)', () => {
     expect(row.findAll('td')[0].text()).toBe('Unknown source')
   })
 
+  it('shows the shared loading skeleton while the fetch is in flight', async () => {
+    let resolveRequest: (value: unknown) => void = () => {}
+    apiMocks.detectionOnly.mockImplementationOnce(() => new Promise((resolve) => { resolveRequest = resolve }))
+    const wrapper = mount(RunDetectionOnlyOutputs, { props: { runId: 'run-1' } })
+    await flushPromises()
+
+    const loading = wrapper.get('[data-testid="run-detection-only-outputs-loading"]')
+    expect(loading.find('[aria-busy="true"]').exists()).toBe(true)
+
+    resolveRequest({ data: envelope([output()]), error: undefined })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="run-detection-only-outputs-loading"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="run-detection-only-outputs-row"]')).toHaveLength(1)
+  })
+
   it('shows an empty state when no hook or projected rule outputs were recorded', async () => {
     const wrapper = await mountWith([])
 

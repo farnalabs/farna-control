@@ -449,6 +449,10 @@ def record_projected_rule_output(
     )
 
 
+def _claim_bearing_fields(data: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: data[key] for key in ("source_name", "summary", "output") if key in data}
+
+
 def _check_detection_only_record(data: Mapping[str, Any]) -> list[str]:
     problems: list[str] = []
     source_kind = data.get("source_kind")
@@ -469,7 +473,7 @@ def _check_detection_only_record(data: Mapping[str, Any]) -> list[str]:
     summary = data.get("summary")
     if summary is not None and not isinstance(summary, str):
         problems.append("summary must be a string or null")
-    problems.extend(f"prevention claim attaches to detection-only data: {claim!r}" for claim in find_prevention_claims_in_value(data))
+    problems.extend(f"prevention claim attaches to detection-only data: {claim!r}" for claim in find_prevention_claims_in_value(_claim_bearing_fields(data)))
     return problems
 
 

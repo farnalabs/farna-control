@@ -241,6 +241,13 @@ def _get_with_rows(client: TestClient, rows: list[SimpleNamespace]) -> Any:
         return client.get(_PATH)
 
 
+def test_author_metadata_with_prevention_word_is_served(client: TestClient) -> None:
+    resp = _get_with_rows(client, [_row(author="security-bot")])
+
+    assert resp.status_code == 200
+    assert resp.json()["outputs"][0]["author"] == "security-bot"
+
+
 def test_stored_invalid_label_alone_fails_the_response(client: TestClient) -> None:
     resp = _get_with_rows(client, [_row(label="prevention")])
 

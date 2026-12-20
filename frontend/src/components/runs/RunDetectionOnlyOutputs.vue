@@ -14,34 +14,31 @@
     padding="lg"
     elevation="sm"
   >
-    <p v-if="loading" data-testid="run-detection-only-outputs-loading" class="mt-3 text-sm text-muted-foreground">
-      {{ $t('components.RunDetectionOnlyOutputs.loading') }}
-    </p>
+    <TableSkeleton
+      v-if="loading"
+      data-testid="run-detection-only-outputs-loading"
+      :columns="6"
+      :rows="3"
+      :aria-label="$t('components.RunDetectionOnlyOutputs.loading')"
+      class="mt-3"
+    />
 
-    <Notice
+    <ErrorAlert
       v-else-if="unavailable"
       data-testid="run-detection-only-outputs-unavailable"
-      variant="info"
-      :icon="false"
-      padding="sm"
-      radius="md"
-      class="mt-3 text-sm"
-    >
-      <p>{{ $t('components.RunDetectionOnlyOutputs.unavailable') }}</p>
-      <Button
-        type="button"
-        data-testid="run-detection-only-outputs-retry"
-        class="mt-2 text-xs"
-        @click="load"
-        variant="secondary" size="sm"
-      >
-        {{ $t('components.RunDetectionOnlyOutputs.retry') }}
-      </Button>
-    </Notice>
+      :message="$t('components.RunDetectionOnlyOutputs.unavailable')"
+      :on-retry="load"
+      retry-test-id="run-detection-only-outputs-retry"
+      class="mt-3"
+    />
 
-    <p v-else-if="outputs.length === 0" data-testid="run-detection-only-outputs-empty" class="mt-3 text-sm text-muted-foreground">
-      {{ $t('components.RunDetectionOnlyOutputs.empty') }}
-    </p>
+    <EmptyState
+      v-else-if="outputs.length === 0"
+      data-testid="run-detection-only-outputs-empty"
+      variant="bare"
+      class="mt-3"
+      :title="$t('components.RunDetectionOnlyOutputs.empty')"
+    />
 
     <template v-else>
       <p class="mt-3 flex flex-wrap items-center gap-2 text-xs">
@@ -93,8 +90,9 @@
 
 <script setup lang="ts">
 import DataCard from '@/components/ui/DataCard.vue'
-import Button from '@/components/ui/Button.vue'
-import Notice from '@/components/shared/Notice.vue'
+import EmptyState from '@/components/shared/EmptyState.vue'
+import ErrorAlert from '@/components/shared/ErrorAlert.vue'
+import TableSkeleton from '@/components/shared/TableSkeleton.vue'
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api/client'
