@@ -128,18 +128,78 @@ ns_fail() {
   exit 1
 }
 
-ns_cleanup_workdir() {
-  # Remove the generated workdir: it holds config.env (SECRET_KEY, FERNET_KEY,
-  # DATABASE_ADMIN_URL) and the admin database, so it must not be left behind.
-  local workdir="$1"
-  [[ -n "${workdir}" && -d "${workdir}" ]] || return 0
+NS_CLEANUP_TOKEN=""
+NS_CLEANUP_PATH=""
+NS_CLAIMED_WORKDIR=""
+
+ns_claim_workdir() {
+  # Create and claim a FRESH workdir for this run and record it in
+  # NS_CLAIMED_WORKDIR. A caller-supplied path must not already exist (or be a
+  # symlink), so a typo or attacker-controlled env value can never point
+  # cleanup at an existing tree. ns_cleanup_workdir refuses to delete any
+  # directory not carrying this run's ownership marker.
+  local requested="${1:-}"
+  local created=""
+  if [[ -z "${requested}" ]]; then
+    created="$(mktemp -d)" || return 1
+  else
+    if [[ -e "${requested}" || -L "${requested}" ]]; then
+      printf '[%s] refusing pre-existing workdir: %s\n' "${NS_LOG_TAG}" "${requested}" >&2
+      return 1
+    fi
+    mkdir -- "${requested}" || return 1
+    created="${requested}"
+  fi
   local resolved=""
-  resolved="$(cd -- "${workdir}" 2>/dev/null && pwd)" || return 0
-  case "${resolved}" in
-    ""|"/") return 0 ;;
-    *) ;;
-  esac
-  ( cd / && rm -rf -- "${resolved}" ) 2>/dev/null || true
+  resolved="$(cd -- "${created}" 2>/dev/null && pwd -P)" || return 1
+  local token=""
+  token="$(openssl rand -hex 16 2>/dev/null)" || return 1
+  [[ "${token}" =~ ^[0-9a-f]{32}$ ]] || return 1
+  ( set -C; printf '%s\n' "${token}" > "${resolved}/.ns-workdir-owner" ) || return 1
+  NS_CLEANUP_TOKEN="${token}"
+  NS_CLEANUP_PATH="${resolved}"
+  NS_CLAIMED_WORKDIR="${resolved}"
+}
+
+ns_cleanup_workdir() {
+  # Remove ONLY the fresh workdir claimed by ns_claim_workdir in this process:
+  # it holds config.env (SECRET_KEY, FERNET_KEY, DATABASE_ADMIN_URL) and the
+  # admin database, so it must not be left behind, but an unclaimed or swapped
+  # path must never be recursively deleted.
+  local workdir="${1:-}"
+  [[ -n "${workdir}" && -d "${workdir}" ]] || return 0
+  if [[ -z "${NS_CLEANUP_TOKEN}" || -z "${NS_CLEANUP_PATH}" ]]; then
+    printf '[%s] WARNING: refusing cleanup of unclaimed workdir %s\n' "${NS_LOG_TAG}" "${workdir}" >&2
+    return 0
+  fi
+  local resolved=""
+  resolved="$(cd -- "${workdir}" 2>/dev/null && pwd -P)" || {
+    printf '[%s] WARNING: could not resolve workdir %s; not deleting\n' "${NS_LOG_TAG}" "${workdir}" >&2
+    return 0
+  }
+  if [[ -z "${resolved}" || "${resolved}" == "/" || "${resolved}" != "${NS_CLEANUP_PATH}" ]]; then
+    printf '[%s] WARNING: refusing cleanup of unclaimed workdir %s (claimed %s)\n' \
+      "${NS_LOG_TAG}" "${workdir}" "${NS_CLEANUP_PATH}" >&2
+    return 0
+  fi
+  local marker="${resolved}/.ns-workdir-owner"
+  local recorded=""
+  if [[ ! -f "${marker}" || -L "${marker}" ]]; then
+    printf '[%s] WARNING: refusing cleanup of %s: ownership marker is missing\n' "${NS_LOG_TAG}" "${resolved}" >&2
+    return 0
+  fi
+  IFS= read -r recorded < "${marker}" || recorded=""
+  if [[ "${recorded}" != "${NS_CLEANUP_TOKEN}" ]]; then
+    printf '[%s] WARNING: refusing cleanup of %s: ownership marker does not match this run\n' "${NS_LOG_TAG}" "${resolved}" >&2
+    return 0
+  fi
+  if ! ( cd / && rm -rf -- "${resolved}" ); then
+    printf '[%s] WARNING: failed to remove workdir %s\n' "${NS_LOG_TAG}" "${resolved}" >&2
+    return 0
+  fi
+  NS_CLEANUP_TOKEN=""
+  NS_CLEANUP_PATH=""
+  NS_CLAIMED_WORKDIR=""
 }
 
 ns_remove_labelled_containers() {

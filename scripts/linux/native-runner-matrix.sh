@@ -31,7 +31,8 @@
 # scripts/native-stack-assertions.sh and is sourced by both Linux smokes.
 #
 # Environment knobs:
-#   NATIVE_MATRIX_WORKDIR        work dir (default: a fresh mktemp -d)
+#   NATIVE_MATRIX_WORKDIR        work dir (default: a fresh mktemp -d); a
+#                                supplied path must not already exist
 #   NATIVE_MATRIX_TEST_COMMAND   the command run from backend/ to execute the suite
 #   NATIVE_MATRIX_REQUIRE_DOCKER 1 (default) refuses to run without a Docker CLI
 #   NATIVE_MATRIX_KEEP_RUNNING   1 skips the final stop (debugging only; keeps the workdir)
@@ -80,9 +81,9 @@ if [[ "${NATIVE_MATRIX_REQUIRE_DOCKER:-1}" == "1" ]]; then
   command -v docker >/dev/null 2>&1 || { printf 'required tool missing: docker (the native runner matrix requires a local Docker engine)\n' >&2; exit 2; }
 fi
 
-WORKDIR="${NATIVE_MATRIX_WORKDIR:-$(mktemp -d)}"
-mkdir -p -- "${WORKDIR}"
-WORKDIR="$(cd -- "${WORKDIR}" && pwd)"
+ns_claim_workdir "${NATIVE_MATRIX_WORKDIR:-}" || \
+  { printf '[native-matrix] could not claim a fresh workdir (refusing pre-existing NATIVE_MATRIX_WORKDIR)\n' >&2; exit 2; }
+WORKDIR="${NS_CLAIMED_WORKDIR}"
 cd -- "${WORKDIR}"
 # A FRESH home: install root, bin dir and data dir all derive from it, so no
 # earlier install, config.env or data dir on this machine can leak in.

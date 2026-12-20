@@ -36,8 +36,9 @@
 #
 # Requirements: bash, python3, openssl (>= 3.0), curl, tar, gzip, sha256sum.
 # Environment knobs:
-#   SMOKE_WORKDIR          work dir (default: a fresh mktemp -d); the fresh
-#                          HOME, install root and data dir all live under it
+#   SMOKE_WORKDIR          work dir (default: a fresh mktemp -d); a supplied
+#                          path must not already exist. The fresh HOME, install
+#                          root and data dir all live under it
 #   SMOKE_SETTLE_SECONDS   settle window before asserting (default 180, min 180)
 #   SMOKE_KEEP_RUNNING=1   skip the final stop (debugging only; keeps the workdir)
 #   SMOKE_START_CWD        run `start --detach` from this directory (e.g. one
@@ -84,9 +85,9 @@ SETTLE="${SMOKE_SETTLE_SECONDS:-${MIN_SETTLE_SECONDS}}"
 [[ "${SETTLE}" =~ ^[0-9]+$ ]] || { printf 'SMOKE_SETTLE_SECONDS must be an integer\n' >&2; exit 2; }
 (( SETTLE >= MIN_SETTLE_SECONDS )) || { printf 'SMOKE_SETTLE_SECONDS must be >= %s\n' "${MIN_SETTLE_SECONDS}" >&2; exit 2; }
 
-WORKDIR="${SMOKE_WORKDIR:-$(mktemp -d)}"
-mkdir -p -- "${WORKDIR}"
-WORKDIR="$(cd -- "${WORKDIR}" && pwd)"
+ns_claim_workdir "${SMOKE_WORKDIR:-}" || \
+  { printf '[smoke] could not claim a fresh workdir (refusing pre-existing SMOKE_WORKDIR)\n' >&2; exit 2; }
+WORKDIR="${NS_CLAIMED_WORKDIR}"
 # Everything this script does itself runs from the work dir; only the
 # installer (an inaccessible cwd, see ns_install_bundle) and `start`
 # (SMOKE_START_CWD when given) run elsewhere.
