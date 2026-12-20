@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
@@ -73,8 +73,8 @@ class DetectionOnlyOutputsResponse(BaseModel):
 @handle_db_errors(_CODE_DETECTION_ONLY_LIST)
 async def list_detection_only_outputs_endpoint(
     run_id: uuid.UUID,
-    session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential("run.status"),
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[TenantPrincipal, require_permission_any_credential("run.status")],
 ) -> DetectionOnlyOutputsResponse:
     """Return the run's recorded hook and projected-rule outputs.
 
