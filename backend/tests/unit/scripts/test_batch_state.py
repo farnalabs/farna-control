@@ -404,6 +404,88 @@ def test_record_delivery_refuses_to_rewrite_a_different_manifest() -> None:
     assert state["batches"]["batch-1"]["delivery"]["changelog_labels"] == ["changelog: feature", "changelog: fix"]
 
 
+def _partially_landed_for_delivery() -> tuple[dict[str, Any], dict[str, Any]]:
+    state = _reserved_state()
+    batch_state.record_squash_commits(state, "batch-1", {101: SQUASH1, 102: SQUASH2})
+    batch_state.record_validation_attempt(state, "batch-1", "run-7-attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
+    batch_state.record_partial_landing(state, "batch-1", landing_commit=LANDING, merged_prs=[101])
+    delivery = {
+        "batch_pr_number": 900,
+        "source_prs": [
+            {
+                "number": 101,
+                "reviewed_commit": S1,
+                "squash_commit": SQUASH1,
+                "delivered_revision": S1,
+                "status": batch_state.DELIVERY_DELIVERED,
+            }
+        ],
+        "reviewed_commits": [S1],
+        "squash_commits": [SQUASH1],
+        "validation_run": "run-7-attempt-1",
+        "landing_commit": LANDING,
+        "reconciled_at": "2026-12-19T12:30:00Z",
+        "changelog_labels": ["changelog: feature"],
+        "github_issue_references": [55],
+        "linear_ticket_ids": ["FAR-123"],
+    }
+    return state, delivery
+
+
+def test_record_delivery_for_partial_landing_records_only_landed_sources() -> None:
+    state, delivery = _partially_landed_for_delivery()
+    result = batch_state.record_delivery(state, "batch-1", delivery)
+    assert result["changed"] is True
+    batch = state["batches"]["batch-1"]
+    assert batch["status"] == batch_state.BATCH_PARTIALLY_LANDED
+    stored = batch["delivery"]
+    assert [entry["number"] for entry in stored["source_prs"]] == [101]
+    assert stored["reviewed_commits"] == [S1]
+    assert stored["squash_commits"] == [SQUASH1]
+    roundtripped = batch_state.parse_manifest_text(batch_state.serialize_manifest(state).decode("utf-8"))
+    assert roundtripped["batches"]["batch-1"]["delivery"] == stored
+    revision = state["revision"]
+    repeat = batch_state.record_delivery(state, "batch-1", {**delivery, "reconciled_at": "2026-12-19T13:00:00Z"})
+    assert repeat["changed"] is False
+    assert state["revision"] == revision
+
+
+def test_record_delivery_for_partial_landing_rejects_released_or_empty_sources() -> None:
+    state, delivery = _partially_landed_for_delivery()
+    with_released = json.loads(json.dumps(delivery))
+    with_released["source_prs"].append(
+        {
+            "number": 102,
+            "reviewed_commit": S2,
+            "squash_commit": SQUASH2,
+            "delivered_revision": S2,
+            "status": batch_state.DELIVERY_DELIVERED,
+        }
+    )
+    with_released["reviewed_commits"] = [S1, S2]
+    with_released["squash_commits"] = [SQUASH1, SQUASH2]
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_delivery(state, "batch-1", with_released)
+    only_released = json.loads(json.dumps(delivery))
+    only_released["source_prs"] = [with_released["source_prs"][1]]
+    only_released["reviewed_commits"] = [S2]
+    only_released["squash_commits"] = [SQUASH2]
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_delivery(state, "batch-1", only_released)
+    assert state["batches"]["batch-1"].get("delivery") is None
+
+    valid_state, valid_delivery = _partially_landed_for_delivery()
+    batch_state.record_delivery(valid_state, "batch-1", valid_delivery)
+    malformed = json.loads(json.dumps(valid_state))
+    malformed["batches"]["batch-1"]["sources"][0]["state"] = batch_state.SOURCE_RELEASED
+    malformed["batches"]["batch-1"]["delivery"]["source_prs"] = []
+    malformed["batches"]["batch-1"]["delivery"]["reviewed_commits"] = []
+    malformed["batches"]["batch-1"]["delivery"]["squash_commits"] = []
+    with pytest.raises(batch_state.ManifestInvalidError, match="no landed sources"):
+        batch_state.validate_manifest(malformed)
+
+
 def _delivery_mutations() -> list[tuple[str, Callable[[dict[str, Any]], None]]]:
     def set_field(field: str, value: object) -> Callable[[dict[str, Any]], None]:
         def apply(manifest: dict[str, Any]) -> None:

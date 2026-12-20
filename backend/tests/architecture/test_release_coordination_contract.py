@@ -119,3 +119,15 @@ def test_watchdog_and_startup_reconcile_restore_alert_only() -> None:
 
 def steps_for_name(steps: list[dict[str, Any]], name: str) -> dict[str, Any]:
     return steps[_step_index(steps, name)]
+
+
+def test_watchdog_sweep_still_runs_when_reconcile_fails_closed() -> None:
+    watchdog = _workflow("merge-queue-watchdog.yml")
+    steps = _steps(watchdog, "sweep")
+    reconcile = steps_for_name(steps, "Reconcile the durable release coordination state (watchdog restore/alert only)")
+    sweep = steps_for_name(steps, "Cancel stuck merge-queue runs and re-arm")
+    escalate = steps_for_name(steps, "Escalate alert to Linear (deduped per condition)")
+    assert "always()" in str(reconcile.get("if") or "")
+    assert "always()" in str(sweep.get("if") or "")
+    assert "failure()" in str(escalate.get("if") or "")
+    assert _step_index(steps, "Reconcile the durable release coordination state (watchdog restore/alert only)") < _step_index(steps, "Cancel stuck merge-queue runs and re-arm")

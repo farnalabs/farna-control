@@ -342,6 +342,39 @@ def test_stale_interrupted_lock_blocks_instead_of_authorising() -> None:
     assert blocked_state["publication_intent"] is None
 
 
+def test_stale_active_lock_with_pending_intent_restores_freeze_and_blocks_intent() -> None:
+    state, _token = _pending_promotion()
+    assert state["lock"]["status"] == rc.ACTIVE
+    reconciled, action = rc.reconcile_in_state(
+        state,
+        observed_freeze="absent",
+        mode=rc.OPERATION_WATCHDOG,
+        now="2026-02-01T02:00:00Z",
+        max_lock_seconds=600,
+    )
+    assert action == "restore-freeze-and-alert"
+    assert reconciled["freeze"] == {"status": "present", "sha": TARGET}
+    assert reconciled["publication_intent"]["status"] == rc.BLOCKED
+    assert reconciled["promote_pr"]["status"] == rc.BLOCKED
+    assert reconciled["lock"] is None
+    assert reconciled["last_recovery"]["action"] == "restore-freeze-and-alert"
+
+
+def test_stale_active_lock_with_pending_intent_blocks_on_unknown_freeze() -> None:
+    state, _token = _pending_promotion()
+    blocked, action = rc.reconcile_in_state(
+        state,
+        observed_freeze="unknown",
+        mode=rc.OPERATION_WATCHDOG,
+        now="2026-02-01T02:00:00Z",
+        max_lock_seconds=600,
+    )
+    assert action == rc.BLOCKED
+    assert blocked["lock"]["status"] == rc.ACTIVE
+    assert blocked["publication_intent"]["status"] == rc.PENDING
+    assert blocked["last_recovery"]["reason"] == "unknown-freeze-state"
+
+
 def test_fresh_active_lock_is_busy_not_stale() -> None:
     state, _token = _locked(rc.OPERATION_MERGE)
     unchanged, action = rc.reconcile_in_state(
@@ -370,6 +403,81 @@ def test_unknown_state_shape_blocks_validation() -> None:
     bad_intent = {**rc.initial_state(), "publication_intent": {"status": "resumed"}}
     with pytest.raises(rc.CoordinationError, match="unknown publication intent status"):
         rc.authorize_standalone_landing(bad_intent, pr_number=1, head_sha=BASE)
+
+
+def test_reconcile_restore_marker_fetches_missing_commit_from_shallow_checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    remote = tmp_path / "remote.git"
+    seed = tmp_path / "seed"
+    shallow = tmp_path / "shallow"
+    remote.mkdir()
+    seed.mkdir()
+    _git(remote, "init", "--bare", "-q")
+    _git(seed, "init", "-q")
+    (seed / "old.txt").write_text("old\n", encoding="utf-8")
+    _git(seed, "add", "old.txt")
+    _git(seed, "commit", "-q", "-m", "old")
+    old_sha = _git(seed, "rev-parse", "HEAD")
+    (seed / "new.txt").write_text("new\n", encoding="utf-8")
+    _git(seed, "add", "new.txt")
+    _git(seed, "commit", "-q", "-m", "new")
+    _git(seed, "push", "-q", "-u", str(remote), "HEAD:main")
+    remote_uri = remote.as_uri()
+    _git(tmp_path, "clone", "-q", "--depth", "1", remote_uri, str(shallow))
+    assert not rc._commit_available_locally(shallow, old_sha)
+    monkeypatch.setenv("RELEASE_COORDINATION_AUTHORIZED", "1")
+    monkeypatch.setenv("RELEASE_MARKER_REMOTE", remote_uri)
+    monkeypatch.setenv("RELEASE_MARKER_TOKEN", "test-token")
+
+    rc.reconcile_restore_marker(shallow, restore_sha=old_sha)
+
+    assert rc._commit_available_locally(shallow, old_sha)
+    remote_head = subprocess.run(
+        ["git", "rev-parse", "refs/heads/release-freeze"],  # noqa: S607 - git from PATH in test
+        cwd=str(remote),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    ).stdout.strip()
+    assert remote_head == old_sha
+
+
+def test_marker_git_service_normalises_uninjected_https_remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RELEASE_COORDINATION_AUTHORIZED", "1")
+    monkeypatch.setenv("RELEASE_MARKER_REMOTE", "https://github.com/owner/repo.git")
+    monkeypatch.setenv("RELEASE_MARKER_TOKEN", "secret-token")
+    store = rc.LocalFileStore(tmp_path / "state.json")
+    recorded: dict[str, Any] = {}
+
+    def fake_marker_git(_repo_root: Any, args: Any, *, input_bytes: Any = None) -> subprocess.CompletedProcess[bytes]:
+        recorded["args"] = list(args)
+        return subprocess.CompletedProcess(list(args), 0, b"", b"")
+
+    monkeypatch.setattr(rc, "_marker_git", fake_marker_git)
+    monkeypatch.setattr(rc, "_remote_ref_sha", lambda *_args, **_kwargs: None)
+    result = rc.marker_git_service(
+        store,
+        repo_root=tmp_path,
+        argv=["push", "https://github.com/owner/repo.git", "--delete", "refs/heads/release-freeze"],
+        owner="test",
+    )
+    assert result["ref"] == "release-freeze"
+    assert result["sha"] is None
+    args = cast("list[str]", recorded["args"])
+    assert "https://x-access-token:secret-token@github.com/owner/repo.git" in args
+    state, _ref = store.read()
+    assert state["freeze"] == {"status": "absent", "sha": None}
+    assert state["lock"] is None
+    with pytest.raises(rc.CoordinationError, match="does not match the authorised release marker remote"):
+        rc.marker_git_service(
+            store,
+            repo_root=tmp_path,
+            argv=["push", "https://evil.example/owner/repo.git", "--delete", "refs/heads/release-freeze"],
+            owner="test",
+        )
 
 
 # --- authorised marker gate and git-backed state store ----------------------

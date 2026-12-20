@@ -173,6 +173,10 @@ jobs:
 
       - name: Cancel stuck merge-queue runs and re-arm
         id: watchdog
+        # Out-of-band self-healer: still run when the reconcile step above fails
+        # closed (BLOCKED / unknown freeze), so stuck runs are cancelled and the
+        # queue re-armed while the job's failure and alert still fire.
+        if: always()
         shell: bash
         env:
           WATCHDOG_FILE_PATH: ${{ runner.temp }}/watchdog-cancelled-runs.txt

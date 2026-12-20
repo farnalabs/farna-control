@@ -114,6 +114,7 @@ def _landed_state(
     *,
     entries: tuple[tuple[int, str, str], ...] = ((101, S1, SQUASH1), (102, S2, SQUASH2)),
     land: bool = True,
+    partial_merged: tuple[int, ...] | None = None,
 ) -> dict[str, Any]:
     state = batch_state.initial_manifest()
     batch_state.reserve_sources(
@@ -127,7 +128,9 @@ def _landed_state(
     batch_state.record_approval(state, BATCH_ID, batch_head=batch_head, approver="farna-reviewbot")
     batch_state.record_authority_transfer(state, BATCH_ID, batch_head=batch_head, transferred_at="2026-12-19T12:00:00Z")
     batch_state.register_artefact(state, BATCH_PR, head_sha=batch_head, batch_id=BATCH_ID)
-    if land:
+    if partial_merged is not None:
+        batch_state.record_partial_landing(state, BATCH_ID, landing_commit=landing, merged_prs=partial_merged)
+    elif land:
         batch_state.record_landing(state, BATCH_ID, landing_commit=landing)
     return state
 
@@ -320,12 +323,13 @@ def _setup(
     *,
     entries: tuple[tuple[int, str, str], ...] = ((101, S1, SQUASH1), (102, S2, SQUASH2)),
     land: bool = True,
+    partial_merged: tuple[int, ...] | None = None,
     crashed: bool = False,
     mismatch_tree: bool = False,
     linear_configured: bool = True,
 ) -> tuple[Path, str, str, str, dict[str, Any], FakeGh, FakeLinear, Path, Path]:
     repo, _remote, base, batch_head, landing = _repo_with_batch_landed(tmp_path, mismatch_tree=mismatch_tree)
-    state = _landed_state(base, batch_head, landing, entries=entries, land=land)
+    state = _landed_state(base, batch_head, landing, entries=entries, land=land, partial_merged=partial_merged)
     _seed_state(repo, state)
     fake_gh = FakeGh()
     if land or crashed:
@@ -671,6 +675,93 @@ def test_linear_closure_is_partial_aware_and_missing_key_fails_open(
     manifest, _ref = batch_state.fetch_state_from_git(repo_b, remote="origin", branch="merge-train-state")
     assert manifest["batches"][BATCH_ID]["delivery"]["linear_ticket_ids"] == ["FAR-999"]
     assert not result["reconciled_batches"][0]["closed_linear_tickets"]
+
+
+def test_reconcile_partial_landing_records_and_closes_only_landed_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _base, _batch_head, landing, _state, fake_gh, fake_linear, state_path, ref_path = _setup(
+        tmp_path,
+        monkeypatch,
+        partial_merged=(101,),
+    )
+    fake_gh.add_pull(
+        101,
+        head_sha=S1,
+        title="feat(FAR-123): landed source",
+        body="Closes #55",
+        labels=("changelog: feature",),
+    )
+    fake_gh.add_pull(
+        102,
+        head_sha=S2,
+        title="fix(FAR-456): released source",
+        body="Closes #66",
+        labels=("changelog: fix",),
+    )
+    fake_gh.add_issue(55)
+    fake_gh.add_issue(66)
+    fake_linear.add_ticket("FAR-123")
+    fake_linear.add_ticket("FAR-456")
+
+    result = _reconcile(repo, state_path, ref_path, batch_id=None)
+
+    manifest, _ref = batch_state.fetch_state_from_git(repo, remote="origin", branch="merge-train-state")
+    batch = manifest["batches"][BATCH_ID]
+    assert batch["status"] == batch_state.BATCH_PARTIALLY_LANDED
+    delivery = batch["delivery"]
+    assert delivery["landing_commit"] == landing
+    assert delivery["reviewed_commits"] == [S1]
+    assert delivery["squash_commits"] == [SQUASH1]
+    assert delivery["changelog_labels"] == ["changelog: feature"]
+    assert delivery["github_issue_references"] == [55]
+    assert delivery["linear_ticket_ids"] == ["FAR-123"]
+    assert [entry["number"] for entry in delivery["source_prs"]] == [101]
+    assert [entry["status"] for entry in delivery["source_prs"]] == ["delivered"]
+    assert fake_gh.pulls[101]["state"] == "closed"
+    assert "landed-via-batch" in fake_gh.labels[101]
+    assert fake_gh.pulls[102]["state"] == "open"
+    assert "landed-via-batch" not in fake_gh.labels.get(102, set())
+    assert not fake_gh.comments.get(102)
+    assert fake_gh.issues[55]["state"] == "closed"
+    assert fake_gh.issues[66]["state"] == "open"
+    assert not fake_gh.comments.get(66)
+    assert fake_linear.by_identifier["FAR-123"]["state"] == "Done"
+    assert fake_linear.by_identifier["FAR-456"]["state"] == "In Progress"
+    assert not fake_linear.by_identifier["FAR-456"]["comments"]
+    report = result["reconciled_batches"][0]
+    assert report["closed_source_prs"] == [101]
+    assert report["closed_github_issues"] == [55]
+    assert report["closed_linear_tickets"] == ["FAR-123"]
+    assert result["changed"] is True
+
+    label_writes = len(fake_gh.added_labels)
+    comment_writes = len(fake_gh.posted_comments)
+    pr_closes = len(fake_gh.prs_closed)
+    issue_closes = len(fake_gh.issues_closed)
+    linear_updates = len(fake_linear.state_updates)
+    explicit = _reconcile(repo, state_path, ref_path, batch_id=BATCH_ID)
+    assert explicit["changed"] is False
+    assert not explicit["reconciled_batches"][0]["delivery_recorded"]
+    assert len(fake_gh.added_labels) == label_writes
+    assert len(fake_gh.posted_comments) == comment_writes
+    assert len(fake_gh.prs_closed) == pr_closes
+    assert len(fake_gh.issues_closed) == issue_closes
+    assert len(fake_linear.state_updates) == linear_updates
+
+
+def test_explicit_batch_id_refuses_unlanded_batch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, _base, _batch_head, _landing, _state, _fake_gh, _fake_linear, state_path, ref_path = _setup(
+        tmp_path,
+        monkeypatch,
+        land=False,
+    )
+    with pytest.raises(batch_reconcile.ReconciliationError, match="is not landed"):
+        _reconcile(repo, state_path, ref_path, batch_id=BATCH_ID)
 
 
 # --- crash recovery ---------------------------------------------------------

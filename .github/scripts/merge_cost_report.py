@@ -4,10 +4,11 @@
 Internal reporting for the batch integration queue. It reads:
 
 * the durable merge-cost ledger (``merge_cost_ledger.py``), for repair spend;
-* normalized GitHub merge-queue run / merged-PR records (collected through the
-  read-only ``gh api`` client in ``collect``) for observed runner minutes,
-  queue outcomes, creation/approval-to-merge medians and repeated-validation
-  avoidance;
+* normalized GitHub merge-queue run / delivered-PR records (directly merged
+  PRs and source PRs landed via a merge-train batch with the
+  ``landed-via-batch`` label, collected through the read-only ``gh api``
+  client in ``collect``) for observed runner minutes, queue outcomes,
+  creation/approval-to-merge medians and repeated-validation avoidance;
 * the budget config for the runner USD rate (actual provider pricing is set in
   ``.github/scripts/merge_cost_ledger_config.json``).
 
@@ -71,6 +72,7 @@ BASELINE: dict[str, Any] = {
 }
 
 FAILURE_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure"})
+LANDED_VIA_BATCH_LABEL = "landed-via-batch"
 RUN_KEYS = frozenset({"run_id", "created_at", "conclusion", "runner_minutes", "active", "validation_ran", "revalidation_blocked"})
 PR_KEYS = frozenset({"number", "created_at", "approved_at", "merged_at", "delivered"})
 BILLING_KEYS = frozenset({"current_sandbox_usd", "current_model_usd", "baseline_sandbox_usd", "baseline_model_usd"})
@@ -559,7 +561,7 @@ def compute_report(
             lower_is_better=True,
             numerator=total_runner_minutes,
             denominator=float(delivered_prs),
-            denominator_label="delivered PRs (merged in window)",
+            denominator_label="delivered PRs (merged or batch-landed in window)",
             reason="no delivered PRs in window",
         ),
         "queue": {
@@ -860,7 +862,28 @@ def _collect_runs(
     return runs, missing_timing_jobs, runs_truncated
 
 
-def _collect_merged_pull_requests(
+def _has_landed_via_batch_label(pull: Mapping[str, Any]) -> bool:
+    raw_labels = pull.get("labels")
+    if not isinstance(raw_labels, list):
+        return False
+    return any(isinstance(label, Mapping) and str(label.get("name") or "").lower() == LANDED_VIA_BATCH_LABEL for label in raw_labels)
+
+
+def _delivered_at_for_pull(pull: Mapping[str, Any]) -> datetime | None:
+    """Return when a PR was delivered (merge time, else batch-source close time)."""
+    merged_raw = pull.get("merged_at")
+    if merged_raw:
+        return _parse_timestamp(merged_raw, "pull.merged_at")
+    if not _has_landed_via_batch_label(pull):
+        return None
+    closed_raw = pull.get("closed_at")
+    if not closed_raw:
+        number = pull.get("number")
+        raise ReportError(f"batch-delivered pull request #{number} is missing closed_at")
+    return _parse_timestamp(closed_raw, "pull.closed_at")
+
+
+def _collect_delivered_pull_requests(
     runner: Callable[[Sequence[str]], str],
     repo: str,
     since: datetime,
@@ -873,11 +896,8 @@ def _collect_merged_pull_requests(
     )
     pull_requests: list[dict[str, Any]] = []
     for pull in pulls_raw:
-        merged_raw = pull.get("merged_at")
-        if not merged_raw:
-            continue
-        merged_at = _parse_timestamp(merged_raw, "pull.merged_at")
-        if merged_at < since:
+        delivered_at = _delivered_at_for_pull(pull)
+        if delivered_at is None or delivered_at < since:
             continue
         head_raw = pull.get("head")
         head = cast(dict[str, Any], head_raw) if isinstance(head_raw, dict) else {}
@@ -886,20 +906,20 @@ def _collect_merged_pull_requests(
             continue
         number = pull.get("number")
         if not isinstance(number, int):
-            raise ReportError("merged pull request is missing an integer number")
+            raise ReportError("delivered pull request is missing an integer number")
         reviews, _ = _paginate_list(
             runner,
             f"repos/{repo}/pulls/{number}/reviews",
             params={},
             max_pages=MAX_REVIEW_PAGES,
         )
-        approved_at = _latest_approval_before(reviews, merged_at)
+        approved_at = _latest_approval_before(reviews, delivered_at)
         pull_requests.append(
             {
                 "number": number,
                 "created_at": _parse_timestamp(pull.get("created_at"), "pull.created_at").isoformat().replace(_UTC_OFFSET, "Z"),
                 "approved_at": approved_at,
-                "merged_at": merged_at.isoformat().replace(_UTC_OFFSET, "Z"),
+                "merged_at": delivered_at.isoformat().replace(_UTC_OFFSET, "Z"),
                 "delivered": True,
             }
         )
@@ -913,7 +933,7 @@ def collect_queue_records(
     now: datetime,
     runner: Callable[[Sequence[str]], str] = _run_gh,
 ) -> dict[str, Any]:
-    """Collect normalized merge-queue run and merged-PR records via read-only gh reads."""
+    """Collect normalized merge-queue run and delivered-PR records via read-only gh reads."""
     if not REPO_PATTERN.match(repo):
         raise ReportError(f"invalid repository {repo!r}")
     if days <= 0 or days > 90:
@@ -922,7 +942,7 @@ def collect_queue_records(
     since = current - timedelta(days=days)
     since_iso = since.isoformat().replace(_UTC_OFFSET, "Z")
     runs, missing_timing_jobs, runs_truncated = _collect_runs(runner, repo, since_iso)
-    pull_requests, pulls_truncated = _collect_merged_pull_requests(runner, repo, since)
+    pull_requests, pulls_truncated = _collect_delivered_pull_requests(runner, repo, since)
     records = {
         "schema_version": RECORDS_SCHEMA_VERSION,
         "runs": runs,
@@ -960,7 +980,7 @@ def _cmd_collect(args: argparse.Namespace) -> int:
         out,
         (json.dumps(records, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"),
     )
-    print(f"merge_cost_report: collected runs={len(records['runs'])} merged_prs={len(records['pull_requests'])}")
+    print(f"merge_cost_report: collected runs={len(records['runs'])} delivered_prs={len(records['pull_requests'])}")
     return 0
 
 

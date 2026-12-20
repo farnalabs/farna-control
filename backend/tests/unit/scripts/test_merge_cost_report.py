@@ -188,7 +188,7 @@ def test_compute_report_metrics_match_window_and_baseline_comparisons() -> None:
     assert per_pr["delta"] == 35.0
     assert per_pr["better"] is False
     assert per_pr["denominator"] == 2.0
-    assert per_pr["denominator_label"] == "delivered PRs (merged in window)"
+    assert per_pr["denominator_label"] == "delivered PRs (merged or batch-landed in window)"
 
     queue = metrics["queue"]
     assert queue["runs_total"] == 4
@@ -445,6 +445,58 @@ def test_collect_queue_records_filters_batch_prs_and_uses_approval_before_merge(
     assert records["pull_requests"][0]["approved_at"] == "2026-12-20T10:00:00Z"
     assert all("repos/farnalabs/farna-control/" in url for url in calls)
     assert all("merge-train-" not in url for url in calls)
+
+
+def test_collect_queue_records_counts_batch_delivered_sources_and_ignores_unlanded_closed() -> None:
+    calls: list[str] = []
+
+    def fake_runner(args: Sequence[str]) -> str:
+        url = args[1]
+        calls.append(url)
+        if "/actions/workflows/merge-queue.yml/runs" in url:
+            return json.dumps({"workflow_runs": []})
+        if "/pulls?" in url:
+            return json.dumps(
+                [
+                    {
+                        "number": 910,
+                        "created_at": "2026-12-20T08:00:00Z",
+                        "merged_at": None,
+                        "closed_at": "2026-12-20T11:30:00Z",
+                        "labels": [{"name": "landed-via-batch"}],
+                        "head": {"ref": "feat/batch-delivered"},
+                    },
+                    {
+                        "number": 911,
+                        "created_at": "2026-12-20T08:00:00Z",
+                        "merged_at": None,
+                        "closed_at": "2026-12-20T11:45:00Z",
+                        "labels": [],
+                        "head": {"ref": "feat/partial-released-source"},
+                    },
+                    {
+                        "number": 912,
+                        "created_at": "2026-12-17T08:00:00Z",
+                        "merged_at": None,
+                        "closed_at": "2026-12-17T11:30:00Z",
+                        "labels": [{"name": "landed-via-batch"}],
+                        "head": {"ref": "feat/old-batch-delivered"},
+                    },
+                ]
+            )
+        if "/pulls/910/reviews" in url:
+            return json.dumps([{"state": "APPROVED", "submitted_at": "2026-12-20T10:00:00Z"}])
+        raise AssertionError(f"unexpected URL {url}")
+
+    records = report_mod.collect_queue_records("farnalabs/farna-control", days=2, now=NOW, runner=fake_runner)
+    assert not records["runs"]
+    assert len(records["pull_requests"]) == 1
+    delivered = records["pull_requests"][0]
+    assert delivered["number"] == 910
+    assert delivered["merged_at"] == "2026-12-20T11:30:00Z"
+    assert delivered["approved_at"] == "2026-12-20T10:00:00Z"
+    assert delivered["delivered"] is True
+    assert not any("/pulls/911/" in url or "/pulls/912/" in url for url in calls)
 
 
 def test_shipped_config_is_valid_and_matches_budget_shape() -> None:

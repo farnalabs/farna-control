@@ -454,6 +454,7 @@ def _reconcile_active_lock(
     max_lock_seconds: int,
     stamp: str,
     observed_freeze: str,
+    pending_promotion: bool,
 ) -> tuple[dict[str, Any], str] | None:
     acquired = _parse_iso(lock.get("acquired_at"))
     if acquired is None:
@@ -462,7 +463,14 @@ def _reconcile_active_lock(
     if lock.get("status") == ACTIVE:
         if age <= max_lock_seconds:
             return value, "busy"
-        # Interrupted/stale operation: block, alert, and never mutate.
+        if pending_promotion:
+            # A runner killed between recording the promote intent and releasing
+            # the lock leaves an ACTIVE lock (not AMBIGUOUS) plus a PENDING
+            # intent. Let the publication-intent handler restore the freeze and
+            # block the intent instead of stranding the thawed state.
+            return None
+        # Interrupted/stale operation without a promotion intent: block, alert,
+        # and never mutate.
         _append_event(value, "reconcile_blocked", reason="stale-or-interrupted-lock", age_seconds=int(age))
         value["last_recovery"] = {"at": stamp, "action": BLOCKED, "reason": "stale-or-interrupted-lock", "freeze": observed_freeze}
         value["revision"] = int(value["revision"]) + 1
@@ -605,6 +613,8 @@ def reconcile_in_state(
     if now_dt is None:
         raise CoordinationError("invalid reconciliation timestamp")
     lock = value.get("lock")
+    intent = value.get("publication_intent")
+    pending_promotion = isinstance(intent, dict) and intent.get("status") == PENDING
     if isinstance(lock, dict):
         active_outcome = _reconcile_active_lock(
             value,
@@ -613,11 +623,10 @@ def reconcile_in_state(
             max_lock_seconds=max_lock_seconds,
             stamp=stamp,
             observed_freeze=observed_freeze,
+            pending_promotion=pending_promotion,
         )
         if active_outcome is not None:
             return active_outcome
-    intent = value.get("publication_intent")
-    pending_promotion = isinstance(intent, dict) and intent.get("status") == PENDING
     action_outcome = _determine_reconcile_action(
         value,
         intent=intent,
@@ -1135,15 +1144,24 @@ def _parse_marker_push_argv(argv: Sequence[str]) -> tuple[list[str], list[str]]:
     return raw, push_args
 
 
-def _validate_marker_push_target(push_args: Sequence[str], expected_remote: str) -> None:
-    remote_pos = next(
-        (token for token in push_args if not token.startswith("-") and not token.startswith(_REF_PREFIX)),
+def _normalise_marker_remote(remote: str) -> str:
+    """Normalise a marker remote for comparison, ignoring embedded HTTPS userinfo."""
+    return re.sub(r"^(https?://)[^/@]+@", r"\1", remote)
+
+
+def _validate_marker_push_target(push_args: Sequence[str], expected_remote: str) -> list[str]:
+    """Validate the push target and rewrite it to the service-resolved remote."""
+    remote_index = next(
+        (index for index, token in enumerate(push_args) if not token.startswith("-") and not token.startswith(_REF_PREFIX)),
         None,
     )
-    if remote_pos is None:
+    if remote_index is None:
         raise CoordinationError("marker push has no remote")
-    if remote_pos != expected_remote:
+    if _normalise_marker_remote(push_args[remote_index]) != _normalise_marker_remote(expected_remote):
         raise CoordinationError("marker push target does not match the authorised release marker remote")
+    rewritten = list(push_args)
+    rewritten[remote_index] = expected_remote
+    return rewritten
 
 
 def _resolve_marker_push_refspec(
@@ -1223,7 +1241,8 @@ def marker_git_service(
     _require_authorized()
     raw, push_args = _parse_marker_push_argv(argv)
     expected_remote = _marker_remote()
-    _validate_marker_push_target(push_args, expected_remote)
+    push_args = _validate_marker_push_target(push_args, expected_remote)
+    raw = [raw[0], *push_args]
     delete_mode = "--delete" in push_args
     ref, expected_sha = _resolve_marker_push_refspec(push_args, repo_root, delete_mode=delete_mode)
     token, _ = _marker_lock_operation(store, owner=owner)
@@ -1518,11 +1537,40 @@ def reconcile(
     }
 
 
+def _commit_available_locally(repo_root: str | Path, sha: str) -> bool:
+    try:
+        proc = subprocess.run(
+            ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+            cwd=str(Path(repo_root).resolve()),
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CoordinationError(f"could not check local commit {sha}: {exc}") from exc
+    return proc.returncode == 0
+
+
+def _ensure_restore_commit(repo_root: str | Path, restore_sha: str, *, marker_remote: str) -> None:
+    """Ensure ``restore_sha`` exists locally before creating the freeze branch.
+
+    The merge-queue watchdog checks out main with ``fetch-depth: 1``, so an
+    older RC commit recorded in ``publication_intent.target_sha`` is not
+    present locally until it is fetched from the marker remote.
+    """
+    if _commit_available_locally(repo_root, restore_sha):
+        return
+    _plain_git(repo_root, ["fetch", "--no-tags", "--depth=1", marker_remote, restore_sha])
+    if not _commit_available_locally(repo_root, restore_sha):
+        raise CoordinationError(f"restore commit {restore_sha} is unavailable locally after fetching from the marker remote")
+
+
 def reconcile_restore_marker(repo_root: str | Path, *, restore_sha: str) -> None:
     """Restore ONLY the release-freeze marker during reconcile (never thaw)."""
     _require_authorized()
     restore_sha = _require_sha(restore_sha, "restore_sha")
     marker_remote = os.environ.get("RELEASE_MARKER_REMOTE") or _marker_remote()
+    _ensure_restore_commit(repo_root, restore_sha, marker_remote=marker_remote)
     _plain_git(repo_root, ["branch", "-f", FREEZE_REF, restore_sha])
     _set_marker_locked(repo_root, ref=FREEZE_REF, sha=restore_sha, mode="force")
     _verify_marker_state(repo_root, marker_remote, {FREEZE_REF: restore_sha})

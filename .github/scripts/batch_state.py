@@ -192,9 +192,13 @@ ARTEFACT_KEYS = frozenset({"number", "head_sha", "batch_id", "status", "reason"}
 #: Durable post-landing delivery manifest (FAR-3473). The record binds the
 #: validated batch revisions (reviewed + squash commits, validation run and
 #: landing commit) to the source PRs they delivered, independent of the
-#: temporary batch PR.
+#: temporary batch PR. A partially landed batch records only its landed
+#: sources; released sources are never part of a delivery manifest.
 DELIVERY_DELIVERED = "delivered"
 DELIVERY_NEWER_WORK_PRESERVED = "newer-work-preserved"
+#: A full or partial landing can record delivery (a partial only for its
+#: landed sources; released sources are never recorded as delivered).
+DELIVERY_BATCH_STATUSES = frozenset({BATCH_LANDED, BATCH_PARTIALLY_LANDED})
 DELIVERY_SOURCE_STATUSES = frozenset({DELIVERY_DELIVERED, DELIVERY_NEWER_WORK_PRESERVED})
 DELIVERY_KEYS = frozenset(
     {
@@ -584,14 +588,19 @@ def _validate_delivery(
 ) -> dict[str, Any]:
     delivery = _require_dict(value, field)
     _require_exact_keys(delivery, DELIVERY_KEYS, field)
-    if status != BATCH_LANDED or landing_commit is None:
-        raise ManifestInvalidError(f"{field} is only valid on a landed batch with a landing_commit")
+    if status not in DELIVERY_BATCH_STATUSES or landing_commit is None:
+        raise ManifestInvalidError(f"{field} is only valid on a landed or partially landed batch with a landing_commit")
+    # A partial landing records only the sources that actually landed; the
+    # released sources were not delivered and must never appear in the manifest.
+    expected_sources = list(sources) if status == BATCH_LANDED else [source for source in sources if source.get("state") == SOURCE_LANDED]
+    if not expected_sources:
+        raise ManifestInvalidError(f"{field} cannot record delivery for a batch with no landed sources")
     batch_pr_number = _validate_pr_number(delivery["batch_pr_number"], f"{field}.batch_pr_number")
     source_prs_raw = delivery["source_prs"]
-    if not isinstance(source_prs_raw, list) or len(source_prs_raw) != len(sources):
-        raise ManifestInvalidError(f"{field}.source_prs must list the batch's {len(sources)} source PR(s)")
-    source_prs = [_validate_delivery_source_pr(item, f"{field}.source_prs[{index}]", sources[index]) for index, item in enumerate(source_prs_raw)]
-    expected_reviewed, expected_squash = _validate_delivery_commit_lists(delivery, field, sources)
+    if not isinstance(source_prs_raw, list) or len(source_prs_raw) != len(expected_sources):
+        raise ManifestInvalidError(f"{field}.source_prs must list the batch's {len(expected_sources)} landed source PR(s)")
+    source_prs = [_validate_delivery_source_pr(item, f"{field}.source_prs[{index}]", expected_sources[index]) for index, item in enumerate(source_prs_raw)]
+    expected_reviewed, expected_squash = _validate_delivery_commit_lists(delivery, field, expected_sources)
     validation_run = _require_str(delivery["validation_run"], f"{field}.validation_run", max_length=MAX_VALIDATION_RUN_LENGTH)
     delivery_landing = _require_sha(delivery["landing_commit"], f"{field}.landing_commit")
     if delivery_landing != landing_commit:
@@ -1561,7 +1570,7 @@ def _delivery_without_timestamp(delivery: Mapping[str, Any]) -> dict[str, Any]:
 
 def _record_delivery_impl(working: dict[str, Any], batch_id: str, delivery: Mapping[str, Any]) -> dict[str, Any]:
     batch = _get_batch(working, batch_id)
-    if batch["status"] != BATCH_LANDED or batch["landing_commit"] is None:
+    if batch["status"] not in DELIVERY_BATCH_STATUSES or batch["landing_commit"] is None:
         raise BatchStateError(f"cannot record a delivery manifest for batch {batch_id!r} before it has landed")
     validated = _validate_delivery(
         dict(delivery),
@@ -1580,7 +1589,7 @@ def _record_delivery_impl(working: dict[str, Any], batch_id: str, delivery: Mapp
 
 
 def record_delivery(state: dict[str, Any], batch_id: str, delivery: Mapping[str, Any]) -> dict[str, Any]:
-    """Store the immutable durable delivery manifest for a landed batch (idempotent)."""
+    """Store the immutable durable delivery manifest for a landed/partial batch (idempotent)."""
     return _apply_transition(state, lambda working: _record_delivery_impl(working, batch_id, delivery))
 
 

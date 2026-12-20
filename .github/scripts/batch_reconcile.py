@@ -6,10 +6,12 @@ revisions and the durable batch manifest are the delivery authority. After a
 batch lands this module performs the idempotent, crash-recoverable bookkeeping:
 
 * verifies the landed commit's tree equals the validated batch head's tree
-  before recording any delivery;
+  before recording any delivery for a full landing; a partially landed batch
+  reconciles only its landed sources and never claims released sources;
 * stores one immutable delivery manifest on the batch in durable state (source
   PRs, reviewed commits, squash commits, validation run and landing commit,
-  plus changelog labels and referenced issue/ticket ids);
+  plus changelog labels and referenced issue/ticket ids; a partial landing
+  records only its landed sources);
 * closes each source PR whose current head still equals its reviewed revision
   with the ``landed-via-batch`` label and one comment linking the batch PR,
   landing commit and validation run, while leaving a PR with newer source
@@ -673,6 +675,10 @@ def _reconcile_single_source(
     }
 
 
+def _landed_sources(batch: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [source for source in batch["sources"] if source["state"] == batch_state.SOURCE_LANDED]
+
+
 def _reconcile_sources(
     *,
     repo: str,
@@ -701,7 +707,7 @@ def _reconcile_sources(
             linear_ids=linear_ids,
             linear_partial=linear_partial,
         )
-        for source in batch["sources"]
+        for source in _landed_sources(batch)
     ]
     return source_results, issue_partial, linear_partial, changelog_labels, issue_numbers, linear_ids
 
@@ -814,11 +820,12 @@ def _build_delivery(
     issue_numbers: Sequence[int],
     linear_ids: Sequence[str],
 ) -> dict[str, Any]:
+    landed_sources = _landed_sources(batch)
     return {
         "batch_pr_number": batch_pr,
         "source_prs": [dict(result) for result in source_results],
-        "reviewed_commits": [source["head_sha"] for source in batch["sources"]],
-        "squash_commits": [source["squash_commit"] for source in batch["sources"]],
+        "reviewed_commits": [source["head_sha"] for source in landed_sources],
+        "squash_commits": [source["squash_commit"] for source in landed_sources],
         "validation_run": validation_run,
         "landing_commit": batch["landing_commit"],
         "reconciled_at": _now_iso(),
@@ -925,8 +932,9 @@ def _reconcile_landed_batch(
     batch = manifest["batches"].get(batch_id)
     if batch is None:
         raise ReconciliationError(f"unknown batch {batch_id!r}")
-    if batch["status"] != batch_state.BATCH_LANDED:
-        raise ReconciliationError(f"batch {batch_id!r} is not landed (status {batch['status']!r}); refusing delivery reconciliation")
+    status = batch["status"]
+    if status not in batch_state.DELIVERY_BATCH_STATUSES:
+        raise ReconciliationError(f"batch {batch_id!r} is not landed (status {status!r}); refusing delivery reconciliation")
     batch_pr = batch_pr_override if batch_pr_override is not None else _batch_pr_number(manifest, batch_id)
     if batch_pr is None:
         raise ReconciliationError(f"batch {batch_id!r} has no recorded batch PR number")
@@ -934,13 +942,17 @@ def _reconcile_landed_batch(
     landing_commit = batch.get("landing_commit")
     if not isinstance(batch_head, str) or not isinstance(landing_commit, str):
         raise ReconciliationError(f"batch {batch_id!r} is missing batch_head or landing_commit")
-    verify_landed_tree(
-        repo_root,
-        batch_head=batch_head,
-        landing_commit=landing_commit,
-        batch_pr=batch_pr,
-        remote=remote,
-    )
+    if status == batch_state.BATCH_LANDED:
+        verify_landed_tree(
+            repo_root,
+            batch_head=batch_head,
+            landing_commit=landing_commit,
+            batch_pr=batch_pr,
+            remote=remote,
+        )
+    # A partially landed batch has no single combined batch commit on main: its
+    # durable state already records which source revisions landed, and only
+    # those landed sources are reconciled and recorded below.
     validation_run = _validation_run(batch, validation_run_override)
     source_results, issue_partial, linear_partial, changelog_labels, issue_numbers, linear_ids = _reconcile_sources(
         repo=repo,
@@ -1023,8 +1035,12 @@ def _target_batch_ids(
     candidate_ids: Sequence[str],
 ) -> list[str]:
     if batch_id is not None:
-        return [batch_id] if manifest["batches"][batch_id]["status"] == batch_state.BATCH_LANDED else []
-    return [candidate for candidate in candidate_ids if manifest["batches"][candidate]["status"] == batch_state.BATCH_LANDED and manifest["batches"][candidate].get("delivery") is None]
+        # Explicit reconciliation validates the status in
+        # _reconcile_landed_batch, so an unlanded batch raises instead of
+        # silently succeeding with no work done.
+        return [batch_id]
+    deliverable = batch_state.DELIVERY_BATCH_STATUSES
+    return [candidate for candidate in candidate_ids if manifest["batches"][candidate]["status"] in deliverable and manifest["batches"][candidate].get("delivery") is None]
 
 
 def reconcile(
