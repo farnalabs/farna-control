@@ -169,11 +169,14 @@ jobs:
               print(f"::error::batch_head input {os.environ['BATCH_HEAD']!r} differs from recorded batch head {batch_head!r}", file=sys.stderr)
               raise SystemExit(1)
           sources = []
-          for source in batch["sources"]:
+          for source in module.included_sources(batch):
               if not source.get("squash_commit"):
                   print(f"::error::source PR #{source['number']} has no recorded squash commit; refusing isolation", file=sys.stderr)
                   raise SystemExit(1)
               sources.append({"number": source["number"], "head_sha": source["head_sha"], "squash_commit": source["squash_commit"]})
+          if not sources:
+              print(f"::error::batch {batch_id!r} has no included sources to isolate", file=sys.stderr)
+              raise SystemExit(1)
           Path("/tmp/isolation_sources.json").write_text(json.dumps(sources, sort_keys=True) + "\n", encoding="utf-8")
           print("skip=false")
           print("batch_base_sha=" + batch["base_sha"])

@@ -7,7 +7,8 @@ batch lands this module performs the idempotent, crash-recoverable bookkeeping:
 
 * verifies the landed commit's tree equals the validated batch head's tree
   before recording any delivery for a full landing; a partially landed batch
-  reconciles only its landed sources and never claims released sources;
+  reconciles only its landed sources and never claims released sources (a
+  build-excluded released source is likewise left open and untouched);
 * stores one immutable delivery manifest on the batch in durable state (source
   PRs, reviewed commits, squash commits, validation run and landing commit,
   plus changelog labels and referenced issue/ticket ids; a partial landing
