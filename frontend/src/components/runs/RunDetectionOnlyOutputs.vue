@@ -1,10 +1,4 @@
 <template>
-  <!-- FLOOR-03: recorded in-harness hook and projected rule-file outputs.
-       They are detection-only reported data, never prevention. This is a
-       STATIC record of what was reported for the run, so it is deliberately
-       NOT an aria-live region. The section always renders: a run with no
-       recorded outputs says so plainly, and a failed / 404 fetch shows an
-       inline unavailable state without taking the rest of the run page down. -->
   <DataCard
     class="mb-6"
     data-testid="run-detection-only-outputs"
@@ -107,7 +101,6 @@ const outputs = ref<DetectionOnlyOutput[]>([])
 const loading = ref(false)
 const unavailable = ref(false)
 
-/** A monotonic request id guards against a stale response overwriting a newer run. */
 let requestId = 0
 
 async function load(): Promise<void> {
