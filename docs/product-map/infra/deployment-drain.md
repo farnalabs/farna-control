@@ -36,7 +36,7 @@ unit-tests:
   - backend/tests/integration/test_runner_capacity_gate.py
 bdd: []
 depends-on: [feat-container-deployment, feat-runs, feat-core-runtime-provider-core]
-status: partial
+status: covered
 ---
 
 # Deployment Drain
@@ -151,7 +151,7 @@ manifest `features:` registry.
       deploy, while the first bootstrap deploy (no token or no live route)
       degrades to the legacy active-run wait gate with a loud warning
       (`.github/workflows/deploy.yml`).
-      <!-- behaviour: deployment-drain-11 | tests: none -->
+      <!-- behaviour: deployment-drain-11 | tests: backend/tests/architecture/test_workflow_structure.py::test_production_drain_never_stalls_with_a_deploy, backend/tests/architecture/test_workflow_structure.py::test_production_drain_clears_only_after_all_post_deploy_gates, backend/tests/architecture/test_workflow_structure.py::test_production_drain_bootstrap_does_not_deadlock_the_deploy -->
 
 - [x] A drained FIRE is persisted, not dropped. A cron/polling/ongoing/webhook/
       agent_signal/slack_app_mention run whose sandbox graph is held is created
@@ -214,6 +214,15 @@ manifest `features:` registry.
   per-team drain scope and no scheduled/automatic drain window.
 
 ## QA History
+
+- 2026-12-20: **Improve Architecture product-map walk**: closed the production
+  deploy orchestration behaviour (`deployment-drain-11`) by binding it to the
+  real `deploy.yml` structure tests and adding
+  `test_production_drain_never_stalls_with_a_deploy`, which pins the step
+  ordering (`Enter production sandbox drain` precedes `Pre-deploy migrations
+  (one-off machine)`). Combined with the existing post-deploy clear ordering and
+  bootstrap-degradation tests, every clause is now proven; the entry's derived
+  status is `covered` and the baseline entry is cleared.
 
 - 2026-11-29: **Improve Architecture walk** - closed the two recorded refusal
   gaps. The drain now raises `DeploymentDrainError` (a `TriggersPausedError`

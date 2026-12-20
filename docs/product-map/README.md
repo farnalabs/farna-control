@@ -1485,6 +1485,18 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > status moves from `partial` to `covered`; the in-memory JWKS cache gap is
 > unchanged. `_ORPHANED_BDD_FEATURES` stays empty.
 
+> **Closed this walk (2026-12-20):** bound six previously unbound behaviours
+> and tightened two weak module bindings. Added a real
+> `test_unsigned_response_rejected` proof for `saml-integration-05` (real
+> python3-saml signature verification, no stub, refuses an unsigned SAML
+> response) so `feat-core-saml-integration` is `covered`; added the missing
+> toggle audit assertion for `sso-provider-ui-08` so `feat-sso` is `covered`;
+> added the production drain step-ordering test for `deployment-drain-11` so
+> `feat-deployment-drain` is `covered`; and bound `license-18`,
+> `product-analytics-06` / `-09`, `variants-07` / `-10` to their proving tests,
+> removing all eight baseline entries (six unbound, two weak module-only).
+> `_ORPHANED_BDD_FEATURES` stays empty.
+
 ### Admin
 - [feat-product-analytics](admin/product-analytics.md) => PRD N/A
 - [feat-plugins](admin/plugins.md) => PRD N/A

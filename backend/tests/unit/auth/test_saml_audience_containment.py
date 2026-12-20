@@ -299,6 +299,40 @@ class TestModuloSamlAuthAudienceEnforcement:
         result = self._process(self._handler(self.ENTITY_A), xml)
         assert result["name_id"] == "user@example.com"
 
+    def test_unsigned_response_rejected(self) -> None:
+        """Signed vs unsigned responses fail closed: with NO signature stubbed
+        out, python3-saml runs its real signature validation against the IdP
+        certificate and refuses an unsigned response rather than authenticating
+        it. (A valid response with the signature check stubbed is accepted by
+        ``test_matching_audience_accepted``.)
+        """
+        metadata_with_cert = (
+            '<?xml version="1.0"?>'
+            '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata"'
+            ' entityID="https://idp.example.com">'
+            '  <md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">'
+            '    <md:KeyDescriptor use="signing">'
+            '      <ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">'
+            "        <ds:X509Data><ds:X509Certificate>"
+            f"{_get_cert_b64()}"
+            "</ds:X509Certificate></ds:X509Data>"
+            "      </ds:KeyInfo>"
+            "    </md:KeyDescriptor>"
+            "    <md:SingleSignOnService"
+            '     Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"'
+            '     Location="https://idp.example.com/sso"/>'
+            "  </md:IDPSSODescriptor>"
+            "</md:EntityDescriptor>"
+        )
+        handler = ModuloSamlAuth(
+            entity_id=self.ENTITY_A,
+            acs_url="http://localhost",
+            idp_metadata_xml=metadata_with_cert,
+        )
+        xml = _build_saml_response(audience=self.ENTITY_A, add_audience_restriction=True)
+        with pytest.raises(SamlAuthError, match="SAML response validation failed"):
+            handler.process_response(_to_b64(xml))
+
     def test_mismatched_audience_rejected(self) -> None:
         xml = _build_saml_response(audience=self.ENTITY_A, add_audience_restriction=True)
         # python3-saml's own conditional audience check rejects this first
