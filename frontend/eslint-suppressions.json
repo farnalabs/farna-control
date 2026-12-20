@@ -64,11 +64,6 @@
       "count": 1
     }
   },
-  "src/__tests__/DashboardView-branches.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 3
-    }
-  },
   "src/__tests__/CheckEditorView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 5
@@ -79,6 +74,11 @@
       "count": 16
     }
   },
+  "src/__tests__/DashboardView-branches.spec.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
   "src/__tests__/FeedbackInboxView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 9
@@ -87,11 +87,6 @@
   "src/__tests__/FilterBar.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 3
-    }
-  },
-  "src/__tests__/FirstRunFastPath.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
     }
   },
   "src/__tests__/HitlReviewCard.spec.ts": {
@@ -132,11 +127,6 @@
   "src/__tests__/PipelineEditorToolbar.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 16
-    }
-  },
-  "src/__tests__/PipelineEditorViewBranch.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 33
     }
   },
   "src/__tests__/PipelineEditorViewCoverage.spec.ts": {
@@ -337,11 +327,6 @@
   "src/__tests__/useAssistantTabsStore.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
-    }
-  },
-  "src/__tests__/useOnboarding.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 11
     }
   }
 }

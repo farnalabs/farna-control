@@ -13,6 +13,157 @@ import {
 } from './helpers/pipelineEditorViewHarness'
 import { useApiFns } from './helpers/pipelineEditorViewApi'
 import { findLegacyHitlDescriptionIssues } from '../composables/legacyHitlIssues'
+import type {
+  AgentRecord,
+  EditorEdge,
+  EditorNode,
+  HitlReviewConfigWire,
+  ParameterSchemaRecord,
+  ParameterSetRecord,
+  PipelineRecord,
+} from '../views/pipelineEditorTypes'
+import type { CanvasFlowEdge, CanvasNodeData, CanvasNodeProjection } from '../types/pipeline-graph-projection'
+import type { ParameterValueMap } from '../views/parameterValues'
+
+/**
+ * HITL gate config as a spec seeds it: a partial wire config, because the
+ * branch sweep seeds only the description fields it exercises.
+ */
+type HitlConfigFixture = Partial<HitlReviewConfigWire> & { [extra: string]: unknown }
+
+/** A raw graph node as a spec seeds it (partial wire fixture plus legacy keys). */
+interface RawNodeFixture
+  extends Omit<EditorNode, 'node_type' | 'hitl_config' | 'commands_concatenation_string'> {
+  node_type?: string
+  hitl_config?: HitlConfigFixture | null
+  commands_concatenation_string?: string | null
+  [extra: string]: unknown
+}
+
+/** A raw graph edge as a spec seeds it (partial wire fixture plus legacy keys). */
+interface RawEdgeFixture
+  extends Omit<
+    EditorEdge,
+    | 'id'
+    | 'source_node_id'
+    | 'target_node_id'
+    | 'edge_type'
+    | 'hitl_review_config'
+    | 'source_port'
+    | 'target_port'
+  > {
+  id: string
+  source_node_id?: string
+  target_node_id?: string
+  edge_type?: string
+  source_port?: string
+  target_port?: string
+  hitl_review_config?: HitlConfigFixture | null
+  [extra: string]: unknown
+}
+
+/** A canvas node as a spec seeds it: only the projection fields each case reads. */
+interface FlowNodeFixture extends Partial<Omit<CanvasNodeProjection, 'id' | 'data'>> {
+  id: string
+  data: Partial<CanvasNodeData>
+}
+
+/** Catalog fixtures are partial: a case seeds the fields its branch reads. */
+type AgentFixture = Partial<AgentRecord>
+type ParameterSchemaFixture = Partial<ParameterSchemaRecord>
+type ParameterSetFixture = Partial<ParameterSetRecord>
+
+type BranchPipelineFixture = Omit<Partial<PipelineRecord>, 'retry_policy'> & {
+  retry_policy?: Record<string, unknown> | null
+}
+
+type BranchEditorVm = {
+  rawNodes: RawNodeFixture[]
+  rawEdges: RawEdgeFixture[]
+  flowNodes: FlowNodeFixture[]
+  pipeline: BranchPipelineFixture | null | undefined
+  selectedEdgeData: RawEdgeFixture | null
+  selectedNodeData: RawNodeFixture | null
+  agents: AgentFixture[]
+  paramSchemas: ParameterSchemaFixture[]
+  paramSets: ParameterSetFixture[]
+  selectedNodeParamSetId: string | undefined
+  selectedNodeOverrides: ParameterValueMap
+  renameName: string
+  showRenameDialog: boolean
+  renameError: string | null
+  renaming: boolean
+  showDeleteConfirm: boolean
+  deleteError: string | null
+  maxDurationInput: number | undefined
+  saveGraphError: string | null
+  savingGraph: boolean
+  savingEdge: boolean
+  edgeForm: { hitl_enabled: boolean; description: string }
+  edgeSaveError: string | null
+  showRunDialog: boolean
+  runPrompt: string
+  runError: string | null
+  confirmEmptyRun: boolean
+  emptyRunWarning: string | null
+  pageError: string | null
+  pipelineLoadError: string | null
+  retryPolicyMode: 'all' | 'specific'
+  retryPolicyEvents: string[]
+  retryPolicyMaxRetries: number
+  retryPolicyDelaySeconds: number
+  retryPolicyMultiplier: number
+  retryPolicyError: string | null
+  retryPolicyScheduleWarning: string | null
+  retryPolicySaving: boolean
+  // lifecycle maps are deliberately absent in Alpha (regression guard)
+  loadLifecycleMaps?: unknown
+  linkedLifecycleMaps?: unknown
+  loadGraph: () => Promise<boolean>
+  loadPipeline: () => Promise<void>
+  saveGraph: () => Promise<void>
+  populateEdgeForm: (edge: RawEdgeFixture) => void
+  saveEdgeConfig: () => Promise<void>
+  triggerRun: () => Promise<void>
+  handleRename: () => Promise<void>
+  handleArchive: () => Promise<void>
+  handleUnarchive: () => Promise<void>
+  handleDelete: () => Promise<void>
+  updateMaxDuration: () => Promise<void>
+  convertBackendEdge: (edge: RawEdgeFixture, index: number) => CanvasFlowEdge
+  nodeCommandFields: (node: Partial<RawNodeFixture>) => {
+    agent_commands?: string[] | null
+    commands_concatenation_string?: string | null
+  }
+  syncRetryPolicyFromPipeline: () => void
+  saveRetryPolicy: () => Promise<void>
+  onParamSetChange: (value?: unknown) => void
+  convertBackendNode: (node: RawNodeFixture) => CanvasNodeProjection
+  onNodeClick: (event: { node?: { id: string } | null }) => void
+  saveAsNewParamSet: () => Promise<void>
+  loadParamSets: () => Promise<void>
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isBranchEditorVm(value: unknown): value is BranchEditorVm {
+  return (
+    isRecord(value) &&
+    'rawNodes' in value &&
+    'pipeline' in value &&
+    typeof Reflect.get(value, 'saveGraph') === 'function' &&
+    typeof Reflect.get(value, 'triggerRun') === 'function'
+  )
+}
+
+function editorVm(wrapper: { vm: unknown }): BranchEditorVm {
+  if (!isBranchEditorVm(wrapper.vm)) {
+    throw new Error('mounted instance does not expose the PipelineEditorView bindings')
+  }
+  return wrapper.vm
+}
 
 vi.mock('../composables/useDataFetch', async () => (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock())
 vi.mock('../composables/useApi', async () => (await import('./helpers/pipelineEditorViewApi')).useApiMock())
@@ -45,7 +196,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [{ id: 'n1', node_type: 'agent', label: 'A', description: '', position: { x: 0, y: 0 } }]
 
     ;(api.PUT as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('save_failed'))
@@ -62,7 +213,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawEdges = [
       { id: 'e1', source_node_id: 'n1', target_node_id: 'n2', edge_type: 'normal', hitl_review_config: { label: 'Gate', description: 'Short', claim_expiry_minutes: 15 } },
     ]
@@ -87,7 +238,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawEdges = [
       { id: 'e1', source_node_id: 'n1', target_node_id: 'n2', edge_type: 'normal', hitl_review_config: null },
     ]
@@ -108,7 +259,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { id: 'test-pipeline-id', name: 'Test' }
     vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'A', description: '' } }]
     vm.rawNodes = [{ id: 'node-1', node_type: 'agent', label: 'A', description: '', position: { x: 0, y: 0 } }]
@@ -127,7 +278,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { id: 'test-pipeline-id', name: 'Test' }
     vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'A', description: '' } }]
     vm.rawNodes = [{ id: 'node-1', node_type: 'agent', label: 'A', description: '', position: { x: 0, y: 0 } }]
@@ -148,7 +299,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { id: 'test-pipeline-id', name: 'Test' }
     vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'A', description: '' } }]
     vm.rawNodes = [{ id: 'node-1', node_type: 'agent', label: 'A', description: '', position: { x: 0, y: 0 } }]
@@ -175,7 +326,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { id: 'test-pipeline-id', name: 'Test' }
     vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'A', description: '' } }]
     vm.rawNodes = [{ id: 'node-1', node_type: 'agent', label: 'A', description: '', position: { x: 0, y: 0 } }]
@@ -202,7 +353,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.renameName = 'New Name'
     vm.showRenameDialog = true
 
@@ -220,7 +371,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { id: 'test-pipeline-id', name: 'Test' }
 
     ;(api.POST as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ data: undefined, error: { detail: 'archive_fail' } })
@@ -236,7 +387,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { id: 'test-pipeline-id', name: 'Test', archived_at: '2026-01-01' }
 
     ;(api.POST as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ data: undefined, error: { detail: 'unarchive_fail' } })
@@ -252,7 +403,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.showDeleteConfirm = true
 
     ;(api.DELETE as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('delete_fail'))
@@ -268,7 +419,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { id: 'test-pipeline-id', name: 'Test' }
     vm.maxDurationInput = 120
 
@@ -291,7 +442,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     await vm.loadGraph()
     await flushPromises()
     expect(vm.pageError).toBeTruthy()
@@ -310,7 +461,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [{ id: 'old' }]
     await vm.loadGraph()
     await flushPromises()
@@ -331,7 +482,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     await vm.loadPipeline()
     await flushPromises()
 
@@ -356,7 +507,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     const loopEdge = vm.convertBackendEdge({ id: 'e1', edge_type: 'loop', max_iterations: 3, source_node_id: 'n1', target_node_id: 'n2' }, 0)
     expect(loopEdge.style.stroke).toBe('#3b82f6')
@@ -380,7 +531,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     // sandbox_agent with commands
     const result = vm.nodeCommandFields({ node_type: 'sandbox_agent', agent_commands: ['cmd1', 'cmd2'], commands_concatenation_string: ' || ' })
@@ -422,10 +573,10 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     ]
 
     const issues = findLegacyHitlDescriptionIssues(nodes, edges)
-    expect(issues.some((i: any) => i.kind === 'node')).toBe(true)
-    expect(issues.some((i: any) => i.kind === 'edge' && i.key === 'edge:e1')).toBe(true)
+    expect(issues.some((i) => i.kind === 'node')).toBe(true)
+    expect(issues.some((i) => i.kind === 'edge' && i.key === 'edge:e1')).toBe(true)
     // e2 is from a hitl node, should be skipped (not double-listed)
-    expect(issues.some((i: any) => i.kind === 'edge' && i.key === 'edge:e2')).toBe(false)
+    expect(issues.some((i) => i.kind === 'edge' && i.key === 'edge:e2')).toBe(false)
     wrapper.unmount()
   })
 
@@ -461,9 +612,9 @@ describe('PipelineEditorView — branch coverage sweep', () => {
 
     const issues = findLegacyHitlDescriptionIssues(nodes, edges)
     expect(issues).toHaveLength(3)
-    expect(issues.some((i: any) => i.kind === 'node')).toBe(true)
-    expect(issues.some((i: any) => i.key === 'edge:#s1->#t1')).toBe(true)
-    expect(issues.some((i: any) => i.key === 'edge:#?->#?')).toBe(true)
+    expect(issues.some((i) => i.kind === 'node')).toBe(true)
+    expect(issues.some((i) => i.key === 'edge:#s1->#t1')).toBe(true)
+    expect(issues.some((i) => i.key === 'edge:#?->#?')).toBe(true)
     wrapper.unmount()
   })
 
@@ -473,7 +624,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     // delay_seconds out of range (too high)
     vm.pipeline = { retry_policy: { on: ['failure'], max_retries: 2, backoff_schedule: { delay_seconds: 500, multiplier: 2 } } }
@@ -502,7 +653,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.retryPolicyMode = 'specific'
     vm.retryPolicyEvents = []
     vm.retryPolicyMaxRetries = 3
@@ -518,7 +669,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.retryPolicyMode = 'specific'
     vm.retryPolicyEvents = ['failure']
     vm.retryPolicyMaxRetries = 0
@@ -534,7 +685,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { retry_policy: { on: ['failure'], max_retries: 2 } }
     vm.syncRetryPolicyFromPipeline()
     await nextTick()
@@ -553,7 +704,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.paramSets = [
       { id: 'set-1', parameter_schema_id: 'ps-1', name: 'Creative', values: { temperature: 0.9 } },
     ]
@@ -577,7 +728,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.convertBackendNode({ id: 'a', node_type: 'manual' }).type).toBe('manual')
     expect(vm.convertBackendNode({ id: 'b', node_type: 'router' }).type).toBe('router')
@@ -592,7 +743,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.loadLifecycleMaps).toBeUndefined()
     expect(vm.linkedLifecycleMaps).toBeUndefined()
@@ -606,7 +757,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -630,7 +781,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -656,7 +807,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.agents = [{ id: 'agent-1', name: 'Agent One', parameter_schema_id: 'ps-1' }]
     vm.paramSchemas = [{ id: 'ps-1', name: 'Temp Schema' }]
     vm.rawNodes = [
