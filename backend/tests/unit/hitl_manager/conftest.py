@@ -15,6 +15,19 @@ def mock_begin(session: AsyncMock) -> None:
     session.begin = MagicMock(return_value=begin_cm)
 
 
+def configure_sqlite_bind(session: AsyncMock) -> None:
+    """Give a session mock the concrete bind dialect unit tests run on (SQLite).
+
+    ``AsyncSession.get_bind()`` is synchronous and the audit chain-head upsert
+    (FAR-3309) reads ``bind.dialect.name`` under the postgres/sqlite guard. A
+    bare AsyncMock returns an AsyncMock dialect name, which the guard rightly
+    rejects; model a real session bind instead.
+    """
+    bind = MagicMock()
+    bind.dialect.name = "sqlite"
+    session.get_bind = MagicMock(return_value=bind)
+
+
 def session_factory(session: AsyncMock) -> MagicMock:
     """Build a session-factory mock returning *session* from ``__aenter__``."""
     cm = AsyncMock()
@@ -39,6 +52,7 @@ def _session_decide(
     session = AsyncMock()
     session.add = MagicMock()
     session.flush = AsyncMock()
+    configure_sqlite_bind(session)
 
     update_result = MagicMock()
     update_result.scalar_one_or_none.return_value = update_returns_id

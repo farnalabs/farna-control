@@ -282,6 +282,7 @@
     <Dialog
       :visible="showCredentialDialog"
       :modal="true"
+      :draggable="false"
       :dismissable-mask="true"
       :style="{ width: '28rem' }"
       @update:visible="dismissCredentialDialog"

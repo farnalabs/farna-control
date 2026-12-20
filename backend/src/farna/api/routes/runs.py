@@ -2857,9 +2857,10 @@ async def get_run_logs(
     tail); no raw payload is added.
 
     Credential scrubbing: a retained workspace tail is agent-authored text from
-    a sandbox that runs with ``GITHUB_TOKEN`` / ``OPENCODE_API_KEY`` injected, so
-    it can embed a credential (a tokenized ``git push`` URL is the canonical
-    case). The tail is masked at capture
+    a sandbox that runs with ``GITHUB_TOKEN`` and a per-run egress broker token
+    injected (provider credentials stay host-side on the broker), so it can
+    embed a credential (a tokenized ``git push`` URL is the canonical case).
+    The tail is masked at capture
     (``node_runner._read_log_tail_via_provider``), and the excerpt is ALSO
     scrubbed here with the canonical value masker so a tail stored by an older
     release — or by any writer that bypassed the seam — can never be served
@@ -3634,7 +3635,7 @@ async def recover_run_node(
 
 # ---------------------------------------------------------------------------
 # Guardrail override (FAR-208 item 6) — the ONLY remediation for a
-# guardrail-blocked terminal run (recover_node refuses eval_blocked runs)
+# guardrail-blocked terminal run (recover_node refuses check_blocked runs)
 # ---------------------------------------------------------------------------
 
 
@@ -3682,13 +3683,13 @@ async def _do_guardrail_override(
         )
     except GuardrailOverrideRejectedError as exc:
         # Still-violating supplied input — re-block safe default. The
-        # run stays terminal eval_failed; 422 = the supplied input is
+        # run stays terminal check_failed; 422 = the supplied input is
         # unprocessable for this run.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)[:200]) from exc
     except GuardrailOverrideNoCheckpointError as exc:
         # FAR-1711 (M1) fail-closed: the run started a node but has no
         # resumable checkpoint, so a ``resume_run`` would re-execute it
-        # (FAR-1649). The run stays terminal eval_blocked and the
+        # (FAR-1649). The run stays terminal check_blocked and the
         # operator gets a distinct 409 rather than a silently-burned
         # run. Re-calling this endpoint returns the SAME 409 — a
         # ``first_node_dispatched`` thread with no root checkpoint
@@ -3707,7 +3708,7 @@ async def _redispatch_guardrail_override(*, run_id: uuid.UUID, org_id: uuid.UUID
 
     FAR-1711: the re-dispatch job type is the ONE shared predicate
     ``guardrail_override`` owns (it also chose the flip target), so the route
-    never re-derives it from a magic status string. A node-STARTED eval-blocked
+    never re-derives it from a magic status string. A node-STARTED check-blocked
     run was left ``running`` (the recover-node lock status) and must be
     re-dispatched as ``resume_run`` — checkpoint resume, never re-execution
     (FAR-1649). The genuine zero-node block stays ``pending`` and is
@@ -3754,7 +3755,7 @@ async def guardrail_override_run(
 ) -> GuardrailOverrideResponse:
     """Remediate a guardrail-blocked run with operator-supplied input.
 
-    A guardrail block is TERMINAL ``eval_failed`` (error_code ``eval_blocked``)
+    A guardrail block is TERMINAL ``check_failed`` (error_code ``check_blocked``)
     with NO HITL gate, and the generic recover endpoint refuses such runs. The
     override is the ONLY remediation: it re-runs the guardrail pass on the
     supplied ``input_data`` (re-block safe default — a still-violating input is
@@ -3762,7 +3763,7 @@ async def guardrail_override_run(
     payload, flips the run with ``is_replay=True``, and re-dispatches it. The
     flip target and job type branch on node progress (FAR-1711): a node-
     STARTED run (durable ``first_node_dispatched`` phase — a node-scoped
-    ``block`` eval terminalizes from a completed node) flips to ``running``
+    ``block`` check terminalizes from a completed node) flips to ``running``
     and is re-dispatched as ``resume_run`` (checkpoint resume — FAR-1649:
     never re-execute a node-started run); the genuine zero-node block (run-
     level interception at creation, NULL / pre-node phase) flips to
@@ -3772,7 +3773,7 @@ async def guardrail_override_run(
     resumable checkpoint (``GuardrailOverrideNoCheckpointError``, FAR-1711
     M1 — the reachable case is a non-interactive pipeline, which never
     persists one): resuming it would silently re-execute it, so the run is
-    left terminal eval_blocked rather than burned. The checkpoint never
+    left terminal check_blocked rather than burned. The checkpoint never
     appears later, so re-calling this endpoint returns the same 409 — the
     remediation for such a run is a NEW run, not another override attempt.
 

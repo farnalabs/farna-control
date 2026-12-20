@@ -30,7 +30,7 @@ from farna.api.constants import (
     MSG_PIPELINE_NOT_FOUND,
     MSG_TRIGGER_NOT_FOUND,
 )
-from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     deny_break_glass_mint,
@@ -97,6 +97,7 @@ from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import org_row_is_paused
+from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import Settings, get_settings
 
 _CODE_TRIGGER_LIST = "trigger.list"
@@ -172,7 +173,7 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "cost_per_llm_case",
         "suite_ceiling",
         "entity_thresholds",
-        "eval_definition_version",
+        "check_definition_version",
         # No-delivery streak config (core/trigger_streak.py — FAR-190/FAR-1387)
         # threshold + legacy fallback + per-trigger min window + cron opt-in
         "max_no_delivery_streak",
@@ -1910,6 +1911,8 @@ async def test_trigger(
         ) from exc
     except StorageExhaustedError:
         raise
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except HTTPException:
         raise
     except Exception:

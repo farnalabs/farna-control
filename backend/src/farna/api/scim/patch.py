@@ -41,10 +41,12 @@ from farna.api.scim.errors import (
 )
 from farna.scim.schema import (
     READ_WRITE,
+    SCIM_STRING_MAX_LENGTH,
     TYPE_BOOLEAN,
     TYPE_COMPLEX,
     ScimAttribute,
     ScimSchema,
+    bound_display_name,
 )
 
 #: RFC 7644 PATCH verbs, matched case-insensitively.
@@ -133,29 +135,46 @@ _ENTERPRISE_SCALAR_FIELDS: Mapping[str, str] = {
 }
 
 
+def _normalize_email_entry(entry: Any) -> dict[str, object] | None:
+    """Build one normalised email entry, or ``None`` when it has no usable value."""
+    if not isinstance(entry, Mapping):
+        return None
+    raw_value = entry.get("value")
+    if not isinstance(raw_value, str) or not raw_value.strip():
+        return None
+    raw_type = entry.get("type")
+    email_type = raw_type if isinstance(raw_type, str) and raw_type.strip() else "work"
+    raw_primary = entry.get("primary")
+    primary = raw_primary if isinstance(raw_primary, bool) else False
+    return {"value": raw_value, "type": email_type, "primary": primary}
+
+
+def _enforce_single_primary(normalized: list[dict[str, object]]) -> None:
+    """Demote extra primaries, then promote the first entry when none is primary."""
+    has_primary = False
+    for email in normalized:
+        if email["primary"] is not True:
+            continue
+        if has_primary:
+            email["primary"] = False
+        has_primary = True
+    if normalized and not has_primary:
+        normalized[0]["primary"] = True
+
+
 def normalize_emails(entries: Sequence[Mapping[str, Any]] | None) -> list[dict[str, object]]:
     """Normalise a SCIM email list into the persisted ``value``/``type``/``primary`` shape.
 
     Entries without a non-empty string ``value`` are dropped. ``type`` defaults
-    to ``work`` and ``primary`` defaults to false; when a non-empty list carries
-    no primary entry the first entry becomes primary, so the resource always has
-    one primary email. An empty result means "no stored list" and the serialiser
-    derives the primary work address from the account user name.
+    to ``work`` and ``primary`` defaults to false; SCIM allows at most one
+    primary email, so any additional ``primary: true`` entry is demoted. When a
+    non-empty list carries no primary entry the first entry becomes primary, so
+    the resource always has exactly one primary email. An empty result means "no
+    stored list" and the serialiser derives the primary work address from the
+    account user name.
     """
-    normalized: list[dict[str, object]] = []
-    for entry in entries or ():
-        if not isinstance(entry, Mapping):
-            continue
-        raw_value = entry.get("value")
-        if not isinstance(raw_value, str) or not raw_value.strip():
-            continue
-        raw_type = entry.get("type")
-        email_type = raw_type if isinstance(raw_type, str) and raw_type.strip() else "work"
-        raw_primary = entry.get("primary")
-        primary = raw_primary if isinstance(raw_primary, bool) else False
-        normalized.append({"value": raw_value, "type": email_type, "primary": primary})
-    if normalized and not any(bool(email["primary"]) for email in normalized):
-        normalized[0]["primary"] = True
+    normalized = [email for email in (_normalize_email_entry(entry) for entry in entries or ()) if email is not None]
+    _enforce_single_primary(normalized)
     return normalized
 
 
@@ -205,6 +224,17 @@ def parse_patch_operations(
     return parsed
 
 
+@dataclass(slots=True)
+class _UserPatchState:
+    """Mutable accumulator for one User PATCH application."""
+
+    deactivate_requested: bool = False
+    activate_requested: bool = False
+    external_id_changed: bool = False
+    external_id: str | None = None
+    attributes_changed: bool = False
+
+
 def apply_user_patch_operations(
     account: UserPatchTarget,
     schema: ScimSchema,
@@ -220,52 +250,60 @@ def apply_user_patch_operations(
     the enterprise extension) are mutated on the account's transient
     ``scim_*`` members and persisted by the route.
     """
-    deactivate_requested = False
-    activate_requested = False
-    external_id_changed = False
-    external_id: str | None = None
-    attributes_changed = False
+    state = _UserPatchState()
     for operation in parse_patch_operations(schema, operations, extensions=extensions):
-        attribute_name = operation.path.attribute.name
-        if attribute_name == "userName":
-            account.email = str(operation.value)
-        elif attribute_name == "active":
-            if operation.value is None:
-                deactivate_requested = True
-            elif operation.value:
-                activate_requested = True
-            else:
-                deactivate_requested = True
-        elif attribute_name == "displayName":
-            _apply_display_name(account, operation)
-            attributes_changed = True
-        elif attribute_name == "name":
-            _apply_name(account, operation)
-            attributes_changed = True
-        elif attribute_name == "emails":
-            _apply_emails(account, operation)
-            attributes_changed = True
-        elif attribute_name == "externalId":
-            external_id_changed = True
-            external_id = None if operation.op == "remove" else str(operation.value)
-        elif attribute_name in _ENTERPRISE_SCALAR_FIELDS:
-            _apply_enterprise_scalar(account, operation, _ENTERPRISE_SCALAR_FIELDS[attribute_name])
-            attributes_changed = True
-        elif attribute_name == "manager":
-            _apply_manager(account, operation)
-            attributes_changed = True
-        else:
-            raise patch_error(
-                f"Attribute '{operation.path.raw}' is not supported by the User PATCH engine",
-                SCIM_TYPE_INVALID_PATH,
-            )
+        _apply_user_operation(account, state, operation)
     return UserPatchOutcome(
-        deactivate_requested=deactivate_requested,
-        activate_requested=activate_requested,
-        external_id_changed=external_id_changed,
-        external_id=external_id,
-        attributes_changed=attributes_changed,
+        deactivate_requested=state.deactivate_requested,
+        activate_requested=state.activate_requested,
+        external_id_changed=state.external_id_changed,
+        external_id=state.external_id,
+        attributes_changed=state.attributes_changed,
     )
+
+
+def _apply_user_operation(account: UserPatchTarget, state: _UserPatchState, operation: ParsedOperation) -> None:
+    attribute_name = operation.path.attribute.name
+    if attribute_name == "userName":
+        account.email = str(operation.value)
+    elif attribute_name == "active":
+        _apply_active_operation(state, operation)
+    elif attribute_name == "displayName":
+        _apply_display_name(account, operation)
+        state.attributes_changed = True
+    elif attribute_name == "name":
+        _apply_name(account, operation)
+        state.attributes_changed = True
+    elif attribute_name == "emails":
+        _apply_emails(account, operation)
+        state.attributes_changed = True
+    elif attribute_name == "externalId":
+        _apply_external_id_operation(state, operation)
+    elif attribute_name in _ENTERPRISE_SCALAR_FIELDS:
+        _apply_enterprise_scalar(account, operation, _ENTERPRISE_SCALAR_FIELDS[attribute_name])
+        state.attributes_changed = True
+    elif attribute_name == "manager":
+        _apply_manager(account, operation)
+        state.attributes_changed = True
+    else:
+        raise patch_error(
+            f"Attribute '{operation.path.raw}' is not supported by the User PATCH engine",
+            SCIM_TYPE_INVALID_PATH,
+        )
+
+
+def _apply_active_operation(state: _UserPatchState, operation: ParsedOperation) -> None:
+    if operation.value is None:
+        state.deactivate_requested = True
+    elif operation.value:
+        state.activate_requested = True
+    else:
+        state.deactivate_requested = True
+
+
+def _apply_external_id_operation(state: _UserPatchState, operation: ParsedOperation) -> None:
+    state.external_id_changed = True
+    state.external_id = None if operation.op == "remove" else str(operation.value)
 
 
 async def apply_group_patch_operations(
@@ -546,6 +584,14 @@ def _coerce_multi_complex(attribute: ScimAttribute, value: Any, field: str) -> l
     return [_coerce_complex(attribute, item, field) for item in items]
 
 
+def _check_scalar_length(attribute: ScimAttribute, value: str, field: str) -> None:
+    if attribute.max_length is not None and len(value) > attribute.max_length:
+        raise patch_error(
+            f"Attribute '{field}' exceeds the maximum length of {attribute.max_length} characters",
+            SCIM_TYPE_INVALID_VALUE,
+        )
+
+
 def _coerce_scalar(attribute: ScimAttribute, value: Any, field: str) -> str | bool:
     if attribute.type == TYPE_BOOLEAN:
         if isinstance(value, bool):
@@ -561,6 +607,7 @@ def _coerce_scalar(attribute: ScimAttribute, value: Any, field: str) -> str | bo
         raise patch_error(f"Attribute '{field}' requires a string value", SCIM_TYPE_INVALID_VALUE)
     if attribute.required and not value:
         raise patch_error(f"Attribute '{field}' is required", SCIM_TYPE_INVALID_VALUE)
+    _check_scalar_length(attribute, value, field)
     return value
 
 
@@ -575,10 +622,29 @@ def _target_str(target: Any, name: str) -> str | None:
 def _apply_display_name(target: Any, operation: ParsedOperation) -> None:
     if operation.op == "remove":
         target.scim_display_name = None
+        target.display_name = _derived_display_name(target)
         return
     value = str(operation.value)
     target.scim_display_name = value
     target.display_name = value
+
+
+def _derived_display_name(target: Any) -> str:
+    """Re-derive the account display name after a SCIM displayName removal.
+
+    The account-global ``display_name`` is NOT NULL and the renderer falls back
+    to it when the membership has no stored SCIM displayName. Re-deriving from
+    the remaining SCIM name parts (then the userName/email) makes the removal
+    observable instead of echoing the stale value. The derived value is bounded
+    to the account column width.
+    """
+    formatted = _target_str(target, "scim_name_formatted")
+    if formatted:
+        return bound_display_name(formatted)
+    joined = _join_name(_target_str(target, "scim_name_given") or "", _target_str(target, "scim_name_family") or "")
+    if joined:
+        return bound_display_name(joined)
+    return bound_display_name(_target_str(target, "email") or "")
 
 
 def _split_name(display_name: str | None) -> tuple[str, str]:
@@ -592,6 +658,17 @@ def _join_name(given: str, family: str) -> str:
     if given and family:
         return f"{given} {family}"
     return given or family
+
+
+def _checked_joined_display_name(given: str, family: str, field: str) -> str:
+    """Reject a client-supplied given/family combination that exceeds the column."""
+    joined = _join_name(given, family)
+    if len(joined) > SCIM_STRING_MAX_LENGTH:
+        raise patch_error(
+            f"Attribute '{field}' combined givenName and familyName exceeds the maximum length of {SCIM_STRING_MAX_LENGTH} characters",
+            SCIM_TYPE_INVALID_VALUE,
+        )
+    return joined
 
 
 def _read_name_state(target: Any) -> tuple[str, str | None, str, str | None]:
@@ -623,52 +700,90 @@ def _write_name_state(target: Any, given: str, middle: str | None, family: str, 
 
 
 def _apply_name(target: Any, operation: ParsedOperation) -> None:
-    given, middle, family, formatted = _read_name_state(target)
     sub_attribute = operation.path.sub_attribute
     if sub_attribute is not None:
-        name = sub_attribute.name
-        formatted_changed = False
-        if operation.op == "remove":
-            if name == "givenName":
-                given = ""
-            elif name == "middleName":
-                middle = None
-            elif name == "familyName":
-                family = ""
-            else:
-                formatted = None
-        else:
-            value = str(operation.value)
-            if name == "givenName":
-                given = value
-            elif name == "middleName":
-                middle = value
-            elif name == "familyName":
-                family = value
-            else:
-                formatted = value
-                formatted_changed = True
-        _write_name_state(target, given, middle, family, formatted)
-        target.display_name = formatted if formatted_changed and formatted is not None else _join_name(given, family)
-        return
+        _apply_name_sub_attribute(target, operation, sub_attribute.name)
+    else:
+        _apply_name_object(target, operation)
+
+
+def _apply_name_sub_attribute(target: Any, operation: ParsedOperation, name: str) -> None:
+    given, middle, family, formatted = _read_name_state(target)
+    formatted_changed = False
+    if operation.op == "remove":
+        given, middle, family, formatted = _remove_name_sub_attribute(name, given, middle, family)
+    else:
+        given, middle, family, formatted, formatted_changed = _set_name_sub_attribute(
+            name,
+            str(operation.value),
+            given,
+            middle,
+            family,
+        )
+    if formatted_changed and formatted is not None:
+        display_name = bound_display_name(formatted)
+    elif operation.op != "remove" and name in ("givenName", "familyName"):
+        display_name = _checked_joined_display_name(given, family, operation.path.raw)
+    else:
+        display_name = bound_display_name(_join_name(given, family))
+    _write_name_state(target, given, middle, family, formatted)
+    target.display_name = display_name
+
+
+def _remove_name_sub_attribute(
+    name: str,
+    given: str,
+    middle: str | None,
+    family: str,
+) -> tuple[str, str | None, str, str | None]:
+    if name == "givenName":
+        return "", middle, family, None
+    if name == "middleName":
+        return given, None, family, None
+    if name == "familyName":
+        return given, middle, "", None
+    return given, middle, family, None
+
+
+def _set_name_sub_attribute(
+    name: str,
+    value: str,
+    given: str,
+    middle: str | None,
+    family: str,
+) -> tuple[str, str | None, str, str | None, bool]:
+    if name == "givenName":
+        return value, middle, family, None, False
+    if name == "middleName":
+        return given, value, family, None, False
+    if name == "familyName":
+        return given, middle, value, None, False
+    return given, middle, family, value, True
+
+
+def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
+    given, middle, family, formatted = _read_name_state(target)
     if operation.op == "remove":
         _write_name_state(target, "", None, "", None)
         target.display_name = ""
         return
-    value = operation.value
     if operation.op != "add":
         given, middle, family, formatted = "", None, "", None
+    value = operation.value
+    supplied_name_part = "givenName" in value or "familyName" in value
     if "givenName" in value:
         given = str(value["givenName"])
     if "middleName" in value:
         middle = str(value["middleName"])
     if "familyName" in value:
         family = str(value["familyName"])
+    joined = _checked_joined_display_name(given, family, operation.path.raw) if supplied_name_part else bound_display_name(_join_name(given, family))
     if "formatted" in value:
         formatted = str(value["formatted"])
-        target.display_name = formatted
+        target.display_name = bound_display_name(formatted)
     else:
-        target.display_name = _join_name(given, family)
+        formatted = None
+        target.display_name = joined
     _write_name_state(target, given, middle, family, formatted)
 
 
@@ -692,8 +807,7 @@ def _current_emails(target: Any) -> list[dict[str, object]]:
 def _apply_emails(target: Any, operation: ParsedOperation) -> None:
     value_filter = operation.path.value_filter
     if value_filter is not None:
-        wanted = value_filter.value.lower()
-        remaining = [entry for entry in _current_emails(target) if str(entry["value"]).lower() != wanted]
+        remaining = [entry for entry in _current_emails(target) if not _entry_matches_filter(value_filter, entry)]
         target.scim_emails = normalize_emails(remaining) or None
         return
     if operation.op == "remove":

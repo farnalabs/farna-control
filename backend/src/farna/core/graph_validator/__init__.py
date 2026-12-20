@@ -35,6 +35,9 @@ from farna.connectors.base import (
 )
 from farna.connectors.rest import _DEFAULT_MAX_FANOUT_CARDINALITY, _DEFAULT_TIMEOUT
 from farna.core.graph_validator._types import (
+    _GRAPH_EDGE_FIELDS,
+    _GRAPH_NODE_FIELDS,
+    _GRAPH_TOP_LEVEL_FIELDS,
     ValidationIssue,
     ValidationResult,
     try_parse_uuid,
@@ -105,6 +108,17 @@ _DEFERRED_SCHEMA_KEYWORDS = frozenset({"$ref", "oneOf", "anyOf", "allOf", "not",
 # Maximum recursion depth for the field-level schema compatibility check.
 _SCHEMA_MAX_DEPTH = 20
 
+# FAR-3248: the runtime compiler rejects payload fields outside its canonical
+# graph contract (``graph_cache._reject_unknown_graph_fields``), but the
+# validator used to read only the fields it knew and ignore the rest. A graph
+# carrying a mistyped or stale field therefore passed validation and failed the
+# first run. These codes report that unsound direction so the validator now
+# agrees with the runtime. The field sets live in the shared graph types module
+# (``_types``), which the runtime compiler also reads, so the two cannot drift.
+GRAPH_UNKNOWN_TOP_LEVEL_FIELD = "GRAPH_UNKNOWN_TOP_LEVEL_FIELD"
+GRAPH_UNKNOWN_NODE_FIELD = "GRAPH_UNKNOWN_NODE_FIELD"
+GRAPH_UNKNOWN_EDGE_FIELD = "GRAPH_UNKNOWN_EDGE_FIELD"
+
 # Known-good E2B sandbox templates. "opencode" is the product default (has the
 # opencode CLI pre-installed); "modulo-opencode" is the managed cache-warmed
 # image built for Modulo's own pipelines.
@@ -114,10 +128,12 @@ _KNOWN_SANDBOX_TEMPLATES = frozenset({"opencode", "modulo-opencode"})
 # ``farna.core.retry_budget`` module — imported at the top of this file; a
 # second copy here would make a raised bound read every stored policy as
 # malformed and silently disable every ceiling).
-# "eval_failed" re-dispatches a guardrail-blocked run (final_status
-# "eval_failed" / error_code "eval.blocked"); the FAR-228 idempotency gate
-# (guard A) makes that re-dispatch safe for delivery nodes.
-_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "eval_failed"})
+# "check_failed" re-dispatches a guardrail-blocked run (final_status
+# "check_failed" / error_code "check.blocked"); the FAR-228 idempotency gate
+# (guard A) makes that re-dispatch safe for delivery nodes. "eval_failed" is
+# the legacy stored event spelling: 0386 is expand-only and does not rewrite
+# retry_policy.on, so stored policies stay valid read-both.
+_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "check_failed", "eval_failed"})
 
 # Run-level ``backoff_schedule`` bounds (FAR-525). Hosted in retry_compensation
 # (DB-free, the schedule constants' home) so the write-site validator and the
@@ -1826,7 +1842,7 @@ class GraphValidator:
         """Validate a live graph definition or an immutable snapshot.
 
         *guardrail_definitions*, when provided, is the pipeline's
-        ``eval_type='guardrail'`` ``Eval`` rows (the live storage since the
+        ``check_type='guardrail'`` ``Check`` rows (the live storage since the
         0254 cutover) — used for the
         per-node guardrail cap check (FAR-223 item 7). *pipeline_name*, when
         provided, lets the ``{{ model }}`` check consult the live model-class
@@ -1899,6 +1915,11 @@ class GraphValidator:
         await self._check_parameter_references(graph_json, session, result)
         self._check_guardrail_caps(guardrail_definitions or [], result)
         self._check_guardrail_correction_bindings(guardrail_definitions or [], result)
+
+        # FAR-3248: reject fields the runtime compiler rejects, so a graph that
+        # bypassed the API write path cannot pass validation and fail its first
+        # run. Runs last so every other check still reports on the same graph.
+        self._check_unknown_graph_fields(graph_json, result)
 
         return result
 
@@ -2019,6 +2040,12 @@ class GraphValidator:
         # Parameter schema / set validation.
         await self._check_parameter_references(snapshot.graph_json, session, result)
 
+        # FAR-3248: reject fields the runtime compiler rejects. Runs last (and
+        # after the earlier early-returns, each of which already rejects the
+        # graph) so a snapshot restored/imported with a stale field fails here
+        # instead of failing its first run.
+        self._check_unknown_graph_fields(snapshot.graph_json, result)
+
         return self._strip_warnings(result)
 
     def _strip_warnings(self, result: ValidationResult) -> ValidationResult:
@@ -2026,6 +2053,82 @@ class GraphValidator:
         out = ValidationResult()
         out.issues = [issue for issue in result.issues if issue.severity == "error"]
         return out
+
+    @staticmethod
+    def _check_unknown_graph_fields(graph_json: dict[str, Any], result: ValidationResult) -> None:
+        """Reject payload fields the runtime compiler rejects, mirroring it exactly.
+
+        Mirrors ``graph_cache._reject_unknown_graph_fields`` exactly, so a graph
+        the validator accepts is a graph the runtime will compile. Unknown fields
+        reach a snapshot by a route the API write model normalises: a restored
+        snapshot, a workflow import or a direct database write. The runtime
+        already fails such a graph closed at compile time; this surfaces the
+        same failure at validation time, with a specific issue code, instead of
+        letting it pass validation and fail the first run.
+
+        Underscore-prefixed keys are the engine's internal namespace (snapshot
+        materialisation stamps ``_resolved_model`` / ``_model_origin`` /
+        ``_resolved_parameters``; the composite expander stamps
+        ``_composite_parent_id`` and friends), so they are exempt on nodes and
+        edges exactly as ``_reject_unknown_graph_fields`` exempts them. The
+        top-level graph has no such namespace, matching the runtime.
+
+        The field sets come from the shared graph types module
+        (``farna.core.graph_validator._types``), which the runtime compiler
+        (``graph_cache``) also reads, so the validator and the compiler cannot
+        drift apart. They live there rather than in ``graph_cache`` because
+        importing ``graph_cache`` pulls in LangGraph, and the API layer must not
+        reach LangGraph transitively through this validator.
+        """
+        unknown_top = set(graph_json) - _GRAPH_TOP_LEVEL_FIELDS
+        if unknown_top:
+            result.error(
+                GRAPH_UNKNOWN_TOP_LEVEL_FIELD,
+                f"graph_json contains unknown fields: {sorted(unknown_top)}",
+            )
+        GraphValidator._check_unknown_entries(
+            graph_json,
+            result,
+            kind="node",
+            key="nodes",
+            allowed=_GRAPH_NODE_FIELDS,
+            code=GRAPH_UNKNOWN_NODE_FIELD,
+        )
+        GraphValidator._check_unknown_entries(
+            graph_json,
+            result,
+            kind="edge",
+            key="edges",
+            allowed=_GRAPH_EDGE_FIELDS,
+            code=GRAPH_UNKNOWN_EDGE_FIELD,
+        )
+
+    @staticmethod
+    def _check_unknown_entries(
+        graph_json: dict[str, Any],
+        result: ValidationResult,
+        *,
+        kind: str,
+        key: str,
+        allowed: frozenset[str],
+        code: str,
+    ) -> None:
+        """Report unknown fields on every node/edge dict in one graph level."""
+        entries = graph_json.get(key)
+        if not isinstance(entries, list):
+            return
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                continue
+            unknown = {name for name in entry if not name.startswith("_")} - allowed
+            if not unknown:
+                continue
+            identifier = entry.get("id", index)
+            result.error(
+                code,
+                f"graph_json {kind} {identifier!r} contains unknown fields: {sorted(unknown)}",
+                node_id=str(identifier) if kind == "node" else None,
+            )
 
     # ------------------------------------------------------------------
     # Topology
@@ -2197,16 +2300,16 @@ class GraphValidator:
         result: ValidationResult,
     ) -> None:
         """Validate JMESPath condition expressions on conditional edges
-        and eval-reference conditions on HITL gates.
+        and check-reference conditions on HITL gates.
 
         Each conditional edge must have a non-empty ``condition_expression``
         that compiles as valid JMESPath.
 
-        Each HITL gate with an ``eval_condition`` must have valid fields.
+        Each HITL gate with an ``check_condition`` must have valid fields.
         """
         for edge in edges:
             self._check_jmespath_conditional(edge, result)
-            self._check_hitl_eval_condition(edge, result)
+            self._check_hitl_check_condition(edge, result)
 
     @staticmethod
     def _check_jmespath_conditional(
@@ -2237,50 +2340,57 @@ class GraphValidator:
             )
 
     @staticmethod
-    def _check_hitl_eval_condition(
+    def _check_hitl_check_condition(
         edge: dict[str, Any],
         result: ValidationResult,
     ) -> None:
-        """Validate eval_condition on a HITL gate config, if present."""
+        """Validate check_condition on a HITL gate config, if present."""
         hitl_config = edge.get("hitl_review_config")
         if not isinstance(hitl_config, dict):
             return
-        eval_cond = hitl_config.get("eval_condition")
-        if not isinstance(eval_cond, dict):
+        # check-rename (Eval->Check): read-both for pre-rename edge JSON (14-day
+        # window). New key wins; fall back to legacy ``eval_condition``.
+        check_cond = hitl_config.get("check_condition")
+        if not isinstance(check_cond, dict):
+            check_cond = hitl_config.get("eval_condition")
+        if not isinstance(check_cond, dict):
             return
         source = edge.get("source")
         if source is None:
             source = edge.get("source_node_id")
         src = _string_or_default(source)
-        eval_name: str | None = eval_cond.get("eval_name")
-        if not eval_name or not eval_name.strip():
+        # check-rename: legacy inner ``eval_name`` fallback (14-day window).
+        check_name: str | None = check_cond.get("check_name")
+        if check_name is None:
+            check_name = check_cond.get("eval_name")
+        if not check_name or not check_name.strip():
             result.error(
-                "HITL_EVAL_CONDITION_MISSING_NAME",
-                f"Edge from '{src}': eval_condition requires a non-empty eval_name",
+                "HITL_CHECK_CONDITION_MISSING_NAME",
+                f"Edge from '{src}': check_condition requires a non-empty check_name",
                 node_id=src,
             )
             return
-        threshold = eval_cond.get("threshold")
+        threshold = check_cond.get("threshold")
         if not _is_valid_number(threshold):
             result.error(
-                "HITL_EVAL_CONDITION_INVALID_THRESHOLD",
-                f"Edge from '{src}': eval_condition.threshold must be a number",
+                "HITL_CHECK_CONDITION_INVALID_THRESHOLD",
+                f"Edge from '{src}': check_condition.threshold must be a number",
                 node_id=src,
             )
             return
         if not (0.0 <= threshold <= 1.0):
             result.error(
-                "HITL_EVAL_CONDITION_THRESHOLD_RANGE",
-                f"Edge from '{src}': eval_condition.threshold must be between 0.0 and 1.0 (got {threshold})",
+                "HITL_CHECK_CONDITION_THRESHOLD_RANGE",
+                f"Edge from '{src}': check_condition.threshold must be between 0.0 and 1.0 (got {threshold})",
                 node_id=src,
             )
             return
         valid_ops = {"lt", "gt", "lte", "gte", "eq", "neq"}
-        operator: str | None = eval_cond.get("operator")
+        operator: str | None = check_cond.get("operator")
         if operator not in valid_ops:
             result.error(
-                "HITL_EVAL_CONDITION_INVALID_OPERATOR",
-                f"Edge from '{src}': eval_condition.operator must be one of {valid_ops} (got {operator!r})",
+                "HITL_CHECK_CONDITION_INVALID_OPERATOR",
+                f"Edge from '{src}': check_condition.operator must be one of {valid_ops} (got {operator!r})",
                 node_id=src,
             )
 
@@ -3092,13 +3202,52 @@ class GraphValidator:
     # Model backend health
     # ------------------------------------------------------------------
 
-    async def _check_model_backends(
+    async def _check_model_backends(  # NOSONAR S3776 - frozen and live model-backend checks are one documented validation contract
         self,
         pins: list[dict[str, Any]],
         session: AsyncSession,
         result: ValidationResult,
     ) -> None:
         if not pins:
+            return
+
+        from farna.binding_snapshot import frozen_model_backends, get_run_binding_snapshot, snapshot_by_slot
+
+        active_snapshots = get_run_binding_snapshot()
+        if active_snapshots is not None:
+            model_slot = snapshot_by_slot(active_snapshots).get("model_endpoint")
+            frozen = frozen_model_backends(model_slot) if model_slot is not None else {}
+            raw_ids = [p.get("model_backend_id") for p in pins]
+            frozen_ids, _ = try_parse_uuids(raw_ids)
+            live_found: dict[uuid.UUID, ModelBackend] = {}
+            if frozen_ids:
+                rows = (await session.execute(select(ModelBackend).where(ModelBackend.id.in_(frozen_ids)))).scalars().all()
+                live_found = {r.id: r for r in rows}
+            for pin in pins:
+                pin_node_id: str | None = str(pin.get("node_id")) if pin.get("node_id") else None
+                bid_obj = try_parse_uuid(pin.get("model_backend_id"))
+                if bid_obj is None:
+                    continue
+                if model_slot is None or str(bid_obj) not in frozen:
+                    result.error("MODEL_BACKEND_NOT_FOUND", f"Model backend {bid_obj} not found", pin_node_id)
+                    continue
+                backend = live_found.get(bid_obj)
+                if backend is None:
+                    result.error("MODEL_BACKEND_NOT_FOUND", f"Model backend {bid_obj} not found", pin_node_id)
+                    continue
+                if backend.status != "active":
+                    result.error(
+                        "MODEL_BACKEND_INACTIVE",
+                        f"Model backend {bid_obj} ({backend.name!r}) has status {backend.status!r}",
+                        pin_node_id,
+                    )
+                    continue
+                if backend.last_health_check_error:
+                    result.error(
+                        "MODEL_BACKEND_UNHEALTHY",
+                        f"Model backend '{backend.name}' (id={bid_obj}) is unhealthy: {backend.last_health_check_error}",
+                        pin_node_id,
+                    )
             return
 
         raw_ids = [p.get("model_backend_id") for p in pins]
@@ -3140,7 +3289,7 @@ class GraphValidator:
     # Environment capabilities
     # ------------------------------------------------------------------
 
-    async def _check_environment_capabilities(
+    async def _check_environment_capabilities(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
         self,
         environment_profile_id: uuid.UUID | None,
         graph_json: dict[str, Any],
@@ -3153,6 +3302,51 @@ class GraphValidator:
         Skipped if no environment_profile_id is set on the snapshot.
         """
         if environment_profile_id is None:
+            return
+
+        from farna.binding_snapshot import frozen_environment_profile, get_run_binding_snapshot, snapshot_by_slot
+
+        active_snapshots = get_run_binding_snapshot()
+        if active_snapshots is not None:
+            environment_slot = snapshot_by_slot(active_snapshots).get("execution_environment")
+            frozen_profile = frozen_environment_profile(environment_slot) if environment_slot is not None else None
+            if frozen_profile is None:
+                result.error(
+                    "ENV_PROFILE_NOT_FOUND",
+                    f"EnvironmentProfile {environment_profile_id} not found",
+                )
+                return
+            frozen_profile_caps = set(frozen_profile.capabilities_json or [])
+            transport_cap = settings.get_settings().saq_run_timeout
+            if frozen_profile.max_node_seconds is not None:
+                max_node_seconds = int(frozen_profile.max_node_seconds)
+                if max_node_seconds > transport_cap:
+                    result.error(
+                        "ENV_PROFILE_WALL_CLOCK_EXCEEDS_RUN_CEILING",
+                        f"Environment profile {environment_profile_id} max_node_seconds={max_node_seconds} exceeds the run transport ceiling of {transport_cap}s",
+                    )
+                self._check_profile_wall_clock_capability(frozen_profile, graph_json, result, transport_cap=transport_cap)
+            agent_entries: dict[str, dict[str, Any]] = {}
+            raw_entries = environment_slot.binding_config.get("conformance_agents") if environment_slot is not None and isinstance(environment_slot.binding_config, dict) else None
+            if isinstance(raw_entries, list):
+                for entry in raw_entries:
+                    if isinstance(entry, dict) and entry.get("agent_id") is not None:
+                        agent_entries[str(entry.get("agent_id"))] = entry
+            for node in graph_json.get("nodes", []):
+                parsed = try_parse_uuid(node.get("agent_id"))
+                if parsed is None:
+                    continue
+                entry = agent_entries.get(str(parsed))
+                if entry is None or not entry.get("present", False):
+                    continue
+                required = [str(c) for c in (entry.get("required_environment_capabilities") or []) if isinstance(c, str)]
+                missing = [c for c in required if c not in frozen_profile_caps]
+                if missing:
+                    agent_name = str(entry.get("name") or parsed)
+                    result.error(
+                        "ENV_MISSING_CAPABILITIES",
+                        f"Agent '{agent_name}' requires capabilities {missing} not declared by EnvironmentProfile '{frozen_profile.name}'",
+                    )
             return
 
         profile = await session.get(EnvironmentProfile, environment_profile_id)
@@ -3189,7 +3383,7 @@ class GraphValidator:
 
     @staticmethod
     def _check_profile_wall_clock_capability(
-        profile: EnvironmentProfile,
+        profile: Any,
         graph_json: dict[str, Any],
         result: ValidationResult,
         *,
@@ -3401,7 +3595,7 @@ class GraphValidator:
 
         Checks:
         1. max_validation_retries must be 0-5.
-        2. Each eval definition must have a valid type.
+        2. Each check definition must have a valid type.
         3. Regex patterns must compile.
         4. JSON Schema configs must have 'schema' or valid 'schema_ref'.
         5. failure_behaviour must be valid.
@@ -3417,55 +3611,57 @@ class GraphValidator:
         valid_types = {"regex", "json_schema", "model_judge", "human_set"}
         valid_behaviours = {"retry", "block", "warn"}
 
-        eval_definitions: list[dict[str, Any]] = output_validation.get("eval_definitions", [])
-        if not isinstance(eval_definitions, list):
+        # check-rename (Eval->Check): read-both for pre-rename graph/snapshot JSON
+        # (14-day window). New key wins; fall back to the legacy ``eval_definitions``.
+        check_definitions: list[dict[str, Any]] = output_validation.get("check_definitions", output_validation.get("eval_definitions", []))
+        if not isinstance(check_definitions, list):
             return
-        for i, eval_def in enumerate(eval_definitions):
-            eval_id = eval_def.get("id", f"#{i}")
-            eval_name = eval_def.get("name", eval_id)
+        for i, check_def in enumerate(check_definitions):
+            check_id = check_def.get("id", f"#{i}")
+            check_name = check_def.get("name", check_id)
 
-            eval_type = eval_def.get("type")
-            if eval_type not in valid_types:
+            check_type = check_def.get("type")
+            if check_type not in valid_types:
                 result.error(
                     "COMPOSITE_VALIDATION_INVALID_TYPE",
-                    f"Node '{node_id}', eval '{eval_name}': type must be one of {valid_types} (got {eval_type!r})",
+                    f"Node '{node_id}', check '{check_name}': type must be one of {valid_types} (got {check_type!r})",
                     node_id=node_id,
                 )
 
-            behaviour = eval_def.get("failure_behaviour", "retry")
+            behaviour = check_def.get("failure_behaviour", "retry")
             if behaviour not in valid_behaviours:
                 result.error(
                     "COMPOSITE_VALIDATION_INVALID_BEHAVIOUR",
-                    f"Node '{node_id}', eval '{eval_name}': failure_behaviour must be one of {valid_behaviours} (got {behaviour!r})",
+                    f"Node '{node_id}', check '{check_name}': failure_behaviour must be one of {valid_behaviours} (got {behaviour!r})",
                     node_id=node_id,
                 )
 
-            config: dict[str, Any] = eval_def.get("config", {})
+            config: dict[str, Any] = check_def.get("config", {})
 
-            if eval_type == "regex":
-                self._check_regex_eval(node_id, eval_name, config, result)
+            if check_type == "regex":
+                self._check_regex_check(node_id, check_name, config, result)
 
-            elif eval_type == "json_schema":
-                self._check_json_schema_eval(node_id, eval_name, config, result)
+            elif check_type == "json_schema":
+                self._check_json_schema_check(node_id, check_name, config, result)
 
-    def _check_regex_eval(
+    def _check_regex_check(
         self,
         node_id: str,
-        eval_name: str,
+        check_name: str,
         config: dict[str, Any],
         result: ValidationResult,
     ) -> None:
         if not config.get("field"):
             result.error(
                 "COMPOSITE_VALIDATION_REGEX_NO_FIELD",
-                f"Node '{node_id}', eval '{eval_name}': regex eval missing 'field' in config",
+                f"Node '{node_id}', check '{check_name}': regex check missing 'field' in config",
                 node_id=node_id,
             )
         pattern = config.get("pattern")
         if pattern is None or (isinstance(pattern, str) and not pattern):
             result.error(
                 "COMPOSITE_VALIDATION_REGEX_NO_PATTERN",
-                f"Node '{node_id}', eval '{eval_name}': regex eval missing 'pattern' in config",
+                f"Node '{node_id}', check '{check_name}': regex check missing 'pattern' in config",
                 node_id=node_id,
             )
         elif isinstance(pattern, str):
@@ -3474,27 +3670,27 @@ class GraphValidator:
             except re.error as exc:
                 result.error(
                     "COMPOSITE_VALIDATION_REGEX_INVALID",
-                    f"Node '{node_id}', eval '{eval_name}': regex pattern '{pattern}' failed to compile: {exc}",
+                    f"Node '{node_id}', check '{check_name}': regex pattern '{pattern}' failed to compile: {exc}",
                     node_id=node_id,
                 )
         else:
             result.error(
                 "COMPOSITE_VALIDATION_REGEX_INVALID_TYPE",
-                f"Node '{node_id}', eval '{eval_name}': regex pattern must be a string, got {type(pattern).__name__}",
+                f"Node '{node_id}', check '{check_name}': regex pattern must be a string, got {type(pattern).__name__}",
                 node_id=node_id,
             )
 
-    def _check_json_schema_eval(
+    def _check_json_schema_check(
         self,
         node_id: str,
-        eval_name: str,
+        check_name: str,
         config: dict[str, Any],
         result: ValidationResult,
     ) -> None:
         if not config.get("schema") and not config.get("schema_ref"):
             result.error(
                 "COMPOSITE_VALIDATION_SCHEMA_MISSING",
-                f"Node '{node_id}', eval '{eval_name}': json_schema eval requires 'schema' or 'schema_ref' in config",
+                f"Node '{node_id}', check '{check_name}': json_schema check requires 'schema' or 'schema_ref' in config",
                 node_id=node_id,
             )
 
@@ -3817,7 +4013,7 @@ class GraphValidator:
     def check_retry_policy(policy: Any, result: ValidationResult) -> None:
         """Validate a pipeline's ``retry_policy``, emitting an ERROR when malformed.
 
-        Valid shape: ``{"on": ["stall"|"timeout"|"failure"|"eval_failed"],
+        Valid shape: ``{"on": ["stall"|"timeout"|"failure"|"check_failed"],
         "max_retries": 0-<the shared bound>}`` (``on`` may be absent or
         explicitly ``null``).
         ``None``/``{}`` (no policy) passes. A malformed policy would silently
@@ -3841,7 +4037,7 @@ class GraphValidator:
         if not isinstance(policy, dict):
             result.error(
                 "RETRY_POLICY_MALFORMED",
-                f"retry_policy must be an object like {{'on': ['stall','timeout','failure','eval_failed'], 'max_retries': 0-{RETRY_POLICY_MAX_RETRIES}}}",
+                f"retry_policy must be an object like {{'on': ['stall','timeout','failure','check_failed'], 'max_retries': 0-{RETRY_POLICY_MAX_RETRIES}}}",
             )
             return
         events = policy.get("on")
@@ -3853,14 +4049,14 @@ class GraphValidator:
         elif not isinstance(events, list) or any(not isinstance(e, str) for e in events):
             result.error(
                 "RETRY_POLICY_MALFORMED",
-                "retry_policy 'on' must be a list of strings from ['stall','timeout','failure','eval_failed']",
+                "retry_policy 'on' must be a list of strings from ['stall','timeout','failure','check_failed']",
             )
         else:
             unknown = set(events) - _RETRY_POLICY_EVENTS
             if unknown:
                 result.error(
                     "RETRY_POLICY_MALFORMED",
-                    f"retry_policy 'on' contains unknown values {sorted(unknown)}; allowed values are ['stall','timeout','failure','eval_failed']",
+                    f"retry_policy 'on' contains unknown values {sorted(unknown)}; allowed values are ['stall','timeout','failure','check_failed']",
                 )
         max_retries = policy.get("max_retries", 0)
         if not _is_valid_retry_budget(max_retries):

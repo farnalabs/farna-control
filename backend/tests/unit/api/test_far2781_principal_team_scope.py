@@ -122,7 +122,7 @@ class TestPipelineCreatePrincipalScope:
         client = pipeline_create_client(_TEAM_A)
         with (
             patch("farna.api.team_scope.team_membership_exists", new=AsyncMock(return_value=True)),
-            patch("farna.api.routes.pipelines.create_pipeline", new=AsyncMock()) as create_pipeline,
+            patch("farna.api.routes.pipelines.create_pipeline_idempotent", new=AsyncMock()) as create_pipeline,
         ):
             resp = client.post("/api/v1/pipelines", json=_CREATE_BODY)
         assert resp.status_code == 403
@@ -134,7 +134,7 @@ class TestPipelineCreatePrincipalScope:
         client = pipeline_create_client(_TEAM_A, org_role="admin")
         with (
             patch("farna.api.team_scope.team_membership_exists", new=AsyncMock(return_value=True)),
-            patch("farna.api.routes.pipelines.create_pipeline", new=AsyncMock()) as create_pipeline,
+            patch("farna.api.routes.pipelines.create_pipeline_idempotent", new=AsyncMock()) as create_pipeline,
         ):
             resp = client.post("/api/v1/pipelines", json=_CREATE_BODY)
         assert resp.status_code == 403
@@ -149,8 +149,8 @@ class TestPipelineCreatePrincipalScope:
             patch("farna.api.team_scope.team_membership_exists", new=AsyncMock(return_value=False)),
             patch("farna.api.routes.pipelines._pipeline_response", new=MagicMock(return_value=MagicMock())),
             patch(
-                "farna.api.routes.pipelines.create_pipeline",
-                new=AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
+                "farna.api.routes.pipelines.create_pipeline_idempotent",
+                new=AsyncMock(return_value=(MagicMock(id=uuid.uuid4()), False)),
             ) as create_pipeline,
         ):
             client.post("/api/v1/pipelines", json=body)

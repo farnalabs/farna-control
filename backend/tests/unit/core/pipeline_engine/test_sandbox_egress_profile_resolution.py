@@ -132,7 +132,7 @@ class TestProfileNetworkPolicyEgressResolution:
                 new=AsyncMock(return_value=_e2b_route(profile)),
             ),
             patch(
-                "farna.core.pipeline_engine.node_runner.get_conformance_ctx",
+                "farna.core.pipeline_engine.sandbox_agent.entrypoint.get_conformance_ctx",
                 return_value=None,
             ),
         ):
@@ -156,7 +156,7 @@ class TestProfileNetworkPolicyEgressResolution:
                 new=AsyncMock(return_value=_e2b_route(profile)),
             ),
             patch(
-                "farna.core.pipeline_engine.node_runner.get_conformance_ctx",
+                "farna.core.pipeline_engine.sandbox_agent.entrypoint.get_conformance_ctx",
                 return_value=None,
             ),
         ):
@@ -180,7 +180,7 @@ class TestProfileNetworkPolicyEgressResolution:
                 new=AsyncMock(return_value=_e2b_route(profile)),
             ),
             patch(
-                "farna.core.pipeline_engine.node_runner.get_conformance_ctx",
+                "farna.core.pipeline_engine.sandbox_agent.entrypoint.get_conformance_ctx",
                 return_value=None,
             ),
         ):
@@ -202,7 +202,7 @@ class TestProfileNetworkPolicyEgressResolution:
                 new=AsyncMock(return_value=_none_route()),
             ),
             patch(
-                "farna.core.pipeline_engine.node_runner.get_conformance_ctx",
+                "farna.core.pipeline_engine.sandbox_agent.entrypoint.get_conformance_ctx",
                 return_value=None,
             ),
         ):
@@ -230,7 +230,7 @@ class TestProfileNetworkPolicyEgressResolution:
                 new=AsyncMock(return_value=_e2b_route(profile)),
             ),
             patch(
-                "farna.core.pipeline_engine.node_runner.get_conformance_ctx",
+                "farna.core.pipeline_engine.sandbox_agent.entrypoint.get_conformance_ctx",
                 return_value=None,
             ),
             pytest.raises(SandboxTierRefusedError, match="egress refused"),

@@ -220,7 +220,7 @@ async def test_retryable_infra_failure_raises_sandbox_node_failed():
 async def test_marker_carries_attempt_key():
     """The structured dispatch marker (D5) carries the per-node, per-claim-attempt
     idempotency key ``run:{run_id}:node:{node_id}:{claim_count}``, and the same
-    key is exposed on the node output/artifacts for evals/audit."""
+    key is exposed on the node output/artifacts for checks/audit."""
     events: list[str] = []
     session = _MarkerSession(events)
     fn = make_sandbox_agent_fn(_base_node_def(), session_factory=_make_factory(session))

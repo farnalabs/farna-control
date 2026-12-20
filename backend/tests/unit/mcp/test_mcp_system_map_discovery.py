@@ -307,14 +307,14 @@ async def test_empty_name_is_a_validation_error() -> None:
 @pytest.mark.asyncio
 async def test_ai_options_are_forwarded_and_serialized() -> None:
     backend_id = uuid.uuid4()
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     rest_handler = AsyncMock(
         return_value=SimpleNamespace(
             model_dump=MagicMock(
                 return_value={
                     "ai_assisted": True,
                     "provenance": {"selected_backend_id": str(backend_id)},
-                    "eval_gate_verdict": "pass",
+                    "check_gate_verdict": "pass",
                     "published": False,
                 }
             )
@@ -327,14 +327,14 @@ async def test_ai_options_are_forwarded_and_serialized() -> None:
         patch("farna.api.routes.system_maps.discover_system_map", new=rest_handler),
         _patch_discovery_session(session),
     ):
-        result = await discover_system_map(model_backend_id=backend_id, eval_definition_id=eval_id)
+        result = await discover_system_map(model_backend_id=backend_id, check_definition_id=check_id)
 
     assert result["ai_assisted"] is True
     assert result["provenance"]["selected_backend_id"] == str(backend_id)
-    assert result["eval_gate_verdict"] == "pass"
+    assert result["check_gate_verdict"] == "pass"
     call_request = rest_handler.await_args.kwargs["request"]
     assert call_request.model_backend_id == backend_id
-    assert call_request.eval_definition_id == eval_id
+    assert call_request.check_definition_id == check_id
 
 
 @pytest.mark.asyncio
@@ -582,8 +582,8 @@ def test_http_error_payload_maps_statuses_directly(
             "Selected model backend is not active and authorised for this organisation",
             {},
         ),
-        ("eval_definition_unauthorised", 403, "Eval gate is not authorised for this caller", {}),
-        ("eval_gate_failed", 422, "AI-assisted discovery did not pass its evaluation gate", {"verdict": "fail"}),
+        ("check_definition_unauthorised", 403, "Check gate is not authorised for this caller", {}),
+        ("check_gate_failed", 422, "AI-assisted discovery did not pass its evaluation gate", {"verdict": "fail"}),
     ],
 )
 def test_ai_discovery_errors_preserve_safe_structured_codes(

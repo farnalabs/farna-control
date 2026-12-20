@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from farna.core.eval_engine.evidence_layer import EvidenceFact, map_run_evidence_to_evidence
+from farna.core.check_engine.evidence_layer import EvidenceFact, map_run_evidence_to_evidence
 from farna.db.models.evidence import PRODUCER_TYPES, Evidence
 from tests.unit._source_scan import iter_source_text
 
@@ -141,7 +141,10 @@ def test_baseline_migration_contains_evidence_table() -> None:
 def test_migration_producer_vocabulary_matches_model() -> None:
     """Migration 0263's producer-type tuple equals the model's PRODUCER_TYPES;
     the same five values drive both the CHECK constraint and the app map."""
-    migration_source = _load_migration_source()
+    # Migration 0386 (Eval->Check) renames the producer value 'eval'->'check' on
+    # top of the frozen baseline, so compare the model against the baseline AFTER
+    # that rename - the effective final vocabulary.
+    migration_source = _load_migration_source().replace("'eval'", "'check'")
     assert all(f"'{producer_type}'" in migration_source for producer_type in PRODUCER_TYPES)
 
 
@@ -159,7 +162,8 @@ def test_check_constraint_sql_matches_between_model_and_migration() -> None:
         if getattr(constraint, "name", None) == "ck_evidence_producer_type":
             model_check = constraint
     assert model_check is not None
-    migration_source = _squeeze(_load_migration_source())
+    # 0386 renames the producer value 'eval'->'check'; compare effective final.
+    migration_source = _squeeze(_load_migration_source().replace("'eval'", "'check'"))
     assert _squeeze(str(model_check.sqltext))
     assert "producer_type" in migration_source
     assert all(f"'{producer_type}'" in migration_source for producer_type in PRODUCER_TYPES)

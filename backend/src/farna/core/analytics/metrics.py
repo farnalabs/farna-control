@@ -8,7 +8,7 @@ facts path.
 
 Facts-denominator reference (ADR 020 Decision 1 / PRD §8.32.4): ``run_daily_facts``
 stores one row per TERMINAL run, so the facts count = every run whose status is
-in ``TERMINAL_STATUSES`` (``{"complete", "failed", "cancelled", "eval_failed",
+in ``TERMINAL_STATUSES`` (``{"complete", "failed", "cancelled", "check_failed",
 "stalled"}``, defined in ``farna.db.models.run`` — the same set the 90-day
 run purge and the facts backfill/reconcile use). This is distinct from the
 cost ledger (terminal runs with ``total_cost_usd > 0``) and the dashboard

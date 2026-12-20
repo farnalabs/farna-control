@@ -1080,6 +1080,66 @@ class TestScimExternalIdCrud:
             )
         assert membership.scim_external_id == "idp-updated"
 
+    async def test_revive_tombstoned_user_updates_identity_and_preserves_role(self, mock_session: AsyncMock) -> None:
+        account = _make_account(email="old@example.com", display_name="Old Name", password_hash="old-hash")
+        membership = _make_membership(role="operator", deactivated_at=object(), scim_external_id="idp-revive")
+        with patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)):
+            from farna.db.crud.scim import scim_revive_user
+
+            result = await scim_revive_user(
+                mock_session,
+                account,
+                org_id=_ORG_ID,
+                email="new@example.com",
+                display_name="New Name",
+                active=True,
+                external_id="idp-revive",
+            )
+        assert result is account
+        assert account.email == "new@example.com"
+        assert account.display_name == "New Name"
+        assert account.password_hash is None
+        assert account.active is True
+        assert membership.deactivated_at is None
+        assert membership.role == "operator"
+        assert membership.scim_external_id == "idp-revive"
+        mock_session.flush.assert_awaited_once()
+        mock_session.refresh.assert_awaited_once_with(account)
+
+    async def test_revive_inactive_user_keeps_membership_tombstoned(self, mock_session: AsyncMock) -> None:
+        account = _make_account()
+        membership = _make_membership(deactivated_at=object(), scim_external_id="idp-revive")
+        with patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)):
+            from farna.db.crud.scim import scim_revive_user
+
+            await scim_revive_user(
+                mock_session,
+                account,
+                org_id=_ORG_ID,
+                email="new@example.com",
+                display_name="New Name",
+                active=False,
+                external_id="idp-revive",
+            )
+        assert membership.deactivated_at is not None
+
+    async def test_revive_without_membership_fails_loud(self, mock_session: AsyncMock) -> None:
+        from farna.db.crud.scim import scim_revive_user
+
+        account = _make_account()
+        with (
+            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=None)),
+            pytest.raises(ValueError, match="has no membership"),
+        ):
+            await scim_revive_user(
+                mock_session,
+                account,
+                org_id=_ORG_ID,
+                email="new@example.com",
+                display_name="New Name",
+                external_id="idp-revive",
+            )
+
     async def test_get_user_by_external_id_returns_matching_account(self, mock_session: AsyncMock) -> None:
         account = _make_account()
         result = MagicMock()

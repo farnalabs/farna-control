@@ -565,6 +565,33 @@ def test_graph_node_validator_matrix() -> None:
     )
 
 
+def test_graph_node_sandbox_context_file_keys_reject_traversal_and_unsafe_paths() -> None:
+    from farna.api.routes.pipelines import PipelineGraphNode
+
+    base = {
+        "id": str(uuid.uuid4()),
+        "position": {"x": 0.0, "y": 0.0},
+        "node_type": "sandbox_agent",
+        "template_id": "opencode",
+        "agent_prompt": "Analyse the repo",
+        "agent_commands": ["run analysis"],
+    }
+    for bad_path in (
+        "/home/user/../escape.txt",
+        "/home/user/a/../b",
+        "/home/user/./x",
+        "//etc/passwd",
+        "/home/user\\evil",
+        "/home/user//x",
+        "/",
+    ):
+        with pytest.raises(ValidationError) as excinfo:
+            PipelineGraphNode.model_validate({**base, "context_files": {bad_path: "content"}})
+        assert "context_files" in str(excinfo.value)
+    node = PipelineGraphNode.model_validate({**base, "context_files": {"/home/user/.config/x": "content"}})
+    assert list(node.context_files or {}) == ["/home/user/.config/x"]
+
+
 def test_graph_node_sandbox_command_exclusivity_and_missing_template() -> None:
     from farna.api.routes.pipelines import PipelineGraphNode
 
@@ -1485,7 +1512,7 @@ _REPORT = {
     "summary": {"pass_rate": 0.9},
     "week_over_week": {"delta": 0.1},
     "trend": [{"week": "1", "pass_rate": 0.9}],
-    "eval_breakdown": {"by_eval": {}},
+    "check_breakdown": {"by_check": {}},
 }
 
 

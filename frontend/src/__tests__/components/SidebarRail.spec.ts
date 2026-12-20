@@ -272,6 +272,29 @@ describe('SidebarRail touch targets', () => {
     })
   })
 
+  describe('Features entry point', () => {
+    it('renders the rail Features link with a distinct test id', () => {
+      const wrapper = mountRail()
+      const link = wrapper.get('[data-testid="sidebar-rail-features-link"]')
+      expect(link.attributes('href')).toBe('/settings/features')
+      expect(link.attributes('aria-label')).toBe('Features')
+      expect(wrapper.find('[data-testid="sidebar-full-features-link"]').exists()).toBe(false)
+    })
+
+    it('keeps the rail Features link at least 24px in both sizes', () => {
+      const def = mountRail().get('[data-testid="sidebar-rail-features-link"]')
+      expect(def.classes()).toContain('min-h-6')
+      expect(def.classes()).toContain('min-w-6')
+      expect(def.classes()).toContain('h-10')
+      expect(def.classes()).toContain('w-10')
+      const touch = mountRail('touch').get('[data-testid="sidebar-rail-features-link"]')
+      expect(touch.classes()).toContain('min-h-6')
+      expect(touch.classes()).toContain('min-w-6')
+      expect(touch.classes()).toContain('h-11')
+      expect(touch.classes()).toContain('w-11')
+    })
+  })
+
   describe('AppSidebar wiring', () => {
     it('passes touch sizing to the rail on the MOBILE rail path (flag ON)', async () => {
       const wrapper = mountSidebar({})

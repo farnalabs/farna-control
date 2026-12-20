@@ -108,15 +108,18 @@ async def _seed_pipeline(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uui
     ``runs_route_client`` fixture for the burst). This column is set
     generously only so no unrelated admission path trips during the burst.
     """
+    from tests.helpers.run_binding import insert_local_profile
+
     pipeline_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=user_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')"
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)"
             ),
             {
                 "id": str(pipeline_id),
@@ -124,6 +127,7 @@ async def _seed_pipeline(db_engine: AsyncEngine, org_id: uuid.UUID, user_id: uui
                 "name": f"far1641-{pipeline_id.hex[:8]}",
                 "uid": str(user_id),
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
             },
         )
     return pipeline_id
@@ -133,7 +137,7 @@ async def _cleanup(db_engine: AsyncEngine, pipeline_id: uuid.UUID) -> None:
     """Remove the burst's rows (the DB is ephemeral, but keep it tidy).
 
     Runs reference the pipeline and its snapshots; dependent rows (node outputs,
-    evidence, eval results, ...) cascade or null-out, so deleting the runs first
+    evidence, check results, ...) cascade or null-out, so deleting the runs first
     is sufficient before the snapshot/pipeline parents go.
     """
     async with db_engine.connect() as conn, conn.begin():

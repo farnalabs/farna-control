@@ -10,9 +10,9 @@ permission's required level, so operator and runner each also hold the whole
 viewer floor of reads: audit.list, dashboard.*, analytics.query, ...):
   operator — everything runner can do, plus the management bundle: pipeline,
              connector, secret, model-backend and agent create/update/delete,
-             trigger create/update/delete, library.write, eval.run and the HITL
+             trigger create/update/delete, library.write, check.run and the HITL
              decisions (approve/reject/deliver_manual).
-  runner   — the viewer floor, plus run trigger/list/cancel/evals,
+  runner   — the viewer floor, plus run trigger/list/cancel/checks,
              api_key.create/update/revoke, hitl.claim/list and library.copy.
 
 The registry in ``farna.auth.permissions`` (``PERMISSIONS``) is the source of
@@ -40,7 +40,15 @@ from typing import Any, cast
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.auth.permissions import parse_grants, serialize_grants
+from farna.auth.permissions import (
+    API_KEY_MANAGE_ANY_PERMISSION,
+    PermissionDenied,
+    assert_org_role,
+    parse_grants,
+    resolve_required,
+    serialize_grants,
+)
+from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
 from farna.core.feature_flags import get_registry
 from farna.db.models.account import KIND_SERVICE, Account
 from farna.db.models.api_key import OrgApiKey
@@ -66,6 +74,10 @@ class ApiKeyGrantsUnavailableError(Exception):
 
 class ApiKeyScopeError(ValueError):
     """Raised when a mint or update payload carries an invalid key scope."""
+
+
+class ApiKeyOwnerAuthorizationError(PermissionError):
+    """Raised when a user-scoped key is managed by a non-owner non-admin."""
 
 
 class ApiKeyTtlError(ValueError):
@@ -301,7 +313,7 @@ async def mint_run_api_key(
 
     FAR-296 Phase 3b: the key gives the script a restricted identity to call
     the Modulo API. Runner is the tightest role that can trigger/list runs; it
-    also grants run.cancel, run.evals, api_key.create/update/revoke,
+    also grants run.cancel, run.checks, api_key.create/update/revoke,
     hitl.claim/list, and library.copy — NOT pipeline/connector/secret access,
     and NOT the admin-only housekeeping surface. Escalation risk from a leaked
     key (e.g. minting further runner-scope keys) is mitigated by the short TTL
@@ -570,10 +582,53 @@ async def validate_api_key(
     raise ApiKeyInvalidError
 
 
+def enforce_api_key_owner_authorization(
+    key: OrgApiKey,
+    *,
+    actor_account_id: uuid.UUID | None,
+    actor_role: str | None,
+) -> None:
+    """Allow user-key lifecycle changes only to the owner or an admin override.
+
+    Org-scoped and service-owned keys retain their existing management semantics.
+    The guard is intentionally pure and runs after the key lookup but before any
+    mutation, so callers can share it across REST and MCP lifecycle operations
+    without changing the established service-account path.
+
+    The admin override is the dedicated ``api_key.manage_any`` permission key
+    (O-03), resolved through the central org-role comparator and never lifted by
+    the authz kill switch: a general role does not imply it, and an unknown or
+    absent actor role fails closed. User-scoped authorization requires complete
+    actor context: a present ``actor_account_id`` and a known ``actor_role``.
+    Absent or partial context never authorizes a user-scoped key, and only an
+    explicit ``actor_account_id`` can match the key owner.
+    """
+    key_scope = getattr(key, "scope", None)
+    if key_scope != KEY_SCOPE_USER:
+        return
+    normalized_role = actor_role.strip().lower() if actor_role else ""
+    if actor_account_id is None or normalized_role not in ORG_ROLE_HIERARCHY:
+        raise ApiKeyOwnerAuthorizationError("Only the user-scoped API key owner or an admin can manage this key")
+    if key.account_id == actor_account_id:
+        return
+    try:
+        assert_org_role(
+            normalized_role,
+            resolve_required(API_KEY_MANAGE_ANY_PERMISSION),
+            API_KEY_MANAGE_ANY_PERMISSION,
+            kill_switch_eligible=False,
+        )
+    except PermissionDenied:
+        raise ApiKeyOwnerAuthorizationError("Only the user-scoped API key owner or an admin can manage this key") from None
+
+
 async def revoke_api_key(
     session: AsyncSession,
     key_id: uuid.UUID,
     org_id: uuid.UUID,
+    *,
+    actor_account_id: uuid.UUID | None = None,
+    actor_role: str | None = None,
 ) -> OrgApiKey | None:
     """Revoke an API key. Returns the revoked key ROW, or None if not found.
 
@@ -583,6 +638,9 @@ async def revoke_api_key(
     for the first to commit, re-reads the row with ``revoked_at`` already set
     (the ``revoked_at IS NULL`` filter excludes it) and returns None instead
     of racing on the same row.
+
+    Always enforces the user-scoped owner/admin guard: callers must supply the
+    authenticated actor context, and absent or incomplete context fails closed.
     """
     result = await session.execute(
         select(OrgApiKey)
@@ -597,6 +655,11 @@ async def revoke_api_key(
     if key is None:
         _log.info("api_key.revoke_not_found", extra={"key_id": str(key_id), "org_id": str(org_id)})
         return None
+    enforce_api_key_owner_authorization(
+        key,
+        actor_account_id=actor_account_id,
+        actor_role=actor_role,
+    )
     key.revoked_at = datetime.now(UTC)
     await session.flush()
     _log.info("api_key.revoked", extra={"key_id": str(key.id)})
@@ -703,6 +766,8 @@ async def update_api_key(
     key_id: uuid.UUID,
     org_id: uuid.UUID,
     *,
+    actor_account_id: uuid.UUID | None = None,
+    actor_role: str | None = None,
     name: str | None = None,
     role: str | None = None,
     team_id: uuid.UUID | object | None = _UNSET,
@@ -722,6 +787,9 @@ async def update_api_key(
     FAR-1478 / ADR 058: setting ``expires_at`` on a SERVICE-owned key is held
     to the same 365-day ceiling as mint (``ApiKeyTtlError``); the cap reads
     the key owner's ``Account.kind``, never the caller's.
+
+    Always enforces the user-scoped owner/admin guard: callers must supply the
+    authenticated actor context, and absent or incomplete context fails closed.
     """
     stmt = select(OrgApiKey).where(
         OrgApiKey.id == key_id,
@@ -733,9 +801,14 @@ async def update_api_key(
     if key is None:
         _log.info("api_key.update_not_found", extra={"key_id": str(key_id), "org_id": str(org_id)})
         return None
+    enforce_api_key_owner_authorization(
+        key,
+        actor_account_id=actor_account_id,
+        actor_role=actor_role,
+    )
     if expires_at is not None:
         # FAR-1478 / ADR 058: the 365-day service ceiling applies to EXTENSION
-        # as well as mint — otherwise any runner/operator (api_key.revoke
+        # as well as mint — otherwise any runner/operator (api_key.update
         # floor) could extend a service-owned key arbitrarily via PUT. The cap
         # reads the key OWNER's kind, not the caller's, and runs BEFORE any
         # mutation so a refusal leaves the key completely untouched.

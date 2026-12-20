@@ -14,6 +14,8 @@
 #   /opt/farna-control/versions/<version>/   the verified bundle, unmodified
 #                                            apart from precompiled bytecode
 #   /opt/farna-control/current               symlink -> versions/<version>
+#   /opt/farna-control/mxc/                  verified MXC executor tree (resolver path:
+#                                            <install_root>/mxc/lxc-exec)
 #   /usr/bin/farna-control                   wrapper -> current/launcher
 #
 # The versioned tree sits under versions/ (as in install.sh) rather than
@@ -94,11 +96,14 @@ BUNDLE="${entries[0]}"
 
 [[ "$(cat -- "${BUNDLE}/VERSION")" = "bundle-v${VERSION}" ]] || \
   die "bundle VERSION '$(cat -- "${BUNDLE}/VERSION")' does not match bundle-v${VERSION}"
-for required in launcher SHA256SUMS runtime/bin/python3 pg/bin/postgres redis/redis-server backend/src frontend-dist/index.html; do
+for required in launcher SHA256SUMS runtime/bin/python3 pg/bin/postgres redis/redis-server backend/src frontend-dist/index.html mxc/lxc-exec mxc/LICENSE mxc/SHA256SUMS; do
   [[ -e "${BUNDLE}/${required}" ]] || die "malformed bundle: ${required} is missing"
 done
+[[ -x "${BUNDLE}/mxc/lxc-exec" ]] || die "malformed bundle: the MXC executor mxc/lxc-exec is not executable"
 info "verifying the bundle's internal SHA256SUMS"
 (cd -- "${BUNDLE}" && sha256sum --check --strict --quiet SHA256SUMS) || die "bundle internal SHA256SUMS verification FAILED"
+info "verifying the MXC executor tree's SHA256SUMS"
+(cd -- "${BUNDLE}/mxc" && sha256sum --check --strict --quiet SHA256SUMS) || die "MXC executor SHA256SUMS verification FAILED"
 
 # --- stage the package tree -------------------------------------------------
 
@@ -108,6 +113,13 @@ mkdir -p -- "${PKGROOT}${INSTALL_PREFIX}/versions" "${PKGROOT}/usr/bin" "${PKGRO
   "${PKGROOT}/usr/share/doc/${PACKAGE}" "${PKGROOT}/usr/share/man/man1" "${PKGROOT}/usr/share/lintian/overrides"
 mv -- "${BUNDLE}" "${VERSIONED}"
 ln -s "versions/${VERSION}" "${PKGROOT}${INSTALL_PREFIX}/current"
+# Publish the verified MXC executor tree at the resolver's install-root path
+# (<install_root>/mxc/lxc-exec), mirroring scripts/install.sh.
+mkdir -p -- "${PKGROOT}${INSTALL_PREFIX}/mxc"
+cp -a -- "${VERSIONED}/mxc/." "${PKGROOT}${INSTALL_PREFIX}/mxc/"
+[[ -x "${PKGROOT}${INSTALL_PREFIX}/mxc/lxc-exec" ]] || die "staged MXC executor is missing or not executable"
+[[ -s "${PKGROOT}${INSTALL_PREFIX}/mxc/LICENSE" ]] || die "staged MXC licence is missing or empty"
+(cd -- "${PKGROOT}${INSTALL_PREFIX}/mxc" && sha256sum --check --strict --quiet SHA256SUMS) || die "staged MXC executor tree failed SHA256SUMS verification"
 
 # Precompile bytecode at build time. Every user runs from a root-owned,
 # read-only tree, so Python can never cache bytecode there at runtime: without
@@ -175,11 +187,12 @@ chmod 0755 "${PKGROOT}${WRAPPER_PATH}"
 # shipped file references.
 
 list_elf_files() {
-  # list_elf_files <dir> — NUL-separated regular files starting with the ELF
+  # list_elf_files <dir>... — NUL-separated regular files starting with the ELF
   # magic. One bundled-Python pass instead of a process per file: the bundle
   # holds tens of thousands of source/data files and a few hundred ELFs.
-  local dir="$1"
-  "${VERSIONED}/runtime/bin/python3" -I -c '
+  local dir
+  for dir in "$@"; do
+    "${VERSIONED}/runtime/bin/python3" -I -c '
 import os, sys
 ELF_MAGIC = bytes([0x7F, 0x45, 0x4C, 0x46])
 for root, _dirs, files in os.walk(sys.argv[1]):
@@ -195,6 +208,7 @@ for root, _dirs, files in os.walk(sys.argv[1]):
         except OSError:
             pass
 ' "${dir}"
+  done
 }
 
 info "computing runtime dependencies from shipped ELF files"
@@ -202,9 +216,14 @@ declare -A bundled_sonames=()
 declare -A needed_sonames=()
 glibc_floor="2.17"
 elf_count=0
+# Scan BOTH the versioned bundle tree AND the published
+# <install_root>/mxc/ tree the resolver reads (/opt/farna-control/mxc): the
+# MXC executor and its companion libraries are shipped ELF files too, so their
+# NEEDED sonames, bundled-soname set and glibc requirement belong in Depends.
+scan_roots=("${VERSIONED}" "${PKGROOT}${INSTALL_PREFIX}/mxc")
 while IFS= read -r -d '' file; do
   bundled_sonames["$(basename -- "${file}")"]=1
-done < <(find "${VERSIONED}" -name '*.so*' \( -type f -o -type l \) -print0)
+done < <(find "${scan_roots[@]}" -name '*.so*' \( -type f -o -type l \) -print0)
 while IFS= read -r -d '' file; do
   elf_count=$((elf_count + 1))
   while IFS= read -r soname; do
@@ -216,7 +235,7 @@ while IFS= read -r -d '' file; do
       glibc_floor="${glibc}"
     fi
   done < <(readelf -V -- "${file}" 2>/dev/null | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -Vu)
-done < <(list_elf_files "${VERSIONED}")
+done < <(list_elf_files "${scan_roots[@]}")
 [[ "${elf_count}" -gt 0 ]] || die "no ELF files found in the bundle"
 
 declare -A packages=()

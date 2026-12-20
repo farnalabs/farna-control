@@ -143,6 +143,150 @@ class TestSkipBackupRequiresASnapshot:
             _require_existing_snapshot(tmp_path, current_heads=None)
 
 
+def _write_stopped_stack_snapshot(
+    root: Path,
+    name: str,
+    *,
+    schema_versions: list[str] | None,
+    dump_versions: list[str],
+    insert_statements: bool = False,
+    unterminated_copy: bool = False,
+    preceding_copy: bool = False,
+) -> Path:
+    """A snapshot whose dump carries the database's alembic_version rows."""
+    snapshot = root / f"{upgrade_module.SNAPSHOT_PREFIX}{name}"
+    snapshot.mkdir()
+    lines = ["--", "-- PostgreSQL database dump", "--"]
+    if preceding_copy:
+        lines.extend(["COPY public.accounts (id) FROM stdin;", "1", "\\."])
+    if insert_statements:
+        lines.extend(f"INSERT INTO public.alembic_version (version_num) VALUES ('{version}');" for version in dump_versions)  # noqa: S608 - test dump fixture
+    else:
+        lines.append("COPY public.alembic_version (version_num) FROM stdin;")
+        lines.extend(dump_versions)
+        if not unterminated_copy:
+            lines.append("\\.")
+    lines.extend(["--", "-- PostgreSQL database dump complete", ""])
+    payload = "\n".join(lines).encode()
+    (snapshot / "database.sql").write_bytes(payload)
+    import hashlib
+
+    checksum = hashlib.sha256(payload).hexdigest()
+    manifest: dict[str, Any] = {
+        "snapshot_for_upgrade": True,
+        "dump_name": "database.sql",
+        "dump_bytes": len(payload),
+        "dump_sha256": checksum,
+    }
+    (snapshot / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    restore_manifest: dict[str, Any] = {"file_checksums": {"database.sql": checksum}}
+    if schema_versions is not None:
+        restore_manifest["schema_versions"] = schema_versions
+    (snapshot / "backup-info.json").write_text(json.dumps(restore_manifest), encoding="utf-8")
+    return snapshot
+
+
+class TestStoppedStackSnapshotVerification:
+    """The installer --skip-backup path runs with the bundled stack STOPPED."""
+
+    @pytest.fixture(autouse=True)
+    def _pin_incumbent_heads(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(upgrade_module, "_alembic_heads", lambda: ["head-a"])
+
+    def test_an_intact_snapshot_matching_its_own_dump_is_accepted(self, tmp_path: Path) -> None:
+        snapshot = _write_stopped_stack_snapshot(tmp_path, "stopped", schema_versions=["head-a"], dump_versions=["head-a"])
+        assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
+
+    def test_an_insert_format_dump_is_accepted(self, tmp_path: Path) -> None:
+        snapshot = _write_stopped_stack_snapshot(
+            tmp_path,
+            "inserts",
+            schema_versions=["head-a"],
+            dump_versions=["head-a"],
+            insert_statements=True,
+        )
+        assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
+
+    def test_an_unrelated_copy_block_before_alembic_version_is_skipped(self, tmp_path: Path) -> None:
+        snapshot = _write_stopped_stack_snapshot(
+            tmp_path,
+            "preceding-copy",
+            schema_versions=["head-a"],
+            dump_versions=["head-a"],
+            preceding_copy=True,
+        )
+        assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
+
+    def test_a_stale_but_self_consistent_snapshot_is_refused(self, tmp_path: Path) -> None:
+        """A snapshot of an OLDER schema is not a recovery point for the incumbent head."""
+        _write_stopped_stack_snapshot(tmp_path, "older", schema_versions=["head-old"], dump_versions=["head-old"])
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_an_unknown_incumbent_head_is_refused_rather_than_guessed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _write_stopped_stack_snapshot(tmp_path, "good", schema_versions=["head-a"], dump_versions=["head-a"])
+        monkeypatch.setattr(upgrade_module, "_alembic_heads", lambda: ["unknown"])
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_a_snapshot_whose_recorded_schema_disagrees_with_its_dump_is_refused(self, tmp_path: Path) -> None:
+        _write_stopped_stack_snapshot(tmp_path, "stale", schema_versions=["head-old"], dump_versions=["head-a"])
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_a_dump_without_alembic_rows_is_refused(self, tmp_path: Path) -> None:
+        _write_stopped_stack_snapshot(tmp_path, "empty", schema_versions=["head-a"], dump_versions=[])
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_an_unterminated_copy_block_is_refused(self, tmp_path: Path) -> None:
+        _write_stopped_stack_snapshot(
+            tmp_path,
+            "truncated",
+            schema_versions=["head-a"],
+            dump_versions=["head-a"],
+            unterminated_copy=True,
+        )
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_no_snapshot_at_all_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_a_corrupt_snapshot_is_skipped_not_accepted(self, tmp_path: Path) -> None:
+        broken = tmp_path / f"{upgrade_module.SNAPSHOT_PREFIX}broken"
+        broken.mkdir()
+        (broken / "database.sql").write_bytes(b"CREATE TABLE t (id int);\n")
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_dump_reader_fails_closed_on_unreadable_or_malformed_manifests(self, tmp_path: Path) -> None:
+        missing_manifest = tmp_path / "missing-manifest"
+        missing_manifest.mkdir()
+        assert upgrade_module._dump_schema_state(missing_manifest) == ["unknown"]
+
+        invalid_manifest = tmp_path / "invalid-manifest"
+        invalid_manifest.mkdir()
+        (invalid_manifest / "manifest.json").write_text("{not json", encoding="utf-8")
+        assert upgrade_module._dump_schema_state(invalid_manifest) == ["unknown"]
+
+        traversal = tmp_path / "traversal"
+        traversal.mkdir()
+        (traversal / "manifest.json").write_text(json.dumps({"dump_name": "sub/database.sql"}), encoding="utf-8")
+        assert upgrade_module._dump_schema_state(traversal) == ["unknown"]
+
+    def test_dump_reader_fails_closed_when_the_dump_cannot_be_read(self, tmp_path: Path) -> None:
+        snapshot = tmp_path / "missing-dump"
+        snapshot.mkdir()
+        (snapshot / "manifest.json").write_text(json.dumps({"dump_name": "database.sql"}), encoding="utf-8")
+        assert upgrade_module._dump_schema_state(snapshot) == ["unknown"]
+
+    def test_dump_reader_ignores_blank_copy_rows(self, tmp_path: Path) -> None:
+        snapshot = _write_stopped_stack_snapshot(tmp_path, "blank-row", schema_versions=["head-a"], dump_versions=["", "head-a"])
+        assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
+
+
 class TestNoSnapshotWhenTheTargetHeadIsApplied:
     def test_an_at_head_database_takes_no_snapshot(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(upgrade_module, "live_database_revisions", lambda _d: ["head-a"])
@@ -174,33 +318,33 @@ class TestNoSnapshotWhenTheTargetHeadIsApplied:
 
 
 class TestTheDowngradeGuardRunsBeforeTheSnapshot:
-    """FAR-2667 acceptance criterion 8 on the NATIVE pre-flight path.
+    """ADR 072 on the NATIVE pre-flight path.
 
-    The container entrypoint has an ordering test
-    (``test_alignment_entrypoints.py``); this is the same guarantee for
-    ``scripts/install.sh`` / ``farna-control upgrade``, which drive
-    :func:`_run_upgrade_preflight`. A database a NEWER release already migrated
-    must be refused BEFORE the dump, or the doomed upgrade writes a recovery
-    point and retention prunes the ones already on disk.
+    A readable database ahead of the target is REPORTED (direction + release
+    distance) before the dump and never refused; the snapshot still runs. An
+    unreadable probe is not a refusal either before the dump - the decisive
+    readability check re-runs after the snapshot.
     """
 
-    def test_a_database_ahead_of_the_target_is_refused_without_dumping(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_database_ahead_of_the_target_is_reported_and_the_snapshot_still_runs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
         dumps: list[Path] = []
+        snapshot = _write_snapshot(tmp_path, "recovery", schema_versions=["head-target"])
         monkeypatch.setattr(upgrade_module, "live_database_revisions", lambda _d: ["head-from-a-newer-release"])
         monkeypatch.setattr(upgrade_module, "_bundle_alembic_heads", lambda _b: {"head-target"})
         monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _b: {"head-target"})
         # The module autouse fixture stubs check_no_downgrade; put the REAL
-        # guard back so the refusal is the production one.
+        # report back so the production skew-report path runs.
         monkeypatch.setattr(upgrade_module, "check_no_downgrade", _REAL_CHECK_NO_DOWNGRADE)
 
         def _dump(*_args: Any, **_kwargs: Any) -> Any:
             dumps.append(tmp_path)
-            raise AssertionError("a database ahead of the target must be refused BEFORE the dump")
+            return SimpleNamespace(directory=snapshot)
 
         monkeypatch.setattr(upgrade_module, "pre_upgrade_dump", _dump)
-        with pytest.raises(UpgradeError, match="DOWNGRADE"):
-            _preflight(tmp_path, skip_backup=False)
-        assert not dumps
+        with caplog.at_level("WARNING", logger="farna.launcher.upgrade"):
+            assert _preflight(tmp_path, skip_backup=False) == snapshot
+        assert dumps == [tmp_path]
+        assert "upgrade.skew_reported" in caplog.text
 
     def test_an_unknown_live_probe_dumps_before_the_guard_can_decide(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The one case the guard CANNOT decide before the dump: still dump."""
@@ -293,19 +437,52 @@ class TestThePendingCheckCannotBeBypassed:
         assert not captured.out.strip(), "stdout is the snapshot path the installer captures"
         assert "no migration is pending" in captured.err.lower()
 
-    def test_a_database_ahead_of_the_target_bundle_is_refused_before_the_dump(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_database_ahead_of_the_target_bundle_is_reported_and_the_snapshot_is_taken(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
         """The INSTALLER's exact shape: ``main()`` -> this helper directly.
 
         ``scripts/install.sh`` runs ``python -m farna.launcher.upgrade --data-dir
-        --target-bundle``, so the FAR-2659 refusal has to happen INSIDE the
-        helper: nothing in that path calls ``_run_upgrade_preflight``.
+        --target-bundle``, so the skew report has to happen INSIDE the helper:
+        nothing in that path calls ``_run_upgrade_preflight``. ADR 072: readable
+        skew is reported, never refused, and the recovery-point snapshot still
+        runs.
         """
         monkeypatch.setattr(upgrade_module, "_bundle_alembic_revisions", lambda _bundle: {"head-target"})
         # The module autouse fixture stubs the guard; put the REAL one back.
         monkeypatch.setattr(upgrade_module, "check_no_downgrade", _REAL_CHECK_NO_DOWNGRADE)
-        with pytest.raises(UpgradeError, match="DOWNGRADE"):
-            upgrade_module.pre_upgrade_dump(tmp_path, target_bundle=tmp_path)
-        assert not self.dumps
+        with caplog.at_level("WARNING", logger="farna.launcher.upgrade"):
+            assert upgrade_module.pre_upgrade_dump(tmp_path, target_bundle=tmp_path) is not None
+        assert self.dumps == [tmp_path]
+        assert "upgrade.skew_reported" in caplog.text
+
+    def test_a_direct_dump_without_release_names_the_bundle_release_from_its_version_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        """A realistic multi-release bundle with an unmapped head still reports a real distance.
+
+        ``pre_upgrade_dump`` called with only ``target_bundle`` (a direct
+        caller, no ``--release``) resolves the target from the bundle's VERSION
+        file, not from the multi-release migration tree whose revisions span
+        several releases plus the untagged 0379.
+        """
+        bundle = tmp_path / "bundle"
+        versions_dir = bundle / "backend" / "src" / "farna" / "db" / "migrations" / "versions"
+        versions_dir.mkdir(parents=True)
+        (bundle / "VERSION").write_text("bundle-v0.4.9\n", encoding="utf-8")
+        chain = [
+            ("0373_licence_gate", None),
+            ("0376_run_events", "0373_licence_gate"),
+            ("0378_hitl_claims_pending_expiry_redrive", "0376_run_events"),
+            ("0379_schema_release_identity", "0378_hitl_claims_pending_expiry_redrive"),
+        ]
+        for revision, down_revision in chain:
+            down = repr(down_revision) if down_revision is not None else "None"
+            (versions_dir / f"{revision}.py").write_text(f"revision = {revision!r}\ndown_revision = {down}\n", encoding="utf-8")
+        monkeypatch.setattr(upgrade_module, "_database_revisions", lambda _url, **_kwargs: ["0378_hitl_claims_pending_expiry_redrive"])
+        monkeypatch.setattr(upgrade_module, "check_no_downgrade", _REAL_CHECK_NO_DOWNGRADE)
+        with caplog.at_level("WARNING", logger="farna.launcher.upgrade"):
+            snapshot = upgrade_module.pre_upgrade_dump(tmp_path / "data", target_bundle=bundle)
+        assert snapshot is not None
+        assert "direction=ahead" in caplog.text
+        assert "releases_apart=1" in caplog.text
+        assert "target_release=0.4.9" in caplog.text
 
     def test_an_unreadable_live_probe_still_dumps(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """The guard cannot decide, so it must not refuse: dump, then let the boot decide."""

@@ -19,7 +19,13 @@ from fastapi.testclient import TestClient
 
 from farna.api.main import app
 from farna.api.routes import scim as scim_routes
-from farna.api.routes.scim import _account_display_name, _attributes_from_payload, _manager_display_from_map, _user_to_scim
+from farna.api.routes.scim import (
+    ScimUserRequest,
+    _account_display_name,
+    _attributes_from_payload,
+    _manager_display_from_map,
+    _user_to_scim,
+)
 from farna.api.scim.errors import (
     SCIM_TYPE_INVALID_PATH,
     SCIM_TYPE_INVALID_VALUE,
@@ -38,6 +44,7 @@ from farna.db.crud.scim import (
     ScimGroupRef,
     ScimUserAttributes,
     scim_load_user_profile,
+    scim_refresh_user_timestamps,
     scim_set_user_attributes,
     scim_stamp_user_timestamps,
     scim_user_attributes_from_account,
@@ -48,8 +55,10 @@ from farna.scim.schema import (
     ENTERPRISE_USER_SCHEMA,
     ENTERPRISE_USER_SCHEMA_URN,
     GROUP_SCHEMA,
+    SCIM_STRING_MAX_LENGTH,
     USER_SCHEMA,
     USER_SCHEMA_URN,
+    USERNAME_MAX_LENGTH,
 )
 from tests.unit.scim.helpers import (
     AUTH_HEADERS,
@@ -134,6 +143,19 @@ def test_normalize_emails_none_and_empty_return_empty_list() -> None:
     assert not normalize_emails([])
 
 
+def test_normalize_emails_demotes_extra_primary_entries() -> None:
+    entries = [
+        {"value": "first@example.com", "type": "work", "primary": True},
+        {"value": "second@example.com", "type": "home", "primary": True},
+        {"value": "third@example.com", "type": "other", "primary": False},
+    ]
+    assert normalize_emails(entries) == [
+        {"value": "first@example.com", "type": "work", "primary": True},
+        {"value": "second@example.com", "type": "home", "primary": False},
+        {"value": "third@example.com", "type": "other", "primary": False},
+    ]
+
+
 # ── Payload extraction helpers ───────────────────────────────────────
 
 
@@ -173,6 +195,55 @@ def test_attributes_from_payload_extracts_every_supported_attribute() -> None:
     )
 
 
+def test_attributes_from_payload_prefers_populated_case_variants_over_default_empty_fields() -> None:
+    payload = {
+        "userName": None,
+        "displayName": None,
+        "name": None,
+        "emails": [],
+        "USERNAME": "case@example.com",
+        "displayname": "Case Name",
+        "NAME": {"GIVENNAME": "Case", "FAMILYNAME": "Name"},
+        "EMAILS": [{"value": "case@example.com", "type": "work", "primary": True}],
+    }
+    attributes = _attributes_from_payload(payload)
+    assert attributes.display_name == "Case Name"
+    assert attributes.name_given == "Case"
+    assert attributes.name_family == "Name"
+    assert attributes.emails == [{"value": "case@example.com", "type": "work", "primary": True}]
+
+
+def test_attributes_from_payload_skips_empty_container_case_variants() -> None:
+    payload = {
+        "name": {},
+        "emails": [],
+        "NAME": {"GIVENNAME": "Empty"},
+        "EMAILS": [{"value": "empty@example.com"}],
+    }
+    attributes = _attributes_from_payload(payload)
+    assert attributes.name_given == "Empty"
+    assert attributes.emails == [{"value": "empty@example.com", "type": "work", "primary": True}]
+
+
+def test_attributes_from_payload_handles_case_varied_subkeys_under_canonical_name() -> None:
+    payload = {
+        "name": {
+            "formatted": None,
+            "givenName": None,
+            "middleName": None,
+            "familyName": None,
+            "givenname": "Case",
+            "FAMILYNAME": "Name",
+        },
+        "emails": [],
+        "Emails": [{"value": "case@example.com", "type": "work", "primary": True}],
+    }
+    attributes = _attributes_from_payload(payload)
+    assert attributes.name_given == "Case"
+    assert attributes.name_family == "Name"
+    assert attributes.emails == [{"value": "case@example.com", "type": "work", "primary": True}]
+
+
 def test_attributes_from_payload_tolerates_absent_and_malformed_sections() -> None:
     attributes = _attributes_from_payload(
         {
@@ -189,6 +260,24 @@ def test_attributes_from_payload_skips_manager_without_value_and_non_mapping_man
     assert _attributes_from_payload({ENTERPRISE_USER_SCHEMA_URN: {"manager": "x"}}).manager_value is None
 
 
+def test_attributes_from_payload_prefers_differently_cased_extra_over_canonical_empty_defaults() -> None:
+    """A dumped model carries canonical ``None``/``[]`` beside the client's folded extra."""
+    request = ScimUserRequest(
+        schemas=[USER_SCHEMA_URN],
+        userName="jane@example.com",
+        displayName=None,
+        name=None,
+        emails=[],
+        displayname="Folded Display",
+        NAME={"givenName": "Folded"},
+        EMAILS=[{"value": "folded@example.com", "type": "work", "primary": True}],
+    )
+    attributes = _attributes_from_payload(request.model_dump())
+    assert attributes.display_name == "Folded Display"
+    assert attributes.name_given == "Folded"
+    assert attributes.emails == [{"value": "folded@example.com", "type": "work", "primary": True}]
+
+
 @pytest.mark.parametrize(
     ("attributes", "expected"),
     [
@@ -200,6 +289,23 @@ def test_attributes_from_payload_skips_manager_without_value_and_non_mapping_man
 )
 def test_account_display_name_precedence(attributes: ScimUserAttributes, expected: str) -> None:
     assert _account_display_name(attributes, "jane@example.com") == expected
+
+
+def test_account_display_name_bounds_combined_overlength_name_parts() -> None:
+    given = "g" * SCIM_STRING_MAX_LENGTH
+    family = "f" * SCIM_STRING_MAX_LENGTH
+    attributes = ScimUserAttributes(name_given=given, name_family=family)
+    assert _account_display_name(attributes, "jane@example.com") == given
+
+
+def test_account_display_name_bounds_the_overlength_user_name_fallback() -> None:
+    user_name = "u" * USERNAME_MAX_LENGTH
+    assert _account_display_name(ScimUserAttributes(), user_name) == user_name[:SCIM_STRING_MAX_LENGTH]
+
+
+def test_account_display_name_bounds_explicit_display_and_formatted_values() -> None:
+    assert _account_display_name(ScimUserAttributes(display_name="d" * 300), "jane@example.com") == "d" * 255
+    assert _account_display_name(ScimUserAttributes(name_formatted="f" * 300), "jane@example.com") == "f" * 255
 
 
 def test_manager_display_from_map_parses_uuid_and_rejects_invalid() -> None:
@@ -365,6 +471,22 @@ def test_user_to_scim_uses_account_timestamps_when_membership_ones_absent() -> N
     assert payload["meta"]["lastModified"] == NOW.isoformat()
 
 
+def test_user_to_scim_uses_latest_of_membership_and_account_timestamps() -> None:
+    membership_created = datetime(2025, 1, 1, tzinfo=UTC)
+    account_created = datetime(2024, 12, 31, tzinfo=UTC)
+    membership_updated = datetime(2025, 1, 2, tzinfo=UTC)
+    account_updated = datetime(2025, 1, 3, tzinfo=UTC)
+    account = make_user(
+        created_at=account_created,
+        updated_at=account_updated,
+        scim_created_at=membership_created,
+        scim_updated_at=membership_updated,
+    )
+    payload = _user_to_scim(account, BASE_URL)
+    assert payload["meta"]["created"] == membership_created.isoformat()
+    assert payload["meta"]["lastModified"] == account_updated.isoformat()
+
+
 # ── PATCH engine: user attributes and enterprise extension ───────────
 
 
@@ -482,7 +604,93 @@ def test_patch_sets_display_name_and_all_name_parts() -> None:
     assert account.scim_name_given == "Jane"  # type: ignore[attr-defined]
     assert account.scim_name_middle == "Q"  # type: ignore[attr-defined]
     assert account.scim_name_family == "Doe"  # type: ignore[attr-defined]
-    assert account.scim_name_formatted == "Formatted"  # type: ignore[attr-defined]
+    assert account.scim_name_formatted is None  # type: ignore[attr-defined]
+    assert account.display_name == "Jane Doe"
+
+
+def test_patch_name_part_change_clears_stale_formatted_name() -> None:
+    account = _Account(display_name="Patched Name")
+    account.scim_display_name = "Patched Name"  # type: ignore[attr-defined]
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_middle = "Q"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    account.scim_name_formatted = "Jane Q. Doe"  # type: ignore[attr-defined]
+    _apply(account, [type("Op", (), {"op": "replace", "path": "name.givenName", "value": "Janet"})()])
+    assert account.scim_name_given == "Janet"  # type: ignore[attr-defined]
+    assert account.scim_name_formatted is None  # type: ignore[attr-defined]
+    assert account.display_name == "Janet Doe"
+
+
+@pytest.mark.parametrize(
+    ("attributes", "expected"),
+    [
+        pytest.param({"scim_name_formatted": "Janet Q. Doe"}, "Janet Q. Doe", id="formatted"),
+        pytest.param({"scim_name_given": "Janet", "scim_name_family": "Doe"}, "Janet Doe", id="given-family"),
+        pytest.param({}, "jane@example.com", id="email-fallback"),
+        pytest.param({"email": ""}, "", id="empty-fallback"),
+    ],
+)
+def test_patch_remove_display_name_rederives_account_display_name(
+    attributes: dict[str, str],
+    expected: str,
+) -> None:
+    account = _Account(display_name="Stale Name")
+    account.scim_display_name = "Stale Name"  # type: ignore[attr-defined]
+    for attribute, value in attributes.items():
+        setattr(account, attribute, value)
+    _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
+    assert account.scim_display_name is None  # type: ignore[attr-defined]
+    assert account.display_name == expected
+
+
+def test_patch_name_parts_combined_over_the_bound_is_invalid_value() -> None:
+    given = "g" * SCIM_STRING_MAX_LENGTH
+    family = "f" * SCIM_STRING_MAX_LENGTH
+    account = _Account(display_name="")
+    with pytest.raises(HTTPException) as exc_info:
+        _apply(
+            account,
+            [
+                type("Op", (), {"op": "replace", "path": "name.givenName", "value": given})(),
+                type("Op", (), {"op": "replace", "path": "name.familyName", "value": family})(),
+            ],
+        )
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
+    assert account.display_name == given
+
+
+def test_patch_name_object_combined_over_the_bound_is_invalid_value() -> None:
+    given = "g" * SCIM_STRING_MAX_LENGTH
+    family = "f" * SCIM_STRING_MAX_LENGTH
+    account = _Account()
+    with pytest.raises(HTTPException) as exc_info:
+        _apply(
+            account,
+            [type("Op", (), {"op": "replace", "path": "name", "value": {"givenName": given, "familyName": family}})()],
+        )
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
+    assert account.display_name == "Jane Doe"
+
+
+def test_patch_remove_display_name_bounds_the_rederived_account_display_name() -> None:
+    given = "g" * SCIM_STRING_MAX_LENGTH
+    family = "f" * SCIM_STRING_MAX_LENGTH
+    account = _Account()
+    account.scim_display_name = "Stale Name"  # type: ignore[attr-defined]
+    account.scim_name_given = given  # type: ignore[attr-defined]
+    account.scim_name_family = family  # type: ignore[attr-defined]
+    _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
+    assert account.display_name == given
+
+
+def test_patch_remove_display_name_bounds_the_email_fallback() -> None:
+    email = "e" * USERNAME_MAX_LENGTH
+    account = _Account(email=email)
+    account.scim_display_name = "Stale Name"  # type: ignore[attr-defined]
+    _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
+    assert account.display_name == email[:SCIM_STRING_MAX_LENGTH]
 
 
 def test_patch_removes_display_name_and_name_parts() -> None:
@@ -520,6 +728,22 @@ def test_patch_name_object_add_merges_and_replace_resets() -> None:
     assert account.scim_name_family is None  # type: ignore[attr-defined]
     assert account.scim_name_formatted == "Custom"  # type: ignore[attr-defined]
     assert account.display_name == "Custom"
+
+
+def test_patch_name_object_add_clears_stale_formatted_name() -> None:
+    account = _Account(display_name="Jane Q. Doe")
+    account.scim_display_name = "Jane Q. Doe"  # type: ignore[attr-defined]
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_middle = "Q"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    account.scim_name_formatted = "Jane Q. Doe"  # type: ignore[attr-defined]
+    _apply(account, [type("Op", (), {"op": "add", "path": "name", "value": {"givenName": "Janet"}})()])
+    assert account.scim_name_given == "Janet"  # type: ignore[attr-defined]
+    assert account.scim_name_formatted is None  # type: ignore[attr-defined]
+    assert account.display_name == "Janet Doe"
+    _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
+    assert account.scim_display_name is None  # type: ignore[attr-defined]
+    assert account.display_name == "Janet Doe"
 
 
 def test_patch_name_remove_clears_everything() -> None:
@@ -589,6 +813,43 @@ def test_patch_emails_value_filter_on_unset_derived_list() -> None:
     account = _Account(email="jane@example.com")
     _apply(account, [type("Op", (), {"op": "remove", "path": 'emails[value eq "other@example.com"]'})()])
     assert account.scim_emails == [{"value": "jane@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
+
+
+def test_patch_emails_value_filter_matches_type_sub_attribute() -> None:
+    account = _Account()
+    account.scim_emails = [  # type: ignore[attr-defined]
+        {"value": "work@example.com", "type": "work", "primary": True},
+        {"value": "home@example.com", "type": "home", "primary": False},
+    ]
+    _apply(account, [type("Op", (), {"op": "remove", "path": 'emails[type eq "HOME"]'})()])
+    assert account.scim_emails == [{"value": "work@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
+
+
+def test_patch_emails_value_filter_matches_primary_sub_attribute() -> None:
+    account = _Account()
+    account.scim_emails = [  # type: ignore[attr-defined]
+        {"value": "work@example.com", "type": "work", "primary": True},
+        {"value": "home@example.com", "type": "home", "primary": False},
+    ]
+    _apply(account, [type("Op", (), {"op": "remove", "path": 'emails[primary eq "true"]'})()])
+    assert account.scim_emails == [{"value": "home@example.com", "type": "home", "primary": True}]  # type: ignore[attr-defined]
+
+
+def test_patch_emails_add_demotes_new_primary_when_one_exists() -> None:
+    account = _Account()
+    account.scim_emails = [  # type: ignore[attr-defined]
+        {"value": "main@example.com", "type": "work", "primary": True},
+        {"value": "home@example.com", "type": "home", "primary": False},
+    ]
+    _apply(
+        account,
+        [type("Op", (), {"op": "add", "path": "emails", "value": [{"value": "new@example.com", "type": "other", "primary": True}]})()],
+    )
+    assert account.scim_emails == [  # type: ignore[attr-defined]
+        {"value": "main@example.com", "type": "work", "primary": True},
+        {"value": "home@example.com", "type": "home", "primary": False},
+        {"value": "new@example.com", "type": "other", "primary": False},
+    ]
 
 
 def test_patch_emails_replace_empty_clears_stored_list() -> None:
@@ -682,8 +943,8 @@ def test_validate_resource_request_rejects_non_object_extension() -> None:
     assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
 
 
-def test_validate_resource_request_rejects_read_only_manager_display_name() -> None:
-    with pytest.raises(HTTPException) as exc_info:
+def test_validate_resource_request_ignores_read_only_manager_display_name() -> None:
+    assert (
         validate_resource_request(
             USER_SCHEMA,
             {
@@ -692,7 +953,42 @@ def test_validate_resource_request_rejects_read_only_manager_display_name() -> N
                 ENTERPRISE_USER_SCHEMA_URN: {"manager": {"displayName": "Manager"}},
             },
         )
-    assert exc_info.value.detail["scimType"] == SCIM_TYPE_MUTABILITY  # type: ignore[index]
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "extension",
+    [
+        pytest.param({"department": 123}, id="string-attribute-non-string"),
+        pytest.param({"manager": "not-an-object"}, id="complex-attribute-non-object"),
+        pytest.param({"manager": {"value": 123}}, id="complex-sub-attribute-non-string"),
+    ],
+)
+def test_validate_resource_request_rejects_wrongly_typed_extension_values(extension: dict[str, object]) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        validate_resource_request(
+            USER_SCHEMA,
+            {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", ENTERPRISE_USER_SCHEMA_URN: extension},
+        )
+    assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
+
+
+def test_validate_resource_request_accepts_case_varied_and_ignores_unimplemented_extension_sub_attributes() -> None:
+    assert (
+        validate_resource_request(
+            USER_SCHEMA,
+            {
+                "schemas": [USER_SCHEMA_URN],
+                "userName": "jane@example.com",
+                ENTERPRISE_USER_SCHEMA_URN: {
+                    "DEPARTMENT": "Platform",
+                    "manager": {"value": str(USER_ID), "$ref": "ignored", "displayName": "Manager"},
+                },
+            },
+        )
+        is None
+    )
 
 
 def test_validate_resource_request_accepts_case_insensitive_extension_urn_key() -> None:
@@ -809,6 +1105,75 @@ def test_stamp_timestamps_ignores_non_datetime_values() -> None:
     assert account.scim_updated_at == NOW
 
 
+def test_stamp_timestamps_uses_deactivated_at_when_newer() -> None:
+    deactivated = datetime(2025, 1, 2, tzinfo=UTC)
+    account = MagicMock()
+    account.scim_created_at = None
+    account.scim_updated_at = None
+    membership = MagicMock()
+    membership.created_at = NOW
+    membership.updated_at = NOW
+    membership.deactivated_at = deactivated
+    scim_stamp_user_timestamps(account, membership)
+    assert account.scim_created_at == NOW
+    assert account.scim_updated_at == deactivated
+
+
+def test_stamp_timestamps_ignores_membership_without_real_timestamps() -> None:
+    account = MagicMock()
+    account.scim_created_at = "old"
+    account.scim_updated_at = "old"
+    membership = MagicMock()
+    membership.created_at = "bad"
+    membership.updated_at = "bad"
+    membership.deactivated_at = None
+    scim_stamp_user_timestamps(account, membership)
+    assert account.scim_created_at == "old"
+    assert account.scim_updated_at == "old"
+
+
+async def test_refresh_user_timestamps_uses_deactivated_at() -> None:
+    deactivated = datetime(2025, 1, 2, tzinfo=UTC)
+    account = make_user(scim_created_at=None, scim_updated_at=None)
+    membership = make_membership()
+    membership.created_at = NOW
+    membership.updated_at = NOW
+    membership.deactivated_at = deactivated
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = membership
+    session = make_mock_session()
+    session.execute = AsyncMock(return_value=result)
+    await scim_refresh_user_timestamps(session, org_id=ORG_ID, account=account)
+    assert account.scim_created_at == NOW
+    assert account.scim_updated_at == deactivated
+
+
+async def test_refresh_user_timestamps_stamps_and_handles_absent_rows() -> None:
+    updated = datetime(2025, 1, 2, tzinfo=UTC)
+    session = make_mock_session()
+    membership = make_membership()
+    membership.created_at = NOW
+    membership.updated_at = updated
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = membership
+    session.execute = AsyncMock(return_value=result)
+    account = make_user(scim_created_at=None, scim_updated_at=None)
+
+    await scim_refresh_user_timestamps(session, org_id=ORG_ID, account=account)
+    assert account.scim_created_at == NOW
+    assert account.scim_updated_at == updated
+
+    invalid = MagicMock()
+    invalid.id = "not-a-uuid"
+    await scim_refresh_user_timestamps(session, org_id=ORG_ID, account=invalid)
+    assert session.execute.await_count == 1
+
+    result.scalar_one_or_none.return_value = None
+    await scim_refresh_user_timestamps(session, org_id=ORG_ID, account=account)
+    assert session.execute.await_count == 2
+    assert account.scim_updated_at == updated
+
+
 async def test_user_groups_map_returns_empty_without_ids() -> None:
     session = make_mock_session()
     result = await scim_user_groups_map(session, ORG_ID, [])
@@ -914,6 +1279,57 @@ def test_create_user_persists_and_echoes_attributes(scim_client: Callable[..., T
     assert written.manager_value == str(USER_ID)
     assert written.name_middle == "Q"
     assert len(written.emails or []) == 2
+
+
+def test_create_user_rejects_combined_overlength_name_parts_with_invalid_value(
+    scim_client: Callable[..., TestClient],
+) -> None:
+    created = make_user()
+    membership = make_membership()
+    given = "g" * SCIM_STRING_MAX_LENGTH
+    family = "f" * SCIM_STRING_MAX_LENGTH
+    client = scim_client()
+    with (
+        patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=created)) as create_mock,
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        resp = client.post(
+            "/scim/v2/Users",
+            json=_user_body(displayName=None, name={"givenName": given, "familyName": family}),
+            headers=AUTH_HEADERS,
+        )
+    assert_scim_error(resp, 400, scim_type="invalidValue")
+    create_mock.assert_not_awaited()
+
+
+def test_create_user_bounds_derived_display_name_for_overlength_user_name_fallback(
+    scim_client: Callable[..., TestClient],
+) -> None:
+    created = make_user()
+    membership = make_membership()
+    user_name = "u" * USERNAME_MAX_LENGTH
+    client = scim_client()
+    with (
+        patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=created)) as create_mock,
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        resp = client.post(
+            "/scim/v2/Users",
+            json=_user_body(userName=user_name, displayName=None, name=None),
+            headers=AUTH_HEADERS,
+        )
+    assert resp.status_code == 201, resp.text
+    assert create_mock.await_args.kwargs["display_name"] == user_name[:SCIM_STRING_MAX_LENGTH]
 
 
 def test_create_user_idempotent_echoes_existing_attributes(scim_client: Callable[..., TestClient]) -> None:
@@ -1111,6 +1527,38 @@ def test_patch_user_without_attribute_ops_does_not_write_attributes(scim_client:
     assert resp.json()["userName"] == "renamed@example.com"
 
 
+def test_patch_user_external_id_only_refreshes_meta_timestamp(scim_client: Callable[..., TestClient]) -> None:
+    updated = datetime(2025, 1, 2, tzinfo=UTC)
+    existing = make_user(scim_created_at=NOW, scim_updated_at=NOW)
+    client = scim_client()
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "replace", "path": "externalId", "value": "idp-ext-1"}],
+    }
+
+    async def _refresh(_session: object, *, org_id: object, account: object) -> None:
+        assert org_id == ORG_ID
+        account.scim_updated_at = updated  # type: ignore[attr-defined]
+
+    with (
+        patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=existing)),
+        patch("farna.api.routes.scim.scim_set_user_external_id", new=AsyncMock()) as set_external_id,
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock()) as set_attrs,
+        patch("farna.api.routes.scim.scim_refresh_user_timestamps", new=AsyncMock(side_effect=_refresh)) as refresh,
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["meta"]["lastModified"] == updated.isoformat()
+    assert resp.json()["externalId"] == "idp-ext-1"
+    set_external_id.assert_awaited_once()
+    set_attrs.assert_not_awaited()
+    refresh.assert_awaited_once()
+
+
 def test_patch_user_groups_is_mutability_400(scim_client: Callable[..., TestClient]) -> None:
     body = {
         "schemas": [PATCH_SCHEMA],
@@ -1124,20 +1572,46 @@ def test_patch_user_groups_is_mutability_400(scim_client: Callable[..., TestClie
     assert_scim_error(resp, 400, scim_type="mutability")
 
 
-def test_create_user_groups_is_mutability_400(scim_client: Callable[..., TestClient]) -> None:
-    resp = scim_client().post(
-        "/scim/v2/Users",
-        json=_user_body(groups=[{"value": str(USER_ID)}]),
-        headers=AUTH_HEADERS,
-    )
-    assert_scim_error(resp, 400, scim_type="mutability")
+def test_create_user_groups_is_ignored(scim_client: Callable[..., TestClient]) -> None:
+    created = make_user()
+    membership = make_membership()
+    client = scim_client()
+    with (
+        patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=created)),
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        resp = client.post(
+            "/scim/v2/Users",
+            json=_user_body(groups=[{"value": str(USER_ID)}]),
+            headers=AUTH_HEADERS,
+        )
+    assert resp.status_code == 201, resp.text
+    assert not resp.json()["groups"]
 
 
-def test_create_user_read_only_manager_display_name_is_mutability_400(scim_client: Callable[..., TestClient]) -> None:
+def test_create_user_read_only_manager_display_name_is_ignored(scim_client: Callable[..., TestClient]) -> None:
+    created = make_user()
+    membership = make_membership()
+    client = scim_client()
     body = _user_body()
     body[ENTERPRISE_USER_SCHEMA_URN] = {"manager": {"displayName": "Manager"}}
-    resp = scim_client().post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
-    assert_scim_error(resp, 400, scim_type="mutability")
+    with (
+        patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=created)),
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 201, resp.text
+    assert ENTERPRISE_USER_SCHEMA_URN not in resp.json()
 
 
 def test_renderer_coverage_checks_enterprise_schema() -> None:

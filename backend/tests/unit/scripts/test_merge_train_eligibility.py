@@ -99,7 +99,7 @@ def test_is_held_true_for_manual_delivery() -> None:
 
 
 def test_is_held_true_for_branch_fixer_escalation() -> None:
-    assert eligibility.is_held([{"name": "modulo-cannot-fix"}]) is True
+    assert eligibility.is_held([{"name": "cant-autofix"}]) is True
 
 
 @pytest.mark.parametrize("labels", [None, [], [{"name": "risk: high"}], [{"noname": 1}]])
@@ -218,6 +218,85 @@ def test_main_stays_not_eligible_without_a_nomination(monkeypatch, tmp_path: Pat
     written = out.read_text(encoding="utf-8")
     assert "eligible=false" in written
     assert "nominated=false" in written
+    assert "unresolved_batches=false" in written
+
+
+# --- unresolved durable batch forces reconciliation --------------------------
+
+
+def _batch_state_module():
+    return eligibility._load_batch_state()
+
+
+def _write_manifest(tmp_path: Path, state) -> Path:
+    path = tmp_path / "batch_state.json"
+    _batch_state_module().save_manifest(path, state)
+    return path
+
+
+def test_has_unresolved_batches_handles_none_and_batches() -> None:
+    batch_state = _batch_state_module()
+    assert eligibility.has_unresolved_batches(None) is False
+    assert eligibility.has_unresolved_batches(batch_state.initial_manifest()) is False
+    reserved = batch_state.initial_manifest()
+    batch_state.reserve_sources(
+        reserved,
+        "batch-1",
+        base_sha="b" * 40,
+        sources=[{"number": 5, "head_sha": "1" * 40}],
+    )
+    assert eligibility.has_unresolved_batches(reserved) is True
+
+
+def test_main_forces_eligible_when_an_unresolved_batch_is_present(monkeypatch, tmp_path: Path) -> None:
+    """A crashed/uncertain batch holds its sources, so its reconcile job must run."""
+    batch_state = _batch_state_module()
+    state = batch_state.initial_manifest()
+    batch_state.reserve_sources(
+        state,
+        "batch-1",
+        base_sha="b" * 40,
+        sources=[{"number": 5, "head_sha": "1" * 40}],
+    )
+    state_path = _write_manifest(tmp_path, state)
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_REPOSITORY", "farnalabs/farna-control")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("BATCH_STATE_PATH", str(state_path))
+    monkeypatch.delenv("NOMINATED_PRS", raising=False)
+    monkeypatch.setattr(eligibility, "_gh_json", lambda *_a: [_pr(5)])
+
+    assert eligibility.main() == 0
+    written = out.read_text(encoding="utf-8")
+    assert "eligible=true" in written
+    assert "eligible_count=0" in written
+    assert "nominated=false" in written
+    assert "unresolved_batches=true" in written
+
+
+def test_main_stays_not_eligible_when_only_terminal_batches_exist(monkeypatch, tmp_path: Path) -> None:
+    batch_state = _batch_state_module()
+    state = batch_state.initial_manifest()
+    batch_state.reserve_sources(
+        state,
+        "batch-1",
+        base_sha="b" * 40,
+        sources=[{"number": 5, "head_sha": "1" * 40}],
+    )
+    batch_state.abort_batch(state, "batch-1", confirmed=True, reason="validation failed")
+    state_path = _write_manifest(tmp_path, state)
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_REPOSITORY", "farnalabs/farna-control")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("BATCH_STATE_PATH", str(state_path))
+    monkeypatch.delenv("NOMINATED_PRS", raising=False)
+    monkeypatch.setattr(eligibility, "_gh_json", lambda *_a: [])
+
+    assert eligibility.main() == 0
+    written = out.read_text(encoding="utf-8")
+    assert "eligible=false" in written
+    assert "eligible_count=0" in written
+    assert "unresolved_batches=false" in written
 
 
 @pytest.mark.parametrize("raw", [",", " , ", ",,"], ids=["comma", "spaced-comma", "commas"])

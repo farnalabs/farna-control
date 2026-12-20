@@ -46,11 +46,11 @@
               {{ copied ? $t('views.RunDetailView.copied') : $t('views.RunDetailView.copy') }}
             </Button>
           </p>
-        <template #right>
-        <div class="text-right text-xs text-muted-foreground">
+        <template #right><div class="text-right text-xs text-muted-foreground">
           <div v-if="run.total_cost_usd != null" class="text-base font-semibold tabular-nums text-foreground">
             {{ $t('views.RunDetailView.total_label') }} {{ formatMoney(Number(formattedCost), currencyCode, 6) }}
           </div>
+          <router-link :to="`/runs/diff?run_a=${encodeURIComponent(run.run_id)}`" data-testid="run-detail-compare-output" class="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ $t('views.RunDetailView.compare_output') }}</router-link>
           <Button
             variant="ghost"
             size="sm"
@@ -492,7 +492,7 @@
         </div>
       </BaseCard>
 
-      <!-- Guardrail-blocked override (terminal eval_failed / eval_blocked) -->
+      <!-- Guardrail-blocked override (terminal check_failed / check_blocked) -->
       <Notice
         v-if="isGuardrailBlocked"
         id="run-detail-guardrail-override"
@@ -928,7 +928,7 @@
                 <tr v-for="entry in breakdownEntries" :key="entry.component">
                   <td class="table-cell font-medium">
                     {{ entry.display_name || entry.component }}
-                    <span v-if="entry.error" class="ml-1 inline-flex items-center rounded-full bg-warning/10 px-1.5 py-0.5 text-xs text-warning-text">{{ $t('views.RunDetailView.eval_error_badge') }}</span>
+                    <span v-if="entry.error" class="ml-1 inline-flex items-center rounded-full bg-warning/10 px-1.5 py-0.5 text-xs text-warning-text">{{ $t('views.RunDetailView.check_error_badge') }}</span>
                   </td>
                   <td class="table-cell tabular-nums">
                     <template v-if="!entry.missing_self_report">
@@ -994,7 +994,7 @@
       </BaseCard>
 
       <!-- Prompt Reveal Dialog -->
-      <Dialog v-if="selectedPrompt" :visible="!!selectedPrompt" :modal="true" :dismissable-mask="true" :style="{ width: '48rem' }" @update:visible="closePromptDialog">
+      <Dialog v-if="selectedPrompt" :visible="!!selectedPrompt" :modal="true" :draggable="false" :dismissable-mask="true" :style="{ width: '48rem' }" @update:visible="closePromptDialog">
         <template #header>
           <div>
             <div class="text-lg font-semibold">
@@ -1232,7 +1232,7 @@ const stripAnsiLogs = ref(false)
 const { isOperator: isOrgOperator } = useCurrentUser()
 
 const isGuardrailBlocked = computed(() =>
-  run.value?.status === 'eval_failed' && run.value?.error_code === 'eval_blocked',
+  run.value?.status === 'check_failed' && run.value?.error_code === 'check_blocked',
 )
 
 const guardrailSummary = computed<Record<string, number>>(() => {
@@ -1868,7 +1868,7 @@ const breakdownEntries = computed(() =>
     .filter((e) => e.total_clamped !== true)
     .filter((e) => {
       const amount = parseBreakdownAmount(e.amount_usd)
-      // Zero-amount rows are omitted — except self-report / eval-error rows
+      // Zero-amount rows are omitted — except self-report / check-error rows
       // that carry a chip or badge (a dead report_key must stay visible).
       if (amount !== 0) return true
       return Boolean(e.error) || e.missing_self_report === true

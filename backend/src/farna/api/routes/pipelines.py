@@ -12,7 +12,7 @@ shared write transaction itself
 ``reconcile_graph_policy_gates``), so EVERY graph writer — these REST routes,
 the MCP ``update_pipeline_graph`` tool, node conversions, snapshot rollback,
 onboarding and the demo seed — translates. The row operations acquire the
-per-eval advisory lock shared with the FAR-1106 authoring routes so the
+per-check advisory lock shared with the FAR-1106 authoring routes so the
 declarative and in-product surfaces serialise against each other.
 """
 
@@ -29,9 +29,11 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, NoReturn, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
 from pydantic import (
+    AliasChoices,
     BaseModel,
+    ConfigDict,
     Field,
     StrictBool,
     ValidationError,
@@ -66,6 +68,7 @@ from farna.api.pagination_params import invalid_cursor_http_exception, validate_
 from farna.api.team_scope import (
     TeamScopedResource,
     enforce_principal_team_scope,
+    evaluate_team_gate,
     resolve_pipeline_team_scope,
     team_membership_exists,
     validate_owner_team_for_create,
@@ -152,7 +155,7 @@ from farna.db.crud.pipeline import (
     check_pipeline_name_available,
     circuit_breaker_threshold_change_allowed,
     clone_pipeline,
-    create_pipeline,
+    create_pipeline_idempotent,
     get_pipeline,
     get_pipeline_graph,
     list_pipelines,
@@ -826,7 +829,7 @@ class PipelineCreate(TeamVisibilityMixin):
     retry_policy: dict[str, Any] | None = Field(
         None,
         description=(
-            f"Retry policy: {{on: [stall|timeout|failure|eval_failed], "
+            f"Retry policy: {{on: [stall|timeout|failure|check_failed], "
             f"max_retries: 0-{RETRY_POLICY_MAX_RETRIES}, "
             "backoff: seconds?, backoff_schedule?: {delay_seconds: 1-300, multiplier?: 1.0-10.0}}. "
             "'on' absent (or null) = ALL retryable events; an explicit list = granular; "
@@ -970,7 +973,7 @@ class PipelineUpdate(TeamVisibilityMixin):
     retry_policy: dict[str, Any] | None = Field(
         None,
         description=(
-            f"Retry policy: {{on: [stall|timeout|failure|eval_failed], "
+            f"Retry policy: {{on: [stall|timeout|failure|check_failed], "
             f"max_retries: 0-{RETRY_POLICY_MAX_RETRIES}, "
             "backoff: seconds?, backoff_schedule?: {delay_seconds: 1-300, multiplier?: 1.0-10.0}}. "
             "'on' absent (or null) = ALL retryable events; an explicit list = granular; "
@@ -1455,8 +1458,8 @@ class PipelineGraphPolicyGate(BaseModel):
     Declared on a :class:`PipelineGraphNode` so a declarative ``farna-control apply``
     config can carry the gate as part of the graph write. ``action`` is the
     gate's configured action (the ``policy_gates.action`` CHECK vocabulary);
-    ``eval_id`` references the eval bound to this node (the CLI never
-    auto-creates evals, so an unresolved ``eval_id`` blocks the entity at plan
+    ``check_id`` references the check bound to this node (the CLI never
+    auto-creates checks, so an unresolved ``check_id`` blocks the entity at plan
     time).
 
     The node model previously had no field for this block, so Pydantic's
@@ -1472,14 +1475,14 @@ class PipelineGraphPolicyGate(BaseModel):
     # of the generated OpenAPI schema, so the enforcement note lives here as a
     # plain comment (and in the module docstring above) rather than in the
     # docstring — keeping frontend/src/lib/api/schema.ts fresh. The runtime
-    # engine resolves gating only from ``policy_gates`` rows joined to evals, so
+    # engine resolves gating only from ``policy_gates`` rows joined to checks, so
     # the shared graph-write transaction ALSO translates each declared block into
     # the gate-row lifecycle (create / update / soft-delete) via
     # ``db.crud.pipeline.reconcile_graph_policy_gates`` — a stored block with no
     # row governs nothing.
 
     action: Literal["warn", "block"]
-    eval_id: uuid.UUID
+    check_id: uuid.UUID
 
 
 class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
@@ -1679,7 +1682,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         default=None,
         description="HITL node config (mode, form_schema_ref, reject_target, on_reject, claim_team_id, "
         "claim_expiry_min, "
-        "human_only, eval_before_interrupt, required_team_id, overdue_threshold_minutes, eval_condition, "
+        "human_only, check_before_interrupt, required_team_id, overdue_threshold_minutes, check_condition, "
         "condition). Compiles to the existing synthetic-gate path. Required for node_type='hitl'.",
     )
     # FAR-2935: licence_gate node config — the run-input keys the deterministic
@@ -1701,7 +1704,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     # never carry the gate. Absent = no gate declared on this node.
     policy_gate: PipelineGraphPolicyGate | None = Field(
         default=None,
-        description="Node-attached policy gate: {action: 'warn'|'block', eval_id: <uuid>}. Absent means no gate is declared on this node.",
+        description="Node-attached policy gate: {action: 'warn'|'block', check_id: <uuid>}. Absent means no gate is declared on this node.",
     )
     # FAR-402 P3 / FAR-417: scatter (fan-out). A property on an agent /
     # sandbox_agent / composite node (NOT a new node_type). When set, the node
@@ -2378,13 +2381,24 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         for source_path in self.context_files:
             if not source_path.startswith("/"):
                 raise ValueError(f"Sandbox agent context_files source '{source_path}' must be an absolute path (starting with /)")
+            if "\\" in source_path or "\x00" in source_path or source_path.startswith("//"):
+                raise ValueError(f"Sandbox agent context_files source '{source_path}' is not a normalised absolute POSIX path")
+            segments = source_path.split("/")[1:]
+            if any(segment in ("", ".", "..") for segment in segments):
+                raise ValueError(f"Sandbox agent context_files source '{source_path}' must not contain empty, '.' or '..' path segments")
 
 
-class EvalCondition(BaseModel):
-    eval_name: str = Field(
+class CheckCondition(BaseModel):
+    # check-rename (Eval->Check): accept the legacy ``eval_name`` key from
+    # pre-rename stored edge JSON during the 14-day read-both window; the field
+    # name stays ``check_name`` for serialization.
+    model_config = ConfigDict(populate_by_name=True)
+
+    check_name: str = Field(
         min_length=1,
         max_length=255,
-        description="Name of the eval definition to reference.",
+        validation_alias=AliasChoices("check_name", "eval_name"),
+        description="Name of the check definition to reference.",
     )
     threshold: float = Field(
         ge=0.0,
@@ -2429,6 +2443,10 @@ class HitlResponseContract(BaseModel):
 
 
 class HitlReviewConfig(BaseModel):
+    # check-rename (Eval->Check): validation aliases below accept legacy keys;
+    # populate_by_name keeps field-name construction serialization-compatible.
+    model_config = ConfigDict(populate_by_name=True)
+
     label: str = Field(min_length=1, max_length=255)
     description: str = Field(max_length=2000)
     reject_target: uuid.UUID | None = None
@@ -2461,10 +2479,12 @@ class HitlReviewConfig(BaseModel):
         max_length=500,
         description="JMESPath expression evaluated against the upstream node output. If it returns true, gate activates. If false/empty/null, gate is skipped.",
     )
-    eval_condition: EvalCondition | None = Field(
+    check_condition: CheckCondition | None = Field(
         default=None,
-        description="Eval-reference condition: references an eval definition by name "
-        "with threshold and operator. Evaluated after eval-before-interrupt runs. "
+        # check-rename: accept legacy ``eval_condition`` from pre-rename edge JSON.
+        validation_alias=AliasChoices("check_condition", "eval_condition"),
+        description="Check-reference condition: references an check definition by name "
+        "with threshold and operator. Evaluated after check-before-interrupt runs. "
         "If the condition evaluates to true (e.g., score < threshold with operator lt), "
         "the gate fires. If false, execution continues without interrupting.",
     )
@@ -3405,10 +3425,12 @@ async def list_pipelines_endpoint(
 @handle_db_errors("pipelines.create")
 async def create_pipeline_endpoint(
     req: PipelineCreate,
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # any_credential: declarative apply (FAR-681) creates pipelines with mk_
     # org API keys; roles are clamped to the key's live membership.
     principal: TenantPrincipal = require_permission_any_credential("pipeline.create"),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)] = None,
 ) -> PipelineResponse:
     try:
         # FAR-1163: ceiling >= default must hold for the CREATE-time values.
@@ -3421,6 +3443,12 @@ async def create_pipeline_endpoint(
     # can never resolve. Refuse it with the same gate the update path uses; the
     # caller saves the graph (and the defaults) on the follow-up PATCH.
     _reject_invalid_terminal_verdict(req.run_context_defaults, nodes=[])
+    # FAR-3291: a whitespace-only header passes min_length=1 but is not a key.
+    if idempotency_key is not None and not idempotency_key.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Idempotency-Key must not be blank.",
+        )
     try:
         # FAR-1184: every surface that can set the threshold runs the ONE
         # shared check. Create always starts from previous=None ("set where
@@ -3437,11 +3465,12 @@ async def create_pipeline_endpoint(
         async with session.begin():
             await _set_rls_context(session, principal)
             await validate_owner_team_for_create(session, principal, req.owner_team_id)
-            pipeline = await create_pipeline(
+            pipeline, replayed = await create_pipeline_idempotent(
                 session,
                 org_id=principal.organisation_id,
                 name=req.name,
                 account_id=principal.account_id,
+                idempotency_key=idempotency_key,
                 description=req.description,
                 visibility=req.visibility,
                 owner_team_id=req.owner_team_id,
@@ -3461,7 +3490,14 @@ async def create_pipeline_endpoint(
                 reliability_owner_id=req.reliability_owner_id,
                 request_id=getattr(principal, "request_id", None),
             )
-            if req.retry_policy is not None:
+            if replayed:
+                # FAR-3291: a replay (direct or after losing a same-key race)
+                # bypasses the path-param team dependency, so apply the same
+                # row-level checks GET applies, then suppress the duplicate
+                # pipeline_created success audit event.
+                await _assert_pipeline_replay_visible(session, principal, pipeline)
+                request.state.audit_no_change = True
+            elif req.retry_policy is not None:
                 # The model default ({}) applies when omitted; an explicit value
                 # is persisted on the returned ORM row within this transaction.
                 pipeline.retry_policy = req.retry_policy
@@ -3593,7 +3629,7 @@ async def _validate_graph_save(
 ) -> list[GraphValidationIssue]:
     """Run save-time graph validation, returning the advisory issue list.
 
-    Loads the pipeline's guardrail eval rows so the graph-save validation can
+    Loads the pipeline's guardrail check rows so the graph-save validation can
     reject a per-node guardrail-cap violation (FAR-223 item 7) — the
     authoring-time rejection that the create_run fail-closed backstop also
     enforces at run start.
@@ -5439,6 +5475,35 @@ def _is_pipeline_name_conflict(exc: IntegrityError) -> bool:
     return "uq_pipelines_org_name" in text_ or "pipelines.name" in text_
 
 
+async def _assert_pipeline_replay_visible(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    pipeline: Pipeline,
+) -> None:
+    """Apply the GET route's row-level team checks to an idempotent replay.
+
+    FAR-3291: a replay (or the winner of a same-key race) bypasses the
+    ``require_team_membership_or_admin_any_credential(resolve_pipeline_team_scope)``
+    path-param dependency the GET route carries, so the same matrix must run
+    against the resolved row: the credential's own team boundary applies to ANY
+    owned row before the admin bypass (see the FAR-2880 mutation-gate rule),
+    then ``evaluate_team_gate``
+    answers the membership-or-admin rule for team-private rows.
+    """
+    enforce_principal_team_scope(principal, pipeline.owner_team_id)
+    denial = await evaluate_team_gate(
+        session,
+        row_present=True,
+        owner_team_id=pipeline.owner_team_id,
+        visibility=pipeline.visibility,
+        account_id=principal.account_id,
+        org_role=principal.org_role,
+        team_key_id=getattr(principal, "team_id", None),
+    )
+    if denial is not None:
+        raise HTTPException(status_code=denial.status_code, detail=denial.detail)
+
+
 async def _clone_source_or_404(
     session: AsyncSession,
     *,
@@ -5851,7 +5916,7 @@ class QualityReportResponse(BaseModel):
     summary: dict[str, Any]
     week_over_week: dict[str, Any]
     trend: list[dict[str, Any]]
-    eval_breakdown: dict[str, Any]
+    check_breakdown: dict[str, Any]
     deliveries: list[dict[str, Any]]
 
 
@@ -5921,7 +5986,7 @@ async def trigger_quality_report(
         summary=report["summary"],
         week_over_week=report["week_over_week"],
         trend=report["trend"],
-        eval_breakdown=report["eval_breakdown"],
+        check_breakdown=report["check_breakdown"],
         deliveries=deliveries,
     )
 

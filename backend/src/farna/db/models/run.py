@@ -35,8 +35,12 @@ from farna.lifecycle import (
     REDISPATCHABLE_STATUSES,
     RUN_STATUS_WHITELIST,
     SUCCESS_STATUSES,
-    TERMINAL_STATUS_SQL,
     TERMINAL_STATUSES,
+)
+from farna.vocab_compat import (
+    STORAGE_TERMINAL_STATUS_SQL,
+    StorageStatusType,
+    storage_status_sql_in_list,
 )
 
 # FAR-2705: the run-status vocabulary and every derived projection now live in
@@ -64,9 +68,11 @@ _STATUS_IN_PREFIX = "status IN ("
 
 #: The ``ck_runs_status`` CHECK text is DERIVED from the lifecycle vocabulary —
 #: never a second hand-written literal list. A status added to the table lands
-#: in the constraint automatically; the unit test parses this constraint back
-#: and asserts it equals ``ALL_RUN_STATUSES``.
-CK_RUNS_STATUS_SQL: str = _STATUS_IN_PREFIX + ", ".join(f"'{status}'" for status in sorted(ALL_RUN_STATUSES)) + ")"
+#: in the constraint automatically. R1 keeps the legacy stored vocabulary
+#: (``eval_failed``) in the database constraint while the lifecycle and ORM
+#: surface the logical Check vocabulary (``check_failed``); the unit test parses
+#: this constraint back and asserts it equals the mapped storage vocabulary.
+CK_RUNS_STATUS_SQL: str = _STATUS_IN_PREFIX + storage_status_sql_in_list(ALL_RUN_STATUSES) + ")"
 
 if TYPE_CHECKING:
     from farna.db.models.organisation import Organisation
@@ -305,8 +311,8 @@ class Run(OrgScoped):
         Index(
             "ix_runs_workspace_drift_sweep",
             "id",
-            postgresql_where=text(_STATUS_IN_PREFIX + TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
-            sqlite_where=text(_STATUS_IN_PREFIX + TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
+            postgresql_where=text(_STATUS_IN_PREFIX + STORAGE_TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
+            sqlite_where=text(_STATUS_IN_PREFIX + STORAGE_TERMINAL_STATUS_SQL + ") AND workspace_inputs_drift_detected IS NULL"),
         ),
         # FAR-2116 — pipeline-decay alerting (core/pipeline_decay_alerts.py).
         # The sweep runs on EVERY reconcile tick (60s) and reads a 2-hour
@@ -329,8 +335,8 @@ class Run(OrgScoped):
                 "status",
                 "node_deadline_watchdog_fired_count",
             ],
-            postgresql_where=text("trigger_type = 'webhook' AND status IN (" + TERMINAL_STATUS_SQL + ")"),
-            sqlite_where=text("trigger_type = 'webhook' AND status IN (" + TERMINAL_STATUS_SQL + ")"),
+            postgresql_where=text("trigger_type = 'webhook' AND status IN (" + STORAGE_TERMINAL_STATUS_SQL + ")"),
+            sqlite_where=text("trigger_type = 'webhook' AND status IN (" + STORAGE_TERMINAL_STATUS_SQL + ")"),
         ),
         # FAR-153 / §15.1 — the two partial unique indexes that REPLACE the
         # former global UNIQUE(langgraph_thread_id) (dropped by migration
@@ -389,7 +395,7 @@ class Run(OrgScoped):
     # and the run detail response — it is the claim-ready surface ADR-042
     # requires to distinguish the two origins.
     execution_origin: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    status: Mapped[str] = mapped_column(String(30), nullable=False, server_default="pending")
+    status: Mapped[str] = mapped_column(StorageStatusType(30), nullable=False, server_default="pending")
     parent_run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("runs.id", ondelete=ONDELETE_SET_NULL), nullable=True, index=True)
     # FAR-153 / §15.1 — run-group identity. ``run_group_id`` is the ROOT run
     # id of the retry/resume group this attempt belongs to (indexed: group
@@ -551,13 +557,28 @@ class Run(OrgScoped):
     # Enqueue-failure audit timestamp (migration 0074) — set when a SAQ
     # dispatch enqueue fails so dispatcher_reconcile can fail the run.
     enqueue_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # FAR-3135 (migration 0381): the deploy drain DEFERRED this run's admission.
+    # A fire-originated run (cron/polling/ongoing/webhook/agent_signal/
+    # slack_app_mention) whose snapshot graph dispatches a sandbox agent is
+    # PERSISTED in ``pending`` with this marker instead of being refused, so a
+    # one-shot fire with nobody present to retry it is not lost during a
+    # rollout. The run has executed no node (it was never dispatched), so
+    # re-dispatching it cannot repeat an external side effect. ``dispatch_run``
+    # holds it while the drain is active and clears this marker (dispatching it)
+    # once the drain releases; the ``dispatcher_reconcile`` capacity-deferred
+    # leg is its re-dispatch route. Deliberately a DEDICATED timestamp, never a
+    # sentinel in ``error_code``/``error_detail``: those are observation
+    # surfaces (analytics taxonomy / API), and a healthy queued run must not
+    # read as a failure. Excluded from the stale-run ``never_dispatched`` arm
+    # like the capacity markers, because a long drain is not a lost dispatch.
+    admission_deferred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # FAR-1728 (migration 0307): the guardrail-override resume self-heal's
     # DEDICATED discriminator — a BOOLEAN column, never a sentinel string in
     # the observation column ``error_detail`` (which is exposed on REST/MCP
     # responses; a healthy overridden run must not carry a control-flow marker
     # on the wire). SINGLE WRITER: only ``recovery.guardrail_override``'s flip
     # sets it, and only for a node-started (``first_node_dispatched``)
-    # eval-blocked run — in the same atomic optimistic UPDATE that flips the
+    # check-blocked run — in the same atomic optimistic UPDATE that flips the
     # status. SINGLE CLEARER: the resume claim
     # (``pipeline_execution._RESUME_CLAIM_UPDATE_SQL`` / ``..._WITH_TOKEN``)
     # clears it in the same statement that stamps
@@ -674,7 +695,7 @@ class Run(OrgScoped):
     run_classification: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL)
     # FAR-213 blocked-partial summary (migration 0111) — structured
     # run-termination compensation record written when a run terminalizes
-    # ``eval_failed``/``eval_blocked`` from a guardrail block: executed nodes
+    # ``check_failed``/``check_blocked`` from a guardrail block: executed nodes
     # (in order), per-node publish status (published/compensated/
     # not-compensated), output references (never duplicated raw payloads), and
     # per-attempt compensation outcomes. JSONB in the 0111 migration;

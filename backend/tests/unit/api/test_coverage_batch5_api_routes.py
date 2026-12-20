@@ -18,6 +18,7 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context, get_scim_principal
 from farna.core.audit_coverage import audit_session
 from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
+from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -181,74 +182,17 @@ class TestDashboardRouteDispatch:
 
 
 class TestOnboardingRouteDispatch:
-    def test_status_runs_real_auto_completion_queries(self) -> None:
-        progress_result = MagicMock()
-        progress_result.scalar_one_or_none.return_value = None
-        primitive_result = MagicMock()
-        primitive_result.scalar_one_or_none.return_value = MagicMock()
-        session = _session()
-        session.execute = AsyncMock(
-            side_effect=[
-                progress_result,
-                primitive_result,
-                primitive_result,
-                primitive_result,
-                primitive_result,
-                primitive_result,
-            ]
-        )
-        _install_common_overrides(session)
-        response = TestClient(app).get("/api/v1/onboarding/status")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["completed_actions"]
-        assert body["progress_pct"] == 100.0
-
-    def test_status_creates_progress_when_missing(self) -> None:
-        progress_result = MagicMock()
-        progress_result.scalar_one_or_none.return_value = None
-        empty_result = MagicMock()
-        empty_result.scalar_one_or_none.return_value = None
-        session = _session()
-        session.execute = AsyncMock(side_effect=[progress_result, empty_result, empty_result, empty_result, empty_result, empty_result])
-        _install_common_overrides(session)
-        response = TestClient(app).get("/api/v1/onboarding/status")
-        assert response.status_code == 200
-        session.add.assert_called_once()
-
-    def test_skip_existing_action_does_not_duplicate_it(self) -> None:
-        progress = MagicMock(completed_actions=[], skipped_actions=["login"], dismissed=False)
-        progress_result = MagicMock()
-        progress_result.scalar_one_or_none.return_value = progress
-        session = _session()
-        session.execute = AsyncMock(return_value=progress_result)
-        _install_common_overrides(session)
-        response = TestClient(app).post("/api/v1/onboarding/actions/login/skip")
-        assert response.status_code == 200
-        assert progress.skipped_actions == ["login"]
-
-    def test_complete_existing_action_removes_skip_marker(self) -> None:
-        progress = MagicMock(completed_actions=[], skipped_actions=["login"], dismissed=False)
-        progress_result = MagicMock()
-        progress_result.scalar_one_or_none.return_value = progress
-        session = _session()
-        session.execute = AsyncMock(return_value=progress_result)
-        _install_common_overrides(session)
-        response = TestClient(app).post("/api/v1/onboarding/actions/login/complete")
-        assert response.status_code == 200
-        assert progress.completed_actions == ["login"]
-        assert not progress.skipped_actions
-
     def test_dismiss_dispatches_and_marks_progress(self) -> None:
-        progress = MagicMock(completed_actions=[], skipped_actions=[], dismissed=False)
-        progress_result = MagicMock()
-        progress_result.scalar_one_or_none.return_value = progress
         session = _session()
-        session.execute = AsyncMock(return_value=progress_result)
         _install_common_overrides(session)
         response = TestClient(app).post("/api/v1/onboarding/dismiss")
         assert response.status_code == 200
-        assert progress.dismissed is True
+        assert response.json()["dismissed"] is True
+        session.add.assert_called_once()
+        inserted = session.add.call_args.args[0]
+        assert isinstance(inserted, OnboardingDismissal)
+        assert inserted.organisation_id == _ORG_ID
+        assert inserted.account_id == _ACCOUNT_ID
 
 
 class TestScimRouteDispatch:
@@ -274,6 +218,11 @@ class TestScimRouteDispatch:
                 new_callable=AsyncMock,
                 return_value={_USER_ID: True},
             ),
+            # FAR-3227: the list route resolves read-only groups and manager
+            # displayName for the whole page via ``_load_page_projection``.
+            # Stub them so the strict mock session does not reject the extra SELECTs.
+            patch("farna.api.routes.scim.scim_user_groups_map", new_callable=AsyncMock, return_value={}),
+            patch("farna.api.routes.scim.scim_user_manager_display_map", new_callable=AsyncMock, return_value={}),
         ):
             response = TestClient(app).get(
                 "/scim/v2/Users?filter=userName%20eq%20%22user@example.com%22&startIndex=2&count=1",
@@ -310,6 +259,10 @@ class TestScimRouteDispatch:
         with (
             patch("farna.api.routes.scim.scim_get_user", new_callable=AsyncMock, return_value=service),
             patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+            # FAR-3227: get_user resolves the read-only groups and manager
+            # displayName projection before rejecting a non-human row.
+            patch("farna.api.routes.scim.scim_user_groups_map", new_callable=AsyncMock, return_value={}),
+            patch("farna.api.routes.scim.scim_user_manager_display_map", new_callable=AsyncMock, return_value={}),
         ):
             response = TestClient(app).get(f"/scim/v2/Users/{_USER_ID}", headers={"Authorization": f"Bearer {_SCIM_TOKEN}"})
         assert response.status_code == 404

@@ -34,6 +34,7 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from farna.core.hitl_manager import GateNotFoundError, HITLManager
+from farna.core.pipeline_engine import executor as ex
 from farna.core.pipeline_engine.executor import AdmissionLockTimeoutError, PipelineExecutor, RunNotFoundError
 from farna.core.pipeline_execution import _handle_executor_failure
 
@@ -44,6 +45,15 @@ def _lock_timeout_error(statement: str = "UPDATE runs") -> OperationalError:
     from asyncpg import exceptions as asyncpg_exceptions
 
     driver_error = asyncpg_exceptions.LockNotAvailableError("canceling statement due to lock timeout")
+    return OperationalError(statement, {}, driver_error)
+
+
+def _deadlock_error(statement: str = "UPDATE runs") -> OperationalError:
+    """Simulated deadlock: asyncpg's ``DeadlockDetectedError`` (SQLSTATE 40P01)
+    wrapped exactly the way SQLAlchemy surfaces it."""
+    from asyncpg import exceptions as asyncpg_exceptions
+
+    driver_error = asyncpg_exceptions.DeadlockDetectedError("deadlock detected")
     return OperationalError(statement, {}, driver_error)
 
 
@@ -594,6 +604,327 @@ async def test_check_capacity_non_lock_failure_still_propagates() -> None:
         )
 
 
+async def test_check_capacity_deadlock_on_bump_retries_the_transaction_and_spends_once() -> None:
+    """FAR-3431: a 40P01 deadlock raised by the execution-budget bump must not
+    terminal-fail the run. The whole admission+bump transaction is retried once;
+    the second attempt commits the admission and counts the attempt once."""
+    run = _capacity_run()
+    executor = _capacity_executor(_begin_session())
+    admit = AsyncMock(return_value=run)
+    # First admission attempt's bump deadlocks; the retry's bump counts.
+    bump = AsyncMock(side_effect=[_deadlock_error(), True])
+    executor._fenced_pending_reset = AsyncMock()  # type: ignore[method-assign]
+
+    with (
+        patch("farna.core.pipeline_engine.executor.set_mutation_row_lock_timeout", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.get_run", new=AsyncMock(return_value=run)),
+        patch("farna.core.pipeline_engine.executor.count_active_runs_for_pipeline", new=AsyncMock(return_value=0)),
+        patch.object(executor, "_claim_run_and_audit", admit),
+        patch("farna.core.pipeline_execution.bump_execution_attempt_count", new=bump),
+    ):
+        result = await executor._check_capacity(
+            run_id=run.id,
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            max_concurrent=1,
+            graph_json=None,
+        )
+
+    assert result is run
+    # Two admission attempts (one retry), and the bump ran once per attempt.
+    assert admit.await_count == 2
+    assert bump.await_count == 2
+    executor._fenced_pending_reset.assert_not_awaited()
+
+
+async def test_check_capacity_deadlock_first_attempt_then_success_counts_once() -> None:
+    """A 40P01 deadlock on the first admission attempt is retried once; the
+    successful attempt spawns the bump exactly once."""
+    run = _capacity_run()
+    executor = _capacity_executor(_begin_session())
+    admit = AsyncMock(side_effect=[_deadlock_error(), run])
+    bump = AsyncMock(return_value=True)
+
+    with (
+        patch("farna.core.pipeline_engine.executor.set_mutation_row_lock_timeout", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.get_run", new=AsyncMock(return_value=run)),
+        patch("farna.core.pipeline_engine.executor.count_active_runs_for_pipeline", new=AsyncMock(return_value=0)),
+        patch.object(executor, "_claim_run_and_audit", admit),
+        patch("farna.core.pipeline_execution.bump_execution_attempt_count", new=bump),
+    ):
+        result = await executor._check_capacity(
+            run_id=run.id,
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            max_concurrent=1,
+            graph_json=None,
+        )
+
+    assert result is run
+    assert admit.await_count == 2
+    bump.assert_awaited_once()
+
+
+async def test_check_capacity_second_deadlock_defers_instead_of_terminalising() -> None:
+    """Two consecutive 40P01 deadlocks DEFER the run (fenced pending-reset),
+    never terminal-fail it as ``harness.executor_failed``; the watchdog maps
+    the deadlock deferral to the non-terminal ``deferred`` outcome."""
+    run = _capacity_run()
+    org_id = uuid.uuid4()
+    executor = _capacity_executor(_begin_session())
+    update = AsyncMock(side_effect=_deadlock_error())
+    reset = AsyncMock(return_value=1)
+    executor._fenced_pending_reset = reset  # type: ignore[method-assign]
+
+    with (
+        patch("farna.core.pipeline_engine.executor.set_mutation_row_lock_timeout", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.get_run", new=AsyncMock(return_value=run)),
+        patch("farna.core.pipeline_engine.executor.count_active_runs_for_pipeline", new=AsyncMock(return_value=1)),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=update),
+        pytest.raises(AdmissionLockTimeoutError) as excinfo,
+    ):
+        await executor._check_capacity(
+            run_id=run.id,
+            org_id=org_id,
+            pipeline_id=uuid.uuid4(),
+            max_concurrent=1,
+            graph_json=None,
+        )
+
+    assert update.await_count == 2
+    reset.assert_awaited_once_with(run_id=run.id, org_id=org_id)
+    assert excinfo.value.reset_state == "confirmed"
+    assert excinfo.value.lock_abort == "deadlock"
+    assert "deadlock (SQLSTATE 40P01)" in str(excinfo.value)
+    assert isinstance(excinfo.value.__cause__, OperationalError)
+
+    fail_run = AsyncMock()
+    with patch("farna.core.pipeline_execution.fail_run_terminal", fail_run):
+        deferred = await _handle_executor_failure(
+            MagicMock(),
+            str(run.id),
+            str(org_id),
+            claim_token="tok",
+            exec_exc=excinfo.value,
+            hitl_decision_resume=False,
+        )
+    assert deferred == {"status": "deferred"}
+    fail_run.assert_not_awaited()
+
+
+async def test_check_capacity_non_lock_operational_error_still_propagates() -> None:
+    """FAR-3431: only lock aborts (55P03 / 40P01) are retried; another
+    OperationalError (here a non-lock SQLSTATE) propagates unchanged."""
+    from asyncpg import exceptions as asyncpg_exceptions
+
+    non_lock_error = OperationalError("UPDATE runs", {}, asyncpg_exceptions.PostgresError("connection lost"))
+    run = _capacity_run()
+    executor = _capacity_executor(_begin_session())
+    admit = AsyncMock(side_effect=non_lock_error)
+
+    with (
+        patch("farna.core.pipeline_engine.executor.set_mutation_row_lock_timeout", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.get_run", new=AsyncMock(return_value=run)),
+        patch("farna.core.pipeline_engine.executor.count_active_runs_for_pipeline", new=AsyncMock(return_value=0)),
+        patch.object(executor, "_claim_run_and_audit", admit),
+        pytest.raises(OperationalError),
+    ):
+        await executor._check_capacity(
+            run_id=run.id,
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            max_concurrent=1,
+            graph_json=None,
+        )
+
+    admit.assert_awaited_once()
+
+
+def _admission_run() -> SimpleNamespace:
+    """A run double with the attributes the real admission helpers read."""
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        status="running",
+        cancellation_requested=False,
+        trigger_type="manual",
+        trigger_id=None,
+        account_id=None,
+        execution_attempt_count=0,
+    )
+
+
+def _real_claim_patches(run: SimpleNamespace, *, append_audit: Any = None, start_attempt: Any = None, bump: Any = None) -> tuple[Any, ...]:
+    """Patches that drive the REAL ``_claim_run_and_audit`` / ``_spend_execution_attempt``
+    through ``_check_capacity`` without a database."""
+    return (
+        patch("farna.core.pipeline_engine.executor.set_mutation_row_lock_timeout", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.get_run", new=AsyncMock(return_value=run)),
+        patch("farna.core.pipeline_engine.executor.count_active_runs_for_pipeline", new=AsyncMock(return_value=0)),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock(return_value=SimpleNamespace(id=run.id))),
+        patch("farna.core.pipeline_engine.executor.get_pipeline", new=AsyncMock(return_value=SimpleNamespace(name="p"))),
+        patch("farna.core.pipeline_engine.executor.append_audit_event", new=append_audit if append_audit is not None else AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.resolve_run_actor", return_value=(None, None)),
+        patch("farna.core.pipeline_engine.executor.compose_run_started_summary", return_value="s"),
+        patch("farna.core.pipeline_engine.executor.run_provenance_fields", return_value={}),
+        patch("farna.core.pipeline_execution.bump_execution_attempt_count", new=bump if bump is not None else AsyncMock(return_value=True)),
+        patch("farna.db.crud.run_attempts.start_attempt", new=start_attempt if start_attempt is not None else AsyncMock()),
+    )
+
+
+async def test_admission_retries_when_append_audit_lock_aborts_inside_its_savepoint() -> None:
+    """FAR-3431 QA: a 40P01 deadlock raised inside the run_started audit
+    savepoint must propagate to the admission retry path (not be swallowed as
+    a non-lock diagnostic); the retry commits the admission and counts once."""
+    run = _admission_run()
+    executor = _capacity_executor(_begin_session())
+    executor._claim_token = "tok-current"
+    append_audit = AsyncMock(side_effect=[_deadlock_error(), None])
+    bump = AsyncMock(return_value=True)
+    start = AsyncMock()
+    patches = _real_claim_patches(run, append_audit=append_audit, start_attempt=start, bump=bump)
+
+    with (
+        patches[0],
+        patches[1],
+        patches[2],
+        patches[3],
+        patches[4],
+        patches[5],
+        patches[6],
+        patches[7],
+        patches[8],
+        patches[9],
+        patches[10],
+        patches[11],
+        patches[12],
+    ):
+        result = await executor._check_capacity(
+            run_id=run.id,
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            max_concurrent=1,
+            graph_json=None,
+        )
+
+    assert result is run
+    assert append_audit.await_count == 2
+    bump.assert_awaited_once()
+    start.assert_awaited_once()
+
+
+async def test_admission_defers_when_start_attempt_lock_aborts_inside_its_savepoint() -> None:
+    """FAR-3431 QA: a lock abort from the per-attempt row savepoint is not
+    swallowed; two consecutive aborts defer the run non-terminally instead of
+    terminalising it as ``harness.executor_failed``."""
+    run = _admission_run()
+    org_id = uuid.uuid4()
+    executor = _capacity_executor(_begin_session())
+    executor._claim_token = "tok-current"
+    reset = AsyncMock(return_value=1)
+    executor._fenced_pending_reset = reset  # type: ignore[method-assign]
+    start = AsyncMock(side_effect=[_deadlock_error(), _deadlock_error()])
+    bump = AsyncMock(return_value=True)
+    patches = _real_claim_patches(run, start_attempt=start, bump=bump)
+
+    with (
+        patches[0],
+        patches[1],
+        patches[2],
+        patches[3],
+        patches[4],
+        patches[5],
+        patches[6],
+        patches[7],
+        patches[8],
+        patches[9],
+        patches[10],
+        patches[11],
+        patches[12],
+        pytest.raises(AdmissionLockTimeoutError) as excinfo,
+    ):
+        await executor._check_capacity(
+            run_id=run.id,
+            org_id=org_id,
+            pipeline_id=uuid.uuid4(),
+            max_concurrent=1,
+            graph_json=None,
+        )
+
+    assert start.await_count == 2
+    assert bump.await_count == 2
+    reset.assert_awaited_once_with(run_id=run.id, org_id=org_id)
+    assert excinfo.value.reset_state == "confirmed"
+    assert excinfo.value.lock_abort == "deadlock"
+    fail_run = AsyncMock()
+    with patch("farna.core.pipeline_execution.fail_run_terminal", fail_run):
+        deferred = await _handle_executor_failure(
+            MagicMock(),
+            str(run.id),
+            str(org_id),
+            claim_token="tok-current",
+            exec_exc=excinfo.value,
+            hitl_decision_resume=False,
+        )
+    assert deferred == {"status": "deferred"}
+    fail_run.assert_not_awaited()
+
+
+async def test_claim_run_and_audit_uses_the_claim_fence_when_a_token_is_held() -> None:
+    """FAR-3431: with a claim token the admission status write goes through the
+    fenced path (plain UPDATE, not the ORM FOR UPDATE); a rejected fence defers
+    the attempt instead of streaming under a lost claim."""
+    from farna.core.pipeline_engine.executor_parts.support import RetryBudgetGateRefusedError
+
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    executor = PipelineExecutor(MagicMock())
+    executor._claim_token = "tok-current"
+
+    update = AsyncMock(return_value=SimpleNamespace(id=run_id))
+    with (
+        patch.object(ex, "update_run_status", new=update),
+        patch.object(ex, "get_run", new=AsyncMock(return_value=SimpleNamespace(trigger_type="manual", trigger_id=None, account_id=None))),
+        patch.object(ex, "get_pipeline", new=AsyncMock(return_value=SimpleNamespace(name="p"))),
+        patch.object(ex, "append_audit_event", new=AsyncMock()),
+        patch.object(ex, "resolve_run_actor", return_value=(None, None)),
+        patch.object(ex, "compose_run_started_summary", return_value="s"),
+        patch.object(ex, "run_provenance_fields", return_value={}),
+    ):
+        await executor._claim_run_and_audit(
+            session=MagicMock(),
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+        )
+    assert update.await_args is not None
+    assert update.await_args.kwargs["claim_token"] == "tok-current"
+
+    # A fence rejection (None) defers non-terminally instead of admitting on a
+    # row this attempt no longer owns.
+    with (
+        patch.object(ex, "update_run_status", new=AsyncMock(return_value=None)),
+        patch.object(ex, "get_run", new=AsyncMock()),
+        pytest.raises(RetryBudgetGateRefusedError),
+    ):
+        await executor._claim_run_and_audit(
+            session=MagicMock(),
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+        )
+
+
 async def test_check_capacity_missing_run_raises_not_found() -> None:
     """A missing run row is a genuine not-found, not a capacity decline."""
     executor = _capacity_executor(_begin_session())
@@ -692,6 +1023,7 @@ async def test_resume_bounds_before_the_claim_write() -> None:
     fake_self = MagicMock()
     fake_self._session_factory = MagicMock(side_effect=lambda: _acm(_begin_session()))
     fake_self._resume_load_and_validate = PipelineExecutor._resume_load_and_validate.__get__(fake_self)
+    fake_self._resume_run = PipelineExecutor._resume_run.__get__(fake_self)
 
     async def _bound(_session: Any) -> None:
         order.append("bound")
@@ -738,6 +1070,7 @@ async def test_execute_bounds_the_policy_gate_pin_transaction() -> None:
     fake_self._check_policy_gate_pin = AsyncMock(side_effect=_pin)
     fake_self._execute_load_and_validate = PipelineExecutor._execute_load_and_validate.__get__(fake_self)
     fake_self._execute_policy_gate_pin = PipelineExecutor._execute_policy_gate_pin.__get__(fake_self)
+    fake_self._execute_run = PipelineExecutor._execute_run.__get__(fake_self)
 
     with (
         patch("farna.core.pipeline_engine.executor.set_mutation_row_lock_timeout", new=_bound),

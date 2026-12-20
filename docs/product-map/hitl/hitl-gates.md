@@ -50,7 +50,7 @@ bdd:
   - backend/tests/bdd/features/hitl/gate_policies.feature
   - backend/tests/bdd/features/hitl/feedback_handler.feature
   - backend/tests/bdd/features/teams/team_hitl_review.feature
-  - backend/tests/bdd/features/evals/conditional_hitl.feature
+  - backend/tests/bdd/features/checks/conditional_hitl.feature
   - backend/tests/bdd/features/dashboard/hitl_trends.feature
   - backend/tests/bdd/steps/test_hitl.py
   - backend/tests/bdd/steps/test_conditional_hitl.py

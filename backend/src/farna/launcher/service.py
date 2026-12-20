@@ -340,6 +340,7 @@ def render_unit(executable: Path) -> str:
         "",
         "[Service]",
         "Type=simple",
+        f"ExecStartPre={executable} start --check-upgrade-marker",
         f"ExecStart={executable} start",
         "# The in-app supervisor owns CHILD restart (backoff + crash cap + ordered",
         "# teardown); systemd owns ONLY the launcher's own restart.",
@@ -349,10 +350,10 @@ def render_unit(executable: Path) -> str:
         "# purpose; listing it as success makes systemd leave the service STOPPED instead",
         "# of fighting the launcher's own cap. Resume with `farna-control start --clear-degraded`.",
         f"SuccessExitStatus={int(policy.DEGRADED_EXIT_CODE)}",
-        # FAR-2659: a database from a newer release is refused with its own
-        # status. Retrying cannot fix a mismatched database/app pairing, so
-        # systemd must NOT restart the launcher into the same refusal: the
-        # unit is left FAILED (not "success") until the operator resolves it.
+        # EXIT_DATABASE_AHEAD (78) is a retained compatibility export: the
+        # ADR 072 reporter no longer exits it on skew. Keep it listed as a
+        # prevented restart status so an install still able to surface the
+        # legacy refusal is left FAILED instead of restarting into it.
         f"RestartPreventExitStatus={int(EXIT_DATABASE_AHEAD)}",
         "KillSignal=SIGTERM",
         "TimeoutStopSec=90s",

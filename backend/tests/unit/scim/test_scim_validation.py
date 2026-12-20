@@ -7,7 +7,6 @@ from fastapi import HTTPException
 
 from farna.api.scim.validation import (
     validate_patch_schemas,
-    validate_read_only_attributes,
     validate_required_attributes,
     validate_resource_request,
     validate_resource_schemas,
@@ -19,16 +18,16 @@ from farna.scim.schema import (
     PATCH_OP_SCHEMA_URN,
     READ_ONLY,
     READ_WRITE,
-    TYPE_COMPLEX,
+    SCIM_STRING_MAX_LENGTH,
     TYPE_STRING,
     USER_SCHEMA,
     USER_SCHEMA_URN,
+    USERNAME_MAX_LENGTH,
     ScimAttribute,
     ScimSchema,
 )
 
 INVALID_VALUE = "invalidValue"
-MUTABILITY = "mutability"
 
 
 def _assert_error(exc_info: pytest.ExceptionInfo[HTTPException], status_code: int, scim_type: str) -> dict[str, object]:
@@ -169,67 +168,64 @@ def test_required_attributes_skip_optional_common_and_read_only_attributes() -> 
     assert validate_required_attributes(schema, {"userName": "jane@example.com"}) is None
 
 
-# ── Read-only attributes ─────────────────────────────────────────────
+# ── Required sub-attributes and case-insensitive names ──────────────
+
+
+def test_required_sub_attribute_accepts_a_present_value() -> None:
+    payload = {"displayName": "Engineering", "members": [{"value": "not-a-uuid"}]}
+    assert validate_required_attributes(GROUP_SCHEMA, payload) is None
 
 
 @pytest.mark.parametrize(
-    ("payload", "expected_path"),
+    "members",
     [
-        pytest.param({"groups": [{"value": "x"}]}, "groups", id="top-level-groups"),
-        pytest.param({"GROUPS": []}, "groups", id="case-insensitive-groups"),
-        pytest.param({"id": "x"}, "id", id="top-level-id"),
-        pytest.param({"meta": {"resourceType": "User"}}, "meta", id="top-level-meta"),
-        pytest.param({"members": [{"display": "x"}]}, "members.display", id="nested-list-read-only"),
-        pytest.param({"emails": [{"display": "x"}]}, "emails.display", id="nested-unimplemented-parent-read-only"),
+        pytest.param([{"value": ""}], id="empty"),
+        pytest.param([{"value": "   "}], id="whitespace"),
+        pytest.param([{}], id="missing"),
+        pytest.param([{"value": "ok"}, {"value": "  "}], id="second-entry-blank"),
     ],
 )
-def test_read_only_attributes_are_rejected_with_mutability(
-    payload: dict[str, object],
-    expected_path: str,
-) -> None:
-    schema = GROUP_SCHEMA if "members" in payload else USER_SCHEMA
+def test_required_sub_attribute_rejects_a_missing_or_blank_value(members: list[dict[str, object]]) -> None:
+    payload = {"displayName": "Engineering", "members": members}
     with pytest.raises(HTTPException) as exc_info:
-        validate_read_only_attributes(schema, payload)
-    detail = _assert_error(exc_info, 400, MUTABILITY)
-    assert expected_path in str(detail["detail"])
+        validate_required_attributes(GROUP_SCHEMA, payload)
+    detail = _assert_error(exc_info, 400, INVALID_VALUE)
+    assert "members.value" in str(detail["detail"])
 
 
-def test_read_only_attributes_reject_a_nested_single_complex_read_only_sub_attribute() -> None:
-    parent = ScimAttribute(
-        name="parent",
-        type=TYPE_COMPLEX,
-        description="A complex attribute.",
-        sub_attributes=(ScimAttribute(name="locked", type=TYPE_STRING, description="A read-only field.", mutability=READ_ONLY),),
-    )
-    schema = ScimSchema(
-        urn="urn:test:readonly",
-        name="ReadOnlyTest",
-        description="Synthetic schema for nested read-only branches.",
-        attributes=(parent,),
-    )
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"USERNAME": "jane@example.com"}, id="upper-case-accepted"),
+        pytest.param({"UserName": "jane@example.com"}, id="mixed-case-accepted"),
+    ],
+)
+def test_required_attributes_match_names_case_insensitively(payload: dict[str, object]) -> None:
+    assert validate_required_attributes(USER_SCHEMA, payload) is None
+
+
+@pytest.mark.parametrize("payload", [{"USERNAME": ""}, {"USERNAME": "   "}, {"USERNAME": None}])
+def test_required_attributes_reject_a_case_variant_blank_value(payload: dict[str, object]) -> None:
     with pytest.raises(HTTPException) as exc_info:
-        validate_read_only_attributes(schema, {"parent": {"locked": "x"}})
-    _assert_error(exc_info, 400, MUTABILITY)
+        validate_required_attributes(USER_SCHEMA, payload)
+    _assert_error(exc_info, 400, INVALID_VALUE)
 
 
-def test_read_only_attributes_ignore_writable_unknown_and_unimplemented_fields() -> None:
-    assert (
-        validate_read_only_attributes(
-            USER_SCHEMA,
-            {
-                "name": {"givenName": "Jane", "middleName": "Q", "unknownSub": "x"},
-                "nickName": "janie",
-                "unknownAttribute": "value",
-            },
-        )
-        is None
-    )
+def test_required_attributes_prefer_a_non_none_case_variant() -> None:
+    """A dumped request model carries canonical ``None`` beside a differently-cased extra."""
+    assert validate_required_attributes(USER_SCHEMA, {"userName": None, "USERNAME": "jane@example.com"}) is None
 
 
-def test_read_only_attributes_ignore_malformed_values() -> None:
-    assert validate_read_only_attributes(USER_SCHEMA, {"name": {1: "non-string-key"}}) is None
-    assert validate_read_only_attributes(GROUP_SCHEMA, {"members": ["not-a-mapping"]}) is None
-    assert validate_read_only_attributes(USER_SCHEMA, {"name": "not-an-object"}) is None
+@pytest.mark.parametrize(
+    "members",
+    [
+        pytest.param(["not-a-mapping"], id="list-of-non-mapping"),
+        pytest.param("not-a-list", id="scalar-value"),
+    ],
+)
+def test_required_sub_attribute_ignores_non_mapping_values(members: object) -> None:
+    payload = {"displayName": "Engineering", "members": members}
+    assert validate_required_attributes(GROUP_SCHEMA, payload) is None
 
 
 # ── Combined resource request ────────────────────────────────────────
@@ -244,6 +240,162 @@ def test_resource_request_accepts_a_valid_payload() -> None:
                 "userName": "jane@example.com",
                 "name": {"givenName": "Jane"},
                 "nickName": "janie",
+            },
+        )
+        is None
+    )
+
+
+def test_resource_request_ignores_read_only_attributes_on_create_or_replace() -> None:
+    user_payload = {
+        "schemas": [USER_SCHEMA_URN],
+        "userName": "jane@example.com",
+        "id": "ignored-id",
+        "meta": {"resourceType": "User"},
+        "groups": [{"value": "ignored-group", "display": "Ignored"}],
+    }
+    assert validate_resource_request(USER_SCHEMA, user_payload) is None
+    group_payload = {
+        "schemas": [GROUP_SCHEMA_URN],
+        "displayName": "Engineering",
+        "id": "ignored-id",
+        "meta": {"resourceType": "Group"},
+        "members": [{"value": "not-a-uuid", "display": "Ignored"}],
+    }
+    assert validate_resource_request(GROUP_SCHEMA, group_payload) is None
+
+
+def test_resource_request_rejects_a_blank_members_value() -> None:
+    payload = {"schemas": [GROUP_SCHEMA_URN], "displayName": "Engineering", "members": [{"value": ""}]}
+    with pytest.raises(HTTPException) as exc_info:
+        validate_resource_request(GROUP_SCHEMA, payload)
+    _assert_error(exc_info, 400, INVALID_VALUE)
+
+
+@pytest.mark.parametrize(
+    ("schema", "payload"),
+    [
+        pytest.param(
+            USER_SCHEMA,
+            {"schemas": [USER_SCHEMA_URN], "userName": "x" * (USERNAME_MAX_LENGTH + 1)},
+            id="user-name",
+        ),
+        pytest.param(
+            USER_SCHEMA,
+            {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", "displayName": "x" * (SCIM_STRING_MAX_LENGTH + 1)},
+            id="user-display-name",
+        ),
+        pytest.param(
+            USER_SCHEMA,
+            {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", "name": {"givenName": "x" * (SCIM_STRING_MAX_LENGTH + 1)}},
+            id="name-part",
+        ),
+        pytest.param(
+            USER_SCHEMA,
+            {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", "emails": [{"value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}]},
+            id="email-value",
+        ),
+        pytest.param(
+            USER_SCHEMA,
+            {
+                "schemas": [USER_SCHEMA_URN],
+                "userName": "jane@example.com",
+                ENTERPRISE_USER_SCHEMA_URN: {"department": "x" * (SCIM_STRING_MAX_LENGTH + 1)},
+            },
+            id="enterprise-field",
+        ),
+        pytest.param(
+            USER_SCHEMA,
+            {
+                "schemas": [USER_SCHEMA_URN],
+                "userName": "jane@example.com",
+                ENTERPRISE_USER_SCHEMA_URN: {"manager": {"value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}},
+            },
+            id="manager-value",
+        ),
+        pytest.param(
+            GROUP_SCHEMA,
+            {"schemas": [GROUP_SCHEMA_URN], "displayName": "x" * (SCIM_STRING_MAX_LENGTH + 1)},
+            id="group-display-name",
+        ),
+    ],
+)
+def test_resource_request_rejects_overlong_string_attributes(schema: ScimSchema, payload: dict[str, object]) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        validate_resource_request(schema, payload)
+    detail = _assert_error(exc_info, 400, INVALID_VALUE)
+    assert "maximum length" in str(detail["detail"])
+
+
+def test_resource_request_accepts_user_name_at_the_column_length_bound() -> None:
+    user_name = "x" * USERNAME_MAX_LENGTH
+    assert validate_resource_request(USER_SCHEMA, {"schemas": [USER_SCHEMA_URN], "userName": user_name}) is None
+
+
+def test_resource_request_rejects_combined_name_parts_over_the_display_name_bound() -> None:
+    payload = {
+        "schemas": [USER_SCHEMA_URN],
+        "userName": "jane@example.com",
+        "name": {"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": "y" * SCIM_STRING_MAX_LENGTH},
+    }
+    with pytest.raises(HTTPException) as exc_info:
+        validate_resource_request(USER_SCHEMA, payload)
+    detail = _assert_error(exc_info, 400, INVALID_VALUE)
+    assert "maximum length" in str(detail["detail"])
+
+
+def test_resource_request_accepts_combined_name_at_the_display_name_bound() -> None:
+    payload = {
+        "schemas": [USER_SCHEMA_URN],
+        "userName": "jane@example.com",
+        "name": {"givenName": "x" * 127, "familyName": "y" * 127},
+    }
+    assert validate_resource_request(USER_SCHEMA, payload) is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param({"givenName": 1, "familyName": "y" * SCIM_STRING_MAX_LENGTH}, id="non-string-given"),
+        pytest.param({"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": 2}, id="non-string-family"),
+        pytest.param({"givenName": "", "familyName": "y" * SCIM_STRING_MAX_LENGTH}, id="empty-given"),
+        pytest.param({"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": ""}, id="empty-family"),
+    ],
+)
+def test_resource_request_combined_name_check_ignores_absent_or_non_string_parts(name: dict[str, object]) -> None:
+    payload: dict[str, object] = {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", "name": name}
+    assert validate_resource_request(USER_SCHEMA, payload) is None
+
+
+def test_resource_request_accepts_string_attributes_at_the_length_bound() -> None:
+    value = "x" * SCIM_STRING_MAX_LENGTH
+    assert (
+        validate_resource_request(
+            USER_SCHEMA,
+            {
+                "schemas": [USER_SCHEMA_URN],
+                "userName": "jane@example.com",
+                "displayName": value,
+                "name": {"givenName": value},
+                "emails": [{"value": value}],
+                ENTERPRISE_USER_SCHEMA_URN: {"department": value, "manager": {"value": value}},
+            },
+        )
+        is None
+    )
+    assert validate_resource_request(GROUP_SCHEMA, {"schemas": [GROUP_SCHEMA_URN], "displayName": value}) is None
+
+
+def test_resource_request_length_validation_skips_absent_and_non_mapping_values() -> None:
+    assert (
+        validate_resource_request(
+            USER_SCHEMA,
+            {
+                "schemas": [USER_SCHEMA_URN],
+                "userName": "jane@example.com",
+                "displayName": None,
+                "name": "not-a-mapping",
+                "emails": ["not-a-mapping"],
             },
         )
         is None

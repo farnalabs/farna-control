@@ -55,7 +55,7 @@ class _MockSession:
         self.begin_cm = _MockBegin()
         # dispatch_run's terminal-status guard reads the run via get_run; a
         # plain run row that is NOT terminal must not block dispatch.
-        self._run = SimpleNamespace(status="pending")
+        self._run = SimpleNamespace(status="pending", admission_deferred_at=None)
 
     def begin(self) -> _MockBegin:
         return self.begin_cm
@@ -78,6 +78,43 @@ class _MockSession:
         result = MagicMock()
         result.scalar_one_or_none.return_value = self._run
         return result
+
+
+class _DrainSession(_MockSession):
+    """Session double that answers the drain read and records DML (FAR-3135).
+
+    ``dispatch_run`` reads ``system_config.deployment_drain`` only for a run
+    carrying ``admission_deferred_at``, and clears the marker with an ``UPDATE
+    runs``. Both statements are dispatched on their SQL text so the double stays
+    correct regardless of call order.
+    """
+
+    def __init__(self, *, drain_active: bool, run: SimpleNamespace) -> None:
+        super().__init__()
+        self._run = run
+        self._drain_active = drain_active
+        self.statements: list[str] = []
+
+    async def execute(self, *args: object, **kwargs: object) -> MagicMock:
+        statement = str(args[0]) if args else ""
+        self.statements.append(statement)
+        result = MagicMock()
+        if "system_config" in statement.lower():
+            result.scalar_one_or_none.return_value = {"active": True} if self._drain_active else None
+        else:
+            result.scalar_one_or_none.return_value = self._run
+        return result
+
+    def cleared_marker_updates(self) -> int:
+        return sum(1 for statement in self.statements if "SET admission_deferred_at" in statement)
+
+
+def _deferred_run() -> SimpleNamespace:
+    return SimpleNamespace(
+        status="pending",
+        error_code=None,
+        admission_deferred_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
 
 
 def _make_settings(**overrides: object) -> MagicMock:
@@ -118,6 +155,74 @@ def _enqueue_patch(**kwargs: object) -> MagicMock:
 # ---------------------------------------------------------------------------
 
 
+class TestAdmissionDeferralDispatch:
+    """FAR-3135: an admission-deferred run is held while the drain is active."""
+
+    @pytest.mark.asyncio
+    async def test_held_without_enqueue_while_the_drain_is_active(self) -> None:
+        """No enqueue, no dispatched_at, and the marker is NOT cleared."""
+        session = _DrainSession(drain_active=True, run=_deferred_run())
+        with (
+            patch.object(dispatch, "get_settings", return_value=_make_settings()),
+            _rls_patch(),
+            patch.object(dispatch, "_open_session", return_value=session),
+            patch.object(dispatch, "_capacity_deferred", new_callable=AsyncMock) as capacity,
+            patch.object(dispatch, "_org_capacity_deferred", new_callable=AsyncMock),
+            _enqueue_patch() as enqueue,
+            patch.object(dispatch, "_record_dispatched", new_callable=AsyncMock) as dispatched,
+        ):
+            outcome, job_id = await dispatch.dispatch_run(RUN_ID, ORG_ID)
+
+        assert outcome == "deferred"
+        assert job_id is None
+        enqueue.assert_not_called()
+        dispatched.assert_not_called()
+        # Capacity is never consulted for a run the drain is holding.
+        capacity.assert_not_called()
+        assert session.cleared_marker_updates() == 0
+
+    @pytest.mark.asyncio
+    async def test_dispatched_and_marker_cleared_once_the_drain_releases(self) -> None:
+        """The release is what unblocks it: the marker is cleared and it enqueues."""
+        session = _DrainSession(drain_active=False, run=_deferred_run())
+        with (
+            patch.object(dispatch, "get_settings", return_value=_make_settings()),
+            _rls_patch(),
+            patch.object(dispatch, "_open_session", return_value=session),
+            patch.object(dispatch, "_capacity_deferred", new_callable=AsyncMock, return_value=False),
+            patch.object(dispatch, "_org_capacity_deferred", new_callable=AsyncMock, return_value=False),
+            _enqueue_patch(return_value=(JOB_ID, False)) as enqueue,
+            patch.object(dispatch, "_record_dispatched", new_callable=AsyncMock) as dispatched,
+            patch.object(dispatch, "_record_saq_job", new_callable=AsyncMock),
+        ):
+            outcome, job_id = await dispatch.dispatch_run(RUN_ID, ORG_ID)
+
+        assert outcome == "enqueued"
+        assert job_id == JOB_ID
+        enqueue.assert_awaited_once()
+        dispatched.assert_awaited_once()
+        assert session.cleared_marker_updates() == 1
+
+    @pytest.mark.asyncio
+    async def test_a_run_without_the_marker_never_reads_the_drain(self) -> None:
+        """The deferral path is inert for an ordinary run (no extra DB read)."""
+        session = _DrainSession(drain_active=True, run=SimpleNamespace(status="pending", admission_deferred_at=None, error_code=None))
+        with (
+            patch.object(dispatch, "get_settings", return_value=_make_settings()),
+            _rls_patch(),
+            patch.object(dispatch, "_open_session", return_value=session),
+            patch.object(dispatch, "_capacity_deferred", new_callable=AsyncMock, return_value=False),
+            patch.object(dispatch, "_org_capacity_deferred", new_callable=AsyncMock, return_value=False),
+            _enqueue_patch(return_value=(JOB_ID, False)),
+            patch.object(dispatch, "_record_dispatched", new_callable=AsyncMock),
+            patch.object(dispatch, "_record_saq_job", new_callable=AsyncMock),
+        ):
+            outcome, _job_id = await dispatch.dispatch_run(RUN_ID, ORG_ID)
+
+        assert outcome == "enqueued"
+        assert not any("system_config" in statement.lower() for statement in session.statements)
+
+
 class TestDispatchRunRouting:
     @pytest.mark.asyncio
     async def test_capacity_deferred_no_enqueue_no_dispatched_at(self) -> None:
@@ -139,11 +244,11 @@ class TestDispatchRunRouting:
 
     @pytest.mark.asyncio
     async def test_terminal_run_never_dispatched(self) -> None:
-        """A terminal (eval_failed) run is refused at dispatch — no enqueue."""
+        """A terminal (check_failed) run is refused at dispatch — no enqueue."""
         session = _MockSession()
         # A real ``Run`` row always carries ``error_code`` (nullable); the fake
         # mirrors that so the FAR-2950 pair check can read it.
-        session._run = SimpleNamespace(status="eval_failed", error_code=None)
+        session._run = SimpleNamespace(status="check_failed", error_code=None, admission_deferred_at=None)
         with (
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
             _rls_patch(),
@@ -163,16 +268,16 @@ class TestDispatchRunRouting:
         cap.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_terminal_eval_blocked_run_publishes_the_ingestion_verdict(self) -> None:
+    async def test_terminal_check_blocked_run_publishes_the_ingestion_verdict(self) -> None:
         """FAR-2950: a guardrail-blocked run publishes its terminal verdict.
 
-        The run is created ``eval_failed`` / ``eval_blocked`` at ingestion and is
+        The run is created ``check_failed`` / ``check_blocked`` at ingestion and is
         never dispatched, so the executor's terminal tail never runs. The
         dispatch seam publishes the configured verdict exactly once and still
         refuses to enqueue.
         """
         session = _MockSession()
-        run = SimpleNamespace(status="eval_failed", error_code="eval_blocked", id=uuid.UUID(RUN_ID))
+        run = SimpleNamespace(status="check_failed", error_code="check_blocked", id=uuid.UUID(RUN_ID), admission_deferred_at=None)
         session._run = run
         with (
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
@@ -192,14 +297,14 @@ class TestDispatchRunRouting:
         assert org_arg == uuid.UUID(ORG_ID)
 
     @pytest.mark.asyncio
-    async def test_terminal_non_eval_blocked_run_does_not_publish(self) -> None:
-        """FAR-2950: only the ``eval_failed`` / ``eval_blocked`` pair publishes.
+    async def test_terminal_non_check_blocked_run_does_not_publish(self) -> None:
+        """FAR-2950: only the ``check_failed`` / ``check_blocked`` pair publishes.
 
         Any other terminal run (e.g. a failed execution) already reached the
         executor's terminal tail, so the dispatch seam must not publish again.
         """
         session = _MockSession()
-        session._run = SimpleNamespace(status="failed", error_code="node_failed", id=uuid.UUID(RUN_ID))
+        session._run = SimpleNamespace(status="failed", error_code="node_failed", id=uuid.UUID(RUN_ID), admission_deferred_at=None)
         with (
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
             _rls_patch(),
@@ -221,7 +326,7 @@ class TestDispatchRunRouting:
         still refused as terminal with its own status untouched.
         """
         session = _MockSession()
-        session._run = SimpleNamespace(status="eval_failed", error_code="eval_blocked", id=uuid.UUID(RUN_ID))
+        session._run = SimpleNamespace(status="check_failed", error_code="check_blocked", id=uuid.UUID(RUN_ID), admission_deferred_at=None)
         with (
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
             _rls_patch(),
@@ -238,7 +343,7 @@ class TestDispatchRunRouting:
 
         assert outcome == "terminal_skipped"
         assert job_id is None
-        assert session._run.status == "eval_failed"
+        assert session._run.status == "check_failed"
         publish.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -251,7 +356,7 @@ class TestDispatchRunRouting:
         terminal, so its status is untouched either way.
         """
         session = _MockSession()
-        session._run = SimpleNamespace(status="eval_failed", error_code="eval_blocked", id=uuid.UUID(RUN_ID))
+        session._run = SimpleNamespace(status="check_failed", error_code="check_blocked", id=uuid.UUID(RUN_ID), admission_deferred_at=None)
         with (
             pytest.raises(asyncio.CancelledError),
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
@@ -268,7 +373,7 @@ class TestDispatchRunRouting:
             await dispatch.dispatch_run(RUN_ID, ORG_ID)
 
         publish.assert_awaited_once()
-        assert session._run.status == "eval_failed"
+        assert session._run.status == "check_failed"
 
     @pytest.mark.asyncio
     async def test_execute_enqueues_and_sets_dispatcher(self) -> None:

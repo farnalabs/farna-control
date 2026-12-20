@@ -20,15 +20,15 @@ import farna.api.mcp_server as ms
 from farna.api.mcp_server import (
     _analytics_deep_link,
     _apply_node_connector_binding,
-    _assert_create_eval_definition_params,
-    _assert_eval_definition_write_scope,
-    _assert_eval_type,
+    _assert_check_definition_write_scope,
+    _assert_check_type,
+    _assert_create_check_definition_params,
     _assert_pass_threshold,
-    _assert_update_eval_definition_params,
+    _assert_update_check_definition_params,
     _build_analytics_params,
     _check_agent_tool_scope,
     _clamp_mcp_number,
-    _collect_eval_definition_updates,
+    _collect_check_definition_updates,
     _create_manual_run,
     _detect_masked_fields,
     _extract_node_id_from_key_name,
@@ -37,7 +37,7 @@ from farna.api.mcp_server import (
     _parse_analytics_enums,
     _parse_analytics_ids,
     _parse_basic_auth_header,
-    _parse_eval_ref_ids,
+    _parse_check_ref_ids,
     _parse_mcp_datetime,
     _parse_uuid_param,
     _quantize_mcp_cost_rollup,
@@ -49,7 +49,7 @@ from farna.api.mcp_server import (
     _sanitize_cost_breakdown,
     _sanitize_cost_breakdown_entry,
     _serialize_edges,
-    _serialize_run_evals,
+    _serialize_run_checks,
     _team_scope_error,
     _team_scope_error_str,
     _team_scoped_key_mismatch,
@@ -115,18 +115,18 @@ class TestSerializeEdges:
         assert not _serialize_edges([])
 
 
-class TestSerializeRunEvals:
+class TestSerializeRunChecks:
     def test_with_node_id(self) -> None:
         ev = SimpleNamespace(
             id=uuid.uuid4(),
-            eval_id=uuid.uuid4(),
+            check_id=uuid.uuid4(),
             node_id=uuid.uuid4(),
             passed=True,
             score=0.9,
             detail="ok",
             evaluated_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
-        result = _serialize_run_evals([ev])
+        result = _serialize_run_checks([ev])
         assert len(result) == 1
         assert result[0]["node_id"] == str(ev.node_id)
         assert result[0]["evaluated_at"] is not None
@@ -134,19 +134,19 @@ class TestSerializeRunEvals:
     def test_without_node_id(self) -> None:
         ev = SimpleNamespace(
             id=uuid.uuid4(),
-            eval_id=uuid.uuid4(),
+            check_id=uuid.uuid4(),
             node_id=None,
             passed=False,
             score=0.0,
             detail=None,
             evaluated_at=None,
         )
-        result = _serialize_run_evals([ev])
+        result = _serialize_run_checks([ev])
         assert result[0]["node_id"] is None
         assert result[0]["evaluated_at"] is None
 
     def test_empty_list(self) -> None:
-        assert not _serialize_run_evals([])
+        assert not _serialize_run_checks([])
 
 
 class TestIsoOrNone:
@@ -692,18 +692,18 @@ class TestParseAnalyticsIds:
         assert err is None
 
 
-# ─── Assert eval helpers ───────────────────────────────────────────
+# ─── Assert check helpers ───────────────────────────────────────────
 
 
-class TestAssertEvalType:
+class TestAssertCheckType:
     def test_valid(self) -> None:
-        assert _assert_eval_type("model_judge") is None
-        assert _assert_eval_type("regex") is None
+        assert _assert_check_type("model_judge") is None
+        assert _assert_check_type("regex") is None
 
     def test_invalid(self) -> None:
-        err = _assert_eval_type("bogus")
+        err = _assert_check_type("bogus")
         assert err is not None
-        assert err["error"] == "invalid_eval_type"
+        assert err["error"] == "invalid_check_type"
 
 
 class TestAssertFailureBehaviour:
@@ -734,37 +734,37 @@ class TestAssertPassThreshold:
         assert err is not None
 
 
-class TestAssertEvalDefinitionWriteScope(_Ctx):
+class TestAssertCheckDefinitionWriteScope(_Ctx):
     """FAR-735: create/update are operator-floor; delete stays admin-only."""
 
     def test_operator_create_allowed(self) -> None:
         ms._ctx_role.set("operator")
-        _assert_eval_definition_write_scope("create", "operator")  # should not raise
+        _assert_check_definition_write_scope("create", "operator")  # should not raise
 
     def test_operator_update_allowed(self) -> None:
         ms._ctx_role.set("operator")
-        _assert_eval_definition_write_scope("update", "operator")  # should not raise
+        _assert_check_definition_write_scope("update", "operator")  # should not raise
 
     def test_operator_delete_denied(self) -> None:
         ms._ctx_role.set("operator")
         with pytest.raises(MCPAuthorizationError):
-            _assert_eval_definition_write_scope("delete", "admin")
+            _assert_check_definition_write_scope("delete", "admin")
 
     def test_runner_create_denied(self) -> None:
         ms._ctx_role.set("runner")
         with pytest.raises(MCPAuthorizationError):
-            _assert_eval_definition_write_scope("create", "operator")
+            _assert_check_definition_write_scope("create", "operator")
 
     def test_viewer_update_denied(self) -> None:
         ms._ctx_role.set("viewer")
         with pytest.raises(MCPAuthorizationError):
-            _assert_eval_definition_write_scope("update", "operator")
+            _assert_check_definition_write_scope("update", "operator")
 
     def test_admin_all_allowed(self) -> None:
         ms._ctx_role.set("admin")
-        _assert_eval_definition_write_scope("create", "operator")  # should not raise
-        _assert_eval_definition_write_scope("update", "operator")  # should not raise
-        _assert_eval_definition_write_scope("delete", "admin")  # should not raise
+        _assert_check_definition_write_scope("create", "operator")  # should not raise
+        _assert_check_definition_write_scope("update", "operator")  # should not raise
+        _assert_check_definition_write_scope("delete", "admin")  # should not raise
 
 
 # ─── Check agent tool scope ────────────────────────────────────────
@@ -1420,13 +1420,13 @@ class TestRejectInvalidConnectorBindings:
         assert err is None
 
 
-# ─── Parse eval ref ids ────────────────────────────────────────────
+# ─── Parse check ref ids ────────────────────────────────────────────
 
 
-class TestParseEvalRefIds:
+class TestParseCheckRefIds:
     def test_valid_no_node(self) -> None:
         uid = uuid.uuid4()
-        primary, node, err = _parse_eval_ref_ids(str(uid), "eval_id", None)
+        primary, node, err = _parse_check_ref_ids(str(uid), "check_id", None)
         assert primary == uid
         assert node is None
         assert err is None
@@ -1434,19 +1434,19 @@ class TestParseEvalRefIds:
     def test_valid_with_node(self) -> None:
         pid = uuid.uuid4()
         nid = uuid.uuid4()
-        primary, node, err = _parse_eval_ref_ids(str(pid), "eval_id", str(nid))
+        primary, node, err = _parse_check_ref_ids(str(pid), "check_id", str(nid))
         assert primary == pid
         assert node == nid
         assert err is None
 
     def test_invalid_primary(self) -> None:
-        primary, _node, err = _parse_eval_ref_ids("bad", "eval_id", None)
+        primary, _node, err = _parse_check_ref_ids("bad", "check_id", None)
         assert primary is None
         assert err is not None
 
     def test_invalid_node(self) -> None:
         pid = uuid.uuid4()
-        primary, node, err = _parse_eval_ref_ids(str(pid), "eval_id", "bad")
+        primary, node, err = _parse_check_ref_ids(str(pid), "check_id", "bad")
         assert primary == pid
         assert node is None
         assert err is not None
@@ -1663,6 +1663,8 @@ class TestCreateManualRun(_Ctx):
         assert err["error"] == "snapshot_failed"
 
     async def test_empty_graph(self) -> None:
+        from farna.api.mcp_tools.runs import _EmptyPipelineGraphError
+
         session = _mock_session()
         pipeline = MagicMock()
         pipeline.owner_team_id = None
@@ -1682,16 +1684,16 @@ class TestCreateManualRun(_Ctx):
                 new_callable=AsyncMock,
                 return_value=snapshot,
             ),
+            pytest.raises(_EmptyPipelineGraphError) as exc_info,
         ):
-            _run_id, _thread_id, err = await _create_manual_run(
+            await _create_manual_run(
                 session,
                 ORG_ID,
                 uuid.uuid4(),
                 str(uuid.uuid4()),
                 {},
             )
-        assert err is not None
-        assert err["error"] == "validation_failed"
+        assert "no nodes" in str(exc_info.value)
 
 
 # ─── Sanitize string helpers ───────────────────────────────────────
@@ -1791,101 +1793,101 @@ class TestSanitizeCostBreakdownEntry:
         assert out["amount_usd"] == 0.5
 
 
-# ─── Eval definition validation ───────────────────────────────────
+# ─── Check definition validation ───────────────────────────────────
 
 
-class TestAssertCreateEvalDefinitionParams:
+class TestAssertCreateCheckDefinitionParams:
     def test_empty_name(self) -> None:
-        err = _assert_create_eval_definition_params("", "model_judge", None)
+        err = _assert_create_check_definition_params("", "model_judge", None)
         assert err is not None
         assert err["error"] == "invalid_name"
 
     def test_whitespace_name(self) -> None:
-        err = _assert_create_eval_definition_params("   ", "model_judge", None)
+        err = _assert_create_check_definition_params("   ", "model_judge", None)
         assert err is not None
         assert err["error"] == "invalid_name"
 
     def test_name_too_long(self) -> None:
-        err = _assert_create_eval_definition_params("x" * 256, "model_judge", None)
+        err = _assert_create_check_definition_params("x" * 256, "model_judge", None)
         assert err is not None
         assert err["error"] == "invalid_name"
 
-    def test_bad_eval_type(self) -> None:
-        err = _assert_create_eval_definition_params("test", "bogus", None)
+    def test_bad_check_type(self) -> None:
+        err = _assert_create_check_definition_params("test", "bogus", None)
         assert err is not None
-        assert err["error"] == "invalid_eval_type"
+        assert err["error"] == "invalid_check_type"
 
     def test_bad_failure_behaviour(self) -> None:
         # Retired from the public surface (FAR-1103 chunk 5a): the parameter is
         # gone, so supplying it is a TypeError rather than an error dict.
         with pytest.raises(TypeError):
-            _assert_create_eval_definition_params("test", "model_judge", "crash", None)  # type: ignore[call-arg]
+            _assert_create_check_definition_params("test", "model_judge", "crash", None)  # type: ignore[call-arg]
 
     def test_bad_pass_threshold(self) -> None:
-        err = _assert_create_eval_definition_params("test", "model_judge", 2.0)
+        err = _assert_create_check_definition_params("test", "model_judge", 2.0)
         assert err is not None
         assert err["error"] == "invalid_pass_threshold"
 
     def test_all_valid(self) -> None:
-        assert _assert_create_eval_definition_params("my eval", "model_judge", 0.5) is None
+        assert _assert_create_check_definition_params("my check", "model_judge", 0.5) is None
 
 
-class TestAssertUpdateEvalDefinitionParams:
-    def test_bad_eval_type(self) -> None:
-        err = _assert_update_eval_definition_params("bogus", None, None)
+class TestAssertUpdateCheckDefinitionParams:
+    def test_bad_check_type(self) -> None:
+        err = _assert_update_check_definition_params("bogus", None, None)
         assert err is not None
 
     def test_bad_failure_behaviour(self) -> None:
         # Retired from the public surface (FAR-1103 chunk 5a): the parameter is
         # gone, so supplying it is a TypeError rather than an error dict.
         with pytest.raises(TypeError):
-            _assert_update_eval_definition_params(None, "crash", None, None)  # type: ignore[call-arg]
+            _assert_update_check_definition_params(None, "crash", None, None)  # type: ignore[call-arg]
 
     def test_bad_pass_threshold(self) -> None:
-        err = _assert_update_eval_definition_params(None, -1.0, None)
+        err = _assert_update_check_definition_params(None, -1.0, None)
         assert err is not None
 
     def test_empty_name(self) -> None:
-        err = _assert_update_eval_definition_params(None, None, "  ")
+        err = _assert_update_check_definition_params(None, None, "  ")
         assert err is not None
         assert err["error"] == "invalid_name"
 
     def test_name_too_long(self) -> None:
-        err = _assert_update_eval_definition_params(None, None, "x" * 256)
+        err = _assert_update_check_definition_params(None, None, "x" * 256)
         assert err is not None
         assert err["error"] == "invalid_name"
 
     def test_all_valid(self) -> None:
-        assert _assert_update_eval_definition_params("model_judge", 0.8, "new name") is None
+        assert _assert_update_check_definition_params("model_judge", 0.8, "new name") is None
 
     def test_all_none(self) -> None:
-        assert _assert_update_eval_definition_params(None, None, None) is None
+        assert _assert_update_check_definition_params(None, None, None) is None
 
 
-class TestCollectEvalDefinitionUpdates:
+class TestCollectCheckDefinitionUpdates:
     def test_all_provided(self) -> None:
         nid = uuid.uuid4()
-        updates = _collect_eval_definition_updates(
+        updates = _collect_check_definition_updates(
             node_id=str(nid),
             nid=nid,
             name="test",
-            eval_type="model_judge",
+            check_type="model_judge",
             config_json={"key": "val"},
             pass_threshold=0.5,
             suite_id="suite-1",
         )
         assert updates["node_id"] == nid
         assert updates["name"] == "test"
-        assert updates["eval_type"] == "model_judge"
+        assert updates["check_type"] == "model_judge"
         assert updates["pass_threshold"] == 0.5
         assert updates["suite_id"] == "suite-1"
 
     def test_none_values_skipped(self) -> None:
-        updates = _collect_eval_definition_updates(
+        updates = _collect_check_definition_updates(
             node_id=None,
             nid=None,
             name=None,
-            eval_type=None,
+            check_type=None,
             config_json=None,
             pass_threshold=None,
             suite_id=None,

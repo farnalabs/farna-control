@@ -16,6 +16,7 @@ from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from operator import attrgetter
+from types import SimpleNamespace
 from typing import Any, TypedDict, TypeGuard, Unpack
 
 from sqlalchemy import Date, and_, bindparam, case, cast, delete, func, or_, select, text, update
@@ -23,6 +24,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
+from farna.binding_snapshot import mint_run_binding_snapshot_in_session
 from farna.connectors.base import connector_binding_operation
 from farna.core.exceptions import (
     DeploymentDrainError,
@@ -33,6 +35,7 @@ from farna.core.exceptions import (
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
 from farna.db.crud.base import PageResult
 from farna.db.crud.notifications import create_notification
+from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload
 from farna.db.crud.organisation import get_organisation
 from farna.db.crud.pagination import CursorPaginator
 from farna.db.crud.run_node_outputs import (
@@ -79,7 +82,8 @@ from farna.db.models.run import (
 from farna.db.rls import OutputsRlsMismatch, read_rls_org
 from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES, sqlstate_of
 from farna.db.unique_violation import is_unique_violation
-from farna.lifecycle import TERMINAL_STATUS_SQL, allowed_from_for_target
+from farna.lifecycle import allowed_from_for_target
+from farna.vocab_compat import STORAGE_TERMINAL_STATUS_SQL, to_storage_status, to_storage_statuses
 
 _log = logging.getLogger(__name__)
 
@@ -177,8 +181,8 @@ PAUSE_EXEMPT_TRIGGER_TYPES = frozenset({"manual", "correction"})
 # per-day "failed" bucket also counts the legacy ``expired`` spelling (a run
 # demoted before the status-set cleanup), while the failure-reason breakdown
 # only attributes genuinely failed executions (a cancelled run has no reason).
-_FAILURE_BUCKET_STATUSES: frozenset[str] = frozenset({"failed", "cancelled", "eval_failed", "expired", "stalled", "compensation_failed", "router_no_match"})
-_FAILURE_REASON_STATUSES: frozenset[str] = frozenset({"failed", "eval_failed", "stalled", "compensation_failed", "router_no_match"})
+_FAILURE_BUCKET_STATUSES: frozenset[str] = frozenset({"failed", "cancelled", "check_failed", "expired", "stalled", "compensation_failed", "router_no_match"})
+_FAILURE_REASON_STATUSES: frozenset[str] = frozenset({"failed", "check_failed", "stalled", "compensation_failed", "router_no_match"})
 
 _SANDBOX_CONCURRENCY_KEY = "sandbox_concurrency_limit"
 _SANDBOX_CONCURRENCY_MAX = 100
@@ -1057,13 +1061,35 @@ async def _read_guardrails_kill_switch(session: AsyncSession, org_id: uuid.UUID)
 
 DEPLOYMENT_DRAIN_CONFIG_KEY = "deployment_drain"
 
+#: Origins whose DRAINED creation is PERSISTED as a deferred run and
+#: re-dispatched after the drain releases, because the fire is a one-shot event
+#: with nobody present to retry it. Every other origin (``manual``,
+#: ``rerun``, ``correction``) is answered with the typed
+#: ``DeploymentDrainError`` refusal the caller can retry itself.
+#:
+#: Why these and not everything: a cron epoch's ``next_fire_at`` is advanced by
+#: ``fire_due_triggers`` BEFORE the fire job runs (so a skipped fire is a
+#: permanently lost epoch), a webhook delivery is acked ``paused`` and is never
+#: re-delivered, an agent-signal child is dropped, and a Slack mention gets no
+#: reply. An interactive caller, by contrast, is present and can retry, so a
+#: clear 409 is better than a silently deferred surprise run minutes later.
+DRAIN_DEFERRABLE_TRIGGER_TYPES = frozenset({"cron", "polling", "ongoing", "webhook", "agent_signal", "slack_app_mention"})
 
-async def _enforce_deployment_drain_gate(session: AsyncSession, snapshot_id: uuid.UUID) -> None:
-    """Refuse new sandbox pipelines while a deployment drain is active.
+
+async def _deployment_drain_defers(session: AsyncSession, snapshot_id: uuid.UUID, *, trigger_type: str) -> bool:
+    """Decide what an active deployment drain does to this run creation.
+
+    Returns ``True`` when the run must be PERSISTED with
+    ``admission_deferred_at`` set and dispatched after the drain releases (a
+    fire-originated origin, see :data:`DRAIN_DEFERRABLE_TRIGGER_TYPES`), and
+    ``False`` when the run may proceed normally. Raises ``DeploymentDrainError``
+    for an interactive origin, which is the caller-retryable refusal.
 
     Admission and drain activation take the same transaction-scoped advisory
     lock. The lock is acquired before reading the flag, so activation cannot
-    commit between this decision and the caller's run insert.
+    commit between this decision and the caller's run insert. Only an exact
+    ``active`` value of ``true`` refuses/defer anything, and an unreadable flag
+    propagates (fail closed) rather than silently admitting a sandbox run.
     """
     from farna.db.models.system_config import SystemConfig
 
@@ -1075,10 +1101,13 @@ async def _enforce_deployment_drain_gate(session: AsyncSession, snapshot_id: uui
         raise
     value = result.scalar_one_or_none()
     if not isinstance(value, dict) or value.get("active") is not True:
-        return
+        return False
     snapshot = (await session.execute(select(PipelineSnapshot.graph_json).where(PipelineSnapshot.id == snapshot_id))).scalar_one_or_none()
-    if _graph_contains_sandbox_agent(snapshot):
-        raise DeploymentDrainError
+    if not _graph_contains_sandbox_agent(snapshot):
+        return False
+    if trigger_type in DRAIN_DEFERRABLE_TRIGGER_TYPES:
+        return True
+    raise DeploymentDrainError
 
 
 async def _enforce_pause_gate(
@@ -1122,8 +1151,8 @@ class _GuardrailInterception:
     redactions: list[Any]
     blocked: bool
     block_message: str
-    blocking_eval_name: str
-    observed_by_eval: dict[uuid.UUID, bool]
+    blocking_check_name: str
+    observed_by_check: dict[uuid.UUID, bool]
     summary_json: dict[str, int] | None
     # FAR-2054: how many output-point guardrails are bound for this run (the
     # node-output seam's coverage input). Zero on every early-return path.
@@ -1350,7 +1379,7 @@ def _verify_policy_gate_pin_fingerprint(
     the pipeline + snapshot version when known); the FULL digests go to the
     log only.
     """
-    from farna.core.eval_engine.policy_gate import fingerprint_policy_gate_pins
+    from farna.core.check_engine.policy_gate import fingerprint_policy_gate_pins
 
     # Case (i): no pins, no fingerprint → fallback to live gates.
     if not snap_pins and saved_fingerprint is None:
@@ -1451,13 +1480,13 @@ async def _run_guardrail_interception_pass(
     Fail-closed for block/redact guardrails (any_guarding); observe/warn-only
     guardrails log-and-continue. Emits the interception latency metric. Returns
     ``(payload, results, redactions, blocked, block_message, skipped,
-    blocking_eval_name)`` in assignment order.
+    blocking_check_name)`` in assignment order.
 
     The ingestion edge uses the direct ``config_json.action`` check — the
     Policy Gate resolver is NOT wired here (§1/§3.3: the ingestion edge is
     a pre-run safety gate, not a per-node policy evaluation).
     """
-    from farna.core.eval_engine import EvalEngine
+    from farna.core.check_engine import CheckEngine
     from farna.core.guardrails import _mechanism_fail_result, run_interception_pass_async
 
     start_wall = time.perf_counter()
@@ -1469,7 +1498,7 @@ async def _run_guardrail_interception_pass(
     is_detection_only = request.detection_only or bool(request.is_replay)
     try:
         outcome = await run_interception_pass_async(
-            EvalEngine(),
+            CheckEngine(),
             guardrail_defs,
             payload,
             detection_only=is_detection_only,
@@ -1517,7 +1546,7 @@ async def _run_guardrail_interception_pass(
         outcome.blocked,
         outcome.block_message,
         outcome.skipped,
-        outcome.blocking_eval_name,
+        outcome.blocking_check_name,
     )
 
 
@@ -1537,21 +1566,21 @@ async def _enforce_guardrail_conformance(
     from farna.core.guardrails import non_conformant_blocking_guardrails, notify_guardrail_event
 
     conformance_registered = await _load_registered_guardrail_capabilities(session, org_id, guardrail_defs)
-    for eval_def, derivation in non_conformant_blocking_guardrails(guardrail_defs, conformance_registered):
+    for check_def, derivation in non_conformant_blocking_guardrails(guardrail_defs, conformance_registered):
         _log.warning(
             "guardrails.conformance_block",
             extra={
                 "org_id": str(org_id),
-                "guardrail": eval_def.name,
+                "guardrail": check_def.name,
                 "state": derivation.state,
             },
         )
-        block_message = f"guardrail {eval_def.name!r} non-conformant: required capabilities unavailable ({', '.join(derivation.missing + derivation.unreadable) or 'unknown'})"
+        block_message = f"guardrail {check_def.name!r} non-conformant: required capabilities unavailable ({', '.join(derivation.missing + derivation.unreadable) or 'unknown'})"
         await notify_guardrail_event(
             org_id,
             "guardrail_enforcement_gap",
             {
-                "guardrail": eval_def.name,
+                "guardrail": check_def.name,
                 "reason": "non_conformant",
                 "state": derivation.state,
                 "run_id": str(run_id),
@@ -1590,7 +1619,7 @@ def _derive_guardrail_summary(
     guardrail_results: list[Any],
     guardrail_redactions: list[Any],
     skipped_guardrails: list[Any],
-    guardrail_observed_by_eval: dict[uuid.UUID, bool],
+    guardrail_observed_by_check: dict[uuid.UUID, bool],
 ) -> dict[str, int] | None:
     """Item 11 — guardrail_summary telemetry snapshot + fired-signature log.
 
@@ -1609,7 +1638,7 @@ def _derive_guardrail_summary(
             results=guardrail_results,
             redactions=guardrail_redactions,
             skipped=skipped_guardrails,
-            observed_by_eval=guardrail_observed_by_eval,
+            observed_by_check=guardrail_observed_by_check,
         ).to_dict()
         log_guardrail_fired_signatures(
             org_id=org_id,
@@ -1647,9 +1676,9 @@ class _GuardrailEnforcement:
     redactions: list[Any]
     blocked: bool
     block_message: str
-    blocking_eval_name: str
+    blocking_check_name: str
     skipped_guardrails: list[Any]
-    observed_by_eval: dict[uuid.UUID, bool]
+    observed_by_check: dict[uuid.UUID, bool]
 
 
 async def _resolve_pinned_guardrail_state(
@@ -1725,7 +1754,7 @@ async def _enforce_guardrail_definitions(
         guardrail_defs = _downgrade_guardrails_to_observe(guardrail_defs)
         _log.warning("guardrails.kill_switch_active", extra={"org_id": str(org_id)})
 
-    observed_by_eval = {d.id: d.config.get("action") == GuardrailAction.OBSERVE for d in guardrail_defs}
+    observed_by_check = {d.id: d.config.get("action") == GuardrailAction.OBSERVE for d in guardrail_defs}
     conformance_blocked, conformance_message = await _enforce_guardrail_conformance(
         session,
         org_id=org_id,
@@ -1737,7 +1766,7 @@ async def _enforce_guardrail_definitions(
 
     results: list[Any] = []
     redactions: list[Any] = []
-    blocking_eval_name = ""
+    blocking_check_name = ""
     if not blocked:
         (
             payload,
@@ -1746,7 +1775,7 @@ async def _enforce_guardrail_definitions(
             blocked,
             block_message,
             skipped_guardrails,
-            blocking_eval_name,
+            blocking_check_name,
         ) = await _run_guardrail_interception_pass(
             _GuardrailPassRequest(
                 org_id=org_id,
@@ -1787,9 +1816,9 @@ async def _enforce_guardrail_definitions(
         redactions=redactions,
         blocked=blocked,
         block_message=block_message,
-        blocking_eval_name=blocking_eval_name,
+        blocking_check_name=blocking_check_name,
         skipped_guardrails=skipped_guardrails,
-        observed_by_eval=observed_by_eval,
+        observed_by_check=observed_by_check,
     )
 
 
@@ -1829,9 +1858,9 @@ async def _run_guardrail_gate(
             redactions=[],
             blocked=True,
             block_message=f"guardrail mechanism error: {cap_violation}",
-            blocking_eval_name="",
+            blocking_check_name="",
             skipped_guardrails=pinned.skipped_guardrails,
-            observed_by_eval={},
+            observed_by_check={},
         )
     else:
         enforcement = await _enforce_guardrail_definitions(session, request, guardrail_defs, pinned=pinned)
@@ -1864,7 +1893,7 @@ async def _run_guardrail_gate(
         guardrail_results=enforcement.results,
         guardrail_redactions=enforcement.redactions,
         skipped_guardrails=enforcement.skipped_guardrails,
-        guardrail_observed_by_eval=enforcement.observed_by_eval,
+        guardrail_observed_by_check=enforcement.observed_by_check,
     )
 
     return _GuardrailInterception(
@@ -1873,8 +1902,8 @@ async def _run_guardrail_gate(
         redactions=enforcement.redactions,
         blocked=enforcement.blocked,
         block_message=enforcement.block_message,
-        blocking_eval_name=enforcement.blocking_eval_name,
-        observed_by_eval=enforcement.observed_by_eval,
+        blocking_check_name=enforcement.blocking_check_name,
+        observed_by_check=enforcement.observed_by_check,
         summary_json=summary_json,
     )
 
@@ -1890,11 +1919,11 @@ async def _verify_snapshot_policy_gate(
     fingerprint matches trivially (the pins + digest are written
     atomically at creation), so this is a cheap integrity read for every
     run; a genuine mismatch blocks the run before ANY evaluation happens
-    (the run is stamped terminal eval_failed below and never dispatched).
+    (the run is stamped terminal check_failed below and never dispatched).
 
     The operator control (§5, disabled-gate exclusion) is deliberately NOT
     re-implemented here: enforcement lives exclusively in the executor's
-    per-gate eval-def build (``eval_defs.gate_disabled_excluded``), which
+    per-gate check-def build (``check_defs.gate_disabled_excluded``), which
     is the authoritative record (FAR-967 F8 — no duplicate filter copy).
 
     Returns ``(blocked, block_message)``; ``(False, "")`` for a run with no
@@ -1926,7 +1955,7 @@ async def _intercept_guardrails(
 
     The two-phase pass runs BEFORE the run's input_payload is persisted, so
     persisted state is post-redaction. A block outcome creates the run as a
-    TERMINAL eval_failed run instead of a pending/executable one. Replays
+    TERMINAL check_failed run instead of a pending/executable one. Replays
     (``is_replay=True``) are detection-only — no act, no re-block (item 10).
 
     Mechanism errors FAIL CLOSED when any bound guardrail carries a block or
@@ -1973,8 +2002,8 @@ async def _intercept_guardrails(
             redactions=[],
             blocked=True,
             block_message=policy_gate_block_message,
-            blocking_eval_name="",
-            observed_by_eval={},
+            blocking_check_name="",
+            observed_by_check={},
             summary_json=None,
             output_guardrail_count=output_guardrail_count,
         )
@@ -1989,8 +2018,8 @@ async def _intercept_guardrails(
         redactions=[],
         blocked=pinned.blocked,
         block_message=pinned.block_message,
-        blocking_eval_name="",
-        observed_by_eval={},
+        blocking_check_name="",
+        observed_by_check={},
         summary_json=None,
         output_guardrail_count=output_guardrail_count,
     )
@@ -2031,14 +2060,14 @@ def _inject_engine_payload_keys(
 
 
 def _stamp_guardrail_blocked_run(run: Run, guardrail_block_message: str) -> None:
-    """Stamp a guardrail-blocked run TERMINAL (eval_failed) at the ingestion edge.
+    """Stamp a guardrail-blocked run TERMINAL (check_failed) at the ingestion edge.
 
     The run is created only so the failure is visible in the run list. It is
     NEVER dispatched to the executor (dispatch_run refuses terminal runs),
     never retried, and has no HITL gate to resume.
     """
-    run.status = "eval_failed"
-    run.error_code = "eval_blocked"
+    run.status = "check_failed"
+    run.error_code = "check_blocked"
     run.error_detail = guardrail_block_message
     run.completed_at = datetime.now(UTC)
 
@@ -2075,16 +2104,16 @@ async def _read_work_item_refs_required(session: AsyncSession, pipeline_id: uuid
     return defaults.get("work_item_refs_required") is True
 
 
-async def _persist_guardrail_eval_results(
+async def _persist_guardrail_check_results(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     run_id: uuid.UUID,
     guardrail_results: list[Any],
-    guardrail_observed_by_eval: dict[uuid.UUID, bool],
+    guardrail_observed_by_check: dict[uuid.UUID, bool],
     owner_team_id: uuid.UUID | None = None,
 ) -> None:
-    """Persist guardrail eval results (evidence deltas vs the pre-act base).
+    """Persist guardrail check results (evidence deltas vs the pre-act base).
 
     detail is count-only / pattern-descriptive — never raw payload (item 7
     no-raw-persist). Observe-mode guardrails stamp observed=True so the
@@ -2095,37 +2124,37 @@ async def _persist_guardrail_eval_results(
     ``append_evidence`` so the key-namespace ownership check runs before any
     row is added.
     """
-    from farna.db.models.eval import Eval as _EvalModel
-    from farna.db.models.eval_result import EvalResult as EvalResultModel
+    from farna.db.models.check import Check as _CheckModel
+    from farna.db.models.check_result import CheckResult as CheckResultModel
 
     # FAR-382: stamp the definition version snapshot so a later rubric bump
     # never makes this guardrail outcome look like a regression. The engine
     # DTO carries no version, so resolve it from the (org-scoped) definition
     # rows in one batched query rather than N+1.
-    # FAR-1729: the version lives on ``evals`` (the storage source since the
-    # 0254 cutover) — the frozen ``eval_definitions`` snapshot has no row for
+    # FAR-1729: the version lives on ``checks`` (the storage source since the
+    # 0254 cutover) — the frozen ``check_definitions`` snapshot has no row for
     # a post-cutover guardrail, so every such result was stamped NULL.
-    guardrail_eval_ids = {gr.eval_id for gr in guardrail_results}
-    version_by_eval_id: dict[uuid.UUID, int] = {}
-    if guardrail_eval_ids:
+    guardrail_check_ids = {gr.check_id for gr in guardrail_results}
+    version_by_check_id: dict[uuid.UUID, int] = {}
+    if guardrail_check_ids:
         def_rows = (
             await session.execute(
-                select(_EvalModel.id, _EvalModel.version).where(
-                    _EvalModel.id.in_(guardrail_eval_ids),
-                    _EvalModel.organisation_id == org_id,
+                select(_CheckModel.id, _CheckModel.version).where(
+                    _CheckModel.id.in_(guardrail_check_ids),
+                    _CheckModel.organisation_id == org_id,
                 )
             )
         ).all()
-        version_by_eval_id = {row.id: row.version for row in def_rows}
+        version_by_check_id = {row.id: row.version for row in def_rows}
 
     for gr in guardrail_results:
         session.add(
-            EvalResultModel(
+            CheckResultModel(
                 organisation_id=org_id,
                 run_id=run_id,
                 node_id=None,
-                eval_id=gr.eval_id,
-                eval_definition_version=version_by_eval_id.get(gr.eval_id),
+                check_id=gr.check_id,
+                check_definition_version=version_by_check_id.get(gr.check_id),
                 # ``outcome`` is NOT NULL with no server default by design: a
                 # write that forgets it must fail. A guardrail is deterministic,
                 # so its outcome is the same projection the 0330 backfill used.
@@ -2133,13 +2162,13 @@ async def _persist_guardrail_eval_results(
                 passed=gr.passed,
                 score=gr.score,
                 detail=(gr.detail or "")[:2000],
-                observed=guardrail_observed_by_eval.get(gr.eval_id, False),
+                observed=guardrail_observed_by_check.get(gr.check_id, False),
             )
         )
 
     # FAR-1293 — the append-only evidence store's FIRST production write: one
-    # fact per guardrail/eval decision. Key ``eval_guardrail_<eval_id>`` sits
-    # inside the ``eval`` producer's owned ``eval_`` namespace, and the write
+    # fact per guardrail/check decision. Key ``check_guardrail_<check_id>`` sits
+    # inside the ``check`` producer's owned ``check_`` namespace, and the write
     # routes through ``append_evidence`` -> ``assert_write_authorisation``, so
     # an unowned namespace is refused (EvidenceWriteAuthorisationError
     # propagates out of create_run and aborts the run's transaction — the
@@ -2147,22 +2176,22 @@ async def _persist_guardrail_eval_results(
     # Subject is the run, so ``fetch("run", str(run_id), org)`` returns every
     # guardrail decision recorded for that run. Deferred import (like every
     # other core import in this module); the narrow
-    # ``db.crud.run -> core.eval_engine.evidence_layer`` edge carries its own
+    # ``db.crud.run -> core.check_engine.evidence_layer`` edge carries its own
     # ``db-does-not-import-core`` exemption entry — same cross-boundary
-    # category as the existing FAR-208 ``db.crud.run -> core.eval_engine``
+    # category as the existing FAR-208 ``db.crud.run -> core.check_engine``
     # guardrail seam this write hangs off.
-    from farna.core.eval_engine.evidence_layer import append_evidence
+    from farna.core.check_engine.evidence_layer import append_evidence
 
     for gr in guardrail_results:
         append_evidence(
             session,
             organisation_id=org_id,
-            key=f"eval_guardrail_{gr.eval_id}",
+            key=f"check_guardrail_{gr.check_id}",
             subject_type="run",
             subject_id=str(run_id),
             value=gr.passed,
-            producer_type="eval",
-            producer_id=gr.eval_id,
+            producer_type="check",
+            producer_id=gr.check_id,
             # ADR 070 Phase 1A: the fact belongs to the run's team. ``create_run``
             # has already resolved and stamped ``Run.owner_team_id`` (or left it
             # NULL for an org-level pipeline), so this can never differ from the
@@ -2177,7 +2206,7 @@ async def _compensate_blocked_run_best_effort(
     *,
     run_id: uuid.UUID,
     guardrail_block_message: str,
-    guardrail_blocking_eval_name: str,
+    guardrail_blocking_check_name: str,
 ) -> None:
     """Run-termination compensation (FAR-213) — best-effort + failure-isolated.
 
@@ -2198,7 +2227,7 @@ async def _compensate_blocked_run_best_effort(
             session,
             run,
             guardrail_block=guardrail_block_message,
-            blocking_eval_name=guardrail_blocking_eval_name,
+            blocking_check_name=guardrail_blocking_check_name,
         )
     except asyncio.CancelledError:
         raise
@@ -2456,7 +2485,7 @@ async def create_run(
         thread_id=opts.thread_id,
     )
 
-    guardrails_kill_switch = await _enforce_run_creation_gates(
+    guardrails_kill_switch, admission_deferred = await _enforce_run_creation_gates(
         session,
         org_id=org_id,
         pipeline_id=pipeline_id,
@@ -2504,7 +2533,12 @@ async def create_run(
     )
     # FAR-1141 / ADR-042: the run executes its FROZEN snapshot, so the origin
     # classification reads THAT snapshot's graph.
-    execution_origin = await _read_run_execution_origin(session, snapshot_id)
+    execution_origin, capture_payload, graph_json, environment_profile_id, model_backend_pins_json = await _read_snapshot_capture_source(
+        session,
+        snapshot_id=snapshot_id,
+        pipeline_id=pipeline_id,
+        trigger_type=trigger_type,
+    )
 
     run = _build_created_run(
         run_id=run_id,
@@ -2518,8 +2552,25 @@ async def create_run(
         options=opts,
         interception=interception,
         seam_coverage=seam_coverage,
+        admission_deferred=admission_deferred,
     )
     await _insert_created_run(session, run, pipeline_id=pipeline_id, rate_limit_key=opts.rate_limit_key)
+    capture_record(
+        session,
+        run_id=run_id,
+        record_class="configuration_snapshot",
+        payload=capture_payload,
+    )
+    await mint_run_binding_snapshot_in_session(
+        session,
+        run_id=run_id,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        graph_json=graph_json,
+        model_backend_pins_json=model_backend_pins_json,
+        environment_profile_id=environment_profile_id,
+        variant_config_snapshot=opts.variant_config_snapshot,
+    )
     await _finalise_created_run(
         session,
         run,
@@ -2539,8 +2590,8 @@ async def _enforce_run_creation_gates(
     snapshot_id: uuid.UUID,
     trigger_id: uuid.UUID | None,
     trigger_type: str,
-) -> bool:
-    """Run every pre-insert admission gate; returns the guardrails kill-switch.
+) -> tuple[bool, bool]:
+    """Run every pre-insert admission gate; returns (kill_switch, admission_deferred).
 
     Soft-deleted-org guard — a run must never be created in an org whose
     deletion flow has set status='deleted' (or in a hard-deleted org).
@@ -2569,7 +2620,12 @@ async def _enforce_run_creation_gates(
     pipelines from REST/rerun entry reads (404 upstream), so this gate's
     reliable subjects are ARCHIVED and PAUSED pipelines (both stay visible).
 
-    Deployment drain is an instance-wide admission freeze for sandbox work.
+    Deployment drain is an instance-wide admission freeze for sandbox work. A
+    fire-originated run (see :data:`DRAIN_DEFERRABLE_TRIGGER_TYPES`) is not
+    refused: ``admission_deferred`` comes back ``True`` and ``create_run``
+    stamps ``admission_deferred_at`` on the row so the fire is persisted and
+    re-dispatched after the drain releases. Every other origin
+    raises ``DeploymentDrainError``.
 
     Guardrails kill-switch (FAR-223 item 9) — pinned at run start alongside
     the guardrail rows, never re-read mid-run. Defaults to OFF on read
@@ -2591,7 +2647,7 @@ async def _enforce_run_creation_gates(
     await enforce_capacity_gate()
 
     await _enforce_pipeline_state_gate(session, pipeline_id, org_id)
-    await _enforce_deployment_drain_gate(session, snapshot_id)
+    admission_deferred = await _deployment_drain_defers(session, snapshot_id, trigger_type=trigger_type)
     guardrails_kill_switch = await _read_guardrails_kill_switch(session, org_id)
     await _enforce_pause_gate(
         session,
@@ -2599,7 +2655,31 @@ async def _enforce_run_creation_gates(
         trigger_id=trigger_id,
         trigger_type=trigger_type,
     )
-    return guardrails_kill_switch
+    await _enforce_installation_binding_gate(session, snapshot_id)
+    return guardrails_kill_switch, admission_deferred
+
+
+async def _enforce_installation_binding_gate(
+    session: AsyncSession,
+    snapshot_id: uuid.UUID,
+) -> None:
+    """Reject an unbound required installation slot at the shared run-creation mint.
+
+    Every run-creation origin converges on ``create_run``, so this single gate
+    mints the frozen snapshot's execution-environment binding through the
+    composition root before any run row is inserted and before any job can
+    start. A snapshot with no bound profile, missing profile row or unresolvable
+    provider fails closed with :class:`UnboundSlotError` naming the required
+    slot and requirement; a capability-ineligible bound provider fails with
+    :class:`BindingRefusedError`.
+    """
+    from farna.composition_root.binding_validation import validate_snapshot_installation_bindings
+
+    bound_profile_id = (await session.execute(select(PipelineSnapshot.environment_profile_id).where(PipelineSnapshot.id == snapshot_id))).scalar_one_or_none()
+    await validate_snapshot_installation_bindings(
+        session,
+        SimpleNamespace(environment_profile_id=bound_profile_id),
+    )
 
 
 async def _run_ingestion_guardrails(
@@ -2618,7 +2698,7 @@ async def _run_ingestion_guardrails(
     Guardrail interception (FAR-208 item 2) — the ingestion edge. The
     two-phase pass runs BEFORE the run's input_payload is persisted, so
     persisted state is post-redaction. A block outcome creates the run as a
-    TERMINAL eval_failed run instead of a pending/executable one. Replays
+    TERMINAL check_failed run instead of a pending/executable one. Replays
     (is_replay=True) are detection-only — no act, no re-block (item 10).
 
     FAR-2054: exhaustive per-seam guardrail coverage, from what Modulo
@@ -2749,16 +2829,21 @@ async def _resolve_run_creation_identity(
     )
 
 
-async def _read_run_execution_origin(session: AsyncSession, snapshot_id: uuid.UUID) -> str | None:
-    """Classify the run's execution origin from its FROZEN snapshot graph (FAR-1141).
+async def _read_snapshot_capture_source(
+    session: AsyncSession,
+    *,
+    snapshot_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    trigger_type: str,
+) -> tuple[str | None, dict[str, Any], Any, Any, Any]:
+    """Read the frozen snapshot's execution origin and allowlisted capture configuration.
 
     The run executes its FROZEN snapshot (``snapshot_id``), never the live
     pipeline, so the classification reads THAT snapshot's graph — the same
     source every other run-scoped graph read uses (see
-    ``_run_declares_single_pr_per_run``). Nothing else on this path already
-    carries the node list (the guardrail / policy-gate reads above select PIN
-    columns only), so this is one extra indexed PK SELECT per created run, not
-    a second read of a value we already had.
+    ``_run_declares_single_pr_per_run``). The same indexed PK SELECT supplies
+    the configuration-snapshot capture fields, so create_run performs one read
+    for both.
 
     An absent snapshot row or an unreadable graph degrades to NULL ("origin
     not recorded") — an unproven origin must never be claimed as
@@ -2767,8 +2852,42 @@ async def _read_run_execution_origin(session: AsyncSession, snapshot_id: uuid.UU
     silent failure path): it fails run creation loudly instead of persisting a
     run whose externally-executed work would read as Modulo-executed.
     """
-    snapshot_graph = (await session.execute(select(PipelineSnapshot.graph_json).where(PipelineSnapshot.id == snapshot_id))).scalar_one_or_none()
-    return EXECUTION_ORIGIN_DISPATCHED if graph_contains_dispatch(snapshot_graph) else None
+    row = (
+        await session.execute(
+            select(
+                PipelineSnapshot.graph_json,
+                PipelineSnapshot.environment_profile_id,
+                PipelineSnapshot.default_autonomy_level,
+                PipelineSnapshot.max_autonomy_level,
+                PipelineSnapshot.model_backend_pins_json,
+            ).where(PipelineSnapshot.id == snapshot_id)
+        )
+    ).one_or_none()
+    if row is None:
+        graph_json = None
+        execution_origin = None
+        environment_profile_id = None
+        default_autonomy_level = None
+        max_autonomy_level = None
+        model_backend_pins_json = None
+    else:
+        graph_json = row.graph_json
+        execution_origin = EXECUTION_ORIGIN_DISPATCHED if graph_contains_dispatch(graph_json) else None
+        environment_profile_id = row.environment_profile_id
+        default_autonomy_level = row.default_autonomy_level
+        max_autonomy_level = row.max_autonomy_level
+        model_backend_pins_json = row.model_backend_pins_json
+    payload = configuration_snapshot_payload(
+        snapshot_id=snapshot_id,
+        pipeline_id=pipeline_id,
+        trigger_type=trigger_type,
+        execution_origin=execution_origin,
+        environment_profile_id=environment_profile_id,
+        default_autonomy_level=default_autonomy_level,
+        max_autonomy_level=max_autonomy_level,
+        graph_json=graph_json,
+    )
+    return execution_origin, payload, graph_json, environment_profile_id, model_backend_pins_json
 
 
 def _build_created_run(
@@ -2784,8 +2903,15 @@ def _build_created_run(
     options: _CreateRunOptionsView,
     interception: _GuardrailInterception,
     seam_coverage: list[Any],
+    admission_deferred: bool = False,
 ) -> Run:
-    """Construct the pending ``Run`` row from the resolved creation state."""
+    """Construct the pending ``Run`` row from the resolved creation state.
+
+    ``admission_deferred`` stamps ``admission_deferred_at`` when an active
+    deployment drain deferred this fire-originated run's admission.
+    A guardrail-blocked run becomes terminal at creation and is NOT stamped:
+    it never needs a dispatch, so holding it for the drain would be a lie.
+    """
     run = Run(
         id=run_id,
         organisation_id=org_id,
@@ -2816,6 +2942,8 @@ def _build_created_run(
     )
     if interception.blocked:
         _stamp_guardrail_blocked_run(run, interception.block_message)
+    elif admission_deferred:
+        run.admission_deferred_at = datetime.now(UTC)
     return run
 
 
@@ -2872,12 +3000,12 @@ async def _finalise_created_run(
     blocked-run compensation for a guardrail-blocked create.
     """
     if interception.results:
-        await _persist_guardrail_eval_results(
+        await _persist_guardrail_check_results(
             session,
             org_id=org_id,
             run_id=run_id,
             guardrail_results=interception.results,
-            guardrail_observed_by_eval=interception.observed_by_eval,
+            guardrail_observed_by_check=interception.observed_by_check,
             owner_team_id=run.owner_team_id,
         )
     await _hydrate_journeys(session, org_id, canonical_refs)
@@ -2887,7 +3015,7 @@ async def _finalise_created_run(
             run,
             run_id=run_id,
             guardrail_block_message=interception.block_message,
-            guardrail_blocking_eval_name=interception.blocking_eval_name,
+            guardrail_blocking_check_name=interception.blocking_check_name,
         )
 
 
@@ -3945,9 +4073,9 @@ def _apply_run_cost_fields(run: Run, update: _RunStatusUpdate) -> None:
     if update.total_cost_usd is not None:
         run.total_cost_usd = update.total_cost_usd
     if update.cost_breakdown is not _COST_BREAKDOWN_SENTINEL:
-        # The eval_failed direct write PRESERVES the terminal field set: it
+        # The check_failed direct write PRESERVES the terminal field set: it
         # sets status + completed_at and leaves the cost fields untouched (the
-        # eval pipeline never passes the cost kwargs). Passing the sentinel
+        # check pipeline never passes the cost kwargs). Passing the sentinel
         # (the default) means "leave cost_breakdown alone"; passing None writes
         # an explicit NULL (the pre-component-read terminal transition).
         run.cost_breakdown = update.cost_breakdown
@@ -4346,7 +4474,7 @@ _UPDATE_STATUS_FENCED_SQL = text(
     "started_at = CASE WHEN :status = 'running' AND started_at IS NULL THEN now() ELSE started_at END, "
     "completed_at = CASE "
     "  WHEN cancellation_requested AND :status IN ('awaiting_human', 'complete') THEN now() "
-    "  WHEN :status IN (" + TERMINAL_STATUS_SQL + ") THEN now() "
+    "  WHEN :status IN (" + STORAGE_TERMINAL_STATUS_SQL + ") THEN now() "
     "  ELSE completed_at END, "
     "claimed_by = CASE WHEN CAST(:claimed_by AS text) IS NOT NULL THEN CAST(:claimed_by AS text) ELSE claimed_by END, "
     "error_code = CASE WHEN :clear_error_code THEN NULL "
@@ -4400,11 +4528,11 @@ async def _update_run_status_fenced(
     result = await session.execute(
         _UPDATE_STATUS_FENCED_SQL,
         {
-            "status": status,
+            "status": to_storage_status(status),
             "rid": str(run_id),
             "tok": update.claim_token,
-            "from_status": update.from_status,
-            "not_status": update.not_status,
+            "from_status": to_storage_status(update.from_status),
+            "not_status": to_storage_status(update.not_status),
             "error_code": update.error_code,
             "error_detail": update.error_detail,
             "total_tokens": update.total_tokens,
@@ -4509,7 +4637,7 @@ async def unpark_parked_run(session: AsyncSession, *, run_id: uuid.UUID, org_id:
 
 _TRANSITION_SQL = text(
     "UPDATE runs SET status=CAST(:target AS text), "  # nosec B608  # noqa: S608 - interpolates the lifecycle's own status literals only (never caller data)
-    "completed_at = CASE WHEN CAST(:target AS text) IN (" + TERMINAL_STATUS_SQL + ") "
+    "completed_at = CASE WHEN CAST(:target AS text) IN (" + STORAGE_TERMINAL_STATUS_SQL + ") "
     "THEN now() ELSE completed_at END, "
     "error_code = COALESCE(CAST(:error_code AS text), error_code), "
     "error_detail = CASE WHEN CAST(:error_code AS text) IS NOT NULL "
@@ -4588,13 +4716,13 @@ async def transition_run(
     result = await session.execute(
         _TRANSITION_SQL,
         {
-            "target": target_status,
+            "target": to_storage_status(target_status),
             "rid": str(run_id),
             "oid": str(org_id),
             "error_code": error_code,
             "error_detail": error_detail,
             "tok": claim_token,
-            "allowed_from": sorted(allowed_from),
+            "allowed_from": list(to_storage_statuses(allowed_from)),
         },
     )
     ok = result.fetchone() is not None
@@ -4886,6 +5014,26 @@ async def count_active_runner_dispatches_for_deployment(session: AsyncSession) -
     )
     result = (await session.execute(stmt)).scalar_one()
     return int(result) if result is not None else 0
+
+
+async def count_admission_deferred_runs(session: AsyncSession) -> tuple[int, datetime | None]:
+    """Count the runs an active (or just-released) deploy drain deferred.
+
+    The operator visibility surface on ``GET /api/v1/deployment``: a refused
+    fire is not lost, it is a persisted ``pending`` run carrying
+    ``admission_deferred_at``, and this is the count (plus the oldest marker, so
+    an operator can see how long the drain has been holding work). Instance-wide
+    by design — the drain is instance-wide, so the read runs on the system
+    session (BYPASSRLS) like the sandbox-population count beside it. Deliberately
+    unindexed (see migration 0381): a bounded scan on a rarely-called operator
+    endpoint is cheaper than a write-blocking index build on ``runs``.
+    """
+    stmt = select(func.count(), func.min(Run.admission_deferred_at)).where(Run.admission_deferred_at.is_not(None))
+    row = (await session.execute(stmt)).one_or_none()
+    if row is None:
+        return 0, None
+    count, oldest = row
+    return int(count or 0), oldest
 
 
 async def count_active_runner_dispatches_for_org(
@@ -5418,7 +5566,7 @@ async def _postgres_duration_overall(
 
 
 async def _postgres_failure_rows(session: AsyncSession, base_where: list[Any]) -> list[Any]:
-    """Failure reason breakdown for failed / eval_failed runs carrying an error code.
+    """Failure reason breakdown for failed / check_failed runs carrying an error code.
 
     FAR-707: benign (business-expected) rows are excluded so an expected
     failure never inflates its own error-code cluster.

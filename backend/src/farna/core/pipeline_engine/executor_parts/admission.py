@@ -29,15 +29,17 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.sqlstates import DEADLOCK_DETECTED_SQLSTATE
 
 from .support import (
     AdmissionLockTimeoutError,
@@ -68,6 +70,25 @@ else:
         """Runtime placeholder for the TYPE_CHECKING-only contract above."""
 
         __slots__ = ()
+
+
+def _lock_abort_kind(exc: Exception) -> Literal["timeout", "deadlock"]:
+    """Classify a lock abort for the deferral error/message.
+
+    ``40P01`` is a deadlock; everything else reaching here is the bounded
+    ``lock_timeout`` expiry (``55P03``). Only called on an exception already
+    classified by ``is_lock_abort``.
+    """
+    if _ref("sqlstate_of")(exc) == DEADLOCK_DETECTED_SQLSTATE:
+        return "deadlock"
+    return "timeout"
+
+
+def _lock_abort_label(exc: Exception) -> str:
+    """Human/log label naming the lock abort (deadlock vs row-lock timeout)."""
+    if _lock_abort_kind(exc) == "deadlock":
+        return "a deadlock (SQLSTATE 40P01)"
+    return "a row-lock timeout (SQLSTATE 55P03)"
 
 
 class AdmissionMixin(_ExecutorHost):
@@ -118,30 +139,39 @@ class AdmissionMixin(_ExecutorHost):
         runs, or scanning the graph logs a warning and ADMITS the run (treats
         it as no-cap) rather than raising.
 
-        A 55P03 row-lock timeout on the admission transaction is
-        retried ONCE. That transaction also spends one execution attempt, so a
-        silent recovery would let the graph run uncounted. A second consecutive
-        timeout does NOT terminalise: the executor attempts the fenced
-        pending-reset and raises :class:`AdmissionLockTimeoutError`, which
-        ``run_executor_with_watchdog`` maps to the non-terminal ``deferred``
-        outcome. The run consumed zero executions (both admissions rolled
-        back). The run's resting state depends on the reset: a CONFIRMED reset
-        leaves it ``pending`` for ``dispatcher_reconcile``; a reset that itself
-        timed out (``None``) leaves it ``running`` under our claim token for the
-        nodeless/age backstop; a reset that RAISED leaves its outcome
-        ``unknown``, worded as both possibilities. Either way the next
-        admission counts the attempt.
+        A lock abort on the admission transaction — SQLSTATE 55P03 row-lock
+        timeout OR SQLSTATE 40P01 deadlock — is retried ONCE. Both abort the
+        WHOLE Postgres transaction, so the only recovery is re-running the
+        admission+bump transaction from its ownership layer. That transaction
+        also spends one execution attempt, so a silent recovery would let the
+        graph run uncounted. A second consecutive abort does NOT terminalise:
+        the executor attempts the fenced pending-reset and raises
+        :class:`AdmissionLockTimeoutError`, which ``run_executor_with_watchdog``
+        maps to the non-terminal ``deferred`` outcome. The run consumed zero
+        executions (both admissions rolled back). The run's resting state
+        depends on the reset: a CONFIRMED reset leaves it ``pending`` for
+        ``dispatcher_reconcile``; a reset that itself timed out (``None``)
+        leaves it ``running`` under our claim token for the nodeless/age
+        backstop; a reset that RAISED leaves its outcome ``unknown``, worded as
+        both possibilities. Either way the next admission counts the attempt.
+        A lock abort raised from the failure-isolated pre-node steps (the
+        run_started audit append or the run_attempts row) is re-raised by
+        those steps, so it reaches this same retry/defer path rather than
+        surviving as an aborted transaction. Any OTHER failure (a non-lock
+        OperationalError, a programming error, a cancellation) propagates
+        unchanged — never swallowed or retried.
         """
         org_sandbox_cap, org_sandbox_host_only, org_sandbox_population = await self._read_org_sandbox_cap_full(org_id, graph_json, snapshot_id)
         org_run_limit: int | None = await self._read_org_run_concurrency_limit(org_id)
 
         # The admission transaction ALSO spends one execution against
-        # the retry budget (see ``_claim_under_capacity``). A 55P03 row-lock
-        # timeout rolls that transaction back WHOLE — including the bump — so
-        # proceeding after recovery would execute the graph UNCOUNTED. Retry the
-        # admission+bump transaction exactly once.
+        # the retry budget (see ``_claim_under_capacity``). A lock abort
+        # (55P03 row-lock timeout or 40P01 deadlock) rolls that transaction back
+        # WHOLE — including the bump — so proceeding after recovery would
+        # execute the graph UNCOUNTED. Retry the admission+bump transaction
+        # exactly once.
         #
-        # If the second attempt also times out, DEFER rather than terminalise.
+        # If the second attempt also aborts, DEFER rather than terminalise.
         # Both attempts rolled back, so the run has consumed zero executions;
         # killing it ``executor_failed`` would be worse than the capacity-lock
         # behaviour this replaced. The run was already claimed ``running``, so
@@ -152,7 +182,7 @@ class AdmissionMixin(_ExecutorHost):
         # ``_fenced_pending_reset``'s idempotency rule: ZERO nodes have
         # executed here (admission precedes streaming), so a re-dispatch cannot
         # repeat a side effect.
-        run, first_timeout = await self._claim_or_lock_timeout(
+        run, first_abort = await self._claim_or_lock_timeout(
             run_id=run_id,
             org_id=org_id,
             pipeline_id=pipeline_id,
@@ -164,12 +194,14 @@ class AdmissionMixin(_ExecutorHost):
         )
         if run is not None:
             return run
+        assert first_abort is not None
         _log.warning(
-            "pipeline.capacity_check_lock_timeout run=%s — bounded mutation_row_lock_timeout_ms wait expired on the claim-time write; retrying the admission+bump transaction once",
+            "pipeline.capacity_check_lock_timeout run=%s — admission+bump transaction aborted by %s; retrying the admission+bump transaction once",
             run_id,
-            exc_info=first_timeout,
+            _lock_abort_label(first_abort),
+            exc_info=first_abort,
         )
-        run, second_timeout = await self._claim_or_lock_timeout(
+        run, second_abort = await self._claim_or_lock_timeout(
             run_id=run_id,
             org_id=org_id,
             pipeline_id=pipeline_id,
@@ -181,7 +213,8 @@ class AdmissionMixin(_ExecutorHost):
         )
         if run is not None:
             return run
-        return await self._defer_after_admission_lock_timeout(run_id=run_id, org_id=org_id, lock_timeout=second_timeout)
+        assert second_abort is not None
+        return await self._defer_after_admission_lock_timeout(run_id=run_id, org_id=org_id, lock_abort=second_abort)
 
     def _record_claim_otel(self, run: Run, pipeline_name: str | None) -> None:
         """Stamp the run's metric context and emit the queue-wait sample.
@@ -213,19 +246,22 @@ class AdmissionMixin(_ExecutorHost):
             _log.debug("pipeline.claim_otel_failed", exc_info=True)
 
     async def _claim_or_lock_timeout(self, **kwargs: Any) -> tuple[Run | None, Exception | None]:
-        """Attempt ONE admission, translating a 55P03 row-lock timeout into data.
+        """Attempt ONE admission, translating a lock abort into data.
 
-        The admission transaction also spends one execution against the retry
-        budget, so a lock timeout rolls the bump back WHOLE. Returning the
-        timeout (instead of raising) lets the caller retry exactly once and then
-        defer; every non-55P03 failure and cancellation propagates unchanged.
+        A lock abort is SQLSTATE 55P03 (bounded row-lock timeout) OR SQLSTATE
+        40P01 (Postgres deadlock detected) — both abort the WHOLE transaction,
+        and the admission transaction also spends one execution against the
+        retry budget, so the bump rolled back with it. Returning the exception
+        (instead of raising) lets the caller retry the whole admission+bump
+        transaction exactly once and then defer; every other failure and
+        cancellation propagates unchanged.
         """
         try:
             return await self._claim_under_capacity(**kwargs), None
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            if _ref("sqlstate_of")(exc) != _ref("LOCK_NOT_AVAILABLE_SQLSTATE"):
+            if not _ref("is_lock_abort")(exc):
                 raise
             return None, exc
 
@@ -234,16 +270,17 @@ class AdmissionMixin(_ExecutorHost):
         *,
         run_id: uuid.UUID,
         org_id: uuid.UUID,
-        lock_timeout: Exception | None,
+        lock_abort: Exception,
     ) -> NoReturn:
-        """Hand a zero-execution run back to ``pending`` after a second 55P03.
+        """Hand a zero-execution run back to ``pending`` after a second lock abort.
 
-        The reset's OUTCOME is carried as a tri-state (plus "unknown" for an
-        unexpected reset failure) — never a bool, because a fence loss (rowcount
-        0) and a timeout (``None``) are different facts and the deferral log
-        must describe each truthfully. The raised error maps to the non-terminal
-        ``deferred`` outcome, so the run is never terminal-failed after consuming
-        zero executions.
+        ``lock_abort`` is the SQLSTATE 55P03 timeout or 40P01 deadlock that
+        aborted the second admission attempt. The reset's OUTCOME is carried as
+        a tri-state (plus "unknown" for an unexpected reset failure) — never a
+        bool, because a fence loss (rowcount 0) and a timeout (``None``) are
+        different facts and the deferral log must describe each truthfully. The
+        raised error maps to the non-terminal ``deferred`` outcome, so the run
+        is never terminal-failed after consuming zero executions.
         """
         reset_state: AdmissionResetState = "unknown"
         try:
@@ -259,7 +296,7 @@ class AdmissionMixin(_ExecutorHost):
             # re-read: opening a session just to look at the row is more surface
             # than this ambiguity warrants.
             _log.warning(
-                "pipeline.capacity_check_lock_timeout run=%s — fenced pending-reset raised after the second admission timeout, so whether it landed is unknown; the deferral names both possible sweeps",
+                "pipeline.capacity_check_lock_timeout run=%s — fenced pending-reset raised after the second admission lock abort, so whether it landed is unknown; the deferral names both possible sweeps",
                 run_id,
                 exc_info=True,
             )
@@ -270,13 +307,11 @@ class AdmissionMixin(_ExecutorHost):
                 reset_state = "confirmed"
             else:
                 reset_state = "fence_lost"
+        abort_label = _lock_abort_label(lock_abort)
         _log.warning(
-            "pipeline.capacity_check_lock_timeout run=%s — second bounded "
-            "mutation_row_lock_timeout_ms wait expired; the admission and its "
-            "execution-budget bump rolled back, so the attempt is NOT executed "
-            "uncounted. Deferring (fenced pending-reset=%s) instead of "
-            "terminal-failing a run that consumed zero executions",
+            "pipeline.capacity_check_lock_timeout run=%s — second admission attempt aborted by %s; admission+bump rolled back, so the attempt is NOT executed uncounted. Deferring (fenced pending-reset=%s) instead of terminal-failing a zero-execution run",
             run_id,
+            abort_label,
             reset_state,
             exc_info=True,
         )
@@ -285,7 +320,12 @@ class AdmissionMixin(_ExecutorHost):
         # a successor / already non-running; a timeout leaves the row most likely
         # running (backstop); a raised reset leaves the outcome ``unknown`` and
         # both possible resting states are named.
-        raise AdmissionLockTimeoutError(run_id, attempts=2, reset_state=reset_state) from lock_timeout
+        raise AdmissionLockTimeoutError(
+            run_id,
+            attempts=2,
+            reset_state=reset_state,
+            lock_abort=_lock_abort_kind(lock_abort),
+        ) from lock_abort
 
     async def _claim_under_capacity(
         self,
@@ -394,12 +434,14 @@ class AdmissionMixin(_ExecutorHost):
         admission decision, so the spend and the attempt row describe one
         event and can never disagree.
 
-        The per-attempt row is FAIL-OPEN, inside a SAVEPOINT: diagnostics must
-        never fail the admission. A bare try/except would be wrong on Postgres
-        — a failed statement aborts the WHOLE transaction, so the caller's
-        admission commit would fail instead of the attempt write alone. The
-        savepoint rolls back just this statement. ``model_used`` is unknown at
-        admission (nodes have not run).
+        The per-attempt row is FAIL-OPEN, inside a SAVEPOINT: a non-lock
+        diagnostics failure must never fail the admission. The savepoint rolls
+        back that statement's partial work so the caller's admission can still
+        commit. A lock abort (SQLSTATE 40P01 deadlock / 55P03 lock timeout) is
+        NOT swallowed: it invalidates the whole Postgres transaction, so it is
+        re-raised to the admission retry/defer path instead of leaving an
+        aborted transaction behind. ``model_used`` is unknown at admission
+        (nodes have not run).
         """
         from farna.core.pipeline_execution import bump_execution_attempt_count
 
@@ -433,7 +475,9 @@ class AdmissionMixin(_ExecutorHost):
                 await start_attempt(session, run_id)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            if _ref("is_lock_abort")(exc):
+                raise
             _log.warning(
                 "pipeline.execution_attempt_row_failed run=%s org=%s — the per-attempt history row could not be written; the execution proceeds (attempt history is diagnostics, never a gate)",
                 run_id,
@@ -720,7 +764,7 @@ class AdmissionMixin(_ExecutorHost):
         paths: the run-creation seam blocks a mismatched snapshot before
         dispatch, but the snapshot's pin columns could be corrupted AFTER
         creation (direct DB write, partial restore, migration accident).
-        A mismatch terminalizes the run ``eval_failed`` / ``eval_blocked``
+        A mismatch terminalizes the run ``check_failed`` / ``check_blocked``
         BEFORE any evaluation happens, and the caller returns the row early
         — no compensation and no finalize run, because nothing has executed
         (spend-ceiling-gate early-return precedent).
@@ -733,7 +777,7 @@ class AdmissionMixin(_ExecutorHost):
         pass a session that already holds the run's row lock).
 
         A halted row is returned ONLY when the fenced write actually landed
-        AND the reloaded row is the ``eval_failed`` / ``eval_blocked`` pair.
+        AND the reloaded row is the ``check_failed`` / ``check_blocked`` pair.
         When the fence rejects the write (stale claim token, or a cancellation
         pending for a non-cancel write) this raises
         :class:`RetryBudgetGateRefusedError` — the existing non-terminal
@@ -762,13 +806,13 @@ class AdmissionMixin(_ExecutorHost):
         # hand the row back: both call sites publish a hard-stop verdict for
         # whatever ``pin_run`` they receive, so a stale/pending row would
         # publish a failure for a run that is not blocked. Only the landed
-        # write + the reloaded ``eval_failed`` / ``eval_blocked`` pair is a
+        # write + the reloaded ``check_failed`` / ``check_blocked`` pair is a
         # pin-halt.
         halted_run: Run | None = await _ref("update_run_status")(
             session,
             run_id,
-            "eval_failed",
-            error_code="eval_blocked",
+            "check_failed",
+            error_code="check_blocked",
             error_detail=block_message,
             claim_token=claim_token,
         )
@@ -788,13 +832,13 @@ class AdmissionMixin(_ExecutorHost):
                 run_id,
                 reason=f"pin-halt terminal write lost the fence (row is {authoritative.status!r})",
             )
-        if halted_run.status != "eval_failed" or halted_run.error_code != "eval_blocked":
+        if halted_run.status != "check_failed" or not is_check_blocked_code(halted_run.error_code):
             # A concurrent writer resolved the row to something other than the
             # blocked pair (for example a cancellation rewrite). It is not this
             # attempt's terminal outcome, so it must not publish.
             raise RetryBudgetGateRefusedError(
                 run_id,
-                reason=f"pin-halt write resolved to {halted_run.status!r}/{halted_run.error_code!r}, not the eval_blocked terminal pair",
+                reason=f"pin-halt write resolved to {halted_run.status!r}/{halted_run.error_code!r}, not the check_blocked terminal pair",
             )
         _log.error(
             "policy_gates.pin_fingerprint_mismatch_terminalized",
@@ -821,16 +865,29 @@ class AdmissionMixin(_ExecutorHost):
         "starts" exactly once — the pending→running claim transition in the
         execute() path. The resume() path sets ``running`` directly (no
         _check_capacity call) so the event fires once per run, not once per
-        resume. Failure-isolated: a broken audit append must never block run
-        admission (the savepoint rollback undoes only the audit write).
+        resume. Failure-isolated for non-lock diagnostics: a broken audit
+        append must never block run admission (its savepoint rolls back the
+        audit write). A lock abort (SQLSTATE 40P01 deadlock / 55P03 lock
+        timeout) is re-raised instead of swallowed, because it aborts the whole
+        admission transaction and must reach the retry/defer path.
+
+        When the executor holds a claim token the status write goes through the
+        claim-token-FENCED single-statement UPDATE instead of the ORM
+        ``SELECT ... FOR UPDATE`` path. Besides fencing out a superseded
+        executor, this takes only ``FOR NO KEY UPDATE`` on the run row — which
+        is compatible with the ``FOR KEY SHARE`` locks a concurrent FK insert
+        referencing the run acquires, removing that lock-upgrade cycle class.
+        The UPDATE's fences (claim token, cancellation) reject a
+        row this attempt no longer owns; that returns ``None`` and admission is
+        deferred non-terminally (``RetryBudgetGateRefusedError``) rather than
+        streaming under a lost fence.
         """
-        await _ref("update_run_status")(
-            session,
-            run_id,
-            "running",
-            claimed_by=_ref("_WORKER_ID"),
-            clear_error_code=True,
-        )
+        update_kwargs: dict[str, Any] = {"claimed_by": _ref("_WORKER_ID"), "clear_error_code": True}
+        if self._claim_token is not None:
+            update_kwargs["claim_token"] = self._claim_token
+        updated = await _ref("update_run_status")(session, run_id, "running", **update_kwargs)
+        if self._claim_token is not None and updated is None:
+            raise RetryBudgetGateRefusedError(run_id, reason="claim fence lost during admission")
         running_run: Run | None = await _ref("get_run")(session, run_id)
         if running_run is None:
             raise RunNotFoundError(run_id)
@@ -885,7 +942,9 @@ class AdmissionMixin(_ExecutorHost):
             )
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            if _ref("is_lock_abort")(exc):
+                raise
             _log.warning(
                 "pipeline.run_started_audit_failed",
                 extra={"run_id": str(run_id), "org_id": str(org_id)},

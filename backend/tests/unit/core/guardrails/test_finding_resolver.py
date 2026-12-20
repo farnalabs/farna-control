@@ -1,12 +1,12 @@
 """Unit tests for guardrail finding resolver (FAR-2028).
 
-Guardrails use the same finding resolver as evals since they are
-eval definitions with eval_type='guardrail'.
+Guardrails use the same finding resolver as checks since they are
+check definitions with check_type='guardrail'.
 """
 
 import pytest
 
-from farna.core.eval import finding_resolver as eval_finding_resolver
+from farna.core.checks import finding_resolver as check_finding_resolver
 from farna.core.guardrails import finding_resolver as guardrail_finding_resolver
 
 EXPECTED_EXPORTS = [
@@ -22,12 +22,12 @@ EXPECTED_EXPORTS = [
 
 @pytest.mark.parametrize("name", [n for n in EXPECTED_EXPORTS if n != "RESOLUTION_VALUES"])
 def test_guardrail_finding_resolver_reexports_name_by_identity(name):
-    """The guardrail module must re-export the eval resolver object itself."""
-    assert getattr(guardrail_finding_resolver, name) is getattr(eval_finding_resolver, name)
+    """The guardrail module must re-export the check resolver object itself."""
+    assert getattr(guardrail_finding_resolver, name) is getattr(check_finding_resolver, name)
 
 
-def test_resolution_values_is_the_eval_tuple():
-    assert guardrail_finding_resolver.RESOLUTION_VALUES is eval_finding_resolver.RESOLUTION_VALUES
+def test_resolution_values_is_the_check_tuple():
+    assert guardrail_finding_resolver.RESOLUTION_VALUES is check_finding_resolver.RESOLUTION_VALUES
     assert guardrail_finding_resolver.RESOLUTION_VALUES == ("accepted", "dismissed", "superseded", "pending")
 
 

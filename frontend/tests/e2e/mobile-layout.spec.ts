@@ -89,7 +89,6 @@ const DEACTIVATED_ROUTES: Record<string, string> = {
   '/admin/housekeeping': 'system_admin_only — SYSTEM sidebar group; e2e identities have no is_system_admin claim',
   '/admin/run-retention': 'system_admin_only — SYSTEM sidebar group; e2e identities have no is_system_admin claim',
   '/settings/observability': 'system_admin_only — SYSTEM sidebar group',
-  '/admin/feature-flags': 'system_admin_only — SYSTEM sidebar group',
   '/settings/error-forwarders': 'system_admin_only — SYSTEM sidebar group',
   '/settings/rate-limits': 'system_admin_only — SYSTEM sidebar group',
   '/settings/runtime-config': 'system_admin_only — SYSTEM sidebar group',
@@ -142,7 +141,7 @@ function sanitizePath(p: string): string {
 // worker and crash the whole run ("worker process exited unexpectedly"). All
 // deterministic invariant checks still run — only the screenshot capture is
 // skipped on these routes. Matches manifest entries like /pipelines/:id/editor,
-// /composites/:id/editor, /evals/editor, /schemas/editor/:id.
+// /composites/:id/editor, /checks/editor, /schemas/editor/:id.
 function isCanvasRoute(route: string): boolean {
   return route.includes('/editor') || route.includes('/composites/')
 }

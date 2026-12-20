@@ -97,7 +97,11 @@ _TIER_RESTRICTIVE_POSTURE: dict[str, EgressPosture] = {
     # the resolver refuses before a posture is assigned.
     "t3": EgressPosture.DECLARED,
     "kubernetes": EgressPosture.DECLARED,
-    "local": EgressPosture.NONE,
+    # The OS-sandboxed local tier (MXC) enforces deny_all by omitting the
+    # process-container's internetClient capability; the executor fails closed
+    # when it cannot start the container, so a restrictive posture is enforced
+    # by the substrate (the OS sandbox), never a silent no-op.
+    "local": EgressPosture.ENFORCED_BY_SUBSTRATE,
 }
 
 
@@ -178,12 +182,15 @@ _TIER_ENFORCEMENT: dict[str, dict[str, bool]] = {
     "e2b": {"default": True, "deny_all": True, "selected": True},
     "docker": {"default": True, "deny_all": True, "selected": False},
     "t3": {"default": True, "deny_all": True, "selected": True},
-    # Local is a host process: it can provide the unrestricted default
-    # posture (no enforcement needed — there is nothing to enforce), but
-    # it CANNOT enforce deny_all or selected (no iptables, no network
-    # namespace isolation).  Refusing default would make the local fallback
-    # tier impossible to run for zero security gain.
-    "local": {"default": True, "deny_all": False, "selected": False},
+    # The OS-sandboxed local tier runs in a Microsoft Execution Container. It
+    # CAN enforce capability-based deny_all (empty processContainer
+    # capabilities = no internetClient capability), and outbound is an
+    # explicit opt-in; a selective allowlist (selected) cannot be expressed on
+    # the AppContainer fallback and stays refused. The tier default is DENY
+    # (the resolver maps an unset/None effective policy to deny_all for this
+    # tier), so "outbound" is only honoured when explicitly requested by the
+    # profile.
+    "local": {"default": True, "deny_all": True, "selected": False},
     # Kubernetes (FAR-1051, FAR-2068): the pod's network is owned by the cluster
     # CNI. The CHART authors the NetworkPolicy manifest for deny_all (declared
     # posture); selected remains refused as the manifest cannot express a
@@ -304,12 +311,25 @@ def _profile_policy_refusal(profile_network_policy: str | None) -> str | None:
     return None
 
 
-def _effective_canonical_policy(node_egress_policy: str | None, profile_network_policy: str | None) -> str | None:
-    """Resolve the canonical policy: node explicit -> profile -> provider default."""
+def _effective_canonical_policy(
+    node_egress_policy: str | None,
+    profile_network_policy: str | None,
+) -> tuple[str | None, bool]:
+    """Resolve the canonical policy + whether it is an EXPLICIT outbound opt-in.
+
+    Node explicit -> profile -> provider default. The second element is True
+    only when the node deferred AND the profile explicitly said ``outbound`` —
+    the resolver needs to tell that apart from an unset policy so a deny-by-
+    default tier (local) can deny the unset case while honouring the explicit
+    opt-in.
+    """
     canonical_node = _map_node_to_canonical(node_egress_policy)
     if canonical_node is not None:
-        return canonical_node
-    return _map_profile_to_canonical(profile_network_policy)
+        return canonical_node, False
+    raw_profile = profile_network_policy.strip().lower() if isinstance(profile_network_policy, str) else profile_network_policy
+    if raw_profile == "outbound":
+        return None, True
+    return _map_profile_to_canonical(profile_network_policy), False
 
 
 def _selected_allowlist(
@@ -382,7 +402,13 @@ def resolve_egress(
     if refusal is not None:
         return EgressResolution(policy=None, allowlist=None, refusal=refusal, posture=EgressPosture.NONE)
 
-    effective = _effective_canonical_policy(node_egress_policy, profile_network_policy)
+    effective, explicit_outbound = _effective_canonical_policy(node_egress_policy, profile_network_policy)
+    if tier == "local" and effective is None and not explicit_outbound:
+        # Local is default-deny: with no explicit profile outbound opt-in, the
+        # capability-based network denial is in effect. An explicit outbound
+        # (profile network_policy='outbound') intentionally falls through as
+        # None -> provider default allow.
+        effective = "deny_all"
 
     effective_allowlist: list[dict[str, str | int]] | None = None
     if effective == "selected":

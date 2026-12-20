@@ -230,6 +230,7 @@ def make_mock_session() -> AsyncMock:
     hitl_result.scalar_one_or_none = MagicMock(return_value=team_mock)
     hitl_result.scalar_one = MagicMock(return_value=0)
     hitl_result.scalar = MagicMock(return_value=0)
+    hitl_result.one = MagicMock(return_value=(0, None))
     hitl_result.scalars = MagicMock(return_value=scalar_mock)
     hitl_result.first = MagicMock(return_value=MagicMock())
     hitl_result.all = MagicMock(return_value=[])
@@ -523,6 +524,7 @@ def none_scalar_result() -> MagicMock:
     result.scalar_one_or_none = MagicMock(return_value=None)
     result.scalar_one = MagicMock(return_value=None)
     result.scalar = MagicMock(return_value=None)
+    result.one = MagicMock(return_value=(0, None))
     result.first = MagicMock(return_value=None)
     result.scalars = MagicMock(return_value=MagicMock(all=MagicMock(return_value=[])))
     result.all = MagicMock(return_value=[])
@@ -698,10 +700,10 @@ def _bdd_create_pipeline(name: str, client, request) -> None:
         create_return = None
     else:
         create_side_effect = None
-        create_return = _make_mock_pipeline_full(name=name)
+        create_return = (_make_mock_pipeline_full(name=name), False)
     with (
         patch(
-            "farna.api.routes.pipelines.create_pipeline",
+            "farna.api.routes.pipelines.create_pipeline_idempotent",
             side_effect=create_side_effect,
             return_value=create_return,
         ),
@@ -723,7 +725,7 @@ def _bdd_check_response_status(status: int, request) -> None:
 def _bdd_check_response_name(expected: str, request) -> None:
     """Check that the stored response body carries the expected ``name`` field.
 
-    Shared by the auth api-keys scenarios and the eval-suite CRUD scenarios;
+    Shared by the auth api-keys scenarios and the check-suite CRUD scenarios;
     living here (an ancestor of every BDD module) keeps the step text defined
     exactly once.
     """

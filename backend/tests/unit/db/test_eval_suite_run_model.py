@@ -1,7 +1,7 @@
-"""Unit coverage for the ``SuiteRun`` model's pure surface (FAR-366).
+"""Unit coverage for the ``CheckSuiteRun`` model's pure surface (FAR-366).
 
-The runner tests (``tests/unit/core/eval_engine/test_execute_suite_run.py``)
-drive ``SuiteRun`` rows through SQLite, but they never exercise the model's
+The runner tests (``tests/unit/core/check_engine/test_execute_suite_run.py``)
+drive ``CheckSuiteRun`` rows through SQLite, but they never exercise the model's
 exported helpers directly: the state-transition table (``is_terminal`` /
 ``can_transition``), the two transition exception types, the sync
 ``transition_state`` helper (the async runner has its own counterpart), and the
@@ -19,11 +19,11 @@ from typing import Any
 
 import pytest
 
-from farna.db.models.eval_suite_run import (
+from farna.db.models.check_suite_run import (
+    CheckSuiteRun,
+    CheckSuiteRunState,
     IllegalStateTransitionError,
     OptimisticLockError,
-    SuiteRun,
-    SuiteRunState,
     can_transition,
     canonical_hash,
     compute_definition_checksum,
@@ -55,8 +55,8 @@ class _RecordingSession:
         return _ScalarResult(self.returned_version)
 
 
-def _suite_run(*, state: str = "pending", version: int = 0) -> SuiteRun:
-    return SuiteRun(
+def _suite_run(*, state: str = "pending", version: int = 0) -> CheckSuiteRun:
+    return CheckSuiteRun(
         id=uuid.uuid4(),
         organisation_id=uuid.uuid4(),
         suite_id=uuid.uuid4(),
@@ -72,12 +72,12 @@ def _suite_run(*, state: str = "pending", version: int = 0) -> SuiteRun:
 # State vocabulary and transition matrix                                      #
 # --------------------------------------------------------------------------- #
 def test_state_enum_values_are_the_wire_strings() -> None:
-    assert SuiteRunState.PENDING.value == "pending"
-    assert SuiteRunState.RUNNING.value == "running"
-    assert SuiteRunState.COMPLETED.value == "completed"
-    assert SuiteRunState.PARTIAL.value == "partial"
-    assert SuiteRunState.FAILED.value == "failed"
-    assert SuiteRunState.CANCELLED.value == "cancelled"
+    assert CheckSuiteRunState.PENDING.value == "pending"
+    assert CheckSuiteRunState.RUNNING.value == "running"
+    assert CheckSuiteRunState.COMPLETED.value == "completed"
+    assert CheckSuiteRunState.PARTIAL.value == "partial"
+    assert CheckSuiteRunState.FAILED.value == "failed"
+    assert CheckSuiteRunState.CANCELLED.value == "cancelled"
 
 
 @pytest.mark.parametrize("state", ["completed", "partial", "failed", "cancelled"])
@@ -91,8 +91,8 @@ def test_non_terminal_strings_are_not_terminal(state: str) -> None:
 
 
 def test_is_terminal_accepts_the_enum_member() -> None:
-    assert is_terminal(SuiteRunState.COMPLETED) is True
-    assert is_terminal(SuiteRunState.RUNNING) is False
+    assert is_terminal(CheckSuiteRunState.COMPLETED) is True
+    assert is_terminal(CheckSuiteRunState.RUNNING) is False
 
 
 @pytest.mark.parametrize(
@@ -125,8 +125,8 @@ def test_illegal_transitions_are_rejected_from_strings(current: str, target: str
 
 
 def test_can_transition_accepts_enum_members() -> None:
-    assert can_transition(SuiteRunState.RUNNING, SuiteRunState.COMPLETED) is True
-    assert can_transition(SuiteRunState.COMPLETED, SuiteRunState.RUNNING) is False
+    assert can_transition(CheckSuiteRunState.RUNNING, CheckSuiteRunState.COMPLETED) is True
+    assert can_transition(CheckSuiteRunState.COMPLETED, CheckSuiteRunState.RUNNING) is False
 
 
 # --------------------------------------------------------------------------- #
@@ -160,8 +160,8 @@ def test_transition_state_rejects_an_unpersisted_run() -> None:
     run = _suite_run()
     run.id = None
 
-    with pytest.raises(ValueError, match="persisted SuiteRun"):
-        transition_state(_RecordingSession(1), run, SuiteRunState.RUNNING)
+    with pytest.raises(ValueError, match="persisted CheckSuiteRun"):
+        transition_state(_RecordingSession(1), run, CheckSuiteRunState.RUNNING)
 
 
 def test_transition_state_rejects_an_illegal_edge_before_touching_the_db() -> None:
@@ -178,7 +178,7 @@ def test_transition_state_moves_to_a_non_terminal_state() -> None:
     run = _suite_run(state="pending", version=3)
     session = _RecordingSession(4)
 
-    returned = transition_state(session, run, SuiteRunState.RUNNING)
+    returned = transition_state(session, run, CheckSuiteRunState.RUNNING)
 
     assert returned == 4
     assert run.state == "running"
@@ -200,7 +200,7 @@ def test_terminal_transition_stamps_the_supplied_completion_time() -> None:
     run = _suite_run(state="running", version=2)
     completed_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 
-    returned = transition_state(_RecordingSession(3), run, SuiteRunState.COMPLETED, completed_at=completed_at)
+    returned = transition_state(_RecordingSession(3), run, CheckSuiteRunState.COMPLETED, completed_at=completed_at)
 
     assert returned == 3
     assert run.state == "completed"
@@ -210,7 +210,7 @@ def test_terminal_transition_stamps_the_supplied_completion_time() -> None:
 def test_terminal_transition_defaults_completion_time_to_utc_now() -> None:
     run = _suite_run(state="running", version=2)
 
-    transition_state(_RecordingSession(3), run, SuiteRunState.FAILED)
+    transition_state(_RecordingSession(3), run, CheckSuiteRunState.FAILED)
 
     assert run.state == "failed"
     assert run.completed_at is not None
@@ -221,7 +221,7 @@ def test_transition_state_raises_when_the_version_guard_misses() -> None:
     run = _suite_run(state="running", version=5)
 
     with pytest.raises(OptimisticLockError) as caught:
-        transition_state(_RecordingSession(None), run, SuiteRunState.COMPLETED)
+        transition_state(_RecordingSession(None), run, CheckSuiteRunState.COMPLETED)
 
     assert caught.value.run_id == run.id
     assert caught.value.expected_version == 5
@@ -234,7 +234,7 @@ def test_transition_state_honours_an_explicit_expected_version() -> None:
     run = _suite_run(state="running", version=5)
 
     with pytest.raises(OptimisticLockError) as caught:
-        transition_state(_RecordingSession(None), run, SuiteRunState.COMPLETED, expected_version=9)
+        transition_state(_RecordingSession(None), run, CheckSuiteRunState.COMPLETED, expected_version=9)
 
     assert caught.value.expected_version == 9
 
@@ -284,12 +284,12 @@ def test_compute_scenario_signature_changes_with_the_inputs() -> None:
 def test_compute_definition_checksum_ignores_definition_order() -> None:
     first = {
         "id": uuid.UUID("00000000-0000-0000-0000-000000000001"),
-        "eval_type": "exact_match",
+        "check_type": "exact_match",
         "config_json": {"expected": "yes"},
     }
     second = {
         "id": uuid.UUID("00000000-0000-0000-0000-000000000002"),
-        "eval_type": "contains",
+        "check_type": "contains",
         "config_json": {"needle": "ok"},
     }
 
@@ -302,7 +302,7 @@ def test_compute_definition_checksum_ignores_definition_order() -> None:
 def test_compute_definition_checksum_changes_with_the_config() -> None:
     base = {
         "id": uuid.UUID("00000000-0000-0000-0000-000000000001"),
-        "eval_type": "exact_match",
+        "check_type": "exact_match",
         "config_json": {"expected": "yes"},
     }
     changed = {**base, "config_json": {"expected": "no"}}

@@ -582,7 +582,7 @@ class TestComputeNodeChangesExecutionSemantics:
             "capability_scope": {"allowed_tools": ["read"]},
             "egress_policy": "default",
             "resource_limits": {"cpu": 1},
-            "policy_gate": {"action": "warn", "eval_id": "old"},
+            "policy_gate": {"action": "warn", "check_id": "old"},
         }
         node_b = {
             "id": "a",
@@ -591,7 +591,7 @@ class TestComputeNodeChangesExecutionSemantics:
             "capability_scope": {"allowed_tools": ["write"]},
             "egress_policy": "deny_all",
             "resource_limits": {"cpu": 2},
-            "policy_gate": {"action": "block", "eval_id": "new"},
+            "policy_gate": {"action": "block", "check_id": "new"},
         }
 
         changes = _compute_node_changes(node_a, node_b)

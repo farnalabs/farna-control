@@ -1004,6 +1004,106 @@ def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> Non
     assert not violations, "merge-queue.yml can fail to land a mergeable PR on GitHub's asynchronous mergeability recompute (FAR-2943):\n" + "\n".join(violations)
 
 
+def test_landing_integrity_retries_only_transient_post_status_merge_refusal() -> None:
+    """The merge command retries a transient not-mergeable refusal, bounded and fail-closed.
+
+    Even after the mergeStateStatus poll reports CLEAN, GitHub's asynchronous
+    mergeability recompute can reject the next `gh pr merge` with "the base
+    branch policy prohibits the merge" immediately after the status post
+    (observed 2026-12-15 on PR #4368), leaving a validated PR open. The landing
+    step must retry the ACTUAL merge command, bounded, with the same squash
+    method and same MERGE_TOKEN - never `--admin` and never a bypass - and only
+    for that transient refusal. A non-transient refusal is not retried. A
+    successful merge is recorded once, after the attempt succeeds.
+    """
+    steps = _merge_job_steps()
+    merge = _merge_step_named(steps, MERGE_STEP_NAME)
+    run = merge.get("run") or ""
+    merge_match = _MERGE_COMMAND_RE.search(run)
+    assert merge_match is not None, "merge-queue.yml: landing step lost its `gh pr merge` command between detection and inspection; update this test deliberately"
+    merge_index = merge_match.start()
+    line_end = run.find("\n", merge_index)
+    merge_line = run[run.rfind("\n", 0, merge_index) + 1 : line_end if line_end != -1 else len(run)]
+
+    violations: list[str] = []
+    if 'GH_TOKEN="$MERGE_TOKEN" gh pr merge --squash "$NUM"' not in merge_line:
+        violations.append("  landing step no longer runs the real `gh pr merge --squash` with the per-PR MERGE_TOKEN")
+    command_lines = "\n".join(line for line in run.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+    if "--admin" in command_lines:
+        violations.append("  landing step uses --admin - a retry must never bypass the merge gate")
+    if run.count("gh pr merge --squash") != 1:
+        violations.append("  landing step no longer has exactly one squash-merge command to retry in place")
+
+    attempts_index = run.find("MERGE_ATTEMPTS=5")
+    loop_index = run.find('while [ "$MERGE_ATTEMPT" -lt "$MERGE_ATTEMPTS" ]')
+    if attempts_index == -1:
+        violations.append("  landing step has no bounded attempt count (MERGE_ATTEMPTS=5)")
+    if loop_index == -1:
+        violations.append("  landing step has no bounded retry loop around the merge command")
+    if attempts_index != -1 and loop_index != -1 and attempts_index > loop_index:
+        violations.append("  the attempt bound is declared after the retry loop")
+    if loop_index != -1 and loop_index > merge_index:
+        violations.append("  the retry loop does not wrap the `gh pr merge` command")
+
+    retry_end_index = run.find("done", merge_index)
+    if retry_end_index == -1:
+        violations.append("  the merge retry loop is not terminated after the merge command")
+        retry_block = ""
+    else:
+        retry_block = run[merge_index:retry_end_index]
+    if '> "$MERGE_OUT_FILE" 2>&1' not in merge_line:
+        violations.append("  the merge attempt output is not captured for classification and logging")
+    if "PR #$NUM merge attempt" not in retry_block:
+        violations.append("  each merge attempt is not logged")
+    grep_index = retry_block.find("grep -Eqi")
+    if grep_index == -1:
+        violations.append("  the merge refusal is not classified before deciding to retry")
+        transient_arm = ""
+        else_arm = ""
+    else:
+        else_index = retry_block.find("else", grep_index)
+        if else_index == -1:
+            violations.append("  the transient-refusal classification has no non-transient arm")
+            transient_arm = retry_block[grep_index:]
+            else_arm = ""
+        else:
+            transient_arm = retry_block[grep_index:else_index]
+            else_arm = retry_block[else_index:]
+    if "base branch policy prohibits the merge" not in transient_arm:
+        violations.append("  the transient classification does not match 'the base branch policy prohibits the merge'")
+    if "not mergeable" not in transient_arm:
+        violations.append("  the transient classification does not match the not-mergeable refusal")
+    if "sleep 5" not in transient_arm:
+        violations.append("  a transient refusal is not retried after a bounded 5s sleep")
+    if '"$MERGE_ATTEMPT" -lt "$MERGE_ATTEMPTS"' not in transient_arm:
+        violations.append("  the final retry attempt is not prevented from sleeping again")
+    if "break" not in else_arm:
+        violations.append("  a non-transient refusal is retried instead of failing closed on its first attempt")
+    if "sleep" in else_arm:
+        violations.append("  a non-transient refusal sleeps before failing closed")
+
+    gh_merged_index = run.find('GH_MERGED="$GH_MERGED $NUM"')
+    success_arm_index = run.find('if [ "$MERGE_OK" = "true" ]')
+    if run.count('GH_MERGED="$GH_MERGED $NUM"') != 1:
+        violations.append("  a successful merge is not recorded exactly once")
+    if success_arm_index == -1:
+        violations.append("  there is no success arm after the retry loop")
+    if gh_merged_index != -1 and retry_end_index != -1 and gh_merged_index < retry_end_index:
+        violations.append("  a successful merge is recorded inside the retry loop instead of once after success")
+    if gh_merged_index != -1 and success_arm_index != -1 and gh_merged_index < success_arm_index:
+        violations.append("  a successful merge is recorded before the merge-success guard")
+    failure_index = run.find("failed to merge via gh after ${MERGE_ATTEMPT} attempt(s)")
+    if failure_index == -1:
+        violations.append("  merge exhaustion does not fail closed with the current attempt count message")
+    elif 'FAILED="$FAILED $NUM"' not in run[failure_index:]:
+        violations.append("  an exhausted merge is not recorded as failed for the pass summary")
+    warning_index = run.find("squash-merge failed after ${MERGE_ATTEMPT} attempt(s)")
+    if warning_index == -1:
+        violations.append("  merge exhaustion does not surface the captured refusal in a ::warning::")
+
+    assert not violations, "merge-queue.yml no longer retries a transient post-status merge refusal safely:\n" + "\n".join(violations)
+
+
 # --- FAR-2949: a batch of four, repaired in place on failure -----------------
 #
 # A run admits up to TRAIN_BATCH_SIZE (default 4) eligible PRs. A failed batch is
@@ -1018,6 +1118,7 @@ def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> Non
 
 TRIAGE_FAILURE_STEP_NAME = "Triage build/validation failure"
 FAILURE_FILES_HELPER = ".github/scripts/merge_train_failure_files.py"
+TRAIN_EVIDENCE_HELPER = ".github/scripts/merge_train_triage.py"
 
 
 def test_merge_train_admits_a_batch_of_four_by_default() -> None:
@@ -1258,12 +1359,14 @@ def test_merge_train_admission_records_the_head_and_audits_a_nominated_override(
 
 
 def test_failed_train_triage_repairs_the_batch_instead_of_reselecting() -> None:
-    """A failed batch is repaired in place: no hold, same batch, fixer dispatched.
+    """A failed batch is triaged in place from sanitized evidence: no hold.
 
-    The triage parses the failing log, implicates the admitted PRs whose changed
-    files intersect the named paths (or the whole batch when the intersection is
-    empty), posts the failing jobs + run URL per implicated PR, and dispatches the
-    Branch Fixer with both the batch and the implicated set.
+    The triage consumes the uploaded sanitized train-evidence artifacts (never a
+    scraped console log), implicates the admitted PRs whose changed files
+    intersect the failing test files conservatively, posts the failing jobs +
+    run URL per implicated PR, and dispatches the Branch Fixer with both the
+    batch and the implicated set ONLY when attribution is conclusive - an
+    unknown attribution notifies the batch but never dispatches a blanket repair.
     """
     steps = _merge_job_steps()
     triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
@@ -1274,12 +1377,18 @@ def test_failed_train_triage_repairs_the_batch_instead_of_reselecting() -> None:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: no longer triggers on a failed build/validate ({condition!r})")
     if 'for NUM in "${ADMITTED_ARR[@]}"; do' not in run:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not iterate the admitted batch")
-    if FAILURE_FILES_HELPER not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not parse the failing log with {FAILURE_FILES_HELPER}")
-    if 'gh api --paginate "repos/$REPO/pulls/$NUM/files' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not read each admitted PR's changed files to implicate it")
+    if TRAIN_EVIDENCE_HELPER not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not consume sanitized evidence with {TRAIN_EVIDENCE_HELPER}")
+    if "--argjson" in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: passes large JSON inline with --argjson instead of a file-based jq read")
+    if "gh run view" in run or "--log-failed" in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: scrapes the run console log instead of consuming uploaded train-evidence artifacts")
+    if 'ATTRIBUTION_CONCLUSIVE" = "true"' not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not gate the Branch Fixer dispatch on conclusive attribution (never a blanket repair on unknowns)")
+    if '"repos/$REPO/pulls/$NUM/files' not in run or "--slurp" not in run:
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not read each admitted PR's changed files (paginated with --slurp) to implicate it")
     if "IMPLICATED=" not in run or 'IMPLICATED="$ADMITTED"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not fall back to the whole batch when no PR touches a named file")
+        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not name the whole batch for notification when no PR touches a failing file")
     if 'gh pr comment "$NUM"' not in run:
         violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not post a durable comment on the implicated PR(s)")
     if "FAILING" not in run or "/actions/runs/" not in run:

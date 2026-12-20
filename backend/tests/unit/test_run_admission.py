@@ -53,12 +53,15 @@ from farna.db.crud.run import (
     read_ci_failure_coalesce_key,
 )
 from farna.db.models.base import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.journey import Journey
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 from farna.db.models.variant_group import VariantGroup
@@ -593,10 +596,13 @@ class TestCiFailureInflightSuppression:
                 Team.__table__,
                 Run.__table__,
                 PipelineSnapshot.__table__,
+                EnvironmentProfile.__table__,
                 Journey.__table__,
                 VariantGroup.__table__,
-                Eval.__table__,
+                Check.__table__,
                 SystemConfig.__table__,
+                ObservationCapture.__table__,
+                RunBindingSnapshot.__table__,
             ]
             await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
             await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
@@ -785,8 +791,27 @@ class TestCiFailureInflightSuppression:
         the REAL ``create_run`` (the storage seam) and then asks the predicate,
         so it fails if the stamp is dropped.
         """
+        from tests.helpers.run_binding import seed_bound_local_profile
+
         session.add(Organisation(id=ORG_ID, name="org", slug=f"org-{ORG_ID}"))
         session.add(Pipeline(id=PIPELINE_ID, organisation_id=ORG_ID, name="p", account_id=ORG_ID, visibility="org"))
+        await session.flush()
+        profile_id = await seed_bound_local_profile(session, org_id=ORG_ID)
+        session.add(
+            PipelineSnapshot(
+                id=SNAPSHOT_ID,
+                organisation_id=ORG_ID,
+                pipeline_id=PIPELINE_ID,
+                snapshot_version=1,
+                graph_json={"nodes": [], "edges": []},
+                connector_bindings_json=[],
+                schema_pins_json=[],
+                prompt_pins_json=[],
+                model_backend_pins_json=[],
+                run_context_defaults={},
+                environment_profile_id=profile_id,
+            )
+        )
         await session.commit()
 
         ci_key = "ci-failure:pr:777:sha:abc123"

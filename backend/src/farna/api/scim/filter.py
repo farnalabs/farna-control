@@ -49,8 +49,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, and_, func, not_, or_, true
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy import ColumnElement, SQLColumnExpression, and_, func, not_, or_, true
 
 from farna.db.models.account import Account
 from farna.db.models.org_membership import OrgMembership
@@ -104,7 +103,7 @@ class _Attribute:
 
     name: str
     kind: str
-    column: InstrumentedAttribute[Any]
+    column: SQLColumnExpression[Any]
 
     @property
     def operators(self) -> frozenset[str]:
@@ -113,14 +112,19 @@ class _Attribute:
         return _SCALAR_OPERATORS
 
 
-#: Users: ``userName`` (the account email), ``displayName`` (the account display
-#: name), ``emails.value`` (the same projected email), ``active`` (membership-
-#: scoped: ``org_memberships.deactivated_at``), ``externalId`` (membership-
-#: scoped IdP identifier) and ``id``.
+#: Users: ``userName`` (the account email), ``displayName`` (the rendered value:
+#: the stored membership override when present, else the account display name),
+#: ``emails.value`` (the account email only; additional stored SCIM emails are
+#: not matched), ``active`` (membership-scoped: ``org_memberships.deactivated_at``),
+#: ``externalId`` (membership-scoped IdP identifier) and ``id``.
 _USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
     {
         "username": _Attribute("userName", _KIND_TEXT, Account.email),
-        "displayname": _Attribute("displayName", _KIND_TEXT, Account.display_name),
+        "displayname": _Attribute(
+            "displayName",
+            _KIND_TEXT,
+            func.coalesce(OrgMembership.scim_display_name, Account.display_name),
+        ),
         "emails.value": _Attribute("emails.value", _KIND_TEXT, Account.email),
         "active": _Attribute("active", _KIND_ACTIVE, OrgMembership.deactivated_at),
         "externalid": _Attribute("externalId", _KIND_TEXT, OrgMembership.scim_external_id),
@@ -233,6 +237,8 @@ def _read_quoted(raw: str, start: int) -> tuple[str, int]:
         if char == "\\":
             index = _read_escape(raw, index, chars)
             continue
+        if char == "\x00":
+            raise ScimFilterError("NUL characters are not allowed in the filter")
         if char == '"':
             return "".join(chars), index + 1
         chars.append(char)
@@ -251,12 +257,38 @@ def _read_escape(raw: str, index: int, chars: list[str]) -> int:
     return index + 2
 
 
-def _read_unicode_escape(raw: str, index: int, chars: list[str]) -> int:
-    """Decode a ``\\uXXXX`` escape at *index* into *chars*; return the next index."""
-    digits = raw[index + 2 : index + 6]
+def _read_hex_quad(raw: str, start: int) -> int:
+    """Parse four hex digits at *start*, or raise :class:`ScimFilterError`."""
+    digits = raw[start : start + 4]
     if len(digits) != 4 or any(digit not in "0123456789abcdefABCDEF" for digit in digits):
         raise ScimFilterError("Invalid \\u escape in the filter")
-    chars.append(chr(int(digits, 16)))
+    return int(digits, 16)
+
+
+def _read_unicode_escape(raw: str, index: int, chars: list[str]) -> int:
+    """Decode a ``\\uXXXX`` escape at *index* into *chars*; return the next index.
+
+    JSON strings encode characters outside the BMP as a UTF-16 surrogate pair
+    (``\\ud83d\\ude00``); a pair is combined into its single code point. A lone
+    surrogate or an escaped NUL is rejected: neither can be encoded for
+    PostgreSQL, so accepting one would turn a bad filter into a 500 instead of
+    the 400 ``invalidFilter`` this module promises.
+    """
+    code_point = _read_hex_quad(raw, index + 2)
+    if code_point == 0:
+        raise ScimFilterError("NUL escapes are not allowed in the filter")
+    if 0xDC00 <= code_point <= 0xDFFF:
+        raise ScimFilterError("Unpaired low surrogate escape in the filter")
+    if 0xD800 <= code_point <= 0xDBFF:
+        if raw[index + 6 : index + 8] != "\\u":
+            raise ScimFilterError("Unpaired high surrogate escape in the filter")
+        low = _read_hex_quad(raw, index + 8)
+        if not 0xDC00 <= low <= 0xDFFF:
+            raise ScimFilterError("Unpaired high surrogate escape in the filter")
+        code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00)
+        chars.append(chr(code_point))
+        return index + 12
+    chars.append(chr(code_point))
     return index + 6
 
 
@@ -330,8 +362,9 @@ class _Parser:
             raise ScimFilterError(f"Unsupported filter operator '{operator}'")
         if operator not in attribute.operators:
             raise ScimFilterError(f"Operator '{operator}' is not supported for the attribute '{attribute.name}'")
-        value = None if operator == "pr" else self._parse_value()
-        return _build_predicate(attribute, operator, value)
+        if operator == "pr":
+            return _present(attribute)
+        return _build_predicate(attribute, operator, self._parse_value())
 
     def _parse_value(self) -> str | bool:
         token = self._peek()
@@ -391,9 +424,7 @@ class _Parser:
 # ── SQL compilation ──────────────────────────────────────────────────
 
 
-def _build_predicate(attribute: _Attribute, operator: str, value: str | bool | None) -> ColumnElement[bool]:
-    if operator == "pr":
-        return _present(attribute)
+def _build_predicate(attribute: _Attribute, operator: str, value: str | bool) -> ColumnElement[bool]:
     if attribute.kind == _KIND_ACTIVE:
         return _active_predicate(attribute, operator, _coerce_bool(value, attribute.name))
     if attribute.kind == _KIND_UUID:
@@ -420,6 +451,11 @@ def _text_predicate(attribute: _Attribute, operator: str, value: str) -> ColumnE
         # is case-insensitive; ``lower()`` keeps ``%``/``_`` as literal data.
         return func.lower(column) == lowered
     if operator == "ne":
+        # ``<>`` follows SQL three-valued logic: a NULL column value yields
+        # UNKNOWN and is excluded, not returned by ``ne``. This is intentional;
+        # the allowlisted text columns are NOT NULL today, and if one becomes
+        # nullable (for example a service account's NULL email) this choice is
+        # pinned by test_ne_excludes_null_rows rather than changing silently.
         return func.lower(column) != lowered
     if operator == "co":
         return column.icontains(value, autoescape=True)
@@ -446,28 +482,25 @@ def _active_predicate(attribute: _Attribute, operator: str, wanted: bool) -> Col
 # ── Value coercion ───────────────────────────────────────────────────
 
 
-def _coerce_text(value: str | bool | None) -> str:
+def _coerce_text(value: str | bool) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
-    if value is None:  # pragma: no cover - guarded by the parser (pr takes no value)
-        raise ScimFilterError("A comparison operator requires a value")
     return value
 
 
-def _coerce_bool(value: str | bool | None, name: str) -> bool:
+def _coerce_bool(value: str | bool, name: str) -> bool:
     if isinstance(value, bool):
         return value
-    if isinstance(value, str):
-        text = value.strip().lower()
-        if text == "true":
-            return True
-        if text == "false":
-            return False
+    text = value.strip().lower()
+    if text == "true":
+        return True
+    if text == "false":
+        return False
     raise ScimFilterError(f"The attribute '{name}' requires a boolean value (true or false)")
 
 
-def _coerce_uuid(value: str | bool | None, name: str) -> uuid.UUID:
-    if isinstance(value, bool) or value is None:
+def _coerce_uuid(value: str | bool, name: str) -> uuid.UUID:
+    if isinstance(value, bool):
         raise ScimFilterError(f"The attribute '{name}' requires a UUID string value")
     try:
         return uuid.UUID(value)

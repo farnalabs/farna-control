@@ -14,6 +14,7 @@ from typing import Any
 
 import aiodocker
 
+from farna.core.egress_broker import assert_no_provider_credentials_in_container
 from farna.core.runtime_provider import ExecProcess, ExecResult, ExecStreamChunk, RuntimeProvider, WorkspaceSpec
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
@@ -327,6 +328,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         workspace_labels: dict[str, str],
         *,
         allow_root_user: bool = False,
+        egress_broker_enabled: bool = False,
     ) -> dict[str, Any]:
         """Build the container create config (D4 hardening defaults, ADR 029)."""
         host_config: dict[str, Any] = {
@@ -344,6 +346,11 @@ class DockerRuntimeProvider(RuntimeProvider):
             "SecurityOpt": list(_SECURITY_OPT),
             "NetworkMode": network_mode,
         }
+        if egress_broker_enabled:
+            # Broker-enabled dispatches may route model calls to the
+            # control-plane egress broker on the host, so map its gateway name.
+            # Requires Docker 20.10+ (host-gateway ExtraHosts support).
+            host_config["ExtraHosts"] = ["host.docker.internal:host-gateway"]
         config: dict[str, Any] = {
             "Image": image,
             "Cmd": ["sleep", "infinity"],
@@ -432,6 +439,11 @@ class DockerRuntimeProvider(RuntimeProvider):
         env = self._build_container_env(spec.labels)
         workspace_labels = self._build_workspace_labels(spec)
         network_mode = self._resolve_network_mode(spec)
+        assert_no_provider_credentials_in_container(
+            environment=spec.labels,
+            configuration={"labels": workspace_labels, "image": image, "network_mode": network_mode},
+            secret_values=spec.secret_values,
+        )
 
         # FAR-1036: log when root-user opt-out is used.
         if spec.allow_root_user:
@@ -447,6 +459,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             network_mode,
             workspace_labels,
             allow_root_user=spec.allow_root_user,
+            egress_broker_enabled=spec.egress_broker_enabled,
         )
 
         try:

@@ -22,11 +22,14 @@ FAR-3226 (externalId)
 The client-supplied SCIM ``externalId`` is persisted per organisation on the
 resource the SCIM resource actually is: the org membership for Users and the
 team for Groups. It is nullable (absent means NULL) and unique within an
-organisation where present (partial unique indexes in migration 0380). Create
+organisation where present (partial unique indexes in migration 0384). Create
 idempotency is keyed on it: the route resolves a POST carrying an existing
-externalId to the existing resource (HTTP 200, unchanged) instead of creating a
-duplicate, uniformly for Users and Groups. The helpers here expose lookup by
-externalId, bulk read for response projection, update, and create persistence.
+externalId to the existing live resource (HTTP 200, unchanged) instead of
+creating a duplicate, uniformly for Users and Groups. A tombstoned User
+membership is revived in place through :func:`scim_revive_user` (the partial
+unique index includes deactivated rows, so a second insert would collide). The
+helpers here expose lookup by externalId, bulk read for response projection,
+update, revival and create persistence.
 
 FAR-3228 (lifecycle truth and pagination)
 -----------------------------------------
@@ -168,6 +171,21 @@ def _set_transient(account: Any, attribute: str, value: Any) -> None:
     setattr(account, attribute, value)
 
 
+def _membership_last_modified(membership: Any) -> datetime | None:
+    """The latest real modification timestamp on a membership row.
+
+    A SCIM deactivation runs the SECURITY DEFINER tombstone, which sets
+    ``deactivated_at`` with raw SQL without touching ``updated_at``. Counting
+    ``deactivated_at`` keeps ``meta.lastModified`` advancing for that mutation
+    (a later re-activation clears it and bumps ``updated_at``).
+    """
+    latest: datetime | None = None
+    for candidate in (getattr(membership, "updated_at", None), getattr(membership, "deactivated_at", None)):
+        if isinstance(candidate, datetime) and (latest is None or candidate > latest):
+            latest = candidate
+    return latest
+
+
 def _stamp_membership_profile(account: Any, membership: OrgMembership) -> None:
     """Copy the membership's SCIM columns onto *account* as transient attributes.
 
@@ -179,18 +197,45 @@ def _stamp_membership_profile(account: Any, membership: OrgMembership) -> None:
         _set_transient(account, column, getattr(membership, column, None))
     _set_transient(account, "scim_external_id", membership.scim_external_id)
     _set_transient(account, "scim_created_at", membership.created_at)
-    _set_transient(account, "scim_updated_at", membership.updated_at)
+    _set_transient(account, "scim_updated_at", _membership_last_modified(membership))
     _set_transient(account, "scim_membership_deactivated", membership.deactivated_at is not None)
 
 
 def scim_stamp_user_timestamps(account: Any, membership: Any) -> None:
     """Copy membership created/lastModified timestamps onto *account* when real."""
     created = getattr(membership, "created_at", None)
-    updated = getattr(membership, "updated_at", None)
+    updated = _membership_last_modified(membership)
     if isinstance(created, datetime):
         _set_transient(account, "scim_created_at", created)
-    if isinstance(updated, datetime):
+    if updated is not None:
         _set_transient(account, "scim_updated_at", updated)
+
+
+async def scim_refresh_user_timestamps(session: AsyncSession, *, org_id: uuid.UUID, account: Any) -> None:
+    """Re-read the membership timestamps and stamp them on *account*.
+
+    A SCIM PATCH that changes only externalId, active or userName may update
+    the membership outside ``scim_set_user_attributes``, so the transient
+    timestamps stamped on the account at load are stale. The read uses
+    ``populate_existing`` so the identity-mapped membership is repopulated from
+    the database (a Core ``UPDATE`` or raw SQL does not refresh it), keeping
+    the response ``meta.lastModified`` equal to what a following GET reports.
+    A test double without a real UUID id is a no-op.
+    """
+    account_id = getattr(account, "id", None)
+    if not isinstance(account_id, uuid.UUID):
+        return
+    stmt = (
+        select(OrgMembership)
+        .where(
+            OrgMembership.account_id == account_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    membership = (await session.execute(stmt)).scalar_one_or_none()
+    if membership is not None:
+        scim_stamp_user_timestamps(account, membership)
 
 
 async def scim_set_user_attributes(
@@ -393,6 +438,39 @@ async def scim_create_user(
     if not active:
         membership.deactivated_at = datetime.now(UTC)
     await session.flush()
+    return account
+
+
+async def scim_revive_user(
+    session: AsyncSession,
+    account: Account,
+    *,
+    org_id: uuid.UUID,
+    email: str,
+    display_name: str,
+    active: bool = True,
+    external_id: str | None = None,
+) -> Account:
+    """Revive a tombstoned SCIM membership addressed by its externalId.
+
+    The partial unique index on ``(organisation_id, scim_external_id)`` also
+    covers deactivated memberships, so a re-POST carrying an externalId that
+    matches a tombstoned membership must revive THAT membership instead of
+    inserting a second one. Identity fields are updated in place (the IdP may
+    re-push the person under a new userName), the membership's role is
+    preserved, and ``accounts.active`` is never written — that global flag is
+    the operator-only ban.
+    """
+    _refuse_if_break_glass(account, "create")
+    membership = await get_membership_by_account_and_org(session, account.id, org_id)
+    if membership is None:
+        raise ValueError(f"SCIM revive for account {account.id} has no membership in organisation {org_id}")
+    apply_updates(account, {"email": email, "display_name": display_name})
+    account.password_hash = None
+    membership.deactivated_at = None if active else datetime.now(UTC)
+    membership.scim_external_id = external_id
+    await session.flush()
+    await session.refresh(account)
     return account
 
 
