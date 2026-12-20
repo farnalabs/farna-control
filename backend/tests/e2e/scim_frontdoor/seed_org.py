@@ -19,7 +19,9 @@ _ORG_NAME = "SCIM Front-door E2E Organisation"
 
 
 def _asyncpg_dsn() -> str:
-    raw = os.environ.get("DATABASE_ADMIN_URL") or os.environ["DATABASE_URL"]
+    raw = os.environ.get("DATABASE_ADMIN_URL") or os.environ.get("DATABASE_URL")
+    if not raw:
+        raise SystemExit("neither DATABASE_ADMIN_URL nor DATABASE_URL is set")
     for prefix in ("postgresql+asyncpg://", "postgresql+psycopg2://", "postgresql://"):
         if raw.startswith(prefix):
             return "postgresql://" + raw[len(prefix) :]
