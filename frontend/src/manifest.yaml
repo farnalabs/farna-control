@@ -2508,6 +2508,9 @@ elements:
       - testid: features-uncategorised
         type: element
         dynamic_testid: false
+      - testid: feature-category-missing
+        type: element
+        dynamic_testid: false
       - testid: features-core-warning
         type: element
         dynamic_testid: false

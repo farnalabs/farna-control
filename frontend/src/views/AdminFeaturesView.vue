@@ -191,26 +191,6 @@
       </div>
 
       <template v-else>
-        <Notice
-          v-if="uncategorisedRows.length > 0"
-          variant="danger"
-          live="assertive"
-          :icon="false"
-          class="mt-6 text-sm"
-          data-testid="features-uncategorised"
-        >
-          <h2 class="font-medium">{{ $t('views.AdminFeaturesView.uncategorised_title') }}</h2>
-          <p class="mt-1">{{ $t('views.AdminFeaturesView.uncategorised_description') }}</p>
-          <ul class="mt-2 list-disc space-y-1 pl-5">
-            <li v-for="row in uncategorisedRows" :key="row.flag.name">
-              {{ row.displayName }}
-              <span class="text-xs">
-                ({{ row.rawCategory || $t('views.AdminFeaturesView.category_missing') }})
-              </span>
-            </li>
-          </ul>
-        </Notice>
-
         <div v-if="visibleSections.length > 0" class="mt-6 space-y-4" data-testid="features-list">
           <section
             v-for="section in visibleSections"
@@ -218,7 +198,18 @@
             :data-testid="`features-group-${section.category}`"
           >
             <Notice
-              v-if="section.category === 'core'"
+              v-if="section.category === 'uncategorised'"
+              variant="danger"
+              live="assertive"
+              :icon="false"
+              class="mb-3 text-sm"
+              data-testid="features-uncategorised"
+            >
+              <h2 class="font-medium">{{ $t('views.AdminFeaturesView.uncategorised_title') }}</h2>
+              <p class="mt-1">{{ $t('views.AdminFeaturesView.uncategorised_description') }}</p>
+            </Notice>
+            <Notice
+              v-else-if="section.category === 'core'"
               variant="warning"
               :icon="false"
               padding="sm"
@@ -228,7 +219,9 @@
               {{ $t('views.AdminFeaturesView.core_warning') }}
             </Notice>
             <Disclosure
+              v-if="section.category !== 'uncategorised'"
               :open="isSectionOpen(section.category)"
+              :controls="`feature-group-${section.category}`"
               class="flex w-full flex-col items-start gap-0.5 rounded-lg border border-input bg-background px-3 py-2 text-left text-sm font-medium text-foreground hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               :data-testid="`features-group-toggle-${section.category}`"
               @update:open="(open: boolean) => setSectionOpen(section.category, open)"
@@ -241,91 +234,102 @@
                   </span>
                 </span>
               </template>
-              <ul class="mt-3 w-full space-y-3">
-                <BaseCard
-                  v-for="row in section.rows"
-                  :key="row.flag.name"
-                  as="li"
-                  data-testid="feature-row"
-                  :data-flag-name="row.flag.name"
-                >
-                  <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                    <div class="min-w-0 flex-1">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <h2 class="text-base font-medium">{{ row.displayName }}</h2>
-                        <Badge :variant="stateVariant(row.state)" data-testid="feature-state-chip">
-                          {{ $t(stateLabelKey(row.state)) }}
-                        </Badge>
-                        <Badge
-                          v-if="isSystemAdmin && !advancedOpen && !row.instanceAvailable"
-                          variant="warning"
-                          data-testid="feature-advanced-marker"
-                        >
-                          {{ $t('views.AdminFeaturesView.advanced_set') }}
-                        </Badge>
-                      </div>
-                      <p class="mt-1 text-sm text-muted-foreground">{{ row.flag.description || '—' }}</p>
-                      <p
-                        v-if="row.nonConfigurableReasonKey"
-                        class="mt-1 text-xs text-muted-foreground"
-                        data-testid="feature-non-configurable-reason"
-                      >{{ $t(row.nonConfigurableReasonKey) }}</p>
-                      <p
-                        v-if="row.flag.name === 'user_scoped_mcp_keys'"
-                        class="mt-1 text-xs font-medium text-warning-text"
-                        data-testid="feature-user-scoped-mcp-warning"
-                      >{{ $t('views.AdminFeaturesView.user_scoped_mcp_keys_warning') }}</p>
-                      <p class="mt-1 text-xs text-muted-foreground" data-testid="feature-meta">
-                        <span v-if="row.revealText">{{ $t('views.AdminFeaturesView.reveals', { item: row.revealText }) }}</span>
-                        <span v-if="row.revealText" aria-hidden="true"> · </span>
-                        <span v-if="row.position">
-                          {{ $t('views.AdminFeaturesView.adoption_overridden', { position: positionLabel(row.position) }) }}
-                        </span>
-                        <span v-else>{{ $t('views.AdminFeaturesView.everyone_using_default') }}</span>
-                      </p>
-                    </div>
-                    <div v-if="row.controllable" class="w-full sm:w-56">
-                      <label
-                        :for="`feature-position-${row.flag.name}`"
-                        class="mb-1.5 block text-xs font-medium text-muted-foreground"
-                      >
-                        {{ $t('views.AdminFeaturesView.for_your_organisation') }}
-                      </label>
-                      <select
-                        :id="`feature-position-${row.flag.name}`"
-                        :value="selectedPosition(row)"
-                        :disabled="savingFlag === row.flag.name"
-                        :aria-label="$t('views.AdminFeaturesView.organisation_control_for', { name: row.displayName })"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
-                        :data-testid="`feature-position-${row.flag.name}`"
-                        @change="onPositionChange(row, $event)"
-                      >
-                        <option v-for="option in POSITION_OPTIONS" :key="option.value" :value="option.value">
-                          {{ $t(option.labelKey) }}
-                        </option>
-                      </select>
-                    </div>
-                  </div>
-                  <div
-                    v-if="isSystemAdmin && advancedOpen"
-                    class="mt-3 border-t border-border pt-3"
-                    data-testid="feature-instance-control"
-                  >
-                    <div class="flex flex-wrap items-center justify-between gap-3">
-                      <p class="text-xs font-medium">{{ $t('views.AdminFeaturesView.available_on_instance') }}</p>
-                      <ToggleSwitch
-                        :checked="row.instanceAvailable"
-                        :disabled="savingFlag === row.flag.name"
-                        :toggling="savingFlag === row.flag.name"
-                        :label="$t('views.AdminFeaturesView.instance_availability_for', { name: row.displayName })"
-                        :data-testid="`feature-instance-${row.flag.name}`"
-                        @toggle="(next: boolean) => toggleInstanceAvailability(row, next)"
-                      />
-                    </div>
-                  </div>
-                </BaseCard>
-              </ul>
             </Disclosure>
+            <ul
+              v-if="isSectionOpen(section.category)"
+              :id="`feature-group-${section.category}`"
+              class="mt-3 w-full space-y-3"
+            >
+              <BaseCard
+                v-for="row in section.rows"
+                :key="row.flag.name"
+                as="li"
+                data-testid="feature-row"
+                :data-flag-name="row.flag.name"
+              >
+                <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <h2 class="text-base font-medium">{{ row.displayName }}</h2>
+                      <Badge :variant="stateVariant(row.state)" data-testid="feature-state-chip">
+                        {{ $t(stateLabelKey(row.state)) }}
+                      </Badge>
+                      <Badge
+                        v-if="isSystemAdmin && !advancedOpen && !row.instanceAvailable"
+                        variant="warning"
+                        data-testid="feature-advanced-marker"
+                      >
+                        {{ $t('views.AdminFeaturesView.advanced_set') }}
+                      </Badge>
+                    </div>
+                    <p class="mt-1 text-sm text-muted-foreground">{{ row.flag.description || '—' }}</p>
+                    <p
+                      v-if="section.category === 'uncategorised'"
+                      class="mt-1 text-xs text-muted-foreground"
+                      data-testid="feature-category-missing"
+                    >
+                      ({{ row.rawCategory || $t('views.AdminFeaturesView.category_missing') }})
+                    </p>
+                    <p
+                      v-if="row.nonConfigurableReasonKey"
+                      class="mt-1 text-xs text-muted-foreground"
+                      data-testid="feature-non-configurable-reason"
+                    >{{ $t(row.nonConfigurableReasonKey) }}</p>
+                    <p
+                      v-if="row.flag.name === 'user_scoped_mcp_keys'"
+                      class="mt-1 text-xs font-medium text-warning-text"
+                      data-testid="feature-user-scoped-mcp-warning"
+                    >{{ $t('views.AdminFeaturesView.user_scoped_mcp_keys_warning') }}</p>
+                    <p class="mt-1 text-xs text-muted-foreground" data-testid="feature-meta">
+                      <span v-if="row.revealText">{{ $t('views.AdminFeaturesView.reveals', { item: row.revealText }) }}</span>
+                      <span v-if="row.revealText" aria-hidden="true"> · </span>
+                      <span v-if="row.position">
+                        {{ $t('views.AdminFeaturesView.adoption_overridden', { position: positionLabel(row.position) }) }}
+                      </span>
+                      <span v-else>{{ $t('views.AdminFeaturesView.everyone_using_default') }}</span>
+                    </p>
+                  </div>
+                  <div v-if="row.controllable" class="w-full sm:w-56">
+                    <label
+                      :for="`feature-position-${row.flag.name}`"
+                      class="mb-1.5 block text-xs font-medium text-muted-foreground"
+                    >
+                      {{ $t('views.AdminFeaturesView.for_your_organisation') }}
+                    </label>
+                    <select
+                      :id="`feature-position-${row.flag.name}`"
+                      :value="selectedPosition(row)"
+                      :disabled="savingFlag === row.flag.name"
+                      :aria-label="$t('views.AdminFeaturesView.organisation_control_for', { name: row.displayName })"
+                      class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
+                      :data-testid="`feature-position-${row.flag.name}`"
+                      @change="onPositionChange(row, $event)"
+                    >
+                      <option v-for="option in POSITION_OPTIONS" :key="option.value" :value="option.value">
+                        {{ $t(option.labelKey) }}
+                      </option>
+                    </select>
+                  </div>
+                </div>
+                <div
+                  v-if="isSystemAdmin && advancedOpen"
+                  class="mt-3 border-t border-border pt-3"
+                  data-testid="feature-instance-control"
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-3">
+                    <p class="text-xs font-medium">{{ $t('views.AdminFeaturesView.available_on_instance') }}</p>
+                    <ToggleSwitch
+                      :checked="row.instanceAvailable"
+                      :disabled="savingFlag === row.flag.name"
+                      :toggling="savingFlag === row.flag.name"
+                      :label="$t('views.AdminFeaturesView.instance_availability_for', { name: row.displayName })"
+                      :data-testid="`feature-instance-${row.flag.name}`"
+                      @toggle="(next: boolean) => toggleInstanceAvailability(row, next)"
+                    />
+                  </div>
+                </div>
+              </BaseCard>
+            </ul>
           </section>
         </div>
       </template>
@@ -419,6 +423,7 @@ type AssistantCapabilityResponse = components['schemas']['AssistantCapabilityRes
 type AssistantCapabilityUpdateRequest = components['schemas']['AssistantCapabilityUpdateRequest']
 
 type FeatureCategory = 'optional' | 'core' | 'not_configurable'
+type SectionCategory = FeatureCategory | 'uncategorised'
 
 interface FeatureRow {
   flag: PlanFlag
@@ -434,7 +439,7 @@ interface FeatureRow {
 }
 
 interface FeatureSection {
-  category: FeatureCategory
+  category: SectionCategory
   labelKey: string
   rows: FeatureRow[]
 }
@@ -457,6 +462,8 @@ const NON_CONFIGURABLE_REASON_KEYS: Record<string, string> = {
   non_overridable: 'views.AdminFeaturesView.non_configurable_non_overridable',
   unclassified: 'views.AdminFeaturesView.non_configurable_unclassified',
 }
+
+const PRESERVED_ACRONYMS = new Set(['MCP', 'SSO', 'SCIM', 'OIDC', 'SAML', 'API', 'HITL', 'RBAC', 'UI', 'URL', 'JWT'])
 
 const STATE_FILTERS = [
   { value: 'all', labelKey: 'views.AdminFeaturesView.filter_all' },
@@ -492,25 +499,27 @@ const orgFlagsByName = ref<Record<string, OrgFeatureFlagItem>>({})
 const orgListState = ref<'unknown' | 'known' | 'error'>('unknown')
 const searchQuery = ref('')
 const stateFilter = ref('all')
-const sectionOpen = ref<Record<FeatureCategory, boolean>>({
+const sectionOpen = ref<Record<SectionCategory, boolean>>({
   optional: true,
   core: false,
   not_configurable: false,
+  uncategorised: true,
 })
-const filterCollapsed = ref<Record<FeatureCategory, boolean>>({
+const filterCollapsed = ref<Record<SectionCategory, boolean>>({
   optional: false,
   core: false,
   not_configurable: false,
+  uncategorised: false,
 })
 const isFiltering = computed(() => searchQuery.value.trim() !== '' || stateFilter.value !== 'all')
 watch([searchQuery, stateFilter], () => {
-  filterCollapsed.value = { optional: false, core: false, not_configurable: false }
+  filterCollapsed.value = { optional: false, core: false, not_configurable: false, uncategorised: false }
 })
-function isSectionOpen(category: FeatureCategory): boolean {
+function isSectionOpen(category: SectionCategory): boolean {
   if (isFiltering.value) return !filterCollapsed.value[category]
   return sectionOpen.value[category]
 }
-function setSectionOpen(category: FeatureCategory, open: boolean): void {
+function setSectionOpen(category: SectionCategory, open: boolean): void {
   if (isFiltering.value) {
     filterCollapsed.value[category] = !open
     return
@@ -593,6 +602,19 @@ function nonConfigurableReasonKeyFor(reason: string | null): string {
   return 'views.AdminFeaturesView.non_configurable_unknown'
 }
 
+function humanizeGroupLabel(label: string): string {
+  const trimmed = label.trim()
+  if (!trimmed) return ''
+  if (trimmed !== trimmed.toUpperCase()) return trimmed
+  return trimmed
+    .split(/\s+/)
+    .map((word) => {
+      if (PRESERVED_ACRONYMS.has(word)) return word
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
+    })
+    .join(' ')
+}
+
 function revealTextFor(flagName: string): string | null {
   const descriptors = revealByFlag[flagName]
   if (!descriptors?.length) return null
@@ -600,7 +622,7 @@ function revealTextFor(flagName: string): string | null {
   const chosen = sidebarDescriptors.length > 0 ? sidebarDescriptors : descriptors
   const labels = chosen.map((descriptor) => {
     const rawGroup = descriptor.groupKey ? t(descriptor.groupKey) : (descriptor.groupLabel ?? '')
-    const group = rawGroup.trim()
+    const group = humanizeGroupLabel(rawGroup)
     return group ? `${group} > ${descriptor.itemLabel}` : descriptor.itemLabel
   })
   return [...new Set(labels)].join(', ')
@@ -646,20 +668,25 @@ const filteredRows = computed<FeatureRow[]>(() => {
   })
 })
 
-const sections = computed<FeatureSection[]>(() =>
-  CATEGORY_DEFINITIONS.map((definition) => ({
+const uncategorisedRows = computed<FeatureRow[]>(() =>
+  filteredRows.value.filter((row) => row.category === null),
+)
+
+const sections = computed<FeatureSection[]>(() => [
+  ...CATEGORY_DEFINITIONS.map((definition) => ({
     category: definition.category,
     labelKey: definition.labelKey,
     rows: filteredRows.value.filter((row) => row.category === definition.category),
   })),
-)
+  {
+    category: 'uncategorised',
+    labelKey: 'views.AdminFeaturesView.uncategorised_title',
+    rows: uncategorisedRows.value,
+  },
+])
 
 const visibleSections = computed<FeatureSection[]>(() =>
   sections.value.filter((section) => section.rows.length > 0),
-)
-
-const uncategorisedRows = computed<FeatureRow[]>(() =>
-  filteredRows.value.filter((row) => row.category === null),
 )
 
 function stateLabelKey(state: FeatureState): string {

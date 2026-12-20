@@ -72,10 +72,10 @@ describe('AdminFeaturesView manifest reveals', () => {
     for (let i = 0; i < 10; i++) await flushPromises()
 
     const metas = wrapper.findAll('[data-testid="feature-meta"]').map((node) => node.text())
-    expect(metas[0]).toContain('Reveals RUNS > Alpha Page')
+    expect(metas[0]).toContain('Reveals Runs > Alpha Page')
     expect(metas[1]).toContain('Reveals Mixed Case > Beta Page')
     expect(metas[2]).toContain('Reveals /c')
-    expect(metas[3]).toContain('Reveals RUNS > Detail Page')
+    expect(metas[3]).toContain('Reveals Runs > Detail Page')
     expect(metas[4]).toContain('Reveals g_missing > Fallback Group')
     expect(metas[5]).toContain('Reveals Name Only')
     expect(metas[6]).toContain('Reveals MCP > MCP Settings')
