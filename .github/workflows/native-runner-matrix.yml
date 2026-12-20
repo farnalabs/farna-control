@@ -2,14 +2,18 @@ name: "Native: runner matrix proof (local MXC + Docker under one org cap)"
 
 # FAR-3494: prove a NATIVE install runs multiple runners at once under one org
 # capacity cap:
-#   * Matrix A - two local MXC environment profiles, org cap 2, four concurrent
-#     sandbox_agent nodes: the live dispatch-marker population and the real
-#     bundled-executor processes (observed from /proc) both peak at 2 and never
-#     exceed it; all four complete, each executes once in its own workspace,
-#     both profiles are used, capacity denials recover, and no marker leaks
-#     (terminal or after the shipped reconciliation sweep). The cap-absent
-#     behaviour is recorded too (no org gate; the local provider's process-wide
-#     semaphore bounds at FARNA_CONTROL_MAX_LOCAL_CONCURRENCY, default 2).
+#   * Matrix A - two local MXC environment profiles, org cap 2, four
+#     sandbox_agent nodes triggered in two stages (an admission batch of
+#     exactly cap=2 runs, then the remaining two while the batch's live markers
+#     hold the cap): the sampled live dispatch-marker population and the real
+#     bundled-executor processes (observed from /proc) peak at 2 and are never
+#     sampled above it; the overflow runs are waited into the sustained parked
+#     state and re-claimed from product records; all four complete, each
+#     executes once in its own workspace, both profiles are used, capacity
+#     denials recover, and no marker leaks (terminal or after the shipped
+#     reconciliation sweep). The cap-absent behaviour is recorded too (no org
+#     gate; the local provider's process-wide semaphore bounds at
+#     FARNA_CONTROL_MAX_LOCAL_CONCURRENCY, default 2).
 #   * Matrix B - a sandbox_agent node through the seeded Bundled Runner (Docker)
 #     profile (real container create/start/exec + teardown from the engine), a
 #     mixed local MXC + Docker pair under the same cap 2, and the mixed pair

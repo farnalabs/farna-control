@@ -491,9 +491,58 @@ class MarkerObservation:
     peak_providers: dict[uuid.UUID, str]
     samples: int
     statuses: dict[uuid.UUID, str]
-    #: Runs observed parked as ``pending`` carrying an error code (the
-    #: claim-time capacity demotion records ``org_capacity_limited``).
-    parked_errors: dict[uuid.UUID, str]
+
+
+async def wait_until_live_markers_reach(
+    engine: Any,
+    run_ids: tuple[uuid.UUID, ...],
+    *,
+    expected: int,
+    deadline_seconds: float,
+    poll_seconds: float = 0.5,
+) -> dict[uuid.UUID, str]:
+    """Wait until *expected* runs carry a LIVE dispatch marker at once.
+
+    Reads the shipped live-marker predicate from product records. This waits on
+    a SUSTAINED state (the marker stays live for the node's whole hold window),
+    not on a single poll sample: it returns as soon as the expected number of
+    the named runs hold a marker simultaneously.
+    """
+    deadline = time.monotonic() + deadline_seconds
+    entries: dict[uuid.UUID, str] = {}
+    while time.monotonic() < deadline:
+        entries = await live_marker_entries(engine, run_ids)
+        if len(entries) >= expected:
+            return entries
+        await asyncio.sleep(poll_seconds)
+    raise NativeMatrixError(f"only {len(entries)} of {expected} expected live dispatch marker(s) were present within {deadline_seconds:.0f}s\n" + await run_diagnostics(engine, run_ids))
+
+
+async def wait_until_runs_parked(
+    engine: Any,
+    run_ids: tuple[uuid.UUID, ...],
+    *,
+    expected_error_code: str,
+    deadline_seconds: float = 120.0,
+    poll_seconds: float = 0.5,
+) -> dict[uuid.UUID, str]:
+    """Wait until EVERY run is parked ``pending`` with *expected_error_code*.
+
+    Reads product records (``runs.status`` and ``runs.error_code``) directly. A
+    claim-time capacity park leaves the run ``pending`` carrying
+    ``org_capacity_limited`` for the re-dispatch TTL (``SAQ_RUN_TTL`` = 300s
+    plus the reconcile tick), so this is a SUSTAINED product-record state, not
+    a fleeting sample window: the wait cannot miss it by sampling too slowly.
+    """
+    deadline = time.monotonic() + deadline_seconds
+    parked: dict[uuid.UUID, str] = {}
+    while time.monotonic() < deadline:
+        rows = await run_status_and_errors(engine, run_ids)
+        parked = {run_id: error_code for run_id, (status, error_code) in rows.items() if status == "pending" and error_code == expected_error_code}
+        if len(parked) == len(run_ids):
+            return parked
+        await asyncio.sleep(poll_seconds)
+    raise NativeMatrixError(f"not every run entered the sustained parked state (pending, error_code={expected_error_code!r}) within {deadline_seconds:.0f}s; parked so far: {sorted(str(rid) for rid in parked)}\n" + await run_diagnostics(engine, run_ids))
 
 
 async def sample_markers_until_terminal(
@@ -507,12 +556,14 @@ async def sample_markers_until_terminal(
 
     One database connection is held for the whole wait (one short read
     transaction per sample) instead of opening new connections on each poll.
+    Every field on the returned observation is a SAMPLE (peak marker count and
+    providers); parked/re-claimed facts are asserted deterministically from
+    product records by :func:`wait_until_runs_parked` and :func:`claim_counts`.
     """
     deadline = time.monotonic() + deadline_seconds
     peak = 0
     peak_ids: frozenset[uuid.UUID] = frozenset()
     peak_providers: dict[uuid.UUID, str] = {}
-    parked_errors: dict[uuid.UUID, str] = {}
     samples = 0
     async with engine.connect() as conn:
         while time.monotonic() < deadline:
@@ -524,9 +575,6 @@ async def sample_markers_until_terminal(
                 peak = len(entries)
                 peak_ids = frozenset(entries)
                 peak_providers = dict(entries)
-            for run_id, (status, error_code) in status_rows.items():
-                if status == "pending" and error_code and run_id not in parked_errors:
-                    parked_errors[run_id] = error_code
             statuses = {run_id: status for run_id, (status, _error_code) in status_rows.items()}
             if len(statuses) == len(run_ids) and all(status in TERMINAL_STATUSES for status in statuses.values()):
                 return MarkerObservation(
@@ -535,7 +583,6 @@ async def sample_markers_until_terminal(
                     peak_providers=peak_providers,
                     samples=samples,
                     statuses=statuses,
-                    parked_errors=parked_errors,
                 )
             await asyncio.sleep(poll_seconds)
     raise NativeMatrixError(f"runs did not all finish within {deadline_seconds:.0f}s while sampling live dispatch markers\n" + await run_diagnostics(engine, run_ids))

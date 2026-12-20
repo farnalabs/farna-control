@@ -124,15 +124,18 @@ ns_install_bundle "${TRUSTED_INSTALLER}" "${TARBALL}" "${WORKDIR}"
 [[ -x "${CLI}" ]] || fail "install did not create the shim ${CLI}"
 
 # --- 2. start -------------------------------------------------------------------
+# Bound ABOVE the CLI's own 300s detached handshake (the first boot runs initdb
+# plus every migration); the shared ns_start_stack owns the bound and holds a
+# comment explaining why it must not sit below 300s.
 log "step 2: farna-control start --detach"
 # Mark started BEFORE the call: a start that exits non-zero may still have
 # spawned a booting stack, so cleanup must always attempt the bounded stop.
 STARTED=1
 if [[ -n "${SMOKE_START_CWD:-}" ]]; then
   log "  starting from cwd ${SMOKE_START_CWD}"
-  ( cd -- "${SMOKE_START_CWD}" && ns_with_timeout 180 "${CLI}" start --detach ) || fail "start --detach (cwd ${SMOKE_START_CWD}) exited non-zero"
+  ns_start_stack "${CLI}" "${SMOKE_START_CWD}" || fail "start --detach (cwd ${SMOKE_START_CWD}) exited non-zero"
 else
-  ns_with_timeout 180 "${CLI}" start --detach || fail "start --detach exited non-zero"
+  ns_start_stack "${CLI}" || fail "start --detach exited non-zero"
 fi
 
 # --- 3-7. shared post-start stability assertions -------------------------------

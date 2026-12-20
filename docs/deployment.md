@@ -442,18 +442,26 @@ rather than containers.
   manifest is verified against the repo's trusted key), boots it, and drives the
   installed app over its API, database and Docker engine. It separates sampled
   observations from deterministic assertions:
-  - with an org `sandbox_concurrency_limit` of 2 and four barrier-triggered
-    `sandbox_agent` nodes across two local MXC environment profiles: *sampled*
-    (0.2s DB poll, 0.2s `/proc` poll) the live dispatch-marker population reached
-    2 and was never sampled above 2, and at most 2 real bundled-executor
-    processes (`<install_root>/mxc/lxc-exec`) were seen overlapping; *asserted
-    from product records* runs were observed `pending` with
-    `error_code='org_capacity_limited'`, every parked run had `claim_count >= 2`
-    and the parked set matched the re-claimed set, and every run recorded
-    exactly one execution-attempt row (the completed one) - so no run started
-    while the cap was full; all four completed once each in their own workspace,
-    both profiles were used, and no marker leaked after terminal or after the
-    shipped reconciliation sweep cleared a seeded stale terminal marker;
+  - with an org `sandbox_concurrency_limit` of 2 and four `sandbox_agent` nodes
+    across two local MXC environment profiles, triggered in two stages: an
+    admission batch of exactly `cap` (2) runs is triggered concurrently first
+    (it cannot all-park: each claim-time admission snapshot excludes its own row
+    and counts at most `cap - 1` other claimed runs, below the cap); once its
+    live dispatch markers are read from the database holding the cap, the
+    remaining runs are triggered into the held cap. *Sampled maxima* (0.2s DB
+    poll, 0.2s `/proc` poll): the live dispatch-marker population reached 2 and
+    was never sampled above 2, and at most 2 real bundled-executor processes
+    (`<install_root>/mxc/lxc-exec`) were seen overlapping. *Read from product
+    records (deterministic):* the overflow runs were waited into the sustained
+    parked state `runs.status='pending'` with
+    `runs.error_code='org_capacity_limited'` (held for the ~300s re-dispatch
+    TTL); after completion every parked run had `claim_count >= 2` and the
+    admission batch had `claim_count == 1`, so the parked set is exactly the
+    re-claimed set; every run recorded exactly one execution-attempt row (the
+    completed one), so no run started while the cap was full; all four completed,
+    each executed once in its own workspace, both profiles were used, and no
+    marker leaked after terminal or after the shipped reconciliation sweep
+    cleared a seeded stale terminal marker;
   - the capacity-parked runs completed after roughly 300s; the shipped
     `dispatcher_reconcile` cron owns re-dispatch and its per-row job gate waits
     for the denied attempt's finished SAQ job record to expire (`SAQ_RUN_TTL`
@@ -461,15 +469,19 @@ rather than containers.
     re-claimed records and the completed end state, not the cron invocation;
   - with the org cap absent (explicit `null`; the default flag
     `RUNNER_CAPACITY_GATE_ENABLED=false`) the org gate is OFF - the sampled live
-    dispatch-marker population reached 4 with no capacity denial or park - while
-    the local provider's semaphore bounded observed executions at
-    `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2; sampled `/proc` peak 2);
+    dispatch-marker population reached 4 with no capacity denial or park, and
+    every run's `claim_count` stayed 1 (no re-claim) - while the local provider's
+    semaphore bounded observed executions at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`
+    (default 2; sampled `/proc` peak 2);
   - on the same install the launcher discovered the local Docker engine at boot
     and set `FARNA_CONTROL_DOCKER_HOST`; the seeded Bundled Runner (Docker)
     profile executed a `sandbox_agent` node in a real workspace container
     (engine-recorded create, start, in-container exec, then teardown); one
-    local MXC node and one Docker node ran under cap 2, and the same mixed pair
-    serialised under cap 1 - the shared cap counts both `local` and
+    local MXC node and one Docker node ran under cap 2 (both claimed once), and
+    under cap 1 the local run was admitted first, the Docker run was triggered
+    while the local live marker held the cap, waited into the parked state
+    (`pending` + `org_capacity_limited`), re-claimed after the TTL, and the two
+    executions never overlapped - the shared cap counts both `local` and
     `runner_docker` dispatches;
   - the atomic `acquire_runner_dispatch_slot` gate itself is asserted
     provider-agnostically in

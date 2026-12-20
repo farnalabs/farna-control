@@ -7,7 +7,8 @@
 # RELEASE_MANIFEST.json and RELEASE_MANIFEST.json.sig must sit beside the
 # tarball: the install goes through the real `install.sh --from-file` path,
 # signed manifest verified against the TRUSTED checked-out installer
-# (`scripts/install.sh` from this repo) — never an `install.sh` extracted from
+# (`scripts/install.sh` from this repo by default; see
+# NATIVE_MATRIX_TRUSTED_INSTALLER below) — never an `install.sh` extracted from
 # the tarball, because the trust key lives in the installer and a tampered
 # tarball would otherwise carry its own trusted key.
 #
@@ -19,8 +20,9 @@
 #   4. runs the matrix suite (backend/tests/native/test_native_runner_matrix.py)
 #      against the installed app:
 #        - frozen/bundled MXC executor resolved from <install_root>/mxc/
-#        - Matrix A: 4 concurrent local MXC nodes over 2 profiles under org cap 2
-#          (plus the cap-absent semaphore behaviour)
+#        - Matrix A: 4 local MXC nodes over 2 profiles under org cap 2 (a
+#          cap-sized admission batch first, then the overflow triggered into
+#          the held cap) plus the cap-absent semaphore behaviour
 #        - Matrix B: a seeded Bundled Runner (Docker) node, a mixed local+Docker
 #          pair under cap 2, and the mixed pair binding at cap 1
 #   5. stops the launcher
@@ -33,6 +35,14 @@
 #   NATIVE_MATRIX_TEST_COMMAND   the command run from backend/ to execute the suite
 #   NATIVE_MATRIX_REQUIRE_DOCKER 1 (default) refuses to run without a Docker CLI
 #   NATIVE_MATRIX_KEEP_RUNNING   1 skips the final stop (debugging only; keeps the workdir)
+#   NATIVE_MATRIX_TRUSTED_INSTALLER  the trusted install.sh that verifies the
+#                                signed manifest (default: this checkout's
+#                                scripts/install.sh). The override exists for a
+#                                local proof against a test-signed bundle with a
+#                                scratch trust key; it must still be an installer
+#                                trusted by the operator, NEVER one extracted
+#                                from the tarball being verified. The production
+#                                default is unchanged.
 
 set -euo pipefail
 
@@ -44,7 +54,7 @@ ASSERTIONS="${REPO_ROOT}/scripts/native-stack-assertions.sh"
 # shellcheck source=../native-stack-assertions.sh
 # shellcheck disable=SC1091
 source "${ASSERTIONS}"
-TRUSTED_INSTALLER="${REPO_ROOT}/scripts/install.sh"
+TRUSTED_INSTALLER="${NATIVE_MATRIX_TRUSTED_INSTALLER:-${REPO_ROOT}/scripts/install.sh}"
 
 # shellcheck disable=SC2034
 NS_LOG_TAG="native-matrix"
@@ -63,7 +73,7 @@ TARBALL_DIR="$(dirname -- "${TARBALL}")"
 for required in RELEASE_MANIFEST.json RELEASE_MANIFEST.json.sig; do
   [[ -f "${TARBALL_DIR}/${required}" ]] || { printf 'missing %s beside the tarball\n' "${required}" >&2; exit 2; }
 done
-for tool in openssl curl tar gzip sha256sum jq bwrap; do
+for tool in python3 openssl curl tar gzip sha256sum jq bwrap; do
   command -v "${tool}" >/dev/null 2>&1 || { printf 'required tool missing: %s\n' "${tool}" >&2; exit 2; }
 done
 if [[ "${NATIVE_MATRIX_REQUIRE_DOCKER:-1}" == "1" ]]; then
@@ -129,11 +139,13 @@ ns_install_bundle "${TRUSTED_INSTALLER}" "${TARBALL}" "${WORKDIR}"
 [[ -d "${INSTALL_ROOT}" ]] || fail "install did not lay the bundle out at ${INSTALL_ROOT}"
 
 # --- 2. start detached -------------------------------------------------------
+# Bound ABOVE the CLI's own 300s detached handshake (the first boot runs initdb
+# plus every migration); ns_start_stack owns that bound and its rationale.
 log "step 2: farna-control start --detach"
 # Mark started BEFORE the call: a start that exits non-zero may still have
 # spawned a booting stack, so cleanup must always attempt the bounded stop.
 STARTED=1
-ns_with_timeout 180 "${CLI}" start --detach || fail "start --detach exited non-zero"
+ns_start_stack "${CLI}" || fail "start --detach exited non-zero"
 
 api_port=""
 for _ in $(seq 1 30); do

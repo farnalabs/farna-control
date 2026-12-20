@@ -472,21 +472,29 @@ local runner limit both applying inside it. The proof separates deterministic
 assertions (from the product's own database/engine records) from sampled
 observations:
 
-- **Org cap 2, two local MXC profiles, four concurrently triggered `sandbox_agent`
-  nodes:** all four triggers are released from one barrier so they contend in the
-  same admission window.
-  - *Sampled (0.2s DB poll, 0.2s `/proc` poll):* the live dispatch-marker
+- **Org cap 2, two local MXC profiles, four `sandbox_agent` nodes:** the runs are
+  triggered in two stages so the cap binds deterministically. An admission batch
+  of exactly `cap` (2) runs is triggered concurrently first - it cannot all-park,
+  because each claim-time admission snapshot excludes its own row and can count
+  at most `cap - 1` other claimed runs, which is below the cap. The test waits
+  until the admission batch's live dispatch markers are read from the database
+  holding the cap (a sustained state for the node's hold window), then triggers
+  the remaining runs while the cap is held and waits each into its parked state.
+  - *Sampled maxima (0.2s DB poll, 0.2s `/proc` poll):* the live dispatch-marker
     population reached 2 and was never sampled above 2; at most 2 real bundled
     MXC executor processes (`<install_root>/mxc/lxc-exec`) were observed
     overlapping. These are samples, not a zero-tolerance claim.
-  - *Asserted from product records (deterministic):* runs were observed
-    `pending` with `error_code='org_capacity_limited'` (the claim-time admission
-    demotion); every parked run had `claim_count >= 2` and the parked set was
-    exactly the re-claimed set (`claim_count > 1`); every run recorded exactly
-    one execution-attempt row, the completed one, so a denied claim opened no
-    execution attempt (no run started while the cap was full); all four runs
-    completed once each in their own workspace, both profiles were used, and no
-    dispatch marker survived the terminal transition.
+  - *Read from product records (deterministic):* the overflow runs were waited
+    into `runs.status='pending'` with `runs.error_code='org_capacity_limited'`
+    (the claim-time admission demotion). That state persists for the re-dispatch
+    TTL (`SAQ_RUN_TTL=300s`), so the wait reads a sustained record, not a timed
+    sample. After completion, every parked run had `claim_count >= 2` and the
+    admission batch had `claim_count == 1`, so the parked set is exactly the
+    re-claimed set; every run recorded exactly one execution-attempt row (the
+    completed one), so a denied claim opened no execution attempt (no run
+    started while the cap was full); all four runs completed, each executed once
+    in its own workspace, both profiles were used, and no dispatch marker
+    survived the terminal transition.
   - *Marker sweep:* a deliberately-seeded stale terminal dispatch marker was
     cleared within 180s on the installed app without operator action. The
     installed `saq-system` worker's 60s `dispatcher_reconcile` cron is the only
@@ -501,8 +509,9 @@ observations:
     cron invocation.
 - **Org cap absent (explicit `null`, flag off):** the org gate is OFF - the
   sampled live dispatch-marker population reached 4, no capacity denial or park
-  was recorded, and no run recorded a `capacity.org` reset. Real execution was
-  observed bounded by the local provider's semaphore at
+  was recorded, and no run recorded a `capacity.org` reset. Every run's
+  `claim_count` stayed 1 (product record: no run was re-claimed). Real execution
+  was observed bounded by the local provider's semaphore at
   `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2; sampled `/proc` peak of 2).
   The semaphore contract itself (shared per event loop and configured limit,
   abort-aware queue wait, no slot leak) is pinned deterministically by the
@@ -516,11 +525,15 @@ observations:
   proving the launcher-established endpoint reached the hub). The engine event
   stream recorded create, start and in-container exec, the node output proved
   the in-container command ran, and the container was gone after teardown. One
-  local MXC node and one Docker node ran under the same org cap 2, and under
-  cap 1 the mixed pair serialised - the shared cap counts both `local` and
-  `runner_docker` dispatches. The launcher log line is the only direct signal
-  naming the discovery step (no structured status field distinguishes
-  launcher-established from socket-discovered), so it is asserted too.
+  local MXC node and one Docker node ran under the same org cap 2 (both claimed
+  once), and under cap 1 the local run was admitted first, the Docker run was
+  triggered while the local live marker held the cap, waited into the parked
+  state (`pending` + `org_capacity_limited`), re-claimed after the TTL
+  (`claim_count >= 2`), and the two executions never overlapped - the shared cap
+  counts both `local` and `runner_docker` dispatches. The launcher log line is
+  the only direct signal naming the discovery step (no structured status field
+  distinguishes launcher-established from socket-discovered), so it is asserted
+  too.
 - **Atomic dispatch gate (provider-agnostic):** the matrix's cap-2 contention is
   enforced at claim-time admission parking; the atomic
   `acquire_runner_dispatch_slot` gate is asserted separately by

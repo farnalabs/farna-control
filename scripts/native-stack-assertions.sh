@@ -68,6 +68,29 @@ ns_with_timeout() {
   fi
 }
 
+# The CLI's own detached handshake waits up to 300s
+# (backend/src/farna/launcher/entry.py _DETACH_HANDSHAKE_TIMEOUT_SECONDS = 300.0)
+# and a first boot runs initdb + every migration before signalling readiness.
+# The outer bound must sit comfortably ABOVE the CLI's own handshake: a wrapper
+# timeout below 300s would kill a legitimate first boot with exit 124 (the CLI
+# reports its own stall diagnostic first when a boot genuinely hangs). The
+# shared readiness wait in native_stack_assertions_main stays 900s.
+NS_START_TIMEOUT_SECONDS="${NS_START_TIMEOUT_SECONDS:-360}"
+
+ns_start_stack() {
+  # Usage: ns_start_stack <cli> [<cwd>]
+  # Starts the native stack detached, bounded ABOVE the CLI's 300s handshake.
+  # When <cwd> is given, start runs from that directory (the FAR-2589
+  # unwritable-cwd proof).
+  local cli="$1"
+  local start_cwd="${2:-}"
+  if [[ -n "${start_cwd}" ]]; then
+    ( cd -- "${start_cwd}" && ns_with_timeout "${NS_START_TIMEOUT_SECONDS}" "${cli}" start --detach )
+  else
+    ns_with_timeout "${NS_START_TIMEOUT_SECONDS}" "${cli}" start --detach
+  fi
+}
+
 ns_scrub_install_env() {
   # Scrub provider/install overrides so a proof exercises the shipped defaults.
   # The legacy product-prefixed names are assembled from shell fragments so the
@@ -161,14 +184,44 @@ ns_stop_stack() {
   # Usage: ns_stop_stack <cli>
   # Stops the launcher (bounded) and waits (bounded) for every PID the stack
   # reported, terminating only those still alive. Returns the stop exit code.
+  #
+  # Reads `status --json` BEFORE `stop` (after `stop` the PIDs are gone). The
+  # parse uses python3, which the bundle's minimal ubuntu:22.04 smoke image and
+  # the macOS host both carry; jq is NOT installed in that smoke image, so a
+  # jq parse silently yielded an empty PID list there. A status that genuinely
+  # produced no output is tolerated with a warning (the bounded stop still
+  # runs); a malformed status is NOT silently swallowed: it reports an error
+  # and returns non-zero after still attempting the bounded stop.
   local cli="$1"
-  local status_json="" pid="" remaining=0 stop_rc=0
+  local status_json="" pid="" remaining=0 stop_rc=0 parse_rc=0 pid_list=""
   local pids=()
   status_json="$(ns_with_timeout 30 "${cli}" status --json 2>/dev/null || true)"
-  if [[ -n "${status_json}" ]]; then
-    while IFS= read -r pid; do
-      [[ "${pid}" =~ ^[0-9]+$ ]] && pids+=("${pid}")
-    done < <(printf '%s' "${status_json}" | jq -r '(.launcher.pid // empty), (.components[]?.pid // empty)' 2>/dev/null || true)
+  if [[ -z "${status_json}" ]]; then
+    printf '[%s] WARNING: status --json produced no output before stop; the PID wait is skipped (the bounded stop below is still attempted)\n' "${NS_LOG_TAG}" >&2
+  else
+    pid_list="$(printf '%s' "${status_json}" | python3 -c '
+import json
+import sys
+
+payload = json.load(sys.stdin)
+pids = []
+launcher = payload.get("launcher") or {}
+if isinstance(launcher, dict) and isinstance(launcher.get("pid"), int):
+    pids.append(str(launcher["pid"]))
+for component in (payload.get("components") or {}).values():
+    if isinstance(component, dict) and isinstance(component.get("pid"), int):
+        pids.append(str(component["pid"]))
+print("\n".join(pids))
+')" || parse_rc=$?
+    if [[ "${parse_rc}" -ne 0 ]]; then
+      printf '[%s] ERROR: status --json could not be parsed for stack PIDs (python3 exit %s); the PID wait is skipped\n' "${NS_LOG_TAG}" "${parse_rc}" >&2
+    else
+      while IFS= read -r pid; do
+        if [[ "${pid}" =~ ^[0-9]+$ ]]; then
+          pids+=("${pid}")
+        fi
+      done <<< "${pid_list}"
+    fi
   fi
   ns_with_timeout 150 "${cli}" stop >/dev/null 2>&1 || stop_rc=$?
   # `stop` can return while the launcher or a child worker is still exiting;
@@ -197,6 +250,9 @@ ns_stop_stack() {
         kill -KILL "${pid}" 2>/dev/null || true
       done
     fi
+  fi
+  if [[ "${parse_rc}" -ne 0 ]]; then
+    return "${parse_rc}"
   fi
   return "${stop_rc}"
 }
