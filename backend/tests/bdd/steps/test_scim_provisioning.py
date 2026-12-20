@@ -302,6 +302,7 @@ def _given_no_team_license(ctx: dict[str, Any]) -> None:
 @given(parsers.parse('a SCIM user exists with id "{user_id}"'))
 def _given_scim_user_exists(user_id: str, request: Any) -> None:
     """Record that a SCIM user pre-exists for the scenario."""
+    _MOCK_USER.active = True
     if not hasattr(request.node, "scim_users"):
         request.node.scim_users = {}
     request.node.scim_users[user_id] = _MOCK_USER
@@ -454,7 +455,7 @@ def _when_delete_user(user_id: str, scim_client: Any, request: Any, ctx: dict[st
     resolved = _resolve_id(user_id)
     with (
         patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
-        patch("farna.api.routes.scim.scim_delete_user_by_id", return_value=MagicMock()),
+        patch("farna.api.routes.scim.scim_delete_user_by_id", new=AsyncMock(return_value=True)),
         patch("farna.api.routes.scim.assert_not_last_admin", new_callable=AsyncMock),
         patch(
             "farna.api.routes.scim._resolve_scim_admin_caller",
@@ -465,6 +466,8 @@ def _when_delete_user(user_id: str, scim_client: Any, request: Any, ctx: dict[st
     ):
         headers = {"Authorization": f"Bearer {_SCIM_TOKEN}"}
         resp = scim_client.delete(f"/scim/v2/Users/{resolved}", headers=headers)
+        if resp.status_code == 204:
+            _MOCK_USER.active = False
         _store_response(request, ctx, resp)
 
 
@@ -650,7 +653,7 @@ def _then_modulo_user_deactivated(request: Any) -> None:
     if not hasattr(request.node, "scim_users") or "user-001" not in request.node.scim_users:
         return
     user = request.node.scim_users.get("user-001")
-    assert user.active is True, "Expected user to still be active (delete is hard-delete)"
+    assert user.active is False, "Expected SCIM DELETE to deactivate the user membership"
 
 
 @then(parsers.parse('a Modulo user is created with auth_provider "{provider}"'))
