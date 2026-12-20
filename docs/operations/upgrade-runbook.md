@@ -437,6 +437,14 @@ Per shape, the "previous serving" half of the state is:
 - **Fly:** the release command runs before machines roll, so a failed release
   leaves the current machines serving.
 
+Backend capacity while one replica is down is measured in
+[Capacity with one replica down](capacity.md): one backend replica sustains
+about 19 req/s of the documented runs-list/pipelines-list read mix (p95 ~125 ms
+at 10 req/s, zero errors) and two replicas about 36 req/s (p95 ~96 ms at
+10 req/s). The two-replica Helm default therefore leaves one replica serving the
+documented 10 req/s load through a roll with p95 ~125 ms; a single-replica
+deployment loses all serving capacity during a Compose restart or lost replica.
+
 ## Supported window and upgrade stops
 
 - **Supported claim:** the adjacent-release rollover, previous release serving
