@@ -549,11 +549,12 @@ class TestCheckDispatcherReconcile:
 
 
 class TestDispatcherReconcileBootGrace:
-    """FAR-3482: the gating tiers ("never run" / stale >300s) report ok within
-    the 120s fleet boot grace, so a fresh first boot does not serve a non-ready
+    """FAR-3482: ONLY the missing-stats / never-run tier reports ok within the
+    120s fleet boot grace, so a fresh first boot does not serve a non-ready
     /healthz/ready while the system worker's first 60s reconcile tick has yet
-    to run. Outside the grace the same conditions still gate as unavailable;
-    the degraded, fresh-failure and fresh-ok tiers are unaffected."""
+    to run. Outside the grace it gates as unavailable. The present-but-stale
+    >300s tier is NEVER graced (a content reading always gates), and the
+    degraded, fresh-failure and fresh-ok tiers are unaffected."""
 
     async def _run_check(self, *, blob: bytes | None, started: datetime) -> Any:
         fake = _FakeStatsRedis(blob=blob)
@@ -569,8 +570,9 @@ class TestDispatcherReconcileBootGrace:
         result = await self._run_check(blob=None, started=datetime.now(UTC))
         assert result.status == "ok"
         assert result.detail is not None
-        assert "has never run" in result.detail
+        assert "has not run yet" in result.detail
         assert "within 120s boot grace" in result.detail
+        assert "never run" not in result.detail
 
     @pytest.mark.asyncio
     async def test_missing_stats_outside_boot_grace_unavailable(self) -> None:
@@ -581,13 +583,17 @@ class TestDispatcherReconcileBootGrace:
         assert "boot grace" not in result.detail
 
     @pytest.mark.asyncio
-    async def test_stale_beyond_unavailable_inside_boot_grace_ok(self) -> None:
+    async def test_stale_beyond_unavailable_inside_boot_grace_still_unavailable(self) -> None:
+        """Regression: the boot grace covers never-run ABSENCE only — a
+        present-but-stale key (>300s) is a content reading and always gates,
+        even inside the 120s grace, so a genuinely dead reconcile cannot pass
+        readiness after every API start/deploy."""
         stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=360)).isoformat())
         result = await self._run_check(blob=stale.encode(), started=datetime.now(UTC))
-        assert result.status == "ok"
+        assert result.status == "unavailable"
         assert result.detail is not None
         assert "stale" in result.detail
-        assert "within 120s boot grace" in result.detail
+        assert "boot grace" not in result.detail
 
     @pytest.mark.asyncio
     async def test_stale_beyond_unavailable_outside_boot_grace_unavailable(self) -> None:
@@ -600,7 +606,7 @@ class TestDispatcherReconcileBootGrace:
 
     @pytest.mark.asyncio
     async def test_stale_degraded_tier_unaffected_inside_boot_grace(self) -> None:
-        stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=181)).isoformat())
+        stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=200)).isoformat())
         result = await self._run_check(blob=stale.encode(), started=datetime.now(UTC))
         assert result.status == "degraded"
         assert result.detail is not None
