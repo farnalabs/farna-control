@@ -71,6 +71,7 @@ from farna.core.secrets_backend import (
 )
 from farna.core.validation_level import model_backend_baseline_level, resolve_validation_level
 from farna.db.crud.model_backend import (
+    _collect_agent_ids_by_pipeline,
     create_model_backend,
     delete_model_backend,
     get_model_backend,
@@ -664,19 +665,45 @@ class ModelBackendPresetListResponse(BaseModel):
     base_url_providers: list[str] = Field(default_factory=list)
 
 
-def _node_uuid(node: Any, key: str) -> uuid.UUID | None:
-    """Extract a well-formed UUID from a pipeline graph node field.
+async def _lookup_agent_backends(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    agent_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, uuid.UUID]:
+    """Resolve each referenced agent's bound backend in one org-scoped query."""
+    if not agent_ids:
+        return {}
+    agents_stmt = select(Agent).where(
+        Agent.id.in_(agent_ids),
+        Agent.organisation_id == org_id,
+    )
+    return {agent.id: agent.model_backend_id for agent in (await session.execute(agents_stmt)).scalars() if agent.model_backend_id is not None}
 
-    Malformed graph data (non-UUID strings, wrong types) is skipped so a legacy
-    node cannot break the reference count.
-    """
-    raw = node.get(key) if isinstance(node, Mapping) else None
-    if not raw:
-        return None
-    try:
-        return uuid.UUID(str(raw))
-    except (ValueError, TypeError):
-        return None
+
+def _count_pipeline_backends(
+    pipeline: Pipeline,
+    *,
+    wanted_by_string: dict[str, uuid.UUID],
+    agent_backends: dict[uuid.UUID, uuid.UUID],
+    agent_ids: list[uuid.UUID],
+    counts: dict[uuid.UUID, int],
+) -> None:
+    """Accumulate one pipeline's direct and agent-mediated backend references."""
+    for node in pipeline.graph_nodes_json or []:
+        if not isinstance(node, Mapping):
+            continue
+        node_backend = node.get("model_backend_id")
+        if node_backend and str(node_backend) in wanted_by_string:
+            counts[wanted_by_string[str(node_backend)]] += 1
+    seen_agents: set[uuid.UUID] = set()
+    for agent_id in agent_ids:
+        if agent_id in seen_agents:
+            continue
+        seen_agents.add(agent_id)
+        agent_backend_id = agent_backends.get(agent_id)
+        if agent_backend_id is not None and agent_backend_id in counts:
+            counts[agent_backend_id] += 1
 
 
 async def _pipeline_counts_for_backends(
@@ -690,51 +717,28 @@ async def _pipeline_counts_for_backends(
     Mirrors ``list_pipeline_references_for_backend`` (a direct node reference
     counts once per node; an agent reference counts once per pipeline+agent
     pair) but batches every backend into ONE pipeline scan and ONE agent
-    lookup, so the list endpoint never runs a query per backend.
+    lookup, so the list endpoint never runs a query per backend. Reuses the
+    CRUD module's graph-scan helpers so the two paths cannot drift.
     """
     counts: dict[uuid.UUID, int] = dict.fromkeys(backend_ids, 0)
     if not backend_ids:
         return counts
-    wanted = set(backend_ids)
     wanted_by_string = {str(backend_id): backend_id for backend_id in backend_ids}
     pipelines_stmt = select(Pipeline).where(
         Pipeline.deleted_at.is_(None),
         Pipeline.organisation_id == org_id,
     )
     pipelines = list((await session.execute(pipelines_stmt)).scalars())
-
-    all_agent_ids: set[uuid.UUID] = set()
+    all_agent_ids, pipeline_agent_map = _collect_agent_ids_by_pipeline(pipelines)
+    agent_backends = await _lookup_agent_backends(session, org_id=org_id, agent_ids=all_agent_ids)
     for pipeline in pipelines:
-        for node in pipeline.graph_nodes_json or []:
-            agent_id = _node_uuid(node, "agent_id")
-            if agent_id is not None:
-                all_agent_ids.add(agent_id)
-
-    agent_backends: dict[uuid.UUID, uuid.UUID] = {}
-    if all_agent_ids:
-        agents_stmt = select(Agent).where(
-            Agent.id.in_(all_agent_ids),
-            Agent.organisation_id == org_id,
+        _count_pipeline_backends(
+            pipeline,
+            wanted_by_string=wanted_by_string,
+            agent_backends=agent_backends,
+            agent_ids=pipeline_agent_map.get(pipeline.id, []),
+            counts=counts,
         )
-        for agent in (await session.execute(agents_stmt)).scalars():
-            if agent.model_backend_id is not None:
-                agent_backends[agent.id] = agent.model_backend_id
-
-    for pipeline in pipelines:
-        seen_agents: set[uuid.UUID] = set()
-        for node in pipeline.graph_nodes_json or []:
-            if not isinstance(node, Mapping):
-                continue
-            node_backend = node.get("model_backend_id")
-            if node_backend and str(node_backend) in wanted_by_string:
-                counts[wanted_by_string[str(node_backend)]] += 1
-            agent_id = _node_uuid(node, "agent_id")
-            if agent_id is None or agent_id in seen_agents:
-                continue
-            seen_agents.add(agent_id)
-            agent_backend_id = agent_backends.get(agent_id)
-            if agent_backend_id in wanted:
-                counts[agent_backend_id] += 1
     return counts
 
 

@@ -2385,6 +2385,7 @@ def _counts_session(pipelines: list[object], agents: list[object]) -> AsyncMock:
         return _ScalarRows(pipelines)
 
     session = AsyncMock()
+    configure_mock_session(session)
     session.execute = AsyncMock(side_effect=_execute)
     session.statements = statements
     return session
@@ -2413,7 +2414,9 @@ async def test_pipeline_counts_for_backends_batches_direct_and_agent_references(
     backend_a = uuid.uuid4()
     backend_b = uuid.uuid4()
     backend_unused = uuid.uuid4()
+    backend_other = uuid.uuid4()
     agent_a = uuid.uuid4()
+    agent_other = uuid.uuid4()
     agent_none = uuid.uuid4()
     agent_missing = uuid.uuid4()
     pipelines = [
@@ -2424,6 +2427,7 @@ async def test_pipeline_counts_for_backends_batches_direct_and_agent_references(
                 {"model_backend_id": str(backend_a)},
                 {"agent_id": str(agent_a)},
                 {"agent_id": str(agent_a)},
+                {"agent_id": str(agent_other)},
                 {"agent_id": "not-a-uuid"},
                 "not-a-mapping",
                 {"model_backend_id": None},
@@ -2443,6 +2447,7 @@ async def test_pipeline_counts_for_backends_batches_direct_and_agent_references(
     ]
     agents = [
         _fake_agent(agent_a, backend_a),
+        _fake_agent(agent_other, backend_other),
         _fake_agent(agent_none, None),
     ]
     session = _counts_session(pipelines, agents)
@@ -2479,14 +2484,14 @@ async def test_pipeline_counts_for_backends_skips_agent_lookup_without_agent_nod
     assert session.execute.await_count == 1
 
 
-def test_node_uuid_skips_malformed_values() -> None:
-    from farna.api.routes.model_backends import _node_uuid
+def test_parse_agent_ids_skips_malformed_values() -> None:
+    from farna.db.crud.model_backend import _parse_agent_ids
 
-    assert _node_uuid("not-a-mapping", "agent_id") is None
-    assert _node_uuid({"agent_id": None}, "agent_id") is None
-    assert _node_uuid({"agent_id": "not-a-uuid"}, "agent_id") is None
+    assert _parse_agent_ids(["not-a-mapping"]) == []
+    assert _parse_agent_ids([{"agent_id": None}]) == []
+    assert _parse_agent_ids([{"agent_id": "not-a-uuid"}]) == []
     valid = uuid.uuid4()
-    assert _node_uuid({"agent_id": str(valid)}, "agent_id") == valid
+    assert _parse_agent_ids([{"agent_id": str(valid)}]) == [valid]
 
 
 def test_list_model_backends_includes_pipeline_counts_from_one_batch(client: TestClient) -> None:

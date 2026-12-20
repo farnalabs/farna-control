@@ -193,16 +193,17 @@
                   {{ visibilityLabel(backend.visibility) }}
                 </td>
                 <td class="table-cell-numeric">
-                  <button
+                  <Button
                     v-if="pipelineCount(backend) > 0"
-                    type="button"
-                    class="inline-flex min-w-6 items-center justify-center rounded-md px-2 py-1 text-xs font-medium text-primary-text underline underline-offset-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    variant="secondary-text"
+                    size="sm"
+                    class="min-w-6 px-2 py-1 text-xs underline underline-offset-2"
                     :aria-label="$t('views.AdminModelBackendsView.view_pipelines_for', { name: backend.name })"
                     :data-testid="`admin-model-backends-pipelines-count-${backend.id}`"
                     @click="openRefsDialog(backend)"
                   >
                     {{ pipelineCount(backend) }}
-                  </button>
+                  </Button>
                   <span
                     v-else
                     class="text-muted-foreground"
@@ -226,18 +227,10 @@
                       <MoreVertical class="h-3.5 w-3.5" aria-hidden="true" />
                     </template>
                     <template #panel="{ close }">
-                      <MenuItem
-                        class="flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent"
-                        data-testid="admin-model-backends-menu-edit"
-                        @click="runRowAction(close, () => openEditForm(backend))"
-                      >
+                      <MenuItem class="flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent" data-testid="admin-model-backends-menu-edit" @click="runRowAction(close, () => openEditForm(backend))"> <!-- NOSONAR (Web:MouseEventWithoutKeyboardEquivalentCheck): MenuItem renders a native button role=menuitem and handles Enter/Space activation internally; @click listens to its emitted activation, not a raw mouse handler. -->
                         {{ $t('views.AdminModelBackendsView.edit_action') }}
                       </MenuItem>
-                      <MenuItem
-                        class="flex w-full items-center px-3 py-2 text-left text-sm text-destructive hover:bg-accent"
-                        data-testid="admin-model-backends-menu-delete"
-                        @click="runRowAction(close, () => confirmDelete(backend))"
-                      >
+                      <MenuItem class="flex w-full items-center px-3 py-2 text-left text-sm text-destructive hover:bg-accent" data-testid="admin-model-backends-menu-delete" @click="runRowAction(close, () => confirmDelete(backend))"> <!-- NOSONAR (Web:MouseEventWithoutKeyboardEquivalentCheck): MenuItem renders a native button role=menuitem and handles Enter/Space activation internally; @click listens to its emitted activation, not a raw mouse handler. -->
                         {{ $t('views.AdminModelBackendsView.delete_action') }}
                       </MenuItem>
                     </template>
@@ -282,16 +275,17 @@
                   <span class="badge badge-context-amber text-xs">{{ $t('views.AdminModelBackendsView.preview_badge') }}</span>
                 </td>
                 <td class="table-cell-numeric">
-                  <button
+                  <Button
                     v-if="pipelineCount(backend) > 0"
-                    type="button"
-                    class="inline-flex min-w-6 items-center justify-center rounded-md px-2 py-1 text-xs font-medium text-primary-text underline underline-offset-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    variant="secondary-text"
+                    size="sm"
+                    class="min-w-6 px-2 py-1 text-xs underline underline-offset-2"
                     :aria-label="$t('views.AdminModelBackendsView.view_pipelines_for', { name: backend.name })"
                     :data-testid="`admin-model-backends-pipelines-count-${backend.id}`"
                     @click="openRefsDialog(backend)"
                   >
                     {{ pipelineCount(backend) }}
-                  </button>
+                  </Button>
                   <span
                     v-else
                     class="text-muted-foreground"
@@ -315,18 +309,10 @@
                       <MoreVertical class="h-3.5 w-3.5" aria-hidden="true" />
                     </template>
                     <template #panel="{ close }">
-                      <MenuItem
-                        class="flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent"
-                        data-testid="admin-model-backends-menu-edit"
-                        @click="runRowAction(close, () => openEditForm(backend))"
-                      >
+                      <MenuItem class="flex w-full items-center px-3 py-2 text-left text-sm hover:bg-accent" data-testid="admin-model-backends-menu-edit" @click="runRowAction(close, () => openEditForm(backend))"> <!-- NOSONAR (Web:MouseEventWithoutKeyboardEquivalentCheck): MenuItem renders a native button role=menuitem and handles Enter/Space activation internally; @click listens to its emitted activation, not a raw mouse handler. -->
                         {{ $t('views.AdminModelBackendsView.edit_action') }}
                       </MenuItem>
-                      <MenuItem
-                        class="flex w-full items-center px-3 py-2 text-left text-sm text-destructive hover:bg-accent"
-                        data-testid="admin-model-backends-menu-delete"
-                        @click="runRowAction(close, () => confirmDelete(backend))"
-                      >
+                      <MenuItem class="flex w-full items-center px-3 py-2 text-left text-sm text-destructive hover:bg-accent" data-testid="admin-model-backends-menu-delete" @click="runRowAction(close, () => confirmDelete(backend))"> <!-- NOSONAR (Web:MouseEventWithoutKeyboardEquivalentCheck): MenuItem renders a native button role=menuitem and handles Enter/Space activation internally; @click listens to its emitted activation, not a raw mouse handler. -->
                         {{ $t('views.AdminModelBackendsView.delete_action') }}
                       </MenuItem>
                     </template>
