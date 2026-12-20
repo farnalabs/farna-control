@@ -1,5 +1,13 @@
 {
-  "events": [],
+  "events": [
+    {
+      "at": "2026-12-20T16:45:10.689024Z",
+      "kind": "lock_acquired",
+      "operation": "merge",
+      "owner": "merge-50648892987-1",
+      "token": "merge:10:merge-50648892987-1"
+    }
+  ],
   "freeze": {
     "sha": null,
     "status": "unknown"
@@ -9,10 +17,22 @@
     "at": "2026-12-20T16:30:22.643283Z",
     "freeze": "absent"
   },
-  "lock": null,
+  "lock": {
+    "acquired_at": "2026-12-20T16:45:10.689005Z",
+    "operation": "merge",
+    "owner": "merge-50648892987-1",
+    "status": "active",
+    "token": "merge:10:merge-50648892987-1"
+  },
   "promote_pr": null,
   "publication_intent": null,
-  "revision": 9,
+  "revision": 10,
   "schema_version": 1,
-  "transaction": null
+  "transaction": {
+    "operation": "merge",
+    "owner": "merge-50648892987-1",
+    "started_at": "2026-12-20T16:45:10.689005Z",
+    "status": "active",
+    "token": "merge:10:merge-50648892987-1"
+  }
 }
