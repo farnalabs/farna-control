@@ -65,6 +65,7 @@ from failure_injection_lib import (  # noqa: E402
     CASE_IDS,
     CASE_TITLES,
     CONTRACT_BOUNDARY,
+    GRACEFUL_HANDBACK_CEILING_SECONDS,
     REQUIRED_INFRASTRUCTURE,
     CaseResult,
     Evidence,
@@ -92,7 +93,7 @@ READY_WAIT_SECONDS = 480
 GRACEFUL_WORKER_WAIT_SECONDS = 420
 HARD_KILL_WORKER_WAIT_SECONDS = 720.0
 HARD_KILL_RECOVERY_BOUND_SECONDS = 660.0  # 2 x SAQ_JOB_HEARTBEAT (600) + reconcile tick (60)
-HAND_BACK_BOUND_SECONDS = 180.0
+HAND_BACK_BOUND_SECONDS = GRACEFUL_HANDBACK_CEILING_SECONDS
 
 BUILD_PLATFORM = "linux/amd64"
 APPS_API_VERSION = "apps/v1"
@@ -1539,7 +1540,12 @@ class Rehearsal:
                 extra_timings={"replica_recovery_seconds": recovery_seconds},
             )
             self.api.stop()
-            self.wait_api_ready(timeout=120)
+            readiness_error: str | None = None
+            try:
+                self.wait_api_ready(timeout=120)
+            except RehearsalError as exc:
+                recovered = False
+                readiness_error = str(exc)
             intact, intact_detail = self.seeded_state_intact()
             steady_candidates = [value for value in (timings.get("last_error_seconds"), recovery_seconds) if value is not None]
             steady = max(steady_candidates or [0.0])
@@ -1577,6 +1583,7 @@ class Rehearsal:
                     "pod_nodes": pod_nodes,
                     "pdb": pdb,
                     "replica_recovery_seconds": recovery_seconds,
+                    "readiness_error": readiness_error,
                     "injection_epoch": injection_ts,
                 },
             )
@@ -1652,7 +1659,12 @@ class Rehearsal:
             )
             steady_candidates = [value for value in (timings.get("last_error_seconds"), workloads_seconds, drain_seconds) if value is not None]
             timings["steady_healthy_seconds"] = round(max(steady_candidates or [0.0]), 3)
-            self.wait_api_ready(timeout=120)
+            readiness_error: str | None = None
+            try:
+                self.wait_api_ready(timeout=120)
+            except RehearsalError as exc:
+                recovered = False
+                readiness_error = str(exc)
             intact, intact_detail = self.seeded_state_intact()
             pdb_after = self.backend_pdb_info()
             work = {
@@ -1691,6 +1703,7 @@ class Rehearsal:
                     "drain_stderr_tail": self.redact(_tail(drain.stderr or "")),
                     "pdb_before": pdb,
                     "pdb_after": pdb_after,
+                    "readiness_error": readiness_error,
                     "injection_epoch": injection_ts,
                     "app_pods_on_drained_node_before": node_pods_before,
                 },
@@ -1811,7 +1824,7 @@ class Rehearsal:
                 "recovered_within_window": final_status in {"complete", "failed"} and completion_seconds <= GRACEFUL_WORKER_WAIT_SECONDS,
                 "seeded_state_intact": intact,
                 "run_final_status": final_status,
-                "interrupted_executions": started_executions or interrupted,
+                "interrupted_executions": interrupted,
                 "completed_executions": completed_executions,
             }
             verdict = evaluate_case("worker-graceful-stop", facts)
@@ -1831,6 +1844,7 @@ class Rehearsal:
                 extra={
                     "run_id": run_id,
                     "victim_worker_pod": worker,
+                    "handback_bound_seconds": HAND_BACK_BOUND_SECONDS,
                     "transitions": transitions,
                     "run_error_code": final.get("error_code"),
                     "run_error_detail": self.redact(str(final.get("error_detail") or ""))[:400],
@@ -2052,8 +2066,14 @@ class Rehearsal:
             )
             db_restored = round(time.time() - injection_ts, 3)
             self.api.stop()
-            self.wait_api_ready(timeout=300)
-            ready_restored = round(time.time() - injection_ts, 3)
+            ready_restored: float | None = None
+            readiness_error: str | None = None
+            try:
+                self.wait_api_ready(timeout=300)
+            except RehearsalError as exc:
+                readiness_error = str(exc)
+            else:
+                ready_restored = round(time.time() - injection_ts, 3)
             measurement = self.finish_client("postgres-restart", client, wait_timeout=90.0)
             stats, timings = self._collect_requests(
                 name,
@@ -2064,7 +2084,7 @@ class Rehearsal:
             steady_candidates = [value for value in (timings.get("last_error_seconds"), ready_restored) if value is not None]
             timings["steady_healthy_seconds"] = round(max(steady_candidates or [0.0]), 3)
             intact, intact_detail = self.seeded_state_intact()
-            recovered = bool(timings.get("first_success_seconds") is not None and ready_restored <= 300)
+            recovered = bool(timings.get("first_success_seconds") is not None and ready_restored is not None and ready_restored <= 300)
             work = {
                 "lost_committed": 0 if intact else 1,
                 "duplicated_completed": 0,
@@ -2097,6 +2117,7 @@ class Rehearsal:
                     "container_restarts_before": restarts_before,
                     "db_restored_seconds": db_restored,
                     "readiness_restored_seconds": ready_restored,
+                    "readiness_error": readiness_error,
                     "failover_exercised": False,
                     "injection_epoch": injection_ts,
                 },
@@ -2150,8 +2171,14 @@ class Rehearsal:
             redis_restored = round(time.time() - injection_ts, 3)
             keys_after = self._redis_dbsize(redis_pod)
             self.api.stop()
-            self.wait_api_ready(timeout=300)
-            ready_restored = round(time.time() - injection_ts, 3)
+            ready_restored: float | None = None
+            readiness_error: str | None = None
+            try:
+                self.wait_api_ready(timeout=300)
+            except RehearsalError as exc:
+                readiness_error = str(exc)
+            else:
+                ready_restored = round(time.time() - injection_ts, 3)
             measurement = self.finish_client("redis-restart", client, wait_timeout=90.0)
             stats, timings = self._collect_requests(
                 name,
@@ -2185,7 +2212,7 @@ class Rehearsal:
                 "volatile_redis_keys_after": keys_after,
                 "post_recovery_run": fast_detail,
             }
-            recovered = bool(timings.get("first_success_seconds") is not None and ready_restored <= 300)
+            recovered = bool(timings.get("first_success_seconds") is not None and ready_restored is not None and ready_restored <= 300)
             facts = {
                 "work": {key: work[key] for key in ("lost_committed", "duplicated_completed", "stranded")},
                 "requests": stats,
@@ -2213,6 +2240,7 @@ class Rehearsal:
                     "container_restarts_before": restarts_before,
                     "redis_restored_seconds": redis_restored,
                     "readiness_restored_seconds": ready_restored,
+                    "readiness_error": readiness_error,
                     "keys_before": keys_before,
                     "keys_after": keys_after,
                     "post_recovery_run": fast_detail,

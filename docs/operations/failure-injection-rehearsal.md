@@ -54,20 +54,23 @@ deployment Postgres and Redis are customer-operated external services.
    `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data --timeout=240s`
    then `kubectl uncordon <node>`. The drained node hosts an application
    replica and not the dependency fixture.
-5. **postgres-restart (not a failover).** Execute `kill -9 1` inside the single
-   Postgres pod: SIGKILL the postmaster; the kubelet restarts the container in
-   the same pod, preserving its emptyDir data volume. There is no standby and
-   no promotion. This measures a single-instance process crash and restart.
-6. **redis-restart (not a failover).** Execute `kill -9 1` inside the single
+5. **postgres-restart (not a failover).** Execute `kill -QUIT 1` inside the
+   single Postgres pod: SIGQUIT triggers the postmaster's immediate
+   shutdown/crash (a PID-namespace init ignores SIGKILL from inside its own
+   namespace); the kubelet restarts the container in the same pod, preserving
+   its emptyDir data volume. There is no standby and no promotion. This
+   measures a single-instance process crash and restart.
+6. **redis-restart (not a failover).** Execute `kill -TERM 1` inside the single
    Redis pod (`redis-server --save "" --appendonly no`, no persistence volume):
-   the process restarts with an empty dataset. There is no Sentinel/Cluster
-   and no failover. This measures the application against a volatile Redis
-   restart.
+   SIGTERM is handled by Redis (a PID-namespace init ignores SIGKILL from inside
+   its namespace) and the process restarts with an empty dataset. There is no
+   Sentinel/Cluster and no failover. This measures the application against a
+   volatile Redis restart.
 7. **migration-db-failure.** Install the previous published release through the
    chart, seed a pipeline and probe row, hold `ACCESS EXCLUSIVE` on `pipelines`,
    and run `helm upgrade` to the current backend image so the chart's
    pre-upgrade migration Job is genuinely in flight and blocked on the lock.
-   Then repeatedly `kill -9 1` the migration release's single Postgres pod
+   Then repeatedly `kill -QUIT 1` the migration release's single Postgres pod
    until the Job fails. Restore Postgres, record the schema state and whether
    the old release serves, then run `helm upgrade` again (fix-forward). This
    uses the chart's real `alembic upgrade heads` Job; the Job is kept after
@@ -84,7 +87,7 @@ deployment Postgres and Redis are customer-operated external services.
   is never lost or rewritten by the failure.
 - A graceful worker stop (SIGTERM on the SAQ runs worker, as the Helm pod
   termination sends) hands in-flight runs back within the 90s shutdown ceiling
-  (30s SAQ grace + 60s cancellation hard deadline) plus the handback write. A
+  (30s SAQ grace + 60s cancellation hard deadline, including the handback write). A
   run that is safe to requeue (idempotent graph and a retry policy that permits
   it) is reset to pending and re-executed, so the interrupted node may run
   again. Committed run state must be completed exactly once. An external write
@@ -290,8 +293,6 @@ duplicated in any case.
 
 ## Infrastructure the customer must operate
 
-| Case | Required customer infrastructure |
-|---|---|
 | Case | Required customer infrastructure |
 |---|---|
 | backend-pod-kill | Kubernetes 1.27+; 2+ nodes; >=2 backend replicas spread across nodes (anti-affinity/topology spread); the chart PDB (`minAvailable: 1`); a load-balanced Service; shared evidence-key Secret. |

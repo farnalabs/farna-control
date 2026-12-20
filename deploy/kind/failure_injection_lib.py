@@ -47,6 +47,9 @@ VERDICT_INSIDE = "INSIDE-CONTRACT"
 VERDICT_OUTSIDE = "OUTSIDE-CONTRACT"
 VERDICT_DEFECT = "DEFECT"
 
+#: Maximum handback time allowed for the graceful worker stop case.
+GRACEFUL_HANDBACK_CEILING_SECONDS = 90.0
+
 #: The documented boundaries the verdicts compare against (published in the report).
 CONTRACT_BOUNDARY = """\
 Inside the documented contract:
@@ -55,7 +58,7 @@ Inside the documented contract:
   never lost or rewritten by the failure.
 - A graceful worker stop (SIGTERM on the SAQ runs worker, as the Helm pod
   termination sends) hands in-flight runs back within the 90s shutdown ceiling
-  (30s grace + 60s cancellation hard deadline) plus the handback write. A run
+  (30s grace + 60s cancellation hard deadline, including the handback write). A run
   that is safe to requeue (idempotent graph and a retry policy that permits it)
   is reset to pending and re-executed, so the interrupted node may run again.
   Committed run state must be completed exactly once. An external write whose
@@ -254,11 +257,6 @@ def parse_request_log(text: str) -> RequestMeasurement:
     return measurement
 
 
-def _is_secret_env_name(name: str) -> bool:
-    upper = name.upper()
-    return any(part in upper for part in ("SECRET", "PASSWORD", "TOKEN", "FERNET", "API_KEY", "CREDENTIAL", "PRIVATE_KEY"))
-
-
 def redact(text: str, secrets: set[str] | frozenset[str]) -> str:
     """Replace every known secret value with ``[REDACTED]`` (longest first)."""
     redacted = text
@@ -376,8 +374,8 @@ def _worker_graceful_stop_findings(facts: dict[str, Any]) -> tuple[bool, list[st
     defects += _boolean_defect(facts, "recovered_within_window", "the run did not complete within the observation window after the graceful stop")
     defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the graceful worker stop")
     handback_seconds = _require(facts, "handback_seconds")
-    if handback_seconds is None or float(handback_seconds) > 180.0:
-        defects.append(f"handback took {handback_seconds!r}s, beyond the 180s graceful stop window")
+    if handback_seconds is None or float(handback_seconds) > GRACEFUL_HANDBACK_CEILING_SECONDS:
+        defects.append(f"handback took {handback_seconds!r}s, beyond the {GRACEFUL_HANDBACK_CEILING_SECONDS:.0f}s graceful stop window")
     if str(_require(facts, "run_final_status")) != "complete":
         defects.append(f"run ended {facts['run_final_status']!r}, not complete, after the safe requeue")
     if int(_require(facts, "interrupted_executions")) < 1:

@@ -142,6 +142,7 @@ def test_contract_boundary_defines_inside_outside_and_defect() -> None:
     assert "Outside the documented contract" in CONTRACT_BOUNDARY
     assert "A defect is any observation" in CONTRACT_BOUNDARY
     assert "single-instance Postgres restart is not a failover" in CONTRACT_BOUNDARY
+    assert "90s shutdown ceiling" in CONTRACT_BOUNDARY
     assert "FAR-2675" in CONTRACT_BOUNDARY
 
 
@@ -259,7 +260,10 @@ def test_graceful_stop_requires_handback_within_window_and_one_completion() -> N
     facts["handback_observed"] = False
     assert evaluate_case("worker-graceful-stop", facts).verdict == VERDICT_DEFECT
     facts = _inside_case("worker-graceful-stop")
-    facts["handback_seconds"] = 181.0
+    facts["handback_seconds"] = 90.0
+    assert evaluate_case("worker-graceful-stop", facts).verdict == VERDICT_INSIDE
+    facts = _inside_case("worker-graceful-stop")
+    facts["handback_seconds"] = 91.0
     assert evaluate_case("worker-graceful-stop", facts).verdict == VERDICT_DEFECT
     facts = _inside_case("worker-graceful-stop")
     facts["completed_executions"] = 2
