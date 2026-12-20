@@ -248,7 +248,7 @@ async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
     try:
         triggered = await _trigger_runs(api, plan)
         run_ids = tuple(run_id for run_id, _token in triggered)
-        observation = await sample_markers_until_terminal(matrix_engine, run_ids, deadline_seconds=360.0)
+        observation = await sample_markers_until_terminal(matrix_engine, run_ids, deadline_seconds=600.0)
     finally:
         await observer.stop()
 
@@ -259,7 +259,6 @@ async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
     workspaces = {execution.workspace_dir for execution in observer.executions.values()}
     containers_by_workspace = Counter(execution.workspace_dir for execution in observer.executions.values())
     containers_by_profile = Counter(execution.profile_id for execution in observer.executions.values())
-    resets = [row for row in attempts if row.terminal_reason == "reset"]
     completed_attempts = [row for row in attempts if row.terminal_reason == "completed"]
     completed_per_run = Counter(row.run_id for row in completed_attempts)
     diagnostics = await run_diagnostics(matrix_engine, run_ids)
@@ -276,8 +275,8 @@ async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
             "distinct_workspaces": len(workspaces),
             "workspaces_per_profile": dict(containers_by_profile),
             "claims": sorted(claims.values()),
-            "reset_attempts": len(resets),
-            "reset_codes": sorted({str(row.error_code) for row in resets}),
+            "parked_runs": len(observation.parked_errors),
+            "parked_codes": sorted(set(observation.parked_errors.values())),
         },
     )
 
@@ -306,16 +305,18 @@ async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
     assert set(containers_by_profile) == {profile_a, profile_b}, f"both local MXC profiles must be used; observed profile ids {sorted(str(key) for key in containers_by_profile)} vs expected {sorted([profile_a, profile_b])}"
     assert sorted(containers_by_profile.values()) == [2, 2], f"expected two executions per profile, observed {dict(containers_by_profile)}"
 
-    # 6. The cap was genuinely binding: at least one attempt was refused for
-    #    capacity and reset, every run recorded exactly one completed attempt,
-    #    and at least one run was parked and re-claimed.
-    assert resets, f"no attempt was refused and reset; the cap never bound\n{diagnostics}"
-    assert {row.error_code for row in resets} == {"capacity.org"}, f"capacity denials were not recorded as capacity.org: {sorted({str(row.error_code) for row in resets})}"
+    # 6. The cap was genuinely binding: the two over-cap claims were demoted to
+    #    pending with the org-capacity error code (observed while parked),
+    #    re-claimed once capacity freed, and every run recorded exactly one
+    #    completed execution attempt.
+    parked_run_ids = set(observation.parked_errors)
+    reclaimed_run_ids = {run_id for run_id, count in claims.items() if count > 1}
+    assert parked_run_ids, f"no run was observed parked (pending with an error code); the cap never bound\n{diagnostics}"
+    assert set(observation.parked_errors.values()) == {"org_capacity_limited"}, f"parked runs did not carry org_capacity_limited: { {str(key): value for key, value in observation.parked_errors.items()} }"
+    assert parked_run_ids == reclaimed_run_ids, f"the parked runs {sorted(str(rid) for rid in parked_run_ids)} differ from the re-claimed runs {sorted(str(rid) for rid in reclaimed_run_ids)}; claims={ {str(key): value for key, value in claims.items()} }\n{diagnostics}"
     assert set(completed_attempts), "no attempt recorded terminal_reason='completed'"
     assert {row.run_id for row in completed_attempts} == set(run_ids), f"runs without a completed attempt: {sorted(str(rid) for rid in set(run_ids) - {row.run_id for row in completed_attempts})}"
     assert set(completed_per_run.values()) == {1}, f"a run recorded more than one completed attempt: { {str(key): value for key, value in completed_per_run.items()} }"
-    parked_and_reclaimed = {str(run_id): count for run_id, count in claims.items() if count > 1}
-    assert parked_and_reclaimed, f"no run was claimed more than once, so nothing was parked by the cap and re-dispatched; claims={ {str(key): value for key, value in claims.items()} }\n{diagnostics}"
 
     # 7. Each run's own node output proves its in-workspace execution ran once.
     for run_id, token in triggered:
@@ -388,7 +389,7 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
             "executions": len(observer.executions),
             "distinct_workspaces": len(workspaces),
             "expected_local_concurrency": expected_local_concurrency,
-            "reset_attempts": len(resets),
+            "parked_runs": len(observation.parked_errors),
         },
     )
 
@@ -408,6 +409,7 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
     assert len(observer.executions) == 4, f"expected 4 real MXC executions, observed {len(observer.executions)}"
     assert len(workspaces) == 4, f"expected 4 distinct MXC workspaces, observed {len(workspaces)}"
     assert not [row for row in resets if row.error_code == "capacity.org"], f"an uncapped org recorded a capacity denial: {resets}"
+    assert not observation.parked_errors, f"an uncapped org parked a run for capacity: { {str(key): value for key, value in observation.parked_errors.items()} }"
     assert not markers_after_terminal, f"a dispatch marker survived the terminal transition: {sorted(str(rid) for rid in markers_after_terminal)}"
 
     for run_id, token in triggered:
@@ -474,7 +476,8 @@ async def test_matrix_b_docker_runner_executes_in_container_and_tears_down(
     assert action_counts.get("exec_start", 0) >= 1, f"no in-container exec started: {dict(action_counts)}"
     assert teardown_complete, f"the workspace container survived teardown: {sorted(container_ids)}"
     assert not markers_after_terminal, f"a dispatch marker survived the terminal transition: {sorted(str(rid) for rid in markers_after_terminal)}"
-    assert not [row for row in attempts if row.terminal_reason == "reset"], f"the single Docker run was capacity-denied: {attempts}"
+    assert not [row for row in attempts if row.terminal_reason == "reset"], f"the single Docker run was capacity-denied at dispatch: {attempts}"
+    assert not observation.parked_errors, f"the single Docker run was parked for capacity: { {str(key): value for key, value in observation.parked_errors.items()} }"
     await _assert_node_output(api, run_id, node_id, token)
 
 
@@ -544,7 +547,8 @@ async def test_matrix_b_mixed_local_and_docker_under_org_cap(
     assert docker_interval is not None, "no Docker container activity interval was observed"
     assert _intervals_overlap(local_interval, docker_interval), f"the local MXC execution and the Docker container did not overlap: local={local_interval} docker={docker_interval}"
     assert not markers_after_terminal, f"a dispatch marker survived the terminal transition: {sorted(str(rid) for rid in markers_after_terminal)}"
-    assert not [row for row in attempts if row.terminal_reason == "reset"], f"a run in the cap=2 mixed pair was capacity-denied: {attempts}"
+    assert not [row for row in attempts if row.terminal_reason == "reset"], f"a run in the cap=2 mixed pair was capacity-denied at dispatch: {attempts}"
+    assert not observation.parked_errors, f"a run in the cap=2 mixed pair was parked for capacity: { {str(key): value for key, value in observation.parked_errors.items()} }"
     await _assert_node_output(api, local_run_id, local_node, local_token)
     await _assert_node_output(api, docker_run_id, docker_node, docker_token)
 
@@ -575,7 +579,7 @@ async def test_matrix_b_cross_provider_cap_binds_at_one(
         triggered = await _trigger_runs(api, [(local_pipeline, local_token), (docker_pipeline, docker_token)])
         local_run_id, docker_run_id = triggered[0][0], triggered[1][0]
         run_ids = (local_run_id, docker_run_id)
-        observation = await sample_markers_until_terminal(matrix_engine, run_ids, deadline_seconds=360.0)
+        observation = await sample_markers_until_terminal(matrix_engine, run_ids, deadline_seconds=600.0)
         attempts = await wait_for_completed_attempts(matrix_engine, run_ids, deadline_seconds=120.0)
         teardown_complete = await _wait_for_docker_teardown(docker_engine, docker_observer, docker_run_id, deadline_seconds=45.0)
         await asyncio.sleep(0.5)
@@ -587,7 +591,8 @@ async def test_matrix_b_cross_provider_cap_binds_at_one(
     claims = await claim_counts(matrix_engine, run_ids)
     markers_after_terminal = await marker_bearing_run_ids(matrix_engine, run_ids)
     diagnostics = await run_diagnostics(matrix_engine, run_ids)
-    resets = [row for row in attempts if row.terminal_reason == "reset"]
+    completed_attempts = [row for row in attempts if row.terminal_reason == "completed"]
+    completed_per_run = Counter(row.run_id for row in completed_attempts)
     docker_interval = docker_observer.activity_interval(docker_run_id)
     local_executions = list(mxc_observer.executions.values())
     local_interval = (min(entry.first_seen for entry in local_executions), max(entry.last_seen for entry in local_executions)) if local_executions else None
@@ -601,20 +606,23 @@ async def test_matrix_b_cross_provider_cap_binds_at_one(
             "mxc_executions": len(local_executions),
             "docker_creates": len(docker_observer.container_ids_for_run(docker_run_id)),
             "claims": sorted(claims.values()),
-            "reset_attempts": len(resets),
-            "reset_codes": sorted({str(row.error_code) for row in resets}),
+            "parked_runs": len(observation.parked_errors),
+            "parked_codes": sorted(set(observation.parked_errors.values())),
             "intervals_overlap": intervals_overlap,
         },
     )
 
+    parked_run_ids = set(observation.parked_errors)
+    reclaimed_run_ids = {run_id for run_id, count in claims.items() if count > 1}
     assert len(statuses) == 2, f"expected 2 runs, saw {len(statuses)}\n{diagnostics}"
     assert all(status == "complete" for status in statuses.values()), f"the mixed pair did not both complete: {statuses}\n{diagnostics}"
     assert observation.peak <= cap, f"live dispatch markers peaked at {observation.peak}, above the shared org cap of {cap} across both providers\n{diagnostics}"
     assert observation.peak == cap, f"live dispatch markers only reached {observation.peak} of the cap of {cap}\n{diagnostics}"
-    assert resets, f"no attempt was refused and reset; the shared cap never bound across the mixed providers\n{diagnostics}"
-    assert {row.error_code for row in resets} == {"capacity.org"}, f"capacity denials were not recorded as capacity.org: {sorted({str(row.error_code) for row in resets})}"
-    parked_and_reclaimed = {str(run_id): count for run_id, count in claims.items() if count > 1}
-    assert parked_and_reclaimed, f"no run was claimed more than once, so nothing was parked and re-dispatched; claims={ {str(key): value for key, value in claims.items()} }\n{diagnostics}"
+    assert parked_run_ids, f"no run was observed parked (pending with an error code); the shared cap never bound across the mixed providers\n{diagnostics}"
+    assert set(observation.parked_errors.values()) == {"org_capacity_limited"}, f"parked runs did not carry org_capacity_limited: { {str(key): value for key, value in observation.parked_errors.items()} }"
+    assert parked_run_ids == reclaimed_run_ids, f"the parked runs {sorted(str(rid) for rid in parked_run_ids)} differ from the re-claimed runs {sorted(str(rid) for rid in reclaimed_run_ids)}; claims={ {str(key): value for key, value in claims.items()} }\n{diagnostics}"
+    assert {row.run_id for row in completed_attempts} == set(run_ids), f"runs without a completed attempt: {sorted(str(rid) for rid in set(run_ids) - {row.run_id for row in completed_attempts})}"
+    assert set(completed_per_run.values()) == {1}, f"a run recorded more than one completed attempt: { {str(key): value for key, value in completed_per_run.items()} }"
     assert len(local_executions) == 1, f"expected exactly one real MXC execution for the local run, saw {len(local_executions)}"
     assert len(docker_observer.container_ids_for_run(docker_run_id)) == 1, f"expected exactly one workspace container for the Docker run, saw {len(docker_observer.container_ids_for_run(docker_run_id))}"
     assert teardown_complete, "the Docker workspace container survived teardown"

@@ -100,7 +100,18 @@ ADMIN_PASSWORD="$(openssl rand -hex 16)"
 cleanup() {
   local rc=$?
   if [[ "${STARTED}" -eq 1 && "${NATIVE_MATRIX_KEEP_RUNNING:-0}" != "1" ]]; then
+    local launcher_pid=""
+    launcher_pid="$("${CLI}" status --json 2>/dev/null | jq -r '.launcher.pid // empty' || true)"
     "${CLI}" stop >/dev/null 2>&1 || true
+    # `stop` can return moments before the launcher process itself exits; wait
+    # (bounded) for that PID so no process outlives this script.
+    if [[ -n "${launcher_pid}" ]]; then
+      local _
+      for _ in $(seq 1 30); do
+        kill -0 "${launcher_pid}" 2>/dev/null || break
+        sleep 1
+      done
+    fi
   fi
   exit "${rc}"
 }
