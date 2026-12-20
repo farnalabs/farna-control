@@ -8,8 +8,35 @@ import { getAccessToken } from '../lib/api/client'
 // tests drive the same `setAccessToken` choke point the app's login path uses.
 import { setAccessToken } from '../lib/api/auth'
 import type { EventBusEvent } from '../types/events'
+import type { components } from '../lib/api/schema'
 
-const mockPlanResponse = {
+type PlanBootstrapResponse = components['schemas']['PlanBootstrapResponse']
+type PlanFlagInfo = components['schemas']['PlanFlagInfo']
+/** A plan flag fixture: `source` is optional so tests can model an older
+ *  payload that predates the field. */
+type PlanFlagFixture = Omit<PlanFlagInfo, 'source'> & { source?: string }
+
+/** The body the mocked client methods settle with. */
+interface ApiResponseFixture {
+  data?: unknown
+  error?: unknown
+}
+
+/** The request init the store hands the mocked client methods. */
+interface ApiRequestFixture {
+  params?: { path?: Record<string, string> }
+  body?: Record<string, unknown>
+}
+
+type ApiClientCall = (url: string, init?: ApiRequestFixture) => Promise<ApiResponseFixture>
+
+const { apiGetMock, apiPutMock, apiDeleteMock } = vi.hoisted(() => ({
+  apiGetMock: vi.fn<ApiClientCall>(),
+  apiPutMock: vi.fn<ApiClientCall>(),
+  apiDeleteMock: vi.fn<ApiClientCall>(),
+}))
+
+const mockPlanResponse: PlanBootstrapResponse = {
   license: { tier: 'team', expires_at: '2026-12-31T23:59:59Z', org_id: 'Acme Corp' },
   dev_mode: false,
   // FAR-3311: every payload flag carries `source`, the layer that decided its
@@ -24,7 +51,24 @@ const mockPlanResponse = {
   ],
 }
 
-const mockTiersResponse = {
+type FlagMap = Parameters<typeof serializeFlagCache>[0]
+
+/**
+ * Pass a mistyped map to `serializeFlagCache` to exercise its runtime guard —
+ * the values a JSON-parsed cache could carry, which the declared
+ * `Record<string, boolean>` type cannot express.
+ */
+function untypedFlagMap(flags: Record<string, unknown>): FlagMap {
+  return flags as FlagMap
+}
+
+/** The tier catalogue fixture (the tiers endpoint's generated response is an
+ *  open map, so the store-facing shape is declared explicitly). */
+interface TiersFixture {
+  tiers: Array<{ tier_id: string; label: string; rank: number }>
+}
+
+const mockTiersResponse: TiersFixture = {
   tiers: [
     { tier_id: 'community', label: 'Community', rank: 0 },
     { tier_id: 'team', label: 'Team', rank: 1 },
@@ -35,9 +79,9 @@ const mockTiersResponse = {
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn(),
-    PUT: vi.fn(),
-    DELETE: vi.fn(),
+    GET: apiGetMock,
+    PUT: apiPutMock,
+    DELETE: apiDeleteMock,
   },
   // The flag cache is org-scoped via the access-token JWT claim (FAR-1237
   // review finding); tests that don't care about the org leave this returning
@@ -56,8 +100,7 @@ function jwtWithOrg(orgId: string): string {
 const FLAG_CACHE_KEY = flagCacheKey(null)
 
 async function mockApiSuccess() {
-  const { api } = await import('../lib/api/client')
-  ;(api.GET as any).mockImplementation((path: string) => {
+  apiGetMock.mockImplementation((path: string) => {
     if (path === '/api/v1/plan') {
       return Promise.resolve({ data: mockPlanResponse, error: null })
     }
@@ -69,8 +112,8 @@ async function mockApiSuccess() {
     }
     return Promise.resolve({ data: null, error: null })
   })
-  ;(api.PUT as any).mockResolvedValue({ data: null, error: null })
-  ;(api.DELETE as any).mockResolvedValue({ data: null, error: null })
+  ;apiPutMock.mockResolvedValue({ data: null, error: null })
+  ;apiDeleteMock.mockResolvedValue({ data: null, error: null })
 }
 
 function syncEvent(overrides: Partial<EventBusEvent> = {}): EventBusEvent {
@@ -125,8 +168,7 @@ describe('usePlanStore', () => {
   })
 
   it('sets devMode and loaded from the plan payload', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/plan') {
         return Promise.resolve({ data: { ...mockPlanResponse, dev_mode: true }, error: null })
       }
@@ -162,13 +204,12 @@ describe('usePlanStore', () => {
   })
 
   it('reads no instance-admin endpoint — one plan call plus the viewer-readable tier catalogue', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockClear()
+    apiGetMock.mockClear()
 
     const store = usePlanStore()
     await store.fetchPlan()
 
-    const paths = (api.GET as any).mock.calls.map((call: unknown[]) => call[0])
+    const paths = apiGetMock.mock.calls.map(call => call[0])
     expect(paths).toContain('/api/v1/plan')
     expect(paths).toContain('/api/v1/admin/tiers')
     expect(paths).not.toContain('/api/v1/admin/feature-flags')
@@ -208,14 +249,9 @@ describe('usePlanStore', () => {
   // instead of being inferred from the folded boolean.
   // `featureEnabled` is the boolean projection of the same resolution.
   describe('resolveFeatureFlag', () => {
-    /** The mocked GET, typed without a new `any` (eslint-suppressions ratchet). */
-    type GetMock = ReturnType<typeof vi.fn>
-
     /** Serve ONE plan payload (plus the shared tiers catalogue). */
-    async function servePlan(flags: Array<Record<string, unknown>>) {
-      const { api } = await import('../lib/api/client')
-      const getMock = api.GET as unknown as GetMock
-      getMock.mockImplementation((path: string) => {
+    async function servePlan(flags: PlanFlagFixture[]) {
+      apiGetMock.mockImplementation((path: string) => {
         if (path === '/api/v1/plan') {
           return Promise.resolve({ data: { ...mockPlanResponse, flags }, error: null })
         }
@@ -431,8 +467,7 @@ describe('usePlanStore', () => {
   })
 
   it('fetchPlan populates entitlements from the plan payload', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/plan') {
         return Promise.resolve({
           data: {
@@ -475,8 +510,7 @@ describe('usePlanStore', () => {
   })
 
   it('fetchPlan sets error on failure', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/plan') {
         return Promise.resolve({ data: null, error: 'Network error' })
       }
@@ -491,8 +525,7 @@ describe('usePlanStore', () => {
   })
 
   it('fetchPlan catches exceptions', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockRejectedValue(new Error('Request failed'))
+    apiGetMock.mockRejectedValue(new Error('Request failed'))
 
     const store = usePlanStore()
     await store.fetchPlan()
@@ -505,8 +538,7 @@ describe('usePlanStore', () => {
     // Since FAR-1809 the tier + licence view + flags arrive in ONE plan
     // payload, so their state sinks or rises together; the independent
     // second source is the tier catalogue, which must still apply.
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/plan') {
         return Promise.resolve({ data: null, error: 'Plan endpoint down' })
       }
@@ -529,8 +561,7 @@ describe('usePlanStore', () => {
   })
 
   it('aggregates partial failures while keeping successful endpoint state', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/tiers') {
         return Promise.resolve({ data: null, error: 'Tiers endpoint down' })
       }
@@ -553,8 +584,7 @@ describe('usePlanStore', () => {
   })
 
   it('surfaces rejection reasons from failed requests', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/tiers') {
         return Promise.reject(new Error('tiers timeout'))
       }
@@ -573,8 +603,7 @@ describe('usePlanStore', () => {
   })
 
   it('clears a previous error before re-fetching', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockRejectedValue(new Error('boom'))
+    apiGetMock.mockRejectedValue(new Error('boom'))
 
     const store = usePlanStore()
     await store.fetchPlan()
@@ -589,12 +618,11 @@ describe('usePlanStore', () => {
   })
 
   it('toggles isLoading while the plan fetch is in flight', async () => {
-    const { api } = await import('../lib/api/client')
     let releasePlan!: (value: { data: unknown; error: null }) => void
     const planPromise = new Promise<{ data: unknown; error: null }>(resolve => {
       releasePlan = resolve
     })
-    ;(api.GET as any).mockImplementation((path: string) => {
+    ;apiGetMock.mockImplementation((path: string) => {
       if (path === '/api/v1/plan') return planPromise
       return Promise.resolve({ data: mockTiersResponse, error: null })
     })
@@ -611,21 +639,19 @@ describe('usePlanStore', () => {
   })
 
   it('deduplicates concurrent fetchPlan calls into a single network round', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockClear()
+    apiGetMock.mockClear()
     const store = usePlanStore()
 
     await Promise.all([store.fetchPlan(), store.fetchPlan(), store.fetchPlan()])
 
-    expect(api.GET).toHaveBeenCalledTimes(2)
+    expect(apiGetMock).toHaveBeenCalledTimes(2)
     expect(store.currentTier).toBe('team')
   })
 
   it('fetchOrgFlagOverride returns the org override when present', async () => {
-    const { api } = await import('../lib/api/client')
     const store = usePlanStore()
 
-    ;(api.GET as any).mockImplementation((path: string) => {
+    ;apiGetMock.mockImplementation((path: string) => {
       if (path.includes('/org-override')) {
         return Promise.resolve({ data: { override: true }, error: null })
       }
@@ -633,7 +659,7 @@ describe('usePlanStore', () => {
     })
     expect(await store.fetchOrgFlagOverride('parallel_branches')).toBe(true)
 
-    ;(api.GET as any).mockImplementation((path: string) => {
+    ;apiGetMock.mockImplementation((path: string) => {
       if (path.includes('/org-override')) {
         return Promise.resolve({ data: { override: false }, error: null })
       }
@@ -648,8 +674,7 @@ describe('usePlanStore', () => {
   })
 
   it('fetchOrgFlagOverride returns null on an API error', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((path: string) => {
+    apiGetMock.mockImplementation((path: string) => {
       if (path.includes('/org-override')) {
         return Promise.resolve({ data: null, error: 'Forbidden' })
       }
@@ -661,9 +686,8 @@ describe('usePlanStore', () => {
   })
 
   it('fetchOrgFlagOverride returns null when the request throws', async () => {
-    const { api } = await import('../lib/api/client')
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    ;(api.GET as any).mockRejectedValue(new TypeError('Failed to fetch'))
+    ;apiGetMock.mockRejectedValue(new TypeError('Failed to fetch'))
 
     const store = usePlanStore()
     expect(await store.fetchOrgFlagOverride('parallel_branches')).toBeNull()
@@ -672,14 +696,13 @@ describe('usePlanStore', () => {
   })
 
   it('setOrgFlagOverride enables a feature via PUT and updates the override', async () => {
-    const { api } = await import('../lib/api/client')
     const store = usePlanStore()
     await store.fetchPlan()
 
     const result = await store.setOrgFlagOverride('parallel_branches', true)
 
     expect(result).toBe(true)
-    expect(api.PUT).toHaveBeenCalledWith(
+    expect(apiPutMock).toHaveBeenCalledWith(
       '/api/v1/admin/feature-flags/{flag_name}/org-override',
       { params: { path: { flag_name: 'parallel_branches' } }, body: { enabled: true } },
     )
@@ -688,7 +711,6 @@ describe('usePlanStore', () => {
   })
 
   it('setOrgFlagOverride disables a feature via PUT', async () => {
-    const { api } = await import('../lib/api/client')
     const store = usePlanStore()
     await store.fetchPlan()
     expect(store.featureEnabled('parallel_branches')).toBe(true)
@@ -696,7 +718,7 @@ describe('usePlanStore', () => {
     const result = await store.setOrgFlagOverride('parallel_branches', false)
 
     expect(result).toBe(true)
-    expect(api.PUT).toHaveBeenCalledWith(
+    expect(apiPutMock).toHaveBeenCalledWith(
       '/api/v1/admin/feature-flags/{flag_name}/org-override',
       { params: { path: { flag_name: 'parallel_branches' } }, body: { enabled: false } },
     )
@@ -705,7 +727,6 @@ describe('usePlanStore', () => {
   })
 
   it('setOrgFlagOverride with null clears the override via DELETE', async () => {
-    const { api } = await import('../lib/api/client')
     const store = usePlanStore()
     await store.fetchPlan()
     await store.setOrgFlagOverride('parallel_branches', false)
@@ -714,7 +735,7 @@ describe('usePlanStore', () => {
     const result = await store.setOrgFlagOverride('parallel_branches', null)
 
     expect(result).toBe(true)
-    expect(api.DELETE).toHaveBeenCalledWith(
+    expect(apiDeleteMock).toHaveBeenCalledWith(
       '/api/v1/admin/feature-flags/{flag_name}/org-override',
       { params: { path: { flag_name: 'parallel_branches' } } },
     )
@@ -723,8 +744,7 @@ describe('usePlanStore', () => {
   })
 
   it('setOrgFlagOverride returns false when the API reports an error', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.PUT as any).mockResolvedValue({ data: null, error: 'Conflict' })
+    apiPutMock.mockResolvedValue({ data: null, error: 'Conflict' })
 
     const store = usePlanStore()
     const result = await store.setOrgFlagOverride('parallel_branches', true)
@@ -734,9 +754,8 @@ describe('usePlanStore', () => {
   })
 
   it('setOrgFlagOverride returns false when the request throws', async () => {
-    const { api } = await import('../lib/api/client')
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    ;(api.DELETE as any).mockRejectedValue(new TypeError('Failed to fetch'))
+    ;apiDeleteMock.mockRejectedValue(new TypeError('Failed to fetch'))
 
     const store = usePlanStore()
     const result = await store.setOrgFlagOverride('parallel_branches', null)
@@ -747,25 +766,23 @@ describe('usePlanStore', () => {
   })
 
   it('re-fetches plan state when a team sync event arrives', async () => {
-    const { api } = await import('../lib/api/client')
     const store = usePlanStore()
     await store.fetchPlan()
-    const callsBefore = (api.GET as any).mock.calls.length
+    const callsBefore = apiGetMock.mock.calls.length
 
     for (const handler of getHandlers('team')) {
       handler(syncEvent())
     }
 
     await vi.waitFor(() => {
-      expect((api.GET as any).mock.calls).toHaveLength(callsBefore + 2)
+      expect(apiGetMock.mock.calls).toHaveLength(callsBefore + 2)
     })
   })
 
   it('re-fetches plan state for license and plan sync events too', async () => {
-    const { api } = await import('../lib/api/client')
     const store = usePlanStore()
     await store.fetchPlan()
-    const count = () => (api.GET as any).mock.calls.length
+    const count = () => apiGetMock.mock.calls.length
 
     for (const resource of ['license', 'plan'] as const) {
       const before = count()
@@ -779,31 +796,29 @@ describe('usePlanStore', () => {
   })
 
   it('deduplicates sync events by event id', async () => {
-    const { api } = await import('../lib/api/client')
     const store = usePlanStore()
     await store.fetchPlan()
-    const callsBefore = (api.GET as any).mock.calls.length
+    const callsBefore = apiGetMock.mock.calls.length
     const event = syncEvent()
 
     for (const handler of getHandlers('team')) handler(event)
     for (const handler of getHandlers('team')) handler(event)
 
     await vi.waitFor(() => {
-      expect((api.GET as any).mock.calls).toHaveLength(callsBefore + 2)
+      expect(apiGetMock.mock.calls).toHaveLength(callsBefore + 2)
     })
   })
 
   it('ignores sync events for unrelated resource types', async () => {
-    const { api } = await import('../lib/api/client')
     const store = usePlanStore()
     await store.fetchPlan()
-    const callsBefore = (api.GET as any).mock.calls.length
+    const callsBefore = apiGetMock.mock.calls.length
 
     for (const handler of getHandlers('team')) {
       handler(syncEvent({ type: 'run', id: 'evt-run' }))
     }
 
-    expect((api.GET as any).mock.calls).toHaveLength(callsBefore)
+    expect(apiGetMock.mock.calls).toHaveLength(callsBefore)
   })
 
   it('disposeHandlers unregisters all sync handlers', async () => {
@@ -865,8 +880,7 @@ describe('usePlanStore', () => {
 
     it('keeps the cached flags resolved when the fetch fails (never reverts to unknown)', async () => {
       localStorage.setItem(FLAG_CACHE_KEY, serializeFlagCache({ mobile_sidebar_rail: true }))
-      const { api } = await import('../lib/api/client')
-      ;(api.GET as any).mockRejectedValue(new Error('offline'))
+      apiGetMock.mockRejectedValue(new Error('offline'))
       setActivePinia(createPinia())
       const store = usePlanStore()
 
@@ -1027,12 +1041,8 @@ describe('usePlanStore', () => {
     })
 
     it('serializeFlagCache rejects a non-boolean map (matches the read guard)', () => {
-      expect(() =>
-        serializeFlagCache({ a: 'yes' } as unknown as Record<string, boolean>),
-      ).toThrow(TypeError)
-      expect(() =>
-        serializeFlagCache({ a: true, b: 1 } as unknown as Record<string, boolean>),
-      ).toThrow(TypeError)
+      expect(() => serializeFlagCache(untypedFlagMap({ a: 'yes' }))).toThrow(TypeError)
+      expect(() => serializeFlagCache(untypedFlagMap({ a: true, b: 1 }))).toThrow(TypeError)
     })
   })
 
@@ -1042,8 +1052,7 @@ describe('usePlanStore', () => {
     it('an error settle (no payload) is terminal: unavailable + a log, not pending', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       try {
-        const { api } = await import('../lib/api/client')
-        ;(api.GET as any).mockImplementation((path: string) => {
+        apiGetMock.mockImplementation((path: string) => {
           if (path === '/api/v1/plan') {
             return Promise.resolve({ data: null, error: 'Forbidden' })
           }
@@ -1068,8 +1077,7 @@ describe('usePlanStore', () => {
       // an error-only guard would leave this path silently pending forever.
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       try {
-        const { api } = await import('../lib/api/client')
-        ;(api.GET as any).mockResolvedValue({ data: undefined, error: undefined })
+        apiGetMock.mockResolvedValue({ data: undefined, error: undefined })
         const store = usePlanStore()
         await store.fetchPlan()
 
@@ -1084,8 +1092,7 @@ describe('usePlanStore', () => {
     it('a rejection settle is terminal: unavailable + a log', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       try {
-        const { api } = await import('../lib/api/client')
-        ;(api.GET as any).mockRejectedValue(new Error('network down'))
+        apiGetMock.mockRejectedValue(new Error('network down'))
         const store = usePlanStore()
         await store.fetchPlan()
 
@@ -1104,8 +1111,7 @@ describe('usePlanStore', () => {
       vi.useFakeTimers()
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       try {
-        const { api } = await import('../lib/api/client')
-        ;(api.GET as any).mockImplementation(() => new Promise(() => {})) // never settles
+        apiGetMock.mockImplementation(() => new Promise(() => {})) // never settles
         const store = usePlanStore()
         const fetchPromise = store.fetchPlan()
 
@@ -1132,12 +1138,11 @@ describe('usePlanStore', () => {
     it("stays 'none' (in flight) until the request settles, then flips once", async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       try {
-        const { api } = await import('../lib/api/client')
         let releaseFlags!: (value: { data: unknown; error: null }) => void
         const flagsPromise = new Promise<{ data: unknown; error: null }>(resolve => {
           releaseFlags = resolve
         })
-        ;(api.GET as any).mockImplementation((path: string) => {
+        ;apiGetMock.mockImplementation((path: string) => {
           if (path === '/api/v1/plan') return flagsPromise
           return Promise.resolve({ data: null, error: null })
         })
@@ -1165,12 +1170,11 @@ describe('usePlanStore', () => {
       // arrived. The nav state must key off the FLAGS (plan) settle alone.
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       try {
-        const { api } = await import('../lib/api/client')
         let releaseTiers!: (value: { data: null; error: null }) => void
         const tiersPromise = new Promise<{ data: null; error: null }>(resolve => {
           releaseTiers = resolve
         })
-        ;(api.GET as any).mockImplementation((path: string) => {
+        ;apiGetMock.mockImplementation((path: string) => {
           if (path === '/api/v1/plan') {
             return Promise.resolve({ data: null, error: 'Forbidden' })
           }
@@ -1203,8 +1207,7 @@ describe('usePlanStore', () => {
     it("recovers 'unavailable' -> 'server' when a later fetch succeeds", async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       try {
-        const { api } = await import('../lib/api/client')
-        ;(api.GET as any).mockRejectedValue(new Error('flaky network'))
+        apiGetMock.mockRejectedValue(new Error('flaky network'))
         const store = usePlanStore()
         await store.fetchPlan()
         expect(store.flagsSource).toBe('unavailable')
@@ -1227,8 +1230,7 @@ describe('usePlanStore', () => {
         await store.fetchPlan()
         expect(store.flagsSource).toBe('server')
 
-        const { api } = await import('../lib/api/client')
-        ;(api.GET as any).mockRejectedValue(new Error('flaky network'))
+        apiGetMock.mockRejectedValue(new Error('flaky network'))
         await store.fetchPlan()
 
         expect(store.flagsSource).toBe('server')
@@ -1252,9 +1254,8 @@ describe('usePlanStore', () => {
     }
 
     it('re-reads after a principal switch without registering a second listener', async () => {
-      const { api } = await import('../lib/api/client')
       vi.mocked(getAccessToken).mockReturnValue(jwtWithSub('first@example.com'))
-      ;(api.GET as any).mockResolvedValue({
+      ;apiGetMock.mockResolvedValue({
         data: { permissions: ['analytics.query'] },
         error: null,
       })
@@ -1268,7 +1269,7 @@ describe('usePlanStore', () => {
       // and the next read resolves the new principal's own set.
       setAccessToken(jwtWithSub('second@example.com'))
       expect(store.permissionsSource).toBe('none')
-      ;(api.GET as any).mockResolvedValue({
+      ;apiGetMock.mockResolvedValue({
         data: { permissions: ['pipeline.list'] },
         error: null,
       })
@@ -1296,8 +1297,7 @@ describe('usePlanStore', () => {
         throw new Error('storage blocked')
       })
       try {
-        const { api } = await import('../lib/api/client')
-        ;(api.GET as any).mockResolvedValue({
+        apiGetMock.mockResolvedValue({
           data: { permissions: ['analytics.query'] },
           error: null,
         })
@@ -1318,13 +1318,12 @@ describe('usePlanStore', () => {
     })
 
     it('discards a permissions response that resolves after a principal switch', async () => {
-      const { api } = await import('../lib/api/client')
       vi.mocked(getAccessToken).mockReturnValue(jwtWithSub('first@example.com'))
       let resolvePermissions!: (value: { data: unknown; error: null }) => void
       const inFlight = new Promise<{ data: unknown; error: null }>(resolve => {
         resolvePermissions = resolve
       })
-      ;(api.GET as any).mockImplementation((path: string) => {
+      ;apiGetMock.mockImplementation((path: string) => {
         if (path === PERMISSIONS_PATH) return inFlight
         return Promise.resolve({ data: null, error: null })
       })
@@ -1346,13 +1345,12 @@ describe('usePlanStore', () => {
 
     it('discards a failed permissions response that settles after a principal switch', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-      const { api } = await import('../lib/api/client')
       vi.mocked(getAccessToken).mockReturnValue(jwtWithSub('first@example.com'))
       let rejectPermissions!: (err: Error) => void
       const inFlight = new Promise<{ data: unknown; error: null }>((_resolve, reject) => {
         rejectPermissions = reject
       })
-      ;(api.GET as any).mockImplementation((path: string) => {
+      ;apiGetMock.mockImplementation((path: string) => {
         if (path === PERMISSIONS_PATH) return inFlight
         return Promise.resolve({ data: null, error: null })
       })
