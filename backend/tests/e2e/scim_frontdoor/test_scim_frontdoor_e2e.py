@@ -57,7 +57,7 @@ import pytest
 from farna.core.license_signing import generate_team_license
 from farna.core.registry.crypto import generate_keypair
 
-pytestmark = [pytest.mark.docker, pytest.mark.e2e]
+pytestmark = [pytest.mark.docker, pytest.mark.e2e, pytest.mark.transport_allow_live_http]
 
 _HERE = Path(__file__).resolve().parent
 _REPO_ROOT = _HERE.parents[3]
