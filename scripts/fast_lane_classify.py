@@ -33,7 +33,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -136,6 +136,36 @@ def _safe_pr(pr_number: int | str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _landed_at_epoch(pr: Mapping[str, object]) -> int | None:
+    """Return the landing epoch for a closed PR, or ``None`` when it did not land.
+
+    A directly merged PR lands at ``mergedAt``. FAR-3473: a fast-lane PR may
+    land as a reviewed source in a merge-train batch (closed with the
+    ``landed-via-batch`` label), in which case it lands at ``closedAt``.
+    A manually closed PR without the label never consumes a cap slot.
+    """
+    raw_labels = pr.get("labels")
+    label_names = {str(entry.get("name") or "").lower() for entry in raw_labels if isinstance(entry, dict)} if isinstance(raw_labels, Sequence) and not isinstance(raw_labels, (str, bytes)) else set()
+    batch_delivered = "landed-via-batch" in label_names
+    merged_at = pr.get("mergedAt")
+    if not merged_at and batch_delivered:
+        merged_at = pr.get("closedAt")
+    if not merged_at or not isinstance(merged_at, str):
+        return None
+    try:
+        return int(datetime.fromisoformat(merged_at).timestamp())
+    except (ValueError, TypeError):
+        return None
+
+
+def _is_fast_lane_landing(pr: Mapping[str, object], since: int) -> bool:
+    epoch = _landed_at_epoch(pr)
+    if epoch is None or epoch < since:
+        return False
+    title = pr.get("title", "")
+    return isinstance(title, str) and "[auto-merge: test-infra]" in title.lower()
+
+
 def check_cap(
     repo: str,
     cap: int,
@@ -189,30 +219,7 @@ def check_cap(
     except (subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         return False, f"cap check denied (fail-closed): {exc}"
 
-    count = 0
-    for pr in prs:
-        raw_labels = pr.get("labels") or []
-        label_names = {str(entry.get("name") or "").lower() for entry in raw_labels if isinstance(entry, dict)}
-        batch_delivered = "landed-via-batch" in label_names
-        merged_at = pr.get("mergedAt")
-        if not merged_at and batch_delivered:
-            merged_at = pr.get("closedAt")
-        if not merged_at:
-            continue
-        if not pr.get("mergedAt") and not batch_delivered:
-            # A manually closed PR was not landed; it never consumes a slot.
-            continue
-        # Parse ISO-8601 timestamp to epoch
-        try:
-            dt = datetime.fromisoformat(merged_at)
-            merged_epoch = int(dt.timestamp())
-        except (ValueError, TypeError):
-            continue
-        if merged_epoch < since:
-            continue
-        title = pr.get("title", "")
-        if "[auto-merge: test-infra]" in title.lower():
-            count += 1
+    count = sum(1 for pr in prs if isinstance(pr, Mapping) and _is_fast_lane_landing(pr, since))
 
     if count >= cap:
         return False, f"fast-lane cap reached: {count}/{cap} in last {window_hours}h"

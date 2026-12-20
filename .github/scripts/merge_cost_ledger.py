@@ -228,7 +228,7 @@ def _require_str(value: object, field: str, *, max_length: int, allow_empty: boo
 def _require_dict(value: object, field: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise LedgerInvalidError(f"{field} must be an object, got {type(value).__name__}")
-    return cast("dict[str, Any]", value)
+    return cast(dict[str, Any], value)
 
 
 def _require_exact_keys(
@@ -346,36 +346,60 @@ def _observation_cost(observation: Mapping[str, Any]) -> dict[str, float]:
     }
 
 
-def validate_observation(value: object, field: str, *, allow_record_keys: bool = False) -> dict[str, Any]:
-    data = _require_dict(value, field)
-    optional = OBSERVATION_OPTIONAL_KEYS | (RECORD_EXTRA_KEYS if allow_record_keys else frozenset())
-    _require_exact_keys(data, OBSERVATION_REQUIRED_KEYS, field, optional=optional)
+def _require_observation_source(data: Mapping[str, Any], field: str) -> str:
     source = data["source"]
     if not isinstance(source, str) or source not in OBSERVATION_SOURCES:
         raise LedgerInvalidError(f"{field}.source is not recognised: {source!r}")
-    reference = _require_str(data["reference"], f"{field}.reference", max_length=MAX_REFERENCE_LENGTH)
-    observed_at = _require_str(data["observed_at"], f"{field}.observed_at", max_length=MAX_TIMESTAMP_LENGTH)
-    _require_timestamp(observed_at, f"{field}.observed_at")
+    return source
+
+
+def _require_observation_state(data: Mapping[str, Any], field: str) -> str:
     state = data["observed_state"]
     if not isinstance(state, str) or state not in OBSERVATION_STATES:
         raise LedgerInvalidError(f"{field}.observed_state is not recognised: {state!r}")
-    terminal = data["terminal"]
+    return state
+
+
+def _validate_terminal_state(state: str, terminal: object, field: str) -> bool:
     if not isinstance(terminal, bool):
         raise LedgerInvalidError(f"{field}.terminal must be a boolean")
     if terminal and state not in TERMINAL_OBSERVATION_STATES:
         raise LedgerInvalidError(f"{field}.observed_state {state!r} cannot be terminal")
     if not terminal and state not in NON_TERMINAL_OBSERVATION_STATES:
         raise LedgerInvalidError(f"{field}.observed_state {state!r} must be terminal")
+    return terminal
+
+
+def _require_observation_costs(data: Mapping[str, Any], field: str, state: str) -> tuple[float, float, float]:
     runner_minutes = _require_number(data["runner_minutes"], f"{field}.runner_minutes")
     sandbox_usd = _require_number(data["sandbox_usd"], f"{field}.sandbox_usd")
     model_usd = _require_number(data["model_usd"], f"{field}.model_usd")
     if state == OBS_NOT_DISPATCHED and (runner_minutes > 0 or sandbox_usd > 0 or model_usd > 0):
         raise LedgerInvalidError(f"{field} records not_dispatched with non-zero cost")
+    return runner_minutes, sandbox_usd, model_usd
+
+
+def _require_confirmed(data: Mapping[str, Any], field: str, source: str) -> bool:
     confirmed = data.get("confirmed", False)
     if not isinstance(confirmed, bool):
         raise LedgerInvalidError(f"{field}.confirmed must be a boolean")
     if source == SOURCE_MANUAL and not confirmed:
         raise LedgerInvalidError(f"{field}: a manual observation requires confirmed=true")
+    return confirmed
+
+
+def validate_observation(value: object, field: str, *, allow_record_keys: bool = False) -> dict[str, Any]:
+    data = _require_dict(value, field)
+    optional = OBSERVATION_OPTIONAL_KEYS | (RECORD_EXTRA_KEYS if allow_record_keys else frozenset())
+    _require_exact_keys(data, OBSERVATION_REQUIRED_KEYS, field, optional=optional)
+    source = _require_observation_source(data, field)
+    reference = _require_str(data["reference"], f"{field}.reference", max_length=MAX_REFERENCE_LENGTH)
+    observed_at = _require_str(data["observed_at"], f"{field}.observed_at", max_length=MAX_TIMESTAMP_LENGTH)
+    _require_timestamp(observed_at, f"{field}.observed_at")
+    state = _require_observation_state(data, field)
+    terminal = _validate_terminal_state(state, data["terminal"], field)
+    runner_minutes, sandbox_usd, model_usd = _require_observation_costs(data, field, state)
+    confirmed = _require_confirmed(data, field, source)
     observation: dict[str, Any] = {
         "source": source,
         "reference": reference,
@@ -392,6 +416,63 @@ def validate_observation(value: object, field: str, *, allow_record_keys: bool =
             if key in data:
                 observation[key] = data[key]
     return observation
+
+
+def _validate_settled_reservation(
+    field: str,
+    *,
+    actual_raw: object,
+    observed_state: object,
+    settled_at_raw: object,
+    released_raw: object,
+    worst_case: Mapping[str, float],
+    evidence: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, float], str, dict[str, float]]:
+    if actual_raw is None:
+        raise LedgerInvalidError(f"{field}: a settled reservation must record actual cost")
+    actual = validate_cost_vector(actual_raw, f"{field}.actual")
+    if not isinstance(observed_state, str) or observed_state not in TERMINAL_OBSERVATION_STATES:
+        raise LedgerInvalidError(f"{field}: a settled reservation must carry a terminal observed_state")
+    if settled_at_raw is None:
+        raise LedgerInvalidError(f"{field}: a settled reservation must record settled_at")
+    settled_at = _require_str(settled_at_raw, f"{field}.settled_at", max_length=MAX_TIMESTAMP_LENGTH)
+    _require_timestamp(settled_at, f"{field}.settled_at")
+    if released_raw is None:
+        raise LedgerInvalidError(f"{field}: a settled reservation must record released cost")
+    released = validate_cost_vector(released_raw, f"{field}.released")
+    if not _vectors_close(released, _vector_release(worst_case, actual)):
+        raise LedgerInvalidError(f"{field}.released does not equal the confirmed unused amount")
+    if not evidence:
+        raise LedgerInvalidError(f"{field}: a settled reservation must carry its evidence")
+    return actual, settled_at, released
+
+
+def _validate_reservation_settlement(
+    field: str,
+    *,
+    status: str,
+    actual_raw: object,
+    observed_state: object,
+    settled_at_raw: object,
+    released_raw: object,
+    worst_case: Mapping[str, float],
+    evidence: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, float] | None, str | None, dict[str, float] | None]:
+    if status == STATUS_SETTLED:
+        actual, settled_at, released = _validate_settled_reservation(
+            field,
+            actual_raw=actual_raw,
+            observed_state=observed_state,
+            settled_at_raw=settled_at_raw,
+            released_raw=released_raw,
+            worst_case=worst_case,
+            evidence=evidence,
+        )
+        return actual, settled_at, released
+    unresolved_fields = (actual_raw, observed_state, settled_at_raw, released_raw)
+    if any(value is not None for value in unresolved_fields):
+        raise LedgerInvalidError(f"{field}: an unresolved reservation must not carry settlement fields")
+    return None, None, None
 
 
 def _validate_reservation(key: str, value: object) -> dict[str, Any]:
@@ -417,33 +498,17 @@ def _validate_reservation(key: str, value: object) -> dict[str, Any]:
         raise LedgerInvalidError(f"{field}.evidence must be a list of at most {MAX_EVIDENCE} observations")
     evidence = [validate_observation(item, f"{field}.evidence[{index}]") for index, item in enumerate(evidence_raw)]
     reason = _require_str(data["reason"], f"{field}.reason", max_length=MAX_REASON_LENGTH, allow_empty=True)
-    actual_raw = data["actual"]
     observed_state = data["observed_state"]
-    settled_at_raw = data["settled_at"]
-    released_raw = data["released"]
-    if status == STATUS_SETTLED:
-        if actual_raw is None:
-            raise LedgerInvalidError(f"{field}: a settled reservation must record actual cost")
-        actual = validate_cost_vector(actual_raw, f"{field}.actual")
-        if not isinstance(observed_state, str) or observed_state not in TERMINAL_OBSERVATION_STATES:
-            raise LedgerInvalidError(f"{field}: a settled reservation must carry a terminal observed_state")
-        if settled_at_raw is None:
-            raise LedgerInvalidError(f"{field}: a settled reservation must record settled_at")
-        settled_at = _require_str(settled_at_raw, f"{field}.settled_at", max_length=MAX_TIMESTAMP_LENGTH)
-        _require_timestamp(settled_at, f"{field}.settled_at")
-        if released_raw is None:
-            raise LedgerInvalidError(f"{field}: a settled reservation must record released cost")
-        released = validate_cost_vector(released_raw, f"{field}.released")
-        if not _vectors_close(released, _vector_release(worst_case, actual)):
-            raise LedgerInvalidError(f"{field}.released does not equal the confirmed unused amount")
-        if not evidence:
-            raise LedgerInvalidError(f"{field}: a settled reservation must carry its evidence")
-    else:
-        if actual_raw is not None or observed_state is not None or settled_at_raw is not None or released_raw is not None:
-            raise LedgerInvalidError(f"{field}: an unresolved reservation must not carry settlement fields")
-        actual = None
-        settled_at = None
-        released = None
+    actual, settled_at, released = _validate_reservation_settlement(
+        field,
+        status=status,
+        actual_raw=data["actual"],
+        observed_state=observed_state,
+        settled_at_raw=data["settled_at"],
+        released_raw=data["released"],
+        worst_case=worst_case,
+        evidence=evidence,
+    )
     return {
         "reservation_id": reservation_id,
         "kind": kind,
@@ -886,6 +951,52 @@ def _match_reservation(working: Mapping[str, Any], record: Mapping[str, Any]) ->
     return None
 
 
+def _unmatched_observation_reason(record: Mapping[str, Any]) -> str:
+    if record["reservation_id"] is not None:
+        return f"reservation {record['reservation_id']!r} does not exist"
+    if record["dispatch_ref"]:
+        return f"dispatch_ref {record['dispatch_ref']!r} did not match exactly one reservation"
+    return "record names neither reservation_id nor dispatch_ref"
+
+
+def _add_unmatched_record(
+    working: dict[str, Any],
+    record: Mapping[str, Any],
+    observation: Mapping[str, Any],
+) -> bool:
+    """Record an unmatched observation; return False when it already matches."""
+    record_id = record["record_id"]
+    existing_unmatched = working["unmatched"].get(record_id)
+    if existing_unmatched is not None:
+        previous = {key: existing_unmatched[key] for key in OBSERVATION_REQUIRED_KEYS | OBSERVATION_OPTIONAL_KEYS}
+        if previous == observation:
+            return False
+        raise LedgerStateError(f"unmatched record {record_id!r} conflicts with the recorded observation")
+    if len(working["unmatched"]) >= MAX_UNMATCHED:
+        raise LedgerStateError(f"ledger already holds the maximum {MAX_UNMATCHED} unmatched records")
+    working["unmatched"][record_id] = {**observation, "reason": _unmatched_observation_reason(record)}
+    return True
+
+
+def _orphan_stale_reservations(
+    working: dict[str, Any],
+    current: datetime,
+    validated_config: Mapping[str, Any],
+) -> list[str]:
+    orphaned: list[str] = []
+    threshold = timedelta(minutes=float(validated_config["orphan_after_minutes"]))
+    for reservation_id in sorted(working["reservations"]):
+        reservation = working["reservations"][reservation_id]
+        if reservation["status"] != STATUS_RESERVED:
+            continue
+        created_at = _require_timestamp(reservation["created_at"], "created_at")
+        if current - created_at >= threshold:
+            reservation["status"] = STATUS_ORPHAN
+            reservation["reason"] = f"orphan: no terminal provider/GitHub record after {validated_config['orphan_after_minutes']:.0f} minutes; worst-case hold kept, nothing released"
+            orphaned.append(reservation_id)
+    return orphaned
+
+
 def reconcile_ledger(
     state: dict[str, Any],
     *,
@@ -911,46 +1022,21 @@ def reconcile_ledger(
         settled: list[str] = []
         unmatched_added: list[str] = []
         for record in parsed:
-            record_id = record["record_id"]
             observation = record["observation"]
             target = _match_reservation(working, record)
             if target is None:
-                existing_unmatched = working["unmatched"].get(record_id)
-                if existing_unmatched is not None:
-                    previous = {key: existing_unmatched[key] for key in OBSERVATION_REQUIRED_KEYS | OBSERVATION_OPTIONAL_KEYS}
-                    if previous == observation:
-                        continue
-                    raise LedgerStateError(f"unmatched record {record_id!r} conflicts with the recorded observation")
-                if len(working["unmatched"]) >= MAX_UNMATCHED:
-                    raise LedgerStateError(f"ledger already holds the maximum {MAX_UNMATCHED} unmatched records")
-                reason = "observed record has no matching reservation"
-                if record["reservation_id"] is not None:
-                    reason = f"reservation {record['reservation_id']!r} does not exist"
-                elif record["dispatch_ref"]:
-                    reason = f"dispatch_ref {record['dispatch_ref']!r} did not match exactly one reservation"
-                else:
-                    reason = "record names neither reservation_id nor dispatch_ref"
-                working["unmatched"][record_id] = {**observation, "reason": reason}
-                unmatched_added.append(record_id)
-                changed = True
+                if _add_unmatched_record(working, record, observation):
+                    unmatched_added.append(record["record_id"])
+                    changed = True
                 continue
             result = _settle_impl(working, target, observation)
             if result["changed"]:
                 changed = True
                 if result["status"] == STATUS_SETTLED:
                     settled.append(target)
-        orphaned: list[str] = []
-        threshold = timedelta(minutes=float(validated_config["orphan_after_minutes"]))
-        for reservation_id in sorted(working["reservations"]):
-            reservation = working["reservations"][reservation_id]
-            if reservation["status"] != STATUS_RESERVED:
-                continue
-            created_at = _require_timestamp(reservation["created_at"], "created_at")
-            if current - created_at >= threshold:
-                reservation["status"] = STATUS_ORPHAN
-                reservation["reason"] = f"orphan: no terminal provider/GitHub record after {validated_config['orphan_after_minutes']:.0f} minutes; worst-case hold kept, nothing released"
-                orphaned.append(reservation_id)
-                changed = True
+        orphaned = _orphan_stale_reservations(working, current, validated_config)
+        if orphaned:
+            changed = True
         return {
             "changed": changed,
             "settled": settled,
@@ -1032,30 +1118,35 @@ def _flag(value: object, field: str) -> bool:
     raise LedgerInvalidError(f"{field} must be a boolean flag, got {value!r}")
 
 
+_NON_OBJECT_JOB_MESSAGE = "jobs payload contains a non-object job"
+
+
+def _append_job_list(raw: Sequence[object], jobs: list[dict[str, Any]]) -> None:
+    for item in raw:
+        if not isinstance(item, dict):
+            raise LedgerInvalidError(_NON_OBJECT_JOB_MESSAGE)
+        jobs.append(cast(dict[str, Any], item))
+
+
+def _append_jobs_page(page: object, jobs: list[dict[str, Any]]) -> None:
+    if isinstance(page, Mapping):
+        raw = page.get("jobs")
+        if isinstance(raw, list):
+            _append_job_list(raw, jobs)
+    elif isinstance(page, list):
+        _append_job_list(page, jobs)
+
+
 def _flatten_jobs_payload(payload: object) -> list[dict[str, Any]]:
     jobs: list[dict[str, Any]] = []
     if isinstance(payload, Mapping):
         raw = payload.get("jobs")
         if isinstance(raw, list):
-            for item in raw:
-                if not isinstance(item, dict):
-                    raise LedgerInvalidError("jobs payload contains a non-object job")
-                jobs.append(cast("dict[str, Any]", item))
+            _append_job_list(raw, jobs)
         return jobs
     if isinstance(payload, list):
         for page in payload:
-            if isinstance(page, Mapping):
-                raw = page.get("jobs")
-                if isinstance(raw, list):
-                    for item in raw:
-                        if not isinstance(item, dict):
-                            raise LedgerInvalidError("jobs payload contains a non-object job")
-                        jobs.append(cast("dict[str, Any]", item))
-            elif isinstance(page, list):
-                for item in page:
-                    if not isinstance(item, dict):
-                        raise LedgerInvalidError("jobs payload contains a non-object job")
-                    jobs.append(cast("dict[str, Any]", item))
+            _append_jobs_page(page, jobs)
     return jobs
 
 

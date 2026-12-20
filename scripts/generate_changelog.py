@@ -329,6 +329,24 @@ def _git_range_commits(from_ref: str, to_ref: str) -> list[str]:
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
+def _delivered_source_numbers(
+    delivery: Mapping[str, object],
+    commits_in_range: Collection[str],
+) -> tuple[int, list[int]] | None:
+    """Return ``(batch_pr_number, source_pr_numbers)`` for a landing in range."""
+    landing = delivery.get("landing_commit")
+    if not isinstance(landing, str) or landing not in commits_in_range:
+        return None
+    batch_pr = delivery.get("batch_pr_number")
+    sources = delivery.get("source_prs")
+    if not isinstance(batch_pr, int) or isinstance(batch_pr, bool) or not isinstance(sources, list):
+        return None
+    numbers = [item["number"] for item in sources if isinstance(item, Mapping) and isinstance(item.get("number"), int) and not isinstance(item.get("number"), bool)]
+    if not numbers:
+        return None
+    return batch_pr, numbers
+
+
 def manifest_delivered_prs(manifest: object, commits_in_range: Collection[str]) -> dict[int, list[int]]:
     """Map batch PR number -> delivered source PR numbers for landings in range."""
     if not isinstance(manifest, Mapping):
@@ -343,15 +361,9 @@ def manifest_delivered_prs(manifest: object, commits_in_range: Collection[str]) 
         delivery = batch.get("delivery")
         if not isinstance(delivery, Mapping):
             continue
-        landing = delivery.get("landing_commit")
-        if not isinstance(landing, str) or landing not in commits_in_range:
-            continue
-        batch_pr = delivery.get("batch_pr_number")
-        sources = delivery.get("source_prs")
-        if not isinstance(batch_pr, int) or isinstance(batch_pr, bool) or not isinstance(sources, list):
-            continue
-        numbers = [item["number"] for item in sources if isinstance(item, Mapping) and isinstance(item.get("number"), int) and not isinstance(item.get("number"), bool)]
-        if numbers:
+        entry = _delivered_source_numbers(delivery, commits_in_range)
+        if entry is not None:
+            batch_pr, numbers = entry
             delivery_map[batch_pr] = numbers
     return delivery_map
 

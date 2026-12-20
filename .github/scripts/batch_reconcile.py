@@ -32,7 +32,6 @@ import os
 import re
 import subprocess
 import sys
-import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -415,7 +414,7 @@ def _linear_graphql(query: str, variables: Mapping[str, Any]) -> dict[str, Any]:
     try:
         with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 - fixed Linear endpoint
             text = response.read().decode("utf-8")
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except OSError as exc:
         raise ReconciliationError(f"Linear API request failed: {exc}") from exc
     data = _parse_json(text, "Linear API")
     if not isinstance(data, dict):
@@ -430,6 +429,43 @@ def _linear_graphql(query: str, variables: Mapping[str, Any]) -> dict[str, Any]:
 
 def _linear_comment_marker(batch_id: str, identifier: str) -> str:
     return f"<!-- landed-via-batch:batch={batch_id}:linear={identifier} -->"
+
+
+def _linear_issue_comments(issue: Mapping[str, Any]) -> list[str]:
+    comments = issue.get("comments")
+    comment_nodes = comments.get("nodes", []) if isinstance(comments, Mapping) else []
+    return [str(node.get("body") or "") for node in comment_nodes if isinstance(node, Mapping)]
+
+
+def _linear_done_state(issue: Mapping[str, Any], identifier: str) -> str | None:
+    team = issue.get("team")
+    nodes = team.get("states", {}).get("nodes", []) if isinstance(team, Mapping) else []
+    done_state = next(
+        (node.get("id") for node in nodes if isinstance(node, Mapping) and node.get("name") == "Done"),
+        None,
+    )
+    if not isinstance(done_state, str) or not done_state:
+        print(f"::warning::batch_reconcile: Linear team for {identifier} has no Done state - skipping")
+        return None
+    return done_state
+
+
+def _comment_partial_linear_ticket(
+    *,
+    issue_id: str,
+    identifier: str,
+    marker: str,
+    existing_comments: Sequence[str],
+    batch_pr: int | None,
+    landing_commit: str,
+    validation_run: str,
+) -> None:
+    if any(marker in body for body in existing_comments):
+        return
+    body = f"{marker}\nLanded via merge-train batch PR #{batch_pr} (partial slice).\n\nReviewed revision delivered; ticket left open for the remaining scope.\nLanding commit: `{landing_commit}`\nValidation: `{validation_run}`"
+    result = _linear_graphql(LINEAR_COMMENT_MUTATION, {"issueId": issue_id, "body": body})
+    if not result.get("commentCreate", {}).get("success"):
+        raise ReconciliationError(f"Linear comment failed for partial ticket {identifier}")
 
 
 def _reconcile_linear_ticket(
@@ -455,23 +491,19 @@ def _reconcile_linear_ticket(
     if state_name in TERMINAL_LINEAR_STATES:
         return "already-closed"
     marker = _linear_comment_marker(batch_id, identifier)
-    comment_nodes = issue.get("comments", {}).get("nodes", []) if isinstance(issue.get("comments"), Mapping) else []
-    existing_comments = [str(node.get("body") or "") for node in comment_nodes if isinstance(node, Mapping)]
     if partial:
-        if not any(marker in body for body in existing_comments):
-            body = f"{marker}\nLanded via merge-train batch PR #{batch_pr} (partial slice).\n\nReviewed revision delivered; ticket left open for the remaining scope.\nLanding commit: `{landing_commit}`\nValidation: `{validation_run}`"
-            result = _linear_graphql(LINEAR_COMMENT_MUTATION, {"issueId": issue_id, "body": body})
-            if not result.get("commentCreate", {}).get("success"):
-                raise ReconciliationError(f"Linear comment failed for partial ticket {identifier}")
+        _comment_partial_linear_ticket(
+            issue_id=issue_id,
+            identifier=identifier,
+            marker=marker,
+            existing_comments=_linear_issue_comments(issue),
+            batch_pr=batch_pr,
+            landing_commit=landing_commit,
+            validation_run=validation_run,
+        )
         return "partial-left-open"
-    team = issue.get("team")
-    nodes = team.get("states", {}).get("nodes", []) if isinstance(team, Mapping) else []
-    done_state = next(
-        (node.get("id") for node in nodes if isinstance(node, Mapping) and node.get("name") == "Done"),
-        None,
-    )
-    if not isinstance(done_state, str) or not done_state:
-        print(f"::warning::batch_reconcile: Linear team for {identifier} has no Done state - skipping")
+    done_state = _linear_done_state(issue, identifier)
+    if done_state is None:
         return "no-done-state"
     result = _linear_graphql(LINEAR_UPDATE_STATE_MUTATION, {"id": issue_id, "stateId": done_state})
     if not result.get("issueUpdate", {}).get("success"):
@@ -531,78 +563,146 @@ def _source_pr_comment(
     )
 
 
+def _record_partial_issue(
+    issue_number: int,
+    partial: bool,
+    issue_numbers: list[int],
+    issue_partial: dict[int, bool],
+) -> None:
+    if issue_number not in issue_partial:
+        issue_numbers.append(issue_number)
+        issue_partial[issue_number] = True
+    issue_partial[issue_number] = issue_partial[issue_number] and partial
+
+
+def _record_partial_linear(
+    identifier: str,
+    partial: bool,
+    linear_ids: list[str],
+    linear_partial: dict[str, bool],
+) -> None:
+    if identifier not in linear_partial:
+        linear_ids.append(identifier)
+        linear_partial[identifier] = True
+    linear_partial[identifier] = linear_partial[identifier] and partial
+
+
+def _deliver_source_pr(
+    *,
+    repo: str,
+    batch_id: str,
+    number: int,
+    pull: Mapping[str, Any],
+    reviewed: str,
+    squash: object,
+    batch_pr: int,
+    landing_commit: str,
+    validation_run: str,
+) -> str:
+    if pull["head_sha"] != reviewed:
+        return str(batch_state.DELIVERY_NEWER_WORK_PRESERVED)
+    _add_label(repo, number, LANDED_VIA_BATCH_LABEL)
+    marker_prefix = f"<!-- landed-via-batch:batch={batch_id}:source="
+    comments = _comments(repo, number)
+    if not any(marker_prefix in comment for comment in comments):
+        _post_comment(
+            repo,
+            number,
+            _source_pr_comment(
+                repo=repo,
+                batch_id=batch_id,
+                source_number=number,
+                batch_pr=batch_pr,
+                landing_commit=landing_commit,
+                validation_run=validation_run,
+                reviewed_commit=reviewed,
+                squash_commit=squash if isinstance(squash, str) else None,
+            ),
+        )
+    if pull["state"] == "open":
+        _close_pull(repo, number)
+    return str(batch_state.DELIVERY_DELIVERED)
+
+
+def _reconcile_single_source(
+    *,
+    repo: str,
+    batch_id: str,
+    batch_pr: int,
+    landing_commit: str,
+    validation_run: str,
+    source: Mapping[str, Any],
+    changelog_labels: set[str],
+    issue_numbers: list[int],
+    issue_partial: dict[int, bool],
+    linear_ids: list[str],
+    linear_partial: dict[str, bool],
+) -> dict[str, Any]:
+    number = int(source["number"])
+    reviewed = str(source["head_sha"])
+    squash = source["squash_commit"]
+    pull = _pull_observation(repo, number)
+    labels = _issue_labels(repo, number)
+    title = pull["title"]
+    body = pull["body"]
+    partial = is_partial_title(title)
+    for label in labels:
+        if label.startswith("changelog:"):
+            changelog_labels.add(label)
+    for issue_number in extract_closing_references(f"{title}\n{body}"):
+        _record_partial_issue(issue_number, partial, issue_numbers, issue_partial)
+    for identifier in extract_linear_ids(title):
+        _record_partial_linear(identifier, partial, linear_ids, linear_partial)
+    status = _deliver_source_pr(
+        repo=repo,
+        batch_id=batch_id,
+        number=number,
+        pull=pull,
+        reviewed=reviewed,
+        squash=squash,
+        batch_pr=batch_pr,
+        landing_commit=landing_commit,
+        validation_run=validation_run,
+    )
+    return {
+        "number": number,
+        "reviewed_commit": reviewed,
+        "squash_commit": squash,
+        "delivered_revision": reviewed,
+        "status": status,
+    }
+
+
 def _reconcile_sources(
     *,
     repo: str,
-    manifest: Mapping[str, Any],
     batch_id: str,
     batch: Mapping[str, Any],
     batch_pr: int,
     landing_commit: str,
     validation_run: str,
 ) -> tuple[list[dict[str, Any]], dict[int, bool], dict[str, bool], set[str], list[int], list[str]]:
-    source_results: list[dict[str, Any]] = []
     issue_partial: dict[int, bool] = {}
     linear_partial: dict[str, bool] = {}
     changelog_labels: set[str] = set()
     issue_numbers: list[int] = []
     linear_ids: list[str] = []
-    marker_prefix = f"<!-- landed-via-batch:batch={batch_id}:source="
-    for source in batch["sources"]:
-        number = int(source["number"])
-        reviewed = str(source["head_sha"])
-        squash = source["squash_commit"]
-        pull = _pull_observation(repo, number)
-        labels = _issue_labels(repo, number)
-        title = pull["title"]
-        body = pull["body"]
-        partial = is_partial_title(title)
-        for label in labels:
-            if label.startswith("changelog:"):
-                changelog_labels.add(label)
-        source_issues = extract_closing_references(f"{title}\n{body}")
-        for issue_number in source_issues:
-            if issue_number not in issue_partial:
-                issue_numbers.append(issue_number)
-                issue_partial[issue_number] = True
-            issue_partial[issue_number] = issue_partial[issue_number] and partial
-        for identifier in extract_linear_ids(title):
-            if identifier not in linear_partial:
-                linear_ids.append(identifier)
-                linear_partial[identifier] = True
-            linear_partial[identifier] = linear_partial[identifier] and partial
-        if pull["head_sha"] == reviewed:
-            _add_label(repo, number, LANDED_VIA_BATCH_LABEL)
-            comments = _comments(repo, number)
-            if not any(marker_prefix in comment for comment in comments):
-                _post_comment(
-                    repo,
-                    number,
-                    _source_pr_comment(
-                        repo=repo,
-                        batch_id=batch_id,
-                        source_number=number,
-                        batch_pr=batch_pr,
-                        landing_commit=landing_commit,
-                        validation_run=validation_run,
-                        reviewed_commit=reviewed,
-                        squash_commit=squash if isinstance(squash, str) else None,
-                    ),
-                )
-            if pull["state"] == "open":
-                _close_pull(repo, number)
-            status = batch_state.DELIVERY_DELIVERED
-        else:
-            status = batch_state.DELIVERY_NEWER_WORK_PRESERVED
-        source_results.append(
-            {
-                "number": number,
-                "reviewed_commit": reviewed,
-                "squash_commit": squash,
-                "delivered_revision": reviewed,
-                "status": status,
-            }
+    source_results = [
+        _reconcile_single_source(
+            repo=repo,
+            batch_id=batch_id,
+            batch_pr=batch_pr,
+            landing_commit=landing_commit,
+            validation_run=validation_run,
+            source=source,
+            changelog_labels=changelog_labels,
+            issue_numbers=issue_numbers,
+            issue_partial=issue_partial,
+            linear_ids=linear_ids,
+            linear_partial=linear_partial,
         )
+        for source in batch["sources"]
+    ]
     return source_results, issue_partial, linear_partial, changelog_labels, issue_numbers, linear_ids
 
 
@@ -646,6 +746,29 @@ def _reconcile_github_issues(
     return closed, left_open
 
 
+def _reconcile_linear_ticket_with_warning(
+    *,
+    batch_id: str,
+    identifier: str,
+    partial: bool,
+    batch_pr: int,
+    landing_commit: str,
+    validation_run: str,
+) -> str | None:
+    try:
+        return _reconcile_linear_ticket(
+            batch_id=batch_id,
+            identifier=identifier,
+            partial=partial,
+            batch_pr=batch_pr,
+            landing_commit=landing_commit,
+            validation_run=validation_run,
+        )
+    except ReconciliationError as exc:
+        print(f"::warning::batch_reconcile: Linear reconciliation failed for {identifier}: {exc} (fail-open)")
+        return None
+
+
 def _reconcile_linear_ids(
     *,
     batch_id: str,
@@ -659,27 +782,22 @@ def _reconcile_linear_ids(
     if not os.environ.get("LINEAR_API_KEY"):
         if linear_partial:
             print("::warning::batch_reconcile: LINEAR_API_KEY not configured - skipping Linear closure (fail-open)")
-        for identifier, partial in sorted(linear_partial.items()):
-            if partial:
-                left_open.append(identifier)
+        left_open = [identifier for identifier, partial in sorted(linear_partial.items()) if partial]
         return closed, left_open
     for identifier in sorted(linear_partial, key=lambda item: int(item.rsplit("-", 1)[1])):
         partial = linear_partial[identifier]
-        try:
-            outcome = _reconcile_linear_ticket(
-                batch_id=batch_id,
-                identifier=identifier,
-                partial=partial,
-                batch_pr=batch_pr,
-                landing_commit=landing_commit,
-                validation_run=validation_run,
-            )
-        except ReconciliationError as exc:
-            print(f"::warning::batch_reconcile: Linear reconciliation failed for {identifier}: {exc} (fail-open)")
+        outcome = _reconcile_linear_ticket_with_warning(
+            batch_id=batch_id,
+            identifier=identifier,
+            partial=partial,
+            batch_pr=batch_pr,
+            landing_commit=landing_commit,
+            validation_run=validation_run,
+        )
+        if outcome is None:
             if partial:
                 left_open.append(identifier)
-            continue
-        if outcome in {"closed", "already-closed"}:
+        elif outcome in {"closed", "already-closed"}:
             closed.append(identifier)
         elif outcome == "partial-left-open":
             left_open.append(identifier)
@@ -731,7 +849,7 @@ def _apply_transition(
         operation=operation,
         message=message,
     )
-    return cast("dict[str, Any]", manifest), cast("dict[str, Any]", result), str(new_ref)
+    return cast(dict[str, Any], manifest), cast(dict[str, Any], result), str(new_ref)
 
 
 def _detect_crash_landed(
@@ -774,7 +892,7 @@ def _detect_crash_landed(
 
         def land(working: dict[str, Any], target: str = batch_id, landing: str = landing_commit) -> dict[str, Any]:
             result: Any = batch_state.record_landing(working, target, landing_commit=landing)
-            return cast("dict[str, Any]", result)
+            return cast(dict[str, Any], result)
 
         manifest, result, new_ref = _apply_transition(
             state_path=state_path,
@@ -826,7 +944,6 @@ def _reconcile_landed_batch(
     validation_run = _validation_run(batch, validation_run_override)
     source_results, issue_partial, linear_partial, changelog_labels, issue_numbers, linear_ids = _reconcile_sources(
         repo=repo,
-        manifest=manifest,
         batch_id=batch_id,
         batch=batch,
         batch_pr=batch_pr,
@@ -860,7 +977,7 @@ def _reconcile_landed_batch(
 
     def record(working: dict[str, Any]) -> dict[str, Any]:
         result: Any = batch_state.record_delivery(working, batch_id, delivery)
-        return cast("dict[str, Any]", result)
+        return cast(dict[str, Any], result)
 
     manifest, record_result, new_ref = _apply_transition(
         state_path=state_path,
@@ -892,6 +1009,24 @@ def _reconcile_landed_batch(
     return manifest, report, new_ref
 
 
+def _candidate_batch_ids(manifest: Mapping[str, Any], batch_id: str | None) -> list[str]:
+    if batch_id is None:
+        return sorted(manifest["batches"])
+    if batch_id not in manifest["batches"]:
+        raise ReconciliationError(f"unknown batch {batch_id!r}")
+    return [batch_id]
+
+
+def _target_batch_ids(
+    manifest: Mapping[str, Any],
+    batch_id: str | None,
+    candidate_ids: Sequence[str],
+) -> list[str]:
+    if batch_id is not None:
+        return [batch_id] if manifest["batches"][batch_id]["status"] == batch_state.BATCH_LANDED else []
+    return [candidate for candidate in candidate_ids if manifest["batches"][candidate]["status"] == batch_state.BATCH_LANDED and manifest["batches"][candidate].get("delivery") is None]
+
+
 def reconcile(
     *,
     repo: str,
@@ -921,14 +1056,9 @@ def reconcile(
         branch=state_branch,
         path_in_branch=path_in_branch,
     )
-    manifest = cast("dict[str, Any]", manifest)
+    manifest = cast(dict[str, Any], manifest)
     new_ref = str(loaded_ref)
-    if batch_id is not None:
-        if batch_id not in manifest["batches"]:
-            raise ReconciliationError(f"unknown batch {batch_id!r}")
-        candidate_ids = [batch_id]
-    else:
-        candidate_ids = sorted(manifest["batches"])
+    candidate_ids = _candidate_batch_ids(manifest, batch_id)
     manifest, detected_ref, detection_changed = _detect_crash_landed(
         repo=repo,
         repo_root=root,
@@ -943,10 +1073,7 @@ def reconcile(
     )
     if detected_ref:
         new_ref = detected_ref
-    if batch_id is not None:
-        target_ids = [batch_id] if manifest["batches"][batch_id]["status"] == batch_state.BATCH_LANDED else []
-    else:
-        target_ids = [candidate for candidate in candidate_ids if manifest["batches"][candidate]["status"] == batch_state.BATCH_LANDED and manifest["batches"][candidate].get("delivery") is None]
+    target_ids = _target_batch_ids(manifest, batch_id, candidate_ids)
     reports: list[dict[str, Any]] = []
     changed = detection_changed
     for target in target_ids:

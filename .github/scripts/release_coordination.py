@@ -38,6 +38,7 @@ from typing import Any, Self
 SCHEMA_VERSION = 1
 STATE_BRANCH = "release-coordination-state"
 STATE_PATH = "release-coordination.json"
+_REF_PREFIX = "refs/heads/"
 
 FREEZE_REF = "release-freeze"
 HOLD_REF = "release-publication-hold"
@@ -132,6 +133,52 @@ def initial_state() -> dict[str, Any]:
     }
 
 
+def _validate_lock_record(lock: object) -> None:
+    if not isinstance(lock, dict):
+        raise CoordinationError("invalid coordination lock record")
+    if lock.get("status") not in {ACTIVE, AMBIGUOUS}:
+        raise CoordinationError(f"unknown coordination lock status {lock.get('status')!r}; blocking")
+    if not isinstance(lock.get("owner"), str) or not lock["owner"]:
+        raise CoordinationError("coordination lock has no owner")
+    if not isinstance(lock.get("token"), str) or not lock["token"]:
+        raise CoordinationError("coordination lock has no token")
+    if lock.get("operation") not in ALLOWED_OPERATIONS:
+        raise CoordinationError(f"coordination lock has unknown operation {lock.get('operation')!r}; blocking")
+    if _parse_iso(lock.get("acquired_at")) is None:
+        raise CoordinationError("coordination lock has an invalid acquisition timestamp")
+
+
+def _validate_transaction_record(transaction: object) -> None:
+    if not isinstance(transaction, dict):
+        raise CoordinationError("invalid coordination transaction record")
+    if transaction.get("status") not in {ACTIVE, AMBIGUOUS, RELEASED}:
+        raise CoordinationError(f"unknown coordination transaction status {transaction.get('status')!r}; blocking")
+
+
+def _validate_publication_intent(intent: object) -> None:
+    if not isinstance(intent, dict):
+        raise CoordinationError("invalid publication intent")
+    if intent.get("status") not in {PENDING, LANDED, RESTORED, CANCELLED, BLOCKED}:
+        raise CoordinationError(f"unknown publication intent status {intent.get('status')!r}; blocking")
+    _require_sha(intent.get("target_sha"), "publication_intent.target_sha")
+    if not isinstance(intent.get("version"), str) or not intent["version"].strip():
+        raise CoordinationError("publication intent has no version")
+
+
+def _validate_promote_pr_record(promote_pr: object) -> None:
+    if not isinstance(promote_pr, dict):
+        raise CoordinationError("invalid promote PR record")
+    _require_pr(promote_pr.get("number"))
+    _require_sha(promote_pr.get("head_sha"), "promote_pr.head_sha")
+    if promote_pr.get("status") not in {PENDING, LANDED, RESTORED, CANCELLED, BLOCKED}:
+        raise CoordinationError(f"unknown promote PR status {promote_pr.get('status')!r}; blocking")
+
+
+def _validate_freeze_record(freeze: object) -> None:
+    if not isinstance(freeze, dict) or freeze.get("status") not in {"present", "absent", UNKNOWN}:
+        raise CoordinationError("invalid freeze observation state")
+
+
 def _validate_state(value: object) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise CoordinationError("coordination state is not an object")
@@ -142,44 +189,17 @@ def _validate_state(value: object) -> dict[str, Any]:
         raise CoordinationError("invalid coordination-state revision")
     lock = state.get("lock")
     if lock is not None:
-        if not isinstance(lock, dict):
-            raise CoordinationError("invalid coordination lock record")
-        if lock.get("status") not in {ACTIVE, AMBIGUOUS}:
-            raise CoordinationError(f"unknown coordination lock status {lock.get('status')!r}; blocking")
-        if not isinstance(lock.get("owner"), str) or not lock["owner"]:
-            raise CoordinationError("coordination lock has no owner")
-        if not isinstance(lock.get("token"), str) or not lock["token"]:
-            raise CoordinationError("coordination lock has no token")
-        if lock.get("operation") not in ALLOWED_OPERATIONS:
-            raise CoordinationError(f"coordination lock has unknown operation {lock.get('operation')!r}; blocking")
-        if _parse_iso(lock.get("acquired_at")) is None:
-            raise CoordinationError("coordination lock has an invalid acquisition timestamp")
+        _validate_lock_record(lock)
     transaction = state.get("transaction")
     if transaction is not None:
-        if not isinstance(transaction, dict):
-            raise CoordinationError("invalid coordination transaction record")
-        if transaction.get("status") not in {ACTIVE, AMBIGUOUS, RELEASED}:
-            raise CoordinationError(f"unknown coordination transaction status {transaction.get('status')!r}; blocking")
+        _validate_transaction_record(transaction)
     intent = state.get("publication_intent")
     if intent is not None:
-        if not isinstance(intent, dict):
-            raise CoordinationError("invalid publication intent")
-        if intent.get("status") not in {PENDING, LANDED, RESTORED, CANCELLED, BLOCKED}:
-            raise CoordinationError(f"unknown publication intent status {intent.get('status')!r}; blocking")
-        _require_sha(intent.get("target_sha"), "publication_intent.target_sha")
-        if not isinstance(intent.get("version"), str) or not intent["version"].strip():
-            raise CoordinationError("publication intent has no version")
+        _validate_publication_intent(intent)
     promote_pr = state.get("promote_pr")
     if promote_pr is not None:
-        if not isinstance(promote_pr, dict):
-            raise CoordinationError("invalid promote PR record")
-        _require_pr(promote_pr.get("number"))
-        _require_sha(promote_pr.get("head_sha"), "promote_pr.head_sha")
-        if promote_pr.get("status") not in {PENDING, LANDED, RESTORED, CANCELLED, BLOCKED}:
-            raise CoordinationError(f"unknown promote PR status {promote_pr.get('status')!r}; blocking")
-    freeze = state.get("freeze")
-    if not isinstance(freeze, dict) or freeze.get("status") not in {"present", "absent", UNKNOWN}:
-        raise CoordinationError("invalid freeze observation state")
+        _validate_promote_pr_record(promote_pr)
+    _validate_freeze_record(state.get("freeze"))
     return state
 
 
@@ -411,6 +431,154 @@ def mark_publication_landed_in_state(
     return value
 
 
+def _record_reconcile_blocked(
+    value: dict[str, Any],
+    *,
+    stamp: str,
+    observed_freeze: str,
+    reason: str,
+    record_recovery: bool,
+) -> tuple[dict[str, Any], str]:
+    _append_event(value, "reconcile_blocked", reason=reason)
+    if record_recovery:
+        value["last_recovery"] = {"at": stamp, "action": BLOCKED, "reason": reason, "freeze": observed_freeze}
+        value["revision"] = int(value["revision"]) + 1
+    return value, BLOCKED
+
+
+def _reconcile_active_lock(
+    value: dict[str, Any],
+    lock: Mapping[str, Any],
+    now_dt: datetime,
+    *,
+    max_lock_seconds: int,
+    stamp: str,
+    observed_freeze: str,
+) -> tuple[dict[str, Any], str] | None:
+    acquired = _parse_iso(lock.get("acquired_at"))
+    if acquired is None:
+        raise CoordinationError("coordination lock acquisition time is unknown; blocking")
+    age = (now_dt - acquired).total_seconds()
+    if lock.get("status") == ACTIVE:
+        if age <= max_lock_seconds:
+            return value, "busy"
+        # Interrupted/stale operation: block, alert, and never mutate.
+        _append_event(value, "reconcile_blocked", reason="stale-or-interrupted-lock", age_seconds=int(age))
+        value["last_recovery"] = {"at": stamp, "action": BLOCKED, "reason": "stale-or-interrupted-lock", "freeze": observed_freeze}
+        value["revision"] = int(value["revision"]) + 1
+        return value, BLOCKED
+    if lock.get("status") != AMBIGUOUS:
+        return _record_reconcile_blocked(
+            value,
+            stamp=stamp,
+            observed_freeze=observed_freeze,
+            reason="unknown-lock-status",
+            record_recovery=False,
+        )
+    if observed_freeze == UNKNOWN:
+        return _record_reconcile_blocked(
+            value,
+            stamp=stamp,
+            observed_freeze=observed_freeze,
+            reason="unknown-freeze-state",
+            record_recovery=True,
+        )
+    return None
+
+
+def _block_publication_intent(
+    value: dict[str, Any],
+    intent: dict[str, Any],
+    *,
+    stamp: str,
+    reason: str,
+) -> None:
+    intent["status"] = BLOCKED
+    intent["blocked_at"] = stamp
+    intent["blocked_reason"] = reason
+    promote_pr = value.get("promote_pr")
+    if isinstance(promote_pr, dict):
+        promote_pr["status"] = BLOCKED
+
+
+def _pending_promotion_action(
+    value: dict[str, Any],
+    intent: object,
+    *,
+    observed_freeze: str,
+    stamp: str,
+) -> str | None:
+    if not isinstance(intent, dict):
+        return None
+    if observed_freeze == "absent":
+        # Restore the authoritative freeze; block the intent so nothing resumes.
+        target = _require_sha(intent.get("target_sha"), "publication_intent.target_sha")
+        value["freeze"] = {"status": "present", "sha": target}
+        _block_publication_intent(
+            value,
+            intent,
+            stamp=stamp,
+            reason="reconcile restored freeze after interrupted/stale promotion",
+        )
+        _append_event(value, "reconcile_restored_freeze", target_sha=target)
+        return "restore-freeze-and-alert"
+    if observed_freeze == "present":
+        # A still-frozen promotion intent is safe; alert only, never resume.
+        _block_publication_intent(
+            value,
+            intent,
+            stamp=stamp,
+            reason="reconcile found freeze still present; promotion requires explicit re-dispatch",
+        )
+        _append_event(value, "reconcile_alerted_freeze_present")
+        return "alert"
+    return None
+
+
+def _ambiguous_lock_action(
+    value: dict[str, Any],
+    *,
+    observed_freeze: str,
+    stamp: str,
+) -> str | tuple[dict[str, Any], str]:
+    if observed_freeze == "absent":
+        return _record_reconcile_blocked(
+            value,
+            stamp=stamp,
+            observed_freeze=observed_freeze,
+            reason="ambiguous-lock-without-authoritative-freeze",
+            record_recovery=True,
+        )
+    _append_event(value, "reconcile_alerted_ambiguous_lock_recovered")
+    return "alert"
+
+
+def _determine_reconcile_action(
+    value: dict[str, Any],
+    *,
+    intent: object,
+    pending_promotion: bool,
+    lock: object,
+    observed_freeze: str,
+    stamp: str,
+) -> str | tuple[dict[str, Any], str]:
+    if pending_promotion:
+        action = _pending_promotion_action(value, intent, observed_freeze=observed_freeze, stamp=stamp)
+        if action is not None:
+            return action
+    if isinstance(lock, dict) and lock.get("status") == AMBIGUOUS:
+        return _ambiguous_lock_action(value, observed_freeze=observed_freeze, stamp=stamp)
+    if observed_freeze == UNKNOWN:
+        return _record_reconcile_blocked(
+            value,
+            stamp=stamp,
+            observed_freeze=observed_freeze,
+            reason="unknown-freeze-state",
+            record_recovery=True,
+        )
+    return "no-op"
+
+
 def reconcile_in_state(
     state: Mapping[str, Any],
     *,
@@ -437,73 +605,30 @@ def reconcile_in_state(
     if now_dt is None:
         raise CoordinationError("invalid reconciliation timestamp")
     lock = value.get("lock")
-    action = "no-op"
     if isinstance(lock, dict):
-        acquired = _parse_iso(lock.get("acquired_at"))
-        if acquired is None:
-            raise CoordinationError("coordination lock acquisition time is unknown; blocking")
-        age = (now_dt - acquired).total_seconds()
-        if lock.get("status") == ACTIVE:
-            if age <= max_lock_seconds:
-                return value, "busy"
-            # Interrupted/stale operation: block, alert, and never mutate.
-            _append_event(value, "reconcile_blocked", reason="stale-or-interrupted-lock", age_seconds=int(age))
-            value["last_recovery"] = {"at": stamp, "action": BLOCKED, "reason": "stale-or-interrupted-lock", "freeze": observed_freeze}
-            value["revision"] = int(value["revision"]) + 1
-            return value, BLOCKED
-        if lock.get("status") != AMBIGUOUS:
-            _append_event(value, "reconcile_blocked", reason="unknown-lock-status")
-            return value, BLOCKED
-        if observed_freeze == UNKNOWN:
-            _append_event(value, "reconcile_blocked", reason="unknown-freeze-state")
-            value["last_recovery"] = {"at": stamp, "action": BLOCKED, "reason": "unknown-freeze-state", "freeze": observed_freeze}
-            value["revision"] = int(value["revision"]) + 1
-            return value, BLOCKED
+        active_outcome = _reconcile_active_lock(
+            value,
+            lock,
+            now_dt,
+            max_lock_seconds=max_lock_seconds,
+            stamp=stamp,
+            observed_freeze=observed_freeze,
+        )
+        if active_outcome is not None:
+            return active_outcome
     intent = value.get("publication_intent")
     pending_promotion = isinstance(intent, dict) and intent.get("status") == PENDING
-    needs_restore = pending_promotion and observed_freeze == "absent"
-    if needs_restore and isinstance(intent, dict):
-        # Restore the authoritative freeze; block the intent so nothing resumes.
-        target = _require_sha(intent.get("target_sha"), "publication_intent.target_sha")
-        value["freeze"] = {"status": "present", "sha": target}
-        intent["status"] = BLOCKED
-        intent["blocked_at"] = stamp
-        intent["blocked_reason"] = "reconcile restored freeze after interrupted/stale promotion"
-        promote_pr = value.get("promote_pr")
-        if isinstance(promote_pr, dict):
-            promote_pr["status"] = BLOCKED
-        action = "restore-freeze-and-alert"
-        _append_event(value, "reconcile_restored_freeze", target_sha=target)
-    elif pending_promotion and observed_freeze == "present" and isinstance(intent, dict):
-        # A still-frozen promotion intent is safe; alert only, never resume.
-        intent["status"] = BLOCKED
-        intent["blocked_at"] = stamp
-        intent["blocked_reason"] = "reconcile found freeze still present; promotion requires explicit re-dispatch"
-        promote_pr = value.get("promote_pr")
-        if isinstance(promote_pr, dict):
-            promote_pr["status"] = BLOCKED
-        action = "alert"
-        _append_event(value, "reconcile_alerted_freeze_present")
-    elif isinstance(lock, dict) and lock.get("status") == AMBIGUOUS:
-        if observed_freeze == "absent":
-            _append_event(value, "reconcile_blocked", reason="ambiguous-lock-without-authoritative-freeze")
-            value["last_recovery"] = {
-                "at": stamp,
-                "action": BLOCKED,
-                "reason": "ambiguous-lock-without-authoritative-freeze",
-                "freeze": observed_freeze,
-            }
-            value["revision"] = int(value["revision"]) + 1
-            return value, BLOCKED
-        action = "alert"
-        _append_event(value, "reconcile_alerted_ambiguous_lock_recovered")
-    elif observed_freeze == UNKNOWN:
-        _append_event(value, "reconcile_blocked", reason="unknown-freeze-state")
-        value["last_recovery"] = {"at": stamp, "action": BLOCKED, "reason": "unknown-freeze-state", "freeze": observed_freeze}
-        value["revision"] = int(value["revision"]) + 1
-        return value, BLOCKED
-    else:
-        action = "no-op"
+    action_outcome = _determine_reconcile_action(
+        value,
+        intent=intent,
+        pending_promotion=pending_promotion,
+        lock=lock,
+        observed_freeze=observed_freeze,
+        stamp=stamp,
+    )
+    if isinstance(action_outcome, tuple):
+        return action_outcome
+    action = action_outcome
     if isinstance(lock, dict):
         transaction = value.get("transaction") or {}
         value["transaction"] = {
@@ -998,6 +1123,91 @@ def _local_branch_sha(repo_root: str | Path, ref: str) -> str:
     return _require_sha(proc.stdout.decode("utf-8").strip(), f"local {ref} SHA")
 
 
+def _parse_marker_push_argv(argv: Sequence[str]) -> tuple[list[str], list[str]]:
+    raw = list(argv)
+    if raw and raw[0] == "--":
+        raw = raw[1:]
+    if not raw or raw[0] != "push":
+        raise CoordinationError("release coordination marker service only accepts marker push operations")
+    push_args = raw[1:]
+    if not push_args:
+        raise CoordinationError("marker push has no arguments")
+    return raw, push_args
+
+
+def _validate_marker_push_target(push_args: Sequence[str], expected_remote: str) -> None:
+    remote_pos = next(
+        (token for token in push_args if not token.startswith("-") and not token.startswith(_REF_PREFIX)),
+        None,
+    )
+    if remote_pos is None:
+        raise CoordinationError("marker push has no remote")
+    if remote_pos != expected_remote:
+        raise CoordinationError("marker push target does not match the authorised release marker remote")
+
+
+def _resolve_marker_push_refspec(
+    push_args: Sequence[str],
+    repo_root: str | Path,
+    *,
+    delete_mode: bool,
+) -> tuple[str, str | None]:
+    refspec = next((token for token in push_args if token.startswith(_REF_PREFIX)), None)
+    if refspec is None:
+        raise CoordinationError("marker push has no refspec")
+    if delete_mode:
+        return _require_ref(refspec.removeprefix(_REF_PREFIX)), None
+    source, sep, target = refspec.partition(":")
+    if not sep or source != target or not source.startswith(_REF_PREFIX):
+        raise CoordinationError(f"unsupported marker refspec {refspec!r}")
+    ref = _require_ref(source.removeprefix(_REF_PREFIX))
+    return ref, _local_branch_sha(repo_root, ref)
+
+
+def _raise_marker_push_failure(
+    repo_root: str | Path,
+    expected_remote: str,
+    ref: str,
+    original: str | None,
+    stderr: bytes,
+) -> None:
+    detail = stderr.decode("utf-8", errors="replace").strip()[:300] or "push rejected"
+    after_fail = _remote_ref_sha(repo_root, expected_remote, ref)
+    if after_fail == original:
+        raise CoordinationError(f"could not update refs/heads/{ref}: {detail}")
+    raise AmbiguousOperationError(f"marker push for {ref} failed with unknown readback (before={original!r}, after={after_fail!r}): {detail}")
+
+
+def _verify_marker_push_readback(
+    *,
+    ref: str,
+    expected_sha: str | None,
+    original: str | None,
+    after: str | None,
+) -> None:
+    if after == expected_sha:
+        return
+    if after == original:
+        raise CoordinationError(f"marker push for {ref} reported success but the remote ref did not change")
+    raise AmbiguousOperationError(f"marker push for {ref} readback {after!r} does not match expected {expected_sha!r}")
+
+
+def _push_and_verify_marker(
+    repo_root: str | Path,
+    expected_remote: str,
+    *,
+    ref: str,
+    expected_sha: str | None,
+    raw: Sequence[str],
+) -> None:
+    original = _remote_ref_sha(repo_root, expected_remote, ref)
+    push = _marker_git(repo_root, raw)
+    if push.returncode != 0:
+        _raise_marker_push_failure(repo_root, expected_remote, ref, original, push.stderr)
+    after = _remote_ref_sha(repo_root, expected_remote, ref)
+    _verify_marker_push_readback(ref=ref, expected_sha=expected_sha, original=original, after=after)
+
+
 def marker_git_service(
     store: Store,
     *,
@@ -1011,52 +1221,14 @@ def marker_git_service(
     coordination lock, with remote read-back proving the outcome before unlock.
     """
     _require_authorized()
-    raw = list(argv)
-    if raw and raw[0] == "--":
-        raw = raw[1:]
-    if not raw or raw[0] != "push":
-        raise CoordinationError("release coordination marker service only accepts marker push operations")
-    push_args = raw[1:]
-    if not push_args:
-        raise CoordinationError("marker push has no arguments")
+    raw, push_args = _parse_marker_push_argv(argv)
     expected_remote = _marker_remote()
-    remote_pos = next((token for token in push_args if not token.startswith("-") and not token.startswith("refs/heads/")), None)
-    if remote_pos is None:
-        raise CoordinationError("marker push has no remote")
-    if remote_pos != expected_remote:
-        raise CoordinationError("marker push target does not match the authorised release marker remote")
+    _validate_marker_push_target(push_args, expected_remote)
     delete_mode = "--delete" in push_args
-    refspec = next((token for token in push_args if token.startswith("refs/heads/")), None)
-    if refspec is None:
-        raise CoordinationError("marker push has no refspec")
-    if delete_mode:
-        if not refspec.startswith("refs/heads/"):
-            raise CoordinationError(f"unsupported delete refspec {refspec!r}")
-        ref = _require_ref(refspec.removeprefix("refs/heads/"))
-        expected_sha: str | None = None
-    else:
-        source, sep, target = refspec.partition(":")
-        if not sep or source != target or not source.startswith("refs/heads/"):
-            raise CoordinationError(f"unsupported marker refspec {refspec!r}")
-        ref = _require_ref(source.removeprefix("refs/heads/"))
-        expected_sha = _local_branch_sha(repo_root, ref)
+    ref, expected_sha = _resolve_marker_push_refspec(push_args, repo_root, delete_mode=delete_mode)
     token, _ = _marker_lock_operation(store, owner=owner)
     try:
-        original = _remote_ref_sha(repo_root, expected_remote, ref)
-        push = _marker_git(repo_root, raw)
-        if push.returncode != 0:
-            detail = push.stderr.decode("utf-8", errors="replace").strip()[:300] or "push rejected"
-            after_fail = _remote_ref_sha(repo_root, expected_remote, ref)
-            if after_fail == original:
-                raise CoordinationError(f"could not update refs/heads/{ref}: {detail}")
-            raise AmbiguousOperationError(f"marker push for {ref} failed with unknown readback (before={original!r}, after={after_fail!r}): {detail}")
-        after = _remote_ref_sha(repo_root, expected_remote, ref)
-        if after == expected_sha:
-            pass
-        elif after == original:
-            raise CoordinationError(f"marker push for {ref} reported success but the remote ref did not change")
-        else:
-            raise AmbiguousOperationError(f"marker push for {ref} readback {after!r} does not match expected {expected_sha!r}")
+        _push_and_verify_marker(repo_root, expected_remote, ref=ref, expected_sha=expected_sha, raw=raw)
     except CoordinationError as exc:
         if isinstance(exc, AmbiguousOperationError):
             _mark_ambiguous_best_effort(store, token=token, reason=str(exc))
@@ -1165,7 +1337,6 @@ def promote_complete(
     promote_pr: int,
     promote_head: str,
     freeze_sha: str,
-    hold_ref_sha: str | None = None,
 ) -> dict[str, Any]:
     """Reacquire the lock to land: re-establish freeze and clear the hold."""
     _require_authorized()
@@ -1525,16 +1696,15 @@ def _cmd_marker(args: argparse.Namespace) -> int:
     if args.marker_command == "set":
         result = marker_set(store, repo_root=args.repo_root, ref=args.ref, sha=args.sha, mode=args.mode, owner=args.owner)
         print(f"release_coordination: marker {result['ref']} set to {result['sha']}")
-        return 0
-    if args.marker_command == "git":
+    elif args.marker_command == "git":
         result = marker_git_service(store, repo_root=args.repo_root, argv=args.argv, owner=args.owner)
         if result["sha"] is None:
             print(f"release_coordination: marker {result['ref']} deleted")
         else:
             print(f"release_coordination: marker {result['ref']} set to {result['sha']}")
-        return 0
-    result = marker_delete(store, repo_root=args.repo_root, ref=args.ref, owner=args.owner)
-    print(f"release_coordination: marker {result['ref']} deleted")
+    else:
+        result = marker_delete(store, repo_root=args.repo_root, ref=args.ref, owner=args.owner)
+        print(f"release_coordination: marker {result['ref']} deleted")
     return 0
 
 
@@ -1565,7 +1735,6 @@ def _cmd_promote_complete(args: argparse.Namespace) -> int:
         promote_pr=args.promote_pr,
         promote_head=args.promote_head,
         freeze_sha=args.freeze_sha,
-        hold_ref_sha=args.hold_ref_sha or None,
     )
     print(f"release_coordination: promotion completed; release-freeze re-established at {args.freeze_sha}")
     return 0
