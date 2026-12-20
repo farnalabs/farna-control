@@ -101,17 +101,41 @@ ADMIN_PASSWORD="$(openssl rand -hex 16)"
 cleanup() {
   local rc=$?
   if [[ "${STARTED}" -eq 1 && "${NATIVE_MATRIX_KEEP_RUNNING:-0}" != "1" ]]; then
-    local launcher_pid=""
-    launcher_pid="$("${CLI}" status --json 2>/dev/null | jq -r '.launcher.pid // empty' || true)"
+    local status_json="" pid="" remaining=0
+    local pids=()
+    status_json="$("${CLI}" status --json 2>/dev/null || true)"
+    if [[ -n "${status_json}" ]]; then
+      while IFS= read -r pid; do
+        [[ "${pid}" =~ ^[0-9]+$ ]] && pids+=("${pid}")
+      done < <(printf '%s' "${status_json}" | jq -r '(.launcher.pid // empty), (.components[]?.pid // empty)' 2>/dev/null || true)
+    fi
     "${CLI}" stop >/dev/null 2>&1 || true
-    # `stop` can return moments before the launcher process itself exits; wait
-    # (bounded) for that PID so no process outlives this script.
-    if [[ -n "${launcher_pid}" ]]; then
+    # `stop` can return while the launcher or a child worker is still exiting;
+    # wait (bounded) for every PID this stack reported so none outlives this
+    # script, then terminate only those still alive by PID.
+    if [[ "${#pids[@]}" -gt 0 ]]; then
       local _
       for _ in $(seq 1 30); do
-        kill -0 "${launcher_pid}" 2>/dev/null || break
+        remaining=0
+        for pid in "${pids[@]}"; do
+          if kill -0 "${pid}" 2>/dev/null; then
+            remaining=1
+          fi
+        done
+        if [[ "${remaining}" -eq 0 ]]; then
+          break
+        fi
         sleep 1
       done
+      if [[ "${remaining}" -ne 0 ]]; then
+        for pid in "${pids[@]}"; do
+          kill -TERM "${pid}" 2>/dev/null || true
+        done
+        sleep 2
+        for pid in "${pids[@]}"; do
+          kill -KILL "${pid}" 2>/dev/null || true
+        done
+      fi
     fi
   fi
   exit "${rc}"
