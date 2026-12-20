@@ -64,6 +64,7 @@ from farna.core.pipeline_engine.retry_policy import (
     _RetryPolicyRequest,
     sandbox_failure_transient_retry,
 )
+from farna.core.pipeline_engine.sandbox_errors import SandboxCapacityExceededError
 from farna.db.models.check import Check
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline import Pipeline
@@ -599,6 +600,13 @@ class RunExecuteMixin(_ExecutorHost):
             else:
                 raise
         except asyncio.CancelledError:
+            raise
+        except SandboxCapacityExceededError:
+            # FAR-3302: a capacity refusal from either the resume capacity gate
+            # or the dispatch seam raised inside the resumed stream must ESCAPE
+            # resume() so the orchestration layer can defer a committed HITL
+            # decision (and the HITL routes can classify it) instead of
+            # terminal-failing the run as a generic stream error.
             raise
         except Exception as exc:
             error_detail = _ref("_enrich_failure_detail")(_ref("_failure_reason")(exc), exc)
