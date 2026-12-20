@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "window_hours": 48,
-  "max_runner_minutes": 2805,
-  "warn_runner_minutes": 2244,
+  "max_runner_minutes": 3750,
+  "warn_runner_minutes": 3000,
   "max_cost_usd": 30.0,
   "warn_cost_usd": 24.0,
   "runner_usd_per_minute": 0.008,
