@@ -94,6 +94,22 @@ HARD_KILL_WORKER_WAIT_SECONDS = 720.0
 HARD_KILL_RECOVERY_BOUND_SECONDS = 660.0  # 2 x SAQ_JOB_HEARTBEAT (600) + reconcile tick (60)
 HAND_BACK_BOUND_SECONDS = 180.0
 
+BUILD_PLATFORM = "linux/amd64"
+APPS_API_VERSION = "apps/v1"
+HOSTNAME_LABEL = "kubernetes.io/hostname"
+POSTGRES_SELECTOR = "app=fi-postgres"
+REDIS_SELECTOR = "app=fi-redis"
+KUBECTL_TIMEOUT_180S = "--timeout=180s"
+WAIT_FALSE_ARG = "--wait=false"
+VALUES_FILENAME = "values.yaml"
+VALUES_IMAGE_KEY = "  image:"
+VALUES_PULL_POLICY = "    pullPolicy: IfNotPresent"
+VALUES_ENV_KEY = "  env:"
+VALUES_SSRF_LINE = '    SSRF_ALLOW_PRIVATE_RANGES: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"'
+VALUES_SINGLE_REPLICA = "  replicaCount: 1"
+PIPELINES_API_PATH = "/api/v1/pipelines"
+SLOW_STUB_SCHEME = "http"
+
 SLOW_STUB_SCRIPT = """\
 import http.server, socketserver, sys, time
 
@@ -358,7 +374,8 @@ class Rehearsal:
     ) -> subprocess.CompletedProcess[str]:
         started = time.monotonic()
         try:
-            proc = subprocess.run(  # noqa: S603 - fixed argv lists, never a shell
+            # Fixed argv lists, never a shell.
+            proc = subprocess.run(  # noqa: S603
                 argv,
                 cwd=REPO_ROOT,
                 capture_output=True,
@@ -450,7 +467,7 @@ class Rehearsal:
                 timeout=360,
             )
             self.cluster_created = True
-            self.kube("kubectl-wait-nodes", "wait", "--for=condition=Ready", "nodes", "--all", "--timeout=180s", timeout=200)
+            self.kube("kubectl-wait-nodes", "wait", "--for=condition=Ready", "nodes", "--all", KUBECTL_TIMEOUT_180S, timeout=200)
             self.kube(
                 "kind-untaint-control-plane",
                 "taint",
@@ -488,7 +505,7 @@ class Rehearsal:
                         "docker",
                         "build",
                         "--platform",
-                        "linux/amd64",
+                        BUILD_PLATFORM,
                         "--provenance=false",
                         "--sbom=false",
                         "-f",
@@ -507,7 +524,7 @@ class Rehearsal:
                         "docker",
                         "build",
                         "--platform",
-                        "linux/amd64",
+                        BUILD_PLATFORM,
                         "--provenance=false",
                         "--sbom=false",
                         "-f",
@@ -567,7 +584,7 @@ class Rehearsal:
             archive = deps_dir / "deps.tar"
             self.cmd(
                 "docker-save-deps",
-                ["docker", "image", "save", "--platform", "linux/amd64", "-o", str(archive), POSTGRES_IMAGE, REDIS_IMAGE],
+                ["docker", "image", "save", "--platform", BUILD_PLATFORM, "-o", str(archive), POSTGRES_IMAGE, REDIS_IMAGE],
                 timeout=600,
             )
             self.cmd("kind-load-deps", ["kind", "load", "image-archive", str(archive), "--name", self.cluster], timeout=900)
@@ -583,7 +600,7 @@ class Rehearsal:
             "spec": {"selector": labels, "ports": [{"name": "postgres", "port": 5432, "targetPort": 5432}]},
         }
         deployment = {
-            "apiVersion": "apps/v1",
+            "apiVersion": APPS_API_VERSION,
             "kind": "Deployment",
             "metadata": {"name": "postgres", "namespace": namespace},
             "spec": {
@@ -592,7 +609,7 @@ class Rehearsal:
                 "template": {
                     "metadata": {"labels": labels},
                     "spec": {
-                        "nodeSelector": {"kubernetes.io/hostname": node},
+                        "nodeSelector": {HOSTNAME_LABEL: node},
                         "containers": [
                             {
                                 "name": "postgres",
@@ -629,7 +646,7 @@ class Rehearsal:
             "spec": {"selector": labels, "ports": [{"name": "redis", "port": 6379, "targetPort": 6379}]},
         }
         deployment = {
-            "apiVersion": "apps/v1",
+            "apiVersion": APPS_API_VERSION,
             "kind": "Deployment",
             "metadata": {"name": "redis", "namespace": namespace},
             "spec": {
@@ -638,7 +655,7 @@ class Rehearsal:
                 "template": {
                     "metadata": {"labels": labels},
                     "spec": {
-                        "nodeSelector": {"kubernetes.io/hostname": node},
+                        "nodeSelector": {HOSTNAME_LABEL: node},
                         "containers": [
                             {
                                 "name": "redis",
@@ -673,10 +690,10 @@ class Rehearsal:
             for item in manifests:
                 self.apply_json(f"apply-{item['kind'].lower()}-{item['metadata']['name']}", item)
             for name in ("postgres", "redis"):
-                self.kube(f"wait-deps-{name}", "-n", DEPS_NAMESPACE, "rollout", "status", f"deployment/{name}", "--timeout=180s", timeout=200)
-            pg_pod = self.pod_name(DEPS_NAMESPACE, "app=fi-postgres")
+                self.kube(f"wait-deps-{name}", "-n", DEPS_NAMESPACE, "rollout", "status", f"deployment/{name}", KUBECTL_TIMEOUT_180S, timeout=200)
+            pg_pod = self.pod_name(DEPS_NAMESPACE, POSTGRES_SELECTOR)
             self.psql(DEPS_NAMESPACE, pg_pod, "SELECT 1")
-            redis_pod = self.pod_name(DEPS_NAMESPACE, "app=fi-redis")
+            redis_pod = self.pod_name(DEPS_NAMESPACE, REDIS_SELECTOR)
             pong = self.kube("redis-ping", "-n", DEPS_NAMESPACE, "exec", redis_pod, "--", "redis-cli", "ping", timeout=30).stdout.strip()
             if pong != "PONG":
                 raise RehearsalError(f"in-cluster Redis did not answer PING: {pong!r}")
@@ -801,10 +818,10 @@ class Rehearsal:
             '  password: ""',
             "backend:",
             f"  replicaCount: {backend_replicas}",
-            "  image:",
+            VALUES_IMAGE_KEY,
             f"    repository: {backend_repo}",
             f"    tag: {json.dumps(backend_tag)}",
-            "    pullPolicy: IfNotPresent",
+            VALUES_PULL_POLICY,
             "  affinity:",
             "    podAntiAffinity:",
             "      preferredDuringSchedulingIgnoredDuringExecution:",
@@ -814,12 +831,12 @@ class Rehearsal:
             "            labelSelector:",
             "              matchLabels:",
             "                app.kubernetes.io/component: backend",
-            "  env:",
+            VALUES_ENV_KEY,
             f"    SECRET_KEY: {json.dumps(self.secret_key)}",
             f"    FERNET_KEY: {json.dumps(self.fernet_key)}",
             '    SAQ_AUTH_USERNAME: "fi-admin"',
             f"    SAQ_AUTH_PASSWORD: {json.dumps(self.saq_password)}",
-            '    SSRF_ALLOW_PRIVATE_RANGES: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"',
+            VALUES_SSRF_LINE,
         ]
         for key, value in extra_env.items():
             lines.append(f"    {key}: {json.dumps(value)}")
@@ -827,34 +844,34 @@ class Rehearsal:
             "  admin:",
             f"    users: {json.dumps(f'{DEFAULT_ADMIN_EMAIL}:{self.admin_password}')}",
             "frontend:",
-            "  replicaCount: 1",
-            "  image:",
+            VALUES_SINGLE_REPLICA,
+            VALUES_IMAGE_KEY,
             f"    repository: {frontend_repo}",
             f"    tag: {json.dumps(frontend_tag)}",
-            "    pullPolicy: IfNotPresent",
+            VALUES_PULL_POLICY,
             "saqRunner:",
-            "  replicaCount: 1",
-            "  image:",
+            VALUES_SINGLE_REPLICA,
+            VALUES_IMAGE_KEY,
             f"    repository: {backend_repo}",
             f"    tag: {json.dumps(backend_tag)}",
-            "    pullPolicy: IfNotPresent",
-            "  env:",
-            '    SSRF_ALLOW_PRIVATE_RANGES: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"',
+            VALUES_PULL_POLICY,
+            VALUES_ENV_KEY,
+            VALUES_SSRF_LINE,
             "saqSystem:",
-            "  replicaCount: 1",
-            "  image:",
+            VALUES_SINGLE_REPLICA,
+            VALUES_IMAGE_KEY,
             f"    repository: {backend_repo}",
             f"    tag: {json.dumps(backend_tag)}",
-            "    pullPolicy: IfNotPresent",
-            "  env:",
-            '    SSRF_ALLOW_PRIVATE_RANGES: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"',
+            VALUES_PULL_POLICY,
+            VALUES_ENV_KEY,
+            VALUES_SSRF_LINE,
             "migration:",
             "  enabled: true",
             f"  hookDeletePolicy: {json.dumps(hook_delete_policy)}",
-            "  image:",
+            VALUES_IMAGE_KEY,
             f"    repository: {backend_repo}",
             f"    tag: {json.dumps(backend_tag)}",
-            "    pullPolicy: IfNotPresent",
+            VALUES_PULL_POLICY,
             "evidenceSigningKey:",
             f"  mint: {'true' if evidence_mint else 'false'}",
             "",
@@ -874,7 +891,7 @@ class Rehearsal:
         with self.phase("helm-install-app"):
             values = self.write_temp_file(
                 "fi-values-",
-                "values.yaml",
+                VALUES_FILENAME,
                 self.values_text(
                     backend_image=self.app_backend_image,
                     frontend_image=self.app_frontend_image,
@@ -901,7 +918,7 @@ class Rehearsal:
     def deploy_slow_stub(self) -> None:
         with self.phase("slow-stub-deploy"):
             deployment = {
-                "apiVersion": "apps/v1",
+                "apiVersion": APPS_API_VERSION,
                 "kind": "Deployment",
                 "metadata": {"name": self.slow_stub_deployment, "namespace": NAMESPACE},
                 "spec": {
@@ -910,7 +927,7 @@ class Rehearsal:
                     "template": {
                         "metadata": {"labels": {"app": "slow-stub"}},
                         "spec": {
-                            "nodeSelector": {"kubernetes.io/hostname": self.deps_node},
+                            "nodeSelector": {HOSTNAME_LABEL: self.deps_node},
                             "containers": [
                                 {
                                     "name": "slow",
@@ -1071,193 +1088,209 @@ class Rehearsal:
         newest = max(items, key=lambda item: item.get("run_number") or 0)
         return str(newest.get("run_id") or newest.get("id") or "")
 
+    def _create_seed_schema(self) -> str:
+        schema = (
+            self.api_request(
+                "seed-schema",
+                "POST",
+                "/api/v1/schemas",
+                token=self.admin_token,
+                body={
+                    "name": f"fi-output-{uuid.uuid4().hex[:8]}",
+                    "definition_json": {"type": "object", "properties": {"ok": {"type": "boolean"}}},
+                },
+            )
+            or {}
+        )
+        schema_id = str(schema.get("id") or "")
+        if not schema_id:
+            raise RehearsalError("schema create returned no id")
+        return schema_id
+
+    def _create_seed_environment_profile(self) -> str:
+        profile = (
+            self.api_request(
+                "seed-environment-profile",
+                "POST",
+                "/api/v1/environment-profiles",
+                token=self.admin_token,
+                body={
+                    "name": f"fi-local-mxc-{uuid.uuid4().hex[:8]}",
+                    "description": "rehearsal bind target (no sandbox_agent nodes are dispatched)",
+                    "provider_type": "local",
+                    "config_json": {"sandbox": {"engine": "mxc"}},
+                    "network_policy": "none",
+                    "visibility": "org",
+                },
+            )
+            or {}
+        )
+        environment_profile_id = str(profile.get("id") or "")
+        if not environment_profile_id:
+            raise RehearsalError("environment profile create returned no id")
+        return environment_profile_id
+
+    def _create_seed_manual_pipeline(self, environment_profile_id: str) -> tuple[str, str]:
+        manual = (
+            self.api_request(
+                "seed-manual-pipeline",
+                "POST",
+                PIPELINES_API_PATH,
+                token=self.admin_token,
+                body={"name": f"fi-manual-{uuid.uuid4().hex[:8]}", "description": "failure-injection seeded committed run"},
+            )
+            or {}
+        )
+        pipeline_id = str(manual.get("id") or "")
+        if not pipeline_id:
+            raise RehearsalError("manual pipeline create returned no id")
+        self.api_request(
+            "seed-manual-bind-profile",
+            "PATCH",
+            f"{PIPELINES_API_PATH}/{pipeline_id}",
+            token=self.admin_token,
+            body={"environment_profile_id": environment_profile_id},
+        )
+        manual_node_id = str(uuid.uuid4())
+        self.api_request(
+            "seed-manual-graph",
+            "PUT",
+            f"{PIPELINES_API_PATH}/{pipeline_id}/graph",
+            token=self.admin_token,
+            body={
+                "nodes": [
+                    {
+                        "id": manual_node_id,
+                        "node_type": "manual",
+                        "position": {"x": 0, "y": 0},
+                        "label": "Failure-injection human gate",
+                        "output_schema_id": self.schema_id,
+                    }
+                ],
+                "edges": [],
+            },
+        )
+        return pipeline_id, manual_node_id
+
+    def _complete_seed_manual_run(self, pipeline_id: str) -> str:
+        run_id = self.trigger_run("seed-completed-run", pipeline_id)
+        self.wait_run_status("seed-completed-parked", run_id, {"awaiting_human"})
+        reviews = self.api_request("seed-reviews", "GET", f"/api/v1/runs/{run_id}/hitl/pending", token=self.admin_token) or {}
+        review_list = list(reviews.get("reviews") or [])
+        if len(review_list) != 1:
+            raise RehearsalError(f"expected one pending review on the seeded manual run, got {len(review_list)}")
+        self.manual_review_id = str(review_list[0].get("review_id") or review_list[0].get("id") or "")
+        claim = (
+            self.api_request(
+                "seed-claim",
+                "POST",
+                f"/api/v1/runs/{run_id}/hitl/{self.manual_review_id}/claim",
+                token=self.admin_token,
+                body={},
+            )
+            or {}
+        )
+        claim_token = claim.get("claim_token")
+        if not claim_token:
+            raise RehearsalError("manual claim returned no claim_token")
+        self.evidence.add_secret(str(claim_token))
+        self.api_request(
+            "seed-submit",
+            "POST",
+            f"/api/v1/runs/{run_id}/manual/{self.manual_review_id}/submit",
+            token=self.admin_token,
+            body={"claim_token": claim_token, "output": {"ok": True}},
+        )
+        self.wait_run_status("seed-run-complete", run_id, {"complete"})
+        return run_id
+
+    def _create_seed_connector(self) -> str:
+        connector = (
+            self.api_request(
+                "seed-connector",
+                "POST",
+                "/api/v1/connectors",
+                token=self.admin_token,
+                body={
+                    "name": f"fi-slow-rest-{uuid.uuid4().hex[:8]}",
+                    "connector_type_id": "rest",
+                    "credentials": json.dumps({"auth_mode": "bearer", "token": self.connector_token}),
+                    "config_json": {
+                        "base_url": f"{SLOW_STUB_SCHEME}://slow-stub.{NAMESPACE}.svc.cluster.local:8000",
+                        "path": "/slow/{{ case }}",
+                        "timeout_seconds": 120,
+                    },
+                    "allowed_operations": ["read", "write"],
+                    "visibility": "org",
+                },
+            )
+            or {}
+        )
+        connector_id = str(connector.get("id") or "")
+        if not connector_id:
+            raise RehearsalError("connector create returned no id")
+        return connector_id
+
+    def _seed_case_pipeline(self, case: str, environment_profile_id: str) -> str:
+        pipeline = (
+            self.api_request(
+                f"seed-pipeline-{case}",
+                "POST",
+                PIPELINES_API_PATH,
+                token=self.admin_token,
+                body={"name": f"fi-{case}-{uuid.uuid4().hex[:8]}", "description": "failure-injection slow node"},
+            )
+            or {}
+        )
+        pipeline_id = str(pipeline.get("id") or "")
+        if not pipeline_id:
+            raise RehearsalError(f"pipeline create returned no id for {case}")
+        self.api_request(
+            f"seed-bind-profile-{case}",
+            "PATCH",
+            f"{PIPELINES_API_PATH}/{pipeline_id}",
+            token=self.admin_token,
+            body={"environment_profile_id": environment_profile_id},
+        )
+        node_id = str(uuid.uuid4())
+        self.api_request(
+            f"seed-graph-{case}",
+            "PUT",
+            f"{PIPELINES_API_PATH}/{pipeline_id}/graph",
+            token=self.admin_token,
+            body={
+                "nodes": [
+                    {
+                        "id": node_id,
+                        "node_type": "connector",
+                        "position": {"x": 0, "y": 0},
+                        "label": f"Slow {case} query",
+                        "timeout_seconds": 300,
+                        "connector_binding": {
+                            "type": "rest",
+                            "instance_id": self.connector_id,
+                            "operation": "write",
+                            "resource": "slow",
+                            "data": {"case": case},
+                        },
+                    }
+                ],
+                "edges": [],
+            },
+        )
+        return pipeline_id
+
     def seed_state(self) -> None:
         with self.phase("seed-state"):
             self.wait_api_ready()
             self.admin_token = self.login()
-
-            schema = (
-                self.api_request(
-                    "seed-schema",
-                    "POST",
-                    "/api/v1/schemas",
-                    token=self.admin_token,
-                    body={
-                        "name": f"fi-output-{uuid.uuid4().hex[:8]}",
-                        "definition_json": {"type": "object", "properties": {"ok": {"type": "boolean"}}},
-                    },
-                )
-                or {}
-            )
-            self.schema_id = str(schema.get("id") or "")
-            if not self.schema_id:
-                raise RehearsalError("schema create returned no id")
-
-            profile = (
-                self.api_request(
-                    "seed-environment-profile",
-                    "POST",
-                    "/api/v1/environment-profiles",
-                    token=self.admin_token,
-                    body={
-                        "name": f"fi-local-mxc-{uuid.uuid4().hex[:8]}",
-                        "description": "rehearsal bind target (no sandbox_agent nodes are dispatched)",
-                        "provider_type": "local",
-                        "config_json": {"sandbox": {"engine": "mxc"}},
-                        "network_policy": "none",
-                        "visibility": "org",
-                    },
-                )
-                or {}
-            )
-            environment_profile_id = str(profile.get("id") or "")
-            if not environment_profile_id:
-                raise RehearsalError("environment profile create returned no id")
-
-            manual = (
-                self.api_request(
-                    "seed-manual-pipeline",
-                    "POST",
-                    "/api/v1/pipelines",
-                    token=self.admin_token,
-                    body={"name": f"fi-manual-{uuid.uuid4().hex[:8]}", "description": "failure-injection seeded committed run"},
-                )
-                or {}
-            )
-            self.pipeline_manual = str(manual.get("id") or "")
-            if not self.pipeline_manual:
-                raise RehearsalError("manual pipeline create returned no id")
-            self.api_request(
-                "seed-manual-bind-profile",
-                "PATCH",
-                f"/api/v1/pipelines/{self.pipeline_manual}",
-                token=self.admin_token,
-                body={"environment_profile_id": environment_profile_id},
-            )
-            manual_node_id = str(uuid.uuid4())
-            self.api_request(
-                "seed-manual-graph",
-                "PUT",
-                f"/api/v1/pipelines/{self.pipeline_manual}/graph",
-                token=self.admin_token,
-                body={
-                    "nodes": [
-                        {
-                            "id": manual_node_id,
-                            "node_type": "manual",
-                            "position": {"x": 0, "y": 0},
-                            "label": "Failure-injection human gate",
-                            "output_schema_id": self.schema_id,
-                        }
-                    ],
-                    "edges": [],
-                },
-            )
-            run_id = self.trigger_run("seed-completed-run", self.pipeline_manual)
-            self.wait_run_status("seed-completed-parked", run_id, {"awaiting_human"})
-            reviews = self.api_request("seed-reviews", "GET", f"/api/v1/runs/{run_id}/hitl/pending", token=self.admin_token) or {}
-            review_list = list(reviews.get("reviews") or [])
-            if len(review_list) != 1:
-                raise RehearsalError(f"expected one pending review on the seeded manual run, got {len(review_list)}")
-            self.manual_review_id = str(review_list[0].get("review_id") or review_list[0].get("id") or "")
-            claim = (
-                self.api_request(
-                    "seed-claim",
-                    "POST",
-                    f"/api/v1/runs/{run_id}/hitl/{self.manual_review_id}/claim",
-                    token=self.admin_token,
-                    body={},
-                )
-                or {}
-            )
-            claim_token = claim.get("claim_token")
-            if not claim_token:
-                raise RehearsalError("manual claim returned no claim_token")
-            self.evidence.add_secret(str(claim_token))
-            self.api_request(
-                "seed-submit",
-                "POST",
-                f"/api/v1/runs/{run_id}/manual/{self.manual_review_id}/submit",
-                token=self.admin_token,
-                body={"claim_token": claim_token, "output": {"ok": True}},
-            )
-            self.wait_run_status("seed-run-complete", run_id, {"complete"})
-            self.completed_run_id = run_id
-
-            connector = (
-                self.api_request(
-                    "seed-connector",
-                    "POST",
-                    "/api/v1/connectors",
-                    token=self.admin_token,
-                    body={
-                        "name": f"fi-slow-rest-{uuid.uuid4().hex[:8]}",
-                        "connector_type_id": "rest",
-                        "credentials": json.dumps({"auth_mode": "bearer", "token": self.connector_token}),
-                        "config_json": {
-                            "base_url": f"http://slow-stub.{NAMESPACE}.svc.cluster.local:8000",
-                            "path": "/slow/{{ case }}",
-                            "timeout_seconds": 120,
-                        },
-                        "allowed_operations": ["read", "write"],
-                        "visibility": "org",
-                    },
-                )
-                or {}
-            )
-            self.connector_id = str(connector.get("id") or "")
-            if not self.connector_id:
-                raise RehearsalError("connector create returned no id")
-
+            self.schema_id = self._create_seed_schema()
+            environment_profile_id = self._create_seed_environment_profile()
+            self.pipeline_manual, manual_node_id = self._create_seed_manual_pipeline(environment_profile_id)
+            self.completed_run_id = self._complete_seed_manual_run(self.pipeline_manual)
+            self.connector_id = self._create_seed_connector()
             for case in ("graceful", "sigkill", "fast"):
-                pipeline = (
-                    self.api_request(
-                        f"seed-pipeline-{case}",
-                        "POST",
-                        "/api/v1/pipelines",
-                        token=self.admin_token,
-                        body={"name": f"fi-{case}-{uuid.uuid4().hex[:8]}", "description": "failure-injection slow node"},
-                    )
-                    or {}
-                )
-                pipeline_id = str(pipeline.get("id") or "")
-                if not pipeline_id:
-                    raise RehearsalError(f"pipeline create returned no id for {case}")
-                self.api_request(
-                    f"seed-bind-profile-{case}",
-                    "PATCH",
-                    f"/api/v1/pipelines/{pipeline_id}",
-                    token=self.admin_token,
-                    body={"environment_profile_id": environment_profile_id},
-                )
-                node_id = str(uuid.uuid4())
-                self.api_request(
-                    f"seed-graph-{case}",
-                    "PUT",
-                    f"/api/v1/pipelines/{pipeline_id}/graph",
-                    token=self.admin_token,
-                    body={
-                        "nodes": [
-                            {
-                                "id": node_id,
-                                "node_type": "connector",
-                                "position": {"x": 0, "y": 0},
-                                "label": f"Slow {case} query",
-                                "timeout_seconds": 300,
-                                "connector_binding": {
-                                    "type": "rest",
-                                    "instance_id": self.connector_id,
-                                    "operation": "write",
-                                    "resource": "slow",
-                                    "data": {"case": case},
-                                },
-                            }
-                        ],
-                        "edges": [],
-                    },
-                )
-                self.pipeline_runs[case] = pipeline_id
-
+                self.pipeline_runs[case] = self._seed_case_pipeline(case, environment_profile_id)
             self.seeded = {
                 "pipeline_id": self.pipeline_manual,
                 "completed_run_id": self.completed_run_id,
@@ -1323,7 +1356,7 @@ class Rehearsal:
             "metadata": {"name": pod_name, "namespace": namespace, "labels": {"app": "fi-client"}},
             "spec": {
                 "restartPolicy": "Never",
-                "nodeSelector": {"kubernetes.io/hostname": self.deps_node} if self.deps_node else {},
+                "nodeSelector": {HOSTNAME_LABEL: self.deps_node} if self.deps_node else {},
                 "containers": [
                     {
                         "name": "client",
@@ -1481,7 +1514,7 @@ class Rehearsal:
                 victim,
                 "--grace-period=0",
                 "--force",
-                "--wait=false",
+                WAIT_FALSE_ARG,
                 timeout=60,
             )
             recovered = False
@@ -1553,12 +1586,12 @@ class Rehearsal:
         started = time.monotonic()
         with self.phase(name):
             pdb = self.backend_pdb_info()
-            deps_nodes = {pod.get("spec", {}).get("nodeName") for pod in self.pods(DEPS_NAMESPACE, "app=fi-postgres") + self.pods(DEPS_NAMESPACE, "app=fi-redis")}
+            deps_nodes = {pod.get("spec", {}).get("nodeName") for pod in self.pods(DEPS_NAMESPACE, POSTGRES_SELECTOR) + self.pods(DEPS_NAMESPACE, REDIS_SELECTOR)}
             backend = [pod for pod in self.backend_pods() if self.pod_ready(pod)]
             candidates = [pod for pod in backend if pod.get("spec", {}).get("nodeName") not in deps_nodes]
             if not candidates:
                 victim = str(backend[0]["metadata"]["name"])
-                self.kube("reschedule-backend", "-n", NAMESPACE, "delete", "pod", victim, "--wait=false", timeout=60)
+                self.kube("reschedule-backend", "-n", NAMESPACE, "delete", "pod", victim, WAIT_FALSE_ARG, timeout=60)
                 self.wait_for(
                     "backend-2-ready",
                     lambda: self.deployment_ready(NAMESPACE, f"{RELEASE_NAME}-{APP_NAME}-backend", 2),
@@ -1721,7 +1754,7 @@ class Rehearsal:
             time.sleep(1.0)
             injection_ts = time.time()
             injection = f"kubectl delete pod {worker} (graceful SIGTERM path; terminationGracePeriodSeconds 180) while run {run_id} is executing a REST connector query against the slow stub ({SLOW_DELAY_SECONDS}s response)"
-            self.kube("graceful-delete-worker", "-n", NAMESPACE, "delete", "pod", worker, "--wait=false", timeout=60)
+            self.kube("graceful-delete-worker", "-n", NAMESPACE, "delete", "pod", worker, WAIT_FALSE_ARG, timeout=60)
             final, transitions, pending_seconds = self._poll_run_until_terminal(
                 name="poll-graceful-run",
                 run_id=run_id,
@@ -1831,7 +1864,7 @@ class Rehearsal:
                 worker,
                 "--grace-period=0",
                 "--force",
-                "--wait=false",
+                WAIT_FALSE_ARG,
                 timeout=60,
             )
             self.wait_for(
@@ -1976,7 +2009,7 @@ class Rehearsal:
         name = "postgres-restart"
         started = time.monotonic()
         with self.phase(name):
-            pg_pod = self.pod_name(DEPS_NAMESPACE, "app=fi-postgres")
+            pg_pod = self.pod_name(DEPS_NAMESPACE, POSTGRES_SELECTOR)
             pod_before = self.get_pod(DEPS_NAMESPACE, pg_pod)
             restarts_before = int((((pod_before.get("status") or {}).get("containerStatuses") or [{}])[0]).get("restartCount") or 0)
             self.wait_api_ready(timeout=180)
@@ -2073,7 +2106,7 @@ class Rehearsal:
         name = "redis-restart"
         started = time.monotonic()
         with self.phase(name):
-            redis_pod = self.pod_name(DEPS_NAMESPACE, "app=fi-redis")
+            redis_pod = self.pod_name(DEPS_NAMESPACE, REDIS_SELECTOR)
             restarts_before = int((((self.get_pod(DEPS_NAMESPACE, redis_pod).get("status") or {}).get("containerStatuses") or [{}])[0]).get("restartCount") or 0)
             keys_before = self._redis_dbsize(redis_pod)
             self.wait_api_ready(timeout=180)
@@ -2195,6 +2228,32 @@ class Rehearsal:
         revisions = [line.strip() for line in rows.splitlines() if line.strip()]
         return revisions[0] if len(revisions) == 1 else f"unexpected:{revisions!r}"
 
+    @staticmethod
+    def _missing_migration_job_status() -> dict[str, Any]:
+        return {"exists": False, "failed": False, "succeeded": False}
+
+    @staticmethod
+    def _migration_job_created_at(job: dict[str, Any]) -> str:
+        metadata = job.get("metadata") or {}
+        return str(metadata.get("creationTimestamp") or "")
+
+    @staticmethod
+    def _summarize_migration_job(job: dict[str, Any]) -> dict[str, Any]:
+        status = job.get("status") or {}
+        conditions = {str(c.get("type")): str(c.get("status")) for c in status.get("conditions") or []}
+        metadata = job.get("metadata") or {}
+        raw_failed = int(status.get("failed") or 0)
+        raw_succeeded = int(status.get("succeeded") or 0)
+        return {
+            "exists": True,
+            "name": str(metadata.get("name") or ""),
+            "failed": conditions.get("Failed") == "True" or raw_failed >= 3,
+            "succeeded": conditions.get("Complete") == "True" or raw_succeeded >= 1,
+            "raw_failed": raw_failed,
+            "raw_succeeded": raw_succeeded,
+            "active": int(status.get("active") or 0),
+        }
+
     def _migration_job_status(self) -> dict[str, Any]:
         proc = self.kube(
             "get-migration-jobs",
@@ -2211,22 +2270,12 @@ class Rehearsal:
             check=False,
         )
         if proc.returncode != 0:
-            return {"exists": False, "failed": False, "succeeded": False}
+            return self._missing_migration_job_status()
         items = list(json.loads(proc.stdout).get("items") or [])
         if not items:
-            return {"exists": False, "failed": False, "succeeded": False}
-        job = max(items, key=lambda item: str((item.get("metadata") or {}).get("creationTimestamp") or ""))
-        status = job.get("status") or {}
-        conditions = {str(c.get("type")): str(c.get("status")) for c in status.get("conditions") or []}
-        return {
-            "exists": True,
-            "name": str((job.get("metadata") or {}).get("name") or ""),
-            "failed": conditions.get("Failed") == "True" or int(status.get("failed") or 0) >= 3,
-            "succeeded": conditions.get("Complete") == "True" or int(status.get("succeeded") or 0) >= 1,
-            "raw_failed": int(status.get("failed") or 0),
-            "raw_succeeded": int(status.get("succeeded") or 0),
-            "active": int(status.get("active") or 0),
-        }
+            return self._missing_migration_job_status()
+        job = max(items, key=self._migration_job_created_at)
+        return self._summarize_migration_job(job)
 
     def _migration_partial_objects(self, namespace: str, pg_pod: str) -> list[str]:
         present: list[str] = []
@@ -2282,111 +2331,391 @@ class Rehearsal:
         )
         return "FARNA_CONTROL_SNAPSHOT_DIR" in proc.stdout
 
-    def case_migration_db_failure(self) -> CaseResult:
-        name = "migration-db-failure"
-        started = time.monotonic()
-        with self.phase(name):
-            values_old = self.write_temp_file(
-                "fi-migrate-old-",
-                "values.yaml",
-                self.values_text(
-                    backend_image=self.release_backend_image,
-                    frontend_image=self.release_frontend_image,
-                    postgres_host=f"postgres.{MIGRATE_NAMESPACE}.svc.cluster.local",
-                    database="farna_control",
-                    backend_replicas=2,
-                    hook_delete_policy="before-hook-creation",
-                    redis_host=f"redis.{MIGRATE_NAMESPACE}.svc.cluster.local",
-                    extra_env={"FARNA_CONTROL_EVIDENCE_SIGNING_KEY": self.migration_evidence_key_pem},
-                    evidence_mint=False,
-                ),
-            )
-            for item in self._postgres_manifests(
-                MIGRATE_NAMESPACE,
-                node=self.deps_node,
-                password=self.db_password,
+    def _write_migration_values(self, prefix: str, *, backend_image: str, frontend_image: str) -> Path:
+        return self.write_temp_file(
+            prefix,
+            VALUES_FILENAME,
+            self.values_text(
+                backend_image=backend_image,
+                frontend_image=frontend_image,
+                postgres_host=f"postgres.{MIGRATE_NAMESPACE}.svc.cluster.local",
                 database="farna_control",
-            ) + self._redis_manifests(MIGRATE_NAMESPACE, node=self.deps_node):
-                self.apply_json(f"apply-migrate-{item['kind'].lower()}-{item['metadata']['name']}", item)
-            for dep in ("postgres", "redis"):
-                self.kube(
-                    f"wait-migrate-{dep}",
-                    "-n",
-                    MIGRATE_NAMESPACE,
-                    "rollout",
-                    "status",
-                    f"deployment/{dep}",
-                    "--timeout=180s",
-                    timeout=200,
-                )
-            pg_pod = self.pod_name(MIGRATE_NAMESPACE, "app=fi-postgres")
-            self.wait_for(
-                "migrate-pg-ready",
-                lambda: self._psql_ok(MIGRATE_NAMESPACE, pg_pod),
-                timeout=120,
-                interval=2,
-                description="migration Postgres ready",
+                backend_replicas=2,
+                hook_delete_policy="before-hook-creation",
+                redis_host=f"redis.{MIGRATE_NAMESPACE}.svc.cluster.local",
+                extra_env={"FARNA_CONTROL_EVIDENCE_SIGNING_KEY": self.migration_evidence_key_pem},
+                evidence_mint=False,
+            ),
+        )
+
+    def _deploy_migration_dependencies(self) -> str:
+        for item in self._postgres_manifests(
+            MIGRATE_NAMESPACE,
+            node=self.deps_node,
+            password=self.db_password,
+            database="farna_control",
+        ) + self._redis_manifests(MIGRATE_NAMESPACE, node=self.deps_node):
+            self.apply_json(f"apply-migrate-{item['kind'].lower()}-{item['metadata']['name']}", item)
+        for dep in ("postgres", "redis"):
+            self.kube(
+                f"wait-migrate-{dep}",
+                "-n",
+                MIGRATE_NAMESPACE,
+                "rollout",
+                "status",
+                f"deployment/{dep}",
+                KUBECTL_TIMEOUT_180S,
+                timeout=200,
             )
-            self.helm(
-                "helm-install-migrate-old-release",
-                "install",
+        pg_pod = self.pod_name(MIGRATE_NAMESPACE, POSTGRES_SELECTOR)
+        self.wait_for(
+            "migrate-pg-ready",
+            lambda: self._psql_ok(MIGRATE_NAMESPACE, pg_pod),
+            timeout=120,
+            interval=2,
+            description="migration Postgres ready",
+        )
+        return pg_pod
+
+    def _start_migration_old_release(self, pg_pod: str, values_old: Path) -> tuple[str, str, PortForward, int]:
+        self.helm(
+            "helm-install-migrate-old-release",
+            "install",
+            MIGRATE_RELEASE,
+            str(CHART_DIR),
+            "--namespace",
+            MIGRATE_NAMESPACE,
+            "--values",
+            str(values_old),
+            "--wait",
+            "--timeout",
+            "15m",
+            timeout=960,
+        )
+        revision_k = self._alembic_revision(MIGRATE_NAMESPACE, pg_pod)
+        pg_service = f"{MIGRATE_RELEASE}-{APP_NAME}-backend"
+        migrate_forward = PortForward(self.context, MIGRATE_NAMESPACE, pg_service)
+        self.port_forwards.append(migrate_forward)
+        old_port = migrate_forward.start()
+        self.wait_api_ready(port=old_port)
+        return revision_k, pg_service, migrate_forward, old_port
+
+    def _seed_migration_old_release(self, pg_pod: str, old_port: int) -> tuple[str, dict[str, Any]]:
+        old_token = self.login(port=old_port)
+        old_pipeline = (
+            self.api_request(
+                "migrate-seed-pipeline",
+                "POST",
+                PIPELINES_API_PATH,
+                token=old_token,
+                body={"name": f"migrate-seeded-{uuid.uuid4().hex[:8]}", "description": "survives the failed migration"},
+                port=old_port,
+            )
+            or {}
+        )
+        old_pipeline_id = str(old_pipeline.get("id") or "")
+        if not old_pipeline_id:
+            raise RehearsalError("migration old release seed pipeline returned no id")
+        self.psql(
+            MIGRATE_NAMESPACE,
+            pg_pod,
+            "CREATE TABLE IF NOT EXISTS fi_migrate_probe (k text PRIMARY KEY, v text NOT NULL); INSERT INTO fi_migrate_probe (k, v) VALUES ('probe','survives-migration') ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v",
+            record=True,
+        )
+        old_version = self.api_request("migrate-old-deployment", "GET", "/api/v1/deployment", port=old_port) or {}
+        return old_pipeline_id, old_version
+
+    def _start_first_migration_upgrade(self, values_new: Path, log_handle: Any) -> subprocess.Popen[str]:
+        return subprocess.Popen(  # noqa: S603
+            [  # noqa: S607
+                "helm",
+                "--kube-context",
+                self.context,
+                "upgrade",
                 MIGRATE_RELEASE,
                 str(CHART_DIR),
                 "--namespace",
                 MIGRATE_NAMESPACE,
                 "--values",
-                str(values_old),
+                str(values_new),
                 "--wait",
                 "--timeout",
-                "15m",
-                timeout=960,
+                "10m",
+            ],
+            cwd=REPO_ROOT,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+    def _drive_migration_db_outage(
+        self,
+        upgrade_proc: subprocess.Popen[str],
+        pg_pod: str,
+        injection_ts: float,
+    ) -> tuple[float | None, int | None, int]:
+        kill_count = 0
+        job_failed_at: float | None = None
+        helm_exit: int | None = None
+        deadline = time.monotonic() + 300.0
+        job_failed = False
+        while time.monotonic() < deadline:
+            helm_exit = upgrade_proc.poll()
+            job_status = self._migration_job_status()
+            if job_status.get("failed") and not job_failed:
+                job_failed = True
+                job_failed_at = round(time.time() - injection_ts, 3)
+            if job_failed or helm_exit is not None:
+                break
+            pod_state = self.get_pod(MIGRATE_NAMESPACE, pg_pod)
+            if (pod_state.get("status") or {}).get("phase") == "Running":
+                self.kube(
+                    "inject-postgres-down",
+                    "-n",
+                    MIGRATE_NAMESPACE,
+                    "exec",
+                    pg_pod,
+                    "--",
+                    "kill",
+                    "-QUIT",
+                    "1",
+                    timeout=6,
+                    record=False,
+                    check=False,
+                )
+                kill_count += 1
+            time.sleep(0.4)
+        return job_failed_at, helm_exit, kill_count
+
+    def _settle_first_migration_upgrade(
+        self,
+        upgrade_proc: subprocess.Popen[str],
+        helm_exit: int | None,
+    ) -> int | None:
+        if helm_exit is None:
+            try:
+                upgrade_proc.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                upgrade_proc.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    upgrade_proc.wait(timeout=10)
+            helm_exit = upgrade_proc.returncode
+        return helm_exit
+
+    def _restore_migration_postgres_after_outage(self) -> str:
+        self.wait_deployment_ready(MIGRATE_NAMESPACE, "postgres", 1, timeout=240)
+        postgres_pod = self.pod_name(MIGRATE_NAMESPACE, POSTGRES_SELECTOR)
+        self.wait_for(
+            "migrate-postgres-recovered",
+            lambda: self._psql_ok(MIGRATE_NAMESPACE, postgres_pod),
+            timeout=240.0,
+            interval=2.0,
+            description="migration Postgres to answer SELECT 1 after the injected outage",
+        )
+        return postgres_pod
+
+    def _observe_old_release_serving(self, migrate_forward: PortForward, old_pipeline_id: str) -> tuple[bool, str]:
+        old_serving = False
+        old_serving_detail = ""
+        try:
+            self.wait_deployment_ready(
+                MIGRATE_NAMESPACE,
+                f"{MIGRATE_RELEASE}-{APP_NAME}-backend",
+                2,
+                timeout=300,
             )
-            revision_k = self._alembic_revision(MIGRATE_NAMESPACE, pg_pod)
-            pg_service = f"{MIGRATE_RELEASE}-{APP_NAME}-backend"
-            migrate_forward = PortForward(self.context, MIGRATE_NAMESPACE, pg_service)
-            self.port_forwards.append(migrate_forward)
-            old_port = migrate_forward.start()
-            self.wait_api_ready(port=old_port)
+            old_port = migrate_forward.ensure()
+            self.wait_api_ready(port=old_port, timeout=300)
             old_token = self.login(port=old_port)
-            old_pipeline = (
+            seeded_pipeline = (
                 self.api_request(
-                    "migrate-seed-pipeline",
-                    "POST",
-                    "/api/v1/pipelines",
+                    "migrate-old-pipeline-after-db",
+                    "GET",
+                    f"{PIPELINES_API_PATH}/{old_pipeline_id}",
                     token=old_token,
-                    body={"name": f"migrate-seeded-{uuid.uuid4().hex[:8]}", "description": "survives the failed migration"},
                     port=old_port,
                 )
                 or {}
             )
-            old_pipeline_id = str(old_pipeline.get("id") or "")
-            if not old_pipeline_id:
-                raise RehearsalError("migration old release seed pipeline returned no id")
-            self.psql(
-                MIGRATE_NAMESPACE,
-                pg_pod,
-                "CREATE TABLE IF NOT EXISTS fi_migrate_probe (k text PRIMARY KEY, v text NOT NULL); INSERT INTO fi_migrate_probe (k, v) VALUES ('probe','survives-migration') ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v",
-                record=True,
-            )
-            old_version = self.api_request("migrate-old-deployment", "GET", "/api/v1/deployment", port=old_port) or {}
+            old_serving = str(seeded_pipeline.get("id")) == old_pipeline_id
+            old_serving_detail = f"old release served pipeline {old_pipeline_id}"
+        except RehearsalError as exc:
+            old_serving_detail = str(exc)
+        return old_serving, old_serving_detail
 
-            values_new = self.write_temp_file(
+    def _helm_fix_forward_upgrade(self, values_new: Path) -> subprocess.CompletedProcess[str]:
+        return self.cmd(
+            "helm-upgrade-fix-forward",
+            [
+                "helm",
+                "--kube-context",
+                self.context,
+                "upgrade",
+                MIGRATE_RELEASE,
+                str(CHART_DIR),
+                "--namespace",
+                MIGRATE_NAMESPACE,
+                "--values",
+                str(values_new),
+                "--wait",
+                "--timeout",
+                "15m",
+            ],
+            timeout=960,
+            check=False,
+        )
+
+    def _verify_migration_post_forward(self, postgres_pod: str, old_pipeline_id: str, new_port: int) -> bool:
+        seeded_ok = False
+        try:
+            self.wait_api_ready(port=new_port, timeout=300)
+            new_token = self.login(port=new_port)
+            new_pipeline = (
+                self.api_request(
+                    "migrate-pipeline-after-forward",
+                    "GET",
+                    f"{PIPELINES_API_PATH}/{old_pipeline_id}",
+                    token=new_token,
+                    port=new_port,
+                )
+                or {}
+            )
+            probe_value = self.psql(MIGRATE_NAMESPACE, postgres_pod, "SELECT v FROM fi_migrate_probe WHERE k='probe'")
+            seeded_ok = str(new_pipeline.get("id")) == old_pipeline_id and probe_value == "survives-migration"
+        except RehearsalError as exc:
+            self.evidence.write_text("migration-post-forward-error.txt", str(exc))
+        return seeded_ok
+
+    def _verify_migration_fix_forward(
+        self,
+        *,
+        fix_forward_ok: bool,
+        postgres_pod: str,
+        old_pipeline_id: str,
+        pg_service: str,
+        migrate_forward: PortForward,
+        values_new: Path,
+        current_revision: str,
+        partial: list[str],
+    ) -> tuple[str, list[str], bool, dict[str, Any], bool]:
+        final_revision = current_revision
+        final_partial = partial
+        if fix_forward_ok:
+            final_revision = self._alembic_revision(MIGRATE_NAMESPACE, postgres_pod)
+            final_partial = self._migration_partial_objects(MIGRATE_NAMESPACE, postgres_pod)
+        migrate_forward.stop()
+        new_forward = PortForward(self.context, MIGRATE_NAMESPACE, pg_service)
+        self.port_forwards.append(new_forward)
+        new_port = new_forward.start()
+        seeded_ok = self._verify_migration_post_forward(postgres_pod, old_pipeline_id, new_port)
+        new_deployment = self.api_request("migrate-new-deployment", "GET", "/api/v1/deployment", port=new_port) if fix_forward_ok else {}
+        chart_sets_snapshot = self._chart_sets_snapshot_dir(values_new)
+        return final_revision, final_partial, seeded_ok, new_deployment, chart_sets_snapshot
+
+    def _migration_case_result(self, data: dict[str, Any]) -> CaseResult:
+        name = data["name"]
+        started = data["started"]
+        injection = data["injection"]
+        injection_ts = data["injection_ts"]
+        revision_k = data["revision_k"]
+        current_revision = data["current_revision"]
+        final_revision = data["final_revision"]
+        final_partial = data["final_partial"]
+        partial = data["partial"]
+        seeded_ok = data["seeded_ok"]
+        stats = data["stats"]
+        timings = data["timings"]
+        fix_forward_ok = data["fix_forward_ok"]
+        fix_forward_seconds = data["fix_forward_seconds"]
+        upgrade2 = data["upgrade2"]
+        new_deployment = data["new_deployment"]
+        chart_sets_snapshot = data["chart_sets_snapshot"]
+        old_serving = data["old_serving"]
+        old_serving_detail = data["old_serving_detail"]
+        old_version = data["old_version"]
+        job_failed_at = data["job_failed_at"]
+        failed_at = data["failed_at"]
+        helm_exit = data["helm_exit"]
+        upgrade_log = data["upgrade_log"]
+        kill_count = data["kill_count"]
+        db_restored = data["db_restored"]
+        work = {
+            "lost_committed": 0 if seeded_ok else 1,
+            "duplicated_completed": 0,
+            "stranded": 0,
+            "seeded_pipeline": seeded_ok,
+            "schema_revision_before": revision_k,
+            "schema_revision_after_failure": current_revision,
+            "schema_revision_after_fix_forward": final_revision,
+        }
+        facts = {
+            "work": {key: work[key] for key in ("lost_committed", "duplicated_completed", "stranded")},
+            "requests": stats,
+            "schema_revision_stable_at_k": current_revision == revision_k,
+            "partial_objects_absent": not partial,
+            "old_release_serving_during_failure": old_serving,
+            "fix_forward_succeeded": fix_forward_ok and final_revision != revision_k,
+            "seeded_state_intact": seeded_ok,
+            "chart_snapshot_absent": not chart_sets_snapshot,
+        }
+        verdict = evaluate_case("migration-db-failure", facts)
+        return CaseResult(
+            case_id=name,
+            title=CASE_TITLES[name],
+            injection=injection,
+            facts=facts,
+            verdict=verdict,
+            elapsed_seconds=time.monotonic() - started,
+            rto_seconds=timings.get("first_success_after_last_failure_seconds", timings.get("first_success_seconds")),
+            rpo=(f"0 committed rows lost; schema stayed at K={revision_k} during the failed migration; no chart-owned snapshot (FAR-2675), so data recovery relies on an out-of-band pg_dump"),
+            required_infrastructure=REQUIRED_INFRASTRUCTURE[name],
+            errors=stats,
+            work=work,
+            timings=timings,
+            extra={
+                "revision_k": revision_k,
+                "revision_after_failure": current_revision,
+                "partial_objects_after_failure": partial,
+                "revision_after_fix_forward": final_revision,
+                "partial_objects_after_fix_forward": final_partial,
+                "old_release_version": old_version.get("version"),
+                "old_release_serving_after_db_restore": old_serving,
+                "old_release_serving_detail": old_serving_detail,
+                "migration_job_failed_at_seconds": job_failed_at if job_failed_at is not None else failed_at,
+                "helm_first_upgrade_exit": helm_exit,
+                "helm_first_upgrade_log_tail": self.redact(_tail(upgrade_log.read_text(encoding="utf-8") if upgrade_log.exists() else "")),
+                "postgres_kill_count": kill_count,
+                "db_restored_seconds": db_restored,
+                "fix_forward_seconds": fix_forward_seconds,
+                "fix_forward_exit": upgrade2.returncode,
+                "fix_forward_stderr_tail": self.redact(_tail(upgrade2.stderr or "")),
+                "new_release_version": (new_deployment or {}).get("version") if isinstance(new_deployment, dict) else None,
+                "chart_sets_snapshot_dir": chart_sets_snapshot,
+                "injection_epoch": injection_ts,
+            },
+        )
+
+    def case_migration_db_failure(self) -> CaseResult:
+        name = "migration-db-failure"
+        started = time.monotonic()
+        with self.phase(name):
+            values_old = self._write_migration_values(
+                "fi-migrate-old-",
+                backend_image=self.release_backend_image,
+                frontend_image=self.release_frontend_image,
+            )
+            pg_pod = self._deploy_migration_dependencies()
+            revision_k, pg_service, migrate_forward, old_port = self._start_migration_old_release(pg_pod, values_old)
+            old_pipeline_id, old_version = self._seed_migration_old_release(pg_pod, old_port)
+
+            values_new = self._write_migration_values(
                 "fi-migrate-new-",
-                "values.yaml",
-                self.values_text(
-                    backend_image=self.app_backend_image,
-                    frontend_image=self.app_frontend_image,
-                    postgres_host=f"postgres.{MIGRATE_NAMESPACE}.svc.cluster.local",
-                    database="farna_control",
-                    backend_replicas=2,
-                    hook_delete_policy="before-hook-creation",
-                    redis_host=f"redis.{MIGRATE_NAMESPACE}.svc.cluster.local",
-                    extra_env={"FARNA_CONTROL_EVIDENCE_SIGNING_KEY": self.migration_evidence_key_pem},
-                    evidence_mint=False,
-                ),
+                backend_image=self.app_backend_image,
+                frontend_image=self.app_frontend_image,
             )
             lock_script = "BEGIN; LOCK TABLE pipelines IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(300); COMMIT;"
-            lock_proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
+            # Fixed argv, no shell.
+            lock_proc = subprocess.Popen(  # noqa: S603
                 [  # noqa: S607
                     "kubectl",
                     "--context",
@@ -2422,27 +2751,7 @@ class Rehearsal:
                 )
                 upgrade_log = self.write_temp_file("fi-helm-log-", "first-upgrade.log", "")
                 with upgrade_log.open("w", encoding="utf-8") as log_handle:
-                    upgrade_proc = subprocess.Popen(  # noqa: S603 - fixed argv
-                        [  # noqa: S607
-                            "helm",
-                            "--kube-context",
-                            self.context,
-                            "upgrade",
-                            MIGRATE_RELEASE,
-                            str(CHART_DIR),
-                            "--namespace",
-                            MIGRATE_NAMESPACE,
-                            "--values",
-                            str(values_new),
-                            "--wait",
-                            "--timeout",
-                            "10m",
-                        ],
-                        cwd=REPO_ROOT,
-                        stdout=log_handle,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                    )
+                    upgrade_proc = self._start_first_migration_upgrade(values_new, log_handle)
                     self.wait_for(
                         "migration-job-waiting-on-lock",
                         lambda: self._migration_waiting_on_lock(pg_pod),
@@ -2465,84 +2774,14 @@ class Rehearsal:
                         f"({pg_pod}) until the Job fails. NOT a failover; no chart pre-upgrade snapshot exists (FAR-2675). "
                         "Finally restore Postgres and run `helm upgrade` again (fix-forward)."
                     )
-                    kill_count = 0
-                    job_failed_at: float | None = None
-                    helm_exit: int | None = None
-                    deadline = time.monotonic() + 300.0
-                    job_failed = False
-                    while time.monotonic() < deadline:
-                        helm_exit = upgrade_proc.poll()
-                        job_status = self._migration_job_status()
-                        if job_status.get("failed") and not job_failed:
-                            job_failed = True
-                            job_failed_at = round(time.time() - injection_ts, 3)
-                        if job_failed or helm_exit is not None:
-                            break
-                        pod_state = self.get_pod(MIGRATE_NAMESPACE, pg_pod)
-                        if (pod_state.get("status") or {}).get("phase") == "Running":
-                            self.kube(
-                                "inject-postgres-down",
-                                "-n",
-                                MIGRATE_NAMESPACE,
-                                "exec",
-                                pg_pod,
-                                "--",
-                                "kill",
-                                "-QUIT",
-                                "1",
-                                timeout=6,
-                                record=False,
-                                check=False,
-                            )
-                            kill_count += 1
-                        time.sleep(0.4)
-                    if helm_exit is None:
-                        try:
-                            upgrade_proc.wait(timeout=120)
-                        except subprocess.TimeoutExpired:
-                            upgrade_proc.kill()
-                            with contextlib.suppress(subprocess.TimeoutExpired):
-                                upgrade_proc.wait(timeout=10)
-                        helm_exit = upgrade_proc.returncode
+                    job_failed_at, helm_exit, kill_count = self._drive_migration_db_outage(upgrade_proc, pg_pod, injection_ts)
+                    helm_exit = self._settle_first_migration_upgrade(upgrade_proc, helm_exit)
                 failed_at = round(time.time() - injection_ts, 3)
-                self.wait_deployment_ready(MIGRATE_NAMESPACE, "postgres", 1, timeout=240)
-                postgres_pod = self.pod_name(MIGRATE_NAMESPACE, "app=fi-postgres")
-                self.wait_for(
-                    "migrate-postgres-recovered",
-                    lambda: self._psql_ok(MIGRATE_NAMESPACE, postgres_pod),
-                    timeout=240.0,
-                    interval=2.0,
-                    description="migration Postgres to answer SELECT 1 after the injected outage",
-                )
+                postgres_pod = self._restore_migration_postgres_after_outage()
                 db_restored = round(time.time() - injection_ts, 3)
                 current_revision = self._alembic_revision(MIGRATE_NAMESPACE, postgres_pod)
                 partial = self._migration_partial_objects(MIGRATE_NAMESPACE, postgres_pod)
-                old_serving = False
-                old_serving_detail = ""
-                try:
-                    self.wait_deployment_ready(
-                        MIGRATE_NAMESPACE,
-                        f"{MIGRATE_RELEASE}-{APP_NAME}-backend",
-                        2,
-                        timeout=300,
-                    )
-                    old_port = migrate_forward.ensure()
-                    self.wait_api_ready(port=old_port, timeout=300)
-                    old_token = self.login(port=old_port)
-                    seeded_pipeline = (
-                        self.api_request(
-                            "migrate-old-pipeline-after-db",
-                            "GET",
-                            f"/api/v1/pipelines/{old_pipeline_id}",
-                            token=old_token,
-                            port=old_port,
-                        )
-                        or {}
-                    )
-                    old_serving = str(seeded_pipeline.get("id")) == old_pipeline_id
-                    old_serving_detail = f"old release served pipeline {old_pipeline_id}"
-                except RehearsalError as exc:
-                    old_serving_detail = str(exc)
+                old_serving, old_serving_detail = self._observe_old_release_serving(migrate_forward, old_pipeline_id)
                 measurement = self.finish_client("migration-db-failure", client, wait_timeout=90.0)
                 stats, timings = self._collect_requests(
                     name,
@@ -2553,113 +2792,49 @@ class Rehearsal:
                 fix_forward_started = time.monotonic()
                 with contextlib.suppress(ProcessLookupError, OSError):
                     lock_proc.terminate()
-                upgrade2 = self.cmd(
-                    "helm-upgrade-fix-forward",
-                    [
-                        "helm",
-                        "--kube-context",
-                        self.context,
-                        "upgrade",
-                        MIGRATE_RELEASE,
-                        str(CHART_DIR),
-                        "--namespace",
-                        MIGRATE_NAMESPACE,
-                        "--values",
-                        str(values_new),
-                        "--wait",
-                        "--timeout",
-                        "15m",
-                    ],
-                    timeout=960,
-                    check=False,
-                )
+                upgrade2 = self._helm_fix_forward_upgrade(values_new)
                 fix_forward_seconds = round(time.monotonic() - fix_forward_started, 3)
                 fix_forward_ok = upgrade2.returncode == 0
-                final_revision = current_revision
-                final_partial = partial
-                if fix_forward_ok:
-                    final_revision = self._alembic_revision(MIGRATE_NAMESPACE, postgres_pod)
-                    final_partial = self._migration_partial_objects(MIGRATE_NAMESPACE, postgres_pod)
-                migrate_forward.stop()
-                new_forward = PortForward(self.context, MIGRATE_NAMESPACE, pg_service)
-                self.port_forwards.append(new_forward)
-                new_port = new_forward.start()
-                seeded_ok = False
-                try:
-                    self.wait_api_ready(port=new_port, timeout=300)
-                    new_token = self.login(port=new_port)
-                    new_pipeline = (
-                        self.api_request(
-                            "migrate-pipeline-after-forward",
-                            "GET",
-                            f"/api/v1/pipelines/{old_pipeline_id}",
-                            token=new_token,
-                            port=new_port,
-                        )
-                        or {}
-                    )
-                    probe_value = self.psql(MIGRATE_NAMESPACE, postgres_pod, "SELECT v FROM fi_migrate_probe WHERE k='probe'")
-                    seeded_ok = str(new_pipeline.get("id")) == old_pipeline_id and probe_value == "survives-migration"
-                except RehearsalError as exc:
-                    self.evidence.write_text("migration-post-forward-error.txt", str(exc))
-                new_deployment = self.api_request("migrate-new-deployment", "GET", "/api/v1/deployment", port=new_port) if fix_forward_ok else {}
-                chart_sets_snapshot = self._chart_sets_snapshot_dir(values_new)
-                chart_snapshot_absent = not chart_sets_snapshot
+                final_revision, final_partial, seeded_ok, new_deployment, chart_sets_snapshot = self._verify_migration_fix_forward(
+                    fix_forward_ok=fix_forward_ok,
+                    postgres_pod=postgres_pod,
+                    old_pipeline_id=old_pipeline_id,
+                    pg_service=pg_service,
+                    migrate_forward=migrate_forward,
+                    values_new=values_new,
+                    current_revision=current_revision,
+                    partial=partial,
+                )
                 timings["steady_healthy_seconds"] = round(db_restored + fix_forward_seconds, 3)
-                work = {
-                    "lost_committed": 0 if seeded_ok else 1,
-                    "duplicated_completed": 0,
-                    "stranded": 0,
-                    "seeded_pipeline": seeded_ok,
-                    "schema_revision_before": revision_k,
-                    "schema_revision_after_failure": current_revision,
-                    "schema_revision_after_fix_forward": final_revision,
-                }
-                facts = {
-                    "work": {key: work[key] for key in ("lost_committed", "duplicated_completed", "stranded")},
-                    "requests": stats,
-                    "schema_revision_stable_at_k": current_revision == revision_k,
-                    "partial_objects_absent": not partial,
-                    "old_release_serving_during_failure": old_serving,
-                    "fix_forward_succeeded": fix_forward_ok and final_revision != revision_k,
-                    "seeded_state_intact": seeded_ok,
-                    "chart_snapshot_absent": chart_snapshot_absent,
-                }
-                verdict = evaluate_case("migration-db-failure", facts)
-                return CaseResult(
-                    case_id=name,
-                    title=CASE_TITLES[name],
-                    injection=injection,
-                    facts=facts,
-                    verdict=verdict,
-                    elapsed_seconds=time.monotonic() - started,
-                    rto_seconds=timings.get("first_success_after_last_failure_seconds", timings.get("first_success_seconds")),
-                    rpo=(f"0 committed rows lost; schema stayed at K={revision_k} during the failed migration; no chart-owned snapshot (FAR-2675), so data recovery relies on an out-of-band pg_dump"),
-                    required_infrastructure=REQUIRED_INFRASTRUCTURE[name],
-                    errors=stats,
-                    work=work,
-                    timings=timings,
-                    extra={
+                return self._migration_case_result(
+                    {
+                        "name": name,
+                        "started": started,
+                        "injection": injection,
+                        "injection_ts": injection_ts,
                         "revision_k": revision_k,
-                        "revision_after_failure": current_revision,
-                        "partial_objects_after_failure": partial,
-                        "revision_after_fix_forward": final_revision,
-                        "partial_objects_after_fix_forward": final_partial,
-                        "old_release_version": old_version.get("version"),
-                        "old_release_serving_after_db_restore": old_serving,
-                        "old_release_serving_detail": old_serving_detail,
-                        "migration_job_failed_at_seconds": job_failed_at if job_failed_at is not None else failed_at,
-                        "helm_first_upgrade_exit": helm_exit,
-                        "helm_first_upgrade_log_tail": self.redact(_tail(upgrade_log.read_text(encoding="utf-8") if upgrade_log.exists() else "")),
-                        "postgres_kill_count": kill_count,
-                        "db_restored_seconds": db_restored,
+                        "current_revision": current_revision,
+                        "final_revision": final_revision,
+                        "final_partial": final_partial,
+                        "partial": partial,
+                        "seeded_ok": seeded_ok,
+                        "stats": stats,
+                        "timings": timings,
+                        "fix_forward_ok": fix_forward_ok,
                         "fix_forward_seconds": fix_forward_seconds,
-                        "fix_forward_exit": upgrade2.returncode,
-                        "fix_forward_stderr_tail": self.redact(_tail(upgrade2.stderr or "")),
-                        "new_release_version": (new_deployment or {}).get("version") if isinstance(new_deployment, dict) else None,
-                        "chart_sets_snapshot_dir": chart_sets_snapshot,
-                        "injection_epoch": injection_ts,
-                    },
+                        "upgrade2": upgrade2,
+                        "new_deployment": new_deployment,
+                        "chart_sets_snapshot": chart_sets_snapshot,
+                        "old_serving": old_serving,
+                        "old_serving_detail": old_serving_detail,
+                        "old_version": old_version,
+                        "job_failed_at": job_failed_at,
+                        "failed_at": failed_at,
+                        "helm_exit": helm_exit,
+                        "upgrade_log": upgrade_log,
+                        "kill_count": kill_count,
+                        "db_restored": db_restored,
+                    }
                 )
             finally:
                 lock_proc.terminate()

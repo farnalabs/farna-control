@@ -357,6 +357,118 @@ def _boolean_defect(facts: dict[str, Any], key: str, message: str) -> list[str]:
     return [] if _require(facts, key) is True else [message]
 
 
+def _backend_pod_kill_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[str]]:
+    defects: list[str] = []
+    defects += _boolean_defect(facts, "recovered_within_window", "backend replicas did not recover within the observation window")
+    defects += _boolean_defect(facts, "pdb_present", "the backend PodDisruptionBudget was not rendered at two replicas")
+    defects += _boolean_defect(facts, "pdb_permits_disruption", "the backend PDB did not permit a disruption (disruptionsAllowed < 1)")
+    defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the pod kill")
+    requests = _require(facts, "requests")
+    if int(_require(requests, "http_5xx")) > 0:
+        defects.append(f"service returned {requests['http_5xx']} HTTP 5xx response(s) after the pod kill")
+    notes = ["connection resets on the killed pod's in-flight request are data-plane symptoms, not lost committed work"]
+    return True, defects, notes
+
+
+def _worker_graceful_stop_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[str]]:
+    defects: list[str] = []
+    defects += _boolean_defect(facts, "handback_observed", "the draining worker did not hand the in-flight run back")
+    defects += _boolean_defect(facts, "recovered_within_window", "the run did not complete within the observation window after the graceful stop")
+    defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the graceful worker stop")
+    handback_seconds = _require(facts, "handback_seconds")
+    if handback_seconds is None or float(handback_seconds) > 180.0:
+        defects.append(f"handback took {handback_seconds!r}s, beyond the 180s graceful stop window")
+    if str(_require(facts, "run_final_status")) != "complete":
+        defects.append(f"run ended {facts['run_final_status']!r}, not complete, after the safe requeue")
+    if int(_require(facts, "interrupted_executions")) < 1:
+        raise ValueError("graceful worker stop observed no in-flight node execution")
+    if int(_require(facts, "completed_executions")) != 1:
+        defects.append(f"the interrupted node completed {facts['completed_executions']} time(s), expected exactly 1")
+    return True, defects, []
+
+
+def _worker_hard_kill_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[str]]:
+    notes = ["SIGKILL bypasses the graceful handback contract; the documented backstop is the stale-heartbeat sweep"]
+    defects: list[str] = []
+    defects += _boolean_defect(facts, "recovered_within_window", "the run did not recover within the documented stale-heartbeat backstop window")
+    defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the hard kill")
+    recovery_seconds = _require(facts, "recovery_seconds")
+    recovery_bound = float(_require(facts, "recovery_bound_seconds"))
+    if recovery_seconds is None or float(recovery_seconds) > recovery_bound:
+        defects.append(f"run recovery took {recovery_seconds!r}s, beyond the {recovery_bound:.0f}s documented stale-heartbeat backstop")
+    final_status = str(_require(facts, "run_final_status"))
+    if final_status == "failed":
+        error_code = str(_require(facts, "run_error_code") or "")
+        allowed = {
+            "harness.worker_lost",
+            "worker_lost",
+            "executor_stalled",
+            "harness.stale_heartbeat",
+            "node_deadline_exceeded",
+            "harness.node_deadline_exceeded",
+            "heartbeat_stale",
+            "harness.heartbeat_stale",
+            "no_progress",
+            "run.no_progress",
+        }
+        if error_code not in allowed:
+            defects.append(f"run was terminal-failed with misattributed error code {error_code!r}")
+    elif final_status != "complete":
+        defects.append(f"run ended {final_status!r}, not complete or a truthful worker-lost terminal state")
+    if int(_require(facts, "completed_executions")) > 1:
+        defects.append(f"the node completed {facts['completed_executions']} times after the hard kill (duplicate completed work)")
+    return False, defects, notes
+
+
+def _node_drain_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[str]]:
+    defects: list[str] = []
+    defects += _boolean_defect(facts, "drain_completed", "the node drain did not complete within the bound (PDB or grace blocked it)")
+    defects += _boolean_defect(facts, "pdb_present", "the backend PDB was not rendered at two replicas")
+    defects += _boolean_defect(facts, "pdb_permits_disruption", "the backend PDB did not permit the drain disruption")
+    defects += _boolean_defect(facts, "workloads_recovered", "workloads did not return to a steady ready state after the drain")
+    defects += _boolean_defect(facts, "node_uncordoned", "the drained node was not uncordoned")
+    defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the node drain")
+    requests = _require(facts, "requests")
+    if int(_require(requests, "http_5xx")) > 0:
+        defects.append(f"service returned {requests['http_5xx']} HTTP 5xx response(s) during the graceful node drain")
+    if int(_require(requests, "connection_errors")) > 0:
+        defects.append(f"service request loop saw {requests['connection_errors']} connection error(s) during the graceful node drain")
+    return True, defects, []
+
+
+def _postgres_restart_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[str]]:
+    notes = ["single-instance Postgres restart is NOT a failover; HA RTO/RPO requires customer-operated HA Postgres"]
+    defects: list[str] = []
+    defects += _boolean_defect(facts, "recovered_within_window", "the application did not recover after the Postgres restart")
+    defects += _boolean_defect(facts, "seeded_state_intact", "committed state did not survive the Postgres restart")
+    if bool(_require(facts, "failover_exercised")):
+        raise ValueError("postgres-restart must not claim a failover was exercised on a single instance")
+    return False, defects, notes
+
+
+def _redis_restart_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[str]]:
+    notes = ["single-instance volatile Redis restart is NOT a failover; committed run state is Postgres-owned and survives"]
+    defects: list[str] = []
+    defects += _boolean_defect(facts, "recovered_within_window", "the application did not recover after the Redis restart")
+    defects += _boolean_defect(facts, "seeded_state_intact", "committed state did not survive the Redis restart")
+    defects += _boolean_defect(facts, "post_recovery_run_completed_once", "a run triggered after Redis recovery did not complete exactly once")
+    if bool(_require(facts, "failover_exercised")):
+        raise ValueError("redis-restart must not claim a failover was exercised on a single instance")
+    return False, defects, notes
+
+
+def _migration_db_failure_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[str]]:
+    notes = ["Helm takes no pre-upgrade database snapshot (FAR-2675); only fix-forward or an operator's out-of-band dump recovers data"]
+    defects: list[str] = []
+    defects += _boolean_defect(facts, "schema_revision_stable_at_k", "the database schema did not remain at revision K during the failed migration")
+    defects += _boolean_defect(facts, "partial_objects_absent", "partial migration objects were visible after the database failure")
+    defects += _boolean_defect(facts, "old_release_serving_during_failure", "the previous release did not serve once the database was restored before fix-forward")
+    defects += _boolean_defect(facts, "fix_forward_succeeded", "a second helm upgrade did not apply the migration chain from K")
+    defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the failed migration and fix-forward")
+    defects += _boolean_defect(facts, "chart_snapshot_absent", "the chart unexpectedly took a snapshot (FAR-2675 state changed; update this rehearsal)")
+    return True, defects, notes
+
+
 def evaluate_case(case_id: str, facts: dict[str, Any]) -> CaseVerdict:
     """Evaluate one case's observed facts against the documented boundary.
 
@@ -370,101 +482,21 @@ def evaluate_case(case_id: str, facts: dict[str, Any]) -> CaseVerdict:
     inside = True
 
     if case_id == "backend-pod-kill":
-        defects += _boolean_defect(facts, "recovered_within_window", "backend replicas did not recover within the observation window")
-        defects += _boolean_defect(facts, "pdb_present", "the backend PodDisruptionBudget was not rendered at two replicas")
-        defects += _boolean_defect(facts, "pdb_permits_disruption", "the backend PDB did not permit a disruption (disruptionsAllowed < 1)")
-        defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the pod kill")
-        requests = _require(facts, "requests")
-        if int(_require(requests, "http_5xx")) > 0:
-            defects.append(f"service returned {requests['http_5xx']} HTTP 5xx response(s) after the pod kill")
-        notes.append("connection resets on the killed pod's in-flight request are data-plane symptoms, not lost committed work")
-
+        inside, case_defects, case_notes = _backend_pod_kill_findings(facts)
     elif case_id == "worker-graceful-stop":
-        inside = True
-        defects += _boolean_defect(facts, "handback_observed", "the draining worker did not hand the in-flight run back")
-        defects += _boolean_defect(facts, "recovered_within_window", "the run did not complete within the observation window after the graceful stop")
-        defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the graceful worker stop")
-        handback_seconds = _require(facts, "handback_seconds")
-        if handback_seconds is None or float(handback_seconds) > 180.0:
-            defects.append(f"handback took {handback_seconds!r}s, beyond the 180s graceful stop window")
-        if str(_require(facts, "run_final_status")) != "complete":
-            defects.append(f"run ended {facts['run_final_status']!r}, not complete, after the safe requeue")
-        if int(_require(facts, "interrupted_executions")) < 1:
-            raise ValueError("graceful worker stop observed no in-flight node execution")
-        if int(_require(facts, "completed_executions")) != 1:
-            defects.append(f"the interrupted node completed {facts['completed_executions']} time(s), expected exactly 1")
-
+        inside, case_defects, case_notes = _worker_graceful_stop_findings(facts)
     elif case_id == "worker-hard-kill":
-        inside = False
-        notes.append("SIGKILL bypasses the graceful handback contract; the documented backstop is the stale-heartbeat sweep")
-        defects += _boolean_defect(facts, "recovered_within_window", "the run did not recover within the documented stale-heartbeat backstop window")
-        defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the hard kill")
-        recovery_seconds = _require(facts, "recovery_seconds")
-        recovery_bound = float(_require(facts, "recovery_bound_seconds"))
-        if recovery_seconds is None or float(recovery_seconds) > recovery_bound:
-            defects.append(f"run recovery took {recovery_seconds!r}s, beyond the {recovery_bound:.0f}s documented stale-heartbeat backstop")
-        final_status = str(_require(facts, "run_final_status"))
-        if final_status == "failed":
-            error_code = str(_require(facts, "run_error_code") or "")
-            allowed = {
-                "harness.worker_lost",
-                "worker_lost",
-                "executor_stalled",
-                "harness.stale_heartbeat",
-                "node_deadline_exceeded",
-                "harness.node_deadline_exceeded",
-                "heartbeat_stale",
-                "harness.heartbeat_stale",
-                "no_progress",
-                "run.no_progress",
-            }
-            if error_code not in allowed:
-                defects.append(f"run was terminal-failed with misattributed error code {error_code!r}")
-        elif final_status != "complete":
-            defects.append(f"run ended {final_status!r}, not complete or a truthful worker-lost terminal state")
-        if int(_require(facts, "completed_executions")) > 1:
-            defects.append(f"the node completed {facts['completed_executions']} times after the hard kill (duplicate completed work)")
-
+        inside, case_defects, case_notes = _worker_hard_kill_findings(facts)
     elif case_id == "node-drain":
-        inside = True
-        defects += _boolean_defect(facts, "drain_completed", "the node drain did not complete within the bound (PDB or grace blocked it)")
-        defects += _boolean_defect(facts, "pdb_present", "the backend PDB was not rendered at two replicas")
-        defects += _boolean_defect(facts, "pdb_permits_disruption", "the backend PDB did not permit the drain disruption")
-        defects += _boolean_defect(facts, "workloads_recovered", "workloads did not return to a steady ready state after the drain")
-        defects += _boolean_defect(facts, "node_uncordoned", "the drained node was not uncordoned")
-        defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the node drain")
-        requests = _require(facts, "requests")
-        if int(_require(requests, "http_5xx")) > 0:
-            defects.append(f"service returned {requests['http_5xx']} HTTP 5xx response(s) during the graceful node drain")
-        if int(_require(requests, "connection_errors")) > 0:
-            defects.append(f"service request loop saw {requests['connection_errors']} connection error(s) during the graceful node drain")
-
+        inside, case_defects, case_notes = _node_drain_findings(facts)
     elif case_id == "postgres-restart":
-        inside = False
-        notes.append("single-instance Postgres restart is NOT a failover; HA RTO/RPO requires customer-operated HA Postgres")
-        defects += _boolean_defect(facts, "recovered_within_window", "the application did not recover after the Postgres restart")
-        defects += _boolean_defect(facts, "seeded_state_intact", "committed state did not survive the Postgres restart")
-        if bool(_require(facts, "failover_exercised")):
-            raise ValueError("postgres-restart must not claim a failover was exercised on a single instance")
-
+        inside, case_defects, case_notes = _postgres_restart_findings(facts)
     elif case_id == "redis-restart":
-        inside = False
-        notes.append("single-instance volatile Redis restart is NOT a failover; committed run state is Postgres-owned and survives")
-        defects += _boolean_defect(facts, "recovered_within_window", "the application did not recover after the Redis restart")
-        defects += _boolean_defect(facts, "seeded_state_intact", "committed state did not survive the Redis restart")
-        defects += _boolean_defect(facts, "post_recovery_run_completed_once", "a run triggered after Redis recovery did not complete exactly once")
-        if bool(_require(facts, "failover_exercised")):
-            raise ValueError("redis-restart must not claim a failover was exercised on a single instance")
-
-    elif case_id == "migration-db-failure":
-        inside = True
-        notes.append("Helm takes no pre-upgrade database snapshot (FAR-2675); only fix-forward or an operator's out-of-band dump recovers data")
-        defects += _boolean_defect(facts, "schema_revision_stable_at_k", "the database schema did not remain at revision K during the failed migration")
-        defects += _boolean_defect(facts, "partial_objects_absent", "partial migration objects were visible after the database failure")
-        defects += _boolean_defect(facts, "old_release_serving_during_failure", "the previous release did not serve once the database was restored before fix-forward")
-        defects += _boolean_defect(facts, "fix_forward_succeeded", "a second helm upgrade did not apply the migration chain from K")
-        defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the failed migration and fix-forward")
-        defects += _boolean_defect(facts, "chart_snapshot_absent", "the chart unexpectedly took a snapshot (FAR-2675 state changed; update this rehearsal)")
+        inside, case_defects, case_notes = _redis_restart_findings(facts)
+    else:
+        inside, case_defects, case_notes = _migration_db_failure_findings(facts)
+    defects += case_defects
+    notes += case_notes
 
     if defects:
         verdict = VERDICT_DEFECT
@@ -554,67 +586,79 @@ def render_matrix_table(cases: list[CaseResult]) -> str:
     return "\n".join(lines)
 
 
+def _matrix_case_result(case: dict[str, Any]) -> CaseResult:
+    return CaseResult(
+        case_id=case["case_id"],
+        title=case["title"],
+        injection=case["injection"],
+        facts={},
+        verdict=CaseVerdict(
+            verdict=case["verdict"],
+            inside_contract=bool(case.get("inside_contract")),
+            defects=list(case.get("defects") or []),
+        ),
+        rto_seconds=case.get("rto_seconds"),
+        rpo=str(case.get("rpo") or ""),
+        errors=dict(case.get("errors") or {}),
+        work=dict(case.get("work") or {}),
+        timings=dict(case.get("timings") or {}),
+    )
+
+
+def _case_detail_lines(case: dict[str, Any]) -> list[str]:
+    lines = [
+        "-" * 64,
+        f"CASE {case['case_id']}: {case['title']}",
+        f"verdict: {case['verdict']} (inside_contract={case.get('inside_contract')}, finding={case.get('is_finding')})",
+        f"reason: {case.get('reason')}",
+    ]
+    lines.extend(f"note: {note}" for note in case.get("notes") or [])
+    lines.extend(
+        [
+            f"injection: {case.get('injection')}",
+            f"required_infrastructure: {case.get('required_infrastructure')}",
+            f"rto_seconds: {case.get('rto_seconds')}",
+            f"rpo: {case.get('rpo')}",
+            f"elapsed_seconds: {case.get('elapsed_seconds')}",
+            "errors: " + json.dumps(case.get("errors") or {}, sort_keys=True),
+            "work: " + json.dumps(case.get("work") or {}, sort_keys=True),
+            "timings: " + json.dumps(case.get("timings") or {}, sort_keys=True),
+        ]
+    )
+    if case.get("extra"):
+        lines.append("detail: " + json.dumps(case["extra"], sort_keys=True))
+    if case.get("defects"):
+        lines.append("defects: " + "; ".join(str(defect) for defect in case["defects"]))
+    lines.append("")
+    return lines
+
+
 def render_report(matrix: dict[str, Any]) -> str:
     """Render the human-readable report.txt from the matrix payload."""
     cases = list(matrix.get("cases") or [])
-    lines: list[str] = []
-    lines.append("Failure-injection rehearsal (kind / Helm reference topology)")
-    lines.append("=" * 64)
-    lines.append(f"generated_at: {matrix.get('generated_at')}")
-    lines.append(f"host: {matrix.get('host')}")
-    lines.append(f"cluster: {matrix.get('cluster')} (teardown: {matrix.get('teardown')})")
-    lines.append(f"chart: {matrix.get('chart')}")
-    lines.append(f"release tag/images: {matrix.get('images')}")
-    lines.append(f"namespace: {matrix.get('namespace')}")
-    lines.append(f"completed: {matrix.get('completed')} (exit: {matrix.get('exit_code')})")
-    lines.append(f"total_elapsed_seconds: {matrix.get('total_elapsed_seconds')}")
     findings = [case["case_id"] for case in cases if case.get("is_finding")]
-    lines.append(f"findings (outside contract or defect): {', '.join(findings) if findings else 'none'}")
-    lines.append("")
-    lines.append("Contract boundary")
-    lines.append("-----------------")
-    lines.append(str(matrix.get("contract_boundary", CONTRACT_BOUNDARY)).rstrip())
-    lines.append("")
-    matrix_lines = [
-        CaseResult(
-            case_id=case["case_id"],
-            title=case["title"],
-            injection=case["injection"],
-            facts={},
-            verdict=CaseVerdict(
-                verdict=case["verdict"],
-                inside_contract=bool(case.get("inside_contract")),
-                defects=list(case.get("defects") or []),
-            ),
-            rto_seconds=case.get("rto_seconds"),
-            rpo=str(case.get("rpo") or ""),
-            errors=dict(case.get("errors") or {}),
-            work=dict(case.get("work") or {}),
-            timings=dict(case.get("timings") or {}),
-        )
-        for case in cases
+    lines: list[str] = [
+        "Failure-injection rehearsal (kind / Helm reference topology)",
+        "=" * 64,
+        f"generated_at: {matrix.get('generated_at')}",
+        f"host: {matrix.get('host')}",
+        f"cluster: {matrix.get('cluster')} (teardown: {matrix.get('teardown')})",
+        f"chart: {matrix.get('chart')}",
+        f"release tag/images: {matrix.get('images')}",
+        f"namespace: {matrix.get('namespace')}",
+        f"completed: {matrix.get('completed')} (exit: {matrix.get('exit_code')})",
+        f"total_elapsed_seconds: {matrix.get('total_elapsed_seconds')}",
+        f"findings (outside contract or defect): {', '.join(findings) if findings else 'none'}",
+        "",
+        "Contract boundary",
+        "-----------------",
+        str(matrix.get("contract_boundary", CONTRACT_BOUNDARY)).rstrip(),
+        "",
+        render_matrix_table([_matrix_case_result(case) for case in cases]),
+        "",
     ]
-    lines.append(render_matrix_table(matrix_lines))
-    lines.append("")
     for case in cases:
-        lines.append("-" * 64)
-        lines.append(f"CASE {case['case_id']}: {case['title']}")
-        lines.append(f"verdict: {case['verdict']} (inside_contract={case.get('inside_contract')}, finding={case.get('is_finding')})")
-        lines.append(f"reason: {case.get('reason')}")
-        lines.extend(f"note: {note}" for note in case.get("notes") or [])
-        lines.append(f"injection: {case.get('injection')}")
-        lines.append(f"required_infrastructure: {case.get('required_infrastructure')}")
-        lines.append(f"rto_seconds: {case.get('rto_seconds')}")
-        lines.append(f"rpo: {case.get('rpo')}")
-        lines.append(f"elapsed_seconds: {case.get('elapsed_seconds')}")
-        lines.append("errors: " + json.dumps(case.get("errors") or {}, sort_keys=True))
-        lines.append("work: " + json.dumps(case.get("work") or {}, sort_keys=True))
-        lines.append("timings: " + json.dumps(case.get("timings") or {}, sort_keys=True))
-        if case.get("extra"):
-            lines.append("detail: " + json.dumps(case["extra"], sort_keys=True))
-        if case.get("defects"):
-            lines.append("defects: " + "; ".join(str(defect) for defect in case["defects"]))
-        lines.append("")
+        lines.extend(_case_detail_lines(case))
     lines.append(f"elapsed phases: {json.dumps(matrix.get('phases') or [], sort_keys=True)}")
     if matrix.get("step_error"):
         lines.append(f"step_error: {matrix['step_error']}")
