@@ -38,6 +38,7 @@ batch_pr = _load("batch_pr.py")
 batch_promotion = _load("batch_promotion.py")
 batch_reconcile = _load("batch_reconcile.py")
 batch_repair_review = _load("batch_repair_review.py")
+batch_repair_publication = _load("batch_repair_publication.py")
 batch_isolation = _load("batch_isolation.py")
 
 REPO = "owner/name"
@@ -852,7 +853,7 @@ def _repaired_excluded_state() -> dict[str, Any]:
         repaired_head=REPAIRED,
         patch_sha256="f" * 64,
         files=["backend/src/farna/example.py"],
-        published_by="modulo-merge-bot",
+        published_by=batch_repair_publication.TRUSTED_PUBLISHER,
         applied_at="2026-12-19T12:00:00Z",
     )
     return state
