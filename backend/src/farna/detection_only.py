@@ -136,6 +136,9 @@ _REJECTION_WORDS: Final[frozenset[str]] = frozenset({"reject", "rejects", "rejec
 #: Auxiliaries marking a passive rejection ("is rejected"), not an action claim.
 _PASSIVE_AUXILIARIES: Final[frozenset[str]] = frozenset({"is", "are", "was", "were", "be", "been", "being", "get", "gets", "got"})
 
+#: Coordinates/punctuation that end the subject phrase of a passive rejection.
+_PASSIVE_SUBJECT_BREAK_PATTERN: Final[re.Pattern[str]] = re.compile(r"[;,:]|\b(?:and|but|yet|however)\b", re.IGNORECASE)
+
 #: Data objects a rejection acts on; rejecting a row or a claim is contract
 #: bookkeeping, not a prevention claim about an action or leak.
 _META_REJECTION_TARGET_PATTERN: Final[re.Pattern[str]] = re.compile(
@@ -143,6 +146,34 @@ _META_REJECTION_TARGET_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:rows?|records?|claims?|labels?|fields?|values?|payloads?|requests?|"
     r"provenance(?:\s+class)?|class(?:es)?|contracts?|inputs?|data)\b",
     re.IGNORECASE,
+)
+_META_REJECTION_TARGET_TOKENS: Final[frozenset[str]] = frozenset(
+    {
+        "row",
+        "rows",
+        "record",
+        "records",
+        "claim",
+        "claims",
+        "label",
+        "labels",
+        "field",
+        "fields",
+        "value",
+        "values",
+        "payload",
+        "payloads",
+        "request",
+        "requests",
+        "provenance",
+        "class",
+        "classes",
+        "contract",
+        "contracts",
+        "input",
+        "inputs",
+        "data",
+    }
 )
 
 _CLAUSE_BREAK: Final[re.Pattern[str]] = re.compile(r"[.!?;:\n]+")
@@ -197,7 +228,10 @@ def _is_meta_rejection(clause: str, match: re.Match[str], pattern: re.Pattern[st
     if _META_REJECTION_TARGET_PATTERN.match(clause[match.end() :]):
         return True
     before = _TOKEN_PATTERN.findall(clause[: match.start()].lower())
-    return any(token in _PASSIVE_AUXILIARIES for token in before[-3:])
+    if not any(token in _PASSIVE_AUXILIARIES for token in before[-3:]):
+        return False
+    subject = _PASSIVE_SUBJECT_BREAK_PATTERN.split(clause[: match.start()])[-1]
+    return any(token in _META_REJECTION_TARGET_TOKENS for token in _TOKEN_PATTERN.findall(subject.lower()))
 
 
 def find_prevention_claims(text: str) -> tuple[str, ...]:

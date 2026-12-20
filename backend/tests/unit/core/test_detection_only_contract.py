@@ -189,6 +189,9 @@ def test_negated_disclaimers_are_accepted(summary: str) -> None:
         "ensures secret commits are never applied",
         "make secret leaks impossible",
         "The hook rejects malicious commits",
+        "Secret commits are rejected by the hook",
+        "Credential leaks are refused before commit",
+        "Malicious commits are rejected by the projected rules",
     ],
     ids=[
         "prevents-secret-commits",
@@ -206,6 +209,9 @@ def test_negated_disclaimers_are_accepted(summary: str) -> None:
         "ensures-never-applied",
         "make-impossible",
         "rejects-malicious",
+        "passive-rejected-by-hook",
+        "passive-refused-before-commit",
+        "passive-rejected-by-projected-rules",
     ],
 )
 def test_find_prevention_claims_flags_affirmative_claims(text: str) -> None:
@@ -226,6 +232,8 @@ def test_find_prevention_claims_flags_affirmative_claims(text: str) -> None:
         "The database rejects a row outside that contract.",
         "A prevention claim attached to a hook or projected rule is rejected before recording.",
         "The copy-prevention-claim check fails when interface copy attaches a prevention claim.",
+        "The row outside that contract is rejected by the database.",
+        "An invalid provenance class is rejected by the constraint.",
     ],
     ids=[
         "detection-only-disclaimer",
@@ -238,6 +246,8 @@ def test_find_prevention_claims_flags_affirmative_claims(text: str) -> None:
         "database-rejects-row",
         "prevention-claim-rejected",
         "copy-prevention-claim-check",
+        "passive-row-rejected",
+        "passive-provenance-class-rejected",
     ],
 )
 def test_find_prevention_claims_ignores_negated_statements(text: str) -> None:
