@@ -137,6 +137,7 @@ ns_cleanup_workdir() {
   resolved="$(cd -- "${workdir}" 2>/dev/null && pwd)" || return 0
   case "${resolved}" in
     ""|"/") return 0 ;;
+    *) ;;
   esac
   ( cd / && rm -rf -- "${resolved}" ) 2>/dev/null || true
 }
