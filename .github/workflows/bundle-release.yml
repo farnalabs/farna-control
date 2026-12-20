@@ -1340,6 +1340,7 @@ jobs:
           mkdir -p "$smoke_root/bundle" "$smoke_root/scripts/linux"
           cp -a smoke-bundle/. "$smoke_root/bundle/"
           cp scripts/native-stack-assertions.sh "$smoke_root/scripts/"
+          cp scripts/install.sh "$smoke_root/scripts/"
           cp scripts/linux/native-firstrun-smoke.sh "$smoke_root/scripts/linux/"
           chown -R fc-smoke "$smoke_root"
           # A cwd the smoke user may enter but neither read nor write: the

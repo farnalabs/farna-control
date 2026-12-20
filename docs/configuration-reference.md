@@ -468,34 +468,76 @@ Controls runner-slot reservation for sandbox-agent dispatches (FAR-594 D8).
 
 **Observed runner concurrency on a native Linux install (FAR-3494).** The native
 install runs one `saq-runs` worker set in one process, with the org cap and the
-local runner limit both applying inside it:
+local runner limit both applying inside it. The proof separates deterministic
+assertions (from the product's own database/engine records) from sampled
+observations:
 
-- **Org cap 2, two local MXC profiles, four concurrent `sandbox_agent` nodes:**
-  the live dispatch-marker population peaked at 2 and never exceeded 2, at most
-  2 real bundled MXC executor processes overlapped, all four runs completed once
-  each in their own workspace, both profiles were used, the two over-cap claims
-  were demoted to `pending` with `error_code='org_capacity_limited'` and
-  re-claimed once capacity freed (the shipped `dispatcher_reconcile` sweep
-  re-dispatched them once the finished job record expired), and no dispatch
-  marker leaked after terminal or after the reconciliation sweep.
-- **Org cap absent (explicit `null`, flag off):** the org gate is OFF - all four
-  runs held live dispatch markers at once (peak 4). Real execution is still
-  bounded by the local provider's process-wide semaphore:
-  `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2) shared by every local
-  provider instance on the event loop, so at most 2 MXC executions overlapped.
+- **Org cap 2, two local MXC profiles, four concurrently triggered `sandbox_agent`
+  nodes:** all four triggers are released from one barrier so they contend in the
+  same admission window.
+  - *Sampled (0.2s DB poll, 0.2s `/proc` poll):* the live dispatch-marker
+    population reached 2 and was never sampled above 2; at most 2 real bundled
+    MXC executor processes (`<install_root>/mxc/lxc-exec`) were observed
+    overlapping. These are samples, not a zero-tolerance claim.
+  - *Asserted from product records (deterministic):* exactly two of the four runs
+    (cap 2 with four runs) were observed `pending` with
+    `error_code='org_capacity_limited'` (the claim-time admission demotion);
+    each parked run had `claim_count=2` and each directly admitted run
+    `claim_count=1` (the parked runs were re-claimed); every run recorded exactly
+    one execution-attempt row, the completed one, so the denied claim opened no
+    execution attempt (no run started while the cap was full); all four runs
+    completed once each in their own workspace, both profiles were used, and no
+    dispatch marker survived the terminal transition.
+  - *Marker sweep:* a deliberately-seeded stale terminal dispatch marker was
+    cleared within 180s on the installed app without operator action. The
+    installed `saq-system` worker's 60s `dispatcher_reconcile` cron is the only
+    clear path for a stale terminal marker; the test asserts the clearance, not
+    the cron invocation itself.
+  - *Recovery attribution:* the capacity-parked runs completed after roughly
+    300s. The shipped `dispatcher_reconcile` cron owns re-dispatch, and its
+    per-row `q.job()` gate skips a run while the denied attempt's finished SAQ
+    job record still exists (`SAQ_RUN_TTL=300s`, finish-origin), so the
+    ~300s wait matches that TTL plus the 60s tick. The test asserts the parked
+    and re-claimed records and the completed end state; it does not observe the
+    cron invocation.
+- **Org cap absent (explicit `null`, flag off):** the org gate is OFF - the
+  sampled live dispatch-marker population reached 4, no capacity denial or park
+  was recorded, and no run recorded a `capacity.org` reset. Real execution was
+  observed bounded by the local provider's semaphore at
+  `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2; sampled `/proc` peak of 2).
+  The semaphore contract itself (shared per event loop and configured limit,
+  abort-aware queue wait, no slot leak) is pinned deterministically by the
+  local-provider unit tests.
 - **Docker runner on the native install:** the launcher discovered the local
-  Docker engine at boot and set `FARNA_CONTROL_DOCKER_HOST`; the seeded Bundled
-  Runner (Docker) profile dispatched a `sandbox_agent` node (container create,
-  start and in-container exec recorded by the engine, container torn down after
-  the run). One local MXC node and one Docker node ran concurrently under the
-  same org cap 2, and under cap 1 the mixed pair serialised - the shared cap
-  counts both `local` and `runner_docker` dispatches.
-- **Reconciler sweep:** the installed `saq-system` worker's 60-second
-  `dispatcher_reconcile` cron cleared a seeded stale terminal dispatch marker on
-  the native install without an operator action.
+  Docker engine at boot and set `FARNA_CONTROL_DOCKER_HOST`; Runners status
+  reported `engine_configured`, `local_runner_proven` and
+  `execution_path='local_sandboxed'`, and the seeded Bundled Runner (Docker)
+  profile dispatched a `sandbox_agent` node through the runtime hub (with
+  `DOCKER_HOST`/`FARNA_CONTROL_DOCKER_HOST` scrubbed from the environment,
+  proving the launcher-established endpoint reached the hub). The engine event
+  stream recorded create, start and in-container exec, the node output proved
+  the in-container command ran, and the container was gone after teardown. One
+  local MXC node and one Docker node ran under the same org cap 2, and under
+  cap 1 the mixed pair serialised - the shared cap counts both `local` and
+  `runner_docker` dispatches. The launcher log line is the only direct signal
+  naming the discovery step (no structured status field distinguishes
+  launcher-established from socket-discovered), so it is asserted too.
+- **Atomic dispatch gate (provider-agnostic):** the matrix's cap-2 contention is
+  enforced at claim-time admission parking; the atomic
+  `acquire_runner_dispatch_slot` gate is asserted separately by
+  `backend/tests/integration/test_runner_capacity_gate.py::test_gate_denies_over_cap_dispatch_for_local_provider`
+  (an explicit cap of 1 denies an over-cap `local` dispatch with the retryable
+  denial and commits no marker; once a slot frees the dispatch acquires).
 
 The proof runs in `.github/workflows/native-runner-matrix.yml` against a bundle
-built from the current ref.
+built from the protected ref. It runs **post-merge only**: on push to `main`
+touching the workflow, proof scripts/tests or product inputs the matrix
+exercises; on the weekly schedule; and on manual `workflow_dispatch` on `main`.
+It never runs on `pull_request`, and the `bundle` job that receives the signing
+secret is gated to `refs/heads/main`. The smoke installs through the trusted
+checked-out `scripts/install.sh --from-file` (never an installer extracted from
+the tarball), so the signed manifest is verified against the repo's trusted
+key.
 
 ---
 
@@ -572,7 +614,7 @@ Rate limiting uses Redis sliding window (ZADD + ZREMRANGEBYSCORE). Falls back to
 | `FARNA_CONTROL_KUBERNETES_ENABLED` | For Kubernetes | – | Registers the `kubernetes`/`k8s` runtime provider when set to any value except an explicit negative (`0`, `false`, `no`, `off`); unset/falsy leaves it unregistered. In-cluster auth is used when `KUBERNETES_SERVICE_HOST` is set, otherwise the standard kubeconfig chain (`KUBECONFIG` / default path). |
 | `FARNA_CONTROL_KUBERNETES_NAMESPACE` | No | `modulo` | Namespace the provider creates workspace pods in. |
 | `FARNA_CONTROL_KUBERNETES_SERVICE_ACCOUNT` | No | `default` | ServiceAccount the workspace pods run under. |
-| `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` | No | `2` | Max concurrent local sandbox executions (LocalRuntimeProvider). The bound is a process-wide `asyncio.Semaphore` on the event loop, shared by every local provider instance that dispatch constructs (each dispatch builds its own provider), so it limits the worker process as a whole - not one dispatch. Every local command runs through the OS sandbox (MXC); there is no unsandboxed fallback. |
+| `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` | No | `2` | Max concurrent local sandbox executions (LocalRuntimeProvider). The bound is an `asyncio.Semaphore` keyed per event loop and configured limit; production workers run one event loop, so it bounds the worker process as a whole across every provider instance dispatch constructs (each dispatch builds its own provider), not one dispatch. A changed limit gets a fresh semaphore for new executions while executions already holding the old one finish under the old bound, so old and new limits can overlap briefly during a change. Queue wait is not counted against the command timeout (the timeout starts when a slot is acquired), and a queued command can be aborted (`ExecProcess.kill()`) promptly without running or consuming a slot. Every local command runs through the OS sandbox (MXC); there is no unsandboxed fallback. |
 | `E2B_SANDBOX_USD_PER_HOUR` | No | `0.13` | Hourly USD rate for an E2B sandbox, used to estimate per-run agent runtime cost from wall-clock time; default reflects the opencode template (2 vCPU / 2 GiB) rate; set to your E2B sandbox rate. |
 | `RUN_API_KEY_DEFAULT_TTL_SECONDS` | No | `900` | Per-run agent runtime API key TTL floor (min 300, max 86400) |
 | `SANDBOX_PROVISIONING_TIMEOUT_SECONDS` | No | `90` | Timeout for sandbox workspace provisioning (min 15, max 600) |

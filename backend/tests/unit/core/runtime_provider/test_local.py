@@ -290,9 +290,14 @@ class TestExec:
         first = asyncio.create_task(provider.exec_command(ref, ["first"]))
         await blocking.started.wait()
         second = asyncio.create_task(provider.exec_command(ref, ["second"]))
-        await asyncio.sleep(0.05)
-        assert not second.done()
+        # Yield event-loop turns until the second task reaches its first
+        # suspension point (the semaphore wait). No wall-clock sleep: if the
+        # semaphore were not shared/bounding, the second task would enter
+        # blocking.run and increment calls during these turns.
+        for _ in range(20):
+            await asyncio.sleep(0)
         assert blocking.calls == 1
+        assert not second.done()
 
         blocking.release.set()
         await asyncio.gather(first, second)
@@ -332,8 +337,20 @@ class TestExec:
         second: asyncio.Task[ExecResult] | None = None
         try:
             await blocking.started.wait()
-            second = asyncio.create_task(second_provider.exec_command(second_ref, ["second"]))
-            await asyncio.sleep(0.05)
+            second_started = asyncio.Event()
+
+            async def _run_second() -> ExecResult:
+                second_started.set()
+                return await second_provider.exec_command(second_ref, ["second"])
+
+            second = asyncio.create_task(_run_second())
+            await asyncio.wait_for(second_started.wait(), timeout=5.0)
+            # Let the second task reach its first suspension point inside
+            # exec_command. If the semaphore were NOT shared, it would acquire
+            # its own instance's semaphore immediately, enter blocking.run and
+            # bump calls to 2 during these event-loop turns.
+            for _ in range(20):
+                await asyncio.sleep(0)
             assert blocking.calls == 1
             assert not second.done()
             blocking.release.set()
@@ -348,6 +365,128 @@ class TestExec:
                         await task
             await first_provider.destroy_workspace(first_ref)
             await second_provider.destroy_workspace(second_ref)
+
+    async def test_queued_exec_abort_returns_promptly_without_running_or_holding_a_slot(self, spec: WorkspaceSpec) -> None:
+        """A command queued behind the process-wide bound is abort-aware.
+
+        With the limit at one and the slot held by a first command, a second
+        streaming command waits for a slot. Killing it must end the wait
+        promptly without running command two, and the slot must not leak: once
+        the first finishes, a third command acquires the freed slot.
+        """
+        import farna.core.runtime_provider.local as local_mod
+
+        class _BlockingSandbox:
+            def __init__(self) -> None:
+                self.first_started = asyncio.Event()
+                self.release_first = asyncio.Event()
+                self.calls: list[list[str]] = []
+
+            async def discover(self) -> object:
+                return None
+
+            async def run(self, policy: object, command: list[str], *, container_id: str) -> ExecResult:
+                self.calls.append(list(command))
+                if len(self.calls) == 1:
+                    self.first_started.set()
+                    await self.release_first.wait()
+                    return ExecResult(exit_code=0, stdout="first", stderr="")
+                return ExecResult(exit_code=0, stdout="later", stderr="")
+
+        sandbox = _BlockingSandbox()
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=sandbox)  # type: ignore[arg-type]
+        ref = await provider.create_workspace(spec)
+        first_process = None
+        queued_process = None
+        third_process = None
+        try:
+            first_process = await provider.exec_command_stream(ref, ["first"], cmd_timeout=30)
+            await sandbox.first_started.wait()
+            queued_process = await provider.exec_command_stream(ref, ["second"], cmd_timeout=30)
+            semaphore = local_mod._process_concurrency_semaphore(1)
+            for _ in range(100):
+                await asyncio.sleep(0)
+                if semaphore._waiters:
+                    break
+            assert semaphore._waiters, "the second command never queued on the shared per-limit bound"
+            assert sandbox.calls == [["first"]], f"the queued command ran while the slot was held: {sandbox.calls}"
+
+            await asyncio.wait_for(queued_process.kill(), timeout=5.0)
+            assert queued_process.done.is_set(), "killing a queued command did not resolve its handle promptly"
+            assert queued_process.exit_code == -1
+            assert sandbox.calls == [["first"]], f"the aborted queued command ran anyway: {sandbox.calls}"
+
+            sandbox.release_first.set()
+            first_chunks = [chunk async for chunk in first_process.chunks]
+            assert first_process.exit_code == 0, f"the first command failed: {first_process.error}"
+            _ = first_chunks
+            # The aborted wait leaked no slot: a third command runs now.
+            third_process = await provider.exec_command_stream(ref, ["third"], cmd_timeout=30)
+            third_chunks = [chunk async for chunk in third_process.chunks]
+            assert third_process.exit_code == 0, f"the slot leaked after the aborted wait: {third_process.error}"
+            assert sandbox.calls == [["first"], ["third"]]
+            _ = third_chunks
+        finally:
+            sandbox.release_first.set()
+            for process in (first_process, queued_process, third_process):
+                if process is not None and not process.done.is_set():
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(process.kill(), timeout=5.0)
+            await provider.destroy_workspace(ref)
+
+    async def test_acquire_semaphore_or_abort_contracts(self) -> None:
+        import farna.core.runtime_provider.local as local_mod
+
+        semaphore = asyncio.Semaphore(1)
+        assert await local_mod._acquire_semaphore_or_abort(semaphore, None) is True
+        semaphore.release()
+
+        pre_set_abort = asyncio.Event()
+        pre_set_abort.set()
+        assert await local_mod._acquire_semaphore_or_abort(semaphore, pre_set_abort) is False
+        # The refused pre-set abort consumed no slot.
+        assert await local_mod._acquire_semaphore_or_abort(semaphore, None) is True
+        semaphore.release()
+
+    async def test_acquire_semaphore_or_abort_releases_slot_when_abort_races_acquire(self) -> None:
+        import farna.core.runtime_provider.local as local_mod
+
+        abort = asyncio.Event()
+
+        class _AbortRacingSemaphore(asyncio.Semaphore):
+            async def acquire(self) -> bool:
+                result = await super().acquire()
+                abort.set()
+                return result
+
+        racing = _AbortRacingSemaphore(1)
+        assert await local_mod._acquire_semaphore_or_abort(racing, abort) is False
+        assert not racing.locked(), "an acquire that completed with the abort set leaked its slot"
+
+    async def test_acquire_semaphore_or_abort_cancelled_while_queued_consumes_no_slot(self) -> None:
+        import farna.core.runtime_provider.local as local_mod
+
+        semaphore = asyncio.Semaphore(1)
+        await semaphore.acquire()
+        abort = asyncio.Event()
+        waiter = asyncio.create_task(local_mod._acquire_semaphore_or_abort(semaphore, abort))
+        try:
+            for _ in range(20):
+                await asyncio.sleep(0)
+                if semaphore._waiters:
+                    break
+            assert semaphore._waiters, "the helper never queued on the held semaphore"
+            waiter.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await waiter
+            assert semaphore.locked(), "cancellation released a slot it did not hold"
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await waiter
+            semaphore.release()
+        assert not semaphore.locked()
 
     async def test_exec_command_stream_buffers_output(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
         ref = await provider.create_workspace(spec)
@@ -730,11 +869,10 @@ class TestCoverageEdgePaths:
     async def test_destroy_workspace_refuses_when_active_command_never_terminates(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
         import farna.core.runtime_provider.local as local_mod
 
-        # 0.05s, not 0.01s: the Windows event loop's timer granularity is
-        # ~15.6ms, so a 0.01s wait_for expires even for an event that is
-        # already set - every call timed out, including the retry that follows
-        # ``finished.set()``.
-        monkeypatch.setattr(local_mod, "_DESTROY_WAIT_TIMEOUT", 0.05)
+        # 0.2s: ~13x the Windows event loop's ~15.6ms timer granularity. A
+        # 0.01s wait_for expired even for an event that was already set, and
+        # 0.05s (3x) is too close to the granularity under load.
+        monkeypatch.setattr(local_mod, "_DESTROY_WAIT_TIMEOUT", 0.2)
         ref = await provider.create_workspace(spec)
         workspace_dir = provider._workspaces[ref]
         config = provider._configs[ref]
@@ -913,6 +1051,25 @@ class TestSupportsAndEnv:
         monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "not-a-number")
         p = create_local_provider_from_env()
         assert p._max_concurrency == 2
+
+    def test_resolve_max_local_concurrency_cases(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.runtime_provider.local import resolve_max_local_concurrency
+
+        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+        assert resolve_max_local_concurrency() == 2
+        monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "5")
+        assert resolve_max_local_concurrency() == 5
+        monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "0")
+        assert resolve_max_local_concurrency() == 2
+        monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "nope")
+        assert resolve_max_local_concurrency() == 2
+        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+
+        def _settings_unavailable() -> object:
+            raise RuntimeError("settings unavailable")
+
+        monkeypatch.setattr("farna.settings.get_settings", _settings_unavailable)
+        assert resolve_max_local_concurrency() == 2
 
 
 class TestPathRewriteEdges:

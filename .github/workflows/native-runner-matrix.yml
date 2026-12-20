@@ -16,16 +16,23 @@ name: "Native: runner matrix proof (local MXC + Docker under one org cap)"
 #     binding at cap 1 (the shared cap holds across both providers).
 #
 # It installs the REAL freshly built bundle (built through bundle-release.yml
-# with the published Bundled Runner digest pinned, then installed via
-# scripts/install.sh --from-file), boots it, and drives the installed app over
-# its public API plus its own database and Docker engine.
+# with the published Bundled Runner digest pinned, then installed via the
+# TRUSTED checked-out scripts/install.sh --from-file), boots it, and drives the
+# installed app over its public API plus its own database and Docker engine.
 #
-# When it runs:
+# When it runs (post-merge / scheduled only — never on pull_request):
 #   * schedule - the documented weekly schedule builds main's bundle and runs
 #     the matrix (consistent with the native release smoke pattern);
-#   * workflow_dispatch - on demand;
-#   * push - when the proof's own inputs change, so a change to the matrix is
-#     validated before merge in the same run graph.
+#   * workflow_dispatch - on demand, on refs/heads/main only (the bundle job
+#     carries the manifest signing secret and is gated to main);
+#   * push - ONLY `branches: [main]`, when the proof's own inputs or the
+#     product inputs it exercises change, so a regression is caught after merge
+#     and by the weekly schedule (not pre-merge on a PR branch).
+#
+# The bundle job receives BUNDLE_MANIFEST_SIGNING_KEY and the reusable
+# workflow's write/attestation permissions. It is therefore restricted to
+# `refs/heads/main`: a branch-controlled ref must never run branch code with
+# the signing key or those permissions.
 #
 # Every matrix assertion fails the job; there is no warning-only path.
 
@@ -34,10 +41,22 @@ on:
   schedule:
     - cron: "20 4 * * 0"
   push:
+    branches: [main]
     paths:
       - ".github/workflows/native-runner-matrix.yml"
+      - ".github/workflows/bundle-release.yml"
       - "scripts/linux/native-runner-matrix.sh"
+      - "scripts/linux/native-firstrun-smoke.sh"
+      - "scripts/native-stack-assertions.sh"
+      - "scripts/install.sh"
       - "backend/tests/native/**"
+      # Product inputs the native matrix proof exercises.
+      - "backend/src/farna/core/runtime_provider/local.py"
+      - "backend/src/farna/core/runtime_provider/process_sandbox.py"
+      - "backend/src/farna/core/runner_capacity.py"
+      - "backend/src/farna/launcher/entry.py"
+      - "deploy/mxc/PIN.json"
+      - "deploy/docker/runner-opencode.Dockerfile"
 
 concurrency:
   group: native-runner-matrix-${{ github.event_name }}-${{ github.ref || 'schedule' }}
@@ -90,6 +109,12 @@ jobs:
   bundle:
     name: Build the bundle to prove
     needs: [runner-image]
+    # The bundle build runs scripts from `ref` and receives
+    # BUNDLE_MANIFEST_SIGNING_KEY; restrict it to main-controlled refs so a
+    # branch-controlled ref can never run branch code with the signing key.
+    # (A workflow_dispatch on a feature branch skips this job, and the matrix
+    # job that needs it is skipped too.)
+    if: github.ref == 'refs/heads/main'
     # bundle-release.yml declares contents: write, actions: read,
     # attestations: write and id-token: write on its publish/verify jobs.
     # Permissions cannot be elevated across a reusable-workflow boundary, so the
@@ -180,6 +205,16 @@ jobs:
 
       - name: Container inventory (always)
         # Workspace containers are AutoRemove and torn down by the provider, so
-        # any container still carrying the run label after the matrix is a leak.
+        # any container still carrying the run label after the matrix is a leak
+        # and FAILS the job (the smoke script's cleanup removes leftovers first;
+        # this inventory is the ground-truth check in a fresh step).
         if: always()
-        run: docker ps -a --filter "label=farna-control.run.id" || true
+        run: |
+          set -euo pipefail
+          leftovers="$(docker ps -aq --filter "label=farna-control.run.id")"
+          if [ -n "${leftovers}" ]; then
+            docker ps -a --filter "label=farna-control.run.id" || true
+            echo "::error::workspace containers carrying the farna-control.run.id label survived the matrix: ${leftovers}"
+            exit 1
+          fi
+          echo "no leftover containers carrying the farna-control.run.id label"
