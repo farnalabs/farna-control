@@ -1576,12 +1576,16 @@ class TestSimpleToolErrorHandlers(_AuthContext):
     async def test_create_model_backend_error_envelopes(self) -> None:
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
+            patch("farna.db.crud.model_backend.get_model_backend_by_name_for_update", new=AsyncMock(return_value=None)),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
             patch.object(ms, "db_create_model_backend", side_effect=ProgrammingError("s", {}, Exception())),
         ):
             result = await create_model_backend(name="n", display_name="d", provider="openai", model_id="m")
         assert result["error"] == "migration_required"
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
+            patch("farna.db.crud.model_backend.get_model_backend_by_name_for_update", new=AsyncMock(return_value=None)),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
             patch.object(ms, "db_create_model_backend", side_effect=RuntimeError("boom")),
         ):
             result = await create_model_backend(name="n", display_name="d", provider="openai", model_id="m")
@@ -1602,6 +1606,8 @@ class TestSimpleToolErrorHandlers(_AuthContext):
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "_session") as session_cm,
+            patch("farna.db.crud.model_backend.get_model_backend_by_name_for_update", new=AsyncMock(return_value=None)),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
             patch.object(ms, "db_create_model_backend", new=create_mock),
             patch(
                 "farna.core.mcp_setup_handoff.create_handoff",
@@ -1650,6 +1656,8 @@ class TestSimpleToolErrorHandlers(_AuthContext):
         mb.status = "pending_setup"
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
+            patch("farna.db.crud.model_backend.get_model_backend_by_name_for_update", new=AsyncMock(return_value=None)),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
             patch.object(ms, "db_create_model_backend", new=AsyncMock(return_value=mb)),
             patch("farna.core.mcp_setup_handoff.create_handoff", new=AsyncMock(return_value={})),
             patch.object(ms, "_session"),
