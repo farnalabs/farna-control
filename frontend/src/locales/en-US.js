@@ -4554,6 +4554,7 @@ export default {
       "add_user_mode": "Add user mode",
       "active": "Active",
       "inactive": "Inactive",
+      "show_deactivated": "Show Deactivated",
       "previous": "Previous",
       "next": "Next",
       "page_of": "Page {page} of {pages}",
