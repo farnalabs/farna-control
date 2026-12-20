@@ -1585,19 +1585,21 @@ jobs:
       # migration collision or a conflict), leaving the train branch equal to
       # main. That PR is commented and handed to the Branch Fixer so a collision
       # cannot silently strand it. Repair first: the first MAX_EXCLUSIONS-1
-      # exclusions do NOT cool the PR down, so the fixer's repair keeps its place
+      # exclusions do NOT hold the PR, so the fixer's repair keeps its place
       # in the next batch; only a PR excluded MAX_EXCLUSIONS times is labelled
-      # merge-queue-failed as a last resort. Nothing validates or merges (the
+      # merge-queue-failed as a last resort, with a durable marker naming the
+      # failed head revision. Nothing validates or merges (the
       # build reports zero merged PRs, so `should_validate` is false).
       - name: Triage excluded PRs (migration collisions / conflicts)
         if: always() && needs.build.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           DISPATCH_URL: ${{ secrets.FARNA_CONTROL_BRANCH_FIXER_WEBHOOK_URL }}
           DISPATCH_SECRET: ${{ secrets.FARNA_CONTROL_BRANCH_FIXER_HMAC_SECRET }}
           DISPATCH_LABEL: "Farna Control Branch Fixer"
           DISPATCH_BUDGET_SECONDS: 120
-          #: The exclusion count at which a PR is cooled down as a last resort.
+          #: The exclusion count at which a PR is held as a last resort.
           #: Below it the train repairs and re-composes instead of holding.
           MAX_EXCLUSIONS: "3"
         shell: bash
@@ -1627,10 +1629,20 @@ jobs:
             if [ "$EXCLUSION_COUNT" -ge "$MAX_EXCLUSIONS" ]; then
               # Last resort: this PR has now been excluded MAX_EXCLUSIONS times.
               # Label via gh api, never `gh pr edit --add-label` (FAR-1173: it
-              # exits 0 while applying nothing). This also feeds the "not dropped
-              # this hour" cool-down in merge_train_admit.py.
+              # exits 0 while applying nothing). Record the failed head first so
+              # the marker names the revision this label holds.
+              HEAD_SHA=$(gh pr view "$NUM" --repo "$REPO" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)
+              HEAD_SHA=$(printf '%s' "$HEAD_SHA" | tr -d '[:space:]')
               if gh api -X POST "repos/${{ github.repository }}/issues/$NUM/labels" -f "labels[]=merge-queue-failed" > /dev/null 2>&1; then
                 echo "  PR #$NUM: excluded $EXCLUSION_COUNT times - labelled merge-queue-failed (last resort)."
+                # Durable <!-- merge-queue-failed-head:<sha> --> marker binds the
+                # hold to this exact head (merge_train_admit.py holds the failed
+                # revision until a new head or label removal).
+                if [ -n "$HEAD_SHA" ] && python3 .github/scripts/merge_train_admit.py record-failed-head --repo "$REPO" --pr "$NUM" --head-sha "$HEAD_SHA" > /dev/null 2>&1; then
+                  echo "  PR #$NUM: recorded the merge-queue-failed-head marker for $HEAD_SHA."
+                else
+                  echo "::warning::PR #$NUM: labelled merge-queue-failed but could not record the merge-queue-failed-head marker; admission holds it fail-closed until the label is removed."
+                fi
               else
                 echo "::warning::PR #$NUM: could not apply the merge-queue-failed label (continuing)."
               fi
@@ -1641,7 +1653,7 @@ jobs:
                 "" \
                 "$THIS_DETAIL" \
                 "" \
-                "This PR has now been excluded **$EXCLUSION_COUNT times** (the last-resort limit is $MAX_EXCLUSIONS). It cannot be squash-applied (a migration collision or a textual conflict), so it stays OPEN and is cooled down for the next hour pending a human/fixer fix (the \`merge-queue-failed\` label cool-down); re-request a review once fixed." \
+                "This PR has now been excluded **$EXCLUSION_COUNT times** (the last-resort limit is $MAX_EXCLUSIONS). It cannot be squash-applied (a migration collision or a textual conflict), so it stays OPEN and is held for this failed head revision (the \`merge-queue-failed\` label) until a new commit changes the head or an operator removes the label; re-request a review once fixed." \
                 "" \
                 "Train run: ${RUN_URL}")
             else
@@ -1652,7 +1664,7 @@ jobs:
                 "" \
                 "$THIS_DETAIL" \
                 "" \
-                "This is exclusion **$EXCLUSION_COUNT of $MAX_EXCLUSIONS**. The train will repair and re-compose this batch (the Branch Fixer is dispatched at it), and this PR stays OPEN and is re-admitted on the next run - no \`merge-queue-failed\` cool-down is applied yet." \
+                "This is exclusion **$EXCLUSION_COUNT of $MAX_EXCLUSIONS**. The train will repair and re-compose this batch (the Branch Fixer is dispatched at it), and this PR stays OPEN and is re-admitted on the next run - no \`merge-queue-failed\` hold label is applied yet." \
                 "" \
                 "<!-- merge-train-excluded:$EXCLUSION_COUNT -->" \
                 "" \
@@ -1779,8 +1791,18 @@ jobs:
 
           for NUM in $CULPRITS; do
             CULPRIT_LINES=$(printf '%s' "$RESULT" | jq -r --arg pr "$NUM" '.culprits[$pr][] | "\(.file):\(.line) (\(.kind))"' 2>/dev/null || true)
+            HEAD_SHA=$(gh pr view "$NUM" --repo "$REPO" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)
+            HEAD_SHA=$(printf '%s' "$HEAD_SHA" | tr -d '[:space:]')
             if gh api -X POST "repos/$REPO/issues/$NUM/labels" -f "labels[]=merge-queue-failed" > /dev/null 2>&1; then
               echo "  PR #$NUM: labelled merge-queue-failed (coverage culprit)."
+              # Durable <!-- merge-queue-failed-head:<sha> --> marker binds the
+              # hold to this exact head (merge_train_admit.py holds the failed
+              # revision until a new head or label removal).
+              if [ -n "$HEAD_SHA" ] && python3 .github/scripts/merge_train_admit.py record-failed-head --repo "$REPO" --pr "$NUM" --head-sha "$HEAD_SHA" > /dev/null 2>&1; then
+                echo "  PR #$NUM: recorded the merge-queue-failed-head marker for $HEAD_SHA."
+              else
+                echo "::warning::PR #$NUM: labelled merge-queue-failed but could not record the merge-queue-failed-head marker; admission holds it fail-closed until the label is removed."
+              fi
             else
               echo "::warning::PR #$NUM: could not apply the merge-queue-failed label (continuing)."
             fi
@@ -1793,7 +1815,7 @@ jobs:
               "" \
               "**Train run:** ${RUN_URL}" \
               "" \
-              "It is held for the next hour (the \`merge-queue-failed\` cool-down); add a test covering the line(s) above, remove the label, and it will be re-admitted. The other admitted PRs in this batch are not implicated and are re-admitted next run.")
+              "It is held for this failed head revision (the \`merge-queue-failed\` label): add a test covering the line(s) above and push a fix (a new head is re-admitted), or remove the label to release it. The other admitted PRs in this batch are not implicated and are re-admitted next run.")
             if gh pr comment "$NUM" --body "$BODY" > /dev/null 2>&1; then
               echo "  PR #$NUM: posted the coverage-culprit reason."
             else
@@ -2447,8 +2469,9 @@ jobs:
       # the merged individual PRs compose onto a DIFFERENT base than the one
       # that was validated, so the landing would not be the tested tree. Fail
       # closed rather than merge on the strength of an assumption.
-      # The PRs are NOT at fault: no merge-queue-failed label (that cool-down
-      # would wrongly skip them for an hour) - they stay open for the next train.
+      # The PRs are NOT at fault: no merge-queue-failed label (that failed-head
+      # hold would wrongly skip them until their head changed) - they stay open
+      # for the next train.
       - name: Refuse to merge a stale train (main moved since build)
         id: stale_train
         if: needs.build.result == 'success' && needs.validate.result == 'success'
