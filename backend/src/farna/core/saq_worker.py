@@ -2385,14 +2385,7 @@ def _runs_queue_name() -> str:
 
 
 def _system_queue_name() -> str:
-    """System worker queue — single-sourced from ``takeover_redispatch``.
-
-    Matches ``health._configured_queues`` (``runs_queue.replace("runs",
-    "system")``) so the readiness gate checks the queues the workers actually
-    listen on. ``takeover_redispatch`` enqueues the reconcile nudge onto this
-    same queue, so the derivation lives there and is imported here rather than
-    duplicated.
-    """
+    """System worker queue — single-sourced from ``takeover_redispatch``."""
     from farna.core.takeover_redispatch import system_queue_name
 
     return system_queue_name(get_settings().saq_runs_queue)

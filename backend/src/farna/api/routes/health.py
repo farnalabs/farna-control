@@ -77,6 +77,7 @@ from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_rea
 from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_dispatcher_reconcile_stats
 from farna.core.health_alerts import report_event_loop_stall_attribution
 from farna.core.ssrf import pinned_async_client
+from farna.core.takeover_redispatch import system_queue_name
 from farna.db.migration_guard import DivergenceCheckResult, check_migration_divergence
 from farna.migration_gate import CHECKPOINTER_MIGRATION_VERSION
 from farna.schema_release.db_reader import SchemaReadError, resolve_release_identity_async
@@ -1097,15 +1098,11 @@ async def _check_schema_alignment() -> CheckResult:
     )
 
 
-def _system_queue_name(runs_queue: str) -> str:
-    """Derive the system queue from the configured runs queue (prefix-aware)."""
-    return runs_queue.replace("runs", "system") if "runs" in runs_queue else "system"
-
-
-def _configured_queues() -> list[str]:
+def _configured_queues(settings: Settings | None = None) -> list[str]:
     """PREFIX-AWARE queue names for this environment (runs + system)."""
-    runs_queue = get_settings().saq_runs_queue
-    return [runs_queue, _system_queue_name(runs_queue)]
+    resolved = settings if settings is not None else get_settings()
+    runs_queue = resolved.saq_runs_queue
+    return [runs_queue, system_queue_name(runs_queue)]
 
 
 def _hostname_from_worker_blob(blob: bytes | str) -> str | None:
@@ -1178,7 +1175,7 @@ def _in_fleet_boot_grace() -> bool:
     return _uptime_seconds() < _FLEET_BOOT_GRACE_SECONDS
 
 
-async def _collect_fleet_queues() -> tuple[dict[str, set[str]], list[str]]:
+async def _collect_fleet_queues(settings: Settings) -> tuple[dict[str, set[str]], list[str]]:
     """Gather live worker hostnames per configured SAQ queue.
 
     A queue-config read failure is recorded as the ``<queue-config>`` sentinel;
@@ -1189,7 +1186,7 @@ async def _collect_fleet_queues() -> tuple[dict[str, set[str]], list[str]]:
     live_by_queue: dict[str, set[str]] = {}
     failed_queues: list[str] = []
     try:
-        queues = _configured_queues()
+        queues = _configured_queues(settings)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -1271,8 +1268,8 @@ async def _check_fleet_saq_workers() -> CheckResult:
     global _consecutive_stale_probes
     settings = get_settings()
 
-    live_by_queue, failed_queues = await _collect_fleet_queues()
-    system_queue = _system_queue_name(settings.saq_runs_queue)
+    live_by_queue, failed_queues = await _collect_fleet_queues(settings)
+    system_queue = system_queue_name(settings.saq_runs_queue)
 
     empty_queues = sorted(qname for qname, live in live_by_queue.items() if not live)
     gating_empty = [qname for qname in empty_queues if qname != system_queue]
