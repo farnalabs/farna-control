@@ -317,7 +317,7 @@ async function checkRepository(): Promise<components['schemas']['RepositoryProbe
 async function handleRun(): Promise<void> {
   if (repositoryPath.value.trim() && probeResult.value?.outcome !== 'pass') {
     const result = await checkRepository()
-    if (!result || result.outcome !== 'pass') return
+    if (result?.outcome !== 'pass') return
   }
   if (configured.value) {
     // An already-configured org may have several backends; the wizard has not

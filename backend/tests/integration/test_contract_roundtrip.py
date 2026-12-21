@@ -450,6 +450,15 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3364 touched ``create_starter_pipeline`` while extracting the
+        # shared pipeline.create permission constant. A live call creates a
+        # schema and starter pipeline with seeded state, so pin its wire shape
+        # deterministically against ``StarterPipelineResponse``.
+        "path": "/api/v1/onboarding/starter-pipeline",
+        "method": "post",
+        "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
+    },
+    {
         # FAR-3288 changed ``seed_examples`` (the legacy progress update was
         # retired). A live call needs a configured model backend, which the
         # fixed-sample harness does not seed, so the wire shape is pinned
@@ -1465,6 +1474,11 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "reason": "The repository path does not exist or is not a directory.",
         "commands": [],
         "evidence": [],
+    },
+    # FAR-3364 ``create_starter_pipeline`` returns the created pipeline id and name.
+    "/api/v1/onboarding/starter-pipeline": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000024",
+        "name": "SDLC Starter Pipeline",
     },
     # FAR-3288 ``seed_examples`` returns the three created primitive ids.
     "/api/v1/onboarding/seed-examples": {
