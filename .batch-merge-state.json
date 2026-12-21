@@ -1,12 +1,11 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "b9f249cff4f5c65048e64d733995b2fe7bd2b4b9",
   "batch_head_sha": "c3f16b929d4d63fbe3e355c87ce058b318a89e01",
   "batch_id": "1797872425-cee6ae03",
   "branch": "batch/1797872425-cee6ae03",
-  "continuation_run_id": "aa138374-19a4-4524-9c5e-2de011de8574",
   "created_at": "2026-12-21T17:00:25Z",
-  "dispatched_at": "2026-12-21T17:27:46Z",
+  "dispatched_at": "2026-12-21T17:56:59Z",
   "excluded": [
     {
       "head_sha": "9d8ed4dd022d20bbc5956a7de7b2bc3b58bd7cba",
@@ -255,37 +254,6 @@
       "title": "fix(FAR-3508): bound health Redis probes with per-check deadlines and share one health Redis client"
     }
   ],
-  "failed_at": "2026-12-21T17:45:31Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 156982355411,
-      "name": "Validation: coverage + changed lines"
-    },
-    {
-      "conclusion": "failure",
-      "id": 156983301440,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 156982355411,
-        "name": "Validation: coverage + changed lines"
-      },
-      {
-        "conclusion": "failure",
-        "id": 156983301440,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 50858020512
-  },
   "included": [
     {
       "head_ref": "slop/FAR-3183-key-bridge-test",
@@ -375,9 +343,10 @@
       "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
     }
   ],
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    50853697672
+    50853697672,
+    50858020512
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -419,34 +388,8 @@
     }
   ],
   "repair_commit": "c3f16b929d4d63fbe3e355c87ce058b318a89e01",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: coverage + changed lines"
-        ],
-        "key": "job:Validation: coverage + changed lines",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: summary"
-        ],
-        "key": "job:Validation: summary",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: coverage + changed lines",
-      "job:Validation: summary"
-    ],
-    "run_id": 50858020512
-  },
-  "run_id": 50858020512,
-  "updated_at": "2026-12-21T17:56:55Z",
-  "validation_conclusion": "failure",
+  "run_id": 50863529981,
+  "updated_at": "2026-12-21T17:57:30Z",
   "validation_pr_number": 4574,
   "version": 1
 }
