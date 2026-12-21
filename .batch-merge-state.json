@@ -267,6 +267,37 @@
       "title": "feat(FAR-3364): add repository probe with loud decline"
     }
   ],
+  "failed_at": "2026-12-21T21:05:08Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 157099147893,
+      "name": "Validation: frontend unit (shard 1/2)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 157113451503,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 157099147893,
+        "name": "Validation: frontend unit (shard 1/2)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 157113451503,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 50894561130
+  },
   "included": [
     {
       "head_ref": "fix/FAR-3487-legacy-checkpointer-owner-v3",
@@ -373,10 +404,11 @@
       "title": "feat(FAR-3028): boot timing instrumentation, cold-install and failover measurements, Beta targets"
     }
   ],
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 50894561130,
-  "updated_at": "2026-12-21T20:43:01Z",
+  "updated_at": "2026-12-21T21:05:08Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4587,
   "version": 1
 }
