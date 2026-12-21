@@ -50,12 +50,14 @@ def test_install_reference_stack_binds_every_closed_port() -> None:
 
 
 def test_render_reference_stack_listing_names_each_bound_port() -> None:
-    listing = render_reference_stack_listing(install_reference_stack())
+    installation = install_reference_stack()
+    listing = render_reference_stack_listing(installation)
 
     lines = listing.splitlines()
     assert lines[0] == "Beta reference stack (beta-reference-stack) version 1.0.0; stack tuple python-uv-pytest"
-    for port in Port:
-        assert any(line.startswith(f"{port.value} -> contract-reference:{port.value} ") for line in lines[1:])
+    assert [line.split(" -> ", maxsplit=1)[0] for line in lines[1:]] == [port.value for port in Port]
+    for binding, line in zip(installation.bindings, lines[1:], strict=True):
+        assert line == (f"{binding.port} -> {binding.adapter} (adapter {binding.adapter_version}, contract {binding.contract_version}, manifest {binding.manifest_digest}, proof {binding.conformance_proof})")
 
 
 def test_install_reference_stack_rejects_a_binding_that_differs_from_its_adapter_manifest() -> None:

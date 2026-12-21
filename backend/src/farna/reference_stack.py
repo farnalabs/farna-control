@@ -131,7 +131,7 @@ def render_reference_stack_listing(installation: ReferenceStackInstallation) -> 
     """Render the installed reference stack as one line per bound port."""
     header = f"{installation.name} ({installation.id}) version {installation.version}; stack tuple {installation.stack_tuple}"
     lines = [header]
-    lines.extend(f"{binding.port} -> {binding.adapter} (adapter {binding.adapter_version}, contract {binding.contract_version}, manifest {binding.manifest_digest})" for binding in installation.bindings)
+    lines.extend(f"{binding.port} -> {binding.adapter} (adapter {binding.adapter_version}, contract {binding.contract_version}, manifest {binding.manifest_digest}, proof {binding.conformance_proof})" for binding in installation.bindings)
     return "\n".join(lines)
 
 
