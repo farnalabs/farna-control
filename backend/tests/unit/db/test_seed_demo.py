@@ -98,6 +98,14 @@ _DEMO_EMAIL = "demo@modulo.run"
 _DEMO_PASSWORD = "demo-passphrase-123"
 _DEMO_FIXTURE_NOW = datetime(2026, 11, 6, 23, 59, tzinfo=UTC)
 
+
+@pytest.fixture(autouse=True)
+def _configured_docker_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+    monkeypatch.delenv("FARNA_CONTROL_KUBERNETES_ENABLED", raising=False)
+    monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
+
+
 # Tables required by the seed incl. FK dependencies. Scoped create_all because
 # unrelated models use Postgres-only column types SQLite cannot render.
 _SEED_TABLES = {

@@ -120,6 +120,13 @@ def db_url(tmp_path: Path) -> str:
 
 
 @pytest.fixture(autouse=True)
+def _configured_docker_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+    monkeypatch.delenv("FARNA_CONTROL_KUBERNETES_ENABLED", raising=False)
+    monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def isolated_launcher_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Keep the CLI away from any real launcher data dir (mirrors the CLI suite)."""
     root = tmp_path / "launcher-root"

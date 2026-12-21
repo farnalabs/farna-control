@@ -47,6 +47,8 @@ Digest contract (ADR 029 / plan D4):
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from typing import Any
 
 TEMPLATE_PROFILE_NAME = "Bundled Runner (Docker)"
@@ -78,6 +80,17 @@ BUNDLED_RUNNER_IMAGE_REPOSITORY = BUNDLED_RUNNER_IMAGE_REF.split("@", 1)[0]
 BUNDLED_RUNNER_LEGACY_IMAGE_NAME = "modulo-runner:opencode"
 
 BUNDLED_RUNNER_PROVIDER_TYPE = "runner_docker"
+
+#: The Kubernetes runtime-provider profile seeded when that provider is enabled
+#: instead of Docker. It carries the same first-party runner image reference and
+#: an ephemeral workspace policy (the Kubernetes tier has no persistent volume).
+KUBERNETES_RUNNER_PROVIDER_TYPE = "kubernetes"
+KUBERNETES_RUNNER_PROFILE_NAME = "Kubernetes Runner"
+
+_E2B_API_KEY_ENV = "FARNA_CONTROL_E2B_API_KEY"
+_DOCKER_ENDPOINT_ENV_VARS = ("FARNA_CONTROL_DOCKER_HOST", "DOCKER_HOST")
+_KUBERNETES_ENABLED_ENV = "FARNA_CONTROL_KUBERNETES_ENABLED"
+_ENV_FLAG_OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
 #: The dedicated bridge network every workspace container joins at
 #: create-time (ADR 029 / FAR-1020). Compose installs declare it in
@@ -206,6 +219,48 @@ def build_bundled_runner_profile_values() -> dict[str, Any]:
         "image_ref": BUNDLED_RUNNER_IMAGE_REF,
         "capabilities_json": [],
         "config_json": TEMPLATE_CONFIG_JSON,
+        "network_policy": "outbound",
+        "initialisation_strategy": "git_clone",
+        "secret_refs_json": [],
+        "persistence_policy": "ephemeral",
+    }
+
+
+def _env_flag_enabled(value: str | None) -> bool:
+    """True when a presence-style provider enable flag is set to an enabling value."""
+    normalized = (value or "").strip().lower()
+    return bool(normalized) and normalized not in _ENV_FLAG_OFF_VALUES
+
+
+def configured_runner_providers(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """Return the runner provider types this install is configured to register.
+
+    Mirrors the provider-registration signals in
+    ``farna.core.runtime_provider.build_hub``: Docker when a Docker endpoint
+    variable is set, Kubernetes when its enable flag is truthy, and E2B when
+    its API key is set. Seed profile creation uses this so a seeded runner
+    profile never names a provider the installation cannot resolve.
+    """
+    source = os.environ if env is None else env
+    providers: list[str] = []
+    if any((source.get(name) or "").strip() for name in _DOCKER_ENDPOINT_ENV_VARS):
+        providers.append(BUNDLED_RUNNER_PROVIDER_TYPE)
+    if _env_flag_enabled(source.get(_KUBERNETES_ENABLED_ENV)):
+        providers.append(KUBERNETES_RUNNER_PROVIDER_TYPE)
+    if (source.get(_E2B_API_KEY_ENV) or "").strip():
+        providers.append("e2b")
+    return tuple(providers)
+
+
+def build_kubernetes_runner_profile_values() -> dict[str, Any]:
+    """Shipped template values for the Kubernetes workspace runner profile."""
+    return {
+        "name": KUBERNETES_RUNNER_PROFILE_NAME,
+        "description": ("Run agent workspaces as Kubernetes pods in this cluster using the first-party runner-opencode image (provider_type 'kubernetes')."),
+        "provider_type": KUBERNETES_RUNNER_PROVIDER_TYPE,
+        "image_ref": BUNDLED_RUNNER_IMAGE_REF,
+        "capabilities_json": [],
+        "config_json": {},
         "network_policy": "outbound",
         "initialisation_strategy": "git_clone",
         "secret_refs_json": [],

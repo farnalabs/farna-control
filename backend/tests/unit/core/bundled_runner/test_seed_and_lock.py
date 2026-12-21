@@ -27,6 +27,13 @@ _ORG = uuid.uuid4()
 _ACCOUNT = uuid.uuid4()
 
 
+@pytest.fixture(autouse=True)
+def _configured_docker_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+    monkeypatch.delenv("FARNA_CONTROL_KUBERNETES_ENABLED", raising=False)
+    monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
+
+
 # ---------------------------------------------------------------------------
 # Persistence lock (runner_docker -> ephemeral, everywhere)
 # ---------------------------------------------------------------------------

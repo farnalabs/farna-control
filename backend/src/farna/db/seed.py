@@ -120,21 +120,15 @@ async def seed_system_schemas(session: AsyncSession, org_id: uuid.UUID, account_
         _log.info("seed.system_schema_created", extra={"org_id": str(org_id), "schema_name": spec["name"]})
 
 
-async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> None:
-    """Seed the per-org "Bundled Runner (Docker)" EnvironmentProfile (FAR-590 D4).
-
-    Shipped-template seeding at org-creation (owned by the org's account) —
-    idempotent: an org that already carries a live Bundled Runner profile row
-    keeps it (template updates are surfaced live by the drift helper, never
-    silently applied). The image reference is template-owned only while the row
-    still carries the release placeholder digest (or none): that state reports
-    drift against ``BUNDLED_RUNNER_IMAGE_REF`` and an apply writes the release
-    constant, while an operator-set image survives untouched.
-    """
-    from farna.db.bundled_runner_template import (
-        TEMPLATE_PROFILE_NAME,
-        build_bundled_runner_profile_values,
-    )
+async def _seed_runner_profile_values(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    values: dict[str, Any],
+    *,
+    log_event: str,
+) -> None:
+    """Insert one shipped runner profile row for *org_id* if its provider is not already seeded."""
     from farna.db.models.environment_profile import EnvironmentProfile
 
     # ORM select (not raw text) so the Uuid bind is rendered by the dialect:
@@ -145,14 +139,13 @@ async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, 
         select(EnvironmentProfile.id)
         .where(
             EnvironmentProfile.organisation_id == org_id,
-            EnvironmentProfile.provider_type == "runner_docker",
+            EnvironmentProfile.provider_type == values["provider_type"],
             EnvironmentProfile.deleted_at.is_(None),
         )
         .limit(1)
     )
     if existing.first() is not None:
         return
-    values = build_bundled_runner_profile_values()
     profile = EnvironmentProfile(
         organisation_id=org_id,
         account_id=account_id,
@@ -166,14 +159,59 @@ async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, 
         initialisation_strategy=values["initialisation_strategy"],
         secret_refs_json=values["secret_refs_json"],
         persistence_policy=values["persistence_policy"],
-        visibility="org",
+        visibility=values.get("visibility", "org"),
     )
     session.add(profile)
     await session.flush()
     _log.info(
-        "seed.bundled_runner_profile_created",
-        extra={"org_id": str(org_id), "profile_name": TEMPLATE_PROFILE_NAME},
+        log_event,
+        extra={"org_id": str(org_id), "profile_name": values["name"]},
     )
+
+
+async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> None:
+    """Seed a shipped runner EnvironmentProfile for every configured runtime provider.
+
+    Docker configured seeds "Bundled Runner (Docker)"; Kubernetes enabled seeds
+    "Kubernetes Runner". A fresh install with no engine configured seeds no
+    profile, so the seeded row always names a provider the installation can
+    resolve; the refusal and the boot log name the engine configuration to set.
+    Idempotent per provider: an org that already carries a live profile of that
+    provider keeps it, and template updates stay live-drift surfaced.
+    """
+    from farna.db.bundled_runner_template import (
+        BUNDLED_RUNNER_PROVIDER_TYPE,
+        KUBERNETES_RUNNER_PROVIDER_TYPE,
+        build_bundled_runner_profile_values,
+        build_kubernetes_runner_profile_values,
+        configured_runner_providers,
+    )
+
+    configured = configured_runner_providers()
+    if not configured:
+        _log.warning(
+            "seed.runner_profile_skipped_no_provider",
+            extra={
+                "org_id": str(org_id),
+                "remediation": ("Configure an execution engine and restart: set FARNA_CONTROL_E2B_API_KEY, FARNA_CONTROL_DOCKER_HOST, or FARNA_CONTROL_KUBERNETES_ENABLED=1; then bind an environment profile to the pipeline."),
+            },
+        )
+        return
+    profile_builders = {
+        BUNDLED_RUNNER_PROVIDER_TYPE: (build_bundled_runner_profile_values, "seed.bundled_runner_profile_created"),
+        KUBERNETES_RUNNER_PROVIDER_TYPE: (build_kubernetes_runner_profile_values, "seed.kubernetes_runner_profile_created"),
+    }
+    for provider_type in configured:
+        if provider_type == "e2b":
+            continue
+        build_values, log_event = profile_builders[provider_type]
+        await _seed_runner_profile_values(
+            session,
+            org_id,
+            account_id,
+            build_values(),
+            log_event=log_event,
+        )
 
 
 #: The tenant organisation a fresh install gets (API boot, FARNA_CONTROL_USERS seeding
