@@ -212,6 +212,35 @@ def _validate_version_value(label: str, key: str, value: str) -> None:
         raise VersionManifestError(f"{label} {key} version {value!r} is not an exact numeric version")
 
 
+def _validate_supported_stack_tuple(stack: StackTuple, proof_cells: dict[str, ProofCell]) -> None:
+    for key in TUPLE_VERSION_KEYS:
+        if stack.versions.get(key) is None:
+            raise VersionManifestError(f"supported stack {stack.id!r} must record an exact {key} version")
+    prefix = f"supported stack {stack.id!r}"
+    _require_text(stack.support_window, f"{prefix} must record a support window")
+    _require_text(stack.repository_probe, f"{prefix} must record the repository probe outcome")
+    _require_text(stack.declined_outcome, f"{prefix} must record the declined outcome")
+    _require_text(stack.proof_cell, f"{prefix} must record a passing proof cell")
+    proof_cell_id = stack.proof_cell or ""
+    proof = proof_cells.get(proof_cell_id)
+    if proof is None:
+        raise VersionManifestError(f"{prefix} proof cell {proof_cell_id!r} is not a declared passing proof cell")
+    if proof.stack != stack.id:
+        raise VersionManifestError(f"{prefix} proof cell {proof.id!r} belongs to stack {proof.stack!r}")
+    if proof.status != "passed":
+        raise VersionManifestError(f"{prefix} proof cell {proof.id!r} has status {proof.status!r}, not a passing proof cell")
+
+
+def _validate_declared_stack_proof(stack: StackTuple, proof_cells: dict[str, ProofCell]) -> None:
+    if stack.proof_cell is not None:
+        proof = proof_cells.get(stack.proof_cell)
+        if proof is None:
+            raise VersionManifestError(f"stack {stack.id!r} references unknown proof cell {stack.proof_cell!r}")
+        if proof.stack != stack.id:
+            raise VersionManifestError(f"stack {stack.id!r} proof cell {proof.id!r} belongs to stack {proof.stack!r}")
+    _require_text(stack.pending_reason, f"stack {stack.id!r} with status {stack.status!r} must state why it is not supported")
+
+
 def _validate_stack_tuple(stack: StackTuple, proof_cells: dict[str, ProofCell]) -> None:
     unknown = sorted(set(stack.versions) - set(TUPLE_VERSION_KEYS))
     if unknown:
@@ -220,29 +249,9 @@ def _validate_stack_tuple(stack: StackTuple, proof_cells: dict[str, ProofCell]) 
         if raw is not None:
             _validate_version_value(f"stack {stack.id!r}", key, raw)
     if stack.status == "supported":
-        for key in TUPLE_VERSION_KEYS:
-            if stack.versions.get(key) is None:
-                raise VersionManifestError(f"supported stack {stack.id!r} must record an exact {key} version")
-        _require_text(stack.support_window, f"supported stack {stack.id!r} must record a support window")
-        _require_text(stack.repository_probe, f"supported stack {stack.id!r} must record the repository probe outcome")
-        _require_text(stack.declined_outcome, f"supported stack {stack.id!r} must record the declined outcome")
-        _require_text(stack.proof_cell, f"supported stack {stack.id!r} must record a passing proof cell")
-        proof_cell_id = stack.proof_cell or ""
-        proof = proof_cells.get(proof_cell_id)
-        if proof is None:
-            raise VersionManifestError(f"supported stack {stack.id!r} proof cell {proof_cell_id!r} is not a declared passing proof cell")
-        if proof.stack != stack.id:
-            raise VersionManifestError(f"supported stack {stack.id!r} proof cell {proof.id!r} belongs to stack {proof.stack!r}")
-        if proof.status != "passed":
-            raise VersionManifestError(f"supported stack {stack.id!r} proof cell {proof.id!r} has status {proof.status!r}, not a passing proof cell")
+        _validate_supported_stack_tuple(stack, proof_cells)
         return
-    if stack.proof_cell is not None:
-        proof = proof_cells.get(stack.proof_cell)
-        if proof is None:
-            raise VersionManifestError(f"stack {stack.id!r} references unknown proof cell {stack.proof_cell!r}")
-        if proof.stack != stack.id:
-            raise VersionManifestError(f"stack {stack.id!r} proof cell {proof.id!r} belongs to stack {proof.stack!r}")
-    _require_text(stack.pending_reason, f"stack {stack.id!r} with status {stack.status!r} must state why it is not supported")
+    _validate_declared_stack_proof(stack, proof_cells)
 
 
 def _validate_reference_stack(reference: ReferenceStack, stack_ids: set[str]) -> None:

@@ -46,6 +46,8 @@ from farna.version_manifest import (
 GENERATED_BEGIN = "<!-- version-manifest:begin -->"
 GENERATED_END = "<!-- version-manifest:end -->"
 NOT_RECORDED = "not recorded"
+SUPPORT_WINDOW_HEADER = "Support window"
+PROOF_CELL_HEADER = "Proof cell"
 
 
 def _cell(value: str | None, fallback: str) -> str:
@@ -144,7 +146,7 @@ def _render_supported_stacks(manifest: VersionManifest) -> list[str]:
         for stack, proof in supported
     ]
     return lines + _render_table(
-        ["Stack", "ID", "Milestone", "Support window", "Repository probe", "Declined outcome", "Proof cell"],
+        ["Stack", "ID", "Milestone", SUPPORT_WINDOW_HEADER, "Repository probe", "Declined outcome", PROOF_CELL_HEADER],
         rows,
     )
 
@@ -176,7 +178,7 @@ def _render_supported_tuple_table(manifest: VersionManifest) -> list[str]:
             ]
         )
     return lines + _render_table(
-        ["Stack", "ID", "Language", "Toolchain", "Package manager", "Test", "Lint", "Support window", "Proof cell"],
+        ["Stack", "ID", "Language", "Toolchain", "Package manager", "Test", "Lint", SUPPORT_WINDOW_HEADER, PROOF_CELL_HEADER],
         rows,
     )
 
@@ -197,7 +199,7 @@ def _render_proof_cells(manifest: VersionManifest) -> list[str]:
         ]
         for cell in manifest.proof_cells
     ]
-    return lines + _render_table(["Proof cell", "Kind", "Stack", "Status", "Evidence", "Note"], rows)
+    return lines + _render_table([PROOF_CELL_HEADER, "Kind", "Stack", "Status", "Evidence", "Note"], rows)
 
 
 def _render_declared_stacks(stacks: Sequence[StackTuple]) -> list[str]:
@@ -226,7 +228,7 @@ def _render_declared_stacks(stacks: Sequence[StackTuple]) -> list[str]:
         for stack in declared
     ]
     return lines + _render_table(
-        ["Stack", "ID", "Milestone", "Status", "Language", "Toolchain", "Package manager", "Test", "Lint", "Support window", "Repository probe", "Declined outcome", "Proof cell", "Reason not supported"],
+        ["Stack", "ID", "Milestone", "Status", "Language", "Toolchain", "Package manager", "Test", "Lint", SUPPORT_WINDOW_HEADER, "Repository probe", "Declined outcome", PROOF_CELL_HEADER, "Reason not supported"],
         rows,
     )
 
