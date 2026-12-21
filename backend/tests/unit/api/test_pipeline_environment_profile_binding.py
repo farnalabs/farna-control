@@ -136,6 +136,7 @@ class _RouteHarness:
                 self.profile_lookups.append(sql)
                 result = MagicMock()
                 result.scalar_one_or_none.return_value = profile_row
+                result.scalars.return_value.all.return_value = [profile_row] if profile_row is not None else []
                 return result
             if "FROM pipelines" in sql:
                 result = MagicMock()
@@ -379,3 +380,33 @@ def test_unchanged_binding_is_never_revalidated(make_harness: Callable[..., _Rou
     assert resp.status_code == 200, resp.text
     assert "environment_profile_id" not in harness.captured_updates
     assert not harness.profile_lookups
+
+
+def test_owner_team_change_revalidates_stored_graph_node_binding(
+    make_harness: Callable[..., _RouteHarness],
+) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    node_id = uuid.uuid4()
+    locked = _org_row(
+        visibility="org",
+        owner_team_id=_TEAM_A,
+        environment_profile_id=None,
+        graph_nodes_json=[
+            {
+                "id": str(node_id),
+                "node_type": "sandbox_agent",
+                "environment_profile_id": str(_PROFILE_ID),
+            }
+        ],
+    )
+    harness = make_harness(
+        locked_row=locked,
+        profile_row=_profile(_PROFILE_ID, visibility="team", owner_team_id=_TEAM_A),
+    )
+    with patch("farna.core.feature_flags.resolve_node_environment_profile_binding", new=AsyncMock(return_value=True)):
+        resp = harness.patch({"owner_team_id": str(_TEAM_B)})
+
+    assert resp.status_code == 422, resp.text
+    assert "environment_profile_team_mismatch" in resp.json()["detail"]
+    assert not harness.captured_updates

@@ -38,6 +38,7 @@ from farna.core.environment_profile_pinning import (
     resolve_effective_profile_scope,
     set_node_profile_binding_context,
     set_run_environment_profile_pins,
+    validate_node_environment_profile_bindings,
 )
 from farna.core.feature_flags import NODE_ENVIRONMENT_PROFILE_BINDING_FLAG, get_registry
 from farna.core.graph_validator import GraphValidator
@@ -2108,3 +2109,161 @@ async def test_graph_validator_pipeline_owner_lookup_includes_archived_and_org_f
     assert stmt.get_execution_options().get("include_deleted") is True
     assert "organisation_id" in str(stmt)
     assert "pipelines.id" in str(stmt)
+
+
+class _CompositeValidationSession:
+    def __init__(
+        self,
+        *,
+        profiles: list[Any] | None = None,
+        templates: dict[uuid.UUID, Any] | None = None,
+        settings_json: Any = None,
+    ) -> None:
+        self.profiles = list(profiles or [])
+        self.templates = dict(templates or {})
+        self.settings_json = settings_json
+        self.statements: list[Any] = []
+
+    def get_bind(self) -> Any:
+        return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+
+    async def execute(self, statement: Any) -> Any:
+        self.statements.append(statement)
+        sql = str(statement)
+        if "FROM organisations" in sql:
+            result = _Rows([])
+            result.scalar_one_or_none = lambda: self.settings_json  # type: ignore[method-assign]
+            return result
+        if "FROM composite_templates" in sql:
+            bound_values: set[str] = set()
+            try:
+                bound_values = {str(v) for v in statement.compile().params.values()}
+            except (AttributeError, TypeError):
+                bound_values = set()
+            row = None
+            for tid, template in self.templates.items():
+                if str(tid) in sql or str(tid) in bound_values:
+                    row = template
+                    break
+            result = _Rows([])
+            result.scalar_one_or_none = lambda: row  # type: ignore[method-assign]
+            return result
+        if "FROM environment_profiles" in sql:
+            return _Rows(self.profiles)
+        return _Rows([])
+
+
+async def test_validate_node_environment_profile_bindings_recurses_nested_composites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team_a = uuid.uuid4()
+    team_b = uuid.uuid4()
+    inner_id = uuid.uuid4()
+    outer_id = uuid.uuid4()
+    inner_template = SimpleNamespace(
+        id=inner_id,
+        organisation_id=ORG,
+        sub_pipeline_graph_json={
+            "nodes": [
+                {
+                    "id": "leaf",
+                    "node_type": "sandbox_agent",
+                    "environment_profile_id": str(PROFILE_A),
+                }
+            ],
+            "edges": [],
+        },
+    )
+    outer_template = SimpleNamespace(
+        id=outer_id,
+        organisation_id=ORG,
+        sub_pipeline_graph_json={
+            "nodes": [
+                {
+                    "id": "nested-composite",
+                    "node_type": "composite",
+                    "composite_ref": str(inner_id),
+                }
+            ],
+            "edges": [],
+        },
+    )
+    session = _CompositeValidationSession(
+        profiles=[_profile(PROFILE_A, visibility="team", owner_team_id=team_a)],
+        templates={outer_id: outer_template, inner_id: inner_template},
+    )
+    monkeypatch.setattr("farna.core.feature_flags.resolve_node_environment_profile_binding", AsyncMock(return_value=True))
+    with pytest.raises(EnvironmentProfileBindingError, match="environment_profile_team_mismatch"):
+        await validate_node_environment_profile_bindings(
+            session,
+            [{"id": "top", "node_type": "composite", "composite_ref": str(outer_id)}],
+            ORG,
+            team_b,
+        )
+    # Re-saving for the owning team passes recursively.
+    await validate_node_environment_profile_bindings(
+        session,
+        [{"id": "top", "node_type": "composite", "composite_ref": str(outer_id)}],
+        ORG,
+        team_a,
+    )
+
+
+async def test_owner_team_change_revalidates_stored_node_bindings_rest_and_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+
+    from fastapi import HTTPException as FastAPIHTTPException
+
+    from farna.api.mcp_tools import pipelines as mcp_pipelines
+    from farna.api.routes import pipelines as route_mod
+
+    team_a = uuid.uuid4()
+    team_b = uuid.uuid4()
+    profile = _profile(PROFILE_A, visibility="team", owner_team_id=team_a)
+    stored_node = {"id": "leaf", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)}
+    locked = SimpleNamespace(
+        id=uuid.uuid4(),
+        owner_team_id=team_a,
+        visibility="org",
+        environment_profile_id=None,
+        graph_nodes_json=[stored_node],
+    )
+    session = _CompositeValidationSession(profiles=[profile], settings_json={"feature_overrides": {NODE_ENVIRONMENT_PROFILE_BINDING_FLAG: True}})
+    monkeypatch.setattr("farna.core.feature_flags.resolve_node_environment_profile_binding", AsyncMock(return_value=True))
+    principal = SimpleNamespace(organisation_id=ORG, account_id=uuid.uuid4(), org_role="admin", team_id=None)
+
+    # REST shared owner-change validator path.
+    with pytest.raises(FastAPIHTTPException) as rest_exc:
+        await route_mod._assert_environment_profile_binding_valid(
+            session,  # type: ignore[arg-type]
+            principal,  # type: ignore[arg-type]
+            locked,  # type: ignore[arg-type]
+            {"owner_team_id": team_b},
+            graph_replaced=False,
+        )
+    assert rest_exc.value.status_code == 422
+    assert "environment_profile_team_mismatch" in rest_exc.value.detail
+
+    # MCP _apply_owner_team_pipeline entry point.
+    update_pipeline = AsyncMock()
+    with (
+        patch.object(route_mod, "_reapply_team_gate_inside_mutation_txn", new=AsyncMock(return_value=locked)),
+        patch.object(route_mod, "_assert_team_transition_allowed", new=AsyncMock()),
+        patch.object(route_mod, "_enforce_stored_bindings_on_team_change", new=AsyncMock()),
+        patch.object(route_mod, "_assert_environment_profile_binding_valid", wraps=route_mod._assert_environment_profile_binding_valid),
+        patch("farna.api.team_scope.validate_owner_team_for_create", new=AsyncMock()),
+        patch("farna.db.crud.pipeline.update_pipeline", new=update_pipeline),
+        pytest.raises(FastAPIHTTPException) as mcp_exc,
+    ):
+        await mcp_pipelines._apply_owner_team_pipeline(
+            session,  # type: ignore[arg-type]
+            principal,
+            uuid.uuid4(),
+            team_b,
+            ORG,
+        )
+    assert mcp_exc.value.status_code == 422
+    assert "environment_profile_team_mismatch" in mcp_exc.value.detail
+    update_pipeline.assert_not_awaited()

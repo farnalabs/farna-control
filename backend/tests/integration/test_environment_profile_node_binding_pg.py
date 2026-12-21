@@ -614,3 +614,45 @@ async def test_archived_pipeline_resolves_owner_team_for_team_private_profile_va
     assert "ENVIRONMENT_PROFILE_TEAM_MISMATCH" not in codes
     assert "ENV_PROFILE_NOT_FOUND" not in codes
     assert result.is_valid
+
+
+async def test_graph_save_rejects_team_private_profile_inside_composite_template(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+) -> None:
+    """FAR-3512 review round 5: saving a team-B pipeline graph referencing a
+    template whose leaf binds team A's team-private profile is a 422 at save."""
+    org_id = await _seed_org(db_engine, flag_enabled=True)
+    account_id = await _seed_account(db_engine, org_id)
+    team_a = await _seed_team(db_engine, org_id, account_id, "a")
+    team_b = await _seed_team(db_engine, org_id, account_id, "b")
+    profile_id = await _seed_profile(db_engine, org_id, account_id, visibility="team", owner_team_id=team_a, provider_type="local")
+    template_id = uuid.uuid4()
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO composite_templates (id, organisation_id, name, description, sub_pipeline_graph_json, parameter_ports_json, version, account_id) VALUES (:id, :oid, :name, NULL, CAST(:graph AS json), '[]'::json, '1.0.0', :aid)"),
+            {
+                "id": str(template_id),
+                "oid": str(org_id),
+                "name": f"nb-template-{template_id.hex[:6]}",
+                "graph": json.dumps({"nodes": [_sandbox_node(profile_id, "tpl-leaf")], "edges": []}),
+                "aid": str(account_id),
+            },
+        )
+    pipeline_id = await _seed_pipeline(db_engine, org_id, account_id, [], owner_team_id=team_b, visibility="org")
+    composite_node = {
+        "id": str(uuid.uuid4()),
+        "node_type": "composite",
+        "composite_ref": str(template_id),
+        "position": {"x": 0, "y": 0},
+    }
+    resp = await integration_client.put(
+        f"/api/v1/pipelines/{pipeline_id}/graph",
+        json={"nodes": [composite_node], "edges": []},
+        headers=_auth_headers(org_id, account_id),
+    )
+    assert resp.status_code == 422, resp.text
+    assert "environment_profile_team_mismatch" in resp.json()["detail"]
+    async with db_engine.connect() as conn:
+        graph = (await conn.execute(text("SELECT graph_nodes_json FROM pipelines WHERE id = :pid"), {"pid": str(pipeline_id)})).scalar_one()
+    assert not graph

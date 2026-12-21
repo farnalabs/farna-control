@@ -4712,6 +4712,8 @@ async def _assert_environment_profile_binding_valid(
     principal: TenantPrincipal,
     locked: Pipeline,
     updates: dict[str, Any],
+    *,
+    graph_replaced: bool = False,
 ) -> None:
     """FAR-1558: validate the candidate environment-profile binding fail-closed.
 
@@ -4736,6 +4738,7 @@ async def _assert_environment_profile_binding_valid(
         candidate_binding = stored_binding
     else:
         candidate_binding = None
+    effective_owner_team_id = updates.get("owner_team_id", locked.owner_team_id)
     if candidate_binding is not None:
         await _assert_environment_profile_bindable(
             session,
@@ -4743,8 +4746,28 @@ async def _assert_environment_profile_binding_valid(
             profile_id=candidate_binding,
             # .get is correct: an explicit owner_team_id=None (clear) is in
             # the dict, so .get returns it rather than the row's stale team.
-            pipeline_owner_team_id=updates.get("owner_team_id", locked.owner_team_id),
+            pipeline_owner_team_id=effective_owner_team_id,
         )
+    if scope_changed and not graph_replaced:
+        # Stored per-node/composite bindings (and their referenced template
+        # sub-nodes) must also remain eligible under the effective new owner
+        # team. A graph_replaced PATCH is validated against the NEW graph by
+        # _apply_graph_update/_resolve_graph_references instead.
+        stored_nodes = getattr(locked, "graph_nodes_json", None)
+        if not isinstance(stored_nodes, list):
+            stored_nodes = []
+        try:
+            await validate_node_environment_profile_bindings(
+                session,
+                stored_nodes,
+                principal.organisation_id,
+                effective_owner_team_id,
+            )
+        except EnvironmentProfileBindingError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from None
 
 
 def _assert_autonomy_ceiling_valid(locked: Pipeline, updates: dict[str, Any]) -> None:
@@ -4853,10 +4876,10 @@ async def _apply_pipeline_update_payload(
         # row, so both names below read post-lock values.
         locked = await _reapply_team_gate_inside_mutation_txn(session, principal, pipeline_id)
         await _assert_team_transition_allowed(session, principal, current, updates)
-        await _assert_environment_profile_binding_valid(session, principal, locked, updates)
-        _assert_autonomy_ceiling_valid(locked, updates)
         ownership_changed = "owner_team_id" in updates and updates["owner_team_id"] != current.owner_team_id
         graph_replaced = has_graph and req.graph_json is not None
+        await _assert_environment_profile_binding_valid(session, principal, locked, updates, graph_replaced=graph_replaced)
+        _assert_autonomy_ceiling_valid(locked, updates)
         if not graph_replaced and "run_context_defaults" in updates:
             # FAR-2888: the defaults are written without a graph, so validate
             # them against the STORED graph this PATCH leaves in place. (When the

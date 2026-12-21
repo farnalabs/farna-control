@@ -125,6 +125,12 @@ def _profile_id_text(value: Any) -> str | None:
     return canonical_profile_id_text(value)
 
 
+def _binding_node_field(node: Any, field_name: str) -> Any:
+    if isinstance(node, dict):
+        return node.get(field_name)
+    return getattr(node, field_name, None)
+
+
 async def validate_node_environment_profile_bindings(
     session: Any,
     nodes: list[Any],
@@ -138,22 +144,68 @@ async def validate_node_environment_profile_bindings(
     translate it to its own typed surface (HTTP 422 / MCP validation_failed /
     queued trigger refusal). Checks, in order: node type, feature flag,
     same-organisation live profile existence, and team visibility.
+
+    Composite nodes are resolved recursively through their referenced
+    ``CompositeTemplate.sub_pipeline_graph_json`` rows and every sub-node
+    (including nested composites) is validated against the CONSUMING
+    pipeline's owner team — a template saved under another team context must
+    not smuggle a team-private profile into a different team's graph.
     """
     from sqlalchemy import select
 
     from farna.core.feature_flags import resolve_node_environment_profile_binding
     from farna.db.crud.team_scope import team_blind_org_scope
+    from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.environment_profile import EnvironmentProfile
 
+    all_nodes: list[Any] = []
+    queue: list[Any] = list(nodes or [])
+    seen_template_ids: set[uuid.UUID] = set()
+    while queue:
+        node = queue.pop(0)
+        if node is None:
+            continue
+        all_nodes.append(node)
+        node_type = str(_binding_node_field(node, "node_type") or "")
+        raw_ref = _binding_node_field(node, "composite_ref")
+        if raw_ref is None:
+            raw_ref = _binding_node_field(node, "composite_template_id")
+        if node_type != "composite" and raw_ref is None:
+            continue
+        if raw_ref is None:
+            continue
+        try:
+            template_id = uuid.UUID(str(raw_ref).strip())
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if template_id in seen_template_ids:
+            continue
+        seen_template_ids.add(template_id)
+        template = (
+            await session.execute(
+                select(CompositeTemplate).where(
+                    CompositeTemplate.id == template_id,
+                    CompositeTemplate.organisation_id == org_id,
+                    CompositeTemplate.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if template is None:
+            continue
+        sub_graph = getattr(template, "sub_pipeline_graph_json", None)
+        if not isinstance(sub_graph, dict):
+            continue
+        sub_nodes = sub_graph.get("nodes")
+        if isinstance(sub_nodes, list):
+            queue.extend(sub_nodes)
+
     declared: list[tuple[str, str, Any]] = []
-    for node in nodes:
-        raw_profile = getattr(node, "environment_profile_id", None)
-        if raw_profile is None and isinstance(node, dict):
-            raw_profile = node.get("environment_profile_id")
+    for node in all_nodes:
+        raw_profile = _binding_node_field(node, "environment_profile_id")
         if raw_profile is None:
             continue
-        node_id = str(getattr(node, "id", None) or (node.get("id") if isinstance(node, dict) else ""))
-        node_type = str(getattr(node, "node_type", None) or (node.get("node_type") if isinstance(node, dict) else ""))
+        node_id = str(_binding_node_field(node, "id") or "")
+        node_type = str(_binding_node_field(node, "node_type") or "")
         if node_type not in ("sandbox_agent", "composite"):
             raise EnvironmentProfileBindingError(
                 f"environment_profile_id is only allowed on sandbox_agent and composite nodes (node '{node_id}' is {node_type or 'unknown'})",

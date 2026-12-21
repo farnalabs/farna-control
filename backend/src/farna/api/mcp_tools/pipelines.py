@@ -846,6 +846,7 @@ async def _typed_team_boundary_refusal() -> AsyncIterator[None]:
 async def _apply_owner_team_pipeline(s: AsyncSession, principal: Any, resource_id: uuid.UUID, new_team: uuid.UUID | None, org_id: uuid.UUID) -> tuple[uuid.UUID | None, uuid.UUID | None] | None:
     """Move a pipeline to *new_team* through the REST PATCH gates; None when not found."""
     from farna.api.routes.pipelines import (
+        _assert_environment_profile_binding_valid,
         _assert_team_transition_allowed,
         _enforce_stored_bindings_on_team_change,
         _reapply_team_gate_inside_mutation_txn,
@@ -872,6 +873,7 @@ async def _apply_owner_team_pipeline(s: AsyncSession, principal: Any, resource_i
             await validate_owner_team_for_create(s, principal, new_team)
     async with _typed_team_boundary_refusal():
         await _assert_team_transition_allowed(s, principal, locked, updates)
+    await _assert_environment_profile_binding_valid(s, principal, locked, updates, graph_replaced=False)
     await _enforce_stored_bindings_on_team_change(s, principal, locked, updates, ownership_changed=new_team != previous, graph_replaced=False)
     pipeline = await update_pipeline_row(s, resource_id, updates, org_id=org_id, account_id=principal.account_id)
     if pipeline is None:
