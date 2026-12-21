@@ -57,6 +57,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import get_or_create_engine
+from farna.core import boot_timing
 from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_reason
 from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_dispatcher_reconcile_stats
 from farna.core.health_alerts import report_event_loop_stall_attribution
@@ -2200,4 +2201,8 @@ async def readiness(response: Response) -> ReadinessResponse:
     result = await evaluate_readiness()
     if result.status == "unavailable":
         response.status_code = 503
+    else:
+        # FAR-3028: record the boot-to-first-ready span once the process first
+        # answers readiness 200 (idempotent per process).
+        boot_timing.emit_total(trigger="first_readiness")
     return result
