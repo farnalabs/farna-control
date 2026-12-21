@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 from farna.connectors.base import ConnectorPayload, ConnectorQuery
 from farna.core.capability_manifest import CapabilityManifest, load_capability_manifest
@@ -182,7 +182,7 @@ class SourceHostAdapter:
             first = records[0]
             return dict(first) if isinstance(first, Mapping) else {"value": first}
 
-        return await self._invoke("read_repository", _read)
+        return cast("dict[str, Any]", await self._invoke("read_repository", _read))
 
     async def read_pull_request(self, repo: str, pull_number: int | str) -> dict[str, Any]:
         """Read one pull request by repository and number."""
@@ -200,7 +200,7 @@ class SourceHostAdapter:
             first = records[0]
             return dict(first) if isinstance(first, Mapping) else {"value": first}
 
-        return await self._invoke("read_pull_request", _read)
+        return cast("dict[str, Any]", await self._invoke("read_pull_request", _read))
 
     async def write_repository_file(
         self,
@@ -231,7 +231,7 @@ class SourceHostAdapter:
             created = await creator(repo, branch, from_ref=from_ref)
             return dict(created) if isinstance(created, Mapping) else {"result": created}
 
-        return await self._invoke("create_branch", _branch)
+        return cast("dict[str, Any]", await self._invoke("create_branch", _branch))
 
     async def create_commit(
         self,
@@ -274,7 +274,7 @@ class SourceHostAdapter:
             result = await connector.write(ConnectorPayload(resource=resource, data=data))
             return dict(result) if isinstance(result, Mapping) else {"result": result}
 
-        return await self._invoke(resource, _write_payload)
+        return cast("dict[str, Any]", await self._invoke(resource, _write_payload))
 
     async def _invoke(self, operation: str, call: Callable[[Any], Awaitable[Any]]) -> Any:
         connector = self._connector

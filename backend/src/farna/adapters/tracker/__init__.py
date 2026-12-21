@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, cast
 
 from farna.core.capability_manifest import CapabilityManifest, load_capability_manifest
 from farna.port_contracts import Port
@@ -174,7 +174,7 @@ class TrackerAdapter:
                 "updated_at": getattr(ticket, "updated_at", None),
             }
 
-        return await self._invoke("read_ticket", _read)
+        return cast("dict[str, Any]", await self._invoke("read_ticket", _read))
 
     async def write_ticket(
         self,
@@ -229,7 +229,7 @@ class TrackerAdapter:
             payload["pull_request_url"] = pull_request_url
             return payload
 
-        return await self._invoke("link_ticket", _link)
+        return cast("dict[str, Any]", await self._invoke("link_ticket", _link))
 
     async def list_work_items(self, limit: int = 20) -> list[Any]:
         """List work items when the bound tracker connector supports listing."""
@@ -246,7 +246,7 @@ class TrackerAdapter:
             items = await lister()
             return list(items)[:limit]
 
-        return await self._invoke("list_work_items", _list)
+        return cast("list[Any]", await self._invoke("list_work_items", _list))
 
     async def _invoke(self, operation: str, call: Callable[[Any], Awaitable[Any]]) -> Any:
         connector = self._connector
