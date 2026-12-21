@@ -37,7 +37,7 @@ measurement. A pure local export skips both the network and the workflow audit.
 `--measure` reads two workflows only:
 
 - `.github/workflows/ci.yml` (`CI: Fast Validation`, keyed as `pr_ci`)
-- `.github/workflows/merge-queue.yml` (`Merge: Queue`, keyed as `train`)
+- `.github/workflows/merge-validate.yml` (`Validation: validate composed branch`, keyed as `train`)
 
 The window is bounded to 90 days. `--days` (default 7) ends at `--until`
 (default now, UTC); `--since` overrides the start. A bare `YYYY-MM-DD` means the
@@ -65,21 +65,21 @@ records `runs_listed`, `runs_in_window`, `runs_selected`, `runs_truncated`, and
   in-progress first attempts are excluded and counted separately. An in-progress
   run is never labelled a no-op; an in-progress re-run still uses its final
   attempt-1 outcome.
-- **Merge train first attempt (genuine) and merge-job proxy**: a train run is
-  *active* when attempt 1 has an executed `Merge train: build` job (a candidate
-  was admitted). `train.genuine_first_attempt` reports attempt 1's run
-  conclusion (success/failure) over the active-train denominator. Separately,
-  `train.merge_proxy` reports whether the `Merge train: merge` job succeeded on
-  attempt 1. That is a **proxy only** - a validation job can fail while the
-  merge job still runs - and is never presented as genuine validation success.
-  `train.unknown.attempt1_unavailable` counts active evidence that could not be
-  read.
+- **Composed-branch validation first attempt (genuine) and summary proxy**: a
+  validation run is *active* when attempt 1 has an executed
+  `Validation: backend unit (shard 1/6)` job (a candidate was admitted).
+  `train.genuine_first_attempt` reports attempt 1's run conclusion
+  (success/failure) over the active-validation denominator. Separately,
+  `train.merge_proxy` reports whether the `Validation: summary` job succeeded
+  on attempt 1. That is a **proxy only** and is never presented as genuine
+  validation success. `train.unknown.attempt1_unavailable` counts active
+  evidence that could not be read.
 - **Runner minutes**: sum of job wall-clock minutes (`completed_at - started_at`)
   for jobs that actually ran. Skipped jobs contribute zero and are counted.
   Buckets: `pr_ci_first_attempt`, `train_first_attempt`, `rerun` (attempt > 1),
   `cancelled` (an attempt that concluded cancelled), `train_noop_overhead`
-  (train runs with no admitted candidate), and `uncategorised` (for example a
-  non-PR `ci.yml` dispatch). `per_merged_pr` and `per_day` are ratios.
+  (validation runs with no admitted candidate), and `uncategorised` (for
+  example a non-PR `ci.yml` dispatch). `per_merged_pr` and `per_day` are ratios.
 - **Throughput**: merged PRs per day and active trains per day over the window
   length. The merged-PR count comes from the GitHub search API
   (`is:pr is:merged merged:FROM..TO`), which is date-granular (whole UTC days)
@@ -116,15 +116,14 @@ caps are raised; and the merged-PR search count is date-granular.
 
 ## Duplicate checks and dependency-install audit
 
-The static audit parses `.github/workflows/ci.yml`,
-`.github/workflows/merge-validate.yml`, and `.github/workflows/merge-queue.yml`
-with `yaml.safe_load`, extracts each job's logical `run` commands, and
+The static audit parses `.github/workflows/ci.yml` and
+`.github/workflows/merge-validate.yml` with `yaml.safe_load`, extracts each job's logical `run` commands, and
 classifies repeat occurrences:
 
 - `within-workflow-guard` (classification `intentional-parity`): a known guard
-  re-runs in a second job for an explicitly documented reason (the merge job's
-  `merge_train_build.py --verify-composed-tree` and release-freeze re-check,
-  and the BDD job's frontend build). The rationale is recorded on the entry.
+  re-runs in a second job for an explicitly documented reason (for example the
+  BDD job's frontend build and the validation shard collection). The rationale
+  is recorded on the entry.
 - `multiple-workflow-occurrences`: a check appears in more than one workflow.
   This is **not** automatically classified intentional parity; it is listed for
   review until an explicit rationale is recorded.
@@ -215,19 +214,19 @@ repository.
 
 ### Static workflow audit
 
-- Jobs: `ci.yml` 21, `merge-validate.yml` 14, `merge-queue.yml` 7. Jobs with a
-  dependency cache enabled: 12, 9, and 1 respectively.
+- Jobs: `ci.yml` 21, `merge-validate.yml` 14. Jobs with a dependency cache
+  enabled: 12 and 9 respectively. (Measured before the legacy merge workflow
+  was retired.)
 - Multiple-workflow occurrences (not assumed intentional): 7 -- `alembic`,
   `frontend-lint`, `frontend-type-check`, `frontend-unit-tests`,
   `pytest-suite:tests/architecture`, `script:run_check_ratchet_baseline.py`,
   and `script:run_coverage_gate.py`. Each is reported as
   `multiple-workflow-occurrences` for review, not as automatic intentional
   parity.
-- Within-workflow intentional guards (explicit rationale): 3 -- `frontend-build`
+- Within-workflow intentional guards (explicit rationale): 2 -- `frontend-build`
   (the frontend job builds for coverage, the BDD job builds the app the live
-  suite serves), the train build script (`--verify-composed-tree` in the merge
-  job), and the release-freeze check (re-checked in the merge job). These are
-  reported as `within_workflow_guards`.
+  suite serves) and `frontend-unit-tests` (the composed-branch parity guard).
+  These are reported as `within_workflow_guards`.
 - Unexplained within-workflow duplicate checks: 0.
 - Dependency installs: `uv-sync` in 16 jobs (`ci.yml` 10, `merge-validate.yml`
   6), `pnpm-install` in 6 jobs (2 and 4), `playwright-install` in 2,

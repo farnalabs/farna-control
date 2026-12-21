@@ -245,7 +245,7 @@ class TestMainExitCode:
     creates a named ``fast-lane-eligible`` check run: conclusion ``success``
     means class-A eligible, ``neutral`` means merely ineligible (class-B or
     unlabelled — not a failure), and ``failure`` is reserved for a genuine
-    classifier error (rc=2).  The merge-queue reads that check run and grants
+    classifier error (rc=2).  The merge pipeline reads that check run and grants
     the fast lane only on ``success``.  The script's non-zero exit for class-B
     is the signal the CI step captures — this test verifies that signal.
     """

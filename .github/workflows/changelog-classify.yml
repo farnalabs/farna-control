@@ -96,14 +96,13 @@
 # BOTH former workflows, and re-verified under FAR-1738). Cancel-based dedupe
 # is unsafe here: cancelling a run/job completes its check runs with
 # conclusion `cancelled`, which the PR Reviewer counts as FAILED (only
-# success/skipped/neutral pass) and the app-leg merge queue's checks_pass
+# success/skipped/neutral pass) and the merge pipeline's checks_pass
 # (success-only) also fails — a CANCELLED "Changelog classification" row
 # therefore blocks an otherwise-green PR and dispatches a Branch Fixer run
 # for a non-failure (observed 2026-10-04 on PR #1253). Job/workflow-level
 # `cancel-in-progress: false` does not dedupe either: it only serialises, and
 # a third same-SHA event displaces the single pending slot with a
-# cancellation (the pending-displacement behaviour documented in
-# merge-queue-watchdog.yml). And a blanket cancel across THIS workflow would
+# cancellation (documented in the workspace guidance). And a blanket cancel across THIS workflow would
 # sometimes cancel the only publisher of the fast-lane check run. The
 # verdict-upsert above gives one gate verdict per head SHA with no
 # cancellation and no risk to the fast-lane publisher.
@@ -172,11 +171,11 @@ jobs:
       # script that checks (1) all changed paths are class-A (test-infra only),
       # (2) guardrails pass (cap, no test-weakening, SHA-pinned check). The
       # result is a named check run ("fast-lane-eligible") on the PR's head SHA
-      # that the merge-queue reads when evaluating fast-lane eligibility.
+      # that the merge pipeline reads when evaluating fast-lane eligibility.
       #
       # The classifier step captures its exit code into a step output and
       # ALWAYS exits 0, so the job stays green for every PR (class-B included)
-      # and the merge-queue collect step / notify-pr-failure are not broken. A
+      # and the merge pipeline / notify-pr-failure are not broken. A
       # separate step publishes the eligibility signal as the named check run.
       #
       # `continue-on-error` is not used anywhere here (forbidden by
@@ -185,7 +184,7 @@ jobs:
       # check-run approach satisfies both constraints: the job stays green (no
       # continue-on-error), and ineligibility is published as a `neutral`
       # (non-failing) check run — never a red one — so the feature stays inert
-      # for every non-fast-lane PR. The merge-queue grants the fast lane only
+      # for every non-fast-lane PR. The merge pipeline grants the fast lane only
       # on a `success` conclusion, so `neutral` is a correct, non-blocking
       # denial. A red check here would trigger the Branch Fixer on every
       # class-B PR.
@@ -235,7 +234,7 @@ jobs:
             0)
               CONCLUSION="success"
               TITLE="Fast-lane eligible"
-              SUMMARY="PR is fast-lane eligible (class-A, guardrails pass). Merge-queue may skip review for this PR." ;;
+              SUMMARY="PR is fast-lane eligible (class-A, guardrails pass). The merge pipeline may skip review for this PR." ;;
             1)
               CONCLUSION="neutral"
               TITLE="Fast-lane ineligible"
@@ -613,7 +612,7 @@ jobs:
       # is appended, which the registry itself declares always-high-risk).
       #
       # Labels are HUMAN-FACING ONLY. No downstream automation may read them:
-      # no gate, router, merge-queue rule or pipeline consumes `db: migrations`,
+      # no gate, router, merge-pipeline rule or pipeline consumes `db: migrations`,
       # `risk: high` or `area: *` — automation reads check runs, code paths and
       # the changelog:* labels directly. These labels exist purely for people
       # scanning PR lists.

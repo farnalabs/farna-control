@@ -128,7 +128,7 @@ def _gated_item(item: pytest.Item) -> bool:
     ``PytestUnraisableExceptionWarning``. Left at its default action it floods
     the terminal with multi-line summaries, and a large enough summary can wedge
     pytest's terminal writer with ``BlockingIOError: [Errno 11] write could not
-    complete without blocking`` - the 2026-10-21 merge-queue outage. Escalating
+    complete without blocking`` - the 2026-10-21 CI outage. Escalating
     the class to ``error`` surfaces the leak on the test that emits it.
     """
     path = getattr(item, "path", None)
