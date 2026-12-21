@@ -47,16 +47,11 @@ from farna.core.capability_manifest import (
     run_capability_probe,
 )
 from farna.core.conformance_kit import (
-    GOVERNANCE_AUDIT_EVENTS,
-    GOVERNANCE_ENVELOPE_SCHEMA,
-    GOVERNANCE_POLICY_DECISIONS,
-    GOVERNANCE_PROVENANCE_LABELS,
-    GOVERNANCE_REDACTION_MARKERS,
     AdapterUnderTest,
     GovernanceEnvelope,
-    GovernanceEnvelopeEvent,
     WireFixture,
     WireReplayResult,
+    build_governance_envelope,
     contract_reference_adapter,
     proof_reference_from_kit_result,
     run_conformance_kit,
@@ -318,27 +313,7 @@ def _alternate_manifest(port: Port, *, proof_references: Sequence[Mapping[str, A
 
 def _manifest_governance_envelope(manifest: CapabilityManifest) -> GovernanceEnvelope:
     """Build a binding's governance envelope from its own manifest observability events."""
-    names = tuple(sorted(manifest.observability_events))
-    identifiers = tuple(f"{manifest.port.value}:event:{index:02d}" for index in range(len(names)))
-    events = tuple(
-        GovernanceEnvelopeEvent(
-            identifier=identifiers[index],
-            name=name,
-            event_type="governance",
-            causal_identifier=identifiers[index - 1] if index else None,
-        )
-        for index, name in enumerate(names)
-    )
-    return GovernanceEnvelope(
-        schema=GOVERNANCE_ENVELOPE_SCHEMA,
-        events=events,
-        policy_decisions=GOVERNANCE_POLICY_DECISIONS,
-        audit_events=GOVERNANCE_AUDIT_EVENTS,
-        provenance_labels=GOVERNANCE_PROVENANCE_LABELS,
-        identifiers=identifiers,
-        causal_order=identifiers,
-        redaction_markers=GOVERNANCE_REDACTION_MARKERS,
-    )
+    return build_governance_envelope(manifest.port, manifest.observability_events)
 
 
 def _alternate_adapter(port: Port, manifest: CapabilityManifest) -> AdapterUnderTest:
@@ -548,10 +523,9 @@ def _expected_node_outcomes(
     )
 
 
-def _record_evidence_problems(
+def _assignment_evidence_problems(
     record: CellExecutionRecord,
     *,
-    definition: PipelineDefinition,
     expected_class: str,
     expected_swapped_port: str | None,
     expected_assignment: tuple[tuple[str, str], ...],
@@ -572,6 +546,24 @@ def _record_evidence_problems(
             problems.append(
                 f"swap cell execution {record.cell_id!r} must swap exactly port {expected_swapped_port!r} and keep every other port on its reference binding",
             )
+    return problems
+
+
+def _record_evidence_problems(
+    record: CellExecutionRecord,
+    *,
+    definition: PipelineDefinition,
+    expected_class: str,
+    expected_swapped_port: str | None,
+    expected_assignment: tuple[tuple[str, str], ...],
+) -> list[str]:
+    label = "base cell execution" if expected_class == "base" else "swap cell execution"
+    problems = _assignment_evidence_problems(
+        record,
+        expected_class=expected_class,
+        expected_swapped_port=expected_swapped_port,
+        expected_assignment=expected_assignment,
+    )
     if record.pipeline_definition_id != definition.id:
         problems.append(
             f"{label} {record.cell_id!r} ran pipeline definition {record.pipeline_definition_id!r}, expected {definition.id!r}",

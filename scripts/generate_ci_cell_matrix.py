@@ -293,13 +293,22 @@ def _cell_execution_check_problems(matrix: CellMatrix) -> tuple[tuple[CellExecut
     return executions, cell_execution_problems(executions, matrix, pipeline_definition)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Generate and drift-check the conformance CI cell matrix.")
     parser.add_argument("--write", action="store_true", help="Rewrite the generated cells in the docs page instead of checking them.")
     parser.add_argument("--manifest", type=Path, default=None, help="Version manifest path; defaults to the packaged manifest.")
     parser.add_argument("--definition", type=Path, default=None, help="Matrix definition path; defaults to the packaged definition.")
     parser.add_argument("--docs", type=Path, default=DOCS_PATH, help="Documentation page holding the generated block.")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def _report_problems(problems: Sequence[str]) -> None:
+    for problem in problems:
+        print(f"FAILED: {problem}", file=sys.stderr)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
 
     try:
         definition, manifest, matrix = load_generated_matrix(args.manifest, args.definition)
@@ -309,29 +318,25 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     problems = meta_check_problems(matrix, definition, manifest)
     if problems:
-        for problem in problems:
-            print(f"FAILED: {problem}", file=sys.stderr)
+        _report_problems(problems)
         return 1
 
     executions, execution_problems = _cell_execution_check_problems(matrix)
     if execution_problems or executions is None:
-        for problem in execution_problems:
-            print(f"FAILED: {problem}", file=sys.stderr)
+        _report_problems(execution_problems)
         return 1
 
     if args.write:
         problems = write_document(args.docs, matrix, executions)
         if problems:
-            for problem in problems:
-                print(f"FAILED: {problem}", file=sys.stderr)
+            _report_problems(problems)
             return 1
         print(f"Regenerated CI cell matrix in {args.docs}", file=sys.stderr)
         return 0
 
     problems = check_document(args.docs, matrix, executions)
     if problems:
-        for problem in problems:
-            print(f"FAILED: {problem}", file=sys.stderr)
+        _report_problems(problems)
         return 1
     print("CI cell matrix is current", file=sys.stderr)
     return 0
