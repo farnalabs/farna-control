@@ -10,8 +10,8 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 785 of 1001 ticked behaviours (396 node, 155 feature, 234 module strength).
-Weak bindings (module-only): 234. This count is ratcheted shrink-only in the baseline.
+Bound today: 794 of 1010 ticked behaviours (410 node, 152 feature, 232 module strength).
+Weak bindings (module-only): 232. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
 
@@ -628,7 +628,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 396  Feature: 155  Module (weak): 234
+Node: 410  Feature: 152  Module (weak): 232
 
 ### Weak (module-only) bindings
 
@@ -1019,10 +1019,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/core/test_schema_validation.py, backend/tests/unit/core/test_schema_sanitize.py
 - `schemas-10` - Parameter-schema CRUD for pipeline parameters is an admin surface under the same
   - refs: backend/tests/unit/api/test_parameter_schemas_endpoint.py
-- `scim-provisioning-04` - `POST /scim/v2/Users` JIT-provisions a Farna Control user: a brand-new account is
-  - refs: backend/tests/unit/scim/test_scim_provisioning.py
-- `scim-provisioning-07` - `POST /scim/v2/Groups` maps an IdP group to a Farna Control team (duplicate
-  - refs: backend/tests/unit/api/test_scim_route_branch.py, backend/tests/unit/db/crud/test_scim.py
 - `snapshot-versioning-11` - Snapshot save, list, get, diff and rollback are Community-tier: the
   - refs: backend/tests/unit/api/test_pipeline_snapshot_gating.py
 - `snapshot-versioning-12` - Snapshots carry FAR-402 P6 live-edit history + release-channel tagging:
