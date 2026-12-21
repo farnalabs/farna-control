@@ -14,7 +14,8 @@ import logging
 import re
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, NamedTuple, TypeGuard
@@ -1813,6 +1814,23 @@ def _parallel_fanout_normal_edges(
     return normal
 
 
+@asynccontextmanager
+async def _maybe_team_blind_org_scope(session: Any, org_id: uuid.UUID | None) -> AsyncIterator[None]:
+    """Widen the team clause for profile reads when an org-scoped session is real.
+
+    Production callers pass the authenticated org id; the widen keeps the org
+    gate intact and lets the explicit team-match check judge the row. Test
+    doubles without a SQLAlchemy bind are left untouched.
+    """
+    if isinstance(org_id, uuid.UUID) and callable(getattr(session, "get_bind", None)):
+        from farna.db.crud.team_scope import team_blind_org_scope
+
+        async with team_blind_org_scope(session, org_id):
+            yield
+        return
+    yield
+
+
 class GraphValidator:
     """Validates a PipelineSnapshot's graph before save or execution."""
 
@@ -1831,6 +1849,7 @@ class GraphValidator:
             environment_profile_id=snapshot.environment_profile_id,
             environment_profile_pins_json=getattr(snapshot, "environment_profile_pins_json", None),
             pipeline_id=getattr(snapshot, "pipeline_id", None),
+            org_id=getattr(snapshot, "organisation_id", None),
         )
 
     async def validate_definition(
@@ -1846,6 +1865,7 @@ class GraphValidator:
         pipeline_owner_team_id: uuid.UUID | None = None,
         guardrail_definitions: list[Any] | None = None,
         pipeline_name: str | None = None,
+        org_id: uuid.UUID | None = None,
     ) -> ValidationResult:
         """Validate a live graph definition or an immutable snapshot.
 
@@ -1920,6 +1940,7 @@ class GraphValidator:
             environment_profile_pins_json=environment_profile_pins_json,
             pipeline_id=pipeline_id,
             pipeline_owner_team_id=pipeline_owner_team_id,
+            org_id=org_id,
         )
 
         await self._check_composite_nodes(graph_json, session, result)
@@ -2045,6 +2066,7 @@ class GraphValidator:
             result,
             environment_profile_pins_json=getattr(snapshot, "environment_profile_pins_json", None),
             pipeline_id=getattr(snapshot, "pipeline_id", None),
+            org_id=getattr(snapshot, "organisation_id", None),
         )
 
         # Composite node validation.
@@ -3312,6 +3334,7 @@ class GraphValidator:
         environment_profile_pins_json: dict[str, Any] | None = None,
         pipeline_id: uuid.UUID | None = None,
         pipeline_owner_team_id: uuid.UUID | None = None,
+        org_id: uuid.UUID | None = None,
     ) -> None:
         """Check that each sandbox leaf's effective EnvironmentProfile covers its capabilities."""
         from farna.core.environment_profile_pinning import parse_environment_profile_pins
@@ -3324,7 +3347,15 @@ class GraphValidator:
         if pins is None and environment_profile_id is None and not node_bindings:
             return
         if pins is None and environment_profile_id is not None and not node_bindings:
-            await self._check_legacy_single_environment_profile(environment_profile_id, graph_json, session, result, pipeline_id=pipeline_id, pipeline_owner_team_id=pipeline_owner_team_id)
+            await self._check_legacy_single_environment_profile(
+                environment_profile_id,
+                graph_json,
+                session,
+                result,
+                pipeline_id=pipeline_id,
+                pipeline_owner_team_id=pipeline_owner_team_id,
+                org_id=org_id,
+            )
             return
         await self._check_effective_environment_profiles(
             environment_profile_id=environment_profile_id,
@@ -3335,20 +3366,24 @@ class GraphValidator:
             result=result,
             pipeline_id=pipeline_id,
             pipeline_owner_team_id=pipeline_owner_team_id,
+            org_id=org_id,
         )
 
     async def _resolve_pipeline_owner_team(
         self,
         session: AsyncSession,
         pipeline_id: uuid.UUID | None,
+        *,
+        org_id: uuid.UUID | None = None,
     ) -> uuid.UUID | None:
         if pipeline_id is None:
             return None
         from farna.db.models.pipeline import Pipeline
 
         try:
-            row = await session.execute(select(Pipeline.owner_team_id).where(Pipeline.id == pipeline_id))
-            owner_team = row.scalar_one_or_none()
+            async with _maybe_team_blind_org_scope(session, org_id):
+                row = await session.execute(select(Pipeline.owner_team_id).where(Pipeline.id == pipeline_id))
+                owner_team = row.scalar_one_or_none()
         except Exception:
             return None
         return owner_team if isinstance(owner_team, uuid.UUID) else None
@@ -3364,6 +3399,7 @@ class GraphValidator:
         result: ValidationResult,
         pipeline_id: uuid.UUID | None,
         pipeline_owner_team_id: uuid.UUID | None,
+        org_id: uuid.UUID | None = None,
     ) -> None:
         from farna.binding_snapshot import frozen_environment_profile, get_run_binding_snapshot, snapshot_by_slot
         from farna.core.environment_profile_pinning import is_environment_profile_team_mismatch
@@ -3446,18 +3482,19 @@ class GraphValidator:
                 frozen_by_id[str(frozen_profile.id)] = frozen_profile
 
         profiles: dict[str, Any] = {}
-        for target in targets:
-            profile_id = target["profile_id"]
-            if profile_id in profiles:
-                continue
-            if profile_id in frozen_by_id:
-                profiles[profile_id] = frozen_by_id[profile_id]
-                continue
-            parsed = try_parse_uuid(profile_id)
-            if parsed is None:
-                profiles[profile_id] = None
-                continue
-            profiles[profile_id] = await session.get(EnvironmentProfile, parsed)
+        async with _maybe_team_blind_org_scope(session, org_id):
+            for target in targets:
+                profile_id = target["profile_id"]
+                if profile_id in profiles:
+                    continue
+                if profile_id in frozen_by_id:
+                    profiles[profile_id] = frozen_by_id[profile_id]
+                    continue
+                parsed = try_parse_uuid(profile_id)
+                if parsed is None:
+                    profiles[profile_id] = None
+                    continue
+                profiles[profile_id] = await session.get(EnvironmentProfile, parsed)
 
         owner_team_id = pipeline_owner_team_id
         owner_team_resolved = False
@@ -3494,7 +3531,7 @@ class GraphValidator:
             if isinstance(visibility, str) and visibility == "team":
                 if not owner_team_resolved:
                     if owner_team_id is None and pipeline_id is not None:
-                        owner_team_id = await self._resolve_pipeline_owner_team(session, pipeline_id)
+                        owner_team_id = await self._resolve_pipeline_owner_team(session, pipeline_id, org_id=org_id)
                     owner_team_resolved = True
                 if is_environment_profile_team_mismatch(profile, owner_team_id):
                     result.error(
@@ -3539,6 +3576,7 @@ class GraphValidator:
         *,
         pipeline_id: uuid.UUID | None = None,
         pipeline_owner_team_id: uuid.UUID | None = None,
+        org_id: uuid.UUID | None = None,
     ) -> None:
         """Legacy single pipeline-profile check (pre-P0 snapshots and save path without node bindings)."""
         from farna.binding_snapshot import frozen_environment_profile, get_run_binding_snapshot, snapshot_by_slot
@@ -3586,7 +3624,8 @@ class GraphValidator:
                     )
             return
 
-        profile = await session.get(EnvironmentProfile, environment_profile_id)
+        async with _maybe_team_blind_org_scope(session, org_id):
+            profile = await session.get(EnvironmentProfile, environment_profile_id)
         if profile is None:
             result.error(
                 "ENV_PROFILE_NOT_FOUND",
@@ -3600,7 +3639,7 @@ class GraphValidator:
 
             owner_team = pipeline_owner_team_id
             if owner_team is None and pipeline_id is not None:
-                owner_team = await self._resolve_pipeline_owner_team(session, pipeline_id)
+                owner_team = await self._resolve_pipeline_owner_team(session, pipeline_id, org_id=org_id)
             if is_environment_profile_team_mismatch(profile, owner_team):
                 result.error(
                     "ENVIRONMENT_PROFILE_TEAM_MISMATCH",

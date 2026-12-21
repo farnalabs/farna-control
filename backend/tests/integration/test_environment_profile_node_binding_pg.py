@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import uuid
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -115,6 +116,7 @@ async def _seed_profile(
     *,
     visibility: str = "org",
     owner_team_id: uuid.UUID | None = None,
+    provider_type: str = "e2b",
 ) -> uuid.UUID:
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session, session.begin():
@@ -124,7 +126,7 @@ async def _seed_profile(
             org_id=org_id,
             name=f"nb-profile-{uuid.uuid4().hex[:8]}",
             account_id=account_id,
-            provider_type="e2b",
+            provider_type=provider_type,
             image_ref="python:3.12-slim",
             visibility=visibility,
             owner_team_id=owner_team_id,
@@ -140,6 +142,7 @@ async def _seed_pipeline(
     *,
     owner_team_id: uuid.UUID | None = None,
     visibility: str = "org",
+    environment_profile_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     pipeline_id = uuid.uuid4()
     async with db_engine.begin() as conn:
@@ -147,9 +150,9 @@ async def _seed_pipeline(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
                 "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
-                "default_autonomy_level, visibility, owner_team_id) "
+                "default_autonomy_level, visibility, owner_team_id, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, CAST(:graph AS json), "
-                "'manual_approval', :vis, :tid)"
+                "'manual_approval', :vis, :tid, :eid)"
             ),
             {
                 "id": str(pipeline_id),
@@ -159,6 +162,7 @@ async def _seed_pipeline(
                 "graph": json.dumps(nodes),
                 "vis": visibility,
                 "tid": str(owner_team_id) if owner_team_id else None,
+                "eid": str(environment_profile_id) if environment_profile_id else None,
             },
         )
     return pipeline_id
@@ -505,3 +509,61 @@ async def test_template_library_and_save_as_composite_writers_validate_bindings(
     assert resp.status_code == 422, resp.text
     assert await _count_org_rows(db_engine, "pipelines", org_id) == before_pipelines
     assert await _count_org_rows(db_engine, "composite_templates", org_id) == before_templates
+
+
+async def test_team_private_profile_on_team_owned_pipeline_mints_for_non_member_operator(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAR-3512 review round 3: the mint lookup is team-blind, so a non-member
+    operator triggering an org-visible pipeline owned by team A can use team A's
+    team-private profile (the explicit owner-team match still passes)."""
+    org_id = await _seed_org(db_engine, flag_enabled=True)
+    owner_account = await _seed_account(db_engine, org_id, role="operator")
+    operator_account = await _seed_account(db_engine, org_id, role="operator")
+    team_a = await _seed_team(db_engine, org_id, owner_account, "a")
+    profile_id = await _seed_profile(db_engine, org_id, owner_account, visibility="team", owner_team_id=team_a, provider_type="local")
+    default_profile_id = await _seed_profile(db_engine, org_id, owner_account, provider_type="local")
+    pipeline_id = await _seed_pipeline(
+        db_engine,
+        org_id,
+        owner_account,
+        [_sandbox_node(profile_id)],
+        owner_team_id=team_a,
+        visibility="org",
+        environment_profile_id=default_profile_id,
+    )
+    # Confirm the caller's own team context cannot see the profile.
+    app_factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    async with app_factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_user_context(session, operator_account, "operator")
+        visible = (
+            await session.execute(
+                text("SELECT id FROM environment_profiles WHERE id = :pid"),
+                {"pid": str(profile_id)},
+            )
+        ).scalar_one_or_none()
+    assert visible is None
+
+    monkeypatch.setattr("farna.api.routes.runs.dispatch_run", AsyncMock())
+    resp = await integration_client.post(
+        "/api/v1/runs",
+        json={"pipeline_id": str(pipeline_id)},
+        headers=_auth_headers(org_id, operator_account, role="operator"),
+    )
+    assert resp.status_code == 202, resp.text
+    run_id = resp.json()["run_id"]
+    async with db_engine.connect() as conn:
+        pins = (
+            await conn.execute(
+                text("SELECT ps.environment_profile_pins_json FROM pipeline_snapshots ps JOIN runs r ON r.snapshot_id = ps.id WHERE r.id = :rid"),
+                {"rid": run_id},
+            )
+        ).scalar_one()
+    leaf_pin = pins["leaves"]["11111111-1111-1111-1111-111111111111"]
+    assert leaf_pin["effective_profile_id"] == str(profile_id)
+    assert leaf_pin["scope_source"] == "node"
+    assert leaf_pin["profile_runtime_digest"]

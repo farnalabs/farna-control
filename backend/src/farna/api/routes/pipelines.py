@@ -3691,6 +3691,7 @@ async def _validate_graph_save(
         guardrail_definitions=list(guardrail_rows),
         environment_profile_id=environment_profile_id,
         pipeline_id=pipeline_id,
+        org_id=org_id,
     )
     _reject_graph_validation_issues(validation.issues)
     return [

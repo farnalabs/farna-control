@@ -21,6 +21,7 @@ from farna.core.composite_engine.expander import (
     RESOLVED_ENVIRONMENT_PROFILE_FIELD,
     EnvironmentProfileBindingError,
     build_pin_entry,
+    canonical_profile_id_text,
     canonical_profile_runtime_digest,
     expand_composites_in_graph,
     is_environment_profile_team_mismatch,
@@ -31,6 +32,7 @@ from farna.core.composite_engine.expander import (
 )
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.model_class_registry import ModelClassResolutionError, resolve_graph_model_classes
+from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -991,25 +993,32 @@ async def _load_profiles_for_pins(
         return {}
     parsed: dict[uuid.UUID, str] = {}
     for raw in profile_ids:
+        canonical = canonical_profile_id_text(raw)
+        if canonical is None:
+            continue
         try:
-            parsed[uuid.UUID(str(raw))] = str(raw)
+            parsed[uuid.UUID(canonical)] = canonical
         except (TypeError, ValueError):
             continue
     if not parsed:
         return {}
-    rows = (
-        (
-            await session.execute(
-                select(EnvironmentProfile).where(
-                    EnvironmentProfile.id.in_(list(parsed)),
-                    EnvironmentProfile.organisation_id == org_id,
-                    EnvironmentProfile.deleted_at.is_(None),
+    # Team-blind, org-scoped read: the caller's team RLS context must not hide
+    # a team-private profile owned by the pipeline's owner team (the explicit
+    # team-visibility check in the caller then judges the match).
+    async with team_blind_org_scope(session, org_id):
+        rows = (
+            (
+                await session.execute(
+                    select(EnvironmentProfile).where(
+                        EnvironmentProfile.id.in_(list(parsed)),
+                        EnvironmentProfile.organisation_id == org_id,
+                        EnvironmentProfile.deleted_at.is_(None),
+                    )
                 )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
     return {str(row.id): row for row in rows}
 
 
@@ -1032,7 +1041,7 @@ async def _build_environment_profile_pins(
     for node in leaves:
         node_id = str(node.get("id"))
         effective_raw = node.get(RESOLVED_ENVIRONMENT_PROFILE_FIELD)
-        effective = str(effective_raw) if effective_raw is not None else None
+        effective = canonical_profile_id_text(effective_raw)
         scope_source = node.get(ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD)
         node.pop(ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD, None)
         if not flag_on:

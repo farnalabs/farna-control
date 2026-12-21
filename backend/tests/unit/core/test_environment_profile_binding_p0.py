@@ -736,6 +736,7 @@ async def test_delete_profile_route_blocks_referenced_profile(monkeypatch: pytes
     monkeypatch.setattr(route_mod, "set_rls_org", _noop)
     monkeypatch.setattr(route_mod, "set_rls_user_context", _noop)
     monkeypatch.setattr(route_mod, "team_blind_org_scope", _scope)
+    monkeypatch.setattr(route_mod, "get_environment_profile", AsyncMock(return_value=_profile(PROFILE_A)))
 
     async def _refs(*_args: Any, **_kwargs: Any) -> list[str]:
         return ["pipeline:p1"]
@@ -1962,3 +1963,64 @@ async def test_dispatch_default_route_without_node_context_or_profile(monkeypatc
     route = await resolve_sandbox_dispatch_route(None, ORG, None)
     assert route.provider_type == "none"
     assert route.profile is None
+
+
+async def test_mint_pin_builder_and_expander_canonicalise_uppercase_composite_scope() -> None:
+    from farna.core.composite_engine.expander import expand_composites_in_graph
+
+    _flag_on()
+    template_id = uuid.uuid4()
+    template = _template(template_id, [{"id": "leaf", "node_type": "sandbox_agent"}])
+    composite = {
+        "id": "scope",
+        "node_type": "composite",
+        "composite_ref": str(template_id),
+        "environment_profile_id": f"  {{{str(PROFILE_A).upper()}}}  ",
+    }
+    expanded, _, _ = await expand_composites_in_graph(
+        _ExpanderSession({template_id: template}),
+        ORG,
+        [composite],
+        [],
+        pipeline_default_profile_id=None,
+    )
+    assert len(expanded) == 1
+    leaf = expanded[0]
+    assert leaf[RESOLVED_ENVIRONMENT_PROFILE_FIELD] == str(PROFILE_A)
+    assert leaf["_environment_profile_scope_source"] == "composite:scope"
+    pipeline = SimpleNamespace(organisation_id=ORG, environment_profile_id=None, owner_team_id=None)
+    pins = await _build_environment_profile_pins(_FakeSession(profiles=[_profile(PROFILE_A)]), pipeline, expanded)
+    assert pins is not None
+    leaf_pin = next(iter(pins["leaves"].values()))
+    assert leaf_pin["effective_profile_id"] == str(PROFILE_A)
+    assert leaf_pin["scope_source"] == "composite:scope"
+    assert leaf_pin["profile_runtime_digest"]
+
+
+async def test_graph_validator_profile_lookup_uses_team_blind_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+
+    from farna.core.graph_validator import GraphValidator, ValidationResult
+
+    used: list[tuple[Any, Any]] = []
+
+    @asynccontextmanager
+    async def _scope(session: Any, org_id: Any) -> Any:
+        used.append((session, org_id))
+        yield
+
+    monkeypatch.setattr("farna.db.crud.team_scope.team_blind_org_scope", _scope)
+    monkeypatch.setattr("farna.core.graph_validator.settings.get_settings", lambda: SimpleNamespace(saq_run_timeout=1000))
+    session = _FakeSession(profiles=[_profile(PROFILE_A, capabilities_json=["gpu"])])
+    graph = {"nodes": [{"id": "leaf", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)}]}
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(
+        None,
+        graph,
+        session,  # type: ignore[arg-type]
+        result,
+        pipeline_owner_team_id=None,
+        org_id=ORG,
+    )
+    assert used == [(session, ORG)]
+    assert not any(issue.code == "ENV_PROFILE_NOT_FOUND" for issue in result.issues)

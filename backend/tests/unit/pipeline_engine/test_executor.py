@@ -6940,3 +6940,52 @@ async def test_resume_stream_maps_environment_profile_pin_mismatch_to_canonical_
     )
     assert run is finalized
     assert executor._finalize_then_publish_completed.await_args.kwargs["error_code"] == "environment_profile_pin_mismatch"
+
+
+async def test_stream_graph_maps_environment_profile_pin_mismatch_to_canonical_code():
+    """FAR-3512 review round 3: the real streaming path maps the dispatch
+    pin-mismatch exception to its canonical non-retryable code (never the raw
+    class name) and publishes that code on run_failed."""
+    from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
+
+    error = EnvironmentProfilePinMismatchError(
+        node_id="leaf-1",
+        profile_id=str(uuid.uuid4()),
+        pinned_digest="pinned",
+        current_digest="changed",
+    )
+    compiled = _mock_compiled_raising(error)
+    broker = _mock_registry().get_or_create.return_value
+    executor = PipelineExecutor(MagicMock())
+    executor._otel_bridge = MagicMock()
+    executor._otel_bridge.start_run_root.return_value = MagicMock()
+
+    with (
+        patch("farna.core.pipeline_engine.executor.context_api.attach", return_value="tok"),
+        patch("farna.core.pipeline_engine.executor.context_api.detach") as detach,
+    ):
+        status, error_code, detail, _token_usage = await executor._stream_graph(
+            compiled,
+            None,
+            {"configurable": {"thread_id": "org:run"}},
+            {"leaf-1"},
+            broker,
+            uuid.uuid4(),
+        )
+
+    assert status == "failed"
+    assert error_code == "environment_profile_pin_mismatch"
+    assert error_code != "EnvironmentProfilePinMismatchError"
+    assert "environment_profile_pin_mismatch" in (detail or "")
+    published = [call.args for call in broker.publish.call_args_list if call.args[0] == "run_failed"]
+    assert len(published) == 1
+    assert published[0][1]["error"] == "environment_profile_pin_mismatch"
+    executor._otel_bridge.end_run_root.assert_called_once()
+    detach.assert_called_once()
+
+
+def test_retry_policy_treats_environment_profile_pin_mismatch_as_non_retryable():
+    """FAR-3512 review round 3: a failure retry policy must not retry pin drift."""
+    policy = {"on": ["failure"], "max_retries": 2}
+    assert retry_after_policy(policy, "failed", "environment_profile_pin_mismatch") is None
+    assert retry_after_policy(policy, "failed", "EnvironmentProfilePinMismatchError") is None

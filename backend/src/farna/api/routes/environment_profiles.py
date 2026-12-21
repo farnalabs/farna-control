@@ -738,12 +738,25 @@ async def delete_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            # Verify existence/visibility in the caller's own RLS context first:
+            # a team-private profile the caller cannot see must 404, never reveal
+            # that it exists via a 409 reference check.
+            visible_profile = await get_environment_profile(session, profile_id)
+            if visible_profile is None or getattr(visible_profile, "organisation_id", None) != principal.organisation_id:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
             async with team_blind_org_scope(session, principal.organisation_id):
                 references = await find_environment_profile_references(session, principal.organisation_id, profile_id)
             if references:
+                # Full labels stay in the server log only; the response is a
+                # generic in-use refusal (no team-private resource identifiers).
+                _log.warning(
+                    "environment_profile.delete_refused profile_id=%s references=%s",
+                    profile_id,
+                    references,
+                )
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail=f"environment_profile_in_use: environment profile {profile_id} is still referenced by {', '.join(references)}",
+                    detail=f"environment_profile_in_use: environment profile {profile_id} is still referenced by one or more resources",
                 )
             deleted = await soft_delete_environment_profile(session, profile_id)
     except ProgrammingError:

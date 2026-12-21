@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any, cast
 from langgraph.errors import GraphInterrupt, NodeCancelledError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
 from farna.core.check_engine import CheckBlockedError
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
@@ -599,6 +600,23 @@ class StreamingMixin(_ExecutorHost):
                 broker,
                 "router_no_match",
                 "router.no_match",
+                error_detail,
+                node_token_usage,
+            )
+        if isinstance(exc, EnvironmentProfilePinMismatchError):
+            # FAR-3512: the sandbox dispatch seam raises this during streaming,
+            # so `_stream_graph` catches it BEFORE execute()'s generic handler.
+            # Persist the canonical non-retryable pin-mismatch code here, never
+            # the raw exception class name.
+            error_detail = _ref("_sanitize_detail")(str(exc), limit=None)
+            _log.warning(
+                "pipeline.environment_profile_pin_mismatch",
+                extra={"run_id": str(run_id), "node_id": getattr(exc, "node_id", None)},
+            )
+            return _terminal_outcome(
+                broker,
+                "failed",
+                exc.error_code,
                 error_detail,
                 node_token_usage,
             )

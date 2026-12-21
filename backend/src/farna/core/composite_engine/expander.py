@@ -22,6 +22,7 @@ from farna.core.environment_profile_pinning import NODE_ENV_PROFILE_INVALID as N
 from farna.core.environment_profile_pinning import RESOLVED_ENVIRONMENT_PROFILE_FIELD as RESOLVED_ENVIRONMENT_PROFILE_FIELD  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError as EnvironmentProfileBindingError  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import build_pin_entry as build_pin_entry  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import canonical_profile_id_text as canonical_profile_id_text  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import canonical_profile_runtime_digest as canonical_profile_runtime_digest  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import is_environment_profile_team_mismatch as is_environment_profile_team_mismatch  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import profile_missing_error as profile_missing_error  # noqa: PLC0414 - explicit re-export
@@ -587,7 +588,7 @@ class _CompositeExpander:
         own = composite_node.get("environment_profile_id")
         if own is None:
             return inherited_scope
-        scope_id = str(own).strip()
+        scope_id = canonical_profile_id_text(own)
         if not scope_id:
             return inherited_scope
         return scope_id, f"composite:{composite_node.get('id')}"

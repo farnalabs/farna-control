@@ -244,6 +244,28 @@ class TestInstallBundle:
 
         assert result["error"] == "bundle_not_published"
 
+    async def test_environment_profile_binding_error_returns_validation_failed(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+    ) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+        error = EnvironmentProfileBindingError(
+            "node environment profile binding is invalid",
+            error_code="node_environment_profile_invalid",
+        )
+        monkeypatch.setattr(library_mod, "install_library_item", AsyncMock(side_effect=error))
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result == {
+            "error": "validation_failed",
+            "error_code": "node_environment_profile_invalid",
+            "detail": str(error),
+        }
+
     async def test_version_mismatch_returns_version_mismatch(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
         monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
 

@@ -64,6 +64,7 @@ from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
 from farna.api.routes._connector_team_gate import enforce_connector_team_gate
 from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import team_membership_exists
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.library_service import AirGapIntegrationImportError
 from farna.core.library_service.grant import (
     GrantError,
@@ -640,6 +641,10 @@ async def _run_bundle_install(
         return None, {"error": "connector_unresolved", "detail": str(exc)}
     except CollectionInstallError as exc:
         return None, {"error": "install_failed", "detail": str(exc)}
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: invalid or flag-off node environment-profile binding in the
+        # installed bundle is a typed validation refusal, not a server_error.
+        return None, {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
     return result, None
 
 
