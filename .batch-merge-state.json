@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "35f7d67f41a74e076130f40abc296afec1a9c769",
-  "batch_head_sha": "42bffa72a25aca393c3cf0e27fc45f59e5976d81",
+  "batch_head_sha": "6659a177930efab56cf79cd44d1a3f619a7c285a",
   "batch_id": "1797885035-0dc07b8b",
   "branch": "batch/1797885035-0dc07b8b",
   "continuation_run_id": "d49bfe2c-35ce-4c0b-bb7f-c8ce8b528759",
@@ -406,8 +406,45 @@
   ],
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: frontend unit (shard 1/2)",
+      "group_total": 2,
+      "partial": false,
+      "sha": "6659a177930efab56cf79cd44d1a3f619a7c285a"
+    }
+  ],
+  "repair_commit": "6659a177930efab56cf79cd44d1a3f619a7c285a",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: frontend unit (shard 1/2)"
+        ],
+        "key": "job:Validation: frontend unit (shard 1/2)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: summary"
+        ],
+        "key": "job:Validation: summary",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: frontend unit (shard 1/2)"
+    ],
+    "run_id": 50894561130
+  },
   "run_id": 50894561130,
-  "updated_at": "2026-12-21T21:05:08Z",
+  "updated_at": "2026-12-21T21:12:44Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4587,
   "version": 1
