@@ -294,7 +294,7 @@ def configure_logging() -> None:
     replaces the handlers it installed.
     """
     root_logger = logging.getLogger()
-    for existing in list(root_logger.handlers):
+    for existing in root_logger.handlers[:]:
         if not _is_pytest_capture_handler(existing):
             root_logger.removeHandler(existing)
     root_logger.setLevel(_resolve_root_log_level())
