@@ -23,6 +23,16 @@ unit-tests:
   - backend/tests/unit/connectors/test_connector_credential_redaction.py
   - backend/tests/unit/connectors/test_health_detail_credential_redaction.py
   - backend/tests/unit/connectors/test_connector_egress_gate.py
+  - backend/tests/unit/connectors/test_github.py
+  - backend/tests/unit/connectors/test_github_issues.py
+  - backend/tests/unit/connectors/test_github_scopes.py
+  - backend/tests/unit/connectors/test_github_resilience.py
+  - backend/tests/unit/connectors/test_github_errors.py
+  - backend/tests/unit/connectors/test_github_circuit_breaker.py
+  - backend/tests/unit/connectors/test_gitlab.py
+  - backend/tests/unit/connectors/test_gitlab_issues.py
+  - backend/tests/unit/connectors/test_gitlab_resilience.py
+  - backend/tests/unit/connectors/test_gitlab_review.py
   - backend/tests/unit/connector_hub/test_connector_hub.py
   - backend/tests/unit/api/test_pipeline_team_visibility.py
   - backend/tests/unit/core/test_team_visibility.py
@@ -32,6 +42,10 @@ unit-tests:
 bdd:
   - backend/tests/bdd/features/connectors/connector_health.feature
   - backend/tests/bdd/features/connectors/github_connector.feature
+  - backend/tests/bdd/features/connectors/github.feature
+  - backend/tests/bdd/features/connectors/github_issues.feature
+  - backend/tests/bdd/features/connectors/gitlab_issues.feature
+  - backend/tests/bdd/steps/test_connectors.py
   - backend/tests/bdd/features/connectors/jira_connector.feature
   - backend/tests/bdd/features/connectors/slack_connector.feature
   - backend/tests/bdd/features/connectors/schema_inference.feature
@@ -223,6 +237,21 @@ and per-destination rate limiting.
       creating a list item (`sharepoint.feature`,
       `steps/test_sharepoint_connector.py`)
       <!-- behaviour: connectors-23 | tests: backend/tests/bdd/features/connectors/sharepoint.feature, backend/tests/bdd/steps/test_sharepoint_connector.py -->
+- [x] The GitHub connector is BDD-exercised against the real `GitHubConnector`
+      (respx-mocked GitHub REST API): Link-header `next_cursor` pagination,
+      configurable GHES `base_url`, transient 5xx retry-then-success, classic
+      PAT scope verification (`repo` / `read:org`) with machine-parseable
+      `missing_scope:<name>` codes, fine-grained PAT permission verification
+      (`contents:read`, `contents:write`, `pull_requests:write`), and a real
+      pull-request create write
+      <!-- behaviour: connectors-29 | tests: backend/tests/bdd/features/connectors/github_connector.feature, backend/tests/unit/connectors/test_github.py::test_custom_base_url, backend/tests/unit/connectors/test_github.py::test_query_repos_pagination_cursor, backend/tests/unit/connectors/test_github_resilience.py::test_retry_on_503_then_success, backend/tests/unit/connectors/test_github_scopes.py::test_fine_grained_health_check_reports_missing_permissions, backend/tests/unit/connectors/test_github_errors.py::test_health_check_missing_scope_codes -->
+- [x] The GitLab connector is BDD-exercised against the real `GitLabConnector`
+      (respx-mocked GitLab REST API v4): pagination cursor forwarding
+      (`X-Next-Page` -> `page` param), self-hosted `base_url` health check with
+      best-effort instance-version reporting, per-operation write scope
+      enforcement before the API call, transient 5xx retry-then-success, and a
+      real issue-create write
+      <!-- behaviour: connectors-30 | tests: backend/tests/bdd/features/connectors/gitlab_issues.feature, backend/tests/unit/connectors/test_gitlab.py::test_self_hosted_base_url, backend/tests/unit/connectors/test_gitlab.py::test_query_projects_passes_cursor_as_page, backend/tests/unit/connectors/test_gitlab.py::test_write_file_blocked_without_write_repository_scope, backend/tests/unit/connectors/test_gitlab_resilience.py::test_query_502_retry_then_success -->
 - [x] Connector bindings on pipeline nodes are swappable and validated at graph
       save time against the SAME helper the runtime hub gates with: swapping a
       node's binding swaps the extracted snapshot binding without touching the
@@ -367,8 +396,31 @@ and per-destination rate limiting.
 - The distinct request-to-response classification layer is deferred - ingestion
   classification currently runs as one opaque hop (a separate
   deduplicate/classify layer is not modelled).
+- Pre-run ConnectorHub scope blocking is not implemented: a GitHub or GitLab
+  instance with insufficient token scopes still permits run start (the health
+  check reports the missing scopes, and GitLab `write()` fails fast before the
+  API call, but the hub does not refuse to build/execute the connector).
+- GitHub OAuth 2.0 user-context auth and self-hosted GitLab instance
+  discovery/onboarding are not shipped (PAT plus configurable `base_url` only).
+- GitHub pagination surfaces the opaque Link-header `next` URL as `next_cursor`;
+  there is no page-number extraction helper or automatic cross-page fetch.
+- GitHub has no per-operation write-scope pre-check: classic PAT scopes are
+  coarse (`repo` covers writes) and fine-grained token permissions cannot be
+  enumerated by GitHub, so the API remains the enforcement point.
 
 ## QA History
+- 2026-12-20: **FAR-239** – GitLab and GitHub connector coverage completion. The
+  two connectors had no behaviour entry in this consolidated product map (unlike
+  the other 15 connectors) and their BDD features mostly drove hand-rolled mock
+  connectors. Added real-connector BDD scenarios (respx-mocked GitHub/GitLab
+  APIs) for Link-header pagination, configurable GHES/self-hosted base URLs,
+  transient 5xx retry, classic/fine-grained PAT scope verification, GitLab
+  per-operation write-scope blocking, and real pull-request/issue writes; added
+  the GitHub and GitLab test files to the frontmatter and bound both connector
+  behaviours (connectors-29, connectors-30). Remaining design-level gaps
+  (ConnectorHub pre-run scope blocking, GitHub OAuth flow, self-hosted GitLab
+  discovery, GitHub opaque cursor / auto-pagination, GitHub per-operation scope
+  pre-check) are recorded under Known Gaps.
 - 2026-10-11: **FAR-1667** – the preceding "swappable connector binding" clause
   was an OVER-CLAIM. The save-time check read a `required_operations` key on the
   binding, but NO producer ever populated one, so the check was UNREACHABLE: a
