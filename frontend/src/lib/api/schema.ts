@@ -5642,6 +5642,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/detection-only-outputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Detection Only Outputs Endpoint
+         * @description Return the run's recorded hook and projected-rule outputs.
+         *
+         *     The run is resolved through the shared org-scoped run loader (RFC team
+         *     boundary included), so a missing or out-of-scope run answers 404 and never
+         *     an empty list. Every item carries reported provenance naming its author
+         *     and the canonical detection-only label. This surface is not prevention.
+         */
+        get: operations["list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runners/status": {
         parameters: {
             query?: never;
@@ -15741,6 +15766,98 @@ export interface components {
             /** Ports */
             ports?: components["schemas"]["ParameterPort"][];
         };
+        /**
+         * DetectionOnlyOutputItem
+         * @description One recorded hook or projected-rule output, labelled detection-only.
+         */
+        DetectionOnlyOutputItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            source_kind: components["schemas"]["DetectionSourceKind"];
+            /** Source Name */
+            source_name: string;
+            /** Output */
+            output: {
+                [key: string]: unknown;
+            };
+            /** Summary */
+            summary?: string | null;
+            /** Author */
+            author: string;
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+        };
+        /**
+         * DetectionOnlyOutputsResponse
+         * @description The run's detection-only outputs with the reported-provenance label.
+         */
+        DetectionOnlyOutputsResponse: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Disclosure
+             * @default Reported by the runtime or rule projector. Detection-only data; not prevention.
+             */
+            disclosure: string;
+            /** Outputs */
+            outputs?: components["schemas"]["DetectionOnlyOutputItem"][];
+        };
+        /**
+         * DetectionSourceKind
+         * @description Closed set of sources whose output is detection-only reported data.
+         * @enum {string}
+         */
+        DetectionSourceKind: "in_harness_hook" | "projected_rule_file";
         /**
          * DeterminationAttempt
          * @description One read-only determination attempt and its bounded source inventory.
@@ -37878,6 +37995,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetectionOnlyOutputsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
             };
         };
     };
