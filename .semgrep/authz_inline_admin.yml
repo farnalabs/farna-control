@@ -18,7 +18,7 @@
 # comparisons: a `principal.org_role == "admin"` compare is ALSO used, widely
 # and legitimately, for data-scope decisions (which rows a caller may resolve),
 # response masking, and display flags - e.g. analytics.py's team-scope
-# early-return, evals.py's guardrail-internals masking, and team_scope.py's
+# early-return, checks.py's guardrail-internals masking, and team_scope.py's
 # RLS-parity bypasses. Flagging those shapes would be a false positive on
 # deliberate breadth (ADR 065), and a noisy gate gets disabled. The helper
 # definition is the precise signal for "someone is rebuilding the admin floor".

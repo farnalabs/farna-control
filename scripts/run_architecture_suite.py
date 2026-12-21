@@ -71,8 +71,8 @@ _DEFAULT_TIMEOUT_SECONDS = 1800
 # Per-test timeout: DELIBERATE divergence from CI's ``--timeout=120`` (FAR-2836).
 # CI runs this suite on a dedicated runner, so 120s per test is ample there. The
 # pre-push hook runs on a shared, often-loaded developer machine, and one
-# architecture test -- ``test_eval_engine_unit_suite_passes_unchanged`` -- shells
-# out to the WHOLE ``tests/unit/core/eval_engine`` suite: 18.6s idle but
+# architecture test -- ``test_check_engine_unit_suite_passes_unchanged`` -- shells
+# out to the WHOLE ``tests/unit/core/check_engine`` suite: 18.6s idle but
 # 163-178s under load. At 120s pytest-timeout SIGKILLs the xdist worker running
 # that test, and the run then looks like a real architecture failure though every
 # test would have passed (observed twice: a frontend-only branch could not be
