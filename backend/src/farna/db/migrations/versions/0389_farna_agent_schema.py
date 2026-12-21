@@ -1,6 +1,6 @@
 """FAR-3513 - Farna Agents schema: snippets, versions, composition and guards.
 
-Adds the Farna Agents data model additively on top of ``0387_scim_user_attributes``:
+Adds the Farna Agents data model additively on top of ``0388_node_environment_profile_pins``:
 
 * Snippet library tables: ``snippet_folders``, ``snippets``,
   ``snippet_versions``, ``tags`` and ``snippet_tags``.
@@ -25,8 +25,8 @@ Adds the Farna Agents data model additively on top of ``0387_scim_user_attribute
 This migration adds schema only - no backfill and no application read/write
 cutover.
 
-Revision ID: 0388_farna_agent_schema
-Revises: 0387_scim_user_attributes
+Revision ID: 0389_farna_agent_schema
+Revises: 0388_node_environment_profile_pins
 Create Date: 2026-12-21
 """
 
@@ -36,8 +36,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0388_farna_agent_schema"
-down_revision: str | None = "0387_scim_user_attributes"
+revision: str = "0389_farna_agent_schema"
+down_revision: str | None = "0388_node_environment_profile_pins"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
