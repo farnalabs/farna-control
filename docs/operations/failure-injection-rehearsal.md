@@ -429,7 +429,7 @@ does). Last-run evidence is uploaded by the workflow as the
 in-cluster client logs and the per-case request summaries.
 
 The pure verdict and report logic lives in
-`deploy/kind/failure_injection_lib.py` and is unit-tested by
+`scripts/failure_injection_lib.py` and is unit-tested by
 `backend/tests/unit/scripts/test_failure_injection_rehearsal.py` without a
 cluster.
 
