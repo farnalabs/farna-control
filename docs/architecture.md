@@ -1316,6 +1316,28 @@ meta-check asserts the matrix shape and rejects a full cross-product job set; th
 architecture suite (`backend/tests/architecture/test_ci_cell_matrix.py`) runs the
 drift check and the meta-check. There is no full cross-product adapter matrix.
 
+The ARCH-05 binding-swap proof lives in
+`backend/src/farna/ci_cell_matrix/cell_execution.py` and the committed
+binding-agnostic reference pipeline definition at
+`backend/src/farna/ci_cell_matrix/pipeline_definition.yaml`. The definition names
+only closed port capabilities, never a binding. The base cell and each
+single-seam-swap cell execute that same definition unchanged: the base cell
+selects the reference contract-reference binding for every port and a swap cell
+selects the independently constructed alternate contract-reference binding for
+exactly its one port, with every other port on its reference binding. The
+alternate binding is validated by the versioned conformance kit before use, and
+each node is resolved through its selected binding's capability probe and binding
+decision; the contract-reference bindings do not invoke a live adapter. The
+generated block in `docs/ci-cell-matrix.md` records both cells with their binding
+assignment, the unchanged pipeline definition digest, the governance-envelope
+digest derived from the selected bindings' manifests and whether the definition
+matches the base cell. The execution proof rejects a swap cell whose pipeline
+definition or governance-envelope digest does not match the base cell or its
+assigned bindings, whose binding swap moves no binding or a non-swapped port,
+whose pipeline node outcomes do not match the executed definition and bindings,
+or whose cell is missing. The pairwise, live parity and negative-control cell
+executions remain separate deliveries.
+
 ### Boundary exceptions
 
 An `ignore_imports` entry is a deliberate transitional seam, not a general escape hatch.
