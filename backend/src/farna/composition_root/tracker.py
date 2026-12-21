@@ -19,6 +19,7 @@ from farna.core.controller import decide_binding
 from farna.ports import BindingDecision, BindingRefusedError
 from farna.ports.tracker import TRACKER_OPTIONAL_CAPABILITIES, TRACKER_REQUIRED_CAPABILITIES
 from farna.reference_bindings import BETA_TRACKER_BINDING, REFERENCE_ADAPTER_VERSION, reference_binding_payload
+from farna.tracker_source_host_bindings import probe_satisfies_required_capabilities
 
 BETA_TRACKER_BINDING_NAME = BETA_TRACKER_BINDING
 _STRUCTURAL_PROBE_CREDENTIAL = "structural-probe-no-credentials"
@@ -62,12 +63,15 @@ def build_tracker_adapter_for_connector_type(
     if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_TRACKER_BINDING:
         return None
     surface = connector_surface or {}
-    return build_tracker_adapter(
+    adapter = build_tracker_adapter(
         LinearConnector(token=_STRUCTURAL_PROBE_CREDENTIAL),
         allowed_operations=surface.get("allowed_operations"),
         visibility=str(surface.get("visibility", "org") or "org"),
         connector_type_id=BETA_TRACKER_BINDING,
     )
+    if not probe_satisfies_required_capabilities(adapter.probe(), TRACKER_REQUIRED_CAPABILITIES):
+        return None
+    return adapter
 
 
 def tracker_capability_manifest(

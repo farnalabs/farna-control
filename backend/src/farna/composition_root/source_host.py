@@ -19,6 +19,7 @@ from farna.core.controller import decide_binding
 from farna.ports import BindingDecision, BindingRefusedError
 from farna.ports.source_host import SOURCE_HOST_OPTIONAL_CAPABILITIES, SOURCE_HOST_REQUIRED_CAPABILITIES
 from farna.reference_bindings import BETA_SOURCE_HOST_BINDING, REFERENCE_ADAPTER_VERSION, reference_binding_payload
+from farna.tracker_source_host_bindings import probe_satisfies_required_capabilities
 
 BETA_SOURCE_HOST_BINDING_NAME = BETA_SOURCE_HOST_BINDING
 _STRUCTURAL_PROBE_CREDENTIAL = "structural-probe-no-credentials"
@@ -62,12 +63,15 @@ def build_source_host_adapter_for_connector_type(
     if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_SOURCE_HOST_BINDING:
         return None
     surface = connector_surface or {}
-    return build_source_host_adapter(
+    adapter = build_source_host_adapter(
         GitHubConnector(token=_STRUCTURAL_PROBE_CREDENTIAL),
         allowed_operations=surface.get("allowed_operations"),
         visibility=str(surface.get("visibility", "org") or "org"),
         connector_type_id=BETA_SOURCE_HOST_BINDING,
     )
+    if not probe_satisfies_required_capabilities(adapter.probe(), SOURCE_HOST_REQUIRED_CAPABILITIES):
+        return None
+    return adapter
 
 
 def source_host_capability_manifest(

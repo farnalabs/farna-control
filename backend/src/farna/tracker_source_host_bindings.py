@@ -331,11 +331,19 @@ def _configured_source_host_connector() -> Any:
     return connector_class(token=_STRUCTURAL_PROBE_CREDENTIAL)
 
 
+def probe_satisfies_required_capabilities(
+    probe: CapabilityProbeResult,
+    required_capabilities: Iterable[str],
+) -> bool:
+    """Whether a successful probe observed every required capability."""
+    return probe.succeeded and set(required_capabilities) <= set(probe.observed_capabilities)
+
+
 def build_configured_tracker_binding(
     connector_type_id: str,
     connector_surface: Mapping[str, Any] | None = None,
 ) -> ConfiguredSlotBinding | None:
-    """Build the configured tracker binding for a connector type, or None when it does not match."""
+    """Build the eligible configured tracker binding for a connector type, or None."""
     if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_TRACKER_BINDING:
         return None
     manifest = build_tracker_manifest()
@@ -346,6 +354,8 @@ def build_configured_tracker_binding(
         contract_version=manifest.contract_version,
         acl=acl,
     )
+    if not probe_satisfies_required_capabilities(probe, TRACKER_REQUIRED_CAPABILITIES):
+        return None
     return ConfiguredSlotBinding(manifest, probe)
 
 
@@ -353,7 +363,7 @@ def build_configured_source_host_binding(
     connector_type_id: str,
     connector_surface: Mapping[str, Any] | None = None,
 ) -> ConfiguredSlotBinding | None:
-    """Build the configured source-host binding for a connector type, or None when it does not match."""
+    """Build the eligible configured source-host binding for a connector type, or None."""
     if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_SOURCE_HOST_BINDING:
         return None
     manifest = build_source_host_manifest()
@@ -364,6 +374,8 @@ def build_configured_source_host_binding(
         contract_version=manifest.contract_version,
         acl=acl,
     )
+    if not probe_satisfies_required_capabilities(probe, SOURCE_HOST_REQUIRED_CAPABILITIES):
+        return None
     return ConfiguredSlotBinding(manifest, probe)
 
 
@@ -378,6 +390,7 @@ __all__ = [
     "build_source_host_manifest",
     "build_tracker_manifest",
     "connector_acl_for_surface",
+    "probe_satisfies_required_capabilities",
     "probe_source_host_connector",
     "probe_tracker_connector",
     "tracker_lists_work_items",

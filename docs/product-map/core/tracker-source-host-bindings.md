@@ -79,9 +79,12 @@ through the neutral shared binding module (`farna.tracker_source_host_bindings`)
 so the core controller's import closure stays adapter-free; the legacy-snapshot
 ensure path uses the same default resolver. The configured connector's
 `allowed_operations` ACL limits the capabilities the probe observes and the
-adapters gate their operations with the same ACL. Both paths feed real manifest
-and probe facts into the core controller's single `decide_binding` path. A
-missing required capability, port or contract-version mismatch,
+adapters gate their operations with the same ACL; a restricted connector that
+cannot satisfy the port's required capabilities is not selected as the slot
+binding (the slot records the honest unbound state) rather than blocking
+unrelated runs. Both paths feed real manifest and probe facts into the core
+controller's single `decide_binding` path. A missing required capability on an
+explicitly supplied binding, port or contract-version mismatch,
 undeclared observed capability, or failed probe fails closed with a named
 `BindingRefusedError`; an absent optional capability records a named
 `CapabilityDelta` using the decision's reason and effect (including the declared

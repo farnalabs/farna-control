@@ -15,6 +15,7 @@ from farna.ports import (
     REFUSAL_PROBE_FAILED,
     REFUSAL_UNDECLARED_CAPABILITY,
     CapabilityProbeResult,
+    binding_refusal_message,
 )
 
 EXECUTION_ENVIRONMENT = "execution_environment"
@@ -236,6 +237,18 @@ def test_malformed_declared_degraded_modes_fall_back_to_the_computed_reason_and_
         delta = decision.capability_deltas[0]
         assert delta.reason == DELTA_REASON_NOT_DECLARED
         assert "Optional capability" in delta.effect
+
+
+def test_binding_refusal_message_names_the_actual_port_for_non_execution_environment_slots() -> None:
+    decision = decide_binding(
+        _manifest(("a",), port="tracker"),
+        _probe(("a",), port="tracker"),
+        required_capabilities=("a", "ticket.write"),
+    )
+    message = binding_refusal_message(decision)
+    assert "tracker" in message
+    assert "ticket.write" in message
+    assert "execution environment" not in message
 
 
 def test_decision_ignores_adapter_identity_on_the_manifest() -> None:

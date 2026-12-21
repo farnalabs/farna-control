@@ -393,23 +393,23 @@ async def test_mint_records_unbound_when_graph_connector_is_disabled(session: As
     assert all(delta["reason"] == "unbound" for delta in tracker_row.capability_deltas)
 
 
-async def test_mint_fails_closed_when_bound_connector_acl_removes_required_capability(session: AsyncSession) -> None:
+async def test_mint_records_unbound_when_bound_connector_acl_lacks_required_capability(session: AsyncSession) -> None:
     await _seed(session)
     linear_id = await _seed_connector(session, connector_type_id="linear", allowed_operations=["read"])
     await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
-    with pytest.raises(BindingRefusedError) as exc_info:
-        await create_run(
-            session,
-            org_id=_ORG,
-            pipeline_id=_PIPELINE,
-            snapshot_id=_SNAPSHOT,
-            trigger_type="manual",
-            input_payload={},
-        )
-    assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
-    assert exc_info.value.decision.port == Port.TRACKER.value
-    rows = list((await session.execute(select(RunBindingSnapshot))).scalars().all())
-    assert not rows
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    tracker_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "tracker")
+    assert tracker_row.adapter_identifier == "unbound:tracker"
+    assert not tracker_row.resolved_capabilities
+    assert all(delta["reason"] == "unbound" for delta in tracker_row.capability_deltas)
 
 
 async def test_mint_fails_closed_when_bound_tracker_adapter_lacks_required_capability(

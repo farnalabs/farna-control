@@ -1343,8 +1343,11 @@ and structural probe facts through the neutral shared binding module
 closure must stay adapter-free. The legacy-snapshot ensure path uses the same
 default resolver. The configured connector's `allowed_operations` ACL limits the
 capabilities the probe observes, and the adapters gate their operations with the
-same ACL; a restricted connector that loses a required capability fails closed at
-mint. Both paths feed the real manifest and probe facts into the core
+same ACL; a restricted connector that cannot satisfy the port's required
+capabilities is not selected as the slot binding (the slot records the honest
+unbound state rather than blocking unrelated runs), while an explicitly supplied
+binding missing a required capability fails closed at mint. Both paths feed the
+real manifest and probe facts into the core
 controller's single `decide_binding` path; a missing required capability, port
 or contract mismatch, undeclared observed capability or failed probe fails closed
 with a named `BindingRefusedError`, and no bound connector yields the honest
