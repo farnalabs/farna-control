@@ -92,11 +92,15 @@ def render_checklist(confirmed: Mapping[str, bool]) -> str:
             lines.extend(f"    {line}" for line in remedy)
         flag = FLAG_BY_ENV[env_var]
         lines.append(f"    (confirmed for one push by {flag} / {env_var}=1)")
-    lines.append("")
-    lines.append("Confirm completed items with (git push itself rejects custom --confirm-* flags; the wrapper sets the confirmation env for that push):")
-    lines.append(f"  {WRAPPER_COMMAND}")
-    lines.append("")
-    lines.append(NEVER_LIE_WARNING)
+    lines.extend(
+        (
+            "",
+            "Confirm completed items with (git push itself rejects custom --confirm-* flags; the wrapper sets the confirmation env for that push):",
+            f"  {WRAPPER_COMMAND}",
+            "",
+            NEVER_LIE_WARNING,
+        )
+    )
     return "\n".join(lines)
 
 
