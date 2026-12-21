@@ -1250,8 +1250,10 @@ gateway does not serve but with a declared fallback proceeds only through that
 fallback with a distinct `declared_fallback` origin, and an unserved class with
 no declared fallback refuses the mint with the named
 `model_endpoint.model_class_not_served` error (a run with no requested model
-class records served identity unavailable with a reason). It also records the
-frozen dispatch binding configuration
+class records served identity unavailable with a reason), with per-node
+requested-class, served-identity and origin records frozen in the model slot's
+binding configuration. It also records the frozen dispatch binding
+configuration
 (model backend membership/identity/config including fallback chains, eval/model-judge and
 correction backends, run-level variant overrides, and the non-secret identity/config of
 every bound runner-credential backend; frozen environment profile including its Local-tier

@@ -18,7 +18,6 @@ from farna.binding_slots import (
     BINDING_SNAPSHOT_SLOT_VALUES,
 )
 from farna.capability_delta import CapabilityDelta
-from farna.model_class_resolution import MODEL_CLASS_NOT_SERVED_ERROR_CODE
 from farna.provenance_classes import ProvenanceClass
 
 DIGEST_PATTERN = r"^sha256:[0-9a-f]{64}$"
@@ -71,19 +70,6 @@ class BindingSnapshotMintRefusedError(BindingSnapshotError):
     """Raised when a required mint-time binding fact cannot be established."""
 
     code = "binding.snapshot_mint_refused"
-
-
-class ModelClassNotServedMintError(BindingSnapshotMintRefusedError):
-    """Named fail-closed refusal when a requested class has no served identity at mint."""
-
-    code = MODEL_CLASS_NOT_SERVED_ERROR_CODE
-
-    def __init__(self, *, requested_class: str, endpoint: str, node_id: str) -> None:
-        self.requested_class = requested_class
-        self.endpoint = endpoint
-        self.node_id = node_id
-        self.error_code = MODEL_CLASS_NOT_SERVED_ERROR_CODE
-        super().__init__(f"Run binding snapshot mint refused ({self.code}): model endpoint gateway '{endpoint}' has no served identity for requested model class '{requested_class}' on node '{node_id}'; no silent substitution.")
 
 
 SnapshotProvenanceClass = ProvenanceClass
@@ -318,7 +304,6 @@ __all__ = [
     "BindingSnapshotMintRefusedError",
     "BindingSnapshotValidationError",
     "CapabilityDeltaRecord",
-    "ModelClassNotServedMintError",
     "SlotBindingSnapshot",
     "SnapshotProvenance",
     "SnapshotProvenanceClass",

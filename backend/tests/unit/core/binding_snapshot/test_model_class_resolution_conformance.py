@@ -39,6 +39,14 @@ def test_model_class_resolution_conformance(case: ModelClassConformanceCase, tmp
     assert case.expected_served_origin in outcome.origins
     assert outcome.served_provenance_class == "derived"
     assert outcome.served_provenance_method == "run_snapshot.node_model_served_identity_resolution"
+    assert outcome.class_resolutions == (
+        {
+            "node_id": "conformance-node",
+            "requested_class": case.requested_class,
+            "served_identity": case.expected_served_identity,
+            "origin": case.expected_served_origin,
+        },
+    )
 
 
 def test_conformance_cases_cover_served_unserved_and_declared_fallback() -> None:

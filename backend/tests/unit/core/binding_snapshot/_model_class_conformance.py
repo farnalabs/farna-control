@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from farna.binding_snapshot import build_slot_snapshots
+from farna.binding_snapshot import build_slot_snapshots, frozen_model_class_resolutions
 from farna.core.model_class_registry import ModelClassNotServedError, resolve_graph_model_classes
 from farna.model_class_resolution import (
     DECLARED_FALLBACK_ORIGIN,
@@ -49,6 +49,7 @@ class ModelClassConformanceOutcome:
     served_provenance_method: str | None
     node_served_identity: str | None
     node_served_origin: str | None
+    class_resolutions: tuple[dict[str, str], ...]
     error_code: str | None
     error_detail: str
 
@@ -106,6 +107,7 @@ def _refused_outcome(exc: ModelClassNotServedError, node: dict[str, Any]) -> Mod
         served_provenance_method=None,
         node_served_identity=node.get("_model_served_identity"),
         node_served_origin=node.get("_model_served_origin"),
+        class_resolutions=(),
         error_code=exc.error_code,
         error_detail=str(exc.detail),
     )
@@ -134,6 +136,7 @@ def run_model_class_conformance_case(case: ModelClassConformanceCase, tmp_path: 
         served_provenance_method=served_provenance.method,
         node_served_identity=node.get("_model_served_identity"),
         node_served_origin=node.get("_model_served_origin"),
+        class_resolutions=frozen_model_class_resolutions(model_slot),
         error_code=None,
         error_detail="",
     )

@@ -20,7 +20,6 @@ from farna.binding_snapshot.schema import (
     MODEL_IDENTITY_PROVENANCE_FIELDS,
     BindingSnapshotValidationError,
     CapabilityDeltaRecord,
-    ModelClassNotServedMintError,
     SlotBindingSnapshot,
     SnapshotProvenance,
     SnapshotProvenanceClass,
@@ -45,16 +44,16 @@ from farna.model_endpoint_capabilities import (
 from farna.port_contracts import Port, port_contract, reference_manifest_payload
 from farna.util.uuid import coerce_uuid as _optional_uuid
 
-MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.graph_json.nodes.model_class"
+MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.node_model_requested_class_resolution"
 MODEL_REQUESTED_IDENTITIES_PROVENANCE_METHOD = "run_snapshot.graph_json_model_backend_pins_and_rows"
-MODEL_IDENTITY_ORIGINS_PROVENANCE_METHOD = "run_snapshot.node_model_origin_or_pin_source"
+MODEL_IDENTITY_ORIGINS_PROVENANCE_METHOD = "run_snapshot.node_model_origin_pin_or_served_resolution"
 MODEL_SERVED_IDENTITIES_PROVENANCE_METHOD = "run_snapshot.node_model_served_identity_resolution"
 MODEL_IDENTITY_ORIGIN_GRAPH_RESOLVED = "graph_resolved_model"
 MODEL_IDENTITY_ORIGIN_PIN = "model_backend_pin"
 MODEL_IDENTITY_ORIGIN_EXTRA_MODEL_BACKEND = "extra_model_backend_id"
 MODEL_SERVED_IDENTITY_UNAVAILABLE_REASON = "no model class was resolved to a served identity at mint"
 MODEL_REQUESTED_CLASSES_UNAVAILABLE_REASON = "no graph node declares a model_class for this run"
-MODEL_REQUESTED_IDENTITIES_UNAVAILABLE_REASON = "no model identity is pinned or resolved for this run"
+MODEL_REQUESTED_IDENTITIES_UNAVAILABLE_REASON = "no model identity is pinned or requested for this run"
 MODEL_IDENTITY_ORIGINS_UNAVAILABLE_REASON = "no model identity origin is recorded for this run"
 NON_MODEL_SLOT_PROVENANCE_REASON = "slot is not the model endpoint binding"
 
@@ -409,7 +408,7 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
     requested_classes: set[str] = set()
     origins: set[str] = set()
     served_identities: set[str] = set()
-    unresolved_classes: list[tuple[str, str]] = []
+    class_resolutions: list[dict[str, str]] = []
     backend_ids: set[str] = set()
     extra_backend_ids: set[str] = set()
     identity_backends: set[str] = set()
@@ -439,14 +438,22 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
                     raw_served_origin = node.get(MODEL_SERVED_ORIGIN_METADATA_KEY)
                     served_origin = raw_served_origin.strip() if isinstance(raw_served_origin, str) else ""
                     if served_origin not in MODEL_CLASS_SERVED_ORIGIN_VALUES:
-                        node_label = node.get("id")
+                        raw_node_id = node.get("id")
+                        node_label = raw_node_id.strip() if isinstance(raw_node_id, str) and raw_node_id.strip() else "<unknown>"
                         raise BindingSnapshotValidationError(f"Node '{node_label}' recorded served model identity '{served_identity}' without a valid served origin (expected one of: {', '.join(MODEL_CLASS_SERVED_ORIGIN_VALUES)}).")
                     served_identities.add(served_identity)
                     origins.add(served_origin)
-                elif class_name is not None:
-                    raw_node_id = node.get("id")
-                    node_label = raw_node_id.strip() if isinstance(raw_node_id, str) and raw_node_id.strip() else "<unknown>"
-                    unresolved_classes.append((node_label, class_name))
+                    if class_name is not None:
+                        raw_node_id = node.get("id")
+                        node_label = raw_node_id.strip() if isinstance(raw_node_id, str) and raw_node_id.strip() else "<unknown>"
+                        class_resolutions.append(
+                            {
+                                "node_id": node_label,
+                                "requested_class": class_name,
+                                "served_identity": served_identity,
+                                "origin": served_origin,
+                            }
+                        )
                 raw_backend = node.get("model_backend_id")
                 if isinstance(raw_backend, str) and raw_backend.strip():
                     backend_ids.add(raw_backend.strip())
@@ -506,15 +513,6 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
             if fallback_id not in frozen_by_id and fallback_id not in pending_backend_ids:
                 pending_backend_ids.append(fallback_id)
     frozen_backends = [frozen_by_id[backend_id] for backend_id in sorted(frozen_by_id)]
-    if unresolved_classes:
-        endpoint_providers = sorted({str(entry.get("provider")).strip().lower() for entry in frozen_backends if isinstance(entry.get("provider"), str) and str(entry.get("provider")).strip()})
-        endpoint_identifier = f"model_endpoint/{_joined(endpoint_providers)}" if endpoint_providers else "unbound:model_endpoint"
-        node_id, requested_class = min(unresolved_classes)
-        raise ModelClassNotServedMintError(
-            requested_class=requested_class,
-            endpoint=endpoint_identifier,
-            node_id=node_id,
-        )
     requested_classes_tuple = tuple(sorted(requested_classes))
     requested_identities_tuple = tuple(sorted(model_ids))
     served_identities_tuple = tuple(sorted(served_identities))
@@ -572,12 +570,14 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
             )
         ),
     }
+    class_resolutions.sort(key=lambda entry: (entry["requested_class"], entry["served_identity"], entry["origin"], entry["node_id"]))
     fields = {
         "requested_classes": requested_classes_tuple,
         "requested_identities": requested_identities_tuple,
         "served_identities": served_identities_tuple,
         "origins": origins_tuple,
         "provenance": provenance,
+        "class_resolutions": class_resolutions,
     }
     return fields, frozen_backends, backend_ids
 
@@ -665,7 +665,10 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
                 _snapshot_for_manifest(
                     manifest,
                     model_fields=model_fields,
-                    binding_config={"model_backends": frozen_backends},
+                    binding_config={
+                        "model_backends": frozen_backends,
+                        "model_class_resolutions": [dict(entry) for entry in model_fields["class_resolutions"]],
+                    },
                     capability_deltas=deltas,
                 )
             )
@@ -674,7 +677,11 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
         model_slot_fields = model_fields if slot == Port.MODEL_ENDPOINT.value else _unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON)
         binding_config: dict[str, Any] = {}
         if slot == Port.MODEL_ENDPOINT.value:
-            binding_config = {"model_backends": frozen_backends, "environment_profile": None}
+            binding_config = {
+                "model_backends": frozen_backends,
+                "environment_profile": None,
+                "model_class_resolutions": [dict(entry) for entry in model_fields["class_resolutions"]],
+            }
         elif slot == Port.EXECUTION_ENVIRONMENT.value:
             binding_config = execution_binding_config
         snapshots.append(
@@ -712,6 +719,43 @@ def frozen_model_backends(snapshot: SlotBindingSnapshot | None) -> dict[str, dic
         if isinstance(backend_id, str) and backend_id.strip():
             result[backend_id.strip()] = dict(entry)
     return result
+
+
+def frozen_model_class_resolutions(snapshot: SlotBindingSnapshot | None) -> tuple[dict[str, str], ...]:
+    """Return the frozen per-node model class resolution records from the model slot."""
+    if snapshot is None or snapshot.slot != Port.MODEL_ENDPOINT.value:
+        return ()
+    raw = snapshot.binding_config.get("model_class_resolutions")
+    if not isinstance(raw, list):
+        return ()
+    records: list[dict[str, str]] = []
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            continue
+        node_id = entry.get("node_id")
+        requested_class = entry.get("requested_class")
+        served_identity = entry.get("served_identity")
+        origin = entry.get("origin")
+        if not isinstance(node_id, str):
+            continue
+        if not isinstance(requested_class, str):
+            continue
+        if not isinstance(served_identity, str):
+            continue
+        if not isinstance(origin, str):
+            continue
+        values = (node_id.strip(), requested_class.strip(), served_identity.strip(), origin.strip())
+        if not all(values):
+            continue
+        records.append(
+            {
+                "node_id": values[0],
+                "requested_class": values[1],
+                "served_identity": values[2],
+                "origin": values[3],
+            }
+        )
+    return tuple(records)
 
 
 def frozen_conformance_agent_entries(snapshot: SlotBindingSnapshot | None) -> dict[str, dict[str, Any]]:
@@ -795,6 +839,7 @@ __all__ = [
     "frozen_conformance_agent_entries",
     "frozen_environment_profile",
     "frozen_model_backends",
+    "frozen_model_class_resolutions",
     "frozen_runner_binding_backends",
     "reference_manifest_payload",
     "slot_manifest_from_payload",

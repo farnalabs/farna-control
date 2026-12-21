@@ -10,6 +10,7 @@ from farna.binding_snapshot.build import (
     frozen_conformance_agent_entries,
     frozen_environment_profile,
     frozen_model_backends,
+    frozen_model_class_resolutions,
     frozen_runner_binding_backends,
 )
 from farna.binding_snapshot.mint import (
@@ -33,7 +34,6 @@ from farna.binding_snapshot.schema import (
     BindingSnapshotMintRefusedError,
     BindingSnapshotValidationError,
     CapabilityDeltaRecord,
-    ModelClassNotServedMintError,
     SlotBindingSnapshot,
     SnapshotProvenance,
     SnapshotProvenanceClass,
@@ -49,7 +49,6 @@ __all__ = [
     "BindingSnapshotValidationError",
     "CapabilityDeltaRecord",
     "FrozenEnvironmentProfile",
-    "ModelClassNotServedMintError",
     "SlotBindingSnapshot",
     "SnapshotProvenance",
     "SnapshotProvenanceClass",
@@ -62,6 +61,7 @@ __all__ = [
     "frozen_conformance_agent_entries",
     "frozen_environment_profile",
     "frozen_model_backends",
+    "frozen_model_class_resolutions",
     "frozen_runner_binding_backends",
     "get_run_binding_snapshot",
     "get_run_binding_snapshot_run_id",

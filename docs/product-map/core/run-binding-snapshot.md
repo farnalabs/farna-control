@@ -57,8 +57,10 @@ declared fallback and records its distinct served identity with the
 `declared_fallback` origin; an unserved class with no declared fallback is
 refused at mint with the named `model_endpoint.model_class_not_served` error and
 no substitution; runs with no requested model class record served identity
-unavailable with a reason), and the frozen dispatch binding
-configuration (model backend membership/identity/config/name including fallback
+unavailable with a reason; per-node requested class, served identity and origin
+records are frozen in the model-endpoint slot's binding configuration so a
+multi-node run never loses which identity used which origin), and the frozen
+dispatch binding configuration (model backend membership/identity/config/name including fallback
 chains, eval/model-judge and correction backends, and run-level variant
 overrides; frozen agent connector-grant, capability, conformance and
 runner-binding definitions; frozen runner-binding backend identity/config;
