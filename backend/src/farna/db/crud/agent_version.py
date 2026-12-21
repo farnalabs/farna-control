@@ -14,11 +14,12 @@ import hashlib
 import json
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.models.agent import Agent
@@ -33,6 +34,7 @@ FARNA_AGENTS_FLAG = "farna_agents"
 SLUG_MAX_LENGTH = 255
 DEFAULT_AGENT_SLUG = "agent"
 _SLUG_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_PURGE_SETTING_SQL = text("SELECT set_config('app.agent_versions_purge', :value, true)")
 
 FROZEN_CONTENT_FIELDS: tuple[str, ...] = (
     "prompt_template",
@@ -309,3 +311,38 @@ async def append_published_version(
     await session.flush()
     await session.refresh(agent)
     return version
+
+
+async def purge_agent_versions(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    agent_ids: Sequence[uuid.UUID] | None = None,
+) -> int:
+    """Delete agent versions for an organisation (or selected agents) under purge mode.
+
+    Clears ``agents.current_version_id`` and child ``parent_version_id`` links
+    first, then deletes the version rows while the purge-aware trigger accepts
+    the DELETE. The transaction-local purge setting is always reset.
+    """
+    await session.execute(_PURGE_SETTING_SQL, {"value": "on"})
+    try:
+        agent_filters: list[Any] = [Agent.organisation_id == org_id]
+        version_filters: list[Any] = [AgentVersion.organisation_id == org_id]
+        if agent_ids is not None:
+            ids = list(agent_ids)
+            agent_filters.append(Agent.id.in_(ids))
+            version_filters.append(AgentVersion.agent_id.in_(ids))
+        await session.execute(update(Agent).where(*agent_filters).values(current_version_id=None))
+        await session.execute(update(AgentVersion).where(*version_filters).values(parent_version_id=None))
+        result = await session.execute(delete(AgentVersion).where(*version_filters))
+        return int(getattr(result, "rowcount", 0) or 0)
+    finally:
+        await session.execute(_PURGE_SETTING_SQL, {"value": "off"})
+
+
+async def purge_org_agent_data(session: AsyncSession, *, org_id: uuid.UUID) -> int:
+    """Purge the org's agent versions and agent rows before an organisation delete."""
+    deleted_versions = await purge_agent_versions(session, org_id=org_id)
+    await session.execute(delete(Agent).where(Agent.organisation_id == org_id))
+    return deleted_versions

@@ -86,6 +86,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.demo import DEMO_ORG_ROLE, DEMO_ORG_SLUG, demo_login_config
+from farna.db.crud.agent_version import append_published_version, create_initial_published_version, generate_unique_agent_slug
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
 from farna.db.models.check import Check
@@ -1469,9 +1470,11 @@ async def _create_demo_agent(
     natural key, so a concurrent boot that already committed only rolls back
     this savepoint and the seed adopts the winner row.
     """
+    slug = await generate_unique_agent_slug(session, org_id=org.id, name=name)
     agent = Agent(
         organisation_id=org.id,
         name=name,
+        slug=slug,
         description=str(spec["description"]),
         prompt_template=str(spec["prompt_template"]),
         account_id=account.id,
@@ -1492,11 +1495,12 @@ async def _create_demo_agent(
             raise
         _log.info("demo_seed.agent_recovered_after_conflict", extra={"agent_name": name})
         return adopted
+    await create_initial_published_version(session, agent, source="authored")
     _log.info("demo_seed.agent_created", extra={"agent_name": name})
     return agent
 
 
-def _converge_demo_agent(agent: Agent, name: str, spec: Mapping[str, object]) -> None:
+async def _converge_demo_agent(session: AsyncSession, agent: Agent, name: str, spec: Mapping[str, object]) -> None:
     """Converge spec-owned fields on an existing demo agent row."""
     changed = False
     if agent.description != str(spec["description"]):
@@ -1506,6 +1510,7 @@ def _converge_demo_agent(agent: Agent, name: str, spec: Mapping[str, object]) ->
         agent.prompt_template = str(spec["prompt_template"])
         changed = True
     if changed:
+        await append_published_version(session, agent, source="authored")
         _log.info("demo_seed.agent_converged", extra={"agent_name": name})
 
 
@@ -1524,7 +1529,9 @@ async def _seed_demo_agents(session: AsyncSession, org: Organisation, account: A
         if agent is None:
             agent = await _create_demo_agent(session, org, account, name, spec)
         else:
-            _converge_demo_agent(agent, name, spec)
+            await _converge_demo_agent(session, agent, name, spec)
+        if agent.current_version_id is None:
+            await append_published_version(session, agent, source="authored")
         agent_ids[name] = agent.id
     return agent_ids
 

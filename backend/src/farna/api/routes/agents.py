@@ -779,6 +779,7 @@ async def _write_agent_patch(
         ) from None
     except SQLAlchemyError as exc:
         raise_session_contract_error(exc, _CODE_AGENTS_UPDATE_AGENT_ENDPOINT)
+        raise_lock_timeout_conflict_if(exc, _CODE_AGENTS_UPDATE_AGENT_ENDPOINT)
         _log.exception(_MSG_DATABASE_OPERATION_FAILED)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

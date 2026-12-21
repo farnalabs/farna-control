@@ -54,6 +54,7 @@ from farna.db.crud import pipeline as pipeline_crud
 from farna.db.crud.run_node_outputs import read_run_node_outputs_raw, replace_run_node_outputs
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.base import Base
 from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
@@ -101,6 +102,7 @@ _DEMO_FIXTURE_NOW = datetime(2026, 11, 6, 23, 59, tzinfo=UTC)
 # Tables required by the seed incl. FK dependencies. Scoped create_all because
 # unrelated models use Postgres-only column types SQLite cannot render.
 _SEED_TABLES = {
+    "agent_versions",
     "organisations",
     "accounts",
     "org_memberships",
@@ -271,6 +273,7 @@ async def test_seed_creates_demo_entities(session: AsyncSession, monkeypatch: py
     # FAR-977: 2 agents; FAR-1248: + Implementer, PR Risk Scorer, PR Opener,
     # Docs Maintainer (every seeded agent node binds an agent).
     assert await _count(session, Agent) == 6
+    assert await _count(session, AgentVersion) == 6
     # FAR-977: 2 triggers (webhook + cron); FAR-1248: + "Ticket ready".
     assert await _count(session, Trigger) == 3
     assert await _count(session, HitlClaim) == 3
@@ -1704,6 +1707,14 @@ async def test_seed_converges_agent_description_and_prompt(session: AsyncSession
     converged = (await session.execute(select(Agent).where(Agent.name == "AI Code Reviewer"))).scalar_one()
     assert "Analyses code changes" in converged.description
     assert "code reviewer" in converged.prompt_template
+    versions = list((await session.execute(select(AgentVersion).where(AgentVersion.agent_id == converged.id).order_by(AgentVersion.version_no))).scalars())
+    assert [version.version_no for version in versions] == [1, 2]
+    assert versions[-1].id == converged.current_version_id
+    assert "code reviewer" in versions[-1].prompt_template
+
+    agents = list((await session.execute(select(Agent))).scalars())
+    assert all(agent.slug for agent in agents)
+    assert all(agent.current_version_id is not None for agent in agents)
 
 
 async def test_seed_converges_trigger_config_json(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -16,8 +16,10 @@ from farna.db.crud.base import PageResult, apply_updates
 from farna.db.crud.pagination import CursorPaginator
 from farna.db.crud.team_scope import team_scope_clause
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline import Pipeline
+from farna.db.soft_delete import include_soft_deleted
 
 _log = logging.getLogger(__name__)
 
@@ -192,6 +194,13 @@ async def delete_model_backend(session: AsyncSession, model_backend_id: uuid.UUI
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(f"Cannot delete model backend: it is in use by {binding_count} agent runner binding(s). Re-bind or delete the agents' bindings first."),
+            )
+        agent_count = (await session.execute(include_soft_deleted(select(func.count()).select_from(Agent).where(Agent.organisation_id == org_uuid, Agent.model_backend_id == model_backend_id)))).scalar_one()
+        version_count = (await session.execute(select(func.count()).select_from(AgentVersion).where(AgentVersion.organisation_id == org_uuid, AgentVersion.model_backend_id == model_backend_id))).scalar_one()
+        if agent_count or version_count:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(f"Cannot delete model backend: it is still in use by {agent_count} agent(s) and {version_count} agent version(s). Re-bind or delete them first."),
             )
         await session.delete(mb)
         await session.flush()

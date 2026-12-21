@@ -32,7 +32,7 @@ def test_revision_continues_the_single_linear_head() -> None:
     assert module.down_revision == "0389_farna_agent_schema"
     head = assert_single_linear_head(script_directory())
     assert isinstance(head, str)
-    assert head == "0390_farna_agent_backfill"
+    assert head == "0391_agent_version_purge_triggers"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:

@@ -51,6 +51,7 @@ from farna.core.library_service.install import (
     compute_entity_fingerprint,
     create_check_from_pin,
 )
+from farna.db.crud.agent_version import append_published_version
 from farna.db.models.agent import Agent
 from farna.db.models.check import Check
 from farna.db.models.collection_install import CollectionInstall
@@ -889,6 +890,7 @@ async def _reconcile_agent_entity(
     output_slug = fields["output_schema_slug"]
     if isinstance(output_slug, str) and output_slug in schema_slug_map:
         agent.output_schema_id = schema_slug_map[output_slug]
+    await append_published_version(session, agent, source="library")
     return True
 
 

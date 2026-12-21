@@ -6,13 +6,13 @@ import hashlib
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.db.crud.agent_version import (
-    FARNA_AGENTS_FLAG,
     FROZEN_CONTENT_FIELDS,
     INLINE_AGENT_KIND,
     InlineVersionArtifacts,
@@ -24,13 +24,14 @@ from farna.db.crud.agent_version import (
     collision_safe_slug,
     create_initial_published_version,
     generate_unique_agent_slug,
+    purge_agent_versions,
+    purge_org_agent_data,
     sha256_hex,
     slugify_agent_name,
 )
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion
 from farna.db.models.base import Base
-from farna.db.soft_delete import include_soft_deleted
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _AGENT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
@@ -299,26 +300,23 @@ async def test_append_published_version_increments_and_moves_current(session: As
     assert fresh_agent.current_version_id == first.id
 
 
-async def test_orm_hard_delete_of_agent_is_converted_to_soft_delete(session: AsyncSession) -> None:
-    agent = await _seed_agent(session, prompt_template="keep me")
-    draft_version = AgentVersion(
-        id=uuid.uuid4(),
-        organisation_id=_ORG_ID,
-        agent_id=agent.id,
-        version_no=2,
-        status="draft",
-        kind="inline_llm",
-        source="authored",
-        required_environment_capabilities=[],
-        permissions_json={},
-    )
-    session.add(draft_version)
-    await session.flush()
-    await session.delete(agent)
-    await session.delete(draft_version)
-    await session.commit()
-    stored_agent = (await session.execute(include_soft_deleted(select(Agent).where(Agent.id == agent.id)))).scalar_one()
-    assert stored_agent.deleted_at is not None
-    stored_version = (await session.execute(select(AgentVersion).where(AgentVersion.id == draft_version.id))).scalar_one_or_none()
-    assert stored_version is None
-    assert FARNA_AGENTS_FLAG == "farna_agents"
+async def test_purge_agent_versions_targets_selected_agents_and_toggles_setting() -> None:
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=MagicMock(rowcount=2))
+    deleted = await purge_agent_versions(session, org_id=_ORG_ID, agent_ids=[_AGENT_ID])
+    assert deleted == 2
+    assert session.execute.await_count == 5
+    first_call = session.execute.await_args_list[0]
+    last_call = session.execute.await_args_list[-1]
+    assert first_call.args[1] == {"value": "on"}
+    assert last_call.args[1] == {"value": "off"}
+
+
+async def test_purge_org_agent_data_purges_whole_org_and_deletes_agents() -> None:
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=MagicMock(rowcount=4))
+    deleted = await purge_org_agent_data(session, org_id=_ORG_ID)
+    assert deleted == 4
+    assert session.execute.await_count == 6
+    assert session.execute.await_args_list[-2].args[1] == {"value": "off"}
+    assert session.execute.await_args_list[-1].args[0].is_delete
