@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator
 from typing import cast
 
 import pytest
-from sqlalchemy import Table, select
+from sqlalchemy import Table, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
@@ -17,6 +17,7 @@ from farna.binding_snapshot import (
     BindingSnapshotMintRefusedError,
     ensure_run_binding_snapshot,
     ensure_run_binding_snapshot_in_session,
+    load_run_binding_snapshot_in_session,
     mint_run_binding_snapshot_in_session,
     validate_complete_slot_set,
 )
@@ -651,3 +652,28 @@ async def test_ensure_run_binding_snapshot_uses_background_transaction(
     async with maker() as verify_session:
         rows = await _snapshot_rows(verify_session, legacy_run.id)
     assert len(rows) == len(BINDING_SNAPSHOT_SLOT_VALUES)
+
+
+async def test_historical_loader_reads_only_the_minted_snapshot_rows(session: AsyncSession) -> None:
+    """SNAP-02: the historical loader returns the minted rows, never a live lookup or a mint."""
+    await _seed(session)
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+
+    snapshots = await load_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=run.id)
+
+    assert snapshots is not None
+    assert {snapshot.slot for snapshot in snapshots} == set(BINDING_SNAPSHOT_SLOT_VALUES)
+    assert await load_run_binding_snapshot_in_session(session, org_id=uuid.uuid4(), run_id=run.id) is None
+
+    await session.execute(delete(RunBindingSnapshot).where(RunBindingSnapshot.run_id == run.id))
+    await session.flush()
+
+    assert await load_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=run.id) is None

@@ -114,6 +114,11 @@
         </div>
       </dl>
 
+      <div v-if="runRecord?.binding_snapshot" data-testid="first-run-wizard-receipt-binding-snapshot">
+        <h4 class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('components.RunBindingSnapshot.title') }}</h4>
+        <RunBindingSnapshot :snapshot="runRecord.binding_snapshot" />
+      </div>
+
       <div>
         <h4 class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_audit_label') }}</h4>
         <div class="mt-1 text-sm" data-testid="first-run-wizard-audit">
@@ -226,6 +231,7 @@ import type { components } from '@/lib/api/client'
 import Button from '../ui/Button.vue'
 import DataCard from '../ui/DataCard.vue'
 import Notice from '../shared/Notice.vue'
+import RunBindingSnapshot from '../runs/RunBindingSnapshot.vue'
 import RunEvidencePackExport from '../runs/RunEvidencePackExport.vue'
 import RunnerPrerequisiteGate from './RunnerPrerequisiteGate.vue'
 import { formatAuditTime, useFirstRunOutcome } from '../../composables/useFirstRunOutcome'

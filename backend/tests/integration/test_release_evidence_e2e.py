@@ -25,12 +25,15 @@ import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from farna.api.routes import audit as audit_route
+from farna.binding_snapshot.build import build_slot_snapshots
 from farna.core.crypto import generate_keypair
-from farna.core.evidence_pack.manifest import sha256_hex
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE, sha256_hex
 from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.evidence_pack.signing import public_key_pem_from_private
 from farna.core.release_evidence.verify import verify_release_manifest
@@ -44,6 +47,7 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 
 pytestmark = pytest.mark.integration
 
@@ -127,6 +131,7 @@ async def _seed(db_engine: AsyncEngine) -> dict[str, uuid.UUID]:
         )
         session.add(Check(id=check_id, organisation_id=org_id, pipeline_id=pipeline_id, account_id=account_id, check_type="regex", config_json={}, version=1))
         await session.flush()
+        session.add_all([RunBindingSnapshot(run_id=run_1, **slot.to_record()) for slot in build_slot_snapshots()])
         session.add_all(
             [
                 CheckResult(id=uuid.uuid4(), organisation_id=org_id, run_id=run_1, check_id=check_id, passed=True, outcome="pass", score=1.0),
@@ -283,9 +288,22 @@ async def test_real_release_range_produces_a_manifest_that_verifies_offline(
     async with session_factory() as session:
         run_1 = await session.get(Run, seeded["run_1"])
         assert run_1 is not None
-        expected_digest = sha256_hex(encode_run_record(run_1))
+        run_2 = await session.get(Run, seeded["run_2"])
+        assert run_2 is not None
+        expected_run_2_digest = sha256_hex(encode_run_record(run_2))
+    # The run_1 digest must be the SHA-256 of the exact run-record.json bytes
+    # the evidence pack signs — including the frozen binding snapshot (SNAP-02).
+    app_factory = async_sessionmaker(db_engine, expire_on_commit=False, autobegin=False)
+    with patch.object(audit_route, "_audit_session_factory", return_value=app_factory):
+        extra_files = await audit_route._build_run_record_extra_files(MagicMock(), seeded["org_id"], seeded["run_1"])
+    record_bytes = extra_files[RUN_RECORD_FILE]
+    signed_record = json.loads(record_bytes)
+    assert signed_record["binding_snapshot"]["schema_version"] == "1"
+    expected_digest = sha256_hex(record_bytes)
     run_1_ref = next(run for run in manifest["runs"] if run["run_id"] == str(seeded["run_1"]))
     assert run_1_ref["record_sha256"] == expected_digest
+    run_2_ref = next(run for run in manifest["runs"] if run["run_id"] == str(seeded["run_2"]))
+    assert run_2_ref["record_sha256"] == expected_run_2_digest
     # Negative evidence: real check outcomes, a skipped check and the waiver.
     evaluations = manifest["negative_evidence"]["evaluations"]
     assert evaluations["ran"] == 2

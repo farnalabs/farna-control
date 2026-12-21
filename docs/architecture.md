@@ -1257,7 +1257,12 @@ manifest and graph-validator model / environment checks resolve from the frozen 
 (loaded or minted once for a legacy run before execution), including after pause and
 resume, so later live model backend membership/config/name, agent
 capability/connector-grant/runner-binding or environment-profile changes or deletion
-cannot alter a minted run's dispatch facts.
+cannot alter a minted run's dispatch facts. Historical reads — the run-detail response (run
+record page and first-run receipt) and the signed evidence-pack run record — render the
+frozen slot values from the immutable `run_binding_snapshots` rows only, never from a live
+adapter, binding or configuration row, and never mint a snapshot on a read path; a legacy run
+with no minted snapshot renders a null snapshot on the run record and omits the field from
+the signed record.
 
 Operator controls remain live and fail closed: model-backend deactivation
 (`status != "active"`) and recorded health errors block a minted run at graph validation,

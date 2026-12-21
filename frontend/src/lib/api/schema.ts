@@ -13433,6 +13433,80 @@ export interface components {
             /** License Key */
             license_key?: string | null;
         };
+        /**
+         * BindingSnapshotCapabilityDeltaResponse
+         * @description One named capability delta recorded on a snapshot slot.
+         */
+        BindingSnapshotCapabilityDeltaResponse: {
+            /** Port */
+            port: string;
+            /** Contract Version */
+            contract_version: string;
+            /** Adapter Identifier */
+            adapter_identifier: string;
+            /** Adapter Version */
+            adapter_version: string;
+            /** Capability */
+            capability: string;
+            /** Required */
+            required: boolean;
+            /** Reason */
+            reason: string;
+            /** Effect */
+            effect: string;
+            /** Reference */
+            reference: string;
+        };
+        /**
+         * BindingSnapshotResponse
+         * @description The mint-time binding snapshot a historical read resolves against.
+         */
+        BindingSnapshotResponse: {
+            /** Schema Version */
+            schema_version: string;
+            /** Slots */
+            slots: components["schemas"]["BindingSnapshotSlotResponse"][];
+        };
+        /**
+         * BindingSnapshotSlotResponse
+         * @description One immutable slot row rendered for a historical read (SNAP-02).
+         */
+        BindingSnapshotSlotResponse: {
+            /** Slot */
+            slot: string;
+            /** Contract Version */
+            contract_version: string;
+            /** Adapter Identifier */
+            adapter_identifier: string;
+            /** Adapter Version */
+            adapter_version: string;
+            /** Adapter Digest */
+            adapter_digest: string;
+            /** Manifest Digest */
+            manifest_digest: string;
+            /** Resolved Capabilities */
+            resolved_capabilities: string[];
+            /** Capability Deltas */
+            capability_deltas: components["schemas"]["BindingSnapshotCapabilityDeltaResponse"][];
+            /** Model Requested Classes */
+            model_requested_classes: string[];
+            /** Model Requested Identities */
+            model_requested_identities: string[];
+            /** Model Served Identities */
+            model_served_identities: string[];
+            /** Model Identity Origins */
+            model_identity_origins: string[];
+            /** Model Identity Provenance */
+            model_identity_provenance: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Binding Config */
+            binding_config: {
+                [key: string]: unknown;
+            };
+        };
         /** BindingSpec */
         BindingSpec: {
             /**
@@ -22543,6 +22617,7 @@ export interface components {
             execution_origin?: string | null;
             /** Provenance */
             provenance?: string | null;
+            binding_snapshot?: components["schemas"]["BindingSnapshotResponse"] | null;
             /** Trigger Actor */
             trigger_actor?: string | null;
             /** Trigger Id */

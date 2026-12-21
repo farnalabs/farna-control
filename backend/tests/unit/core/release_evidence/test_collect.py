@@ -27,6 +27,7 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 
 pytestmark = pytest.mark.asyncio
 
@@ -50,6 +51,7 @@ _TABLES = [
     Pipeline.__table__,
     PipelineSnapshot.__table__,
     Run.__table__,
+    RunBindingSnapshot.__table__,
     Check.__table__,
     CheckResult.__table__,
     CollectionInstall.__table__,

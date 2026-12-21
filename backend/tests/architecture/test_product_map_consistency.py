@@ -432,6 +432,7 @@ OWNED_PAGES = {
         "frontend/src/components/onboarding/FirstRunWizardActionScreen.vue",
         "frontend/src/components/onboarding/FirstRunWizardResultScreen.vue",
         "frontend/src/components/onboarding/RunnerPrerequisiteGate.vue",
+        "frontend/src/components/runs/RunBindingSnapshot.vue",
         "frontend/src/components/DashboardNotificationsPanel.vue",
         "frontend/src/components/dashboard/DashboardSystemOverview.vue",
     ),
@@ -635,6 +636,7 @@ OWNED_PAGES = {
     "/runs/:id": (
         "frontend/src/views/RunDetailView.vue",
         "frontend/src/components/runs/RunAttemptHistory.vue",
+        "frontend/src/components/runs/RunBindingSnapshot.vue",
         "frontend/src/components/runs/ForgeEnforcementNotice.vue",
         "frontend/src/components/shared/JsonViewer.vue",
         "frontend/src/components/shared/ErrorAlert.vue",

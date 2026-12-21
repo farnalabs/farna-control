@@ -613,6 +613,44 @@ def test_get_run_returns_current_status(client: TestClient) -> None:
     assert resp.json()["status"] == "complete"
 
 
+def test_get_run_returns_the_minted_binding_snapshot_from_the_historical_loader(client: TestClient) -> None:
+    """SNAP-02: the run record renders the snapshot values the loader resolved."""
+    run = _make_run(status="complete")
+    binding_snapshot = {
+        "schema_version": "1",
+        "slots": [
+            {
+                "slot": "agent_runtime",
+                "contract_version": "1.0",
+                "adapter_identifier": "unbound:agent_runtime",
+                "adapter_version": "0",
+                "adapter_digest": "sha256:" + "a" * 64,
+                "manifest_digest": "sha256:" + "b" * 64,
+                "resolved_capabilities": [],
+                "capability_deltas": [],
+                "model_requested_classes": [],
+                "model_requested_identities": [],
+                "model_served_identities": [],
+                "model_identity_origins": [],
+                "model_identity_provenance": {},
+                "binding_config": {},
+            }
+        ],
+    }
+
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs._do_get_binding_snapshot", new_callable=AsyncMock, return_value=binding_snapshot),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["binding_snapshot"]["schema_version"] == "1"
+    assert body["binding_snapshot"]["slots"][0]["adapter_identifier"] == "unbound:agent_runtime"
+
+
 def test_get_run_exposes_blocked_partial_summary(client: TestClient) -> None:
     """FAR-213: a guardrail-blocked run's blocked_partial summary is surfaced on
     the run-detail response (executed nodes + per-node publish status)."""

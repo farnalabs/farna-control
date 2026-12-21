@@ -36,6 +36,8 @@ from farna.core.secret_patterns import (
     is_corrupted_mask_echo,
     is_sensitive_env_key,
     is_sensitive_key,
+    mask_binding_snapshot_payload,
+    mask_config_json,
     mask_secret_values_in_text,
 )
 from farna.db.crud.team_scope import team_scope_clause
@@ -50,6 +52,8 @@ __all__ = [
     "SENSITIVE_VALUE_MASK",
     "is_sensitive_env_key",
     "is_sensitive_key",
+    "mask_binding_snapshot_payload",
+    "mask_config_json",
     "mask_pipeline_graph_node",
     "merge_masked_config",
     "merge_masked_config_json",
@@ -83,34 +87,6 @@ CORRUPTED_MASK_ISSUE_CODE = "CORRUPTED_CREDENTIAL_MASK"
 
 def mask_sensitive_value(value: str) -> str:
     return SENSITIVE_VALUE_MASK if value else value
-
-
-def _mask_config_value(value: Any, key: str | None = None) -> Any:
-    """Recursively mask a config_json value.
-
-    A string is masked when its key-path is sensitive (:func:`is_sensitive_key`)
-    OR its value matches a secret-VALUE pattern (:func:`mask_secret_values_in_text`).
-    Recursing through nested dicts and lists means a secret buried under a
-    ``headers`` / ``params`` / ``operations`` / ``<resource>`` / ``body`` /
-    ``base_url`` path (an embedded token) is masked too — previously only
-    top-level string values under a sensitive key were masked, so a nested
-    ``headers.Authorization`` or a token inside a ``base_url`` / ``path`` /
-    ``body_template`` string leaked unmasked on the low-privilege
-    ``connector.list`` surface.
-    """
-    if isinstance(value, dict):
-        return {k: _mask_config_value(v, str(k)) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_mask_config_value(v, key) for v in value]
-    if isinstance(value, str):
-        if key is not None and is_sensitive_key(key):
-            return mask_sensitive_value(value)
-        return mask_secret_values_in_text(value)
-    return value
-
-
-def mask_config_json(config: dict[str, Any]) -> dict[str, Any]:
-    return cast(dict[str, Any], _mask_config_value(config))
 
 
 def _is_masked_echo(value: Any) -> bool:

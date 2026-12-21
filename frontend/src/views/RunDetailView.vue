@@ -186,6 +186,12 @@
         </div>
       </dl>
 
+      <!-- SNAP-02: the immutable mint-time binding snapshot for this run. -->
+      <BaseCard v-if="bindingSnapshot" padding="lg" class="mb-6 mt-4" data-testid="run-detail-binding-snapshot">
+        <CardHeader heading-level="h2" :title="$t('components.RunBindingSnapshot.title')" />
+        <RunBindingSnapshot :snapshot="bindingSnapshot" />
+      </BaseCard>
+
       <!-- Live cost + tokens so far (non-terminal runs only) -->
       <div v-if="liveCostPresent" data-testid="run-detail-live-cost" class="mt-2 mb-4 text-xs text-muted-foreground">
         <span class="font-medium text-foreground">{{ $t('views.RunDetailView.cost_so_far') }}:</span>
@@ -1086,6 +1092,7 @@ import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
+import RunBindingSnapshot from '../components/runs/RunBindingSnapshot.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
@@ -1255,6 +1262,8 @@ const guardrailBuckets = computed(() => {
 })
 
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
+
+const bindingSnapshot = computed(() => run.value?.binding_snapshot ?? null)
 
 function stateClass(state: string): string {
   const classes: Record<string, string> = {
