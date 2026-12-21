@@ -43,35 +43,17 @@ jobs:
     # Manual `workflow_dispatch` invocations MUST check the PR's labels
     # themselves before calling this workflow.
     steps:
-      # The dispatch/guard steps call scripts/dispatch_with_retry.sh and
-      # .github/scripts/batch_pr.py, which live in the repo — a minimal checkout
-      # provides them. persist-credentials: false and fetch-depth: 1 keep it
-      # cheap and credential-light.
+      # The dispatch step calls scripts/dispatch_with_retry.sh, which lives in
+      # the repo — a minimal checkout provides it. persist-credentials: false
+      # and fetch-depth: 1 keep it cheap and credential-light.
       - name: Check out the dispatch script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
 
-      # FAR-3471: a reserved merge-train batch PR is machine-authored by the
-      # GitHub Actions bot on a reserved merge-train- branch targeting main.
-      # Ordinary Branch Fixer automation skips it and its branch.
-      - name: Skip reserved merge-train batch PRs (FAR-3471)
-        id: batch-pr-guard
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ inputs.pr_number }}
-        shell: bash
-        run: |
-          python3 .github/scripts/batch_pr.py is-reserved-pr \
-            --repo "$REPO" \
-            --pr "$PR_NUMBER" \
-            --github-output "$GITHUB_OUTPUT"
-
       - name: Resolve PR head SHA
         id: head-sha
-        if: steps.batch-pr-guard.outputs.reserved != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pr_number }}
@@ -126,7 +108,6 @@ jobs:
       # in the repo — the checkout at the top of this job provides it.
       - name: Send webhook to Farna Control Branch Fixer
         id: webhook
-        if: steps.batch-pr-guard.outputs.reserved != 'true'
         env:
           DISPATCH_URL: ${{ secrets.FARNA_CONTROL_BRANCH_FIXER_WEBHOOK_URL }}
           DISPATCH_SECRET: ${{ secrets.FARNA_CONTROL_BRANCH_FIXER_HMAC_SECRET }}

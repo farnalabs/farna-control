@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Same-repo author gate for the autonomous PR pipeline (FAR-264).
 
-A pull request may only be auto-merged (merge-queue.yml) or auto-reviewed
+A pull request may only be auto-merged or auto-reviewed
 (pr-review.yml) when it comes from a SAME-REPO author - i.e. its head branch
 lives on the base repository itself and its author carries a trusted
 ``author_association``. A fork PR, or any PR whose author association is
@@ -15,7 +15,7 @@ repository full name, and prints exactly one verdict line to stdout::
     ok|<reason>        -> same-repo author; auto-merge/auto-review allowed
     external|<reason>  -> fork / external / unverifiable author; fail CLOSED
 
-Fail-closed contract (mirrors ``merge-queue-approve-guard.py``): any missing
+Fail-closed contract (mirrors the review approval guard): any missing
 or unparseable input - head repository absent (e.g. a deleted fork),
 ``author_association`` absent, payload mismatch against the caller's base repo
 - yields ``external``, never ``ok``. An external verdict means "do not
@@ -124,7 +124,7 @@ def main(argv: list[str]) -> int:
         )
         return 2
     # ``argv[1]`` is a CLI argument supplied by the calling workflow
-    # (.github/workflows/merge-queue.yml and pr-review.yml pass a ``gh api``
+    # (pr-review.yml passes a ``gh api``
     # output path); it is never user- or model-supplied, so this S8707 taint
     # flow is a false positive.
     try:
