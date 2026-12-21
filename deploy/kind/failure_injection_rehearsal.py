@@ -7,4 +7,8 @@ beside the pure verdict logic; this module keeps
 CI-invoked entrypoint.
 """
 
-__import__("runpy").run_path(str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts" / "failure_injection_rehearsal.py"), run_name="__main__")
+if __name__ == "__main__":
+    __import__("runpy").run_path(
+        str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts" / "failure_injection_rehearsal.py"),
+        run_name="__main__",
+    )
