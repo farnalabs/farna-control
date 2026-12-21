@@ -45,6 +45,32 @@ from farna.db.models.pipeline_snapshot import PipelineSnapshot
 _PORT_CHANGE_KIND_NODE_SIGNATURE = "node_signature"
 _PORT_CHANGE_KIND_EDGE_PORT = "edge_port"
 
+# FAR-3512: server-only per-node environment-profile resolution stamps written
+# into SNAPSHOT graph nodes at mint. They must never be restored into the live
+# pipeline graph: the client graph model rejects them as reserved fields, so a
+# rollback followed by a node PATCH/read would 422, and they are internals not
+# user-authored graph configuration.
+_SNAPSHOT_INTERNAL_NODE_FIELDS = (
+    "_resolved_environment_profile_id",
+    "_environment_profile_scope_source",
+)
+
+
+def _strip_snapshot_internal_node_fields(nodes: Any) -> list[dict[str, Any]]:
+    """Deep-copy snapshot graph nodes and drop server-only environment stamps."""
+    if not isinstance(nodes, list):
+        return []
+    stripped: list[dict[str, Any]] = []
+    for raw in nodes:
+        if not isinstance(raw, dict):
+            continue
+        node = copy.deepcopy(raw)
+        for field_name in _SNAPSHOT_INTERNAL_NODE_FIELDS:
+            node.pop(field_name, None)
+        stripped.append(node)
+    return stripped
+
+
 # Fields from the authoritative PipelineGraphNode model that can alter graph
 # execution, security, runtime policy, or node behaviour. Identity, labels,
 # editor position, and port declarations are handled separately below.
@@ -55,6 +81,7 @@ _BEHAVIOUR_NODE_FIELDS = (
     "node_type",
     "connector_binding",
     "environment_binding",
+    "environment_profile_id",
     "input_schema_pin",
     "output_schema_pin",
     "output_schema_id",
@@ -447,7 +474,7 @@ async def rollback_to_snapshot(
     # non-admin may not roll back to a snapshot that drops a guardrail-bound
     # node (that would strip the binding). Runs under the row lock, before any
     # graph mutation.
-    snapshot_nodes = target.graph_json.get("nodes", []) if isinstance(target.graph_json, dict) else []
+    snapshot_nodes = _strip_snapshot_internal_node_fields(target.graph_json.get("nodes", []) if isinstance(target.graph_json, dict) else [])
     await enforce_guardrail_binding_strip(
         session,
         pipeline_id=pipeline_id,
@@ -508,11 +535,13 @@ async def rollback_to_snapshot(
             payload_json=build_gate_diff_payload(diff, caller_type),
         )
 
-    # FAR-889: restore replays the snapshot's stored graph verbatim.  Historic
-    # snapshots may contain schema-less manual nodes, so restore tolerates them
-    # (FAR-874) instead of running the manual-node output-schema guard; graphs
-    # arriving through the normal write path are guarded there.
-    pipeline.graph_nodes_json = copy.deepcopy(target.graph_json.get("nodes", []))
+    # FAR-889: restore replays the snapshot's stored graph node fields.
+    # Historic snapshots may contain schema-less manual nodes, so restore
+    # tolerates them (FAR-874) instead of running the manual-node output-schema
+    # guard; graphs arriving through the normal write path are guarded there.
+    # FAR-3512: server-only environment-profile resolution stamps are stripped
+    # above, so the live graph never stores internals or 422s on the next PATCH.
+    pipeline.graph_nodes_json = copy.deepcopy(snapshot_nodes)
     await session.execute(sa_delete(PipelineEdge).where(PipelineEdge.pipeline_id == pipeline_id))
     for edge_data in new_edges:
         new_edge = PipelineEdge(

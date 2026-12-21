@@ -41,6 +41,7 @@ from farna.db.crud.composite_template import (
     soft_delete_composite_template,
     update_composite_template,
 )
+from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.rls import set_rls_org
@@ -281,19 +282,20 @@ async def _validate_sub_graph_environment_profiles(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"{NODE_ENV_PROFILE_INVALID}: node '{node_id}' has an invalid environment_profile_id value",
             ) from None
-    rows = (
-        (
-            await session.execute(
-                select(EnvironmentProfile).where(
-                    EnvironmentProfile.id.in_(list(profile_ids)),
-                    EnvironmentProfile.organisation_id == org_id,
-                    EnvironmentProfile.deleted_at.is_(None),
+    async with team_blind_org_scope(session, org_id):
+        rows = (
+            (
+                await session.execute(
+                    select(EnvironmentProfile).where(
+                        EnvironmentProfile.id.in_(list(profile_ids)),
+                        EnvironmentProfile.organisation_id == org_id,
+                        EnvironmentProfile.deleted_at.is_(None),
+                    )
                 )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
     found = {row.id for row in rows}
     for node_id, _node_type, raw_profile in declared:
         profile_id = raw_profile if isinstance(raw_profile, uuid.UUID) else uuid.UUID(str(raw_profile))

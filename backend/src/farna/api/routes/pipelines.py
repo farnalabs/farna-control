@@ -187,6 +187,7 @@ from farna.db.crud.pipeline_snapshot_versioning import (
     tag_snapshot,
 )
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -3354,19 +3355,20 @@ async def _validate_node_environment_profile_bindings(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"{NODE_ENV_PROFILE_INVALID}: node '{_node_id}' has an invalid environment_profile_id value",
             ) from None
-    rows = (
-        (
-            await session.execute(
-                select(EnvironmentProfile).where(
-                    EnvironmentProfile.id.in_(list(profile_ids)),
-                    EnvironmentProfile.organisation_id == org_id,
-                    EnvironmentProfile.deleted_at.is_(None),
+    async with team_blind_org_scope(session, org_id):
+        rows = (
+            (
+                await session.execute(
+                    select(EnvironmentProfile).where(
+                        EnvironmentProfile.id.in_(list(profile_ids)),
+                        EnvironmentProfile.organisation_id == org_id,
+                        EnvironmentProfile.deleted_at.is_(None),
+                    )
                 )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
     profiles_by_id = {row.id: row for row in rows}
     for node_id, node_type, raw_profile in declared:
         profile_id = raw_profile if isinstance(raw_profile, uuid.UUID) else uuid.UUID(str(raw_profile))
@@ -5978,6 +5980,16 @@ async def save_as_composite_endpoint(
             # refused 422 (resolve-then-reject: a clean graph passes through
             # unchanged, a fresh sentinel never lands in storage).
             sub_graph_nodes = resolve_and_reject_mask_sentinels([dict(n) for n in sub_nodes], [])
+            # FAR-3512: saving a sub-graph as a composite template is a
+            # template graph writer; run the shared node-binding validation
+            # (feature flag, node type, same-org existence) before persisting.
+            from farna.api.routes.composite_templates import _validate_sub_graph_environment_profiles
+
+            await _validate_sub_graph_environment_profiles(
+                session,
+                org_id=principal.organisation_id,
+                graph={"nodes": sub_graph_nodes, "edges": sub_edges},
+            )
             template = await create_composite_template(
                 session,
                 org_id=principal.organisation_id,

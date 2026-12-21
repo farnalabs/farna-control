@@ -88,6 +88,9 @@ class _FakeSession:
         self.rows = list(rows or [])
         self.statements: list[str] = []
 
+    def get_bind(self) -> Any:
+        return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+
     async def execute(self, statement: Any) -> Any:
         sql = str(statement)
         self.statements.append(sql)
@@ -1412,3 +1415,177 @@ def test_workflow_import_rejects_reserved_stamp_and_preserves_binding() -> None:
     assert not warnings
     with pytest.raises(ValueError, match="server-reserved"):
         _strip_unknown_node_fields([{"id": "n", "_resolved_environment_profile_id": str(PROFILE_A)}], [])
+
+
+# ---------------------------------------------------------------------------
+# FAR-3512 review MAJOR 1: persisted run error code + registry mapping
+# ---------------------------------------------------------------------------
+
+
+def test_pin_mismatch_exception_maps_to_registered_non_retryable_code() -> None:
+    from farna.core.pipeline_engine.error_codes import (
+        ERROR_CODE_REGISTRY,
+        LEGACY_ALIASES,
+        is_retryable,
+        map_legacy_code,
+    )
+
+    raw_name = "EnvironmentProfilePinMismatchError"
+    assert raw_name == EnvironmentProfilePinMismatchError.__name__
+    assert LEGACY_ALIASES[raw_name] == ENVIRONMENT_PROFILE_PIN_MISMATCH
+    assert map_legacy_code(raw_name) == ENVIRONMENT_PROFILE_PIN_MISMATCH
+    assert map_legacy_code(ENVIRONMENT_PROFILE_PIN_MISMATCH) == ENVIRONMENT_PROFILE_PIN_MISMATCH
+    spec = ERROR_CODE_REGISTRY[ENVIRONMENT_PROFILE_PIN_MISMATCH]
+    assert spec.retryable is False
+    assert spec.error_class == "config"
+    assert is_retryable(raw_name) is False
+
+
+async def test_pin_mismatch_executor_persists_canonical_error_code() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from farna.core.pipeline_engine.executor import PipelineExecutor
+
+    executor = PipelineExecutor(MagicMock())
+    run = MagicMock()
+    run.variant_config_snapshot = None
+    run.owner_team_id = None
+    run.pipeline_id = uuid.uuid4()
+    run.snapshot_id = uuid.uuid4()
+    pipeline = MagicMock()
+    pipeline.max_concurrent_runs = 5
+    pipeline.retry_policy = None
+    scalars = {
+        "pipeline_id": run.pipeline_id,
+        "max_concurrent": 5,
+        "pipeline_retry_policy": None,
+        "guard": MagicMock(),
+        "snapshot_id": run.snapshot_id,
+        "thread_id": uuid.uuid4(),
+        "is_correction_run": False,
+        "run_number": 1,
+    }
+    capacity_run = MagicMock()
+    capacity_run.status = "running"
+    executor._load_execution_context = AsyncMock(return_value=(run, pipeline, MagicMock(), {}, {}))
+    executor._capture_execution_scalars = MagicMock(return_value=scalars)
+    executor._check_capacity = AsyncMock(return_value=capacity_run)
+    executor._check_spend_ceiling_gate = AsyncMock(return_value=None)
+    executor._init_run_environment = AsyncMock(return_value=(MagicMock(), MagicMock(), MagicMock()))
+    executor._load_check_defs_for_pipeline = AsyncMock(return_value=[])
+    executor._build_check_defs_by_node = MagicMock(return_value={})
+    executor._run_post_stream_and_teardown = AsyncMock(return_value=("failed", "environment_profile_pin_mismatch", "pin changed"))
+    executor._finalize_run_after_stream = AsyncMock(return_value=MagicMock())
+    executor._maybe_retry_after_policy = AsyncMock()
+
+    async def _raise(*_args: Any, **_kwargs: Any) -> Any:
+        raise EnvironmentProfilePinMismatchError(node_id="n1", profile_id=str(PROFILE_A), pinned_digest="old", current_digest="new")
+
+    executor._prepare_and_stream = _raise
+    result = await executor.execute(run_id=uuid.uuid4(), org_id=uuid.uuid4(), input_payload={"input": {}})
+    assert result is not None
+    _, kwargs = executor._finalize_run_after_stream.call_args
+    assert kwargs["final_status"] == "failed"
+    assert kwargs["error_code"] == ENVIRONMENT_PROFILE_PIN_MISMATCH
+    executor._maybe_retry_after_policy.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# FAR-3512 review MAJOR 4: composite template lookup is team-blind
+# ---------------------------------------------------------------------------
+
+
+async def test_composite_template_validation_uses_team_blind_org_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+
+    from farna.api.routes import composite_templates as composite_routes
+
+    used: list[tuple[Any, Any]] = []
+
+    @asynccontextmanager
+    async def _fake_scope(session: Any, org_id: Any) -> Any:
+        used.append((session, org_id))
+        yield
+
+    _flag_on()
+    session = _FakeSession(profiles=[_profile(PROFILE_A, visibility="team", owner_team_id=uuid.uuid4())])
+    monkeypatch.setattr(composite_routes, "team_blind_org_scope", _fake_scope)
+    graph = {"nodes": [{"id": "n1", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)}]}
+    await _validate_sub_graph_environment_profiles(session, org_id=ORG, graph=graph)
+    assert used == [(session, ORG)]
+
+
+# ---------------------------------------------------------------------------
+# FAR-3512 review MAJOR 8: canonical feature-flag layering with instance kill
+# ---------------------------------------------------------------------------
+
+
+async def test_node_profile_flag_org_override_composes_with_instance_kill(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core import feature_flags as ff
+
+    registry = ff.FeatureFlagRegistry(current_tier="community")
+    registry._catalog_backed = False
+    registry._apply_catalog_availability([{"name": NODE_ENVIRONMENT_PROFILE_BINDING_FLAG, "is_active": False}])
+    monkeypatch.setattr(ff, "get_registry", lambda: registry)
+    settings_json = {"feature_overrides": {NODE_ENVIRONMENT_PROFILE_BINDING_FLAG: True}}
+    session = _FakeSession(settings_json=settings_json)
+    assert await ff.resolve_node_environment_profile_binding(org_id=ORG, session=session) is False
+
+    # System force-on opens the gate, and an org OFF still wins inside it
+    # (layer composition, not an early-return on _overrides).
+    registry._apply_catalog_availability([{"name": NODE_ENVIRONMENT_PROFILE_BINDING_FLAG, "is_active": True}])
+    registry.set_override(NODE_ENVIRONMENT_PROFILE_BINDING_FLAG, True)
+    org_off = _FakeSession(settings_json={"feature_overrides": {NODE_ENVIRONMENT_PROFILE_BINDING_FLAG: False}})
+    assert await ff.resolve_node_environment_profile_binding(org_id=ORG, session=org_off) is False
+    org_on = _FakeSession(settings_json={"feature_overrides": {NODE_ENVIRONMENT_PROFILE_BINDING_FLAG: True}})
+    assert await ff.resolve_node_environment_profile_binding(org_id=ORG, session=org_on) is True
+
+
+async def test_mcp_graph_update_routes_node_profile_validation_error() -> None:
+    from contextlib import asynccontextmanager
+    from unittest.mock import MagicMock, patch
+
+    from fastapi import HTTPException as FastAPIHTTPException
+
+    from farna.api.mcp_tools import pipelines as ms
+
+    pipeline = MagicMock()
+    pipeline.owner_team_id = None
+    pipeline.graph_nodes_json = []
+
+    class _LockResult:
+        def scalar_one_or_none(self) -> Any:
+            return pipeline
+
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=_LockResult())
+
+    @asynccontextmanager
+    async def _fake_session(_org_id: uuid.UUID) -> Any:
+        yield session
+
+    nodes = [{"id": str(uuid.uuid4()), "node_type": "sandbox_agent", "position": {"x": 0, "y": 0}, "environment_profile_id": str(PROFILE_A)}]
+    validation = AsyncMock(side_effect=FastAPIHTTPException(status_code=422, detail="node_environment_profile_binding_disabled: flag required"))
+    replace = AsyncMock(return_value=(nodes, []))
+    with (
+        patch.object(ms, "_session", _fake_session),
+        patch.object(ms, "_team_scoped_key_mismatch", return_value=False),
+        patch.object(ms, "merge_masked_graph_nodes", new=lambda incoming, _stored: incoming),
+        patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
+        patch("farna.db.crud.pipeline.get_pipeline", new=AsyncMock(return_value=pipeline)),
+        patch("farna.db.crud.pipeline.replace_pipeline_graph", new=replace),
+        patch("farna.api.routes.pipelines._validate_node_environment_profile_bindings", new=validation),
+    ):
+        result = await ms._replace_pipeline_graph_txn(
+            ORG,
+            uuid.uuid4(),
+            str(uuid.uuid4()),
+            nodes,
+            [],
+            is_privileged=True,
+            graph_account_id=None,
+            is_guardrail_admin=False,
+        )
+    assert result == {"error": "validation_failed", "detail": "node_environment_profile_binding_disabled: flag required"}
+    validation.assert_awaited_once()
+    replace.assert_not_awaited()

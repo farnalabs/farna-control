@@ -390,6 +390,19 @@ async def create_pipeline_from_template_endpoint(
                     detail=first_error.message,
                 )
 
+            # FAR-3512: this writer persists graph_nodes_json directly, so it
+            # must run the same node environment-profile validation (flag, type,
+            # same-org existence, team visibility) as every pipeline graph writer
+            # BEFORE creating the pipeline row.
+            from farna.api.routes.pipelines import _validate_node_environment_profile_bindings
+
+            await _validate_node_environment_profile_bindings(
+                session,
+                resolved_nodes,
+                principal.organisation_id,
+                None,
+            )
+
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,

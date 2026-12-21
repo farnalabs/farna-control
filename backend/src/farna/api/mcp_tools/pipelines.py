@@ -1674,6 +1674,22 @@ async def _replace_pipeline_graph_txn(
         # resolved against the stored graph before the write commits — the
         # same parity routes/pipelines.py applies on REST graph writes.
         nodes = merge_masked_graph_nodes(nodes, list(pipeline.graph_nodes_json or []))
+        # FAR-3512: the MCP full-graph write must run the same node
+        # environment-profile validation (feature flag, node type, same-org
+        # existence, team visibility) as the REST graph writer before persist.
+        # The shared helper raises HTTP 422; translate to the MCP envelope
+        # before any Agent-row sync or graph write, so the transaction stays clean.
+        from farna.api.routes.pipelines import _validate_node_environment_profile_bindings
+
+        try:
+            await _validate_node_environment_profile_bindings(
+                s,
+                nodes,
+                org_id,
+                locked_pipeline.owner_team_id,
+            )
+        except FastAPIHTTPException as exc:
+            return {"error": "validation_failed", "detail": str(exc.detail)}
         # FAR-2888: a full-graph replacement must keep the pipeline's
         # terminal-verdict opt-in resolvable against the graph it persists. The
         # MCP surface is a graph-write path like REST's PUT /graph, so it runs

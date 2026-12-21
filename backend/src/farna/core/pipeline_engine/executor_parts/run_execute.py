@@ -799,6 +799,14 @@ class RunExecuteMixin(_ExecutorHost):
         )
         final_status = "failed"
         error_code = type(exc).__name__
+        # FAR-3512: the dispatch-time profile-pin refusal is a deterministic
+        # config fault. Persist its canonical code and skip the retry policy
+        # rather than letting a generic catch publish the class name.
+        from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
+
+        if isinstance(exc, EnvironmentProfilePinMismatchError):
+            error_code = exc.error_code
+            retry_policy_eligible = False
         _provider_refusal = _ref("non_retryable_provider_code")(str(exc)) or _ref("non_retryable_provider_code")(error_detail)
         if _provider_refusal is not None:
             error_code = _provider_refusal
