@@ -91,8 +91,9 @@
 # place - re-running the installer re-publishes the matching tree and repairs
 # the pair. A missing or tampered executor in a bundle that carries mxc/ (or
 # declares it in its SHA256SUMS) fails the install closed before `current` is
-# touched. A pre-MXC bundle without mxc/ still installs and leaves any existing
-# installed executor tree untouched (FAR-3501), matching the launcher upgrade.
+# touched. A pre-MXC bundle without mxc/ still installs (provided its outer
+# SHA256SUMS verifies at least one entry) and leaves any existing installed
+# executor tree untouched (FAR-3501), matching the launcher upgrade.
 
 set -euo pipefail
 
@@ -496,10 +497,14 @@ sha256_of() {
 
 verify_sums_in_dir() {
   # verify_sums_in_dir <dir> — verify every file listed in <dir>/SHA256SUMS.
+  # A manifest with no verified entries (empty or blank-line-only) is rejected:
+  # iterating zero lines must never succeed, or a malformed bundle would pass
+  # with no file binding to the signed release (FAR-3501).
   # Validate every path component before invoking either checksum tool;
   # sha256sum --check follows symlinks named in the manifest.
   local dir="$1"
   local sum path actual artifact component current last_component
+  local verified=0
   local -a components
   while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ -z "${line}" ]] && continue
@@ -535,7 +540,10 @@ verify_sums_in_dir() {
     [[ -f "${artifact}" && ! -L "${artifact}" ]] || die "bundle integrity check FAILED: unsafe or missing artifact path '${path}'"
     actual="$(sha256_of "${artifact}")"
     [[ "${actual}" = "${sum}" ]] || die "bundle integrity check FAILED for ${path}: expected ${sum}, got ${actual}"
+    verified=$((verified + 1))
   done < "${dir}/SHA256SUMS"
+  [[ "${verified}" -gt 0 ]] || die \
+    "malformed bundle: ${dir}/SHA256SUMS lists no entries to verify (refusing a bundle with no verified files)"
 }
 
 # The Linux MXC executor binary name (deploy/mxc/PIN.json platforms linux-x64
@@ -556,7 +564,9 @@ verify_bundle_mxc() {
   # pinned MXC tree with its own SHA256SUMS intact; a missing/empty/tampered
   # executor fails the install closed before extraction is moved or `current`
   # is touched. A bundle with no mxc/ directory and no mxc/ entry in its outer
-  # SHA256SUMS is a pre-MXC bundle and is accepted without an executor tree.
+  # SHA256SUMS is a pre-MXC bundle and is accepted without an executor tree,
+  # provided its outer SHA256SUMS verifies at least one entry (enforced by
+  # verify_sums_in_dir).
   local dir="$1"
   local mxc_dir="${dir}/mxc"
   if [[ ! -e "${mxc_dir}" && ! -L "${mxc_dir}" ]]; then

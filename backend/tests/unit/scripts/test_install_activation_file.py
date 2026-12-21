@@ -507,6 +507,24 @@ def test_a_bundle_missing_mxc_that_its_manifest_declares_is_refused(tmp_path: Pa
     assert not (_default_install_root(env) / "current").exists()
 
 
+@pytest.mark.parametrize("manifest_bytes", [b"", b"\n\n"], ids=["empty", "blank-lines"])
+def test_a_pre_mxc_bundle_with_an_empty_manifest_is_refused(tmp_path: Path, manifest_bytes: bytes) -> None:
+    """FAR-3501: a pre-MXC bundle whose SHA256SUMS verifies no entries is refused."""
+    _require_openssl_3()
+    trust_key = Ed25519PrivateKey.generate()
+    env = _install_env(tmp_path)
+    script = _installer_with_test_trust_key(tmp_path, trust_key=trust_key)
+    release = _signed_release(tmp_path, trust_key=trust_key, version_num="0.4.10", with_mxc=False)
+    (release.bundle_dir / "SHA256SUMS").write_bytes(manifest_bytes)
+
+    result = _run_install(script, release, env, tmp_path)
+    combined = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "malformed bundle: " in combined
+    assert "lists no entries to verify" in combined
+    assert not (_default_install_root(env) / "current").exists()
+
+
 def test_the_historical_unbound_heredoc_fails_the_finalise_stage(tmp_path: Path) -> None:
     """Proof this gate detects the FAR-2569 class, not merely today's bytes.
 
