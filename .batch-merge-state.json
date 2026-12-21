@@ -268,6 +268,57 @@
       "title": "fix(FAR-3536): move readiness DB engine acquisition off the event loop and single-flight the migration-tree parse"
     }
   ],
+  "failed_at": "2026-12-21T22:32:27Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 157155684661,
+      "name": "Validation: frontend unit parity (4 workers)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 157155684664,
+      "name": "Validation: frontend unit (shard 2/2)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 157156066016,
+      "name": "Validation: backend unit (shard 3/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 157169747313,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 157155684661,
+        "name": "Validation: frontend unit parity (4 workers)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 157155684664,
+        "name": "Validation: frontend unit (shard 2/2)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 157156066016,
+        "name": "Validation: backend unit (shard 3/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 157169747313,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 50911084425
+  },
   "included": [
     {
       "head_ref": "system-worker-standby-3338",
@@ -366,10 +417,11 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 50911084425,
-  "updated_at": "2026-12-21T22:10:02Z",
+  "updated_at": "2026-12-21T22:32:27Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4590,
   "version": 1
 }
