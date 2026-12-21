@@ -188,9 +188,7 @@ def test_merge_validate_workflow_routes_every_uv_sync_through_the_wrapper() -> N
     wrapper_jobs, raw_sync_jobs = _workflow_install_sites("merge-validate.yml")
     install_sites = wrapper_jobs + raw_sync_jobs
     assert install_sites, "merge-validate.yml no longer installs uv dependencies through the retry wrapper"
-    assert len(wrapper_jobs) == len(install_sites), (
-        f"merge-validate.yml invokes uv sync directly instead of the retry wrapper in job(s): {raw_sync_jobs}"
-    )
+    assert len(wrapper_jobs) == len(install_sites), f"merge-validate.yml invokes uv sync directly instead of the retry wrapper in job(s): {raw_sync_jobs}"
 
 
 def test_bdd_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
