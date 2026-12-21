@@ -20,8 +20,8 @@ status: covered
 # Home Dashboard & Metrics Overview
 
 The org home dashboard (`/`): a summary
-of run counts, active pipelines, per-team metrics, eval pass rate, 7-day trend,
-recent runs and config warnings, plus trend series (run counts, eval pass rate, token
+of run counts, active pipelines, per-team metrics, check pass rate, 7-day trend,
+recent runs and config warnings, plus trend series (run counts, check pass rate, token
 spend, HITL volume/rejection/correlation, feedback volume), and daily run counts broken
 down by status. Summary responses are cached per
 org/`days` to keep the landing page fast.
@@ -31,12 +31,12 @@ org/`days` to keep the landing page fast.
 - [x] `GET /api/v1/dashboard/summary` returns `total_runs` (each run counted once:
       the lifecycle's non-executing queued/parked runs (`pending` / `hitl_parked`)
       are folded into `idle`, while the in-flight `claimed` status counts as itself),
-      `active_pipelines`, `run_counts_by_status`, per-team metrics, `eval_pass_rate`,
+      `active_pipelines`, `run_counts_by_status`, per-team metrics, `check_pass_rate`,
       `trend` (7-day), `recent_runs`, `config_warnings`, and an optional `period` block
       when `days` is given (1..90, else 422); responses are cached
       (`test_dashboard.py`)
       <!-- behaviour: dashboard-01 | tests: backend/tests/unit/api/test_dashboard.py::test_returns_summary, backend/tests/unit/api/test_dashboard.py::test_all_new_fields_present, backend/tests/unit/api/test_dashboard.py::test_total_runs_counts_each_run_once, backend/tests/unit/api/test_dashboard.py::test_days_7_returns_period_block, backend/tests/unit/api/test_dashboard.py::test_out_of_range_days_rejected -->
-- [x] `GET /api/v1/dashboard/trends?days=7` returns `run_counts`, `eval_pass_rates`,
+- [x] `GET /api/v1/dashboard/trends?days=7` returns `run_counts`, `check_pass_rates`,
       `token_spend`, `hitl_volume`, `rejection_trend`, `correlation` and
       `feedback_volume` over the window; `days` bounded 1..90
       <!-- behaviour: dashboard-02 | tests: backend/tests/unit/api/test_dashboard.py::test_returns_trend_data, backend/tests/unit/api/test_dashboard.py::test_hitl_volume_present, backend/tests/unit/api/test_dashboard.py::test_check_pass_rates_structure, backend/tests/unit/api/test_dashboard.py::test_token_spend_structure, backend/tests/unit/api/test_dashboard.py::test_rejects_too_many_days -->
@@ -52,8 +52,8 @@ org/`days` to keep the landing page fast.
 
 ## Known Gaps
 
-- **Eval pass rate is derived from non-guardrail eval results**: guardrail evals are
-  deliberately excluded from the ratio (`non_guardrail_eval_results_clause`), so the
+- **Check pass rate is derived from non-guardrail check results**: guardrail checks are
+  deliberately excluded from the ratio (`non_guardrail_check_results_clause`), so the
   headline pass rate does not reflect guardrail-blocked runs.
 
 ## QA History
@@ -63,7 +63,7 @@ org/`days` to keep the landing page fast.
   gates) and upgrading the two module-only weak bindings (`dashboard-01`,
   `dashboard-03`) to concrete pytest nodes. The entry now derives `covered` with
   no frozen baseline entries and drops `dashboard-01`/`dashboard-03` from the
-  shrink-only weak-binding ratchet; the known eval-rate limitation above remains.
+  shrink-only weak-binding ratchet; the known check-rate limitation above remains.
 - 2026-11-26: **run-lifecycle QA (FAR-2705)**: the summary's `idle` bucket is now
   DERIVED from `farna.lifecycle` - the non-executing queued/parked statuses
   (`pending` + `hitl_parked`) - instead of the hand-listed
@@ -98,7 +98,7 @@ org/`days` to keep the landing page fast.
   `features/dashboard/test_daily_run_counts_steps.py`) into the executing BDD
   suite, driving the real `dashboard_summary` /
   `daily_run_counts` route handlers (mock-session dispatch on SQL text) – summary
-  widget shape, per-team metrics, eval pass-rate detail, 7-day trend, config
+  widget shape, per-team metrics, check pass-rate detail, 7-day trend, config
   warnings, idle folding of `pending`/`claimed` into `idle` with single-counted
   `total_runs`, the additive `days` `period` block, and the 1..90 `days` bound; plus
   day/status-keyed daily counts, cross-status accumulation, default 30 and custom

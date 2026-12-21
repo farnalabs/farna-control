@@ -102,7 +102,7 @@ available the value is `"unknown"`, never an invented id.
 
 `status` on `modulo_runs_total` is `ok` for a committed `complete` run and
 `error` for every other committed terminal status (`failed`, `cancelled`,
-`rejected`, `eval_failed`, ...). A run that parks at a HITL gate is NOT counted
+`rejected`, `check_failed`, ...). A run that parks at a HITL gate is NOT counted
 here - it is not terminal; it is counted when its resumed execution terminates.
 Spans without a deterministic `thread_id` are counted too, because the outcome
 comes from the run status, not from a span callback.

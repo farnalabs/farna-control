@@ -358,7 +358,7 @@ async def test_mint_freezes_run_variant_model_backend_override(session: AsyncSes
     assert set(model_row.model_requested_identities) == {"planner-model", "override-model"}
 
 
-async def test_mint_freezes_model_judge_eval_backend(session: AsyncSession) -> None:
+async def test_mint_freezes_model_judge_check_backend(session: AsyncSession) -> None:
     await _seed(session)
     judge_id = await _seed_extra_backend(session, model_id="judge-model", provider="openai")
     session.add(
