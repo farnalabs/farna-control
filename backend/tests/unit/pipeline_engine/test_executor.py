@@ -5326,6 +5326,30 @@ class TestTransientFailureDetail:
         code, _detail = TestTransientFailureDetail._executor()._transient_failure_detail(exc=exc, script_lease_ok=True, graph_idempotent=True, execution_attempt_count=1, retries=1)
         assert code == "model.rate_limited"
 
+    def test_capped_no_output_prefers_provider_rate_limit_code(self) -> None:
+        """FAR-2565: the class attempt cap must not hide a provider signature
+        carried in the retained stdout. The cap still refuses the retry, but
+        the code is the provider classification and the detail names both facts
+        instead of calling the fault deterministic."""
+        exc = SandboxNodeFailedError(
+            'agent produced no output for 600s. Retained stdout tail: {"type":"error","error":{"name":"RateLimitError","data":{"statusCode":429}}}',
+            node_id="node-a",
+        )
+        code, detail = TestTransientFailureDetail._executor()._transient_failure_detail(
+            exc=exc,
+            script_lease_ok=True,
+            graph_idempotent=True,
+            execution_attempt_count=2,
+            retries=5,
+            failure_class_code="sandbox.no_output_json",
+            attempt_cap=2,
+        )
+        assert code == "model.rate_limited"
+        assert "capped at 2 attempt(s)" in detail
+        assert "sandbox.no_output_json" in detail
+        assert "model.rate_limited" in detail
+        assert "same deterministic fault" not in detail
+
     def test_non_retryable_code_detail_names_the_class_not_exhaustion(self) -> None:
         """FAR-1800: when requeue was REFUSED because the failure class is
         non-retryable, the terminal detail must name that class — the retries

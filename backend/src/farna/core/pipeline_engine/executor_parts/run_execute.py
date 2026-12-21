@@ -1606,6 +1606,7 @@ class RunExecuteMixin(_ExecutorHost):
             failure_class_code=failure_class_code,
             transient_retry=transient_retry,
             broker=broker,
+            pipeline_retry_policy=pipeline_retry_policy,
         )
 
     def _transient_retry_budget(self, pipeline_retry_policy: dict[str, Any] | None) -> int:
@@ -1831,6 +1832,7 @@ class RunExecuteMixin(_ExecutorHost):
         failure_class_code: str | None,
         transient_retry: bool,
         broker: RunEventBroker,
+        pipeline_retry_policy: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Terminal failure with a MEANINGFUL code and a published run_failed.
 
@@ -1850,6 +1852,8 @@ class RunExecuteMixin(_ExecutorHost):
         write cap cut the stderr + log tails entirely for large-output
         failures.
         """
+        policy_budget = _ref("_retry_after_policy")(pipeline_retry_policy, "failed", failure_class_code, None) if graph_idempotent and failure_class_code is not None else None
+        policy_budget_permits = policy_budget is not None and execution_attempt_count <= policy_budget
         error_code, error_detail = self._transient_failure_detail(
             exc=exc,
             script_lease_ok=script_lease_ok,
@@ -1859,6 +1863,7 @@ class RunExecuteMixin(_ExecutorHost):
             non_retryable_code=failure_code if _ref("_is_non_retryable_error_code")(failure_code) else None,
             failure_class_code=failure_class_code,
             attempt_cap=_ref("_failure_class_attempt_cap")(failure_class_code, transient_retry=transient_retry),
+            policy_budget_permits=policy_budget_permits,
         )
         broker.publish("run_failed", {"error": error_code, "detail": error_detail})
         return {
@@ -2590,6 +2595,7 @@ class RunExecuteMixin(_ExecutorHost):
         non_retryable_code: str | None = None,
         failure_class_code: str | None = None,
         attempt_cap: int | None = None,
+        policy_budget_permits: bool = False,
     ) -> tuple[str, str]:
         """Terminal failure code/detail for a retries-exhausted transient node failure.
 
@@ -2604,6 +2610,9 @@ class RunExecuteMixin(_ExecutorHost):
         run terminalises with the class code and a cap explanation — again never
         the retries-exhausted wording, because the transport budget usually
         still had room (the observed shape was attempt 2 of a permitted 5).
+        ``policy_budget_permits`` carries the run-level policy's remaining
+        budget, so the cap wording also applies when the transport allowance is
+        spent but the policy would still have retried.
         """
         if not script_lease_ok:
             # FAR-296 Phase 2: a stale script_executing lease blocked the
@@ -2623,15 +2632,19 @@ class RunExecuteMixin(_ExecutorHost):
             # retried" would be false — the retries DID run, and the last
             # failure happens to be non-retryable.
             return non_retryable_code, _ref("_non_retryable_failure_detail")(non_retryable_code, exc, execution_attempt_count, retries)
-        if failure_class_code is not None and attempt_cap is not None and execution_attempt_count < retries and _ref("_attempt_cap_reached")(attempt_cap, execution_attempt_count):
-            # FAR-2562: the class has spent its registry execution cap while the
-            # transport budget still had room. Report the class's own code (the
-            # one the run would carry anyway) and an accurate reason — the
-            # generic branch below would claim "retries exhausted", which is
-            # false here and would hide why the run stopped early. When the
-            # budget is ALSO spent the generic wording is already accurate, so
-            # that case keeps it unchanged.
-            return failure_class_code, _ref("_attempt_capped_failure_detail")(failure_class_code, exc, execution_attempt_count, attempt_cap)
+        _provider_code = _ref("classify_provider_error")(str(exc))
+        if failure_class_code is not None and attempt_cap is not None and _ref("_attempt_cap_reached")(attempt_cap, execution_attempt_count) and (execution_attempt_count < retries or policy_budget_permits):
+            # The class has spent its registry execution cap while a retry
+            # budget still had room. Prefer a classified provider code and name
+            # both facts instead of asserting determinism when a provider
+            # signature matched.
+            return _provider_code or failure_class_code, _ref("_attempt_capped_failure_detail")(
+                failure_class_code,
+                exc,
+                execution_attempt_count,
+                attempt_cap,
+                provider_code=_provider_code,
+            )
         error_code = "node_cancelled"
         if not graph_idempotent and execution_attempt_count < retries:
             # FAR-295: the run was NOT retried because a node in the
@@ -2682,7 +2695,6 @@ class RunExecuteMixin(_ExecutorHost):
             # FAR-2006: the 401/402 credential/funding refusal
             # classification runs AFTER the sandbox-code override, so a
             # provider refusal still wins over the sandbox family code.
-            _provider_code = _ref("classify_provider_error")(str(exc))
             if _provider_code is not None:
                 error_code = _provider_code
         return error_code, error_detail

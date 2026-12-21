@@ -1133,6 +1133,8 @@ def _attempt_capped_failure_detail(
     exc: Exception,
     execution_attempt_count: int,
     attempt_cap: int,
+    *,
+    provider_code: str | None = None,
 ) -> str:
     """Terminal detail for a failure its class attempt cap refused (FAR-2562).
 
@@ -1148,9 +1150,14 @@ def _attempt_capped_failure_detail(
     agent completed a step, and (for a transient no-output) that the third
     attempt WAS granted before the allowance ran out. A failure carrying no
     signal keeps the original deterministic wording.
+
+    FAR-2565: when ``provider_code`` is set the retained output carried a
+    provider signature, so the detail names both the class cap and the provider
+    classification and does not assert the fault is deterministic.
     """
+    reason = f"the retained output carries a provider signature classified as {provider_code} and a further attempt is not known to re-hit a deterministic fault" if provider_code is not None else _attempt_cap_reason(capped_code, exc, attempt_cap)
     return _sanitize_detail(
-        (f"Sandbox node failed; not retried after {execution_attempt_count} attempt(s): the failure class {capped_code} is capped at {attempt_cap} attempt(s) because {_attempt_cap_reason(capped_code, exc, attempt_cap)}: " + str(exc)),
+        (f"Sandbox node failed; not retried after {execution_attempt_count} attempt(s): the failure class {capped_code} is capped at {attempt_cap} attempt(s) because {reason}: " + str(exc)),
         limit=5000,
     )
 

@@ -1575,10 +1575,13 @@ def test_can_fenced_requeue_grants_exactly_one_retry_for_no_output():
 
 def test_can_fenced_requeue_cap_does_not_read_the_provider_code():
     """The cap is keyed on the failure's OWN class code, never on the
-    provider-classified ``error_code`` slot — a no-output death carries no
-    provider classification, so keying it there would have been a no-op."""
-    assert _can_fenced_requeue(1, 5, False, False, True, True, error_code=None) is True
-    assert _can_fenced_requeue(2, 5, False, False, True, True, error_code=None) is True
+    provider-classified ``error_code`` slot: a capped code in the provider slot
+    with no class code never triggers the cap, and the class slot binds at the
+    boundary with the provider slot empty."""
+    assert _can_fenced_requeue(1, 5, False, False, True, True, error_code="sandbox.no_output_json") is True
+    assert _can_fenced_requeue(2, 5, False, False, True, True, error_code="sandbox.no_output_json") is True
+    assert _can_fenced_requeue(1, 5, False, False, True, True, failure_class_code="sandbox.no_output_json") is True
+    assert _can_fenced_requeue(2, 5, False, False, True, True, failure_class_code="sandbox.no_output_json") is False
 
 
 def test_can_fenced_requeue_uncapped_class_still_reaches_its_budget():

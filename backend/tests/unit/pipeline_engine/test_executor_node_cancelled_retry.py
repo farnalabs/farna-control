@@ -868,6 +868,148 @@ async def test_execute_caps_deterministic_no_output_at_two_attempts():
     assert run_failed[0][1]["error"] == "sandbox.no_output_json"
 
 
+async def test_execute_capped_no_output_with_rate_limit_signature_surfaces_provider_code():
+    """FAR-2565: at the class attempt cap a retained rate-limit signature still
+    upgrades the terminal code to model.rate_limited, and the detail names both
+    the cap and the provider classification instead of calling it deterministic."""
+    from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
+
+    diagnostic = 'agent produced no output for 600s. Retained stdout tail: {"type":"error","error":{"name":"RateLimitError","data":{"statusCode":429}}}'
+    run = _make_run(claim_count=2, node_attempt_count=2, claim_token="tok-claim-abc")
+    final_run = _make_run(
+        run_id=run.id,
+        status="failed",
+        claim_count=2,
+        node_attempt_count=2,
+        claim_token="tok-claim-abc",
+    )
+    snapshot = _make_snapshot()
+    statements: list[str] = []
+    session = _make_session(snapshot, statements=statements)
+    factory = _make_session_factory(session)
+    compiled = _mock_compiled_raising(SandboxNodeFailedError(diagnostic, node_id="node-a"))
+    registry = _mock_registry()
+    broker = registry.get_or_create.return_value
+    settings = MagicMock(saq_run_retries=5)
+
+    with (
+        patch("farna.core.pipeline_engine.executor.async_sessionmaker", return_value=factory),
+        patch("farna.core.pipeline_engine.executor.get_run", return_value=final_run),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.finalize_cost", new=AsyncMock()) as mock_finalize,
+        patch("farna.core.pipeline_engine.executor.set_rls_org"),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context"),
+        patch("farna.core.pipeline_engine.executor.get_or_compile", return_value=compiled),
+        patch("farna.core.pipeline_engine.executor.get_registry", return_value=registry),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", new=_mock_graph_validator()),
+        patch.object(PipelineExecutor, "_check_capacity", _bypass_capacity),
+        patch("farna.settings.get_settings", return_value=settings),
+    ):
+        executor = PipelineExecutor(MagicMock())
+        result = await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={}, claim_token="tok-claim-abc")
+
+    assert result is final_run
+    assert not any("status='pending'" in s for s in statements)
+    call = mock_finalize.await_args
+    assert call is not None
+    assert call.kwargs["status"] == "failed"
+    assert call.kwargs.get("error_code") == "model.rate_limited"
+    detail = call.kwargs["error_detail"]
+    assert "capped at 2 attempt(s)" in detail
+    assert "model.rate_limited" in detail
+    assert "same deterministic fault" not in detail
+    run_failed = [c.args for c in broker.publish.call_args_list if c.args and c.args[0] == "run_failed"]
+    assert run_failed
+    assert run_failed[0][1]["error"] == "model.rate_limited"
+
+
+async def test_execute_hang_death_at_attempt_two_still_requeues():
+    """FAR-136/FAR-2565: a 'likely hung' SandboxNodeFailedError is excluded
+    from the no-output class cap, so at execution attempt 2 it still requeues."""
+    from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
+
+    diagnostic = "Sandbox agent command produced no output within 3300s. No stdout/stderr was captured — the agent likely hung before writing any result."
+    run = _make_run(claim_count=2, node_attempt_count=2, claim_token="tok-claim-abc")
+    snapshot = _make_snapshot()
+    statements: list[str] = []
+    session = _make_session(snapshot, statements=statements)
+    factory = _make_session_factory(session)
+    compiled = _mock_compiled_raising(SandboxNodeFailedError(diagnostic, node_id="node-a"))
+    registry = _mock_registry()
+    settings = MagicMock(saq_run_retries=5)
+
+    with (
+        patch("farna.core.pipeline_engine.executor.async_sessionmaker", return_value=factory),
+        patch("farna.core.pipeline_engine.executor.get_run", return_value=run),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.finalize_cost", new=AsyncMock()) as mock_finalize,
+        patch("farna.core.pipeline_engine.executor.set_rls_org"),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context"),
+        patch("farna.core.pipeline_engine.executor.get_or_compile", return_value=compiled),
+        patch("farna.core.pipeline_engine.executor.get_registry", return_value=registry),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", new=_mock_graph_validator()),
+        patch.object(PipelineExecutor, "_check_capacity", _bypass_capacity),
+        patch("farna.settings.get_settings", return_value=settings),
+    ):
+        executor = PipelineExecutor(MagicMock())
+        with pytest.raises(SandboxNodeFailedError):
+            await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={}, claim_token="tok-claim-abc")
+
+    reset_stmt = next(s for s in statements if "status='pending'" in s)
+    assert "claim_token=:tok" in reset_stmt
+    mock_finalize.assert_not_awaited()
+
+
+async def test_execute_hang_death_exhausted_keeps_node_cancelled_without_cap_wording():
+    """FAR-136/FAR-2565: once retries are exhausted a 'likely hung' death
+    terminalises as node_cancelled, not the no-output class code, and carries
+    no cap wording."""
+    from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
+
+    diagnostic = "Sandbox agent command produced no output within 3300s. No stdout/stderr was captured — the agent likely hung before writing any result."
+    run = _make_run(claim_count=5, node_attempt_count=5, claim_token="tok-claim-abc")
+    final_run = _make_run(
+        run_id=run.id,
+        status="failed",
+        claim_count=5,
+        node_attempt_count=5,
+        claim_token="tok-claim-abc",
+    )
+    snapshot = _make_snapshot()
+    statements: list[str] = []
+    session = _make_session(snapshot, statements=statements)
+    factory = _make_session_factory(session)
+    compiled = _mock_compiled_raising(SandboxNodeFailedError(diagnostic, node_id="node-a"))
+    registry = _mock_registry()
+    settings = MagicMock(saq_run_retries=5)
+
+    with (
+        patch("farna.core.pipeline_engine.executor.async_sessionmaker", return_value=factory),
+        patch("farna.core.pipeline_engine.executor.get_run", return_value=final_run),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.finalize_cost", new=AsyncMock()) as mock_finalize,
+        patch("farna.core.pipeline_engine.executor.set_rls_org"),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context"),
+        patch("farna.core.pipeline_engine.executor.get_or_compile", return_value=compiled),
+        patch("farna.core.pipeline_engine.executor.get_registry", return_value=registry),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", new=_mock_graph_validator()),
+        patch.object(PipelineExecutor, "_check_capacity", _bypass_capacity),
+        patch("farna.settings.get_settings", return_value=settings),
+    ):
+        executor = PipelineExecutor(MagicMock())
+        result = await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={}, claim_token="tok-claim-abc")
+
+    assert result is final_run
+    assert not any("status='pending'" in s for s in statements)
+    call = mock_finalize.await_args
+    assert call is not None
+    assert call.kwargs["status"] == "failed"
+    assert call.kwargs.get("error_code") == "node_cancelled"
+    detail = call.kwargs["error_detail"]
+    assert "likely hung" in detail
+    assert "capped at" not in detail
+
+
 def _transient_no_output_failure(*, partial_step: bool, budget_fraction: float) -> Any:
     """A no-output failure carrying the FAR-2929 raw transient signal."""
     from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
