@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "35f7d67f41a74e076130f40abc296afec1a9c769",
-  "batch_head_sha": "c6a3662813db800ed9eecbfe218f74f59171d6ae",
+  "batch_head_sha": "24a7e3c21f084f5fb56e0d7d937d1b6fb938fdaa",
   "batch_id": "1797885035-0dc07b8b",
   "branch": "batch/1797885035-0dc07b8b",
   "created_at": "2026-12-21T20:30:35Z",
@@ -290,9 +290,7 @@
       ],
       "number": 4505,
       "title": "test(FAR-3362): enforce no relay or phone-home and offline single-org operation"
-    }
-  ],
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3354-detection-only",
       "head_sha": "41d1c2ebdb42ea0a1027269592202d67626efed7",
@@ -307,7 +305,9 @@
       ],
       "number": 4506,
       "title": "feat(FAR-3354): label hooks and projected rules as detection-only reported data"
-    },
+    }
+  ],
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3228-lifecycle",
       "head_sha": "9dba2811d840b189daa99ea4f35077e4a6e5a5bf",
@@ -376,6 +376,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-21T20:30:51Z",
+  "updated_at": "2026-12-21T20:35:26Z",
   "version": 1
 }
