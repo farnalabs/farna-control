@@ -95,6 +95,20 @@ describe('RunDetailView — binding capability deltas', () => {
     expect(rows[1].text()).toContain('unexpected')
   })
 
+  it('renders placeholder fallbacks when delta fields are missing', async () => {
+    const wrapper = await mountWithRun(
+      baseRun({
+        capability_deltas: [{}],
+      }),
+    )
+
+    const rows = wrapper.findAll('[data-testid="run-detail-capability-delta-row"]')
+    expect(rows).toHaveLength(1)
+    const text = rows[0].text()
+    expect(text).toContain('—')
+    expect(text).not.toContain('()')
+  })
+
   it('renders no section when the run exposes no capability deltas', async () => {
     const wrapper = await mountWithRun(baseRun({ capability_deltas: null }))
 

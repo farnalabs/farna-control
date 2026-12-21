@@ -129,16 +129,17 @@ def reference_adapter_digest(port: Port) -> str:
 
 def reference_degraded_modes(port: Port) -> tuple[dict[str, Any], ...]:
     """Return the declared degraded modes for the named Beta binding of *port*."""
-    if port is not Port.TRACKER:
-        return ()
-    return (
-        {
-            "name": "work_item_listing_unavailable",
-            "capability": "work_item.list",
-            "reason": "The Linear tracker binding is bound by issue reference and does not list work items.",
-            "effect": "Ticket read, link and write remain available; work-item listing is reported as an optional capability delta.",
-        },
-    )
+    modes: tuple[dict[str, Any], ...] = ()
+    if port is Port.TRACKER:
+        modes = (
+            {
+                "name": "work_item_listing_unavailable",
+                "capability": "work_item.list",
+                "reason": "The Linear tracker binding is bound by issue reference and does not list work items.",
+                "effect": "Ticket read, link and write remain available; work-item listing is reported as an optional capability delta.",
+            },
+        )
+    return modes
 
 
 def reference_binding_payload(port: Port) -> dict[str, Any]:
