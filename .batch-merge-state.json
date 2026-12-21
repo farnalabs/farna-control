@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "35f7d67f41a74e076130f40abc296afec1a9c769",
-  "batch_head_sha": null,
+  "batch_head_sha": "c6a3662813db800ed9eecbfe218f74f59171d6ae",
   "batch_id": "1797885035-0dc07b8b",
   "branch": "batch/1797885035-0dc07b8b",
   "created_at": "2026-12-21T20:30:35Z",
@@ -266,10 +266,7 @@
       "title": "feat(FAR-3364): add repository probe with loud decline"
     }
   ],
-  "included": [],
-  "phase": "composing",
-  "run_id": null,
-  "selected": [
+  "included": [
     {
       "head_ref": "fix/FAR-3487-legacy-checkpointer-owner-v3",
       "head_sha": "a9cce7a33d9ddc832ec93599c8b3bb8fa6543fab",
@@ -293,7 +290,9 @@
       ],
       "number": 4505,
       "title": "test(FAR-3362): enforce no relay or phone-home and offline single-org operation"
-    },
+    }
+  ],
+  "pending_prs": [
     {
       "head_ref": "dist/far-3354-detection-only",
       "head_sha": "41d1c2ebdb42ea0a1027269592202d67626efed7",
@@ -375,6 +374,8 @@
       "title": "feat(FAR-3028): boot timing instrumentation, cold-install and failover measurements, Beta targets"
     }
   ],
-  "updated_at": "2026-12-21T20:30:35Z",
+  "phase": "conflict_pending",
+  "run_id": null,
+  "updated_at": "2026-12-21T20:30:51Z",
   "version": 1
 }
