@@ -367,8 +367,8 @@
       "title": "fix(FAR-3499): expand email settings page to full width"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-21T21:41:49Z",
+  "updated_at": "2026-12-21T21:41:52Z",
   "version": 1
 }
