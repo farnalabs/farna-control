@@ -613,13 +613,17 @@ async def _resolve_scoped_team_ids(
     A **team-scoped credential** (``TenantPrincipal.team_id``: a team-scoped
     ``mk_`` API key, or a token minted by a team-bound OAuth client, FAR-681)
     is a narrower boundary than membership, so the resolved set is intersected
-    with it. Every analytics route is JWT-guarded today (a browser JWT carries
-    ``team_id=None``, so this is inert on the production path), and the clamp
-    is what makes the invariant hold regardless of WHICH dependency ends up
-    guarding a route: a credential bound to team A can never resolve team B's
-    rows, even when the account behind it belongs to both. An intersection
-    that empties the set is a genuine "no team" boundary (org-level rows
-    only), never an unconstrained one.
+    with it. Most analytics routes are JWT-guarded today (``require_permission``
+    and ``require_feature``; a browser JWT carries ``team_id=None``, so the
+    intersection is inert there), but ``GET /api/v1/analytics/triage-fallback-rate``
+    uses ``require_permission_any_credential`` and
+    ``require_feature_any_credential``, so a team-scoped ``mk_`` API key (or a
+    team-bound OAuth token) carrying ``team_id`` can reach that route and the
+    intersection is live on it. The clamp makes the invariant hold regardless
+    of WHICH dependency guards a route: a credential bound to team A can never
+    resolve team B's rows, even when the account behind it belongs to both. An
+    intersection that empties the set is a genuine "no team" boundary (org-level
+    rows only), never an unconstrained one.
     """
     if principal.org_role == "admin":
         return None
