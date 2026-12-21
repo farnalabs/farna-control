@@ -388,7 +388,6 @@ function enabledSlashCommands(): SlashCommand[] {
 
 const filteredSlashCommands = computed(() => {
   const commands = enabledSlashCommands()
-  if (!commands.length) return []
   const text = inputText.value
   if (!text.startsWith('/')) return []
   // Match on the command token only, so typed arguments ("/rename Foo")
@@ -413,7 +412,7 @@ function onInput() {
 // arguments (e.g. "/rename New Name"), null for bare/partial commands.
 function slashCommandWithArgs(text: string): SlashCommand | null {
   const commands = enabledSlashCommands()
-  if (!commands.length || !text.startsWith('/')) return null
+  if (!text.startsWith('/')) return null
   const name = text.split(' ')[0]
   const cmd = commands.find(c => c.command === name)
   return cmd && text.length > cmd.command.length ? cmd : null
