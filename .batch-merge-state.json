@@ -344,7 +344,7 @@
       "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
     }
   ],
-  "phase": "awaiting_validation",
+  "phase": "validated",
   "previous_run_ids": [
     50853697672,
     50858020512,
@@ -447,7 +447,10 @@
   ],
   "repair_commit": "35f7d67f41a74e076130f40abc296afec1a9c769",
   "run_id": 50884919152,
-  "updated_at": "2026-12-21T19:51:36Z",
+  "updated_at": "2026-12-21T20:16:03Z",
+  "validated_at": "2026-12-21T20:16:03Z",
+  "validated_run_id": 50884919152,
+  "validation_conclusion": "success",
   "validation_pr_number": 4574,
   "version": 1
 }
