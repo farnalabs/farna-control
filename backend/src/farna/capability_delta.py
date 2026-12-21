@@ -10,8 +10,6 @@ from farna.port_contracts import Port
 class CapabilityDelta(BaseModel):
     """Recorded absence of an optional capability on a bound adapter."""
 
-    __all__ = ["display_row"]
-
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     port: Port

@@ -559,6 +559,21 @@ def test_composition_root_builds_adapters_for_configured_connector_types_only() 
     assert build_source_host_adapter_for_connector_type("") is None
 
 
+def test_connector_type_adapters_normalize_and_fail_closed_on_visibility() -> None:
+    tracker_unexpected = build_tracker_adapter_for_connector_type("linear", {"visibility": "unexpected"})
+    assert tracker_unexpected is not None
+    assert tracker_unexpected._acl.visibility == "team"
+    source_host_unexpected = build_source_host_adapter_for_connector_type("github", {"visibility": "unexpected"})
+    assert source_host_unexpected is not None
+    assert source_host_unexpected._acl.visibility == "team"
+    tracker_team = build_tracker_adapter_for_connector_type("linear", {"visibility": " Team "})
+    assert tracker_team is not None
+    assert tracker_team._acl.visibility == "team"
+    source_host_org = build_source_host_adapter_for_connector_type("github", {"visibility": " ORG "})
+    assert source_host_org is not None
+    assert source_host_org._acl.visibility == "org"
+
+
 def test_configured_surface_acl_limits_probe_and_gates_adapter_operations() -> None:
     from farna.connectors.base import ConnectorPermissionError
 

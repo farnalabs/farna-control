@@ -23,10 +23,13 @@ def build_adapter_for_connector_type(
     if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != binding_identity:
         return None
     surface = connector_surface or {}
+    visibility = str(surface.get("visibility", "org") or "org").strip().lower()
+    if visibility not in {"org", "team"}:
+        visibility = "team"
     adapter = build_adapter(
         connector_class(token=STRUCTURAL_PROBE_CREDENTIAL),
         allowed_operations=surface.get("allowed_operations"),
-        visibility=str(surface.get("visibility", "org") or "org"),
+        visibility=visibility,
         connector_type_id=binding_identity,
     )
     if not probe_satisfies_required_capabilities(adapter.probe(), required_capabilities):
