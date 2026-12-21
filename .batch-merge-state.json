@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "1972e6b78a078dfa3d9b7e345c2876cd9dea60cb",
   "batch_head_sha": "c4d6fadd20fbe1f7481a1404d47b3e43fc1c6ff8",
   "batch_id": "1797894688-588a895a",
@@ -65,7 +65,7 @@
     }
   ],
   "created_at": "2026-12-21T23:11:28Z",
-  "dispatched_at": "2026-12-21T23:12:25Z",
+  "dispatched_at": "2026-12-21T23:35:16Z",
   "excluded": [
     {
       "head_sha": "9d8ed4dd022d20bbc5956a7de7b2bc3b58bd7cba",
@@ -254,37 +254,6 @@
       "title": "test(FAR-3252): raise ssrf mutation floor on the weekly measurement"
     }
   ],
-  "failed_at": "2026-12-21T23:29:16Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 157194854169,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 157204169632,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 157194854169,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 157204169632,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 50922515301
-  },
   "included": [
     {
       "head_ref": "dist/far-3500-update-checkbox",
@@ -380,8 +349,10 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    50922515301
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -404,34 +375,8 @@
     }
   ],
   "repair_commit": "c4d6fadd20fbe1f7481a1404d47b3e43fc1c6ff8",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: summary"
-        ],
-        "key": "job:Validation: summary",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 2/6)",
-      "job:Validation: summary"
-    ],
-    "run_id": 50922515301
-  },
-  "run_id": 50922515301,
-  "updated_at": "2026-12-21T23:35:12Z",
-  "validation_conclusion": "failure",
+  "run_id": 50926537918,
+  "updated_at": "2026-12-21T23:35:47Z",
   "validation_pr_number": 4591,
   "version": 1
 }
