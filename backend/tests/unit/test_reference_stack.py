@@ -165,3 +165,13 @@ def test_module_entrypoint_runs_main_when_executed_as_a_script(monkeypatch: pyte
 
     assert exc_info.value.code == 0
     assert "agent_runtime -> contract-reference:agent_runtime" in capsys.readouterr().out
+
+
+def test_install_reference_stack_wraps_conformance_kit_manifest_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _raise(adapter: Any) -> Any:
+        raise CapabilityManifestError("kit input manifest invalid")
+
+    monkeypatch.setattr(reference_stack_module, "run_conformance_kit", _raise)
+
+    with pytest.raises(ReferenceStackError, match="conformance kit could not run: kit input manifest invalid"):
+        install_reference_stack()
