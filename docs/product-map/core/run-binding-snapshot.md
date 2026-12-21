@@ -21,6 +21,7 @@ code:
   - backend/src/farna/api/routes/runs.py
   - backend/src/farna/api/routes/audit.py
   - frontend/src/components/runs/RunBindingSnapshot.vue
+  - frontend/src/components/runs/RunBindingSnapshotCard.vue
   - frontend/src/components/onboarding/FirstRunWizardResultScreen.vue
   - frontend/src/views/RunDetailView.vue
 unit-tests:
