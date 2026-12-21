@@ -601,11 +601,6 @@ class Settings(BaseSettings):
     # is ready for production use.  Consumed in node_runner before host-side
     # ref resolution.
     workspace_inputs_enabled: bool = Field(False, validation_alias="FARNA_CONTROL_WORKSPACE_INPUTS_ENABLED")
-    # Optional containment root for the repository probe (STACK-03). When set,
-    # the wizard's repository-probe route refuses a path that resolves outside
-    # this directory; when unset, an operator-supplied path is probed as given.
-    # The probe reads only fixed root-level configuration file names and never
-    # returns file contents, only discovered commands and named decline reasons.
     repository_probe_root: str | None = Field(None, validation_alias="FARNA_CONTROL_REPOSITORY_PROBE_ROOT")
     # FAR-1743 / ADR 037 rev 2 (EXPERIMENTAL): path to the devtools-owned
     # model-management.json registry the sandbox_agent ``model_class`` seam

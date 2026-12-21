@@ -199,8 +199,6 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "no_request_body": True,
     },
     {
-        # FAR-3364 added the named-stack repository probe. A live call against a
-        # path that does not exist returns a deterministic named decline.
         "path": "/api/v1/onboarding/repository-probe",
         "method": "post",
         "operation_id": "probe_repository_endpoint_api_v1_onboarding_repository_probe_post",
@@ -450,10 +448,6 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
-        # FAR-3364 touched ``create_starter_pipeline`` while extracting the
-        # shared pipeline.create permission constant. A live call creates a
-        # schema and starter pipeline with seeded state, so pin its wire shape
-        # deterministically against ``StarterPipelineResponse``.
         "path": "/api/v1/onboarding/starter-pipeline",
         "method": "post",
         "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
@@ -1464,8 +1458,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
     "/api/v1/onboarding/dismiss": {"dismissed": True},
-    # FAR-3364 ``probe_repository_endpoint`` returns a named decline for a
-    # repository path that does not exist.
     "/api/v1/onboarding/repository-probe": {
         "outcome": "decline",
         "stack_id": "python-uv-pytest",
@@ -1475,7 +1467,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "commands": [],
         "evidence": [],
     },
-    # FAR-3364 ``create_starter_pipeline`` returns the created pipeline id and name.
     "/api/v1/onboarding/starter-pipeline": {
         "pipeline_id": "00000000-0000-0000-0000-000000000024",
         "name": "SDLC Starter Pipeline",

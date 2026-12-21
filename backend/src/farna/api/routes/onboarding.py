@@ -123,7 +123,7 @@ async def probe_repository_endpoint(
     operator-level ``pipeline.create`` permission because it reads fixed
     configuration file names from an operator-supplied path.
     """
-    del principal  # authorization gate only; the probe is read-only
+    del principal
     return await asyncio.to_thread(
         probe_repository_path,
         request.stack_id,
