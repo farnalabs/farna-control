@@ -1,8 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-// The doubles live in ./helpers/runDetailViewApi because `vi.mock` factories are
-// hoisted above this file's imports and so cannot close over spec-local state;
-// the mount helpers and the shared hooks come from ./helpers/runDetailViewHarness.
 vi.mock('vue-router', async () => (await import('./helpers/runDetailViewApi')).vueRouterMock())
 vi.mock('../lib/api/client', async () => (await import('./helpers/runDetailViewApi')).apiClientMock())
 vi.mock('../lib/jwt', async () => (await import('./helpers/runDetailViewApi')).jwtMock())

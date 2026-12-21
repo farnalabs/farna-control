@@ -56,7 +56,7 @@ _EMPTY_RESULT_ERROR = "source_host.empty_result"
 class SourceHostAdapter(PortAdapterBase):
     """Adapts a repository host connector (GitHub) to the source-host port contract."""
 
-    __all__ = [  # noqa: RUF012
+    __all__ = [  # noqa: RUF012 - closed capability name list
         "manifest",
         "probe",
         "read_repository",

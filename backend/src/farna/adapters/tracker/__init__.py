@@ -53,7 +53,7 @@ _CAPABILITY_UNAVAILABLE_ERROR = "tracker.capability_unavailable"
 class TrackerAdapter(PortAdapterBase):
     """Adapts a ticket-tracker connector to the tracker port contract."""
 
-    __all__ = ["manifest", "probe", "read_ticket", "write_ticket", "link_ticket", "list_work_items"]  # noqa: RUF012
+    __all__ = ["manifest", "probe", "read_ticket", "write_ticket", "link_ticket", "list_work_items"]  # noqa: RUF012 - closed capability name list
 
     def __init__(
         self,

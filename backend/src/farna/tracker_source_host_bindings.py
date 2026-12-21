@@ -110,6 +110,11 @@ class ConfiguredSlotBinding:
         return self._probe
 
 
+def _probe_target(connector: Any) -> Any:
+    inner = getattr(connector, "_inner", None)
+    return inner if inner is not None else connector
+
+
 def _method_overridden(connector_type: type[Any], method_name: str, *, base_modules: frozenset[str]) -> bool:
     for klass in connector_type.__mro__:
         if method_name in klass.__dict__:
@@ -120,7 +125,7 @@ def _method_overridden(connector_type: type[Any], method_name: str, *, base_modu
 
 
 def _supports_comment(connector: Any) -> bool:
-    connector_type = type(connector)
+    connector_type = type(_probe_target(connector))
     return _method_overridden(connector_type, "comment", base_modules=_TRACKER_BASE_MODULES) or _method_overridden(
         connector_type,
         "_post_comment",
@@ -130,11 +135,11 @@ def _supports_comment(connector: Any) -> bool:
 
 def tracker_lists_work_items(connector: Any) -> bool:
     """Whether the bound tracker connector implements work-item listing."""
-    return _method_overridden(type(connector), "list_tickets", base_modules=_TRACKER_BASE_MODULES)
+    return _method_overridden(type(_probe_target(connector)), "list_tickets", base_modules=_TRACKER_BASE_MODULES)
 
 
 def _tracker_capability_available(connector: Any, capability: str) -> bool:
-    connector_type = type(connector)
+    connector_type = type(_probe_target(connector))
     if capability == CAPABILITY_TICKET_READ:
         return _method_overridden(connector_type, "resolve", base_modules=_TRACKER_BASE_MODULES) or _method_overridden(
             connector_type,
@@ -149,7 +154,7 @@ def _tracker_capability_available(connector: Any, capability: str) -> bool:
 
 
 def _source_host_capability_available(connector: Any, capability: str) -> bool:
-    connector_type = type(connector)
+    connector_type = type(_probe_target(connector))
     if capability == CAPABILITY_REPO_READ:
         return _method_overridden(connector_type, "get_repository", base_modules=_SOURCE_HOST_BASE_MODULES) and _method_overridden(
             connector_type,

@@ -147,7 +147,7 @@ class _FakeSourceHostConnector:
 
 
 class _NoBranchMethodConnector(_FakeSourceHostConnector):
-    create_branch = None  # type: ignore[assignment]
+    create_branch = None  # type: ignore[assignment] - intentional missing-method stub
 
 
 class _FaultingSourceHostConnector(_FakeSourceHostConnector):

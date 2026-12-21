@@ -1000,6 +1000,9 @@ class _TracedConnector(ConnectorBase):
 
     async def update_status(self, issue_ref: str, status: str) -> dict[str, Any]:
         """Traced + ACL-gated tracker status update."""
+        from farna.core.pipeline_engine.output_filter import filter_payload_for_injection
+
+        filter_payload_for_injection(ConnectorPayload(resource="tracker.update_status", data={"issue_ref": issue_ref, "status": status}))
         inner = cast("Any", self._inner)
         return cast(
             _DICT_STR_ANY,
@@ -1015,6 +1018,9 @@ class _TracedConnector(ConnectorBase):
 
     async def comment(self, issue_ref: str, body: str) -> dict[str, Any]:
         """Traced + ACL-gated tracker comment write."""
+        from farna.core.pipeline_engine.output_filter import filter_payload_for_injection
+
+        filter_payload_for_injection(ConnectorPayload(resource="tracker.comment", data={"issue_ref": issue_ref, "body": body}))
         inner = cast("Any", self._inner)
         return cast(
             _DICT_STR_ANY,
@@ -1030,6 +1036,9 @@ class _TracedConnector(ConnectorBase):
 
     async def create_branch(self, owner_repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
         """Traced + ACL-gated source-host branch creation."""
+        from farna.core.pipeline_engine.output_filter import filter_payload_for_injection
+
+        filter_payload_for_injection(ConnectorPayload(resource="source_host.create_branch", data={"owner_repo": owner_repo, "branch": branch, "from_ref": from_ref}))
         inner = cast("Any", self._inner)
         return cast(
             _DICT_STR_ANY,

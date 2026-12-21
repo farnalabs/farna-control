@@ -1251,9 +1251,6 @@ class RunResponse(BaseModel):
     # ``0``, never the run number. Additive/nullable: existing consumers are
     # unaffected.
     snapshot_version: int | None = None
-    # Binding capability deltas recorded in the immutable run binding snapshot
-    # (optional capabilities absent from a bound adapter), rendered as display
-    # rows on the run detail response. Null only for legacy/unavailable reads.
     capability_deltas: list[dict[str, str]] | None = None
     error_detail: str | None = None
     error_code: str | None = None

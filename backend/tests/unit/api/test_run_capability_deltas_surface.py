@@ -116,7 +116,7 @@ async def test_capability_deltas_helper_reraises_cancellation(engine: AsyncEngin
 
 def test_capability_delta_display_rows_ignores_missing_deltas() -> None:
     row = SimpleNamespace(slot="tracker", capability_deltas=None)
-    assert not _capability_delta_display_rows([row])  # type: ignore[list-item]
+    assert not _capability_delta_display_rows([row])  # type: ignore[list-item] - lightweight stub lacks snapshot fields
 
 
 def test_build_run_response_carries_capability_deltas_display_rows() -> None:
