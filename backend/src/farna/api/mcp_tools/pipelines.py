@@ -81,6 +81,7 @@ from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
 from farna.api.team_scope import TeamBoundaryViolationError
 from farna.auth.permissions import grants_permit
 from farna.auth.team_rbac import org_role_level
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.db.crud.hitl_review_guard import GuardrailBindingStripDenied, HitlReviewWeakeningDenied
@@ -1922,6 +1923,9 @@ async def _update_pipeline_graph_impl(
             "field": exc.field,
             "detail": exc.detail,
         }
+    except EnvironmentProfileBindingError as exc:
+        _log.warning("update_pipeline_graph environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
+        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
     except SQLAlchemyError as exc:
         # FAR-1361: the bounded lock above turns a contended graph write into
         # SQLSTATE 55P03 (``lock_not_available``) instead of an unbounded park.
@@ -2587,6 +2591,9 @@ async def bind_connector_to_node(  # NOSONAR S3776 - orchestration endpoint dele
         # server_error (the transaction rolls the bind back with it).
         _log.warning("bind_connector_to_node snapshot_lock_busy pipeline_id=%s", pipeline_id)
         return _snapshot_lock_busy_error(pipeline_id)
+    except EnvironmentProfileBindingError as exc:
+        _log.warning("bind_connector_to_node environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
+        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
     except ProgrammingError:
         _log.exception("bind_connector_to_node failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}

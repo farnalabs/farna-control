@@ -27,6 +27,7 @@ from farna.core.environment_profile_pinning import (
     NODE_ENV_PROFILE_INVALID,
     PIPELINE_ENV_PROFILE_INVALID,
     RESOLVED_ENVIRONMENT_PROFILE_FIELD,
+    EnvironmentProfileBindingError,
     NodeProfileBindingContext,
     build_pin_entry,
     canonical_profile_runtime_digest,
@@ -1589,3 +1590,18 @@ async def test_mcp_graph_update_routes_node_profile_validation_error() -> None:
     assert result == {"error": "validation_failed", "detail": "node_environment_profile_binding_disabled: flag required"}
     validation.assert_awaited_once()
     replace.assert_not_awaited()
+
+
+async def test_mcp_trigger_pipeline_maps_environment_profile_binding_error() -> None:
+    from unittest.mock import patch
+
+    from farna.api.mcp_tools import runs as ms
+
+    error = EnvironmentProfileBindingError("environment profile missing", error_code=NODE_ENV_PROFILE_INVALID)
+    with patch.object(ms, "_trigger_pipeline_impl", new=AsyncMock(side_effect=error)):
+        result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+    assert result == {
+        "error": "validation_failed",
+        "error_code": NODE_ENV_PROFILE_INVALID,
+        "detail": str(error),
+    }

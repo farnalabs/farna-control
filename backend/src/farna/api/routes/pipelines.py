@@ -105,6 +105,7 @@ from farna.core.capability_scope import (
 )
 from farna.core.environment_profile_pinning import (
     NODE_ENV_PROFILE_INVALID,
+    EnvironmentProfileBindingError,
     is_environment_profile_team_mismatch,
 )
 from farna.core.exceptions import SnapshotLockNotAvailableError
@@ -4214,6 +4215,9 @@ async def replace_pipeline_graph_endpoint(
         # write is rolled back with it. Surface 422 instead of the decorator's
         # 500.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.replace_graph environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except SnapshotLockNotAvailableError as exc:
         # FAR-1810: the edit snapshot's bounded lock lost its race against a
         # concurrent run start — retryable contention, never the decorator's
@@ -4312,6 +4316,9 @@ async def patch_pipeline_graph_node_endpoint(
         # Parity with the full-replace route: the Agent-row command sync
         # failed closed INSIDE the transaction, so the graph write rolled back
         # with it. Surface 422 instead of the decorator's 500.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.patch_graph_node environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
@@ -5008,6 +5015,9 @@ async def update_pipeline_endpoint(
         # unpinned git content ref and failed closed INSIDE the transaction —
         # the write rolls back with it. Surface 422 instead of the decorator's
         # 500.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.update environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except SnapshotLockNotAvailableError as exc:
         # FAR-1810: a graph_json PATCH's edit snapshot lost its bounded lock
@@ -6416,6 +6426,9 @@ async def save_edit_snapshot_endpoint(
         # graph-save paths do, so it carries the same contended-lock failure —
         # translated here too rather than left as the decorator's generic 500.
         _raise_snapshot_lock_busy(exc, log_prefix="pipelines.save_edit_snapshot", action="save")
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.save_edit_snapshot environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
 
@@ -6690,6 +6703,11 @@ async def rollback_snapshot_endpoint(
         # INSIDE the transaction — the rollback is rolled back with it. Surface
         # 422 instead of the decorator's 500, the same mapping every graph-write
         # endpoint uses; a poisoned ref must never be restored silently.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: rollback re-mints an edit snapshot; a node environment-profile
+        # binding refusal is a typed 422 and unwinds the whole rollback.
+        logger.warning("pipelines.rollback_snapshot environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
@@ -7096,6 +7114,13 @@ async def _finalize_locked_graph_save(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
+    if isinstance(exc, EnvironmentProfileBindingError):
+        # FAR-3512: the edit snapshot re-mint refused a node environment-profile
+        # binding; a typed 422, with the transaction already rolled back.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     if isinstance(exc, ProgrammingError):
         logger.error(_CODE_ROUTES_PIPELINES, exc_info=exc)
         raise HTTPException(
@@ -7262,7 +7287,7 @@ async def convert_node_to_agent_endpoint(
         # FAR-1810: the conversion's edit snapshot lost its bounded lock race —
         # retryable contention, never the decorator's generic 500.
         _raise_snapshot_lock_busy(exc, log_prefix="pipelines.convert_node_to_agent", action="save")
-    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, ProgrammingError) as exc:
+    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, EnvironmentProfileBindingError, ProgrammingError) as exc:
         await _finalize_locked_graph_save(exc, session, principal=principal, pipeline_id=pipeline_id)
 
     return _saved_graph_response(saved)
@@ -7376,7 +7401,7 @@ async def revert_node_to_manual_endpoint(
         # FAR-1810: the revert's edit snapshot lost its bounded lock race —
         # retryable contention, never the decorator's generic 500.
         _raise_snapshot_lock_busy(exc, log_prefix="pipelines.revert_node_to_manual", action="save")
-    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, ProgrammingError) as exc:
+    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, EnvironmentProfileBindingError, ProgrammingError) as exc:
         await _finalize_locked_graph_save(exc, session, principal=principal, pipeline_id=pipeline_id)
 
     return _saved_graph_response(saved)

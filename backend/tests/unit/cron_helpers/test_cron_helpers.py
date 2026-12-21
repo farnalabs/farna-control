@@ -4809,3 +4809,44 @@ class TestSystemEnginePoolKnobs:
         assert "max_overflow" not in kwargs
         assert "pool_timeout" not in kwargs
         assert kwargs["connect_args"]["timeout"] == ch._SYSTEM_CONNECT_TIMEOUT_SECONDS
+
+
+class TestCronEnvironmentProfileBindingRefusal:
+    @pytest.mark.asyncio
+    async def test_fire_cron_trigger_records_typed_skip_without_run(self) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        trigger = _make_trigger()
+        session = _MockSession([_lock_result(True), _trigger_result(trigger)])
+        factory = MagicMock(return_value=session)
+        error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+        create_run = AsyncMock()
+        with (
+            patch.object(ch, "_open_factory", return_value=factory),
+            patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+            patch.object(ch, "_count_active_runs", new_callable=AsyncMock, return_value=0),
+            patch.object(ch, "_log_event", new_callable=AsyncMock) as log_event,
+            patch.object(ch, "_advance_cron_next_fire_at", new_callable=AsyncMock) as advance,
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+                new_callable=AsyncMock,
+                side_effect=error,
+            ),
+            patch("farna.db.crud.run.create_run", create_run),
+        ):
+            result = await ch.fire_cron_trigger(
+                trigger_id=trigger.id,
+                org_id=ORG,
+                pipeline_id=trigger.pipeline_id,
+                cron_expression="* * * * *",
+                snapshot_id=None,
+            )
+        assert result == {
+            "status": "skipped",
+            "reason": "environment_profile_binding_invalid",
+            "error_code": "node_environment_profile_invalid",
+        }
+        create_run.assert_not_awaited()
+        assert log_event.await_args.kwargs["result"] == "validation_failed"
+        assert "node_environment_profile_invalid" in log_event.await_args.kwargs["error_detail"]
+        advance.assert_awaited_once()

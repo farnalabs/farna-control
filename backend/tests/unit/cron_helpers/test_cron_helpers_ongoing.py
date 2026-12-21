@@ -898,3 +898,29 @@ async def test_fire_ongoing_trigger_create_run_unbound_slot_rejects_naming_slot_
     assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
     assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
     log_event.assert_not_awaited()
+
+
+class TestOngoingEnvironmentProfileBindingRefusal:
+    @pytest.mark.asyncio
+    async def test_auto_create_binding_error_records_typed_skip_without_run(self) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        now = datetime.now(UTC)
+        session = _RoutedSession(trigger=_make_trigger(config_json={}))
+        outcome: dict[str, Any] = {}
+        error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+        with patch(
+            "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+            new_callable=AsyncMock,
+            side_effect=error,
+        ):
+            created, create_run, log_event = await _run_topup(session, now=now, in_flight=0, outcome=outcome)
+        assert created == []
+        create_run.assert_not_called()
+        assert outcome == {
+            "status": "skipped",
+            "reason": "environment_profile_binding_invalid",
+            "error_code": "node_environment_profile_invalid",
+        }
+        assert log_event.await_args.kwargs["result"] == "validation_failed"
+        assert "node_environment_profile_invalid" in log_event.await_args.kwargs["error_detail"]
