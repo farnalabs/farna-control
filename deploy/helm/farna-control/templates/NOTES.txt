@@ -96,8 +96,9 @@ backend, saqRunner and saqSystem env maps):
   - Kubernetes runtime provider (recommended on Kubernetes):
       serviceAccount.automountServiceAccountToken=true
       FARNA_CONTROL_KUBERNETES_ENABLED=1
-    plus the namespaced Role/RoleBinding from the Kubernetes guide.
-    The boot seed then creates the "Kubernetes Runner" environment profile.
+      FARNA_CONTROL_KUBERNETES_NAMESPACE={{ include "farna-control.namespace" . }}
+    plus the namespaced Role/RoleBinding in that namespace from the Kubernetes
+    guide. The boot seed then creates the "Kubernetes Runner" environment profile.
   - Bundled Runner (Docker):
       FARNA_CONTROL_DOCKER_HOST=<docker endpoint> (remote endpoints require TLS)
     The boot seed then creates the "Bundled Runner (Docker)" environment profile.

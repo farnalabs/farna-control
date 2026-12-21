@@ -180,12 +180,19 @@ async def test_e2b_configured_install_seeds_no_runner_profile(monkeypatch: pytes
 
 def test_configured_runner_providers_matches_registration_signals() -> None:
     assert not configured_runner_providers({})
+    assert not configured_runner_providers({"FARNA_CONTROL_DOCKER_HOST": "   "})
     assert configured_runner_providers({"DOCKER_HOST": "tcp://127.0.0.1:2375"}) == ("runner_docker",)
     assert configured_runner_providers({"FARNA_CONTROL_DOCKER_HOST": "unix:///var/run/docker.sock"}) == ("runner_docker",)
+    assert configured_runner_providers({"FARNA_CONTROL_DOCKER_HOST": "", "DOCKER_HOST": "unix:///var/run/docker.sock"}) == ("runner_docker",)
     assert configured_runner_providers({"FARNA_CONTROL_KUBERNETES_ENABLED": "1"}) == ("kubernetes",)
+    assert configured_runner_providers({"FARNA_CONTROL_KUBERNETES_ENABLED": "TRUE"}) == ("kubernetes",)
+    assert not configured_runner_providers({"FARNA_CONTROL_KUBERNETES_ENABLED": ""})
+    assert not configured_runner_providers({"FARNA_CONTROL_KUBERNETES_ENABLED": "0"})
     assert not configured_runner_providers({"FARNA_CONTROL_KUBERNETES_ENABLED": "false"})
     assert not configured_runner_providers({"FARNA_CONTROL_KUBERNETES_ENABLED": "no"})
+    assert not configured_runner_providers({"FARNA_CONTROL_KUBERNETES_ENABLED": "off"})
     assert configured_runner_providers({"FARNA_CONTROL_E2B_API_KEY": "key"}) == ("e2b",)
+    assert not configured_runner_providers({"FARNA_CONTROL_E2B_API_KEY": "   "})
     assert configured_runner_providers(
         {
             "FARNA_CONTROL_DOCKER_HOST": "unix:///var/run/docker.sock",

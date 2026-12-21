@@ -174,10 +174,11 @@ async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, 
 
     Docker configured seeds "Bundled Runner (Docker)"; Kubernetes enabled seeds
     "Kubernetes Runner". A fresh install with no engine configured seeds no
-    profile, so the seeded row always names a provider the installation can
-    resolve; the refusal and the boot log name the engine configuration to set.
-    Idempotent per provider: an org that already carries a live profile of that
-    provider keeps it, and template updates stay live-drift surfaced.
+    profile, so a seeded row only appears when that provider's configuration
+    signal is present; the refusal and the boot log name the engine
+    configuration to set. Idempotent per provider: an org that already carries a
+    live profile of that provider keeps it, and template updates stay live-drift
+    surfaced.
     """
     from farna.db.bundled_runner_template import (
         BUNDLED_RUNNER_PROVIDER_TYPE,
@@ -193,7 +194,7 @@ async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, 
             "seed.runner_profile_skipped_no_provider",
             extra={
                 "org_id": str(org_id),
-                "remediation": ("Configure an execution engine and restart: set FARNA_CONTROL_E2B_API_KEY, FARNA_CONTROL_DOCKER_HOST, or FARNA_CONTROL_KUBERNETES_ENABLED=1; then bind an environment profile to the pipeline."),
+                "remediation": ("Configure an execution engine and restart: set FARNA_CONTROL_E2B_API_KEY, FARNA_CONTROL_DOCKER_HOST, or FARNA_CONTROL_KUBERNETES_ENABLED=1; no runner profile was seeded."),
             },
         )
         return

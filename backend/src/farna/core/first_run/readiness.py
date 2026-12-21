@@ -31,7 +31,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.auth.permissions import PermissionDenied, assert_org_role, grants_permit, resolve_required
 from farna.core.bundled_runner.health_probe import aggregate_strip_state, strip_state_for_row
-from farna.db.bundled_runner_template import BUNDLED_RUNNER_PROVIDER_TYPE
+from farna.db.bundled_runner_template import (
+    KUBERNETES_RUNNER_PROVIDER_TYPE,
+    SEEDED_RUNNER_PROVIDER_TYPES,
+    configured_runner_providers,
+)
 from farna.db.crud.runner_probe import list_runner_probe_cache
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
@@ -53,10 +57,10 @@ FIRST_RUN_STEP_PERMISSION = "run.trigger"
 
 _ACTIVE_MODEL_BACKEND_STATUS = "active"
 
-_REASON_NO_ENGINE = "No Docker engine endpoint is configured on this deployment, so the bundled runner cannot dispatch."
-_FIX_NO_ENGINE = "Point FARNA_CONTROL_DOCKER_HOST (or DOCKER_HOST) at a reachable Docker engine, then re-check the Runners page."
-_REASON_NO_PROFILE = "No bundled runner profile exists in this organisation."
-_FIX_NO_PROFILE = "Seed or create the Bundled Runner (Docker) environment profile on the Runners page, then re-check."
+_REASON_NO_ENGINE = "No execution engine is configured on this deployment, so the bundled runner cannot dispatch."
+_FIX_NO_ENGINE = "Configure an execution engine and restart: set FARNA_CONTROL_KUBERNETES_ENABLED=1 for the Kubernetes runtime provider, FARNA_CONTROL_DOCKER_HOST (or DOCKER_HOST) for the Bundled Runner (Docker), or FARNA_CONTROL_E2B_API_KEY for E2B."
+_REASON_NO_PROFILE = "No runner profile exists in this organisation."
+_FIX_NO_PROFILE = "Seed or create a runner environment profile on the Runners page, then re-check."
 _REASON_IMAGE_MISSING = "The Docker engine is reachable but the pinned runner image is not present on it."
 _FIX_IMAGE_MISSING = "Pull the runner image from the Runners page (re-apply the bundled template), then re-check."
 _REASON_ENGINE_UNREACHABLE = "The Docker engine is configured but unreachable."
@@ -193,11 +197,23 @@ async def _runner_profiles(session: AsyncSession, org_id: uuid.UUID) -> list[Env
     result = await session.execute(
         select(EnvironmentProfile).where(
             EnvironmentProfile.organisation_id == org_id,
-            EnvironmentProfile.provider_type == BUNDLED_RUNNER_PROVIDER_TYPE,
+            EnvironmentProfile.provider_type.in_(sorted(SEEDED_RUNNER_PROVIDER_TYPES)),
             EnvironmentProfile.deleted_at.is_(None),
         )
     )
     return list(result.scalars().all())
+
+
+def _runner_engine_configured(docker_engine_configured: bool) -> bool:
+    """True when a dispatch-capable runner engine is configured on this deployment.
+
+    The caller reports the Docker engine state (``docker_engine_configured``);
+    the Kubernetes runtime provider is configured from its own enable signal so
+    a Kubernetes-only install does not read as "no engine configured".
+    """
+    if docker_engine_configured:
+        return True
+    return KUBERNETES_RUNNER_PROVIDER_TYPE in configured_runner_providers()
 
 
 async def build_first_run_readiness(
@@ -217,7 +233,7 @@ async def build_first_run_readiness(
     successful_run = await _successful_terminal_run_exists(session, org_id)
     dismissed = await read_onboarding_dismissed(session, org_id, account_id)
     runner_readiness = resolve_runner_readiness(
-        engine_configured=engine_configured,
+        engine_configured=_runner_engine_configured(engine_configured),
         runner_profiles=await _runner_profiles(session, org_id),
         probe_rows=await list_runner_probe_cache(session, org_id=org_id),
         now=observed_at,

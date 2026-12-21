@@ -8,8 +8,6 @@ SLOT_EXECUTION_ENVIRONMENT = "execution_environment"
 
 UNBOUND_SLOT_ERROR_CODE = "binding.unbound_slot"
 
-#: Operator remediation appended to an unbound-slot refusal so a misconfigured
-#: install names the missing engine configuration instead of a raw error code.
 UNBOUND_SLOT_REMEDIATION = "Configure an execution engine and restart: set FARNA_CONTROL_E2B_API_KEY for E2B, FARNA_CONTROL_DOCKER_HOST (or DOCKER_HOST) for the Bundled Runner, or FARNA_CONTROL_KUBERNETES_ENABLED=1 for the Kubernetes runtime provider; or bind an environment profile to the pipeline."
 
 

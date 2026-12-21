@@ -49,13 +49,21 @@ serviceAccount:
 backend:
   env:
     FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
 saqRunner:
   env:
     FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
 saqSystem:
   env:
     FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
 ```
+
+`FARNA_CONTROL_KUBERNETES_NAMESPACE` defaults to `modulo`; set it to the
+namespace the release and the Role/RoleBinding live in (`farna-control` in the
+chart's default release namespace). Workspace pods are created there, and the
+Role grants access only in that namespace.
 
 Grant the ServiceAccount the namespaced Role and RoleBinding from the
 [Kubernetes guide](https://farna.dev/control/docs/kubernetes) (pods, pods/exec,

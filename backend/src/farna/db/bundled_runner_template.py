@@ -81,11 +81,10 @@ BUNDLED_RUNNER_LEGACY_IMAGE_NAME = "modulo-runner:opencode"
 
 BUNDLED_RUNNER_PROVIDER_TYPE = "runner_docker"
 
-#: The Kubernetes runtime-provider profile seeded when that provider is enabled
-#: instead of Docker. It carries the same first-party runner image reference and
-#: an ephemeral workspace policy (the Kubernetes tier has no persistent volume).
 KUBERNETES_RUNNER_PROVIDER_TYPE = "kubernetes"
 KUBERNETES_RUNNER_PROFILE_NAME = "Kubernetes Runner"
+
+SEEDED_RUNNER_PROVIDER_TYPES: frozenset[str] = frozenset({BUNDLED_RUNNER_PROVIDER_TYPE, KUBERNETES_RUNNER_PROVIDER_TYPE})
 
 _E2B_API_KEY_ENV = "FARNA_CONTROL_E2B_API_KEY"
 _DOCKER_ENDPOINT_ENV_VARS = ("FARNA_CONTROL_DOCKER_HOST", "DOCKER_HOST")
@@ -233,13 +232,13 @@ def _env_flag_enabled(value: str | None) -> bool:
 
 
 def configured_runner_providers(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
-    """Return the runner provider types this install is configured to register.
+    """Return the runner provider types whose configuration signal is present.
 
-    Mirrors the provider-registration signals in
-    ``farna.core.runtime_provider.build_hub``: Docker when a Docker endpoint
-    variable is set, Kubernetes when its enable flag is truthy, and E2B when
-    its API key is set. Seed profile creation uses this so a seeded runner
-    profile never names a provider the installation cannot resolve.
+    Reads the same configuration signals ``build_hub`` gates registration on:
+    Docker when a Docker endpoint variable is set, Kubernetes when its enable
+    flag is truthy, and E2B when its API key is set. Seed profile creation uses
+    this so a seeded runner profile only appears when that provider's signal is
+    present.
     """
     source = os.environ if env is None else env
     providers: list[str] = []

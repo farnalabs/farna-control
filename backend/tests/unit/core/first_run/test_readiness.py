@@ -53,6 +53,19 @@ _TABLES = [
     RunnerProbeCache.__table__,
 ]
 
+_ENGINE_ENV = (
+    "FARNA_CONTROL_E2B_API_KEY",
+    "FARNA_CONTROL_DOCKER_HOST",
+    "DOCKER_HOST",
+    "FARNA_CONTROL_KUBERNETES_ENABLED",
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_engine_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _ENGINE_ENV:
+        monkeypatch.delenv(name, raising=False)
+
 
 @pytest.fixture
 async def db_session(tmp_path) -> AsyncGenerator[AsyncSession, None]:
@@ -128,6 +141,16 @@ def _runner_profile(name: str = "Bundled Runner (Docker)", *, org_id: uuid.UUID 
     )
 
 
+def _kubernetes_runner_profile(*, org_id: uuid.UUID = _ORG_ID) -> EnvironmentProfile:
+    return EnvironmentProfile(
+        organisation_id=org_id,
+        account_id=_ACCOUNT_ID,
+        name="Kubernetes Runner",
+        provider_type="kubernetes",
+        visibility="org",
+    )
+
+
 def _probe(*, engine_reachable: bool = True, images_present: bool | None = True, age_seconds: int = 0, machine_id: str = "machine-a") -> RunnerProbeCache:
     return RunnerProbeCache(
         organisation_id=_ORG_ID,
@@ -179,8 +202,9 @@ def test_runner_without_a_docker_endpoint_is_not_ready() -> None:
     readiness = resolve_runner_readiness(engine_configured=False, runner_profiles=[], probe_rows=[], now=_NOW)
     assert readiness.state == "not_ready"
     assert readiness.reason is not None
-    assert "Docker engine" in readiness.reason
+    assert "No execution engine is configured" in readiness.reason
     assert readiness.fix is not None
+    assert "FARNA_CONTROL_KUBERNETES_ENABLED" in readiness.fix
 
 
 def test_runner_without_a_profile_is_not_ready() -> None:
@@ -214,6 +238,13 @@ def test_runner_names_every_profile_sorted() -> None:
     profiles = [_runner_profile("Zeta Runner"), _runner_profile("Alpha Runner")]
     readiness = resolve_runner_readiness(engine_configured=True, runner_profiles=profiles, probe_rows=[_probe()], now=_NOW)
     assert readiness.runner == "Alpha Runner, Zeta Runner"
+
+
+def test_runner_names_a_seeded_kubernetes_profile() -> None:
+    readiness = resolve_runner_readiness(engine_configured=True, runner_profiles=[_kubernetes_runner_profile()], probe_rows=[_probe()], now=_NOW)
+    assert readiness.state == "ready"
+    assert readiness.runner == "Kubernetes Runner"
+    assert readiness.reason is None
 
 
 def test_runner_with_a_missing_image_is_not_ready() -> None:
@@ -425,3 +456,31 @@ async def test_the_builder_reports_a_ready_runner_from_a_fresh_probe(db_session:
 
     assert result.runner_readiness.state == "ready"
     assert result.runner_readiness.runner == "Bundled Runner (Docker)"
+
+
+async def test_the_builder_reads_the_seeded_kubernetes_runner_profile(db_session: AsyncSession, no_side_facts: None) -> None:
+    await _seed(db_session, _kubernetes_runner_profile())
+
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=True, now=_NOW)
+
+    assert result.runner_readiness.state == "unknown"
+    assert result.runner_readiness.runner == "Kubernetes Runner"
+
+
+async def test_a_kubernetes_enabled_install_reads_as_engine_configured(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _fresh_probe(session: AsyncSession, *, org_id: uuid.UUID) -> list[RunnerProbeCache]:
+        return [_probe()]
+
+    monkeypatch.setattr(first_run, "list_runner_probe_cache", _fresh_probe)
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    await _seed(db_session, _kubernetes_runner_profile())
+
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False, now=_NOW)
+
+    assert result.runner_readiness.state == "ready"
+    assert result.runner_readiness.runner == "Kubernetes Runner"
+    assert result.runner_readiness.reason is None

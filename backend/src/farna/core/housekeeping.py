@@ -12,7 +12,7 @@ from sqlalchemy import ColumnElement, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.graph_validator.mask_sentinel import find_mask_sentinel_values
-from farna.db.bundled_runner_template import BUNDLED_RUNNER_PROVIDER_TYPE
+from farna.db.bundled_runner_template import SEEDED_RUNNER_PROVIDER_TYPES
 from farna.db.crud.run_node_outputs import resolve_dialect
 from farna.db.crud.run_retention import CHECKPOINT_RETENTION_DAYS, _checkpoint_detail
 from farna.db.models.account import Account
@@ -723,10 +723,11 @@ async def _scan_duplicate_triggers(session: AsyncSession, org_id: uuid.UUID) -> 
 async def _scan_unused_environment_profiles(session: AsyncSession, org_id: uuid.UUID) -> list[Candidate]:
     """Environment profiles not referenced by any pipeline snapshot.
 
-    Exempts the seeded/template Bundled Runner profile (``provider_type ==
-    BUNDLED_RUNNER_PROVIDER_TYPE``) which is created automatically per-org by
-    ``db.seed.seed_bundled_runner_profile`` and is not user-owned cleanup
-    material — see ``bundled_runner_template.BUNDLED_RUNNER_PROVIDER_TYPE``.
+    Exempts the seeded runner profiles (every provider type in
+    ``bundled_runner_template.SEEDED_RUNNER_PROVIDER_TYPES`` — Bundled Runner
+    (Docker) and Kubernetes Runner) which are created automatically per-org by
+    ``db.seed.seed_bundled_runner_profile`` and are not user-owned cleanup
+    material.
     """
     used_ids = (
         select(PipelineSnapshot.environment_profile_id)
@@ -743,7 +744,7 @@ async def _scan_unused_environment_profiles(session: AsyncSession, org_id: uuid.
                 select(EnvironmentProfile).where(
                     EnvironmentProfile.organisation_id == org_id,
                     EnvironmentProfile.deleted_at.is_(None),
-                    EnvironmentProfile.provider_type != BUNDLED_RUNNER_PROVIDER_TYPE,
+                    EnvironmentProfile.provider_type.notin_(sorted(SEEDED_RUNNER_PROVIDER_TYPES)),
                     EnvironmentProfile.id.notin_(select(used_ids.c.environment_profile_id)),
                 )
             )
