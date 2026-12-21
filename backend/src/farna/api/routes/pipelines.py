@@ -1830,7 +1830,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
             raise ValueError("_resolved_environment_profile_id is server-reserved and cannot be supplied by clients")
         return data
 
-    @model_validator(mode="wrap")
+    @model_validator(mode="wrap")  # type: ignore[arg-type]
     @classmethod
     def validate_node_type(
         cls,
