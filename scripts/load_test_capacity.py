@@ -717,6 +717,10 @@ def _endpoint_for(index: int) -> tuple[str, str]:
     return "runs-list", RUNS_ENDPOINT
 
 
+def _auth_headers(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}", "Accept": APPLICATION_JSON}
+
+
 async def _one_request(client: httpx.AsyncClient, index: int, timeout_s: float, origin: float) -> Sample:
     endpoint, path = _endpoint_for(index)
     started = time.perf_counter()
@@ -773,7 +777,7 @@ async def _open_loop(
     total = max(1, round(rate_rps * duration_s))
     interval = 1.0 / rate_rps
     semaphore = asyncio.Semaphore(concurrency)
-    headers = {"Authorization": f"Bearer {token}", "Accept": APPLICATION_JSON}
+    headers = _auth_headers(token)
     limits = httpx.Limits(max_connections=concurrency + 16, max_keepalive_connections=concurrency + 16)
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=httpx.Timeout(timeout_s, connect=5.0), limits=limits) as client:
         start = time.perf_counter()
@@ -812,7 +816,7 @@ async def _closed_loop(
     run_duration_s: float,
     timeout_s: float,
 ) -> tuple[list[Sample], float]:
-    headers = {"Authorization": f"Bearer {token}", "Accept": APPLICATION_JSON}
+    headers = _auth_headers(token)
     limits = httpx.Limits(max_connections=workers + 16, max_keepalive_connections=workers + 16)
     async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=httpx.Timeout(timeout_s, connect=5.0), limits=limits) as client:
         samples: list[Sample] = []
