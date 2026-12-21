@@ -72,6 +72,7 @@ const PipelineEditorView = () => import('../views/PipelineEditorView.vue')
 const AgentEditorView = () => import('../views/AgentEditorView.vue')
 const CompositeEditorView = () => import('../views/pipeline/CompositeEditorView.vue')
 const CopyPipelineWizard = () => import('../views/CopyPipelineWizard.vue')
+// removed: PipelineTemplateGallery — merged into /library
 const AdminUsersView = () => import('../views/AdminUsersView.vue')
 const AdminSpendLimitsView = () => import('../views/AdminSpendLimitsView.vue')
 const AdminCostBreakdownView = () => import('../views/AdminCostBreakdownView.vue')
@@ -1218,6 +1219,7 @@ router.beforeEach(routeTierGuard)
  */
 /** In-app retries before falling back to a hard document load. */
 const CHUNK_RETRY_LIMIT = 1
+
 /**
  * FAR-2594: the retry budget above is module state, so it is wiped by every
  * document load. If the destination's chunk is missing in the NEW bundle too
