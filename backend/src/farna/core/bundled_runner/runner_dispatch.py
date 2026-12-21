@@ -493,7 +493,7 @@ async def _resolve_local_dispatch_route(profile: Any) -> RunnerDispatchRoute:
     )
 
 
-async def resolve_sandbox_dispatch_route(
+async def resolve_sandbox_dispatch_route(  # NOSONAR S3776 - ordered per-node binding resolution contract
     session_factory: Callable[..., Any] | None,
     org_id_raw: Any,
     environment_profile_id_raw: Any,

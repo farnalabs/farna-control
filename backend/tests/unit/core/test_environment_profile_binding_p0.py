@@ -1624,6 +1624,8 @@ def test_canonical_profile_id_text_handles_uppercase_braced_padded_and_invalid()
     assert _profile_id_text(f" {str(PROFILE_A).upper()} ") == str(PROFILE_A)
     assert _profile_id_text("not-a-uuid") == "not-a-uuid"
     assert _profile_id_text("   ") is None
+    assert _profile_id_text(None) is None
+    assert _profile_id_text(PROFILE_A) == str(PROFILE_A)
     scope_id, source = resolve_effective_profile_scope(
         node_profile_id=f" {{{str(PROFILE_A).upper()}}} ",
         enclosing_scope=None,
