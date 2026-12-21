@@ -222,9 +222,16 @@ class TestConfigureLoggingPipeline:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Importing farna.api.main must not leave a second (Rich) root handler."""
+        """A RichHandler left on root (as mcp's basicConfig adds at import) is cleared."""
+        from rich.logging import RichHandler
+
         monkeypatch.delenv("FARNA_CONTROL_LOG_LEVEL", raising=False)
         with isolated_root_logger() as root_logger:
+            # This test process already imported farna.api.main (conftest and
+            # other modules), so re-importing it is a no-op. Reproduce the
+            # handler the mcp SDK's logging.basicConfig leaves on root, so the
+            # cleanup assertion below is not vacuous.
+            root_logger.addHandler(RichHandler(show_time=False))
             import farna.api.main  # noqa: F401
 
             configure_logging()
@@ -265,6 +272,39 @@ class TestConfigureLoggingPipeline:
             assert len(root_logger.handlers) == 2
             configure_logging()
             assert len(root_logger.handlers) == 2
+
+    def test_preserves_pytest_capture_handler_and_keeps_caplog_working(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """configure_logging() must not detach pytest's capture handler, so caplog keeps working."""
+        monkeypatch.delenv("FARNA_CONTROL_LOG_LEVEL", raising=False)
+        root_logger = logging.getLogger()
+        before_handlers = list(root_logger.handlers)
+        before_level = root_logger.level
+        try:
+            pytest_handlers = [h for h in root_logger.handlers if type(h).__module__.startswith("_pytest.")]
+            assert pytest_handlers, "pytest's capture handler must be attached to root"
+
+            configure_logging()
+            configure_logging()
+
+            for handler in pytest_handlers:
+                assert handler in root_logger.handlers
+            stream_handlers = [h for h in root_logger.handlers if type(h) is logging.StreamHandler]
+            assert len(stream_handlers) == 1
+            tracking_handlers = [h for h in root_logger.handlers if isinstance(h, ErrorTrackingLogHandler)]
+            assert len(tracking_handlers) == 1
+
+            logging.getLogger("farna.test.capture").warning("captured-after-configure")
+            assert any(record.getMessage() == "captured-after-configure" for record in caplog.records)
+        finally:
+            for handler in list(root_logger.handlers):
+                root_logger.removeHandler(handler)
+            for handler in before_handlers:
+                root_logger.addHandler(handler)
+            root_logger.setLevel(before_level)
 
     @pytest.mark.parametrize(
         ("env_value", "expected"),
