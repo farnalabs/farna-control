@@ -84,11 +84,11 @@ from farna.model_class_resolution import (
     MODEL_REQUESTED_CLASS_METADATA_KEY,
     MODEL_SERVED_IDENTITY_METADATA_KEY,
     MODEL_SERVED_ORIGIN_METADATA_KEY,
+    GatewayModelClassNotServedError,
     ModelClassGatewayDeclaration,
     ModelClassResolution,
     resolve_model_class,
 )
-from farna.model_class_resolution import ModelClassNotServedError as GatewayModelClassNotServedError
 
 # `_model_origin` rung vocabulary (ADR 037 rev 2). The run-override rung never
 # lands on the snapshot (it is folded in at render from the run's own frozen
@@ -122,12 +122,16 @@ class ModelClassResolutionError(HTTPException):
 
 
 class ModelClassNotServedError(ModelClassResolutionError):
-    """Named fail-closed refusal: the gateway does not serve the requested class.
+    """The ONE canonical named fail-closed refusal: gateway does not serve the class.
 
     Subclasses :class:`ModelClassResolutionError` so every existing handler and
     422 mapping keeps catching it unchanged; the distinct spelling carries the
     named ``model_endpoint.model_class_not_served`` error code for callers that
     branch on the refusal cause. No silent substitution occurs.
+
+    The gateway-level leaf raised by ``resolve_model_class`` is
+    ``GatewayModelClassNotServedError`` and is wrapped into this canonical
+    class before leaving this module, so handlers import only this name.
     """
 
     error_code = MODEL_CLASS_NOT_SERVED_ERROR_CODE

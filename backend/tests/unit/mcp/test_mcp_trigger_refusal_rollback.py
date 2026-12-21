@@ -234,3 +234,28 @@ class TestTriggerRefusalRollsBackSnapshot(_Ctx):
         snapshots, pins = await _committed_row_counts(sqlite_factory)
         assert snapshots == 1
         assert pins == 1
+
+    async def test_model_class_not_served_refusal_returns_named_code_without_committing(
+        self,
+        sqlite_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        """A mint-time unserved model-class refusal surfaces the named code to
+        the MCP caller and unwinds the transaction with no committed snapshot."""
+        from farna.core.model_class_registry import ModelClassNotServedError
+        from farna.model_class_resolution import MODEL_CLASS_NOT_SERVED_ERROR_CODE
+
+        refusal = ModelClassNotServedError("sandbox_agent node 'n1': model endpoint gateway 'registry' does not serve model class 'builder' and the class declares no 'fallback' — run refused pre-dispatch with no substitution (model_endpoint.model_class_not_served)")
+        snapshot_writer = AsyncMock(side_effect=refusal)
+        create_run = AsyncMock()
+        with ExitStack() as stack:
+            for patcher in _patches(sqlite_factory, create_run, snapshot_writer=snapshot_writer):
+                stack.enter_context(patcher)
+            result = await trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+
+        assert result["error"] == "validation_failed"
+        assert result["code"] == MODEL_CLASS_NOT_SERVED_ERROR_CODE
+        assert "builder" in result["detail"]
+        create_run.assert_not_called()
+        snapshots, pins = await _committed_row_counts(sqlite_factory)
+        assert snapshots == 0
+        assert pins == 0

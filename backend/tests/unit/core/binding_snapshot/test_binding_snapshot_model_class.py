@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -10,7 +9,6 @@ import pytest
 from farna.binding_snapshot import (
     BindingSnapshotValidationError,
     build_slot_snapshots,
-    frozen_model_class_resolutions,
 )
 from farna.model_class_resolution import (
     DECLARED_FALLBACK_ORIGIN,
@@ -46,23 +44,15 @@ def test_snapshot_records_served_identity_with_derived_provenance() -> None:
     provenance = model_slot.model_identity_provenance["model_served_identities"]
     assert provenance.provenance_class == "derived"
     assert provenance.method == "run_snapshot.node_model_served_identity_resolution"
-    assert frozen_model_class_resolutions(model_slot) == (
-        {
-            "node_id": "node-1",
-            "requested_class": "builder",
-            "served_identity": "gateway/served-builder",
-            "origin": SERVED_CLASS_ORIGIN,
-        },
-    )
 
 
-def test_snapshot_records_served_identity_without_requested_class_without_pairing() -> None:
+def test_snapshot_records_served_identity_without_requested_class() -> None:
     node = _node()
     node.pop("model_class")
     node.pop("_model_requested_class")
     model_slot = _model_slot(build_slot_snapshots(graph_json={"nodes": [node], "edges": []}))
     assert model_slot.model_served_identities == ("gateway/served-builder",)
-    assert not frozen_model_class_resolutions(model_slot)
+    assert not model_slot.model_requested_classes
 
 
 def test_snapshot_records_baked_requested_class_without_declared_node_class() -> None:
@@ -88,14 +78,6 @@ def test_snapshot_records_declared_fallback_as_distinct_served_identity_and_orig
     provenance = fallback_slot.model_identity_provenance["model_served_identities"]
     assert provenance.provenance_class == "derived"
     assert provenance.method == "run_snapshot.node_model_served_identity_resolution"
-    assert frozen_model_class_resolutions(fallback_slot) == (
-        {
-            "node_id": "node-1",
-            "requested_class": "builder",
-            "served_identity": "gateway/cheap-fallback",
-            "origin": DECLARED_FALLBACK_ORIGIN,
-        },
-    )
 
 
 def test_snapshot_without_resolved_served_identity_records_unavailable_with_reason() -> None:
@@ -121,72 +103,66 @@ def test_class_only_served_run_records_requested_identity_unavailable_with_hones
     assert model_slot.model_served_identities == ("gateway/served-builder",)
 
 
-def test_snapshot_pairs_served_identity_with_its_origin_per_node() -> None:
+def test_snapshot_records_each_nodes_served_identity_and_origin_aggregates() -> None:
     served_node = _node()
     fallback_node = _node(
         id="node-2",
         model_class="reviewer",
         _model_requested_class="reviewer",
+        _model_origin="registry_pipeline_map",
         _resolved_model="gateway/cheap-reviewer",
         _model_served_identity="gateway/cheap-reviewer",
         _model_served_origin=DECLARED_FALLBACK_ORIGIN,
     )
     model_slot = _model_slot(build_slot_snapshots(graph_json={"nodes": [served_node, fallback_node], "edges": []}))
-    resolutions = {entry["node_id"]: entry for entry in frozen_model_class_resolutions(model_slot)}
-    assert resolutions == {
-        "node-1": {
-            "node_id": "node-1",
-            "requested_class": "builder",
-            "served_identity": "gateway/served-builder",
-            "origin": SERVED_CLASS_ORIGIN,
-        },
-        "node-2": {
-            "node_id": "node-2",
-            "requested_class": "reviewer",
-            "served_identity": "gateway/cheap-reviewer",
-            "origin": DECLARED_FALLBACK_ORIGIN,
-        },
-    }
+    assert model_slot.model_requested_classes == ("builder", "reviewer")
+    assert model_slot.model_served_identities == ("gateway/cheap-reviewer", "gateway/served-builder")
+    assert model_slot.model_identity_origins == (
+        "declared_fallback",
+        "gateway_served_class",
+        "node_model_class",
+        "registry_pipeline_map",
+    )
+    provenance = model_slot.model_identity_provenance["model_served_identities"]
+    assert provenance.provenance_class == "derived"
+    assert provenance.method == "run_snapshot.node_model_served_identity_resolution"
 
 
-def test_frozen_model_class_resolutions_tolerates_missing_malformed_and_non_model_slots() -> None:
+def test_model_slot_binding_config_does_not_carry_unwired_per_node_resolution_records() -> None:
     model_slot = _model_slot(build_slot_snapshots(graph_json={"nodes": [_node()], "edges": []}))
+    assert "model_class_resolutions" not in model_slot.binding_config
     execution_slot = next(snapshot for snapshot in build_slot_snapshots() if snapshot.slot == "execution_environment")
-    assert not frozen_model_class_resolutions(None)
-    assert not frozen_model_class_resolutions(execution_slot)
-    malformed = next(snapshot for snapshot in build_slot_snapshots() if snapshot.slot == "model_endpoint")
-    assert not frozen_model_class_resolutions(malformed)
-    non_list = replace(model_slot, binding_config={"model_class_resolutions": "not-a-list"})
-    assert not frozen_model_class_resolutions(non_list)
-    mixed = replace(
-        model_slot,
-        binding_config={
-            "model_class_resolutions": [
-                "not-a-mapping",
-                {"node_id": None},
-                {"node_id": "n", "requested_class": None},
-                {"node_id": "n", "requested_class": "builder"},
-                {"node_id": "n", "requested_class": "builder", "served_identity": "m"},
-                {"node_id": "n", "requested_class": "builder", "served_identity": "m", "origin": "   "},
-                {"node_id": "n", "requested_class": "builder", "served_identity": "m", "origin": "x"},
-                {"node_id": " n ", "requested_class": " builder ", "served_identity": " m ", "origin": " gateway_served_class "},
-            ]
-        },
-    )
-    assert frozen_model_class_resolutions(mixed) == (
-        {
-            "node_id": "n",
-            "requested_class": "builder",
-            "served_identity": "m",
-            "origin": "x",
-        },
-        {
-            "node_id": "n",
-            "requested_class": "builder",
-            "served_identity": "m",
-            "origin": "gateway_served_class",
-        },
-    )
+    assert "model_class_resolutions" not in execution_slot.binding_config
+
+
+def test_legacy_node_preserves_baked_resolved_identity_and_origin() -> None:
+    node = {
+        "id": "legacy-node",
+        "node_type": "sandbox_agent",
+        "model_class": "builder",
+        "_model_origin": "node_model_class",
+        "_resolved_model": "gateway/legacy-builder",
+    }
+    model_slot = _model_slot(build_slot_snapshots(graph_json={"nodes": [node], "edges": []}))
+    assert model_slot.model_requested_classes == ("builder",)
+    assert model_slot.model_requested_identities == ("gateway/legacy-builder",)
+    assert model_slot.model_identity_origins == ("node_model_class",)
+    assert model_slot.model_identity_provenance["model_requested_identities"].provenance_class == "derived"
+    assert model_slot.model_identity_provenance["model_identity_origins"].provenance_class == "derived"
+    assert not model_slot.model_served_identities
+    assert model_slot.model_identity_provenance["model_served_identities"].provenance_class == "unavailable"
+
+
+def test_legacy_node_without_origin_records_graph_resolved_origin() -> None:
+    node = {
+        "id": "legacy-node",
+        "node_type": "sandbox_agent",
+        "model_class": "builder",
+        "_resolved_model": "gateway/legacy-builder",
+    }
+    model_slot = _model_slot(build_slot_snapshots(graph_json={"nodes": [node], "edges": []}))
+    assert model_slot.model_requested_identities == ("gateway/legacy-builder",)
+    assert model_slot.model_identity_origins == ("graph_resolved_model",)
 
 
 def test_snapshot_rejects_served_identity_without_valid_served_origin() -> None:

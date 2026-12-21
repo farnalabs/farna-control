@@ -22,10 +22,10 @@ from farna.model_class_resolution import (
     MODEL_SERVED_IDENTITY_METADATA_KEY,
     MODEL_SERVED_ORIGIN_METADATA_KEY,
     SERVED_CLASS_ORIGIN,
+    GatewayModelClassNotServedError,
     ModelClassGatewayDeclaration,
     resolve_model_class,
 )
-from farna.model_class_resolution import ModelClassNotServedError as GatewayModelClassNotServedError
 
 
 def _settlement_declaration(*, served: Any = None, fallbacks: Any = None) -> ModelClassGatewayDeclaration:
@@ -191,3 +191,27 @@ def test_resolve_graph_model_classes_unserved_class_raises_named_error_without_s
     assert isinstance(error, ModelClassResolutionError)
     assert MODEL_SERVED_IDENTITY_METADATA_KEY not in node
     assert MODEL_SERVED_ORIGIN_METADATA_KEY not in node
+
+
+def test_canonical_not_served_error_is_caught_by_every_handler_base(tmp_path: Path) -> None:
+    """There is ONE canonical API-facing ModelClassNotServedError.
+
+    It subclasses ModelClassResolutionError (and HTTPException) so a handler
+    importing either base catches the refusal that mint actually raises; the
+    neutral gateway leaf is a separate, explicitly named class.
+    """
+    from fastapi import HTTPException as FastAPIHTTPException
+
+    from farna.core.model_class_registry import ModelClassNotServedError
+    from farna.model_class_resolution import GatewayModelClassNotServedError as LeafNotServedError
+
+    assert ModelClassNotServedError is not LeafNotServedError
+    assert not issubclass(LeafNotServedError, ModelClassResolutionError)
+    registry_path = _write_registry(tmp_path, {"classes": {"planner": {"model": "gateway/planner"}}})
+    node = _sandbox_node("builder")
+    with pytest.raises(ModelClassResolutionError) as excinfo:
+        resolve_graph_model_classes([node], pipeline_name="Any Pipeline", registry_path=registry_path)
+    error = excinfo.value
+    assert isinstance(error, ModelClassNotServedError)
+    assert isinstance(error, FastAPIHTTPException)
+    assert error.error_code == MODEL_CLASS_NOT_SERVED_ERROR_CODE

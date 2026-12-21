@@ -15,7 +15,9 @@ class to a concrete served identity with an origin:
   silent substitution.
 
 Neutral leaf shared by the model-class registry read (``farna.core``) and the
-run binding snapshot builder.
+run binding snapshot builder. The gateway refusal leaf is named
+``GatewayModelClassNotServedError`` so it cannot be confused with the canonical
+API-facing ``farna.core.model_class_registry.ModelClassNotServedError``.
 """
 
 from __future__ import annotations
@@ -80,8 +82,16 @@ class ModelClassResolution:
     gateway_identifier: str
 
 
-class ModelClassNotServedError(RuntimeError):
-    """Named fail-closed refusal: the gateway does not serve the requested class."""
+class GatewayModelClassNotServedError(RuntimeError):
+    """Gateway-level fail-closed refusal: the gateway does not serve the class.
+
+    This neutral leaf is raised by :func:`resolve_model_class` and carries no
+    HTTP semantics. The API-facing :class:`farna.core.model_class_registry.ModelClassNotServedError`
+    subclasses ``ModelClassResolutionError`` (itself an ``HTTPException``) and
+    is the single canonical class raised from snapshot mint; the registry wraps
+    this leaf into that canonical error so no handler can miss it by catching
+    the wrong class.
+    """
 
     error_code = MODEL_CLASS_NOT_SERVED_ERROR_CODE
 
@@ -127,7 +137,7 @@ def resolve_model_class(
             origin=DECLARED_FALLBACK_ORIGIN,
             gateway_identifier=declaration.identifier,
         )
-    raise ModelClassNotServedError(
+    raise GatewayModelClassNotServedError(
         requested_class=class_name,
         endpoint=endpoint_label,
         known_classes=declaration.declared_classes,
@@ -142,8 +152,8 @@ __all__ = [
     "MODEL_SERVED_IDENTITY_METADATA_KEY",
     "MODEL_SERVED_ORIGIN_METADATA_KEY",
     "SERVED_CLASS_ORIGIN",
+    "GatewayModelClassNotServedError",
     "ModelClassGatewayDeclaration",
-    "ModelClassNotServedError",
     "ModelClassResolution",
     "resolve_model_class",
 ]
