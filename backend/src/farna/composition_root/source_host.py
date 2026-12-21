@@ -12,17 +12,15 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from farna.adapters.source_host import SourceHostAdapter
+from farna.composition_root._binding import build_adapter_for_connector_type, require_port_binding
 from farna.connectors.github import GitHubConnector
 from farna.core.capability_manifest import CapabilityManifest, Port, load_capability_manifest
 from farna.core.conformance_kit import AdapterRegistration, ConformanceKitRegistry, register_adapter
-from farna.core.controller import decide_binding
-from farna.ports import BindingDecision, BindingRefusedError
+from farna.ports import BindingDecision
 from farna.ports.source_host import SOURCE_HOST_OPTIONAL_CAPABILITIES, SOURCE_HOST_REQUIRED_CAPABILITIES
 from farna.reference_bindings import BETA_SOURCE_HOST_BINDING, REFERENCE_ADAPTER_VERSION, reference_binding_payload
-from farna.tracker_source_host_bindings import probe_satisfies_required_capabilities
 
 BETA_SOURCE_HOST_BINDING_NAME = BETA_SOURCE_HOST_BINDING
-_STRUCTURAL_PROBE_CREDENTIAL = "structural-probe-no-credentials"
 
 
 def build_source_host_adapter(
@@ -60,18 +58,14 @@ def build_source_host_adapter_for_connector_type(
     The configured connector surface's ACL limits the capabilities the probe
     observes and the adapter gates its operations with the same ACL.
     """
-    if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_SOURCE_HOST_BINDING:
-        return None
-    surface = connector_surface or {}
-    adapter = build_source_host_adapter(
-        GitHubConnector(token=_STRUCTURAL_PROBE_CREDENTIAL),
-        allowed_operations=surface.get("allowed_operations"),
-        visibility=str(surface.get("visibility", "org") or "org"),
-        connector_type_id=BETA_SOURCE_HOST_BINDING,
+    return build_adapter_for_connector_type(
+        connector_type_id,
+        connector_surface,
+        binding_identity=BETA_SOURCE_HOST_BINDING,
+        connector_class=GitHubConnector,
+        build_adapter=build_source_host_adapter,
+        required_capabilities=SOURCE_HOST_REQUIRED_CAPABILITIES,
     )
-    if not probe_satisfies_required_capabilities(adapter.probe(), SOURCE_HOST_REQUIRED_CAPABILITIES):
-        return None
-    return adapter
 
 
 def source_host_capability_manifest(
@@ -118,25 +112,12 @@ def require_source_host_binding(
     optional_capabilities: Iterable[str] = SOURCE_HOST_OPTIONAL_CAPABILITIES,
 ) -> BindingDecision:
     """Return the eligible source-host binding decision or raise a named refusal."""
-    adapter = _resolve_source_host_adapter(source)
-    manifest = adapter.manifest()
-    decision = decide_binding(
-        manifest,
-        adapter.probe(),
+    return require_port_binding(
+        source,
+        build_adapter=build_source_host_adapter,
         required_capabilities=required_capabilities,
         optional_capabilities=optional_capabilities,
     )
-    if not decision.eligible:
-        raise BindingRefusedError(decision, adapter_identity=str(manifest.adapter.identifier))
-    return decision
-
-
-def _resolve_source_host_adapter(source: Any | None) -> Any:
-    if source is None:
-        return build_source_host_adapter(None)
-    if callable(getattr(source, "manifest", None)) and callable(getattr(source, "probe", None)):
-        return source
-    return build_source_host_adapter(source)
 
 
 __all__ = [

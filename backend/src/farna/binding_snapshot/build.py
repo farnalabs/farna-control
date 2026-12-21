@@ -39,7 +39,7 @@ from farna.port_contracts import Port, port_contract, reference_manifest_payload
 from farna.ports import BindingRefusedError, CapabilityProbeResult
 from farna.ports.source_host import SOURCE_HOST_REQUIRED_CAPABILITIES
 from farna.ports.tracker import TRACKER_REQUIRED_CAPABILITIES
-from farna.reference_bindings import ReferenceBindingError
+from farna.reference_bindings import REFERENCE_LICENCE, ReferenceBindingError
 from farna.util.uuid import coerce_uuid as _optional_uuid
 
 MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.graph_json.nodes.model_class"
@@ -64,7 +64,6 @@ _BOUND_SLOT_REQUIRED_CAPABILITIES: dict[Port, frozenset[str]] = {
 
 EXECUTION_ENVIRONMENT_ADAPTER_VERSION = "1"
 MODEL_ENDPOINT_ADAPTER_VERSION = "1"
-_REFERENCE_LICENCE = "BUSL-1.1"
 
 _ENVIRONMENT_PROFILE_ATTRIBUTES: tuple[str, ...] = (
     "id",
@@ -233,7 +232,7 @@ def unbound_manifest_payload(port: Port) -> dict[str, Any]:
         "credential_requirements": [],
         "observability_events": sorted(contract.governance_events),
         "adapter_private_events": [],
-        "licence_metadata": {"licence": _REFERENCE_LICENCE, "bundled_components": []},
+        "licence_metadata": {"licence": REFERENCE_LICENCE, "bundled_components": []},
         "proof_references": [],
     }
 

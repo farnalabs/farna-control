@@ -491,54 +491,7 @@
           </div>
         </div>
       </BaseCard>
-
-      <!-- FAR-3384: binding capability deltas recorded in the immutable run binding snapshot -->
-      <BaseCard v-if="capabilityDeltas.length > 0" padding="lg" class="mb-6" data-testid="run-detail-capability-deltas">
-        <CardHeader heading-level="h2" :title="$t('views.RunDetailView.capability_deltas_title')" />
-        <div class="space-y-3">
-          <div
-            v-for="(delta, idx) in capabilityDeltas"
-            :key="`${delta.port ?? ''}-${delta.capability ?? ''}-${idx}`"
-            data-testid="run-detail-capability-delta-row"
-            class="rounded-lg border bg-muted/30 px-4 py-3 text-sm"
-          >
-            <dl class="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
-              <div>
-                <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_port') }}</dt>
-                <dd>{{ delta.port || '—' }}</dd>
-              </div>
-              <div>
-                <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_adapter') }}</dt>
-                <dd>
-                  {{ delta.adapter_identifier || '—' }}
-                  <span v-if="delta.adapter_version" class="text-muted-foreground">({{ delta.adapter_version }})</span>
-                </dd>
-              </div>
-              <div>
-                <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_capability') }}</dt>
-                <dd>{{ delta.capability || '—' }}</dd>
-              </div>
-              <div>
-                <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_requirement') }}</dt>
-                <dd>{{ capabilityRequirementLabel(delta.requirement) }}</dd>
-              </div>
-              <div class="sm:col-span-2">
-                <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_reason') }}</dt>
-                <dd>{{ delta.reason || '—' }}</dd>
-              </div>
-              <div class="sm:col-span-2">
-                <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_effect') }}</dt>
-                <dd>{{ delta.effect || '—' }}</dd>
-              </div>
-              <div class="sm:col-span-2">
-                <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_reference') }}</dt>
-                <dd><code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{{ delta.reference || '—' }}</code></dd>
-              </div>
-            </dl>
-          </div>
-        </div>
-      </BaseCard>
-
+      <RunCapabilityDeltas :deltas="run.capability_deltas ?? []" />
       <!-- Guardrail-blocked override (terminal check_failed / check_blocked) -->
       <Notice
         v-if="isGuardrailBlocked"
@@ -1133,6 +1086,7 @@ import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
+import RunCapabilityDeltas from '../components/runs/RunCapabilityDeltas.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
@@ -1195,17 +1149,6 @@ interface DeadlineTriageEntry {
   stderr_length?: number | null
   delivery_done?: boolean
   run_attempt_count?: number | null
-}
-
-interface CapabilityDeltaRow {
-  port?: string
-  adapter_identifier?: string
-  adapter_version?: string
-  capability?: string
-  requirement?: string
-  reason?: string
-  effect?: string
-  reference?: string
 }
 
 interface CostBreakdownEntry {
@@ -1313,18 +1256,6 @@ const guardrailBuckets = computed(() => {
 })
 
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
-
-const capabilityDeltas = computed<CapabilityDeltaRow[]>(() => {
-  const rows = run.value?.capability_deltas
-  return Array.isArray(rows) ? (rows as CapabilityDeltaRow[]) : []
-})
-
-function capabilityRequirementLabel(requirement: string | undefined): string {
-  if (requirement === 'required') return t('views.RunDetailView.capability_delta_required')
-  if (requirement === 'optional') return t('views.RunDetailView.capability_delta_optional')
-  return requirement ?? '—'
-}
-
 function stateClass(state: string): string {
   const classes: Record<string, string> = {
     enforced: 'bg-success/10 text-success-text',

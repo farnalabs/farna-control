@@ -5,16 +5,15 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, cast
 
-from farna.connectors.base import ConnectorACL
+from farna._types import _DICT_STR_ANY
 from farna.core.capability_manifest import CapabilityManifest
+from farna.port_adapter_base import PortAdapterBase
 from farna.port_contracts import Port
 from farna.ports import CapabilityProbeResult
 from farna.ports.tracker import TRACKER_REQUIRED_CAPABILITIES
 from farna.reference_bindings import (
     BETA_TRACKER_BINDING,
     REFERENCE_ADAPTER_VERSION,
-    binding_adapter_digest,
-    reference_degraded_modes,
 )
 from farna.tracker_source_host_bindings import (
     TRACKER_CONTRACT_VERSION,
@@ -48,7 +47,10 @@ class TrackerConnectorUnboundError(TrackerAdapterError):
     error_code = "tracker.connector_unbound"
 
 
-class TrackerAdapter:
+_CAPABILITY_UNAVAILABLE_ERROR = "tracker.capability_unavailable"
+
+
+class TrackerAdapter(PortAdapterBase):
     """Adapts a ticket-tracker connector to the tracker port contract."""
 
     __all__ = ["manifest", "probe", "read_ticket", "write_ticket", "link_ticket", "list_work_items"]  # noqa: RUF012
@@ -68,35 +70,20 @@ class TrackerAdapter:
         visibility: str = "org",
         connector_type_id: str | None = None,
     ) -> None:
-        self._connector = connector
-        self._acl = ConnectorACL(
-            visibility=visibility,
+        super().__init__(
+            connector,
+            port=Port.TRACKER,
+            adapter_identity=adapter_identity,
+            contract_version=contract_version,
+            adapter_version=adapter_version,
+            adapter_digest=adapter_digest,
+            required_capabilities=TRACKER_REQUIRED_CAPABILITIES if required_capabilities is None else required_capabilities,
+            optional_capabilities=() if optional_capabilities is None else optional_capabilities,
+            degraded_modes=degraded_modes,
             allowed_operations=allowed_operations,
-            connector_type_id=connector_type_id or adapter_identity,
+            visibility=visibility,
+            connector_type_id=connector_type_id,
         )
-        self._adapter_identity = adapter_identity
-        self._contract_version = contract_version
-        self._adapter_version = adapter_version
-        self._required_capabilities = tuple(sorted(TRACKER_REQUIRED_CAPABILITIES if required_capabilities is None else required_capabilities))
-        self._optional_capabilities = tuple(sorted(() if optional_capabilities is None else optional_capabilities))
-        self._adapter_digest = (
-            adapter_digest
-            if adapter_digest is not None
-            else binding_adapter_digest(
-                port=Port.TRACKER,
-                adapter_identifier=adapter_identity,
-                adapter_version=adapter_version,
-                contract_version=contract_version,
-                required_capabilities=self._required_capabilities,
-                optional_capabilities=self._optional_capabilities,
-            )
-        )
-        self._degraded_modes = tuple(dict(mode) for mode in (reference_degraded_modes(Port.TRACKER) if degraded_modes is None else degraded_modes))
-
-    @property
-    def adapter_identity(self) -> str:
-        """Stable adapter identifier for this binding."""
-        return self._adapter_identity
 
     def manifest(self) -> CapabilityManifest:
         """Return the closed capability manifest for this tracker binding."""
@@ -136,7 +123,7 @@ class TrackerAdapter:
             if not callable(getter):
                 raise TrackerAdapterError(
                     "tracker connector implements neither resolve nor get_ticket",
-                    error_code="tracker.capability_unavailable",
+                    error_code=_CAPABILITY_UNAVAILABLE_ERROR,
                 )
             ticket = await getter(issue_ref)
             return {
@@ -149,7 +136,7 @@ class TrackerAdapter:
                 "updated_at": getattr(ticket, "updated_at", None),
             }
 
-        return cast("dict[str, Any]", await self._invoke("read_ticket", _read, acl_operation="read"))
+        return cast(_DICT_STR_ANY, await self._invoke("read_ticket", _read, acl_operation="read"))
 
     async def write_ticket(
         self,
@@ -165,28 +152,34 @@ class TrackerAdapter:
             raise TrackerInputError("tracker.write_ticket requires a status or a comment")
         result: dict[str, Any] = {}
         if status is not None:
-            if not status.strip():
-                raise TrackerInputError("tracker.write_ticket status must not be blank")
-
-            async def _update_status(connector: Any) -> Any:
-                updater = getattr(connector, "update_status", None)
-                if not callable(updater):
-                    raise TrackerAdapterError("tracker connector does not implement update_status", error_code="tracker.capability_unavailable")
-                return await updater(issue_ref, status)
-
-            result["status_update"] = await self._invoke("write_ticket", _update_status, acl_operation="write")
+            result["status_update"] = await self._write_status(issue_ref, status)
         if comment is not None:
-            if not comment.strip():
-                raise TrackerInputError("tracker.write_ticket comment must not be blank")
-
-            async def _comment(connector: Any) -> Any:
-                commenter = getattr(connector, "comment", None)
-                if not callable(commenter):
-                    raise TrackerAdapterError("tracker connector does not implement comment", error_code="tracker.capability_unavailable")
-                return await commenter(issue_ref, comment)
-
-            result["comment"] = await self._invoke("write_ticket", _comment, acl_operation="write")
+            result["comment"] = await self._write_comment(issue_ref, comment)
         return result
+
+    async def _write_status(self, issue_ref: str, status: str) -> Any:
+        if not status.strip():
+            raise TrackerInputError("tracker.write_ticket status must not be blank")
+
+        async def _update_status(connector: Any) -> Any:
+            updater = getattr(connector, "update_status", None)
+            if not callable(updater):
+                raise TrackerAdapterError("tracker connector does not implement update_status", error_code=_CAPABILITY_UNAVAILABLE_ERROR)
+            return await updater(issue_ref, status)
+
+        return await self._invoke("write_ticket", _update_status, acl_operation="write")
+
+    async def _write_comment(self, issue_ref: str, comment: str) -> Any:
+        if not comment.strip():
+            raise TrackerInputError("tracker.write_ticket comment must not be blank")
+
+        async def _comment(connector: Any) -> Any:
+            commenter = getattr(connector, "comment", None)
+            if not callable(commenter):
+                raise TrackerAdapterError("tracker connector does not implement comment", error_code=_CAPABILITY_UNAVAILABLE_ERROR)
+            return await commenter(issue_ref, comment)
+
+        return await self._invoke("write_ticket", _comment, acl_operation="write")
 
     async def link_ticket(self, issue_ref: str, pull_request_url: str) -> dict[str, Any]:
         """Record pull-request linkage on the work item through the bound tracker."""
@@ -198,13 +191,13 @@ class TrackerAdapter:
         async def _link(connector: Any) -> dict[str, Any]:
             commenter = getattr(connector, "comment", None)
             if not callable(commenter):
-                raise TrackerAdapterError("tracker connector does not implement comment", error_code="tracker.capability_unavailable")
+                raise TrackerAdapterError("tracker connector does not implement comment", error_code=_CAPABILITY_UNAVAILABLE_ERROR)
             recorded = await commenter(issue_ref, f"Linked pull request: {pull_request_url}")
             payload = dict(recorded) if isinstance(recorded, Mapping) else {"result": recorded}
             payload["pull_request_url"] = pull_request_url
             return payload
 
-        return cast("dict[str, Any]", await self._invoke("link_ticket", _link, acl_operation="write"))
+        return cast(_DICT_STR_ANY, await self._invoke("link_ticket", _link, acl_operation="write"))
 
     async def list_work_items(self, limit: int = 20) -> list[Any]:
         """List work items when the bound tracker connector supports listing."""
@@ -215,7 +208,7 @@ class TrackerAdapter:
             raise TrackerConnectorUnboundError("tracker.list_work_items requires a bound tracker connector")
         lister = getattr(connector, "list_tickets", None)
         if not callable(lister) or not tracker_lists_work_items(connector):
-            raise TrackerAdapterError("tracker binding does not provide work_item.list", error_code="tracker.capability_unavailable")
+            raise TrackerAdapterError("tracker binding does not provide work_item.list", error_code=_CAPABILITY_UNAVAILABLE_ERROR)
 
         async def _list(_connector: Any) -> list[Any]:
             items = await lister()

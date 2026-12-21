@@ -24,7 +24,8 @@ from farna.ports.tracker import TRACKER_REQUIRED_CAPABILITIES
 BETA_TRACKER_BINDING: Final[str] = "linear"
 BETA_SOURCE_HOST_BINDING: Final[str] = "github"
 REFERENCE_ADAPTER_VERSION: Final[str] = "1"
-_REFERENCE_LICENCE: Final[str] = "BUSL-1.1"
+REFERENCE_LICENCE: Final[str] = "BUSL-1.1"
+STRUCTURAL_PROBE_CREDENTIAL: Final[str] = "structural-probe-no-credentials"
 
 REFERENCE_BINDING_PORTS: Final[tuple[Port, ...]] = (Port.TRACKER, Port.SOURCE_HOST)
 
@@ -107,7 +108,7 @@ def binding_manifest_payload(
         ],
         "observability_events": sorted(contract.governance_events),
         "adapter_private_events": [],
-        "licence_metadata": {"licence": _REFERENCE_LICENCE, "bundled_components": []},
+        "licence_metadata": {"licence": REFERENCE_LICENCE, "bundled_components": []},
         "proof_references": [],
     }
 
@@ -160,6 +161,8 @@ __all__ = [
     "BETA_TRACKER_BINDING",
     "REFERENCE_ADAPTER_VERSION",
     "REFERENCE_BINDING_PORTS",
+    "REFERENCE_LICENCE",
+    "STRUCTURAL_PROBE_CREDENTIAL",
     "ReferenceBindingError",
     "binding_adapter_digest",
     "binding_manifest_payload",

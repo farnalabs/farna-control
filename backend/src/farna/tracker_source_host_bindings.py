@@ -38,6 +38,7 @@ from farna.reference_bindings import (
     BETA_SOURCE_HOST_BINDING,
     BETA_TRACKER_BINDING,
     REFERENCE_ADAPTER_VERSION,
+    STRUCTURAL_PROBE_CREDENTIAL,
     binding_adapter_digest,
     binding_manifest_payload,
     reference_degraded_modes,
@@ -47,7 +48,6 @@ TRACKER_PORT = "tracker"
 TRACKER_CONTRACT_VERSION = "1.0"
 SOURCE_HOST_PORT = "source_host"
 SOURCE_HOST_CONTRACT_VERSION = "1.0"
-_STRUCTURAL_PROBE_CREDENTIAL = "structural-probe-no-credentials"
 
 _TRACKER_BASE_MODULES: frozenset[str] = frozenset({"farna.connectors.base", "farna.connectors.ticket_tracker.base"})
 _SOURCE_HOST_BASE_MODULES: frozenset[str] = frozenset({"farna.connectors.base"})
@@ -321,14 +321,14 @@ def _configured_tracker_connector() -> Any:
     import importlib
 
     connector_class = importlib.import_module("farna.connectors.linear").LinearConnector
-    return connector_class(token=_STRUCTURAL_PROBE_CREDENTIAL)
+    return connector_class(token=STRUCTURAL_PROBE_CREDENTIAL)
 
 
 def _configured_source_host_connector() -> Any:
     import importlib
 
     connector_class = importlib.import_module("farna.connectors.github").GitHubConnector
-    return connector_class(token=_STRUCTURAL_PROBE_CREDENTIAL)
+    return connector_class(token=STRUCTURAL_PROBE_CREDENTIAL)
 
 
 def probe_satisfies_required_capabilities(

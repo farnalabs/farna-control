@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, cast
 
-from farna.connectors.base import ConnectorACL, ConnectorPayload, ConnectorQuery
+from farna._types import _DICT_STR_ANY
+from farna.connectors.base import ConnectorPayload, ConnectorQuery
 from farna.core.capability_manifest import CapabilityManifest
+from farna.port_adapter_base import PortAdapterBase
 from farna.port_contracts import Port
 from farna.ports import CapabilityProbeResult
 from farna.ports.source_host import (
@@ -16,8 +18,6 @@ from farna.ports.source_host import (
 from farna.reference_bindings import (
     BETA_SOURCE_HOST_BINDING,
     REFERENCE_ADAPTER_VERSION,
-    binding_adapter_digest,
-    reference_degraded_modes,
 )
 from farna.tracker_source_host_bindings import (
     SOURCE_HOST_CONTRACT_VERSION,
@@ -50,7 +50,10 @@ class SourceHostConnectorUnboundError(SourceHostAdapterError):
     error_code = "source_host.connector_unbound"
 
 
-class SourceHostAdapter:
+_EMPTY_RESULT_ERROR = "source_host.empty_result"
+
+
+class SourceHostAdapter(PortAdapterBase):
     """Adapts a repository host connector (GitHub) to the source-host port contract."""
 
     __all__ = [  # noqa: RUF012
@@ -79,35 +82,20 @@ class SourceHostAdapter:
         visibility: str = "org",
         connector_type_id: str | None = None,
     ) -> None:
-        self._connector = connector
-        self._acl = ConnectorACL(
-            visibility=visibility,
+        super().__init__(
+            connector,
+            port=Port.SOURCE_HOST,
+            adapter_identity=adapter_identity,
+            contract_version=contract_version,
+            adapter_version=adapter_version,
+            adapter_digest=adapter_digest,
+            required_capabilities=SOURCE_HOST_REQUIRED_CAPABILITIES if required_capabilities is None else required_capabilities,
+            optional_capabilities=SOURCE_HOST_OPTIONAL_CAPABILITIES if optional_capabilities is None else optional_capabilities,
+            degraded_modes=degraded_modes,
             allowed_operations=allowed_operations,
-            connector_type_id=connector_type_id or adapter_identity,
+            visibility=visibility,
+            connector_type_id=connector_type_id,
         )
-        self._adapter_identity = adapter_identity
-        self._contract_version = contract_version
-        self._adapter_version = adapter_version
-        self._required_capabilities = tuple(sorted(SOURCE_HOST_REQUIRED_CAPABILITIES if required_capabilities is None else required_capabilities))
-        self._optional_capabilities = tuple(sorted(SOURCE_HOST_OPTIONAL_CAPABILITIES if optional_capabilities is None else optional_capabilities))
-        self._adapter_digest = (
-            adapter_digest
-            if adapter_digest is not None
-            else binding_adapter_digest(
-                port=Port.SOURCE_HOST,
-                adapter_identifier=adapter_identity,
-                adapter_version=adapter_version,
-                contract_version=contract_version,
-                required_capabilities=self._required_capabilities,
-                optional_capabilities=self._optional_capabilities,
-            )
-        )
-        self._degraded_modes = tuple(dict(mode) for mode in (reference_degraded_modes(Port.SOURCE_HOST) if degraded_modes is None else degraded_modes))
-
-    @property
-    def adapter_identity(self) -> str:
-        """Stable adapter identifier for this binding."""
-        return self._adapter_identity
 
     def manifest(self) -> CapabilityManifest:
         """Return the closed capability manifest for this source-host binding."""
@@ -138,7 +126,7 @@ class SourceHostAdapter:
         """Read repository metadata or one repository file."""
         _require_text(repo, "source_host.read_repository requires a non-empty repository reference")
         if path is None:
-            return cast("dict[str, Any]", await self._invoke("read_repository", lambda connector: self._read_repository_metadata(connector, repo), acl_operation="read"))
+            return cast(_DICT_STR_ANY, await self._invoke("read_repository", lambda connector: self._read_repository_metadata(connector, repo), acl_operation="read"))
         _require_text(path, "source_host.read_repository path must not be blank")
         filters: dict[str, Any] = {"repo": repo, "path": path, "ref": ref}
 
@@ -146,11 +134,11 @@ class SourceHostAdapter:
             result = await connector.query(ConnectorQuery(resource="file", filters=filters))
             records = list(result.records)
             if not records:
-                raise SourceHostAdapterError("source-host file read returned no record", error_code="source_host.empty_result")
+                raise SourceHostAdapterError("source-host file read returned no record", error_code=_EMPTY_RESULT_ERROR)
             first = records[0]
             return dict(first) if isinstance(first, Mapping) else {"value": first}
 
-        return cast("dict[str, Any]", await self._invoke("read_repository", _read_file, acl_operation="read"))
+        return cast(_DICT_STR_ANY, await self._invoke("read_repository", _read_file, acl_operation="read"))
 
     @staticmethod
     async def _read_repository_metadata(connector: Any, repo: str) -> dict[str, Any]:
@@ -159,7 +147,7 @@ class SourceHostAdapter:
             raise SourceHostAdapterError("source-host connector does not implement get_repository", error_code="source_host.capability_unavailable")
         repository = await reader(repo)
         if not isinstance(repository, Mapping):
-            raise SourceHostAdapterError("source-host repository read returned a non-mapping record", error_code="source_host.empty_result")
+            raise SourceHostAdapterError("source-host repository read returned a non-mapping record", error_code=_EMPTY_RESULT_ERROR)
         return dict(repository)
 
     async def read_pull_request(self, repo: str, pull_number: int | str) -> dict[str, Any]:
@@ -174,11 +162,11 @@ class SourceHostAdapter:
             )
             records = list(result.records)
             if not records:
-                raise SourceHostAdapterError("source-host pull read returned no record", error_code="source_host.empty_result")
+                raise SourceHostAdapterError("source-host pull read returned no record", error_code=_EMPTY_RESULT_ERROR)
             first = records[0]
             return dict(first) if isinstance(first, Mapping) else {"value": first}
 
-        return cast("dict[str, Any]", await self._invoke("read_pull_request", _read, acl_operation="read"))
+        return cast(_DICT_STR_ANY, await self._invoke("read_pull_request", _read, acl_operation="read"))
 
     async def write_repository_file(
         self,
@@ -209,7 +197,7 @@ class SourceHostAdapter:
             created = await creator(repo, branch, from_ref=from_ref)
             return dict(created) if isinstance(created, Mapping) else {"result": created}
 
-        return cast("dict[str, Any]", await self._invoke("create_branch", _branch, acl_operation="write"))
+        return cast(_DICT_STR_ANY, await self._invoke("create_branch", _branch, acl_operation="write"))
 
     async def create_commit(
         self,
@@ -252,7 +240,7 @@ class SourceHostAdapter:
             result = await connector.write(ConnectorPayload(resource=resource, data=data))
             return dict(result) if isinstance(result, Mapping) else {"result": result}
 
-        return cast("dict[str, Any]", await self._invoke(resource, _write_payload, acl_operation="write"))
+        return cast(_DICT_STR_ANY, await self._invoke(resource, _write_payload, acl_operation="write"))
 
     async def _invoke(self, operation: str, call: Callable[[Any], Awaitable[Any]], *, acl_operation: str) -> Any:
         connector = self._connector

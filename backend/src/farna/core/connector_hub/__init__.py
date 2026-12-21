@@ -24,6 +24,7 @@ from typing import Any, Self, cast
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
+from farna._types import _DICT_STR_ANY
 from farna.connectors._rate_bucket import SharedBudgetUnavailableError
 from farna.connectors.asana import AsanaConnector
 from farna.connectors.azure_key_vault import AzureKeyVaultConnector
@@ -860,7 +861,7 @@ class _TracedConnector(ConnectorBase):
 
         filter_payload_for_injection(payload)
         return cast(
-            "dict[str, Any]",
+            _DICT_STR_ANY,
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.write",
                 "write",
@@ -962,7 +963,7 @@ class _TracedConnector(ConnectorBase):
         """Traced + ACL-gated tracker issue resolution."""
         inner = cast("Any", self._inner)
         return cast(
-            "dict[str, Any]",
+            _DICT_STR_ANY,
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.resolve",
                 "resolve",
@@ -1001,7 +1002,7 @@ class _TracedConnector(ConnectorBase):
         """Traced + ACL-gated tracker status update."""
         inner = cast("Any", self._inner)
         return cast(
-            "dict[str, Any]",
+            _DICT_STR_ANY,
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.update_status",
                 "update_status",
@@ -1016,7 +1017,7 @@ class _TracedConnector(ConnectorBase):
         """Traced + ACL-gated tracker comment write."""
         inner = cast("Any", self._inner)
         return cast(
-            "dict[str, Any]",
+            _DICT_STR_ANY,
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.comment",
                 "comment",
@@ -1031,7 +1032,7 @@ class _TracedConnector(ConnectorBase):
         """Traced + ACL-gated source-host branch creation."""
         inner = cast("Any", self._inner)
         return cast(
-            "dict[str, Any]",
+            _DICT_STR_ANY,
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.create_branch",
                 "create_branch",
@@ -1047,7 +1048,7 @@ class _TracedConnector(ConnectorBase):
         """Traced + ACL-gated source-host repository read."""
         inner = cast("Any", self._inner)
         return cast(
-            "dict[str, Any]",
+            _DICT_STR_ANY,
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.get_repository",
                 "get_repository",
