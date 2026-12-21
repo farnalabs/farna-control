@@ -250,12 +250,12 @@ def _dispatch_arg(
 
 
 def _dispatch_result_to_state(value: Any) -> Any:
-    """Convert a CI dispatch result into plain, JSON-safe state values FAR-1141.
+    """Convert a connector action result into plain, JSON-safe state values.
 
-    ``dataclasses.asdict`` recurses ``CIRun`` / ``CIRunLog`` into dicts but
-    leaves the ``CIRunStatus`` StrEnum member in place (verified: asdict yields
-    the enum member, which is a str SUBCLASS); normalise enum members to plain
-    ``str`` so run state carries a plain string. Never raises.
+    FAR-1141: ``dataclasses.asdict`` recurses ``CIRun`` / ``CIRunLog`` /
+    ``ConnectorResult`` into dicts but leaves enum members (e.g.
+    ``CIRunStatus``, a StrEnum) in place; normalise enum members to plain
+    ``str`` so run state carries JSON-serialisable data. Never raises.
     """
     if _dc_is_dataclass(value) and not isinstance(value, type):
         return _dispatch_result_to_state(_dc_asdict(value))
@@ -849,8 +849,9 @@ async def _run_connector_action(
 
     FAR-1141: ``op == "dispatch"`` routes to the CI-runner method named by
     *dispatch_action* (guarded — an unknown selector raises ``ValueError``,
-    never a silent fall-through to ``query``). ``write``/``query`` behaviour is
-    unchanged.
+    never a silent fall-through to ``query``). Every action result is converted
+    to plain JSON-serialisable state values, so a ``query`` node's
+    ``ConnectorResult`` persists like any other node output.
     """
     from farna.connectors.base import ConnectorPayload, ConnectorQuery
 
@@ -858,9 +859,9 @@ async def _run_connector_action(
         return await _run_connector_dispatch(connector, resource, filters, data, dispatch_action)
     if op == "write":
         payload = ConnectorPayload(resource=resource, data=data)
-        return await connector.write(payload)
+        return _dispatch_result_to_state(await connector.write(payload))
     query = ConnectorQuery(resource=resource, filters=filters)
-    return await connector.query(query)
+    return _dispatch_result_to_state(await connector.query(query))
 
 
 def _guard_connector_secret_output(result: Any, node_id: str) -> dict[str, Any] | None:
