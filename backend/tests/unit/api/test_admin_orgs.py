@@ -1,7 +1,7 @@
 """Tests for the admin org management API."""
 
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -1229,3 +1229,108 @@ class TestOrgLicenseEffectiveLadder:
         assert not data["features"]
         assert data["expires_at"] is None
         assert data["org_id"] is None
+
+    @pytest.mark.anyio
+    async def test_future_dated_org_key_is_parked_and_does_not_license_the_org(
+        self,
+        client_admin,
+        keypair: dict[str, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from farna.core.license_signing import generate_team_license
+
+        parked_org_key = generate_team_license(
+            "Acme Ltd",
+            private_key_hex=keypair["private_key"],
+            org_id=str(ORG_ID),
+            features=["sso"],
+            starts_at=datetime.now(UTC) + timedelta(days=30),
+        )
+        self._wire_org(monkeypatch, {"license_key": parked_org_key})
+        self._use_settings("")
+
+        resp = await client_admin.get(f"/api/v1/admin/orgs/{ORG_ID}/license")
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["has_license"] is False
+        assert data["tier"] == "community"
+        assert not data["features"]
+
+    @pytest.mark.anyio
+    async def test_future_dated_env_key_is_parked_and_does_not_license_the_org(
+        self,
+        client_admin,
+        keypair: dict[str, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from farna.core.license_signing import generate_team_license
+
+        parked_env_key = generate_team_license(
+            "Acme Ltd",
+            private_key_hex=keypair["private_key"],
+            features=["scim"],
+            starts_at=datetime.now(UTC) + timedelta(days=30),
+        )
+        self._wire_org(monkeypatch, {})
+        self._use_settings(parked_env_key)
+
+        resp = await client_admin.get(f"/api/v1/admin/orgs/{ORG_ID}/license")
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["has_license"] is False
+        assert data["tier"] == "community"
+        assert not data["features"]
+
+    @pytest.mark.anyio
+    async def test_future_dated_org_key_falls_through_to_a_current_env_key(
+        self,
+        client_admin,
+        keypair: dict[str, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from farna.core.license_signing import generate_team_license
+
+        parked_org_key = generate_team_license(
+            "Acme Ltd",
+            private_key_hex=keypair["private_key"],
+            org_id=str(ORG_ID),
+            features=["sso"],
+            starts_at=datetime.now(UTC) + timedelta(days=30),
+        )
+        current_env_key = generate_team_license(
+            "Acme Ltd",
+            private_key_hex=keypair["private_key"],
+            features=["scim"],
+        )
+        self._wire_org(monkeypatch, {"license_key": parked_org_key})
+        self._use_settings(current_env_key)
+
+        resp = await client_admin.get(f"/api/v1/admin/orgs/{ORG_ID}/license")
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["has_license"] is True
+        assert data["tier"] == "team"
+        assert data["features"] == ["scim"]
+
+    @pytest.mark.anyio
+    async def test_get_org_license_refreshes_the_persisted_system_licence(
+        self,
+        client_admin,
+        mock_session,
+        keypair: dict[str, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from farna.api.routes import admin_orgs
+
+        refresh = AsyncMock()
+        monkeypatch.setattr(admin_orgs, "refresh_persisted_system_license", refresh)
+        self._wire_org(monkeypatch, {})
+        self._use_settings("")
+
+        resp = await client_admin.get(f"/api/v1/admin/orgs/{ORG_ID}/license")
+
+        assert resp.status_code == 200, resp.text
+        refresh.assert_awaited_once_with(mock_session)

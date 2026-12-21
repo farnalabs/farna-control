@@ -31,7 +31,7 @@ from farna.auth.passwords import hash_password, validate_password_strength
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.feature_flags import license_claims_org, resolve_effective_license
-from farna.core.license import REASON_MALFORMED, LicenseValidation
+from farna.core.license import REASON_MALFORMED, LicenseValidation, refresh_persisted_system_license
 from farna.core.seed_data.cost_components import seed_cost_components_for_org
 from farna.db.crud.account import create_account, get_account_by_email
 from farna.db.crud.org_membership import (
@@ -611,6 +611,12 @@ async def admin_get_org_license(
             org = await get_organisation(session, org_id)
             if org is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            # FAR-3534 / FAR-2153: rung 2 (the in-memory system licence) can be
+            # stale for up to the refresh TTL after another process installs or
+            # removes it. Re-read the persisted row (TTL-throttled, fail-open)
+            # inside this transaction before the ladder resolves, matching
+            # ``GET /api/v1/plan`` and ``GET /api/v1/admin/license``.
+            await refresh_persisted_system_license(session)
             return _resolve_org_license(org, settings)
     except ProgrammingError as exc:
         _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_GET_ORG_LICENSE, MSG_FEATURE_NOT_AVAILABLE, exc)
