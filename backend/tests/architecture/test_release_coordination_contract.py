@@ -51,30 +51,6 @@ def test_release_marker_pushes_are_behind_the_authorised_service_operation() -> 
             assert "git push origin --delete refs/heads/release-publication-hold" not in run
 
 
-def test_merge_queue_uses_shared_lock_and_promote_only_gate() -> None:
-    merge = _workflow("merge-queue.yml")
-    steps = _steps(merge, "merge")
-    names = [step.get("name") for step in steps]
-    lock_index = _step_index(steps, "Acquire release coordination lock for merge")
-    toctou_index = names.index("Re-verify freeze before merging (TOCTOU guard)")
-    gate_index = names.index("Validate promote-only landing authority")
-    merge_index = names.index("Promote the validated batch via protected batch promotion")
-    release_index = names.index("Record release coordination outcome and release merge lock")
-    assert lock_index < toctou_index < gate_index < merge_index < release_index
-    lock_run = steps[_step_index(steps, "Acquire release coordination lock for merge")]["run"]
-    assert "release_coordination.py lock acquire" in lock_run
-    assert "--operation merge" in lock_run
-    gate_run = steps[gate_index]["run"]
-    assert "release_coordination.py validate-merge" in gate_run
-    release_run = steps[release_index]["run"]
-    assert "release_coordination.py merge-complete" in release_run
-    assert "release_coordination.py lock release" in release_run
-    assert "lock ambiguous" in release_run
-    assert steps[release_index]["if"].startswith("always()")
-    assert "delete refs/heads/release-freeze" not in (WORKFLOWS / "merge-queue.yml").read_text(encoding="utf-8")
-    assert "git push origin --delete refs/heads/release-freeze" not in (WORKFLOWS / "merge-queue.yml").read_text(encoding="utf-8")
-
-
 def test_release_promotion_records_intent_before_thaw_and_releases_lock_before_wait() -> None:
     release = _workflow("release-unified.yml")
     steps = _steps(release, "release")
@@ -91,43 +67,3 @@ def test_release_promotion_records_intent_before_thaw_and_releases_lock_before_w
     assert "promote-complete" in run
     assert "promote-restore" in run
     assert 'marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze' not in run
-
-
-def test_watchdog_and_startup_reconcile_restore_alert_only() -> None:
-    watchdog = _workflow("merge-queue-watchdog.yml")
-    steps = _steps(watchdog, "sweep")
-    reconcile_index = _step_index(steps, "Reconcile the durable release coordination state (watchdog restore/alert only)")
-    reconcile = steps[reconcile_index]
-    run = reconcile["run"]
-    assert "release_coordination.py" in run
-    assert "reconcile" in run
-    assert "--mode watchdog" in run
-    assert "--restore-marker" in run
-    assert "authorize" not in run
-    assert "promote" not in run
-    assert "delete refs/heads" not in run
-    assert "git push origin --delete refs/heads/release-freeze" not in (WORKFLOWS / "merge-queue-watchdog.yml").read_text(encoding="utf-8")
-    assert "git push origin --delete refs/heads/release-freeze" not in run
-
-    merge = _workflow("merge-queue.yml")
-    admit = _steps(merge, "admit")
-    startup = steps_for_name(admit, "Reconcile durable release coordination state (startup)")
-    assert "release_coordination.py reconcile" in startup["run"]
-    assert "--mode startup" in startup["run"]
-    assert "--restore-marker" in startup["run"]
-
-
-def steps_for_name(steps: list[dict[str, Any]], name: str) -> dict[str, Any]:
-    return steps[_step_index(steps, name)]
-
-
-def test_watchdog_sweep_still_runs_when_reconcile_fails_closed() -> None:
-    watchdog = _workflow("merge-queue-watchdog.yml")
-    steps = _steps(watchdog, "sweep")
-    reconcile = steps_for_name(steps, "Reconcile the durable release coordination state (watchdog restore/alert only)")
-    sweep = steps_for_name(steps, "Cancel stuck merge-queue runs and re-arm")
-    escalate = steps_for_name(steps, "Escalate alert to Linear (deduped per condition)")
-    assert "always()" in str(reconcile.get("if") or "")
-    assert "always()" in str(sweep.get("if") or "")
-    assert "failure()" in str(escalate.get("if") or "")
-    assert _step_index(steps, "Reconcile the durable release coordination state (watchdog restore/alert only)") < _step_index(steps, "Cancel stuck merge-queue runs and re-arm")

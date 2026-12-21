@@ -1684,7 +1684,7 @@ def test_release_pr_driving_steps_use_the_trusted_bot_token() -> None:
 
     Regression gate for FAR-2213. The cut PR (#2649, run 41228054548) was
     created with ``github.token``: GitHub reported ``author_association: NONE``,
-    so ``pr-review.yml`` skipped the review dispatch and ``merge-queue.yml``
+    so ``pr-review.yml`` skipped the review dispatch and the merge pipeline
     skipped the PR — the release could never merge. The secret is scoped to the
     specific steps that need it (never exported at job level) and each step
     fails closed when it is missing, because a silent fallback to
@@ -1720,7 +1720,7 @@ _RELEASE_PR_TOKEN_SECRET = "${{ secrets.FARNA_CONTROL_RELEASE_PR_TOKEN }}"
 #: Commands that author, poll, or drive the release PR. A ``github.token`` PR is
 #: authored by ``github-actions[bot]`` with ``author_association: NONE``, which
 #: ``.github/scripts/same-repo-author-guard.py`` treats as external — so
-#: ``pr-review.yml`` skips the review dispatch and ``merge-queue.yml`` skips the
+#: ``pr-review.yml`` skips the review dispatch and the merge pipeline skips the
 #: PR entirely, leaving it unmergeable (FAR-2213, PR #2649).
 _RELEASE_PR_DRIVING_COMMANDS = (
     "gh pr create",
@@ -4273,8 +4273,8 @@ def test_release_promote_bypass_scan_excludes_cut_path() -> None:
 # ---------------------------------------------------------------------------
 # Freeze finalizer (FAR-2316)
 #
-# A failed cut/recut can strand `release-freeze`, and merge-queue.yml's freeze
-# gate pauses EVERY merge while that branch exists. The finalizer is a
+# A failed cut/recut can strand `release-freeze`, and the merge pipeline's
+# freeze gate pauses EVERY merge while that branch exists. The finalizer is a
 # dedicated job that decides from LIVE ref state after the whole publication
 # chain - never from a step outcome, which cannot distinguish "never froze"
 # from "pushed the freeze, then failed on the next write".
