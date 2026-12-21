@@ -431,3 +431,64 @@ class TestCliRedactedPack:
         assert output.splitlines()[0] == "VALID"
         assert "redaction:" in output
         assert "rule set: " in output
+
+
+def test_redacted_run_record_preserves_provenance_metadata_and_redacts_values() -> None:
+    """Redaction keeps classes/qualifiers but cannot leak a redacted value via provenance."""
+    from types import SimpleNamespace
+
+    from farna.core.evidence_pack.run_record import build_run_record
+
+    run = SimpleNamespace(
+        id=None,
+        organisation_id=None,
+        run_number=None,
+        pipeline_id=None,
+        snapshot_id=None,
+        trigger_type="manual",
+        execution_origin=None,
+        status="complete",
+        created_at=None,
+        started_at=None,
+        completed_at=None,
+        error_code=None,
+        error_detail=_ERROR_DETAIL,
+        work_intact=True,
+        total_cost_usd=None,
+        total_tokens=None,
+        owner_team_id=None,
+        run_classification={"value": "delivered", "delivered_pr_urls": [_PR_URL]},
+    )
+    record = build_run_record(run)
+    before = {entry["field"]: entry for entry in record["field_provenance"]}
+    assert before["run_classification.delivered_pr_urls"]["value"] == [_PR_URL]
+
+    redacted, fields = redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
+    by_field = {entry["field"]: entry for entry in redacted["field_provenance"]}
+
+    assert by_field["status"]["provenance_class"] == "observed"
+    assert by_field["status"]["value"] == "complete"
+    assert by_field["run_classification.value"]["provenance_class"] == "derived"
+    assert by_field["run_classification.value"]["method"] == "pipeline_engine.classify_run"
+    assert by_field["run_classification.delivered_pr_urls"]["provenance_class"] == "reported"
+    assert by_field["run_classification.delivered_pr_urls"]["author"] == "agent"
+    assert by_field["run_classification.delivered_pr_urls"]["value"] == REDACTED_SENTINEL
+    assert by_field["total_cost_usd"]["provenance_class"] == "unavailable"
+    assert by_field["total_cost_usd"]["reason"] == "Total cost has not been reported for this run."
+    assert _PR_URL not in json.dumps(redacted)
+    assert "delivered_pr_urls" in fields
+
+
+def test_redacted_run_record_keeps_malformed_provenance_entries_without_crashing() -> None:
+    record = {
+        "field_provenance": [
+            "not-a-record",
+            {"field": 123, "provenance_class": "observed", "value": "x"},
+            {"field": "delivered_pr_urls", "provenance_class": "reported", "author": "agent", "value": None},
+        ]
+    }
+
+    redacted, fields = redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
+
+    assert redacted["field_provenance"] == record["field_provenance"]
+    assert not fields

@@ -3,6 +3,15 @@
 > See also: [Performance Overview](../performance.md) (k6 scripts),
 > [Load Testing Framework](../../backend/tests/load/README.md) (Locust).
 
+
+## Boot and failover targets (FAR-3028)
+
+Boot time and HA failover readiness are measured and instrumented separately:
+see [boot-and-failover.md](./boot-and-failover.md) for per-phase timings emitted
+on every boot, measured cold-install and replacement-node numbers, and the Beta
+targets (Compose cold install ≤ 180 s p95 excluding image pull; replacement node
+≤ 120 s p95; native Linux cold install ≤ 300 s p95; native start ≤ 60 s p95).
+
 ## Test Environment
 
 | Component | Specification |
