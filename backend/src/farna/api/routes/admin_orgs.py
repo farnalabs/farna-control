@@ -30,7 +30,7 @@ from farna.auth.jwt import AuthenticatedPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
-from farna.core.feature_flags import license_claims_org
+from farna.core.feature_flags import license_claims_org, resolve_effective_license
 from farna.core.license import REASON_MALFORMED, LicenseValidation
 from farna.core.seed_data.cost_components import seed_cost_components_for_org
 from farna.db.crud.account import create_account, get_account_by_email
@@ -572,20 +572,20 @@ def _license_response_from_data(d: Any) -> OrgLicenseResponse:
     )
 
 
-def _resolve_org_license(org: Organisation) -> OrgLicenseResponse:
-    """Resolve the effective license for an org: org key first, then system."""
-    from farna.core.license import get_license as get_sys_license
-    from farna.core.license import parse_and_verify
+def _resolve_org_license(org: Organisation, settings: Settings) -> OrgLicenseResponse:
+    """Resolve the effective license for an org through the shared ladder.
 
-    org_key = org.settings_json.get("license_key") if org.settings_json else None
-    if org_key:
-        validation = parse_and_verify(org_key)
-        if validation.valid and validation.license_data is not None:
-            return _license_response_from_data(validation.license_data)
-
-    lic = get_sys_license()
-    if lic is not None:
-        return _license_response_from_data(lic)
+    Delegates to ``core.feature_flags.resolve_effective_license`` — the same
+    session-free walk ``GET /api/v1/plan`` and the admin licence view use — so
+    the admin org readout cannot disagree with entitlement resolution: org key
+    (claim-checked), then the in-memory system licence, then the deployment
+    env-var key (``settings.license_key``). A hand-rolled ladder that skipped
+    the env rung reported ``has_license=false`` / community for an org covered
+    by the deployment Team licence.
+    """
+    data = resolve_effective_license(settings, org)
+    if data is not None:
+        return _license_response_from_data(data)
 
     return OrgLicenseResponse(has_license=False)
 
@@ -596,6 +596,7 @@ async def admin_get_org_license(
     org_id: uuid.UUID,
     _: Annotated[AuthenticatedPrincipal, require_target_org_role("org.license.view", "operator")],
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> OrgLicenseResponse:
     try:
         # The REST DI session is ``autobegin=False``, so the org read MUST run
@@ -610,7 +611,7 @@ async def admin_get_org_license(
             org = await get_organisation(session, org_id)
             if org is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
-            return _resolve_org_license(org)
+            return _resolve_org_license(org, settings)
     except ProgrammingError as exc:
         _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_GET_ORG_LICENSE, MSG_FEATURE_NOT_AVAILABLE, exc)
     except SQLAlchemyError as exc:

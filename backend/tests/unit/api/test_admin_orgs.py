@@ -1040,3 +1040,192 @@ class TestOrgLicenseOrganisationClaim:
         deployment_wide = resolve_effective_license(SimpleNamespace(license_key=license_key), org)
         assert deployment_wide is not None
         assert deployment_wide.tier == "team"
+
+
+class TestOrgLicenseEffectiveLadder:
+    """FAR-3534: the admin org-licence readout walks the shared licence ladder.
+
+    ``GET /api/v1/admin/orgs/{org_id}/license`` used a hand-rolled
+    org-key-then-in-memory walk that skipped the deployment env-var rung
+    (``settings.license_key``), so a newly created org covered by the
+    deployment's Team licence reported ``has_license=false`` / ``community``
+    while ``/api/v1/plan`` reported Team. These tests use real signed keys so
+    the ladder (verification, org-claim guard, fall-through) is exercised, not
+    a stub.
+    """
+
+    @pytest.fixture
+    def keypair(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+        from farna.core import license as license_module
+        from farna.core.registry.crypto import generate_keypair
+
+        pair = generate_keypair()
+        monkeypatch.setattr(license_module, "_configured_public_key_hex", pair["public_key"])
+        monkeypatch.setattr(license_module, "get_license", lambda: None)
+        return pair
+
+    @staticmethod
+    def _settings(license_key: str = ""):
+        from farna.settings import Settings
+
+        return Settings(
+            database_url="postgresql+asyncpg://localhost/test",
+            secret_key="a" * 32,
+            fernet_key="a" * 32,
+            admin_password="testpass",
+            license_key=license_key,
+            redis_url="",
+        )
+
+    @staticmethod
+    def _wire_org(monkeypatch: pytest.MonkeyPatch, settings_json: dict[str, Any]) -> MagicMock:
+        from farna.api.routes import admin_orgs
+
+        monkeypatch.setattr("farna.api.dependencies._resolve_live_org_role", AsyncMock(return_value="admin"))
+        monkeypatch.setattr("farna.db.settings_resolver.resolve_authz_enforce", AsyncMock(return_value=False))
+        org = MagicMock()
+        org.id = ORG_ID
+        org.settings_json = settings_json
+        monkeypatch.setattr(admin_orgs, "get_organisation", AsyncMock(return_value=org))
+        return org
+
+    @staticmethod
+    def _use_settings(license_key: str = "") -> None:
+        settings = TestOrgLicenseEffectiveLadder._settings(license_key)
+        app.dependency_overrides[get_settings] = lambda: settings
+
+    @pytest.mark.anyio
+    async def test_env_only_team_licence_resolves_through_the_admin_readout(
+        self,
+        client_admin,
+        keypair: dict[str, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from farna.core.license_signing import generate_team_license
+
+        license_key = generate_team_license(
+            "Acme Ltd",
+            private_key_hex=keypair["private_key"],
+            features=["sso", "scim"],
+        )
+        self._wire_org(monkeypatch, {})
+        self._use_settings(license_key)
+
+        resp = await client_admin.get(f"/api/v1/admin/orgs/{ORG_ID}/license")
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["has_license"] is True
+        assert data["tier"] == "team"
+        assert data["features"] == ["sso", "scim"]
+        assert data["expires_at"] is not None
+        assert data["org_id"] is None
+
+    @pytest.mark.anyio
+    async def test_org_licence_key_overrides_the_env_rung(
+        self,
+        client_admin,
+        keypair: dict[str, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from farna.core.license_signing import generate_team_license
+
+        org_key = generate_team_license(
+            "Acme Ltd",
+            private_key_hex=keypair["private_key"],
+            org_id=str(ORG_ID),
+            features=["sso"],
+        )
+        env_key = generate_team_license(
+            "Acme Ltd",
+            private_key_hex=keypair["private_key"],
+            features=["scim"],
+        )
+        self._wire_org(monkeypatch, {"license_key": org_key})
+        self._use_settings(env_key)
+
+        resp = await client_admin.get(f"/api/v1/admin/orgs/{ORG_ID}/license")
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["has_license"] is True
+        assert data["tier"] == "team"
+        assert data["features"] == ["sso"]
+        assert data["org_id"] == str(ORG_ID)
+
+    @pytest.mark.anyio
+    async def test_org_key_claiming_another_org_falls_through_to_the_env_rung(
+        self,
+        client_admin,
+        keypair: dict[str, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from farna.core.license_signing import generate_team_license
+
+        foreign_org_key = generate_team_license(
+            "Other Org",
+            private_key_hex=keypair["private_key"],
+            org_id=str(uuid4()),
+            features=["sso"],
+        )
+        env_key = generate_team_license(
+            "Acme Ltd",
+            private_key_hex=keypair["private_key"],
+            features=["scim"],
+        )
+        self._wire_org(monkeypatch, {"license_key": foreign_org_key})
+        self._use_settings(env_key)
+
+        resp = await client_admin.get(f"/api/v1/admin/orgs/{ORG_ID}/license")
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["has_license"] is True
+        assert data["tier"] == "team"
+        assert data["features"] == ["scim"]
+
+    @pytest.mark.anyio
+    async def test_org_key_claiming_another_org_with_no_other_rung_is_unlicensed(
+        self,
+        client_admin,
+        keypair: dict[str, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from farna.core.license_signing import generate_team_license
+
+        foreign_org_key = generate_team_license(
+            "Other Org",
+            private_key_hex=keypair["private_key"],
+            org_id=str(uuid4()),
+            features=["sso"],
+        )
+        self._wire_org(monkeypatch, {"license_key": foreign_org_key})
+        self._use_settings("")
+
+        resp = await client_admin.get(f"/api/v1/admin/orgs/{ORG_ID}/license")
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["has_license"] is False
+        assert data["tier"] == "community"
+        assert not data["features"]
+
+    @pytest.mark.anyio
+    async def test_no_licence_anywhere_reports_community(
+        self,
+        client_admin,
+        keypair: dict[str, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._wire_org(monkeypatch, {})
+        self._use_settings("")
+
+        resp = await client_admin.get(f"/api/v1/admin/orgs/{ORG_ID}/license")
+
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["has_license"] is False
+        assert data["tier"] == "community"
+        assert not data["features"]
+        assert data["expires_at"] is None
+        assert data["org_id"] is None
