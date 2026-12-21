@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import runpy
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,7 @@ import pytest
 import yaml
 
 import farna.reference_stack as reference_stack_module
-from farna.core.capability_manifest import CapabilityManifest, contract_reference_manifest
+from farna.core.capability_manifest import CapabilityManifestError
 from farna.port_contracts import Port, registered_ports
 from farna.reference_stack import (
     ReferenceStackError,
@@ -44,8 +45,8 @@ def test_install_reference_stack_binds_every_closed_port() -> None:
         assert binding.contract_version == "1.0"
         assert binding.manifest_digest.startswith("sha256:")
         assert binding.claimable_as_supported is True
-        assert binding.proof_references
-        assert all(label.endswith(":passed") for label in binding.proof_references)
+        assert binding.conformance_proof.startswith("conformance_kit:1.0:sha256:")
+        assert binding.conformance_proof.endswith(":passed")
 
 
 def test_render_reference_stack_listing_names_each_bound_port() -> None:
@@ -66,13 +67,44 @@ def test_install_reference_stack_rejects_a_binding_that_differs_from_its_adapter
         install_reference_stack(manifest)
 
 
-def test_install_reference_stack_rejects_an_adapter_manifest_without_a_passing_conformance_proof(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _unproven(port: Port) -> CapabilityManifest:
-        return contract_reference_manifest(port).model_copy(update={"proof_references": ()})
+def test_install_reference_stack_rejects_a_conformance_kit_result_that_did_not_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_run = reference_stack_module.run_conformance_kit
 
-    monkeypatch.setattr(reference_stack_module, "contract_reference_manifest", _unproven)
+    def _failed(adapter: Any) -> Any:
+        return replace(real_run(adapter), passed=False)
 
-    with pytest.raises(ReferenceStackError, match="has no current passing conformance kit proof"):
+    monkeypatch.setattr(reference_stack_module, "run_conformance_kit", _failed)
+
+    with pytest.raises(ReferenceStackError, match="did not pass the conformance kit"):
+        install_reference_stack()
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("adapter_digest", "adapter digest does not match"),
+        ("manifest_digest", "manifest digest does not match"),
+    ],
+)
+def test_install_reference_stack_rejects_a_conformance_kit_result_digest_mismatch(monkeypatch: pytest.MonkeyPatch, field: str, message: str) -> None:
+    real_run = reference_stack_module.run_conformance_kit
+
+    def _mismatched(adapter: Any) -> Any:
+        return replace(real_run(adapter), **{field: "sha256:" + "0" * 64})
+
+    monkeypatch.setattr(reference_stack_module, "run_conformance_kit", _mismatched)
+
+    with pytest.raises(ReferenceStackError, match=message):
+        install_reference_stack()
+
+
+def test_install_reference_stack_wraps_adapter_manifest_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _raise(port: Port) -> Any:
+        raise CapabilityManifestError(f"bad manifest for {port.value}")
+
+    monkeypatch.setattr(reference_stack_module, "contract_reference_manifest", _raise)
+
+    with pytest.raises(ReferenceStackError, match="adapter manifest failed: bad manifest for agent_runtime"):
         install_reference_stack()
 
 
@@ -114,16 +146,6 @@ def test_install_reference_stack_rejects_a_manifest_missing_a_closed_port() -> N
 
     with pytest.raises(ReferenceStackError, match="missing closed port binding"):
         install_reference_stack(manifest)
-
-
-def test_proof_reference_labels_record_not_passed_proofs() -> None:
-    manifest = contract_reference_manifest(Port.TRACKER)
-    proof = manifest.proof_references[0]
-    unproven = manifest.model_copy(update={"proof_references": (proof.model_copy(update={"passed": False}),)})
-
-    labels = reference_stack_module._proof_reference_labels(unproven)
-
-    assert labels[0].endswith(":not_passed")
 
 
 def test_install_reference_stack_rejects_a_duplicate_port_on_a_constructed_manifest() -> None:

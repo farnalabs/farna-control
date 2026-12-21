@@ -208,7 +208,7 @@ def _require_text(value: str | None, message: str) -> None:
 
 
 def _validate_version_value(label: str, key: str, value: str) -> None:
-    if not _EXACT_VERSION_RE.fullmatch(value.strip()):
+    if value != value.strip() or not _EXACT_VERSION_RE.fullmatch(value):
         raise VersionManifestError(f"{label} {key} version {value!r} is not an exact numeric version")
 
 

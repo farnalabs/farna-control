@@ -88,7 +88,7 @@ def _render_reference_stack(manifest: VersionManifest) -> list[str]:
     lines = [
         "### Reference stack bindings",
         "",
-        f"The `{installation.id}` reference stack (version `{installation.version}`) binds every closed port to its default adapter for stack tuple `{installation.stack_tuple}`. Generated from the version manifest and the adapter capability manifests.",
+        f"The `{installation.id}` reference stack (version `{installation.version}`) binds every closed port to its default adapter for stack tuple `{installation.stack_tuple}`. Generated from the version manifest, each port's adapter capability manifest and the executed conformance kit result for its contract-reference binding.",
         "",
     ]
     rows = [
@@ -103,7 +103,7 @@ def _render_reference_stack(manifest: VersionManifest) -> list[str]:
             _cell(binding.manifest_digest, "-"),
             _cell(", ".join(binding.required_capabilities), "-"),
             _cell(", ".join(binding.optional_capabilities), "-"),
-            _cell("; ".join(binding.proof_references), "no conformance proof"),
+            _cell(binding.conformance_proof, "no conformance proof"),
         ]
         for binding in installation.bindings
     ]

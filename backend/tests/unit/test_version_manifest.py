@@ -278,7 +278,7 @@ def test_validate_manifest_data_rejects_unknown_version_key() -> None:
         validate_manifest_data(data)
 
 
-@pytest.mark.parametrize("raw", ["latest", ">=3.12", "^3.12", "3.x", "3.12*", "  "])
+@pytest.mark.parametrize("raw", ["latest", ">=3.12", "^3.12", "3.x", "3.12*", "  ", " 3.12.4 "])
 def test_validate_manifest_data_rejects_non_exact_versions(raw: str) -> None:
     data = _manifest_data()
     data["supported_stacks"][0]["versions"]["language"] = raw
@@ -884,7 +884,8 @@ def test_generated_block_renders_reference_stack_bindings_for_every_closed_port(
     for port in registered_ports():
         row = f"| Beta reference stack | 1.0.0 | python-uv-pytest | {port.value} | contract-reference:{port.value} | 1.0 | 1.0 |"
         assert row in reference_section
-    assert "conformance_kit:conformance-kit:agent_runtime:1.0:passed" in reference_section
+    assert "| conformance_kit:1.0:sha256:" in reference_section
+    assert ":passed |" in reference_section
 
 
 def test_generated_block_reserves_supported_tables_for_passing_proof_cells() -> None:
@@ -912,6 +913,7 @@ def test_generated_block_reserves_supported_tables_for_passing_proof_cells() -> 
     ("mutation", "message"),
     [
         ("missing_version", "must record an exact language version"),
+        ("floating_version", "is not an exact numeric version"),
         ("missing_support_window", "must record a support window"),
         ("unproven_proof_cell", "not a passing proof cell"),
     ],
@@ -922,6 +924,8 @@ def test_generator_fails_generation_when_supported_tuple_lacks_required_evidence
     stack = data["supported_stacks"][0]
     if mutation == "missing_version":
         stack["versions"]["language"] = None
+    elif mutation == "floating_version":
+        stack["versions"]["language"] = "latest"
     elif mutation == "missing_support_window":
         stack["support_window"] = None
     elif mutation == "unproven_proof_cell":
@@ -1045,7 +1049,7 @@ def test_not_supported_stack_rejects_a_proof_cell_from_another_stack() -> None:
         validate_manifest_data(data)
 
 
-def test_generated_block_reports_an_adaptor_manifest_mismatch_as_a_drift_problem() -> None:
+def test_generated_block_reports_an_adapter_manifest_mismatch_as_a_drift_problem() -> None:
     data = _manifest_data()
     data["reference_stack"]["bindings"][0]["adapter"] = "contract-reference:not_the_adapter"
     manifest = validate_manifest_data(data)

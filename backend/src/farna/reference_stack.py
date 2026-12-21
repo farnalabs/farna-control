@@ -1,10 +1,12 @@
 """Install and list the pinned Beta reference stack bindings.
 
 The reference stack recorded in the pinned version manifest is the named
-default set of bindings for every closed port. Installing it resolves each
-port's adapter capability manifest, verifies the manifest binding names that
-adapter, runs the conformance capability probe and requires a current passing
-conformance kit proof. Listing it prints every bound port with its adapter.
+default set of bindings for every closed port. Resolving its pinned installation
+loads each port's adapter capability manifest, verifies the manifest binding
+names that adapter and runs the full conformance kit against the adapter's
+contract-reference binding, requiring the executed kit result to pass and match
+the adapter manifest. Listing it prints every bound port with its adapter and
+the executed conformance proof digest.
 
 Run ``python -m farna.reference_stack`` to install the reference stack and list
 each bound port; the package smoke test uses that entry point.
@@ -17,12 +19,10 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from farna.core.capability_manifest import CapabilityManifest
-from farna.core.capability_manifest.conformance import (
-    contract_reference_manifest,
-    run_capability_probe,
-)
-from farna.port_contracts import Port, port_contract, registered_ports
+from farna.core.capability_manifest import CapabilityManifestError
+from farna.core.capability_manifest.conformance import contract_reference_manifest
+from farna.core.conformance_kit import contract_reference_adapter, run_conformance_kit
+from farna.port_contracts import Port, registered_ports
 from farna.version_manifest import (
     VersionManifest,
     VersionManifestError,
@@ -46,7 +46,7 @@ class ReferenceStackBoundPort:
     manifest_digest: str
     required_capabilities: tuple[str, ...]
     optional_capabilities: tuple[str, ...]
-    proof_references: tuple[str, ...]
+    conformance_proof: str
     claimable_as_supported: bool
 
 
@@ -59,14 +59,6 @@ class ReferenceStackInstallation:
     version: str
     stack_tuple: str
     bindings: tuple[ReferenceStackBoundPort, ...]
-
-
-def _proof_reference_labels(adapter_manifest: CapabilityManifest) -> tuple[str, ...]:
-    labels: list[str] = []
-    for proof in adapter_manifest.proof_references:
-        state = "passed" if proof.passed else "not_passed"
-        labels.append(f"{proof.kind}:{proof.reference}:{state}")
-    return tuple(labels)
 
 
 def install_reference_stack(manifest: VersionManifest | None = None) -> ReferenceStackInstallation:
@@ -83,16 +75,25 @@ def install_reference_stack(manifest: VersionManifest | None = None) -> Referenc
         if port.value in seen_ports:
             raise ReferenceStackError(f"reference stack binds port {port.value!r} more than once")
         seen_ports.add(port.value)
-        adapter_manifest = contract_reference_manifest(port)
+        try:
+            adapter_manifest = contract_reference_manifest(port)
+        except CapabilityManifestError as exc:
+            raise ReferenceStackError(f"reference stack port {port.value!r} adapter manifest failed: {exc}") from exc
         if adapter_manifest.adapter.identifier != declared.adapter:
             raise ReferenceStackError(
                 f"reference stack port {port.value!r} declares adapter {declared.adapter!r} but its adapter manifest is {adapter_manifest.adapter.identifier!r}",
             )
-        probe = run_capability_probe(adapter_manifest, sorted(port_contract(port).capabilities))
-        if not probe.claimable_as_supported:
-            raise ReferenceStackError(
-                f"reference stack adapter {declared.adapter!r} for port {port.value!r} has no current passing conformance kit proof",
-            )
+        try:
+            kit_result = run_conformance_kit(contract_reference_adapter(port))
+        except CapabilityManifestError as exc:
+            raise ReferenceStackError(f"reference stack port {port.value!r} conformance kit could not run: {exc}") from exc
+        if not kit_result.passed:
+            raise ReferenceStackError(f"reference stack adapter {declared.adapter!r} for port {port.value!r} did not pass the conformance kit")
+        if kit_result.adapter_digest != adapter_manifest.adapter.digest:
+            raise ReferenceStackError(f"conformance kit result adapter digest does not match the adapter manifest for port {port.value!r}")
+        if kit_result.manifest_digest != adapter_manifest.manifest_digest:
+            raise ReferenceStackError(f"conformance kit result manifest digest does not match the adapter manifest for port {port.value!r}")
+        conformance_proof = f"conformance_kit:{kit_result.kit_contract_version}:{kit_result.kit_result_digest}:passed"
         bound.append(
             ReferenceStackBoundPort(
                 port=port.value,
@@ -103,8 +104,8 @@ def install_reference_stack(manifest: VersionManifest | None = None) -> Referenc
                 manifest_digest=adapter_manifest.manifest_digest,
                 required_capabilities=tuple(sorted(adapter_manifest.required_capabilities)),
                 optional_capabilities=tuple(sorted(adapter_manifest.optional_capabilities)),
-                proof_references=_proof_reference_labels(adapter_manifest),
-                claimable_as_supported=probe.claimable_as_supported,
+                conformance_proof=conformance_proof,
+                claimable_as_supported=kit_result.passed,
             ),
         )
     missing = [port.value for port in registered_ports() if port.value not in {binding.port for binding in bound}]
