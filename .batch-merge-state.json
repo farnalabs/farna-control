@@ -1,11 +1,11 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "d74cc53dfa35b1c6838f41680e913be6d5ca810a",
-  "batch_head_sha": "1fbd7fe95102ca82da8164f739936baff6f74f05",
+  "batch_head_sha": "d6187c8717c01bf71a1ae30c81a27638010cb6a1",
   "batch_id": "1797840346-5f55c275",
   "branch": "batch/1797840346-5f55c275",
   "created_at": "2026-12-21T08:05:46Z",
-  "dispatched_at": "2026-12-21T08:06:05Z",
+  "dispatched_at": "2026-12-21T09:06:42Z",
   "excluded": [
     {
       "head_sha": "9dba2811d840b189daa99ea4f35077e4a6e5a5bf",
@@ -248,37 +248,6 @@
       "title": "fix(FAR-3483) [partial]: coalesce concurrent readiness evaluations with bounded single-flight"
     }
   ],
-  "failed_at": "2026-12-21T08:24:29Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 156634662105,
-      "name": "Validation: coverage + changed lines"
-    },
-    {
-      "conclusion": "failure",
-      "id": 156635639349,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 156634662105,
-        "name": "Validation: coverage + changed lines"
-      },
-      {
-        "conclusion": "failure",
-        "id": 156635639349,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 50756883350
-  },
   "included": [
     {
       "head_ref": "improve-arch-1797687204",
@@ -329,10 +298,12 @@
       "title": "test(FAR-3252) [partial]: close ssrf fail-closed and host-validation survivors"
     }
   ],
-  "phase": "failed_validation",
-  "previous_run_ids": [],
-  "run_id": 50756883350,
-  "updated_at": "2026-12-21T08:24:29Z",
-  "validation_conclusion": "failure",
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    50756883350
+  ],
+  "repair_commit": "d6187c8717c01bf71a1ae30c81a27638010cb6a1",
+  "run_id": 50766394634,
+  "updated_at": "2026-12-21T09:07:12Z",
   "version": 1
 }
