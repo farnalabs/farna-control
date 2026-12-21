@@ -266,7 +266,7 @@ async def pg_url() -> AsyncIterator[str]:
     Supplied two ways, in order of preference:
 
     * an externally-provisioned throwaway DB named by ``MINT_BUDGET_TEST_PG_URL``
-      (e.g. a testcontainers container the merge-queue/deploy integration leg
+      (e.g. a testcontainers container the composed-branch validation/deploy integration leg
       sets for this file), or
     * a testcontainers ``PostgresContainer`` spun up on demand (CI/DEV), so the
       row-lock guarantee is exercised by the pipeline itself rather than only by

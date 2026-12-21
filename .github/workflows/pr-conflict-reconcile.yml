@@ -12,7 +12,7 @@
 # (human-driven PRs) without auto-dispatching.
 #
 # Pattern: mirrors ci.yml notify-pr-failure job's webhook invocation for the Branch Fixer,
-# and merge-queue.yml's cron/gh/jq conventions.
+# and the merge pipeline's cron/gh/jq conventions.
 
 name: "Fix: PR Conflict Reconciler"
 
@@ -309,7 +309,7 @@ jobs:
               # had never been asked to reconcile it. So: name the PR in the
               # annotation AND leave a durable comment on that PR. FAR-1939 set the
               # "never SILENT on an undelivered dispatch" requirement, but its
-              # merge-queue.yml fallback emits only ::error:: + exit 1 (it posts no
+              # legacy queue fallback emits only ::error:: + exit 1 (it posts no
               # PR comment); the durable-comment + HTML-marker pattern is mirrored
               # from this workflow's own manual-delivery note in the "Surface
               # manual-delivery conflicts" step below. The retry ladder (cap, budget,

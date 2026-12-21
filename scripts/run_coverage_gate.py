@@ -1912,13 +1912,12 @@ def _unmeasured_sink_entries(
 ) -> list[dict[str, object]]:
     """Return ``kind="unmeasured"`` entries for production files the report never saw.
 
-    The merge train's coverage-culprit attribution
-    (``.github/scripts/merge_train_coverage_culprits.py``) intersects the
+    The batch merge pipeline's coverage-culprit attribution intersects the
     artifact's ``file``/``line`` entries against each admitted PR's added lines.
     A file the coverage report never measured at all produces no ``src_stats``
     entry and so emitted no ``line``/``branch`` entry, leaving the triage unable
     to name a culprit: it fell back to holding the whole batch and penalising
-    every admitted PR. Observed on merge-train run 49158647016, where
+    every admitted PR. Observed on a composed-branch validation run, where
     ``docs/examples/evidence-pack/generate_sample.py`` was charged 120
     unmeasured lines while the artifact reported ``{"uncovered": []}``. One
     entry per ADDED line of such a file gives the triage the shape it already
@@ -1957,7 +1956,7 @@ def _uncovered_locations(
     """Return uncovered ``(file, line, kind)`` entries for one language.
 
     ``file`` keeps the diff-cover spelling (repo-relative POSIX, which may carry
-    a leading ``backend/``); the merge-train matcher normalises that on both
+    a leading ``backend/``); the batch-merge matcher normalises that on both
     sides.  ``kind`` is ``"line"`` for a statement diff-cover reports as a
     violation line, ``"branch"`` for a partially-covered branch line read from
     the raw report, and ``"unmeasured"`` for every added line of a production
@@ -1988,7 +1987,7 @@ def _uncovered_locations(
 
 
 def _write_violations_report(path: Path, uncovered_by_language: dict[str, list[dict[str, object]]]) -> None:
-    """Write the compact uncovered-locations artifact for the merge-train triage.
+    """Write the compact uncovered-locations artifact for the batch-merge triage.
 
     Shape: ``{"uncovered": [{"file", "line", "kind"}], "languages": {lang: n}}``,
     where ``kind`` is ``"line"`` (a diff-cover violation line), ``"branch"`` (a

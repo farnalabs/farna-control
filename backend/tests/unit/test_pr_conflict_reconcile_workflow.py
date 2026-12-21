@@ -198,7 +198,7 @@ def test_dispatch_payload_includes_task_kind() -> None:
 
 # --- FAR-1949: an undelivered Branch Fixer dispatch must leave a durable,
 # --- PR-attributable signal on the PR. The "never SILENT" requirement is
-# --- FAR-1939, but its merge-queue.yml fallback only emits ::error:: + exit 1;
+# --- FAR-1939, but its legacy queue fallback only emitted ::error:: + exit 1;
 # --- the durable-comment + marker pattern mirrors this workflow's own
 # --- manual-delivery note ("Surface manual-delivery conflicts").
 
