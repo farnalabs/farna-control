@@ -449,13 +449,19 @@ def _when_put_user(user_id: str, email: str, scim_client: Any, request: Any, ctx
         ctx["updated_user"] = mock_user
 
 
+async def _deactivate_mock_user_on_delete(*_args: Any, **_kwargs: Any) -> bool:
+    _MOCK_USER.active = False
+    return True
+
+
 @when(parsers.parse("I DELETE /scim/v2/Users/{user_id}"))
 def _when_delete_user(user_id: str, scim_client: Any, request: Any, ctx: dict[str, Any]) -> None:
     """DELETE /scim/v2/Users/{user_id} to deprovision a SCIM user."""
     resolved = _resolve_id(user_id)
+    delete_user = AsyncMock(side_effect=_deactivate_mock_user_on_delete)
     with (
         patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
-        patch("farna.api.routes.scim.scim_delete_user_by_id", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_delete_user_by_id", new=delete_user),
         patch("farna.api.routes.scim.assert_not_last_admin", new_callable=AsyncMock),
         patch(
             "farna.api.routes.scim._resolve_scim_admin_caller",
@@ -466,9 +472,8 @@ def _when_delete_user(user_id: str, scim_client: Any, request: Any, ctx: dict[st
     ):
         headers = {"Authorization": f"Bearer {_SCIM_TOKEN}"}
         resp = scim_client.delete(f"/scim/v2/Users/{resolved}", headers=headers)
-        if resp.status_code == 204:
-            _MOCK_USER.active = False
         _store_response(request, ctx, resp)
+        ctx["_scim_delete_user_mock"] = delete_user
 
 
 @when(parsers.parse("I PATCH /scim/v2/Users/{user_id} with active=false"))
@@ -649,7 +654,13 @@ def _then_scim_user_has_id(request: Any) -> None:
 
 
 @then("the Modulo user is deactivated")
-def _then_modulo_user_deactivated(request: Any) -> None:
+def _then_modulo_user_deactivated(request: Any, ctx: dict[str, Any]) -> None:
+    delete_user = ctx.get("_scim_delete_user_mock")
+    assert delete_user is not None, "SCIM DELETE did not call scim_delete_user_by_id"
+    delete_user.assert_awaited_once()
+    args, kwargs = delete_user.await_args
+    assert args[1:] == (_ORG_ID, _USER_ID), f"SCIM DELETE called scim_delete_user_by_id with unexpected args {args!r}"
+    assert kwargs == {"caller_account_id": _USER_ID}, f"SCIM DELETE called scim_delete_user_by_id with unexpected kwargs {kwargs!r}"
     if not hasattr(request.node, "scim_users") or "user-001" not in request.node.scim_users:
         return
     user = request.node.scim_users.get("user-001")

@@ -119,7 +119,7 @@ _SKIP_MARKERS = frozenset({"skip", "skipif", "xfail"})
 _STATUS_2XX = re.compile(r"assert[^\n]*\b(?:200|201)\b")
 _STATUS_201 = re.compile(r"assert[^\n]*\b201\b")
 _OPERATOR = re.compile(r"\b(?:eq|ne|co|sw|ew|pr|and|or|not)\b", re.IGNORECASE)
-_FILTER_LITERAL = re.compile(r"filter=(?P<expression>[^'\"&]*)")
+_QUERY_FILTER_LITERAL = re.compile(r"[?&]filter=(?P<expression>[^&]*)")
 _ACTIVE_TRUE_ASSERTION = re.compile(r"(?<![\w.])user\.active\s+is\s+True\b")
 _HARD_DELETE_MARKER = re.compile(r"\bdelete\s+is\s+hard-delete\b|\bhard-delete\b", re.IGNORECASE)
 _SPC_FILTER_CLAIM = re.compile(
@@ -249,24 +249,80 @@ def test_declared_known_gaps_are_partial_rows() -> None:
     assert not missing_gaps, f"conformance matrix is missing required known gaps: {sorted(missing_gaps)}"
 
 
+def _companion_sections(text: str) -> dict[str, tuple[str, str]]:
+    heading = re.compile(r"^### ([a-z0-9-]+) \((implemented|partial|not_supported)\)$", flags=re.MULTILINE)
+    matches = list(heading.finditer(text))
+    sections: dict[str, tuple[str, str]] = {}
+    for match in matches:
+        start = match.end()
+        next_section = re.search(r"^#{2,3} ", text[start:], flags=re.MULTILINE)
+        end = start + next_section.start() if next_section else len(text)
+        sections[match.group(1)] = (match.group(2), text[start:end])
+    return sections
+
+
+def _expected_summary(rows: list[dict[str, Any]]) -> dict[str, tuple[int, int, int, int]]:
+    statuses = ("implemented", "partial", "not_supported")
+    counts: dict[str, list[int]] = {}
+    for row in rows:
+        bucket = counts.setdefault(row["standard"], [0, 0, 0, 0])
+        bucket[statuses.index(row["status"])] += 1
+        bucket[3] += 1
+    expected: dict[str, tuple[int, int, int, int]] = {standard: (bucket[0], bucket[1], bucket[2], bucket[3]) for standard, bucket in counts.items()}
+    expected["**Total**"] = (
+        sum(bucket[0] for bucket in counts.values()),
+        sum(bucket[1] for bucket in counts.values()),
+        sum(bucket[2] for bucket in counts.values()),
+        sum(bucket[3] for bucket in counts.values()),
+    )
+    return expected
+
+
+def _companion_summary(text: str) -> dict[str, tuple[int, int, int, int]]:
+    pattern = re.compile(
+        r"^\|\s*(?P<standard>\*\*Total\*\*|[A-Za-z0-9][A-Za-z0-9 .-]*?)\s*"
+        r"\|\s*(?P<implemented>\d+)\s*\|\s*(?P<partial>\d+)\s*\|"
+        r"\s*(?P<not_supported>\d+)\s*\|\s*(?P<total>\d+)\s*\|$",
+        flags=re.MULTILINE,
+    )
+    parsed: dict[str, tuple[int, int, int, int]] = {}
+    for match in pattern.finditer(text):
+        parsed[match.group("standard")] = (
+            int(match.group("implemented")),
+            int(match.group("partial")),
+            int(match.group("not_supported")),
+            int(match.group("total")),
+        )
+    return parsed
+
+
 def test_companion_markdown_matches_matrix() -> None:
     data = _load_matrix()
     rows = _matrix_rows(data)
     assert COMPANION_PATH.is_file(), f"missing SCIM conformance companion at {COMPANION_PATH}"
     text = COMPANION_PATH.read_text(encoding="utf-8")
 
-    headings = set(re.findall(r"^### ([a-z0-9-]+) \((implemented|partial|not_supported)\)$", text, flags=re.MULTILINE))
-    expected = {(row["id"], row["status"]) for row in rows}
-    assert headings == expected, f"companion Markdown headings out of sync with the matrix: missing={sorted(expected - headings)}, unexpected={sorted(headings - expected)}"
+    sections = _companion_sections(text)
+    expected_headings = {row["id"]: row["status"] for row in rows}
+    actual_headings = {row_id: status for row_id, (status, _body) in sections.items()}
+    assert actual_headings == expected_headings, f"companion Markdown headings out of sync with the matrix: actual={sorted(actual_headings)}, expected={sorted(expected_headings)}"
     for row in rows:
-        for ref in row["tests"]:
-            assert f"`{ref}`" in text, f"companion Markdown is missing cited test {ref!r}"
+        _status, body = sections[row["id"]]
+        for field in ("section", "requirement", "note"):
+            expected_line = f"- **{field.capitalize()}:** {row[field]}"
+            assert expected_line in body, f"companion Markdown row {row['id']!r} is missing {expected_line!r}"
+        if row["tests"]:
+            for ref in row["tests"]:
+                assert f"`{ref}`" in body, f"companion Markdown row {row['id']!r} is missing cited test {ref!r}"
+        else:
+            assert "- **Proving tests:** none" in body, f"companion Markdown row {row['id']!r} should declare no proving tests"
     for non_goal in data["non_goals"]:
         marker = f"`{non_goal['id']}` (`{non_goal['row']}`)"
         assert marker in text, f"companion Markdown is missing non-goal {marker!r}"
     for gap in data["known_gaps"]:
         marker = f"`{gap['id']}` (`{gap['row']}`)"
         assert marker in text, f"companion Markdown is missing known gap {marker!r}"
+    assert _companion_summary(text) == _expected_summary(rows), "companion summary-by-standard counts are out of sync with the matrix"
 
 
 # ── Static test-reference resolution (path::test / path::Class::test) ─
@@ -416,17 +472,75 @@ def _rule_group_invalid_member_accepted(sources: Mapping[str, str]) -> list[str]
     return findings
 
 
+def _call_name(call: ast.Call) -> str | None:
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    return None
+
+
+def _filter_literals(test_node: ast.AST) -> list[str]:
+    expressions: list[str] = []
+
+    def _visit(current: ast.AST) -> None:
+        if isinstance(current, ast.JoinedStr):
+            return
+        if isinstance(current, ast.Constant) and isinstance(current.value, str):
+            for match in _QUERY_FILTER_LITERAL.finditer(current.value):
+                expressions.append(match.group("expression"))
+        if isinstance(current, ast.Call):
+            for keyword in current.keywords:
+                if keyword.arg != "params" or not isinstance(keyword.value, ast.Dict):
+                    continue
+                for key, value in zip(keyword.value.keys, keyword.value.values, strict=True):
+                    if isinstance(key, ast.Constant) and key.value == "filter" and isinstance(value, ast.Constant) and isinstance(value.value, str):
+                        expressions.append(value.value)
+        for child in ast.iter_child_nodes(current):
+            _visit(child)
+
+    _visit(test_node)
+    return list(dict.fromkeys(expressions))
+
+
 def _rule_bare_token_filter(sources: Mapping[str, str]) -> list[str]:
     findings: list[str] = []
     for path, source in sorted(sources.items()):
-        for name, segment, lineno in _test_function_segments(source):
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if not (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")):
+                continue
+            segment = ast.get_source_segment(source, node) or ""
             if not _STATUS_2XX.search(segment):
                 continue
-            for match in _FILTER_LITERAL.finditer(segment):
-                expression = urllib.parse.unquote_plus(match.group("expression"))
-                if not _OPERATOR.search(expression):
-                    findings.append(f"{path}:{lineno}: {name} expects 2xx for a bare-token filter {expression.strip()!r} with no SCIM operator grammar")
+            for raw_expression in _filter_literals(node):
+                expression = urllib.parse.unquote_plus(raw_expression)
+                if not expression.strip() or _OPERATOR.search(expression):
+                    continue
+                findings.append(f"{path}:{node.lineno}: {node.name} expects 2xx for a bare-token filter {expression.strip()!r} with no SCIM operator grammar")
     return findings
+
+
+def _is_filter_rejection_context(expr: ast.expr) -> bool:
+    if not isinstance(expr, ast.Call) or _call_name(expr) not in {"raises", "assertRaises"}:
+        return False
+    candidates = [*expr.args, *(keyword.value for keyword in expr.keywords)]
+    return any((isinstance(candidate, ast.Name) and candidate.id == "ScimFilterError") or (isinstance(candidate, ast.Attribute) and candidate.attr == "ScimFilterError") for candidate in candidates)
+
+
+def _corpus_proves_filter_grammar_and_rejection(sources: Mapping[str, str]) -> bool:
+    grammar_call_seen = False
+    rejection_proof_seen = False
+    for source in sources.values():
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _call_name(node) == "parse_user_filter":
+                grammar_call_seen = True
+            if isinstance(node, ast.With) and any(_is_filter_rejection_context(item.context_expr) for item in node.items):
+                proof_in_body = any(isinstance(child, ast.Call) and _call_name(child) == "parse_user_filter" for statement in node.body for child in ast.walk(statement))
+                if proof_in_body:
+                    rejection_proof_seen = True
+    return grammar_call_seen and rejection_proof_seen
 
 
 def _rule_spc_filter_claim_without_grammar(sources: Mapping[str, str]) -> list[str]:
@@ -437,8 +551,7 @@ def _rule_spc_filter_claim_without_grammar(sources: Mapping[str, str]) -> list[s
                 claims.append((path, lineno))
     if not claims:
         return []
-    corpus = "\n".join(sources.values())
-    if "parse_user_filter" in corpus and "ScimFilterError" in corpus:
+    if _corpus_proves_filter_grammar_and_rejection(sources):
         return []
     return [f"{path}:{lineno}: ServiceProviderConfig advertises filter support without a filter-grammar and rejection proof in the SCIM test corpus" for path, lineno in claims]
 
@@ -494,3 +607,28 @@ def test_scanner_finds_no_known_defects_in_the_current_scim_tests() -> None:
     for rule in _SCANNER_RULES:
         findings.extend(rule.run(sources))
     assert not findings, "documented SCIM known-defect marker returned:\n" + "\n".join(findings)
+
+
+def test_bare_token_filter_rule_scans_params_literals_and_skips_interpolated_filters() -> None:
+    params_literal = "def test_filter_by_params_literal():\n    resp = client.get('/scim/v2/Users', params={'filter': 'alice@example.com'})\n    assert resp.status_code == 200\n"
+    assert _rule_bare_token_filter({"backend/tests/unit/scim/test_synthetic.py": params_literal})
+    params_with_operator = "def test_filter_by_params_operator():\n    resp = client.get('/scim/v2/Users', params={'filter': 'userName eq \"alice\"'})\n    assert resp.status_code == 200\n"
+    assert _rule_bare_token_filter({"backend/tests/unit/scim/test_synthetic.py": params_with_operator}) == []
+    interpolated_url = "def test_filter_fstring_url():\n    expression = 'userName eq \"alice\"'\n    resp = client.get(f'/scim/v2/Users?filter={expression}')\n    assert resp.status_code == 200\n"
+    assert _rule_bare_token_filter({"backend/tests/unit/scim/test_synthetic.py": interpolated_url}) == []
+    interpolated_params = "def test_filter_fstring_params():\n    expression = 'userName eq \"alice\"'\n    resp = client.get('/scim/v2/Users', params={'filter': f'userName eq \"{expression}\"'})\n    assert resp.status_code == 200\n"
+    assert _rule_bare_token_filter({"backend/tests/unit/scim/test_synthetic.py": interpolated_params}) == []
+
+
+def test_spc_filter_claim_requires_real_grammar_and_rejection_proof() -> None:
+    claim = 'def test_service_provider_config_claims_filter_support():\n    assert data["filter"] == {"supported": True, "maxResults": 100}\n'
+    substring_only = claim + 'def test_mentions_names_only():\n    """parse_user_filter ScimFilterError"""\n'
+    assert _rule_spc_filter_claim_without_grammar({"backend/tests/unit/scim/test_synthetic.py": substring_only})
+    call_without_rejection = claim + "def test_calls_parser():\n    parse_user_filter(filter_text)\n"
+    assert _rule_spc_filter_claim_without_grammar({"backend/tests/unit/scim/test_synthetic.py": call_without_rejection})
+    proof = "def test_filter_rejects_bad_grammar():\n    with pytest.raises(ScimFilterError):\n        parse_user_filter(filter_text)\n"
+    sources = {
+        "backend/tests/unit/scim/test_discovery.py": claim,
+        "backend/tests/unit/scim/test_filter.py": proof,
+    }
+    assert _rule_spc_filter_claim_without_grammar(sources) == []
