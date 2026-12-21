@@ -373,7 +373,7 @@
       "title": "feat(FAR-3028): boot timing instrumentation, cold-install and failover measurements, Beta targets"
     }
   ],
-  "phase": "awaiting_validation",
+  "phase": "validated",
   "previous_run_ids": [
     50894561130
   ],
@@ -400,7 +400,10 @@
   ],
   "repair_commit": "9f73fe5fcd7d639c58097a17657d184669c9c250",
   "run_id": 50900630868,
-  "updated_at": "2026-12-21T21:14:54Z",
+  "updated_at": "2026-12-21T21:39:30Z",
+  "validated_at": "2026-12-21T21:39:30Z",
+  "validated_run_id": 50900630868,
+  "validation_conclusion": "success",
   "validation_pr_number": 4587,
   "version": 1
 }
