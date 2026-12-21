@@ -1,5 +1,288 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-21T06:54:14Z",
+  "attempt": 0,
+  "base_sha": "d74cc53dfa35b1c6838f41680e913be6d5ca810a",
+  "batch_head_sha": null,
+  "batch_id": "1797836206-6b70f5a9",
+  "branch": "batch/1797836206-6b70f5a9",
+  "created_at": "2026-12-21T06:56:47Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "9dba2811d840b189daa99ea4f35077e4a6e5a5bf",
+      "number": 4507,
+      "reason": "base is not main",
+      "title": "feat(FAR-3228): SCIM lifecycle truth and pagination"
+    },
+    {
+      "head_sha": "9d8ed4dd022d20bbc5956a7de7b2bc3b58bd7cba",
+      "number": 4516,
+      "reason": "base is not main",
+      "title": "feat(FAR-3230): strict SCIM group member resolution"
+    },
+    {
+      "head_sha": "a9f18a4b5c271baecd5f03bec1c7766ab924502c",
+      "number": 4545,
+      "reason": "base is not main",
+      "title": "test(FAR-3238): SCIM conformance matrix, defect re-pin and guard"
+    },
+    {
+      "head_sha": "82abc85e455de736d4cbfc98197856e95a7a4ff2",
+      "number": 4547,
+      "reason": "not approved",
+      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
+    },
+    {
+      "head_sha": "c643756d9ee8173d804eb0b9f31930a0b55a31b0",
+      "number": 4484,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3183): cover public_url_is_configured and re-measure key_bridge"
+    },
+    {
+      "head_sha": "69e7b8b4dbe48fb8b328c17cd039a109eaa2b108",
+      "number": 4485,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3184): guard the eslint suppression baseline against unattributed rises"
+    },
+    {
+      "head_sha": "3bee8e25ab81404f218b98c4ec0db3be50878b65",
+      "number": 4486,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3140): failure-injection rehearsal with observed recovery timings and RTO/RPO"
+    },
+    {
+      "head_sha": "b51eab5b871bb8382a08c1acc271eda1ab5aee61",
+      "number": 4488,
+      "reason": "batch size limit reached",
+      "title": "chore(deps): update javascript dependencies"
+    },
+    {
+      "head_sha": "92c0c3525d673efaa06b93bf649142fd8249fb1e",
+      "number": 4489,
+      "reason": "batch size limit reached",
+      "title": "chore(deps): update dependency fast-check to v5"
+    },
+    {
+      "head_sha": "59b951456c2ac295718bea515e1e0284617cbe2e",
+      "number": 4492,
+      "reason": "batch size limit reached",
+      "title": "fix(e2e): update onboarding spec to the run checks endpoint and test id"
+    },
+    {
+      "head_sha": "8a0d8f6de0873ce912c318652ca6da33738db6d1",
+      "number": 4499,
+      "reason": "batch size limit reached",
+      "title": "chore(deps): update dependency rollup to v5"
+    },
+    {
+      "head_sha": "47f5e9b6fe46942aec176a44cc4b4be515b804a8",
+      "number": 4501,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
+    },
+    {
+      "head_sha": "a9cce7a33d9ddc832ec93599c8b3bb8fa6543fab",
+      "number": 4502,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-3487): recover legacy checkpointer ownership"
+    },
+    {
+      "head_sha": "47ea28df44081b7fd408c344ef472e5e83fcfafd",
+      "number": 4505,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3362): enforce no relay or phone-home and offline single-org operation"
+    },
+    {
+      "head_sha": "82ed2af4b28c7f9d0177cfe441736df03f956001",
+      "number": 4506,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3354): label hooks and projected rules as detection-only reported data"
+    },
+    {
+      "head_sha": "2d2d2af3d389e90dd00a8b7923886c29f9f5a907",
+      "number": 4508,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3488): group Features page by safety category"
+    },
+    {
+      "head_sha": "13aeccda81ab15ef1b4ad4e7c7d55f2d2ccc834a",
+      "number": 4509,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3410): preserve provenance classes through run surfaces"
+    },
+    {
+      "head_sha": "d1aa969791161788426a6244ba6aee33eb653aa0",
+      "number": 4510,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3237): SCIM front-door e2e and port-preserving /scim redirect"
+    },
+    {
+      "head_sha": "2c30f77956df82417ed16955f90220b3ec9d16a4",
+      "number": 4513,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3028): boot timing instrumentation, cold-install and failover measurements, Beta targets"
+    },
+    {
+      "head_sha": "3bc3ebd0b5fe72369271c5b7cbcbf8fdc51baa4a",
+      "number": 4514,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3338): run two system worker replicas with a cron reconcile guard"
+    },
+    {
+      "head_sha": "37eeb342dee809d7c267c4119308ea8c4e691756",
+      "number": 4518,
+      "reason": "batch size limit reached",
+      "title": "refactor(FAR-3293) [partial]: extract graph payload builders from PipelineEditorView"
+    },
+    {
+      "head_sha": "f3faf05f4b63a91f7175c15f6d9375b1ce71a486",
+      "number": 4519,
+      "reason": "batch size limit reached",
+      "title": "fix: repair runtime_provider f-string syntax error breaking bundle smoke"
+    },
+    {
+      "head_sha": "8af35fbb8813ad1ef0729ab673cbaa0fe2a45bee",
+      "number": 4520,
+      "reason": "batch size limit reached",
+      "title": "feat: FAR-239 - configure/connectors"
+    },
+    {
+      "head_sha": "90937086bfe19b302df3fb74d733957a45a8e913",
+      "number": 4523,
+      "reason": "batch size limit reached",
+      "title": "improve: bind product-map behaviours and add SAML unsigned rejection proof"
+    },
+    {
+      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
+      "number": 4532,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
+    },
+    {
+      "head_sha": "277229e7c7ad75ca3b8e3bb3c8116300418cdd89",
+      "number": 4533,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3495): add Show Deactivated filter to admin users"
+    },
+    {
+      "head_sha": "c84cc89ea3d4dce32ae6e78d5e5073660167b325",
+      "number": 4535,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3497): add model backend pipeline counts and row action menu"
+    },
+    {
+      "head_sha": "e03a6fa036cb6f0f97c63129a0d557c6c0b35b54",
+      "number": 4537,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-3499): expand email settings page to full width"
+    },
+    {
+      "head_sha": "16257f0f9b99616579ea168aafbe52600c34eb42",
+      "number": 4538,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-3500): apply shared checkbox spacing to update-check toggle"
+    },
+    {
+      "head_sha": "0a3bb526549b99a442ae2c97c7f5356014e9236d",
+      "number": 4539,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-3502): count staging-E2E failures as failed deploy attempts"
+    },
+    {
+      "head_sha": "e2b4f9a87734eae545c4aac3c514f9dad273d462",
+      "number": 4541,
+      "reason": "batch size limit reached",
+      "title": "fix: accept time-capped mergeability backoff in architecture test"
+    },
+    {
+      "head_sha": "e9e529f06e8ea1ad0091600abb69461722054b49",
+      "number": 4542,
+      "reason": "batch size limit reached",
+      "title": "docs(FAR-3506): describe the dispatcher_reconcile first-boot readiness grace accurately"
+    },
+    {
+      "head_sha": "651cd8dd85f6081671bee0b9680d870f9a3fc4d5",
+      "number": 4546,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3340): measure capacity with one and two backend replicas"
+    },
+    {
+      "head_sha": "cdc2a0ae33214d3f73a4f932d82f53e92c46e39b",
+      "number": 4548,
+      "reason": "batch size limit reached",
+      "title": "chore(deps): lock file maintenance"
+    },
+    {
+      "head_sha": "99b7b53d36582ed25dec32863e43bf8a27a30a80",
+      "number": 4549,
+      "reason": "batch size limit reached",
+      "title": "chore(deps): lock file maintenance"
+    },
+    {
+      "head_sha": "4d2c5ddd4dc78377dbe03bbe653ef9ac7d900fb6",
+      "number": 4550,
+      "reason": "batch size limit reached",
+      "title": "fix(e2e): use onboarding check test id"
+    },
+    {
+      "head_sha": "edaa7fe0e532727cbf80ce05658ba00ef12a02b1",
+      "number": 4551,
+      "reason": "batch size limit reached",
+      "title": "chore(deps): update debian docker digest to db311a2"
+    }
+  ],
+  "included": [],
+  "phase": "composing",
+  "run_id": null,
+  "selected": [
+    {
+      "head_ref": "improve-arch-1797687204",
+      "head_sha": "6b460562130354ddafd33ffdb52dbc9eccc5a5d6",
+      "number": 4475,
+      "title": "improve: enforce MCP model-backend unique-name guard and close product-map gap"
+    },
+    {
+      "head_ref": "deliver/far-3227-attributes",
+      "head_sha": "fec52f87584c12bf3c62f9dc39780ee475b34a2e",
+      "number": 4477,
+      "title": "feat(FAR-3227): persist SCIM User attributes, groups and enterprise extension"
+    },
+    {
+      "head_ref": "fix/FAR-3302-consolidate-sandbox-capacity-error",
+      "head_sha": "1da60c6b4c4a885506437525979cac7ac49e7d0f",
+      "number": 4478,
+      "title": "fix(FAR-3302): consolidate duplicate SandboxCapacityExceededError classes"
+    },
+    {
+      "head_ref": "frontend-replicas-3337",
+      "head_sha": "cdb5f8d7fbd6a03377578a2df11a5bf626eaa2c9",
+      "number": 4479,
+      "title": "fix(FAR-3337): two frontend replicas, rolling strategy, and chunk-load recovery with one-release asset retention"
+    },
+    {
+      "head_ref": "kind-coexist-3150",
+      "head_sha": "31b587c0d0255453cb4c6ac8da32618d7d79f804",
+      "number": 4480,
+      "title": "test(FAR-3150): kind coexistence rehearsal proving two releases on one database in Kubernetes"
+    },
+    {
+      "head_ref": "slop/FAR-3175-coverage-spec",
+      "head_sha": "e9b4d145becd26dd36a3e2705e13ca3a1ef919ae",
+      "number": 4481,
+      "title": "test(FAR-3175) [partial]: type PipelineEditorViewCoverage.spec.ts"
+    },
+    {
+      "head_ref": "slop/FAR-3196-jwt-survivors",
+      "head_sha": "c78045f9aebc8faf801c0e898f661cb14fd2a3f5",
+      "number": 4482,
+      "title": "test(FAR-3196): close jwt mutation survivors and raise the floor"
+    },
+    {
+      "head_ref": "slop/FAR-3252-ssrf-survivors",
+      "head_sha": "061c6598df8f017d87802d94a081789eaab3e7c6",
+      "number": 4483,
+      "title": "test(FAR-3252) [partial]: close ssrf fail-closed and host-validation survivors"
+    }
+  ],
+  "updated_at": "2026-12-21T06:56:47Z",
   "version": 1
 }
