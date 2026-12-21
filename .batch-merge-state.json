@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "1972e6b78a078dfa3d9b7e345c2876cd9dea60cb",
-  "batch_head_sha": "1972e6b78a078dfa3d9b7e345c2876cd9dea60cb",
+  "batch_head_sha": "be28b6705148d50382557c8739899d14edddfd47",
   "batch_id": "1797894688-588a895a",
   "branch": "batch/1797894688-588a895a",
-  "checkpointed_at": "2026-12-21T23:11:47Z",
+  "checkpointed_at": "2026-12-21T23:11:50Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-21T23:11:50Z",
+      "head_sha": "be28b6705148d50382557c8739899d14edddfd47",
+      "included_count": 1,
+      "pending_count": 7,
+      "pr_number": 4538
+    }
+  ],
   "created_at": "2026-12-21T23:11:28Z",
   "dispatched_at": null,
   "excluded": [
@@ -197,12 +205,7 @@
       "title": "test(FAR-3252): raise ssrf mutation floor on the weekly measurement"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3500-update-checkbox",
       "head_sha": "16257f0f9b99616579ea168aafbe52600c34eb42",
@@ -213,7 +216,13 @@
       ],
       "number": 4538,
       "title": "fix(FAR-3500): apply shared checkbox spacing to update-check toggle"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3502-deploy-health-count",
       "head_sha": "0a3bb526549b99a442ae2c97c7f5356014e9236d",
@@ -295,6 +304,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-21T23:11:47Z",
+  "updated_at": "2026-12-21T23:11:50Z",
   "version": 1
 }
