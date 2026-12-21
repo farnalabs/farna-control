@@ -255,6 +255,37 @@
       "title": "fix(FAR-3508): bound health Redis probes with per-check deadlines and share one health Redis client"
     }
   ],
+  "failed_at": "2026-12-21T19:05:10Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 157035387314,
+      "name": "Validation: sonarcloud"
+    },
+    {
+      "conclusion": "failure",
+      "id": 157035881766,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 4,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 157035387314,
+        "name": "Validation: sonarcloud"
+      },
+      {
+        "conclusion": "failure",
+        "id": 157035881766,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 50871941222
+  },
   "included": [
     {
       "head_ref": "slop/FAR-3183-key-bridge-test",
@@ -344,7 +375,7 @@
       "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
     }
   ],
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     50853697672,
     50858020512,
@@ -409,7 +440,8 @@
   ],
   "repair_commit": "b422cd5947b72c2347e5e131bc3e81e82948f108",
   "run_id": 50871941222,
-  "updated_at": "2026-12-21T18:41:58Z",
+  "updated_at": "2026-12-21T19:05:10Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4574,
   "version": 1
 }
