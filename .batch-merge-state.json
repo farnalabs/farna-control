@@ -4,7 +4,7 @@
   "batch_head_sha": "b172b153e8801b01cb2e6de82efad30a8114a67b",
   "batch_id": "1797872425-cee6ae03",
   "branch": "batch/1797872425-cee6ae03",
-  "continuation_run_id": "f3b11d25-28a7-438d-949c-2fe5bd302106",
+  "continuation_run_id": "9081d4df-6921-452b-bacd-20a5cf71aa31",
   "created_at": "2026-12-21T17:00:25Z",
   "dispatched_at": "2026-12-21T18:41:24Z",
   "excluded": [
@@ -491,7 +491,7 @@
     }
   },
   "run_id": 50871941222,
-  "updated_at": "2026-12-21T19:12:37Z",
+  "updated_at": "2026-12-21T19:12:39Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4574,
   "version": 1
