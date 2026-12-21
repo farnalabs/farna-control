@@ -201,6 +201,37 @@
       "title": "fix(FAR-3483) [partial]: coalesce concurrent readiness evaluations with bounded single-flight"
     }
   ],
+  "failed_at": "2026-12-21T12:37:03Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 156776473173,
+      "name": "Validation: sonarcloud"
+    },
+    {
+      "conclusion": "failure",
+      "id": 156778293099,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 156776473173,
+        "name": "Validation: sonarcloud"
+      },
+      {
+        "conclusion": "failure",
+        "id": 156778293099,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 50798387914
+  },
   "included": [
     {
       "head_ref": "slop/FAR-3183-key-bridge-test",
@@ -251,7 +282,7 @@
       "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
     }
   ],
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     50793324815
   ],
@@ -278,7 +309,8 @@
   ],
   "repair_commit": "d02f2e5e0f687fa9b7548fb64d02231fce451291",
   "run_id": 50798387914,
-  "updated_at": "2026-12-21T12:15:46Z",
+  "updated_at": "2026-12-21T12:37:03Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4559,
   "version": 1
 }
