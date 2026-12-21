@@ -1,11 +1,11 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "b9f249cff4f5c65048e64d733995b2fe7bd2b4b9",
-  "batch_head_sha": null,
+  "batch_head_sha": "d47fb4f0e5e6010b09952e68dc5f8e4dcedb1488",
   "batch_id": "1797862054-e8f176c3",
   "branch": "batch/1797862054-e8f176c3",
   "created_at": "2026-12-21T14:07:34Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-21T14:27:10Z",
   "excluded": [
     {
       "head_sha": "9d8ed4dd022d20bbc5956a7de7b2bc3b58bd7cba",
@@ -210,12 +210,19 @@
       "number": 4563,
       "reason": "batch size limit reached",
       "title": "improve: bind library collections product-map behaviours"
+    },
+    {
+      "agent_returncode": 124,
+      "agent_stderr": "agent timed out after 900s",
+      "agent_stdout": "",
+      "agent_timed_out": true,
+      "head_sha": "92c0c3525d673efaa06b93bf649142fd8249fb1e",
+      "number": 4489,
+      "reason": "merge conflict unresolved",
+      "title": "chore(deps): update dependency fast-check to v5"
     }
   ],
-  "included": [],
-  "phase": "composing",
-  "run_id": null,
-  "selected": [
+  "included": [
     {
       "head_ref": "slop/FAR-3183-key-bridge-test",
       "head_sha": "c643756d9ee8173d804eb0b9f31930a0b55a31b0",
@@ -263,15 +270,6 @@
       "title": "chore(deps): update javascript dependencies"
     },
     {
-      "head_ref": "renovate/fast-check-5.x",
-      "head_sha": "92c0c3525d673efaa06b93bf649142fd8249fb1e",
-      "labels": [
-        "area: frontend"
-      ],
-      "number": 4489,
-      "title": "chore(deps): update dependency fast-check to v5"
-    },
-    {
       "head_ref": "fix/deploy-1797738893",
       "head_sha": "59b951456c2ac295718bea515e1e0284617cbe2e",
       "labels": [
@@ -304,6 +302,10 @@
       "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
     }
   ],
-  "updated_at": "2026-12-21T14:07:34Z",
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 50822157361,
+  "updated_at": "2026-12-21T14:27:40Z",
+  "validation_pr_number": 4564,
   "version": 1
 }
