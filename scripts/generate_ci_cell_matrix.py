@@ -106,7 +106,12 @@ def _render_cell_executions(executions: Sequence[CellExecutionRecord]) -> list[s
     base = next((record for record in executions if record.cell_class == "base"), None)
     rows = []
     for record in executions:
-        unchanged = "baseline" if record.cell_class == "base" else ("yes (identical to " + base.cell_id + ")" if base is not None and record.pipeline_definition_digest == base.pipeline_definition_digest else "no")
+        if record.cell_class == "base":
+            unchanged = "baseline"
+        elif base is not None and record.pipeline_definition_digest == base.pipeline_definition_digest:
+            unchanged = "yes (identical to " + base.cell_id + ")"
+        else:
+            unchanged = "no"
         rows.append(
             [
                 _cell(record.cell_id, "-"),
