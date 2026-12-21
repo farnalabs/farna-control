@@ -20,8 +20,7 @@ repos:
       # collides, and pushes from any branch based on the stale tree abort. This
       # gate fires on EITHER file and fails closed. `--frozen` on the hook's own
       # `uv run` wrapper means the checker can never mutate the lock it checks.
-      # CI mirrors it as the always-on "UV lockfile freshness" job (ci.yml) and
-      # as a batch gate in merge-queue.yml.
+      # CI mirrors it as the always-on "UV lockfile freshness" job (ci.yml).
       - id: check-uv-lock
         name: check uv lockfile freshness
         entry: uv run --project backend --no-sync --frozen python scripts/run_check_uv_lock.py

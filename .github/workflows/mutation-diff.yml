@@ -137,8 +137,8 @@ jobs:
           # [tool.mutmut] only_mutate, so no mutant was measured. That is not a
           # pass and must not be read as one, but it is also not a failure: a
           # docs-only or out-of-surface PR must never go red. The job must still
-          # conclude `success`, because the merge queue's checks_pass treats ONLY
-          # `success` as passing (dogfood/pipeline-scripts/merge-queue.py), so a
+          # conclude `success`, because the merge pipeline's checks_pass treats ONLY
+          # `success` as passing, so a
           # skipped/neutral conclusion would block every out-of-surface PR -
           # worse than the ambiguity being fixed. The script has already emitted
           # a ::warning:: annotation and written a report whose disposition is
