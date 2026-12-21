@@ -92,6 +92,19 @@ describe('RunBindingSnapshot', () => {
     expect(config.text()).toContain('"name": "Snap Backend"')
   })
 
+  it('renders served model identities when the snapshot records them', () => {
+    const servedSnapshot: BindingSnapshot = {
+      ...snapshot,
+      slots: snapshot.slots.map(slot =>
+        slot.slot === 'model_endpoint' ? { ...slot, model_served_identities: ['served-model'] } : slot,
+      ),
+    }
+    const wrapper = mount(RunBindingSnapshot, { props: { snapshot: servedSnapshot } })
+
+    const rows = wrapper.findAll('[data-testid="run-binding-snapshot-slot"]')
+    expect(rows[1].find('[data-testid="run-binding-snapshot-model-served"]').text()).toContain('served-model')
+  })
+
   it('omits optional rows the snapshot does not carry', () => {
     const wrapper = mountSnapshot()
 
