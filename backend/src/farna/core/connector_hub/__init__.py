@@ -958,6 +958,105 @@ class _TracedConnector(ConnectorBase):
             ),
         )
 
+    async def resolve(self, issue_ref: str) -> dict[str, Any]:
+        """Traced + ACL-gated tracker issue resolution."""
+        inner = cast("Any", self._inner)
+        return cast(
+            "dict[str, Any]",
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.resolve",
+                "resolve",
+                inner.resolve,
+                issue_ref,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["resolve"],
+            ),
+        )
+
+    async def get_ticket(self, ticket_id: str) -> Any:
+        """Traced + ACL-gated tracker ticket read."""
+        inner = cast("Any", self._inner)
+        return await self._run_with_tracing(
+            f"connector.{self._inner.connector_type}.get_ticket",
+            "get_ticket",
+            inner.get_ticket,
+            ticket_id,
+            acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["get_ticket"],
+        )
+
+    async def list_tickets(self, filter: Any = None) -> list[Any]:
+        """Traced + ACL-gated tracker ticket listing."""
+        inner = cast("Any", self._inner)
+        return cast(
+            "list[Any]",
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.list_tickets",
+                "list_tickets",
+                inner.list_tickets,
+                filter,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["list_tickets"],
+            ),
+        )
+
+    async def update_status(self, issue_ref: str, status: str) -> dict[str, Any]:
+        """Traced + ACL-gated tracker status update."""
+        inner = cast("Any", self._inner)
+        return cast(
+            "dict[str, Any]",
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.update_status",
+                "update_status",
+                inner.update_status,
+                issue_ref,
+                status,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["update_status"],
+            ),
+        )
+
+    async def comment(self, issue_ref: str, body: str) -> dict[str, Any]:
+        """Traced + ACL-gated tracker comment write."""
+        inner = cast("Any", self._inner)
+        return cast(
+            "dict[str, Any]",
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.comment",
+                "comment",
+                inner.comment,
+                issue_ref,
+                body,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["comment"],
+            ),
+        )
+
+    async def create_branch(self, owner_repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
+        """Traced + ACL-gated source-host branch creation."""
+        inner = cast("Any", self._inner)
+        return cast(
+            "dict[str, Any]",
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.create_branch",
+                "create_branch",
+                inner.create_branch,
+                owner_repo,
+                branch,
+                from_ref=from_ref,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["create_branch"],
+            ),
+        )
+
+    async def get_repository(self, owner_repo: str) -> dict[str, Any]:
+        """Traced + ACL-gated source-host repository read."""
+        inner = cast("Any", self._inner)
+        return cast(
+            "dict[str, Any]",
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.get_repository",
+                "get_repository",
+                inner.get_repository,
+                owner_repo,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["get_repository"],
+            ),
+        )
+
     async def compensate(
         self,
         operation: CompensationOperation,

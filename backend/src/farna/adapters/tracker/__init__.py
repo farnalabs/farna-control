@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, cast
 
+from farna.connectors.base import ConnectorACL
 from farna.core.capability_manifest import CapabilityManifest
 from farna.port_contracts import Port
 from farna.ports import CapabilityProbeResult
@@ -63,8 +64,16 @@ class TrackerAdapter:
         required_capabilities: Iterable[str] | None = None,
         optional_capabilities: Iterable[str] | None = None,
         degraded_modes: Sequence[Mapping[str, Any]] | None = None,
+        allowed_operations: object = None,
+        visibility: str = "org",
+        connector_type_id: str | None = None,
     ) -> None:
         self._connector = connector
+        self._acl = ConnectorACL(
+            visibility=visibility,
+            allowed_operations=allowed_operations,
+            connector_type_id=connector_type_id or adapter_identity,
+        )
         self._adapter_identity = adapter_identity
         self._contract_version = contract_version
         self._adapter_version = adapter_version
@@ -111,6 +120,7 @@ class TrackerAdapter:
             self._connector,
             manifest.supported_capabilities,
             contract_version=self._contract_version,
+            acl=self._acl,
         )
 
     async def read_ticket(self, issue_ref: str) -> dict[str, Any]:
@@ -139,7 +149,7 @@ class TrackerAdapter:
                 "updated_at": getattr(ticket, "updated_at", None),
             }
 
-        return cast("dict[str, Any]", await self._invoke("read_ticket", _read))
+        return cast("dict[str, Any]", await self._invoke("read_ticket", _read, acl_operation="read"))
 
     async def write_ticket(
         self,
@@ -164,7 +174,7 @@ class TrackerAdapter:
                     raise TrackerAdapterError("tracker connector does not implement update_status", error_code="tracker.capability_unavailable")
                 return await updater(issue_ref, status)
 
-            result["status_update"] = await self._invoke("write_ticket", _update_status)
+            result["status_update"] = await self._invoke("write_ticket", _update_status, acl_operation="write")
         if comment is not None:
             if not comment.strip():
                 raise TrackerInputError("tracker.write_ticket comment must not be blank")
@@ -175,7 +185,7 @@ class TrackerAdapter:
                     raise TrackerAdapterError("tracker connector does not implement comment", error_code="tracker.capability_unavailable")
                 return await commenter(issue_ref, comment)
 
-            result["comment"] = await self._invoke("write_ticket", _comment)
+            result["comment"] = await self._invoke("write_ticket", _comment, acl_operation="write")
         return result
 
     async def link_ticket(self, issue_ref: str, pull_request_url: str) -> dict[str, Any]:
@@ -194,7 +204,7 @@ class TrackerAdapter:
             payload["pull_request_url"] = pull_request_url
             return payload
 
-        return cast("dict[str, Any]", await self._invoke("link_ticket", _link))
+        return cast("dict[str, Any]", await self._invoke("link_ticket", _link, acl_operation="write"))
 
     async def list_work_items(self, limit: int = 20) -> list[Any]:
         """List work items when the bound tracker connector supports listing."""
@@ -211,12 +221,13 @@ class TrackerAdapter:
             items = await lister()
             return list(items)[:limit]
 
-        return cast("list[Any]", await self._invoke("list_work_items", _list))
+        return cast("list[Any]", await self._invoke("list_work_items", _list, acl_operation="read"))
 
-    async def _invoke(self, operation: str, call: Callable[[Any], Awaitable[Any]]) -> Any:
+    async def _invoke(self, operation: str, call: Callable[[Any], Awaitable[Any]], *, acl_operation: str) -> Any:
         connector = self._connector
         if connector is None:
             raise TrackerConnectorUnboundError(f"tracker {operation} requires a bound tracker connector")
+        self._acl.check(acl_operation)
         try:
             return await call(connector)
         except TrackerAdapterError:

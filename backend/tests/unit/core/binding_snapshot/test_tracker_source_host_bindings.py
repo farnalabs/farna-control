@@ -366,5 +366,5 @@ def test_resolve_configured_slot_binding_covers_non_matching_and_invalid_surface
         {"present": True, "status": "active", "connector_type_id": "github"},
         {"present": True, "status": "active", "connector_type_id": "linear"},
     )
-    assert resolve_configured_slot_binding(surfaces, connector_type_id="linear", build_adapter=lambda _type: None) is None
-    assert resolve_configured_slot_binding(surfaces, connector_type_id="linear", build_adapter=lambda _type: sentinel) is sentinel
+    assert resolve_configured_slot_binding(surfaces, connector_type_id="linear", build_adapter=lambda _type, _surface: None) is None
+    assert resolve_configured_slot_binding(surfaces, connector_type_id="linear", build_adapter=lambda _type, _surface: sentinel) is sentinel

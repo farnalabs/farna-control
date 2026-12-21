@@ -559,6 +559,48 @@ def test_composition_root_builds_adapters_for_configured_connector_types_only() 
     assert build_source_host_adapter_for_connector_type("") is None
 
 
+def test_configured_surface_acl_limits_probe_and_gates_adapter_operations() -> None:
+    from farna.connectors.base import ConnectorPermissionError
+
+    read_only_tracker = build_tracker_adapter_for_connector_type(
+        "linear",
+        {"allowed_operations": ["read"], "visibility": "org"},
+    )
+    assert read_only_tracker is not None
+    assert read_only_tracker.probe().observed_capabilities == frozenset({CAPABILITY_TICKET_READ})
+    with pytest.raises(ConnectorPermissionError):
+        asyncio_run(read_only_tracker.write_ticket("FAR-1", status="Done"))
+    read_only_source_host = build_source_host_adapter_for_connector_type(
+        "github",
+        {"allowed_operations": ["read"], "visibility": "org"},
+    )
+    assert read_only_source_host is not None
+    assert read_only_source_host.probe().observed_capabilities == frozenset(
+        {CAPABILITY_PULL_REQUEST_READ, CAPABILITY_REPO_READ},
+    )
+    with pytest.raises(ConnectorPermissionError):
+        asyncio_run(read_only_source_host.create_branch("farnalabs/farna-control", "feature/test"))
+    with pytest.raises(BindingRefusedError) as exc_info:
+        require_source_host_binding(read_only_source_host)
+    assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+
+
+async def test_restricted_connector_acl_fails_closed_at_minted_binding() -> None:
+    from farna.tracker_source_host_bindings import build_configured_tracker_binding
+
+    binding = build_configured_tracker_binding(
+        "linear",
+        {"allowed_operations": ["read"], "visibility": "org"},
+    )
+    from farna.binding_snapshot import build_slot_snapshots
+
+    assert binding is not None
+    assert binding.probe().observed_capabilities == frozenset({CAPABILITY_TICKET_READ})
+    with pytest.raises(BindingRefusedError) as exc_info:
+        build_slot_snapshots(tracker_binding=binding)
+    assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+
+
 def test_composition_root_builds_and_registers_both_reference_bindings() -> None:
     tracker_connector = _FakeTrackerConnector()
     source_host_connector = _FakeSourceHostConnector()

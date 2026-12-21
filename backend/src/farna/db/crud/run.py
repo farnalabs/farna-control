@@ -2464,34 +2464,6 @@ def _read_create_run_options(options: CreateRunOptions) -> _CreateRunOptionsView
     )
 
 
-def _resolve_configured_tracker_source_host_bindings(
-    conformance_connectors: tuple[dict[str, Any], ...],
-) -> tuple[Any | None, Any | None]:
-    """Resolve the run's tracker and source-host bindings from graph-bound configured connectors.
-
-    The DB run-creation seam stays adapter-free (the core controller's import
-    closure must not reach concrete adapters), so it builds the same closed
-    manifest and structural probe facts through the neutral shared binding
-    module. API-layer callers may pass the composition-root adapter resolver
-    through ``CreateRunOptions.connector_binding_resolver`` instead.
-    """
-    from farna.binding_snapshot.mint import resolve_configured_slot_binding
-    from farna.reference_bindings import BETA_SOURCE_HOST_BINDING, BETA_TRACKER_BINDING
-    from farna.tracker_source_host_bindings import build_configured_source_host_binding, build_configured_tracker_binding
-
-    tracker = resolve_configured_slot_binding(
-        conformance_connectors,
-        connector_type_id=BETA_TRACKER_BINDING,
-        build_adapter=build_configured_tracker_binding,
-    )
-    source_host = resolve_configured_slot_binding(
-        conformance_connectors,
-        connector_type_id=BETA_SOURCE_HOST_BINDING,
-        build_adapter=build_configured_source_host_binding,
-    )
-    return tracker, source_host
-
-
 async def create_run(
     session: AsyncSession,
     *,
@@ -2601,7 +2573,7 @@ async def create_run(
         model_backend_pins_json=model_backend_pins_json,
         environment_profile_id=environment_profile_id,
         variant_config_snapshot=opts.variant_config_snapshot,
-        connector_binding_resolver=opts.connector_binding_resolver or _resolve_configured_tracker_source_host_bindings,
+        connector_binding_resolver=opts.connector_binding_resolver,
     )
     await _finalise_created_run(
         session,

@@ -1340,11 +1340,15 @@ adapters through `farna.composition_root.tracker` / `source_host` and pass that
 resolver into run creation; core-originated runs build the same closed manifest
 and structural probe facts through the neutral shared binding module
 (`farna.tracker_source_host_bindings`), because the core controller's import
-closure must stay adapter-free. Both paths feed the real manifest and probe
-facts into the core controller's single `decide_binding` path; a missing
-required capability, port or contract mismatch, undeclared observed capability
-or failed probe fails closed with a named `BindingRefusedError`, and no bound
-connector yields the honest unbound slot state. An absent optional capability is recorded as a named
+closure must stay adapter-free. The legacy-snapshot ensure path uses the same
+default resolver. The configured connector's `allowed_operations` ACL limits the
+capabilities the probe observes, and the adapters gate their operations with the
+same ACL; a restricted connector that loses a required capability fails closed at
+mint. Both paths feed the real manifest and probe facts into the core
+controller's single `decide_binding` path; a missing required capability, port
+or contract mismatch, undeclared observed capability or failed probe fails closed
+with a named `BindingRefusedError`, and no bound connector yields the honest
+unbound slot state. An absent optional capability is recorded as a named
 `CapabilityDelta` (port, contract version, adapter identity and version,
 capability, optional requirement, reason, effect and snapshot reference) using
 the decision's computed reason and the declared degraded-mode reason and effect

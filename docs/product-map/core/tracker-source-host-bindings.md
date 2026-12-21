@@ -76,9 +76,12 @@ claiming the reference capability surface. API-created runs resolve the concrete
 adapters through the composition root and pass that resolver into run creation;
 core-originated runs build the same closed manifest and structural probe facts
 through the neutral shared binding module (`farna.tracker_source_host_bindings`)
-so the core controller's import closure stays adapter-free. Both paths feed real
-manifest and probe facts into the core controller's single `decide_binding`
-path. A missing required capability, port or contract-version mismatch,
+so the core controller's import closure stays adapter-free; the legacy-snapshot
+ensure path uses the same default resolver. The configured connector's
+`allowed_operations` ACL limits the capabilities the probe observes and the
+adapters gate their operations with the same ACL. Both paths feed real manifest
+and probe facts into the core controller's single `decide_binding` path. A
+missing required capability, port or contract-version mismatch,
 undeclared observed capability, or failed probe fails closed with a named
 `BindingRefusedError`; an absent optional capability records a named
 `CapabilityDelta` using the decision's reason and effect (including the declared

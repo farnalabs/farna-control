@@ -647,7 +647,7 @@ def connector_binding_operation(node: Any) -> str:
 
 
 #: The ACL operation every GATED ``connector_hub._TracedConnector`` method is
-#: gated with — the ONE table mirroring that proxy's seven gated
+#: gated with — the ONE table mirroring that proxy's gated
 #: ``acl_operation=`` lookups (``compensate`` is deliberately ungated). The hub
 #: reads it to gate; the save-time validator
 #: reads it (through :func:`connector_binding_required_acl_operations`) to
@@ -664,6 +664,13 @@ ACL_OPERATION_BY_CONNECTOR_METHOD: dict[str, str] = {
     "get_run_status": "read",
     "get_run_logs": "read",
     "list_runs": "read",
+    "resolve": "read",
+    "get_ticket": "read",
+    "list_tickets": "read",
+    "update_status": "write",
+    "comment": "write",
+    "create_branch": "write",
+    "get_repository": "read",
 }
 
 #: The dispatch actions the engine recognises and routes. Kept as a tuple of
@@ -679,7 +686,7 @@ def connector_binding_required_acl_operations(node: Any) -> list[str]:
     from a declared ``required_operations`` key — no producer ever populated
     one, so the old check was unreachable (FAR-1667). The mapping mirrors
     ``connector_hub._TracedConnector`` 1:1 via
-    :data:`ACL_OPERATION_BY_CONNECTOR_METHOD` (the seven ``acl_operation=``
+    :data:`ACL_OPERATION_BY_CONNECTOR_METHOD` (the ``acl_operation=``
     args), so save-time validation asks exactly what the runtime hub gates:
 
     * ``query`` → ``read``; ``write`` → ``write``;

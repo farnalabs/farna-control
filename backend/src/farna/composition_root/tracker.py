@@ -8,7 +8,7 @@ decision used at mint.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from farna.adapters.tracker import TrackerAdapter
@@ -29,6 +29,9 @@ def build_tracker_adapter(
     *,
     adapter_version: str = REFERENCE_ADAPTER_VERSION,
     adapter_digest: str | None = None,
+    allowed_operations: object = None,
+    visibility: str = "org",
+    connector_type_id: str | None = None,
 ) -> TrackerAdapter:
     """Assemble the named Beta tracker adapter for a bound tracker connector."""
     return TrackerAdapter(
@@ -36,10 +39,16 @@ def build_tracker_adapter(
         adapter_identity=BETA_TRACKER_BINDING,
         adapter_version=adapter_version,
         adapter_digest=adapter_digest,
+        allowed_operations=allowed_operations,
+        visibility=visibility,
+        connector_type_id=connector_type_id,
     )
 
 
-def build_tracker_adapter_for_connector_type(connector_type_id: str) -> TrackerAdapter | None:
+def build_tracker_adapter_for_connector_type(
+    connector_type_id: str,
+    connector_surface: Mapping[str, Any] | None = None,
+) -> TrackerAdapter | None:
     """Assemble the Beta tracker adapter for a configured tracker connector type.
 
     Returns ``None`` for a connector type that is not the named Beta tracker
@@ -47,10 +56,18 @@ def build_tracker_adapter_for_connector_type(connector_type_id: str) -> TrackerA
     implementation configured for that instance type; the capability probe is
     structural and makes no network request, so no live credential is resolved
     at mint (credentials are resolved by the connector hub at execution time).
+    The configured connector surface's ACL limits the capabilities the probe
+    observes and the adapter gates its operations with the same ACL.
     """
     if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_TRACKER_BINDING:
         return None
-    return build_tracker_adapter(LinearConnector(token=_STRUCTURAL_PROBE_CREDENTIAL))
+    surface = connector_surface or {}
+    return build_tracker_adapter(
+        LinearConnector(token=_STRUCTURAL_PROBE_CREDENTIAL),
+        allowed_operations=surface.get("allowed_operations"),
+        visibility=str(surface.get("visibility", "org") or "org"),
+        connector_type_id=BETA_TRACKER_BINDING,
+    )
 
 
 def tracker_capability_manifest(

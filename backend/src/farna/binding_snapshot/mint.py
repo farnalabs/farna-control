@@ -27,6 +27,8 @@ from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
+from farna.reference_bindings import BETA_SOURCE_HOST_BINDING, BETA_TRACKER_BINDING
+from farna.tracker_source_host_bindings import build_configured_source_host_binding, build_configured_tracker_binding
 
 
 async def _select_run_slot_rows(session: AsyncSession, *, org_id: uuid.UUID, run_id: uuid.UUID) -> list[RunBindingSnapshot] | None:
@@ -411,6 +413,7 @@ async def _load_conformance_connector_surfaces(
                 "status": str(getattr(row, "status", "active") or "active"),
                 "connector_type_id": getattr(row, "connector_type_id", None),
                 "allowed_operations": allowed_operations,
+                "visibility": str(getattr(row, "visibility", "org") or "org"),
             }
         )
     return tuple(surfaces)
@@ -420,7 +423,7 @@ def resolve_configured_slot_binding(
     conformance_connectors: tuple[dict[str, Any], ...],
     *,
     connector_type_id: str,
-    build_adapter: Callable[[str], Any | None],
+    build_adapter: Callable[[str, Mapping[str, Any]], Any | None],
 ) -> Any | None:
     """Resolve one tracker/source-host adapter from an active graph-bound connector surface.
 
@@ -441,13 +444,29 @@ def resolve_configured_slot_binding(
         raw_type = surface.get("connector_type_id")
         if not isinstance(raw_type, str) or raw_type.strip().lower() != connector_type_id:
             continue
-        adapter = build_adapter(raw_type)
+        adapter = build_adapter(raw_type, surface)
         if adapter is not None:
             return adapter
     return None
 
 
 ConnectorBindingResolver = Callable[[tuple[dict[str, Any], ...]], tuple[Any | None, Any | None]]
+
+
+def _resolve_configured_connector_bindings(
+    conformance_connectors: tuple[dict[str, Any], ...],
+) -> tuple[Any | None, Any | None]:
+    tracker = resolve_configured_slot_binding(
+        conformance_connectors,
+        connector_type_id=BETA_TRACKER_BINDING,
+        build_adapter=build_configured_tracker_binding,
+    )
+    source_host = resolve_configured_slot_binding(
+        conformance_connectors,
+        connector_type_id=BETA_SOURCE_HOST_BINDING,
+        build_adapter=build_configured_source_host_binding,
+    )
+    return tracker, source_host
 
 
 async def mint_run_binding_snapshot_in_session(
@@ -500,8 +519,9 @@ async def mint_run_binding_snapshot_in_session(
     )
     resolved_tracker_binding = tracker_binding
     resolved_source_host_binding = source_host_binding
-    if connector_binding_resolver is not None and (resolved_tracker_binding is None or resolved_source_host_binding is None):
-        resolved_tracker, resolved_source_host = connector_binding_resolver(conformance_connectors)
+    if resolved_tracker_binding is None or resolved_source_host_binding is None:
+        resolver = connector_binding_resolver or _resolve_configured_connector_bindings
+        resolved_tracker, resolved_source_host = resolver(conformance_connectors)
         if resolved_tracker_binding is None:
             resolved_tracker_binding = resolved_tracker
         if resolved_source_host_binding is None:

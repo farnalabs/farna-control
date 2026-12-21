@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from farna.connectors.base import ConnectorACL, ConnectorPermissionError
 from farna.port_contracts import Port
 from farna.ports import CapabilityProbeResult
 from farna.ports.source_host import (
@@ -30,6 +31,7 @@ from farna.ports.tracker import (
     CAPABILITY_TICKET_LINK,
     CAPABILITY_TICKET_READ,
     CAPABILITY_TICKET_WRITE,
+    CAPABILITY_WORK_ITEM_LIST,
     TRACKER_REQUIRED_CAPABILITIES,
 )
 from farna.reference_bindings import (
@@ -57,6 +59,41 @@ _SOURCE_HOST_CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
     CAPABILITY_REPO_READ: ("get_repository", "query"),
     CAPABILITY_REPO_WRITE: ("write",),
 }
+_TRACKER_CAPABILITY_ACL_OPERATIONS: dict[str, str] = {
+    CAPABILITY_TICKET_READ: "read",
+    CAPABILITY_TICKET_WRITE: "write",
+    CAPABILITY_TICKET_LINK: "write",
+    CAPABILITY_WORK_ITEM_LIST: "read",
+}
+_SOURCE_HOST_CAPABILITY_ACL_OPERATIONS: dict[str, str] = {
+    CAPABILITY_REPO_READ: "read",
+    CAPABILITY_PULL_REQUEST_READ: "read",
+    CAPABILITY_BRANCH_CREATE: "write",
+    CAPABILITY_COMMIT_CREATE: "write",
+    CAPABILITY_PULL_REQUEST_CREATE: "write",
+    CAPABILITY_REPO_WRITE: "write",
+}
+
+
+def connector_acl_for_surface(connector_type_id: str, connector_surface: Mapping[str, Any] | None = None) -> ConnectorACL:
+    """Build the connector ACL for a frozen configured connector surface."""
+    surface = connector_surface or {}
+    allowed_operations = surface.get("allowed_operations")
+    visibility = str(surface.get("visibility", "org") or "org").strip().lower()
+    if visibility not in {"org", "team"}:
+        visibility = "team"
+    return ConnectorACL(visibility=visibility, allowed_operations=allowed_operations, connector_type_id=connector_type_id)
+
+
+def _acl_permits(acl: ConnectorACL | None, capability: str, *, capability_operations: Mapping[str, str]) -> bool:
+    if acl is None:
+        return True
+    operation = capability_operations.get(capability, "write")
+    try:
+        acl.check(operation)
+    except ConnectorPermissionError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -128,6 +165,7 @@ def probe_tracker_connector(
     supported_capabilities: Iterable[str],
     *,
     contract_version: str = TRACKER_CONTRACT_VERSION,
+    acl: ConnectorACL | None = None,
 ) -> CapabilityProbeResult:
     """Observe the tracker capabilities the bound connector actually provides."""
     if connector is None:
@@ -139,7 +177,7 @@ def probe_tracker_connector(
             detail="no tracker connector is bound",
         )
     try:
-        observed = frozenset(capability for capability in supported_capabilities if _tracker_capability_available(connector, capability))
+        observed = frozenset(capability for capability in supported_capabilities if _tracker_capability_available(connector, capability) and _acl_permits(acl, capability, capability_operations=_TRACKER_CAPABILITY_ACL_OPERATIONS))
     except Exception as exc:
         return CapabilityProbeResult(
             port=TRACKER_PORT,
@@ -164,6 +202,7 @@ def probe_source_host_connector(
     supported_capabilities: Iterable[str],
     *,
     contract_version: str = SOURCE_HOST_CONTRACT_VERSION,
+    acl: ConnectorACL | None = None,
 ) -> CapabilityProbeResult:
     """Observe the source-host capabilities the bound connector actually provides."""
     if connector is None:
@@ -175,7 +214,7 @@ def probe_source_host_connector(
             detail="no source-host connector is bound",
         )
     try:
-        observed = frozenset(capability for capability in supported_capabilities if _source_host_capability_available(connector, capability))
+        observed = frozenset(capability for capability in supported_capabilities if _source_host_capability_available(connector, capability) and _acl_permits(acl, capability, capability_operations=_SOURCE_HOST_CAPABILITY_ACL_OPERATIONS))
     except Exception as exc:
         return CapabilityProbeResult(
             port=SOURCE_HOST_PORT,
@@ -292,21 +331,39 @@ def _configured_source_host_connector() -> Any:
     return connector_class(token=_STRUCTURAL_PROBE_CREDENTIAL)
 
 
-def build_configured_tracker_binding(connector_type_id: str) -> ConfiguredSlotBinding | None:
+def build_configured_tracker_binding(
+    connector_type_id: str,
+    connector_surface: Mapping[str, Any] | None = None,
+) -> ConfiguredSlotBinding | None:
     """Build the configured tracker binding for a connector type, or None when it does not match."""
     if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_TRACKER_BINDING:
         return None
     manifest = build_tracker_manifest()
-    probe = probe_tracker_connector(_configured_tracker_connector(), manifest.supported_capabilities, contract_version=manifest.contract_version)
+    acl = connector_acl_for_surface(BETA_TRACKER_BINDING, connector_surface)
+    probe = probe_tracker_connector(
+        _configured_tracker_connector(),
+        manifest.supported_capabilities,
+        contract_version=manifest.contract_version,
+        acl=acl,
+    )
     return ConfiguredSlotBinding(manifest, probe)
 
 
-def build_configured_source_host_binding(connector_type_id: str) -> ConfiguredSlotBinding | None:
+def build_configured_source_host_binding(
+    connector_type_id: str,
+    connector_surface: Mapping[str, Any] | None = None,
+) -> ConfiguredSlotBinding | None:
     """Build the configured source-host binding for a connector type, or None when it does not match."""
     if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_SOURCE_HOST_BINDING:
         return None
     manifest = build_source_host_manifest()
-    probe = probe_source_host_connector(_configured_source_host_connector(), manifest.supported_capabilities, contract_version=manifest.contract_version)
+    acl = connector_acl_for_surface(BETA_SOURCE_HOST_BINDING, connector_surface)
+    probe = probe_source_host_connector(
+        _configured_source_host_connector(),
+        manifest.supported_capabilities,
+        contract_version=manifest.contract_version,
+        acl=acl,
+    )
     return ConfiguredSlotBinding(manifest, probe)
 
 
@@ -320,6 +377,7 @@ __all__ = [
     "build_configured_tracker_binding",
     "build_source_host_manifest",
     "build_tracker_manifest",
+    "connector_acl_for_surface",
     "probe_source_host_connector",
     "probe_tracker_connector",
     "tracker_lists_work_items",

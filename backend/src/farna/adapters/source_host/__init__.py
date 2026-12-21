@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, cast
 
-from farna.connectors.base import ConnectorPayload, ConnectorQuery
+from farna.connectors.base import ConnectorACL, ConnectorPayload, ConnectorQuery
 from farna.core.capability_manifest import CapabilityManifest
 from farna.port_contracts import Port
 from farna.ports import CapabilityProbeResult
@@ -75,8 +75,16 @@ class SourceHostAdapter:
         required_capabilities: Iterable[str] | None = None,
         optional_capabilities: Iterable[str] | None = None,
         degraded_modes: Sequence[Mapping[str, Any]] | None = None,
+        allowed_operations: object = None,
+        visibility: str = "org",
+        connector_type_id: str | None = None,
     ) -> None:
         self._connector = connector
+        self._acl = ConnectorACL(
+            visibility=visibility,
+            allowed_operations=allowed_operations,
+            connector_type_id=connector_type_id or adapter_identity,
+        )
         self._adapter_identity = adapter_identity
         self._contract_version = contract_version
         self._adapter_version = adapter_version
@@ -123,13 +131,14 @@ class SourceHostAdapter:
             self._connector,
             manifest.supported_capabilities,
             contract_version=self._contract_version,
+            acl=self._acl,
         )
 
     async def read_repository(self, repo: str, *, path: str | None = None, ref: str = "main") -> dict[str, Any]:
         """Read repository metadata or one repository file."""
         _require_text(repo, "source_host.read_repository requires a non-empty repository reference")
         if path is None:
-            return cast("dict[str, Any]", await self._invoke("read_repository", lambda connector: self._read_repository_metadata(connector, repo)))
+            return cast("dict[str, Any]", await self._invoke("read_repository", lambda connector: self._read_repository_metadata(connector, repo), acl_operation="read"))
         _require_text(path, "source_host.read_repository path must not be blank")
         filters: dict[str, Any] = {"repo": repo, "path": path, "ref": ref}
 
@@ -141,7 +150,7 @@ class SourceHostAdapter:
             first = records[0]
             return dict(first) if isinstance(first, Mapping) else {"value": first}
 
-        return cast("dict[str, Any]", await self._invoke("read_repository", _read_file))
+        return cast("dict[str, Any]", await self._invoke("read_repository", _read_file, acl_operation="read"))
 
     @staticmethod
     async def _read_repository_metadata(connector: Any, repo: str) -> dict[str, Any]:
@@ -169,7 +178,7 @@ class SourceHostAdapter:
             first = records[0]
             return dict(first) if isinstance(first, Mapping) else {"value": first}
 
-        return cast("dict[str, Any]", await self._invoke("read_pull_request", _read))
+        return cast("dict[str, Any]", await self._invoke("read_pull_request", _read, acl_operation="read"))
 
     async def write_repository_file(
         self,
@@ -200,7 +209,7 @@ class SourceHostAdapter:
             created = await creator(repo, branch, from_ref=from_ref)
             return dict(created) if isinstance(created, Mapping) else {"result": created}
 
-        return cast("dict[str, Any]", await self._invoke("create_branch", _branch))
+        return cast("dict[str, Any]", await self._invoke("create_branch", _branch, acl_operation="write"))
 
     async def create_commit(
         self,
@@ -243,12 +252,13 @@ class SourceHostAdapter:
             result = await connector.write(ConnectorPayload(resource=resource, data=data))
             return dict(result) if isinstance(result, Mapping) else {"result": result}
 
-        return cast("dict[str, Any]", await self._invoke(resource, _write_payload))
+        return cast("dict[str, Any]", await self._invoke(resource, _write_payload, acl_operation="write"))
 
-    async def _invoke(self, operation: str, call: Callable[[Any], Awaitable[Any]]) -> Any:
+    async def _invoke(self, operation: str, call: Callable[[Any], Awaitable[Any]], *, acl_operation: str) -> Any:
         connector = self._connector
         if connector is None:
             raise SourceHostConnectorUnboundError(f"source-host {operation} requires a bound source-host connector")
+        self._acl.check(acl_operation)
         try:
             return await call(connector)
         except SourceHostAdapterError:

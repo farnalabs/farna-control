@@ -185,7 +185,13 @@ def _static_binding(payload: dict[str, object]) -> object:
     return _StaticBinding()
 
 
-async def _seed_connector(session: AsyncSession, *, connector_type_id: str, status: str = "active") -> uuid.UUID:
+async def _seed_connector(
+    session: AsyncSession,
+    *,
+    connector_type_id: str,
+    status: str = "active",
+    allowed_operations: list[str] | None = None,
+) -> uuid.UUID:
     connector_id = uuid.uuid4()
     session.add(
         ConnectorInstance(
@@ -196,7 +202,7 @@ async def _seed_connector(session: AsyncSession, *, connector_type_id: str, stat
             account_id=_ACCOUNT,
             credentials_ciphertext=b"configured-connector-fixture",
             config_json={},
-            allowed_operations=[],
+            allowed_operations=allowed_operations if allowed_operations is not None else [],
             visibility="org",
             status=status,
             tier="native",
@@ -387,6 +393,25 @@ async def test_mint_records_unbound_when_graph_connector_is_disabled(session: As
     assert all(delta["reason"] == "unbound" for delta in tracker_row.capability_deltas)
 
 
+async def test_mint_fails_closed_when_bound_connector_acl_removes_required_capability(session: AsyncSession) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear", allowed_operations=["read"])
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    with pytest.raises(BindingRefusedError) as exc_info:
+        await create_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_id=_SNAPSHOT,
+            trigger_type="manual",
+            input_payload={},
+        )
+    assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+    assert exc_info.value.decision.port == Port.TRACKER.value
+    rows = list((await session.execute(select(RunBindingSnapshot))).scalars().all())
+    assert not rows
+
+
 async def test_mint_fails_closed_when_bound_tracker_adapter_lacks_required_capability(
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
@@ -399,7 +424,7 @@ async def test_mint_fails_closed_when_bound_tracker_adapter_lacks_required_capab
     import farna.composition_root.tracker as tracker_composition
     from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 
-    monkeypatch.setattr(tracker_composition, "build_tracker_adapter_for_connector_type", lambda _type_id: _static_binding(payload))
+    monkeypatch.setattr(tracker_composition, "build_tracker_adapter_for_connector_type", lambda _type_id, _surface=None: _static_binding(payload))
     with pytest.raises(BindingRefusedError) as exc_info:
         await create_run(
             session,
@@ -522,6 +547,30 @@ async def test_ensure_mints_a_legacy_run_once_and_never_re_resolves_live_configu
     execution_again = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "execution_environment")
     assert execution_again.id == execution_row.id
     assert execution_again.binding_config["environment_profile"]["provider_type"] == "e2b"
+
+
+async def test_ensure_mints_a_legacy_run_with_configured_connector_binding(session: AsyncSession) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear")
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=1,
+        input_hash="f" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.flush()
+    snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=legacy_run.id)
+    assert snapshots is not None
+    tracker = next(snapshot for snapshot in snapshots if snapshot.slot == "tracker")
+    assert tracker.adapter_identifier == "linear"
+    assert set(tracker.resolved_capabilities) == set(TRACKER_REQUIRED_CAPABILITIES)
 
 
 async def test_mint_refuses_a_missing_bound_environment_profile(session: AsyncSession) -> None:
