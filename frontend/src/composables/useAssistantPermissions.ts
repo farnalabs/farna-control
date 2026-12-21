@@ -9,6 +9,12 @@ import { useOrgRoleGate } from './usePipelineEditorPermissions'
 const CAPABILITIES_TIMEOUT_MS = 15000
 
 /**
+ * A null or malformed capability payload is a failed check, not a policy
+ * refusal, so the gate offers a retry instead of reading it as disabled.
+ */
+const MALFORMED_CAPABILITIES_ERROR = 'Assistant capabilities response was malformed'
+
+/**
  * The minimum org role for using the assistant. A copy of the matching entry in
  * the backend registry (`backend/src/farna/auth/permissions.py`); a unit test
  * reads that file and fails if the two drift apart.
@@ -81,9 +87,15 @@ export function useAssistantCapabilities(options: AssistantCapabilitiesOptions =
       const data = resp.data
       if (!data) {
         failClosed()
+        error.value = MALFORMED_CAPABILITIES_ERROR
         return
       }
-      const nextTier = typeof data.tier === 'string' ? data.tier : 'disabled'
+      if (typeof data.tier !== 'string') {
+        failClosed()
+        error.value = MALFORMED_CAPABILITIES_ERROR
+        return
+      }
+      const nextTier = data.tier
       tier.value = nextTier
       capabilities.value = Array.isArray(data.capabilities)
         ? data.capabilities.filter((item): item is string => typeof item === 'string')

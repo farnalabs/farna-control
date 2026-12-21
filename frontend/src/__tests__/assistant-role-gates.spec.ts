@@ -285,7 +285,7 @@ describe('assistant capability composable', () => {
     expect(capabilities.error.value).toContain('offline')
   })
 
-  it('fails closed when the capabilities endpoint returns no data without an error', async () => {
+  it('fails closed with an error when the capabilities endpoint returns no data without an error', async () => {
     const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
     apiMocks.GET.mockImplementation(() => Promise.resolve({ data: null, error: undefined }))
 
@@ -297,10 +297,10 @@ describe('assistant capability composable', () => {
     expect(capabilities.canChat.value).toBe(false)
     expect(capabilities.canReadUi.value).toBe(false)
     expect(capabilities.canEdit.value).toBe(false)
-    expect(capabilities.error.value).toBeNull()
+    expect(capabilities.error.value).toBe('Assistant capabilities response was malformed')
   })
 
-  it('falls back to disabled defaults for malformed capability fields', async () => {
+  it('falls back to disabled defaults and records an error for malformed capability fields', async () => {
     const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
     apiMocks.GET.mockImplementation(() =>
       Promise.resolve({
@@ -317,6 +317,7 @@ describe('assistant capability composable', () => {
     expect(capabilities.canChat.value).toBe(false)
     expect(capabilities.canReadUi.value).toBe(false)
     expect(capabilities.canEdit.value).toBe(false)
+    expect(capabilities.error.value).toBe('Assistant capabilities response was malformed')
   })
 
   it('denies the chat capability when the disabled tier contradicts the enabled flag', async () => {

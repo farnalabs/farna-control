@@ -206,6 +206,64 @@ describe('AssistantOnlyView access gating', () => {
     expect(wrapper.find('[data-testid="assistant-only-retry"]').exists()).toBe(true)
   })
 
+  it('shows the check-failed state with Try again when the capability payload is empty and recovers on retry', async () => {
+    capabilitiesResponse = { error: null, data: null }
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(sessionRequests()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('could not be checked')
+    expect(wrapper.find('[data-testid="assistant-only-retry"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assistant-only-new-conversation"]').exists()).toBe(false)
+
+    capabilitiesResponse = { error: null, data: CHAT_CAPABLE }
+    await wrapper.find('[data-testid="assistant-only-retry"]').trigger('click')
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-empty"]').exists()).toBe(true)
+    })
+    expect(capabilityRequests()).toHaveLength(2)
+  })
+
+  it('shows the check-failed state with Try again when the capability tier is missing', async () => {
+    capabilitiesResponse = {
+      error: null,
+      data: { enabled: true, capabilities: ['chat'], ui_read: false, edits: false },
+    }
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(sessionRequests()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('could not be checked')
+    expect(wrapper.find('[data-testid="assistant-only-retry"]').exists()).toBe(true)
+  })
+
+  it('shows the check-failed state with Try again when the capability tier is not a string', async () => {
+    capabilitiesResponse = {
+      error: null,
+      data: { tier: 42, enabled: true, capabilities: ['chat'], ui_read: false, edits: false },
+    }
+
+    const wrapper = mount(AssistantOnlyView)
+    await flushPromises()
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="assistant-only-unavailable"]').exists()).toBe(true)
+    })
+    expect(sessionRequests()).toHaveLength(0)
+    expect(wrapper.find('[data-testid="assistant-only-unavailable"]').text()).toContain('could not be checked')
+    expect(wrapper.find('[data-testid="assistant-only-retry"]').exists()).toBe(true)
+  })
+
   it('shows the unavailable state when dev mode is off', async () => {
     planStoreMock.mockImplementationOnce(() => makePlanStore({ devMode: false }))
 
