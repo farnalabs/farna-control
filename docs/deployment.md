@@ -949,6 +949,26 @@ path. Farna Control's own managed deployment runs on Fly.io.
 
 Adding CPU/RAM to a single replica still requires Redis (`REDIS_URL` must always be set). The asyncio event loop handles many concurrent requests within one process. Uvicorn worker processes (configurable via `uvicorn --workers`) use multiple CPU cores on a single machine.
 
+### Capacity and minimum replicas
+
+Measured on a reference 16 vCPU host with `scripts/load_test_capacity.py`
+(real backend, Postgres 16, Redis, two replicas behind a round-robin load
+balancer, then one): a single backend replica sustains about **19 req/s** of a
+runs-list/pipelines-list read mix with zero errors; at the documented working
+load of **10 req/s at concurrency 10** one replica serves p95 ~125 ms and two
+replicas p95 ~96 ms, and two replicas reach about **36 req/s** error-free before
+the single uvicorn process per replica saturates (~1 core) and uvicorn's
+`--limit-concurrency 100` starts returning 503s. That gives roughly **10 req/s
+of planning capacity per replica**.
+
+Run at least **two backend replicas** behind a load balancer when continuous
+service through a lost replica or rolling deploy is required; the Helm chart
+defaults to two. Adding a third replica requires raising PostgreSQL
+`max_connections` (or adding a pooler): two replicas already reached 82 of the
+stock 100 connections under high concurrency. Full numbers, limiting-factor
+evidence, the API-key `last_used_at` lock finding and alerting thresholds are in
+[Capacity with one replica down](./operations/capacity.md).
+
 ### Configuration
 
 ```env
