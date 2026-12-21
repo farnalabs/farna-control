@@ -6135,7 +6135,8 @@ export default {
       "locked_aria": "{label} (Available on the {plan} plan)"
     },
     "Router": {
-      "chunk_recovery_failed": "Farna Control could not load that page after a new version was deployed. Returning you to the dashboard. Please try again."
+      "chunk_recovery_failed": "Farna Control could not load that page after a new version was deployed. Returning you to the dashboard. Please try again.",
+      "chunk_recovery_reload_spent": "Farna Control could not load this page after a reload. Please try again later or return to the dashboard."
     },
     "FeatureGate": {
       "team_feature": "Team Feature",

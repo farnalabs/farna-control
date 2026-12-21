@@ -168,18 +168,16 @@ def test_batch_state_module_is_stdlib_only_and_bounds_sources() -> None:
     # module functions (not shell logic).
     for symbol in ("def reserve_sources(", "def reconcile_state(", "def exclusion_reason(", "def record_landing(", "def abort_batch("):
         assert symbol in source
-    # Only the wired CLI surface remains (the speculative repair/parked commands
-    # stayed removed). FAR-3471/3472 wire approval and batch-artefact helpers to
-    # batch_pr.py and batch_promotion.py, so those helpers must exist AND have a
-    # production call site - an unwired helper is a review finding.
+    # Only the wired CLI surface remains (no speculative CLI commands). The
+    # FAR-3474/3475/3476 repair and isolation features extend the state model
+    # with wired helpers called by the repair and isolation scripts; the legacy
+    # speculative CLI commands remain absent.
     for removed in (
         "record-approval",
         "record-repair",
         "register-artefact",
         "abandon-artefact",
         "mark-parked",
-        "record_repair",
-        "mark_parked",
     ):
         assert removed not in source
     for wired in ("def _cmd_fetch", "def _cmd_reconcile", "def _cmd_reserve", "def _cmd_record_build", "def _cmd_record_landing", "def _cmd_abort"):
@@ -190,6 +188,12 @@ def test_batch_state_module_is_stdlib_only_and_bounds_sources() -> None:
         "def abandon_artefact(",
         "def record_authority_transfer(",
         "def record_late_events(",
+        "def record_repair(",
+        "def record_repair_publication(",
+        "def record_reviewer_decision(",
+        "def record_repair_validation(",
+        "def record_batch_isolation(",
+        "def mark_parked(",
     ):
         assert wired_helper in source
     scripts = REPO_ROOT / ".github" / "scripts"

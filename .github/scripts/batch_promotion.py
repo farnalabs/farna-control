@@ -5,7 +5,7 @@ ADR 074 keeps the locked ``merge-queue`` workflow as the sole merger and makes
 the validated batch the single unit that lands. This module owns the promotion
 decision and the one merge call:
 
-* **Authority transfer.** Before authorisation, every reserved source PR is
+* **Authority transfer.** Before authorisation, every included source PR is
   re-checked (open, base ``main``, head unchanged at its pinned reviewed commit,
   approved by the repository's trusted approvers, release freeze open). Passing
   that check records an explicit authority transfer in the durable batch state
@@ -75,13 +75,17 @@ PASSING_CHECK_STATES = frozenset({"success"})
 
 MERGE_ATTEMPTS = 5
 MERGE_RETRY_SLEEP_SECONDS = 5
-MERGEABILITY_POLL_ATTEMPTS = 6
+# GitHub briefly reports UNKNOWN or MERGEABLE/BLOCKED after validation,
+# approval and the merge-gate status post while it recomputes mergeability.
+# Re-read that transient state for a bounded window, never indefinitely.
+MERGEABILITY_POLL_ATTEMPTS = 8
 MERGEABILITY_POLL_SLEEP_SECONDS = 5
+MERGEABILITY_POLL_MAX_SECONDS = 40.0
 PROVE_CHECK_WAIT_ATTEMPTS = 30
 PROVE_CHECK_WAIT_SLEEP_SECONDS = 10
 CHECK_PENDING_STATES = frozenset({"", "pending", "queued", "in_progress", "waiting", "requested", "expected"})
 ACCEPTABLE_MERGE_STATES = frozenset({"CLEAN", "HAS_HOOKS", "UNSTABLE"})
-CONFLICTING_MERGE_STATES = frozenset({"DIRTY", "BEHIND"})
+CONFLICTING_MERGE_STATES = frozenset({"DIRTY"})
 TRANSIENT_MERGE_REFUSAL_RE = re.compile(r"base branch policy prohibits the merge|not mergeable", re.IGNORECASE)
 SOURCE_NUMBER_FIELD = "source.number"
 BATCH_HEAD_FIELD = "batch.batch_head"
@@ -108,6 +112,7 @@ def _load_sibling(script_name: str, module_name: str) -> Any:
 
 batch_state = _load_sibling("batch_state.py", "batch_state_for_promotion")
 approve_guard = _load_sibling("merge-queue-approve-guard.py", "merge_queue_approve_guard_for_promotion")
+repair_review = _load_sibling("batch_repair_review.py", "batch_repair_review_for_promotion")
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +210,10 @@ def _now_iso() -> str:
 
 def _sleep(seconds: float) -> None:
     time.sleep(seconds)
+
+
+def _monotonic() -> float:
+    return time.monotonic()
 
 
 def _write_github_output(path: str, pairs: Sequence[tuple[str, str]]) -> None:
@@ -331,6 +340,13 @@ def source_eligibility_problems(
     for source in sources:
         if not isinstance(source, Mapping):
             raise BatchPromotionError("batch source entry is malformed")
+    # A source the build excluded (released, outside the composition) is not
+    # part of the validated batch and must stay open/untouched: only the
+    # included sources are re-checked for eligibility.
+    included = batch_state.included_sources(batch)
+    if not included:
+        problems.append("batch has no included source PRs to re-check (fail closed)")
+    for source in included:
         number = _validate_pr_number(source.get("number"), SOURCE_NUMBER_FIELD)
         pinned = _validate_sha(source.get("head_sha"), f"source #{number}.head_sha")
         problems.extend(_source_observation_problems(number, pinned, observed_sources.get(number)))
@@ -489,6 +505,11 @@ def _mergeability_acceptable(observation: Mapping[str, str]) -> bool:
 
 def _mergeability_conflicting(observation: Mapping[str, str]) -> bool:
     return observation.get("mergeable") == "CONFLICTING" or observation.get("merge_state_status") in CONFLICTING_MERGE_STATES
+
+
+def _mergeability_transient(observation: Mapping[str, str]) -> bool:
+    """Transient mergeability worth re-reading: UNKNOWN, or MERGEABLE with a non-acceptable state (BLOCKED/UNKNOWN/...)."""
+    return not _mergeability_acceptable(observation) and not _mergeability_conflicting(observation)
 
 
 def _parse_transfer_window(authority_transfer: Mapping[str, Any], observed_at: str) -> tuple[datetime, list[Any]]:
@@ -1004,12 +1025,17 @@ def _verify_batch_pr(
 
 def _observe_mergeability(repo: str, number: int) -> dict[str, str]:
     last: dict[str, str] = {"mergeable": "UNKNOWN", "merge_state_status": "UNKNOWN"}
+    started = _monotonic()
     for attempt in range(1, MERGEABILITY_POLL_ATTEMPTS + 1):
         last = get_mergeability(repo, number)
-        if _mergeability_acceptable(last) or _mergeability_conflicting(last):
+        if not _mergeability_transient(last):
             return last
-        if attempt < MERGEABILITY_POLL_ATTEMPTS:
-            _sleep(MERGEABILITY_POLL_SLEEP_SECONDS)
+        if attempt >= MERGEABILITY_POLL_ATTEMPTS:
+            break
+        remaining = MERGEABILITY_POLL_MAX_SECONDS - (_monotonic() - started)
+        if remaining < MERGEABILITY_POLL_SLEEP_SECONDS:
+            break
+        _sleep(MERGEABILITY_POLL_SLEEP_SECONDS)
     return last
 
 
@@ -1204,7 +1230,7 @@ def _record_late_events(
 
 def _observe_batch_sources(batch: Mapping[str, Any], repo: str) -> dict[int, dict[str, Any]]:
     observed_sources: dict[int, dict[str, Any]] = {}
-    for source in batch["sources"]:
+    for source in batch_state.included_sources(batch):
         number = _validate_pr_number(source["number"], SOURCE_NUMBER_FIELD)
         observed_sources[number] = observe_source_pr(repo, number)
     return observed_sources
@@ -1348,6 +1374,60 @@ def _landed_batch_result(
     }
 
 
+def _promotion_repair_authors(
+    *,
+    repo: str,
+    batch: Mapping[str, Any],
+    batch_head: str,
+    source_authors: list[str],
+    batch_author: object,
+) -> list[str]:
+    repair_commit = batch.get("repair_commit")
+    pre_author_repair_problems = repair_review.repair_evidence_problems(batch, expected_batch_head=batch_head)
+    if pre_author_repair_problems:
+        raise PromotionBlockedError("repair evidence gate failed: " + "; ".join(pre_author_repair_problems))
+    repair_authors = _repair_commit_authors(repo, repair_commit) if isinstance(repair_commit, str) and repair_commit else []
+    repair_problems = repair_review.repair_evidence_problems(
+        batch,
+        expected_batch_head=batch_head,
+        source_authors=source_authors,
+        repair_authors=repair_authors,
+        batch_author=batch_author,
+    )
+    if repair_problems:
+        raise PromotionBlockedError("repair evidence gate failed: " + "; ".join(repair_problems))
+    return repair_authors
+
+
+def _execute_promotion_merge(
+    *,
+    repo: str,
+    batch_id: str,
+    batch_pr: int,
+    batch_head: str,
+    workflows_changed: bool,
+    workflow_pat: str,
+) -> dict[str, Any]:
+    try:
+        mergeability = _observe_mergeability(repo, batch_pr)
+        if _mergeability_conflicting(mergeability):
+            raise PromotionBlockedError(f"batch PR #{batch_pr} has a merge conflict (mergeable={mergeability['mergeable']}, state={mergeability['merge_state_status']}); refusing to merge")
+        if not _mergeability_acceptable(mergeability):
+            raise PromotionBlockedError(f"batch PR #{batch_pr} mergeability is uncertain ({mergeability['mergeable']}/{mergeability['merge_state_status']}); failing closed")
+        checks = read_required_check_states(repo, batch_head)
+        check_problems = required_check_problems(checks)
+        if check_problems:
+            raise PromotionBlockedError("required checks gate failed after merge-gate post: " + "; ".join(check_problems))
+        merge_token = workflow_pat.strip() if workflows_changed else None
+        return execute_merge(repo=repo, pr_number=batch_pr, batch_head=batch_head, token=merge_token)
+    except BatchPromotionError:
+        try:
+            _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "failure", f"Merge queue refused promotion of batch {batch_id}")
+        except BatchPromotionError as revert_exc:
+            print(f"::warning::batch_promotion: could not clear merge-gate/verified success on {batch_head}: {revert_exc}", file=sys.stderr)
+        raise
+
+
 def promote_batch(
     *,
     repo: str,
@@ -1375,11 +1455,14 @@ def promote_batch(
     batch = manifest["batches"].get(batch_id)
     if batch is None:
         raise PromotionBlockedError(f"unknown batch {batch_id!r}: refusing promotion")
-    source_numbers = [int(source["number"]) for source in batch["sources"]]
     if batch["status"] == batch_state.BATCH_LANDED:
-        return _landed_batch_result(batch_id, batch, source_numbers, state_ref)
+        landed_numbers = [int(source["number"]) for source in batch["sources"] if source["state"] == batch_state.SOURCE_LANDED]
+        return _landed_batch_result(batch_id, batch, landed_numbers, state_ref)
     if batch["status"] != batch_state.BATCH_ACTIVE:
         raise PromotionBlockedError(f"batch {batch_id!r} is in status {batch['status']!r}; refusing promotion")
+    included_numbers = batch_state.included_source_numbers(batch)
+    if not included_numbers:
+        raise PromotionBlockedError(f"batch {batch_id!r} has no included sources to promote")
     batch_head = _promotable_batch_head(batch_id, batch)
     transfer = _transfer_for_head(batch_id, batch, batch_head)
 
@@ -1407,8 +1490,19 @@ def promote_batch(
         raise PromotionBlockedError(f"release freeze verdict is {freeze_observation.get('verdict')!r}; refusing to promote")
 
     source_authors = [str(observation["author_login"]) for observation in observed_sources.values()]
-    repair_commit = batch.get("repair_commit")
-    repair_authors = _repair_commit_authors(repo, repair_commit) if isinstance(repair_commit, str) and repair_commit else []
+    # FAR-3475: a repaired batch may only land on complete repair evidence -
+    # trusted publication proof, an approved independent reviewer decision
+    # bound to the repaired head, and a fully green validation run bound to
+    # that exact repaired head. Missing or stale evidence fails closed before
+    # any repair-author lookup; when evidence exists, reviewer independence is
+    # also re-checked against every source/repair/batch/author identity.
+    repair_authors = _promotion_repair_authors(
+        repo=repo,
+        batch=batch,
+        batch_head=batch_head,
+        source_authors=source_authors,
+        batch_author=pull["author_login"],
+    )
     decision = evaluate_independent_approval(
         batch_head=batch_head,
         reviews=get_reviews(repo, batch_pr),
@@ -1438,30 +1532,20 @@ def promote_batch(
     wait_for_prove_fix_check(repo, batch_head)
     workflows_changed = _require_pre_merge_checks(repo, batch_pr, batch_head, workflow_pat)
     _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success", f"Merge queue verified batch {batch_id}")
-    try:
-        mergeability = _observe_mergeability(repo, batch_pr)
-        if _mergeability_conflicting(mergeability):
-            raise PromotionBlockedError(f"batch PR #{batch_pr} has a merge conflict (mergeable={mergeability['mergeable']}, state={mergeability['merge_state_status']}); refusing to merge")
-        if not _mergeability_acceptable(mergeability):
-            raise PromotionBlockedError(f"batch PR #{batch_pr} mergeability is uncertain ({mergeability['mergeable']}/{mergeability['merge_state_status']}); failing closed")
-        checks = read_required_check_states(repo, batch_head)
-        check_problems = required_check_problems(checks)
-        if check_problems:
-            raise PromotionBlockedError("required checks gate failed after merge-gate post: " + "; ".join(check_problems))
-        merge_token = workflow_pat.strip() if workflows_changed else None
-        merge_result = execute_merge(repo=repo, pr_number=batch_pr, batch_head=batch_head, token=merge_token)
-    except BatchPromotionError:
-        try:
-            _post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "failure", f"Merge queue refused promotion of batch {batch_id}")
-        except BatchPromotionError as revert_exc:
-            print(f"::warning::batch_promotion: could not clear merge-gate/verified success on {batch_head}: {revert_exc}", file=sys.stderr)
-        raise
+    merge_result = _execute_promotion_merge(
+        repo=repo,
+        batch_id=batch_id,
+        batch_pr=batch_pr,
+        batch_head=batch_head,
+        workflows_changed=workflows_changed,
+        workflow_pat=workflow_pat,
+    )
     landing_commit = _current_main_sha(repo_root, remote)
     return {
         "batch_id": batch_id,
         "batch_head": batch_head,
         "batch_pr_number": batch_pr,
-        "merged_source_numbers": source_numbers,
+        "merged_source_numbers": included_numbers,
         "landing_commit": landing_commit,
         "approver": decision["approver"],
         "late_events": late_events,

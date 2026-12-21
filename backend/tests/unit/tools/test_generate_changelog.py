@@ -7,6 +7,7 @@ layer is exercised indirectly through the pure functions it feeds.
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import date
 from importlib.machinery import SourceFileLoader
@@ -375,3 +376,93 @@ def test_main_output_to_a_new_file_writes_without_a_duplicate_failure(
     written = changelog.read_text(encoding="utf-8")
     assert "## [0.4.10]" in written
     assert "#5000" in written
+
+
+# ---------------------------------------------------------------------------
+# Merge-train delivery manifest expansion (FAR-3473)
+# ---------------------------------------------------------------------------
+
+_LANDING = "e" * 40
+
+
+def _delivery_manifest() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "revision": 3,
+        "artefacts": {},
+        "batches": {
+            "batch-1": {
+                "status": "landed",
+                "delivery": {
+                    "batch_pr_number": 900,
+                    "landing_commit": _LANDING,
+                    "source_prs": [
+                        {"number": 101, "status": "delivered"},
+                        {"number": 102, "status": "delivered"},
+                    ],
+                },
+            }
+        },
+    }
+
+
+def test_delivery_manifest_expands_batch_pr_into_reviewed_source_prs() -> None:
+    manifest = _delivery_manifest()
+    mapping = mod.manifest_delivered_prs(manifest, {_LANDING})
+    assert mapping == {900: [101, 102]}
+    assert mod.resolve_delivery_pr_numbers([900, 50], manifest, {_LANDING}) == [101, 102, 50]
+
+
+def test_delivery_manifest_adds_sources_when_subject_names_no_batch_pr() -> None:
+    manifest = _delivery_manifest()
+    assert mod.resolve_delivery_pr_numbers([50], manifest, {_LANDING}) == [50, 101, 102]
+
+
+def test_delivery_manifest_ignores_landings_outside_the_release_range() -> None:
+    manifest = _delivery_manifest()
+    assert not mod.manifest_delivered_prs(manifest, {"f" * 40})
+    assert mod.resolve_delivery_pr_numbers([900], manifest, {"f" * 40}) == [900]
+
+
+def test_delivery_manifest_ignores_malformed_shapes() -> None:
+    assert not mod.manifest_delivered_prs({"batches": "nope"}, {_LANDING})
+    assert not mod.manifest_delivered_prs(
+        {"batches": {"b": {"delivery": {"landing_commit": _LANDING, "batch_pr_number": True}}}},
+        {_LANDING},
+    )
+    assert mod.resolve_delivery_pr_numbers([5], None, {_LANDING}) == [5]
+
+
+def test_collect_prs_uses_delivered_source_prs_not_the_batch_pr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest = _delivery_manifest()
+    monkeypatch.setattr(mod, "_git_log_subjects", lambda _from, _to: ["feat: landed batch (#900)"])
+    monkeypatch.setattr(mod, "_git_range_commits", lambda _from, _to: [_LANDING])
+    monkeypatch.setattr(mod, "_load_delivery_manifest", lambda: manifest)
+    monkeypatch.setattr(mod, "_gh_available", lambda: True)
+    fetched: list[int] = []
+
+    def _fake_fetch(number: int) -> object:
+        fetched.append(number)
+        labels = ("changelog: feature",) if number == 101 else ("changelog: fix",)
+        return _pr(number, *labels, title=f"Source {number}")
+
+    monkeypatch.setattr(mod, "_fetch_pr_info", _fake_fetch)
+    prs = mod.collect_prs("v1.0.0", "v1.0.1", 20)
+    assert fetched == [101, 102]
+    assert [pr.number for pr in prs] == [101, 102]
+    assert prs[0].labels == ("changelog: feature",)
+
+
+def test_load_delivery_manifest_reads_configured_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "batch_state.json"
+    path.write_text(json.dumps(_delivery_manifest()), encoding="utf-8")
+    monkeypatch.setenv("BATCH_STATE_PATH", str(path))
+    loaded = mod._load_delivery_manifest()
+    assert loaded is not None
+    assert mod.manifest_delivered_prs(loaded, {_LANDING}) == {900: [101, 102]}
+    monkeypatch.delenv("BATCH_STATE_PATH", raising=False)

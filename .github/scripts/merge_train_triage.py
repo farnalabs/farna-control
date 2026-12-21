@@ -57,11 +57,11 @@ import train_evidence as te  # noqa: E402
 #: publish. A failed job missing from this map has no test-level evidence and
 #: therefore keeps attribution inconclusive.
 JOB_SHARDS: dict[str, tuple[str, ...]] = {
-    "backend-unit": tuple(f"backend-unit-shard-{n}" for n in range(1, 5)),
+    "backend-unit": tuple(f"backend-unit-shard-{n}" for n in range(1, 7)),
     "backend-non-unit": ("backend-non-unit",),
     "integration": tuple(f"integration-shard-{n}" for n in range(1, 5)),
     "tier1b": ("tier1b",),
-    "frontend": ("frontend",),
+    "frontend": tuple(f"frontend-shard-{n}" for n in range(1, 3)),
     "frontend-unit-parity": ("frontend-unit-parity",),
     "bdd": ("bdd",),
 }

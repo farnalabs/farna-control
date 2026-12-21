@@ -6572,6 +6572,15 @@ async def test_resume_stream_propagates_cancellation() -> None:
         await _run_resume_stream_raising(asyncio.CancelledError())
 
 
+async def test_resume_stream_reraises_capacity_exceeded_error() -> None:
+    """FAR-3302: a dispatch-seam capacity refusal must escape the resume stream
+    so resume()/run_executor_with_watchdog can defer a committed HITL decision."""
+    from farna.core.pipeline_engine.executor import SandboxCapacityExceededError
+
+    with pytest.raises(SandboxCapacityExceededError):
+        await _run_resume_stream_raising(SandboxCapacityExceededError(uuid.uuid4()))
+
+
 async def _run_resume_stream_scope_entry_raising(
     exc: BaseException,
 ) -> tuple[str, str | None, str | None, Any]:

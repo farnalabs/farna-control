@@ -11,11 +11,13 @@ workflow's only merge path. It applies the collection gates to a train manifest:
     applies the same guard, FAR-2871)
    - fast tier ("CI: Fast Validation") green PINNED TO THE PR's CURRENT HEAD SHA
    - not a hotfix (label `hotfix` absent)
-   - not dropped this hour (the `merge-queue-failed` label is still present AND was
-                              applied in the last 60m - removing the label releases
-                              the PR immediately)
+   - not held as a failed revision (the `merge-queue-failed` label is still
+                               present AND the current head is recorded as the
+                               failed head by its durable marker; a new head or
+                               removing the label releases the PR, while time
+                               alone never does)
    - not deferred by a batch halve (a `<!-- merge-train-halve -->` comment posted
-                              within the last 60m; see below)
+                               within the last 60m; see below)
 
 Admission is gated on the cheap/fast tier ONLY, never a full suite: the admitted
 PRs are re-validated in full by the reusable `merge-validate.yml` before anything
@@ -34,8 +36,10 @@ Fixer at the same batch and the implicated PRs so the fix is pushed onto the PR
 branches, and the SAME batch is composed and validated again on the next run. A
 PR is only deferred when the same batch fails a SECOND time: the triage then
 marks the newer half with `<!-- merge-train-halve -->` and admission treats that
-marker as a one-hour deferral (the same window as the hold label), so a
-permanently incompatible pair cannot stall the queue forever.
+marker as a one-hour deferral, so a permanently incompatible pair cannot stall
+the queue forever. (The `merge-queue-failed` hold is separate and not
+time-based: it holds the failed head revision until the head changes or the
+label is removed.)
 
 Any eligible PRs beyond the batch are reported as `waiting` (and counted in
 `deferred_count`) so the caller can chain the next run immediately.
@@ -54,19 +58,19 @@ because only PRs admission already
 marked eligible are selectable. If none of the nominated PRs are admissible the
 run fails LOUD and never silently falls back to auto-selection.
 
-Nominated escape hatch for held / hotfix PRs and one-hour deferrals (FAR-3032, FAR-3035)
-========================================================================================
+Nominated escape hatch for held / hotfix PRs and selection deferrals (FAR-3032, FAR-3035)
+=========================================================================================
 
 A nomination is an explicit operator intent, so it also OVERRIDES the hold and
 hotfix skip for the PRs it names: a nominated PR carrying a hold label
 (``manual-delivery``, or the Branch Fixer escalation label) or ``hotfix`` is
 admitted instead of skipped. FAR-3035 extends the same escape hatch to the
-transient one-hour deferrals: a nominated PR that still carries the
-``merge-queue-failed`` cool-down, or a batch-halve deferral, is admitted rather
-than deferred. The override is scoped to exactly the nominated numbers - a
-deferred PR nobody nominated is still deferred the full cool-down - and it
-overrides SELECTION only, never VALIDATION: the approval, fast-tier,
-full-validation, head-pin and tree-equality gates all still apply.
+selection deferrals: a nominated PR that still carries the
+``merge-queue-failed`` failed-revision hold, or a batch-halve deferral, is
+admitted rather than deferred. The override is scoped to exactly the nominated
+numbers - a deferred PR nobody nominated is still deferred - and it overrides
+SELECTION only, never VALIDATION: the approval, fast-tier, full-validation,
+head-pin and tree-equality gates all still apply.
 Every override is audited: the admitted record carries ``nominated_override`` /
 ``override_labels`` / ``override_deferrals``, a comment is posted on the PR, and
 the run emits a ``::notice::`` plus a step summary line.
@@ -113,8 +117,8 @@ NOMINATED_PRS_ENV = "NOMINATED_PRS"
 DEFAULT_BATCH_SIZE = 4
 
 #: Posted by the failure triage on the newer half of a batch that failed twice.
-#: Admission treats a PR carrying it as deferred for the same one-hour window as
-#: the hold label, so a permanently incompatible pair cannot stall the queue.
+#: Admission treats a PR carrying it as deferred for one hour, so a permanently
+#: incompatible pair cannot stall the queue.
 HALVE_MARKER = "<!-- merge-train-halve -->"
 
 #: Retry-progression markers written by the failure triage. Admission's park step
@@ -132,8 +136,21 @@ KNOWN_FAILING_TTL_ENV = "TRAIN_FINGERPRINT_TTL_MINUTES"
 #: Default known-failing TTL in minutes (no worse than the build guard's 120).
 DEFAULT_KNOWN_FAILING_TTL_MINUTES = 120
 
-#: The one-hour cool-down / halve-deferral window, in seconds.
+#: The batch-halve deferral window, in seconds. The ``merge-queue-failed``
+#: failed-revision hold is NOT time-based: a failed head stays ineligible until
+#: the head changes or an operator removes the label.
 DROP_WINDOW_SECONDS = 3600
+
+#: Durable marker comment written when ``merge-queue-failed`` is applied. It
+#: records the exact PR head revision the label was applied for, so admission
+#: can hold that revision indefinitely and release it only on a new head or
+#: explicit label removal. A legacy label with no marker is held fail-closed.
+FAILED_HEAD_MARKER_PREFIX = "<!-- merge-queue-failed-head:"
+FAILED_HEAD_MARKER_RE = re.compile(r"<!--\s*merge-queue-failed-head:([A-Za-z0-9][A-Za-z0-9._-]{0,99})\s*-->")
+
+#: A safe head-revision token (a full commit SHA, or a test double). No markup,
+#: whitespace, quotes or shell metacharacters may enter a marker body.
+_HEAD_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
 #: A GitHub repository slug is ``owner/name``; both halves are word-ish tokens.
 #: Validated before the value reaches any ``gh`` argv (see ``validate_repo``).
@@ -283,9 +300,10 @@ def _parse_ts(value: str) -> dt.datetime | None:
 def _pr_label_names(repo: str, number: int) -> set[str]:
     """Return the PR's label names as they are NOW.
 
-    Raises on a read error (or a malformed response) so the caller can fail open.
-    The cooldown is keyed on the label being PRESENT, which is what lets an
-    operator release a mislabelled PR by removing the label.
+    Raises on a read error (or a malformed response) so the caller can fail
+    closed. The failed-revision hold is keyed on the label being PRESENT plus a
+    marker naming the current head, which is what lets an operator release a
+    mislabelled PR by removing the label.
     """
     detail = _gh_json(["pr", "view", str(number), "--repo", repo, "--json", "labels"])
     if not isinstance(detail, dict):
@@ -298,11 +316,27 @@ def _pr_label_names(repo: str, number: int) -> set[str]:
     return {str(lbl["name"]) for lbl in raw if isinstance(lbl, dict) and lbl.get("name")}
 
 
+def _pr_head_sha(repo: str, number: int) -> str:
+    """Return the PR's current head SHA as GitHub reports it now.
+
+    Raises on a read error or a malformed response so the caller can fail
+    closed (never release a failed-revision hold on unknown state).
+    """
+    detail = _gh_json(["pr", "view", str(number), "--repo", repo, "--json", "headRefOid"])
+    if not isinstance(detail, dict):
+        raise RuntimeError("gh pr view returned no PR object")
+    raw = detail.get("headRefOid")
+    if not isinstance(raw, str) or not _HEAD_TOKEN_RE.fullmatch(raw.strip()):
+        raise RuntimeError("gh pr view returned no valid headRefOid")
+    return raw.strip()
+
+
 def _failed_label_events(repo: str, number: int) -> list[str]:
     """Return the ``created_at`` of every ``labeled: merge-queue-failed`` event.
 
-    This is the PR's history, not its current state: the caller only consults it
-    once it knows the label is still on the PR. Raises on a read error.
+    Retained for legacy-label diagnostics only: the hold is keyed on the durable
+    failed-head marker, never on the label event timestamp (time alone never
+    releases a failed revision). Raises on a read error.
     """
     jq_filter = f'.[] | select(.event == "labeled" and .label.name == "{FAILED_LABEL}") | .created_at'
     out = _run(
@@ -319,38 +353,122 @@ def _failed_label_events(repo: str, number: int) -> list[str]:
     return [s for s in (line.strip() for line in out.splitlines()) if s]
 
 
-def dropped_within_hour(repo: str, number: int, now: dt.datetime) -> tuple[bool, str]:
-    """Return (dropped, note).
+def _failed_head_marker_events(repo: str, number: int) -> list[str]:
+    """Return the failed-head SHAs from bot marker comments, oldest first.
 
-    The 1-hour cooldown applies only while the ``merge-queue-failed`` label is
-    still PRESENT on the PR. A label in the PR's history is not enough: removing
-    the label releases the PR immediately, so a mislabelled PR (e.g. one labelled
-    by a failure that belonged to ``main``) can be recovered by hand instead of
-    deadlocking the queue.
-
-    Fails OPEN (returns False) on any read error, so a just-dropped PR may be
-    re-admitted at worst — a redundant validation, never a stuck PR.
+    Only ``github-actions[bot]`` comments are accepted (the same trust filter
+    the other recorded-state readers apply), so a human cannot plant a marker.
+    Comments are ordered by ``created_at`` (stable for missing/equal timestamps)
+    and markers within a comment in body order, so the LAST returned entry is
+    the latest recorded failed head when duplicates exist. Raises on a read
+    error so the caller can fail closed.
     """
+    comments = _pr_bot_comments(repo, number)
+    ordered = sorted(
+        enumerate(comments),
+        key=lambda item: (
+            _parse_ts(str(item[1].get("created_at") or "")) or dt.datetime.min.replace(tzinfo=dt.UTC),
+            item[0],
+        ),
+    )
+    markers: list[str] = []
+    for _index, comment in ordered:
+        body = str(comment.get("body") or "")
+        for match in FAILED_HEAD_MARKER_RE.finditer(body):
+            token = match.group(1).strip()
+            if _HEAD_TOKEN_RE.fullmatch(token):
+                markers.append(token)
+    return markers
+
+
+def dropped_within_hour(repo: str, number: int, now: dt.datetime) -> tuple[bool, str]:
+    """Return (held, note) for the ``merge-queue-failed`` failed-revision hold.
+
+    A failed PR revision is ineligible INDEFINITELY while the
+    ``merge-queue-failed`` label is present AND the current head is known failed
+    (a durable ``<!-- merge-queue-failed-head:<sha> -->`` marker identifies the
+    failed head). Time alone never releases it:
+
+    * removing the label releases the PR immediately (explicit operator release);
+    * a different current head (a new commit/push) is eligible for re-admission;
+    * multiple markers use the LATEST recorded marker;
+    * a legacy label with no recorded marker is held fail-closed (the operator
+      removes the label to release it) rather than failing open into a loop;
+    * any read/parse failure also fails closed.
+
+    ``now`` is accepted for signature compatibility; no time window is applied.
+    """
+    del now
     try:
         labels = _pr_label_names(repo, number)
-    except Exception as exc:  # fail open by design
-        return False, f"could not read the PR labels ({exc}); admitting (fail open)"
+    except Exception as exc:  # fail closed: an unread label cannot release a failed-revision hold
+        return True, f"could not read the PR labels ({exc}); holding {FAILED_LABEL} fail-closed"
     if FAILED_LABEL not in labels:
         return False, f"no {FAILED_LABEL} label on the PR now; eligible immediately"
     try:
-        stamps = _failed_label_events(repo, number)
-    except Exception as exc:  # fail open by design
-        return False, f"could not read the PR timeline ({exc}); admitting (fail open)"
-    if not stamps:
-        return False, f"{FAILED_LABEL} label present but no labelling event on record; admitting (fail open)"
-    parsed = [t for t in (_parse_ts(s) for s in stamps) if t is not None]
-    if not parsed:
-        return False, "merge-queue-failed label timestamps unparseable; admitting (fail open)"
-    latest = max(parsed)
-    age = (now - latest).total_seconds()
-    if age < DROP_WINDOW_SECONDS:
-        return True, f"dropped from a train {int(age // 60)}m ago (within the 1h cooldown)"
-    return False, f"last drop was {int(age // 60)}m ago (outside the 1h cooldown)"
+        markers = _failed_head_marker_events(repo, number)
+    except Exception as exc:  # fail closed on unknown marker state
+        return True, f"could not read the {FAILED_LABEL} failed-head markers ({exc}); holding fail-closed until the label is removed"
+    if not markers:
+        return True, (f"{FAILED_LABEL} label present with no recorded failed-head marker (legacy label); holding fail-closed until the label is removed")
+    try:
+        head_sha = _pr_head_sha(repo, number)
+    except Exception as exc:  # fail closed on unknown current head
+        return True, f"could not read the PR head ({exc}); holding {FAILED_LABEL} fail-closed"
+    normalized_head = head_sha.strip().lower()
+    failed_head = markers[-1].strip().lower()
+    if failed_head == normalized_head:
+        return True, (f"{FAILED_LABEL} label holds failed head {head_sha[:12]}; ineligible until a new head is pushed or the label is removed")
+    return False, f"head changed from failed head {failed_head[:12]} to {head_sha[:12]}; eligible for re-admission"
+
+
+def _validate_head_token(head_sha: str) -> str:
+    """Validate and return a safe head-revision token for a marker."""
+    token = head_sha.strip() if isinstance(head_sha, str) else ""
+    if not _HEAD_TOKEN_RE.fullmatch(token):
+        raise ValueError("head SHA must be a non-empty alphanumeric revision token")
+    return token
+
+
+def format_failed_head_marker(head_sha: str) -> str:
+    """Return the durable ``merge-queue-failed-head`` marker for ``head_sha``."""
+    token = _validate_head_token(head_sha)
+    return f"{FAILED_HEAD_MARKER_PREFIX}{token} -->"
+
+
+def render_failed_head_marker_body(head_sha: str) -> str:
+    """Return the marker comment body tying the failed label to one head.
+
+    Carries only the head SHA and fixed explanatory text - never a token,
+    credential or other secret.
+    """
+    token = _validate_head_token(head_sha)
+    marker = format_failed_head_marker(token)
+    message = f"This PR head `{token}` is the revision held by the `{FAILED_LABEL}` label. Admission holds this exact revision while the label remains; push a new commit (a different head) or remove the label to release it."
+    return "\n".join(
+        [
+            marker,
+            f"**Merge train: `{FAILED_LABEL}` failed revision recorded**",
+            "",
+            message,
+        ]
+    )
+
+
+def record_failed_head_marker(repo: str, number: int, head_sha: str | None = None) -> str:
+    """Record the PR head for ``merge-queue-failed`` as a durable marker comment.
+
+    Resolves the PR's current head when ``head_sha`` is omitted. Posts a bot
+    comment carrying ``<!-- merge-queue-failed-head:<sha> -->`` and returns the
+    recorded head. The body carries only the head SHA (no secrets), and posting
+    uses ``gh`` argv (never a shell). Raises on any failure so the workflow can
+    warn; a label applied without a marker is held fail-closed by admission.
+    """
+    validate_repo(repo)
+    resolved = _pr_head_sha(repo, number) if head_sha is None else _validate_head_token(head_sha)
+    body = render_failed_head_marker_body(resolved)
+    _run(["gh", "pr", "comment", str(number), "--repo", repo, "--body", body], check=True)
+    return resolved
 
 
 def _halve_marker_events(repo: str, number: int) -> list[str]:
@@ -889,7 +1007,7 @@ def _label_skip_reason(labels: set) -> str | None:
 def _nominated(number: int, nominated: Sequence[int] | None) -> bool:
     """Return True when ``number`` was explicitly named in this run's nomination.
 
-    The single scoping predicate: an override (label gate or one-hour deferral)
+    The single scoping predicate: an override (label gate or selection deferral)
     applies only to the PRs the operator named, never to the whole run.
     """
     return bool(nominated) and number in nominated
@@ -903,7 +1021,7 @@ def _nominated_override(number: int, labels: set, nominated: Sequence[int] | Non
     others. This helper covers ONLY the label gate; a nominated PR still has to
     pass every other admission gate (approval covers the head, fast tier green at
     the head) and the full train validation. ``evaluate`` separately overrides
-    the transient one-hour deferrals (the merge-queue-failed cool-down and the
+    the selection deferrals (the merge-queue-failed failed-revision hold and the
     batch-halve deferral) for a nominated PR via ``_deferral_override`` - see
     there for that override, not here.
     """
@@ -934,13 +1052,13 @@ def _deferral_override(
     note: str,
     description: str,
 ) -> tuple[str, str] | None:
-    """Apply the one-hour deferral gate under the nomination escape hatch.
+    """Apply a selection-deferral gate under the nomination escape hatch.
 
     Returns a ``("skip", note)`` tuple when ``active`` and the PR was not
-    nominated (it stays deferred the full window), else ``None`` so evaluation
-    continues. A nomination overrides the deferral: the human-readable
-    ``description`` is appended to ``overrides`` (when an accumulator was
-    supplied) for the audit trail, and ``None`` is returned.
+    nominated, else ``None`` so evaluation continues. A nomination overrides the
+    deferral: the human-readable ``description`` is appended to ``overrides``
+    (when an accumulator was supplied) for the audit trail, and ``None`` is
+    returned.
     """
     if not active:
         return None
@@ -986,7 +1104,7 @@ def _deferral_skip(
     overrides: list[str] | None,
 ) -> tuple[str, str] | None:
     dropped, drop_note = dropped_within_hour(repo, number, now)
-    skip = _deferral_override(number, nominated, overrides, dropped, drop_note, "the merge-queue-failed cool-down")
+    skip = _deferral_override(number, nominated, overrides, dropped, drop_note, "the merge-queue-failed hold")
     if skip is not None:
         return skip
     halved, halve_note = deferred_by_halve(repo, number, now)
@@ -1014,15 +1132,15 @@ def evaluate(
     """Return (state, detail) for one PR: state is admit | waiting | skip.
 
     ``nominated`` is the OPT-IN nominated PR set (FAR-3024). Naming a PR
-    overrides the hold/hotfix skip (the FAR-3032 escape hatch) and the one-hour
-    ``merge-queue-failed`` cooldown / batch-halve deferral (FAR-3035) for that
-    PR only; every other gate below still applies, so a nomination overrides
-    SELECTION, never VALIDATION.
+    overrides the hold/hotfix skip (the FAR-3032 escape hatch) and the
+    ``merge-queue-failed`` failed-revision hold / batch-halve deferral (FAR-3035)
+    for that PR only; every other gate below still applies, so a nomination
+    overrides SELECTION, never VALIDATION.
 
     ``overrides`` is an optional accumulator: when a nomination overrode a
-    one-hour deferral for this PR, a human-readable descriptor is appended so the
-    caller can record it in the audit trail (``override_deferrals``). The label
-    override is derived separately by ``_nominated_override`` and needs no
+    selection deferral for this PR, a human-readable descriptor is appended so
+    the caller can record it in the audit trail (``override_deferrals``). The
+    label override is derived separately by ``_nominated_override`` and needs no
     accumulator.
 
     ``state`` is the optional durable batch-state manifest (FAR-3470). When
@@ -1060,12 +1178,12 @@ def evaluate(
         print(f"::warning::PR #{number} is NOT admitted to the train - approval check: {guard_note}")
         return "skip", f"approval does not cover the head: {guard_note}"
 
-    # FAR-3035: a nomination also overrides the two transient one-hour deferrals
-    # (the FAILED_LABEL cool-down and the batch-halve deferral) for the PRs it
-    # names. Both are SELECTION deferrals, not validation: a nominated PR that
-    # spent a slot on a failed train still runs the full validation, head-pin and
-    # tree-equality gates below and in the build. A PR nobody nominated is still
-    # deferred the full window.
+    # FAR-3035: a nomination also overrides the selection deferrals (the
+    # FAILED_LABEL failed-revision hold and the batch-halve deferral) for the
+    # PRs it names. Both are SELECTION deferrals, not validation: a nominated PR
+    # that spent a slot on a failed train still runs the full validation,
+    # head-pin and tree-equality gates below and in the build. A PR nobody
+    # nominated stays held until its head changes or the label is removed.
     deferral_skip = _deferral_skip(repo, number, now, nominated, overrides)
     if deferral_skip is not None:
         return deferral_skip
@@ -1172,7 +1290,7 @@ def _record_for_pr(
 
     An admitted record carries the head SHA read at admission (``head_sha``) so
     the build can detect a head that moved before composition (FAR-3032), and -
-    when a nomination overrode a hold/hotfix label or a one-hour deferral -
+    when a nomination overrode a hold/hotfix label or a selection deferral -
     ``nominated_override`` / ``override_labels`` / ``override_deferrals`` so the
     override is auditable (FAR-3032, FAR-3035).
     """
@@ -1256,7 +1374,7 @@ def _override_summary(record: dict) -> str:
     """Return a human-readable, semicolon-joined description of the override.
 
     Covers both classes of nomination override - the hold/hotfix label skip
-    (FAR-3032) and the transient one-hour deferrals (FAR-3035) - so one audit
+    (FAR-3032) and the selection deferrals (FAR-3035) - so one audit
     message explains either or both.
     """
     reasons: list[str] = []
@@ -1271,8 +1389,8 @@ def post_nominated_override_audit(repo: str, admitted: list[dict]) -> list[int]:
     """Record the nominated-override audit for every PR it admitted.
 
     FAR-3032 / FAR-3035: a nominated run may admit a PR the normal gates would
-    skip or defer (a held/hotfix PR, or one within the one-hour
-    ``merge-queue-failed`` cool-down / batch-halve deferral), and an override
+    skip or defer (a held/hotfix PR, or one held by the ``merge-queue-failed``
+    failed-revision hold / batch-halve deferral), and an override
     must never be invisible. Each overridden PR gets a durable comment, and the
     run gets a ``::notice::`` annotation plus a step-summary line (the run note).
     Best effort: a failed comment is reported loudly and never fails admission,
@@ -1377,7 +1495,35 @@ def _report_admission(
     print(f"Admitted no PR of {len(eligible)} eligible (batch size {batch_size}); {len(waiting)} waiting, {len(manifest['skipped'])} skipped.")
 
 
+def _record_failed_head_cli(argv: Sequence[str]) -> int:
+    """CLI: record the failed-head marker for a ``merge-queue-failed`` label.
+
+    Invoked by the workflow immediately after it applies the label. Writes only
+    the head SHA marker (never a secret) and exits non-zero on failure so the
+    workflow can warn; admission holds a markerless label fail-closed.
+    """
+    parser = argparse.ArgumentParser(prog="merge_train_admit.py record-failed-head")
+    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    parser.add_argument("--pr", required=True, type=int)
+    parser.add_argument("--head-sha", default="")
+    args = parser.parse_args(list(argv))
+    if not args.repo:
+        print("::error::GITHUB_REPOSITORY is empty; cannot record the failed-head marker.", file=sys.stderr)
+        return 1
+    try:
+        repo = validate_repo(args.repo)
+        resolved = record_failed_head_marker(repo, args.pr, args.head_sha or None)
+    except Exception as exc:
+        print(f"::warning::PR #{args.pr}: could not record the {FAILED_LABEL} failed-head marker ({exc}).", file=sys.stderr)
+        return 1
+    print(f"PR #{args.pr}: recorded the {FAILED_LABEL} failed-head marker for {resolved}.")
+    return 0
+
+
 def main() -> int:
+    argv = sys.argv[1:]
+    if argv and argv[0] == "record-failed-head":
+        return _record_failed_head_cli(argv[1:])
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True, help="manifest JSON output path")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
@@ -1432,8 +1578,8 @@ def main() -> int:
         json.dump(manifest, fh, indent=2)
 
     # FAR-3032 / FAR-3035: a nominated override of a hold/hotfix label or a
-    # one-hour deferral is audited on the PR and in the run. Runs for the admitted
-    # set only, so an empty nomination (auto-selection) posts nothing.
+    # selection deferral is audited on the PR and in the run. Runs for the
+    # admitted set only, so an empty nomination (auto-selection) posts nothing.
     post_nominated_override_audit(repo, manifest["admitted"])
 
     if nominated and not manifest["admitted"]:
