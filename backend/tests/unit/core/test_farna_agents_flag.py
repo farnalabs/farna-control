@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from farna.core import feature_flags as ff
-from farna.core.agent_backfill import FARNA_AGENTS_FLAG as BACKFILL_FARNA_AGENTS_FLAG
+from farna.db.crud.agent_version import FARNA_AGENTS_FLAG as BACKFILL_FARNA_AGENTS_FLAG
 
 
 @pytest.fixture(autouse=True)

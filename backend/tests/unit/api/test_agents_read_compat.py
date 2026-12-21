@@ -1,4 +1,4 @@
-"""Unit coverage for the farna_agents read-compatibility path on Agent read routes."""
+"""Unit coverage for the farna_agents response compatibility path on Agent write routes."""
 
 from __future__ import annotations
 
@@ -91,38 +91,15 @@ async def test_legacy_agent_without_version_attribute_returns_legacy_response() 
     resolve.assert_not_awaited()
 
 
-async def test_non_uuid_current_version_id_skips_flag_resolution() -> None:
+@pytest.mark.parametrize("version_id", [None, "not-a-uuid"])
+async def test_non_uuid_current_version_id_skips_flag_resolution(version_id: Any) -> None:
     session = _Session()
-    agent = _agent(current_version_id="not-a-uuid")
+    agent = _agent(current_version_id=version_id)
     with patch(f"{_PATCH_PREFIX}resolve_farna_agents", AsyncMock(return_value=True)) as resolve:
         response = await _build_agent_response(session, agent, org_id=_ORG_ID)  # type: ignore[arg-type]
     assert response.prompt_template == "legacy prompt"
+    assert not session.get_calls
     resolve.assert_not_awaited()
-
-
-async def test_missing_current_version_with_flag_off_keeps_legacy() -> None:
-    session = _Session()
-    agent = _agent(current_version_id=None)
-    with (
-        patch(f"{_PATCH_PREFIX}resolve_farna_agents", AsyncMock(return_value=False)) as resolve,
-        patch(f"{_PATCH_PREFIX}backfill_existing_agents", AsyncMock()) as backfill,
-    ):
-        response = await _build_agent_response(session, agent, org_id=_ORG_ID)  # type: ignore[arg-type]
-    assert response.prompt_template == "legacy prompt"
-    resolve.assert_awaited_once_with(org_id=_ORG_ID, session=session)
-    backfill.assert_not_awaited()
-
-
-async def test_missing_current_version_with_flag_on_backfills_org() -> None:
-    session = _Session()
-    agent = _agent(current_version_id=None)
-    with (
-        patch(f"{_PATCH_PREFIX}resolve_farna_agents", AsyncMock(return_value=True)),
-        patch(f"{_PATCH_PREFIX}backfill_existing_agents", AsyncMock()) as backfill,
-    ):
-        response = await _build_agent_response(session, agent, org_id=_ORG_ID)  # type: ignore[arg-type]
-    assert response.prompt_template == "legacy prompt"
-    backfill.assert_awaited_once_with(session, organisation_id=_ORG_ID)
 
 
 async def test_versioned_agent_with_flag_off_reads_legacy_fields() -> None:

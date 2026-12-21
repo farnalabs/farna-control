@@ -1,4 +1,5 @@
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import (
@@ -11,9 +12,10 @@ from sqlalchemy import (
     String,
     Text,
     Uuid,
+    event,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from farna.db.models.base import JSONB_COL, OrgScoped, SoftDeleteMixin
 
@@ -102,3 +104,18 @@ class Agent(SoftDeleteMixin, OrgScoped):
     slug: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)
     kind: Mapped[str] = mapped_column(String(20), nullable=False, server_default="inline_llm", default="inline_llm")
     current_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True, default=None, index=True)
+
+
+@event.listens_for(Session, "before_flush")
+def _soft_delete_agents_instead_of_hard_delete(session: Session, flush_context: object, instances: object) -> None:
+    """Convert an ORM hard delete of an Agent into a soft delete.
+
+    Published agent versions reference the agent identity with RESTRICT FKs and
+    are immutable, so a hard delete would fail once any version exists. Legacy
+    delete paths therefore retire the identity row via ``deleted_at``.
+    """
+    for obj in list(session.deleted):
+        if isinstance(obj, Agent):
+            session.deleted.discard(obj)
+            obj.deleted_at = datetime.now(UTC)
+            session.add(obj)

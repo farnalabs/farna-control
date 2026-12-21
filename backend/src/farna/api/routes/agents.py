@@ -28,7 +28,6 @@ from farna.api.dependencies import get_db_session, require_permission, require_p
 from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
-from farna.core.agent_backfill import backfill_existing_agents
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.feature_flags import resolve_farna_agents
@@ -243,16 +242,11 @@ _AGENT_VERSION_READ_FIELDS: tuple[str, ...] = (
 
 
 async def _build_agent_response(session: AsyncSession, agent: Any, *, org_id: uuid.UUID) -> AgentResponse:
-    """Build the read response, using the frozen current version when farna_agents is on."""
+    """Build the response, reading the frozen current version when farna_agents is on."""
     response = AgentResponse.model_validate(agent)
     if not hasattr(agent, "current_version_id"):
         return response
     version_id = agent.current_version_id
-    if version_id is None:
-        if not await resolve_farna_agents(org_id=org_id, session=session):
-            return response
-        await backfill_existing_agents(session, organisation_id=org_id)
-        return response
     if not isinstance(version_id, uuid.UUID):
         return response
     if not await resolve_farna_agents(org_id=org_id, session=session):
@@ -491,7 +485,6 @@ async def list_agents_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             result = await list_agents(session, org_id=principal.organisation_id, page=page, page_size=page_size)
-            response_items = [await _build_agent_response(session, item, org_id=principal.organisation_id) for item in result.items]
     except ProgrammingError:
         _log.exception("agents.list_agents_endpoint")
         raise HTTPException(
@@ -514,7 +507,7 @@ async def list_agents_endpoint(
             detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE,
         ) from None
     return AgentListResponse(
-        items=response_items,
+        items=[AgentResponse.model_validate(a) for a in result.items],
         total=result.total,
         page=result.page,
         page_size=result.page_size,
@@ -543,6 +536,7 @@ async def create_agent_endpoint(
     # gate the pipeline graph gets (an Agent's prompt/commands never pass
     # through the graph validator, only through here / the linked pipeline).
     _validate_agent_git_content(prompt_template=req.prompt_template, agent_commands=req.agent_commands)
+    response: AgentResponse | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -582,6 +576,7 @@ async def create_agent_endpoint(
                 schema_profile=req.schema_profile,
                 parameter_schema_id=parameter_schema_id,
             )
+            response = await _build_agent_response(session, agent, org_id=principal.organisation_id)
     except IntegrityError:
         _log.exception(_CODE_AGENTS_CREATE_AGENT_ENDPOINT)
         raise HTTPException(
@@ -609,7 +604,9 @@ async def create_agent_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE,
         ) from None
-    return AgentResponse.model_validate(agent)
+    if response is None:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE)
+    return response
 
 
 @router.get("/{agent_id}")
@@ -619,13 +616,10 @@ async def get_agent_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_AGENT_LIST),
 ) -> AgentResponse:
-    response: AgentResponse | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             agent = await get_agent(session, agent_id)
-            if agent is not None and agent.organisation_id == principal.organisation_id:
-                response = await _build_agent_response(session, agent, org_id=principal.organisation_id)
     except ProgrammingError:
         _log.exception("agents.get_agent_endpoint")
         raise HTTPException(
@@ -647,9 +641,9 @@ async def get_agent_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE,
         ) from None
-    if response is None:
+    if agent is None or agent.organisation_id != principal.organisation_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_NOT_FOUND)
-    return response
+    return AgentResponse.model_validate(agent)
 
 
 async def _run_org_scoped_query[T](
@@ -772,7 +766,7 @@ async def _write_agent_patch(
             if updated is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_NOT_FOUND)
             await session.refresh(updated)
-            return AgentResponse.model_validate(updated)
+            return await _build_agent_response(session, updated, org_id=principal.organisation_id)
     except IntegrityError:
         _log.exception(_CODE_AGENTS_UPDATE_AGENT_ENDPOINT)
         raise HTTPException(
