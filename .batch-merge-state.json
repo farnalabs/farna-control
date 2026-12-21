@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "9f73fe5fcd7d639c58097a17657d184669c9c250",
-  "batch_head_sha": "e73fd5c663e31db30be0588beaf3c491d24aa3d0",
+  "batch_head_sha": "b6b3bb9aa70445be6edfdf28a90237fd43f156ad",
   "batch_id": "1797889286-313f66d8",
   "branch": "batch/1797889286-313f66d8",
   "checkpointed_at": "2026-12-21T21:41:49Z",
@@ -314,13 +314,7 @@
       ],
       "number": 4520,
       "title": "feat: FAR-239 - configure/connectors"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "improve-arch-1797775042",
       "head_sha": "68d397a9a96d5c157afc421b541e7c45e6d59df7",
@@ -331,7 +325,13 @@
       ],
       "number": 4523,
       "title": "improve: bind product-map behaviours and add SAML unsigned rejection proof"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3495-show-deactivated",
       "head_sha": "277229e7c7ad75ca3b8e3bb3c8116300418cdd89",
@@ -370,6 +370,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-21T22:03:19Z",
+  "updated_at": "2026-12-21T22:08:03Z",
   "version": 1
 }
