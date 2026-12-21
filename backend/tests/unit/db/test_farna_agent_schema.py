@@ -740,3 +740,28 @@ async def test_published_harness_agent_version_requires_harness(db: AsyncEngine)
                     published_at=datetime(2026, 1, 1, tzinfo=UTC),
                 )
             )
+
+
+async def test_agent_version_schema_pair_check_rejects_half_specified(db: AsyncEngine) -> None:
+    async with db.begin() as conn:
+        org_id, account_id = await _seed_org_and_account(conn)
+        agent_id = await _seed_agent(conn, org_id, account_id, "pair-check")
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(
+                Base.metadata.tables["agent_versions"]
+                .insert()
+                .values(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    agent_id=agent_id,
+                    version_no=1,
+                    status="draft",
+                    kind="inline_llm",
+                    source="authored",
+                    input_schema_id=uuid.uuid4(),
+                    input_schema_version=None,
+                    required_environment_capabilities=[],
+                    permissions_json={},
+                )
+            )

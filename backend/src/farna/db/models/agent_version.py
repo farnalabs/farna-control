@@ -77,6 +77,8 @@ class AgentVersion(OrgScoped):
         CheckConstraint(_in_check("kind", AGENT_KINDS), name="ck_agent_versions_kind"),
         CheckConstraint(_in_check("source", AGENT_VERSION_SOURCES), name="ck_agent_versions_source"),
         CheckConstraint("version_no > 0", name="ck_agent_versions_version_no"),
+        CheckConstraint("(input_schema_id IS NULL) = (input_schema_version IS NULL)", name="ck_agent_versions_input_schema_pair"),
+        CheckConstraint("(output_schema_id IS NULL) = (output_schema_version IS NULL)", name="ck_agent_versions_output_schema_pair"),
         CheckConstraint("parent_version_id IS NULL OR parent_version_id <> id", name="ck_agent_versions_parent_not_self"),
         CheckConstraint("harness IS NULL OR kind = 'harness'", name="ck_agent_versions_harness_kind"),
         CheckConstraint(

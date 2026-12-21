@@ -433,6 +433,8 @@ def _create_agent_version_tables() -> None:
         sa.CheckConstraint("kind IN ('inline_llm', 'harness')", name="ck_agent_versions_kind"),
         sa.CheckConstraint("source IN ('authored', 'migration', 'library', 'import')", name="ck_agent_versions_source"),
         sa.CheckConstraint("version_no > 0", name="ck_agent_versions_version_no"),
+        sa.CheckConstraint("(input_schema_id IS NULL) = (input_schema_version IS NULL)", name="ck_agent_versions_input_schema_pair"),
+        sa.CheckConstraint("(output_schema_id IS NULL) = (output_schema_version IS NULL)", name="ck_agent_versions_output_schema_pair"),
         sa.CheckConstraint("parent_version_id IS NULL OR parent_version_id <> id", name="ck_agent_versions_parent_not_self"),
         sa.CheckConstraint("harness IS NULL OR kind = 'harness'", name="ck_agent_versions_harness_kind"),
         sa.CheckConstraint(
