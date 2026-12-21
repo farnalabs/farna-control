@@ -576,8 +576,8 @@ def test_tracker_and_source_host_probes_unwrap_traced_connector(inner, tracer) -
 
     traced = _TracedConnector(inner, tracer=tracer)
     tracker = probe_tracker_connector(traced, ("ticket.read", "ticket.write", "ticket.link", "work_item.list"))
-    assert tracker.observed_capabilities == frozenset()
+    assert not tracker.observed_capabilities
     assert tracker.succeeded is False
     source_host = probe_source_host_connector(traced, ("repo.read", "branch.create"))
-    assert source_host.observed_capabilities == frozenset()
+    assert not source_host.observed_capabilities
     assert source_host.succeeded is False
