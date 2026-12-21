@@ -365,10 +365,11 @@ class TestRegistryIntrospection:
     def test_set_hitl_email_alerts_allowed_params_pinned(self) -> None:
         params = self._params("set_hitl_email_alerts")
         assert params.get("properties") == {
-            "enabled": {"type": "boolean"},
+            "enabled": {"title": "Enabled", "type": "boolean"},
             "pipeline_ids": {
                 "anyOf": [{"items": {"type": "string"}, "type": "array"}, {"type": "null"}],
                 "default": None,
+                "title": "Pipeline Ids",
             },
         }
         assert params.get("required") == ["enabled"]
