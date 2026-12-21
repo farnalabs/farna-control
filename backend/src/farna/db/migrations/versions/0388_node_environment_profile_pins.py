@@ -9,8 +9,8 @@ Downgrade
 ---------
 Drops the column. Pin data written after this migration is lost.
 
-Revision ID: 0387_node_environment_profile_pins
-Revises: 0386_eval_to_check_rename
+Revision ID: 0388_node_environment_profile_pins
+Revises: 0387_scim_user_attributes
 Create Date: 2026-12-21
 """
 
@@ -20,8 +20,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0387_node_environment_profile_pins"
-down_revision: str | None = "0386_eval_to_check_rename"
+revision: str = "0388_node_environment_profile_pins"
+down_revision: str | None = "0387_scim_user_attributes"
 branch_labels = None
 depends_on = None
 
