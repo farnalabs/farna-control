@@ -2,17 +2,15 @@
 
 A *gate-step pin* asserts that a workflow step which runs a blocking check still
 exists, still runs on the PRs it is meant for, and still cannot be made
-advisory. Four pins enforce that shape against two workflows (``ci.yml`` for the
-first three, ``merge-queue.yml`` for the last):
+advisory. Three pins enforce that shape against ``ci.yml``:
 
 - the whole-tree brand scan (``test_workflow_structure``),
-- the behaviour-bindings gate (``test_behaviour_bindings``),
-- the product-map consistency scan (``test_product_map_consistency``), and
-- the merge-train repair pass (``test_merge_train_failure_loop``).
+- the behaviour-bindings gate (``test_behaviour_bindings``), and
+- the product-map consistency scan (``test_product_map_consistency``).
 
 The FAR-3202 brand guard was the first hardened pin. Its rejection arms are
 generalised here so a fix to one arm lands for every pin at once, instead of
-four copies drifting apart. The brand guard's rejection *semantics* are
+several copies drifting apart. The brand guard's rejection *semantics* are
 preserved (its synthetic-fixture tests are the regression proof); the violation
 wording is generalised so one label fits every gate, so it is not byte-identical
 to the original brand-only strings.
@@ -38,14 +36,12 @@ Rejection arms a gate step can fall into:
   can skip the gate on some PRs.
 
 The job-level ``if:``/``needs:`` and the step-level ``if:`` arms are opt-out for
-a pin whose gate is legitimately conditional (the merge-train repair pass only
-runs on a failed train, for example). Two checks still apply to a conditional
+a pin whose gate is legitimately conditional. Two checks still apply to a conditional
 step: an ``if:`` that is provably CONSTANT (a literal ``true``/``false``, a
 trailing ``&& false``, a trailing ``|| true``) is rejected because it can never
 depend on the run's outcome, and a caller may supply tokens the condition must
-mention (the merge-train pin requires the ``needs.*.result`` signals it relies
-on). The job-level advisory arm and the swallowed-exit checks are never opted
-out.
+mention. The job-level advisory arm and the swallowed-exit checks are never
+opted out.
 
 The no-op check is scoped to the shell statements that carry the gate command
 and the compound terminator that closes the gate's own block, so an auxiliary
@@ -84,14 +80,6 @@ NOOP_FALLBACK = re.compile(
     r"|echo\b"
     r")"
 )
-
-#: The ONE job-level condition a blocking PR-tier gate may carry (FAR-3471): a
-#: reserved merge-train batch PR is machine-authored by the GitHub Actions bot
-#: on a reserved merge-train- branch targeting main, and ordinary PR automation
-#: must skip it. The match is exact - any other condition (a broader skip, a
-#: path gate, a constant) still trips the unconditional-job pin, so a gate
-#: remains blocking for every ordinary source PR.
-RESERVED_BATCH_JOB_SKIP_CONDITION = "!(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'github-actions[bot]' && github.event.pull_request.base.ref == 'main' && startsWith(github.event.pull_request.head.ref, 'merge-train-'))"
 
 #: Shell block bookkeeping for the following-compound-terminator swallow check
 #: (FAR-3257, Major 3). ``{ cmd; } || true``, ``for ...; do cmd; done || true``
@@ -397,7 +385,7 @@ def gate_step_violations(
         violations.append(f"  {job_label} is advisory (`continue-on-error: {job.get('continue-on-error')!r}`) - a failing {gate_label} gate would no longer fail the job")
     if require_job_unconditional:
         job_if = job.get("if")
-        if job_if is not None and str(job_if).strip() != RESERVED_BATCH_JOB_SKIP_CONDITION:
+        if job_if is not None:
             violations.append(f"  {job_label} carries an `if:` ({job_if!r}) - a job-level condition stops the {gate_label} gate running on some PRs")
         if "needs" in job:
             violations.append(f"  {job_label} carries a `needs:` - a skipped dependency would skip the {gate_label} gate")

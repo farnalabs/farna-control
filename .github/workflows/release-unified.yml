@@ -1255,7 +1255,7 @@ jobs:
     needs: [preflight, resolve-target]
     if: inputs.mode != 'dry-run'
     runs-on: ubicloud-standard-2
-    # Covers the bounded 90-minute merge-queue wait plus the bounded 60-minute
+    # Covers the bounded 90-minute merge-pipeline wait plus the bounded 60-minute
     # schema-freshness proof (FAR-2484 may dispatch a full ci.yml run for the
     # exact commit and wait for it) plus setup overhead.
     timeout-minutes: 200
@@ -1555,7 +1555,7 @@ jobs:
               git push --set-upstream origin "$BRANCH"
               PR_NUMBER="$(gh pr create --repo "${GITHUB_REPOSITORY}" --base main --head "$BRANCH" \
                 --title "chore(release): bump version to ${VERSION}" \
-                --body "Release version bump for ${VERSION}. This PR is created by the unified release workflow and must pass the normal CI, review, and merge-queue gates before the release is cut.")"
+                --body "Release version bump for ${VERSION}. This PR is created by the unified release workflow and must pass the normal CI, review, and merge-pipeline gates before the release is cut.")"
             fi
             PR_NUMBER="${PR_NUMBER##*/}"
             PR_SHA="$(gh pr view "$PR_NUMBER" --repo "${GITHUB_REPOSITORY}" --json headRefOid --jq '.headRefOid')"
@@ -2431,7 +2431,7 @@ jobs:
           git tag -a "$RC_TAG" -m "Release candidate $RC_TAG"
           git push origin "$RC_TAG"
 
-          # The freeze signal: merge-queue.yml's freeze-gate pauses while this
+          # The freeze signal: the merge pipeline pauses while this
           # branch exists. Force-move it on recut so the gate always tracks the
           # latest freeze.
           if [ "${{ inputs.freeze }}" = "true" ]; then
@@ -2869,7 +2869,7 @@ jobs:
           fi
 
           # CHANGELOG.md is release metadata and must land through protected
-          # main. The only authorised merger is merge-queue.yml, whose queue job
+          # main. The only authorised merger is the batch merge pipeline, whose merge job
           # runs only while no release-freeze exists and whose TOCTOU guard
           # aborts any tick overlapping a freeze. Holding release-freeze during
           # the PR wait would therefore deadlock promotion: the promote PR could
@@ -3071,13 +3071,13 @@ jobs:
              git push --set-upstream origin "$BRANCH"
              PR_NUMBER="$(gh pr create --repo "${GITHUB_REPOSITORY}" --base main --head "$BRANCH" \
                --title "chore(release): promote ${GA_TAG}" \
-               --body "Promote ${LATEST_RC} to ${GA_TAG}. This release metadata PR must pass normal CI, review, and merge-queue gates before GA publication and freeze lift.")"
+               --body "Promote ${LATEST_RC} to ${GA_TAG}. This release metadata PR must pass normal CI, review, and merge-pipeline gates before GA publication and freeze lift.")"
              PR_NUMBER="${PR_NUMBER##*/}"
              fi
            fi
 
           # FAR-3100: the merged-retry path has already passed the metadata PR's
-          # CI, review and merge-queue gates, so it skips the PR drive and wait
+          # CI, review and merge-pipeline gates, so it skips the PR drive and wait
           # below and goes straight to the tagging section.
           if [ "$RETRY_MERGED" != "true" ]; then
            # A reused PR is shared state. Prove that it is still the expected
@@ -3441,7 +3441,27 @@ jobs:
           # so this step stands alone if reordered).
           echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
 
+          # FAR-3337: pass the currently published frontend image to the
+          # frontend build so RC/GA (and the Helm appVersion image) retains ONE
+          # previous build's hashed assets, matching publish-images.yml.
+          # Resolve the digest of :latest (immutable for the duration of this
+          # build) rather than the mutable tag. When no previous image exists
+          # (the first publication) the arg is omitted and the Dockerfile
+          # builds standalone.
+          FRONTEND_BUILD_ARGS=()
+          PREVIOUS_FRONTEND_REF="ghcr.io/$IMAGE_NAMESPACE/frontend:latest"
+          if PREVIOUS_FRONTEND_DIGEST="$(docker buildx imagetools inspect "$PREVIOUS_FRONTEND_REF" --format '{{.Manifest.Digest}}' 2>/dev/null)" \
+            && [ -n "$PREVIOUS_FRONTEND_DIGEST" ] \
+            && [ "$PREVIOUS_FRONTEND_DIGEST" != "<nil>" ]; then
+            PREVIOUS_FRONTEND_IMAGE="${PREVIOUS_FRONTEND_REF%:latest}@${PREVIOUS_FRONTEND_DIGEST}"
+            FRONTEND_BUILD_ARGS=(--build-arg "PREVIOUS_FRONTEND_IMAGE=${PREVIOUS_FRONTEND_IMAGE}")
+            echo "Previous frontend image resolved: ${PREVIOUS_FRONTEND_IMAGE}"
+          else
+            echo "No previous frontend image at ${PREVIOUS_FRONTEND_REF}; building standalone (no retained assets)"
+          fi
+
           for img in all-in-one backend frontend; do
+            build_args=()
             case "$img" in
               all-in-one)
                 context="."
@@ -3457,6 +3477,7 @@ jobs:
                 context="frontend"
                 dockerfile="frontend/Dockerfile.prod"
                 image_name="$IMAGE_NAMESPACE/frontend"
+                build_args=("${FRONTEND_BUILD_ARGS[@]}")
                 ;;
               *)
                 echo "::error::unsupported image key: $img"
@@ -3474,6 +3495,7 @@ jobs:
               --platform linux/amd64 \
               --push \
               --tag "ghcr.io/$image_name:$TAG" \
+              "${build_args[@]}" \
               --cache-from type=gha,scope="$img" \
               --cache-to type=gha,mode=max,scope="$img"
 
@@ -7543,7 +7565,7 @@ jobs:
   # Freeze finalizer (FAR-2316)
   #
   # A failed `cut`/`recut` can strand `release-freeze` and pause EVERY merge:
-  # merge-queue.yml's freeze gate refuses to merge while that branch exists.
+  # The merge pipeline refuses to merge while that branch exists.
   # The decision is made here, in a dedicated job that runs after the whole
   # publication chain, from LIVE ref state - never from an upstream step's
   # outcome. A step inside `release` cannot do this: a step placed before the

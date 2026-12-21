@@ -4712,7 +4712,6 @@ def test_only_current_commit_jobs_use_the_local_signing_action() -> None:
         ("ci.yml", "backend-affected-tests"),
         ("ci.yml", "transport-policy"),
         ("merge-validate.yml", "backend-unit"),
-        ("merge-validate.yml", "preflight"),
     }
     assert signing_sites == expected_sites, f"the minisign install is missing from a job that runs test_verify_release_checksums.py: expected={sorted(expected_sites)}, found={sorted(signing_sites)}"
 
