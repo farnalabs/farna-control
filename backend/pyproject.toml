@@ -669,7 +669,9 @@ parallel = true
 # reported as uncovered — a false negative that fails the changed-lines gate on
 # correct code (FAR-247). ``thread`` is retained for the TestClient portal.
 concurrency = ["thread", "greenlet"]
-source = ["src/farna"]
+# `../deploy/kind` holds the CI-invoked failure-injection entrypoint, which the
+# unit suite imports and exercises in-process; measure it alongside backend source.
+source = ["src/farna", "../deploy/kind"]
 # `_far252_dead_probe.py` is a TRANSIENT fixture: the vulture gate tests write it
 # into `src/farna` and unlink it in a `finally`. Coverage's un-executed-source
 # scan (`find_possibly_unexecuted_files`) walks every `.py` under `source` when a

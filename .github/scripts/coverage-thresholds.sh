@@ -91,7 +91,7 @@ if [[ "$MODE" = "combine" ]]; then
   exit 0
 fi
 
-COV_ARGS=(--cov=src/farna)
+COV_ARGS=(--cov=src/farna --cov=../deploy/kind)
 SHARD_ARGS=()
 
 if [[ "$MODE" = "shard" ]]; then

@@ -11,7 +11,7 @@ Full mode (default) is the CI-shaped check::
 
     python3 scripts/check_changed_coverage.py
 
-It runs ``pytest tests/unit -n auto --cov=src/farna --cov-branch
+It runs ``pytest tests/unit -n auto --cov=src/farna --cov=../deploy/kind --cov-branch
 --cov-report=xml:coverage.xml`` from ``backend/`` and then
 ``scripts/run_coverage_gate.py --compare-branch origin/main``. The verdict is
 the gate's verdict.
@@ -196,6 +196,7 @@ def build_command(args: Arguments) -> list[str]:
         "-n",
         "auto",
         "--cov=src/farna",
+        "--cov=../deploy/kind",
         "--cov-branch",
         "--cov-report=xml:coverage.xml",
         "--cov-fail-under=0",

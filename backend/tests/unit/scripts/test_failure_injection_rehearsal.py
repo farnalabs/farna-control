@@ -6,7 +6,9 @@ classification against the documented boundary, matrix/report rendering.
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -542,6 +544,16 @@ def test_case_result_dict_is_json_serializable() -> None:
     assert payload["inside_contract"] is True
 
 
+def _load_kind_entrypoint():
+    entrypoint = REPO_ROOT / "deploy" / "kind" / "failure_injection_rehearsal.py"
+    spec = importlib.util.spec_from_file_location("kind_failure_injection_rehearsal", entrypoint)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_documented_kind_entrypoint_delegates_to_scripts_harness() -> None:
     entrypoint = REPO_ROOT / "deploy" / "kind" / "failure_injection_rehearsal.py"
     proc = subprocess.run(  # noqa: S603 - fixed argv: interpreter + repo entrypoint, no shell
@@ -553,3 +565,24 @@ def test_documented_kind_entrypoint_delegates_to_scripts_harness() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert "usage:" in proc.stdout.lower()
+
+
+def test_entrypoint_main_runs_scripts_harness(monkeypatch) -> None:
+    module = _load_kind_entrypoint()
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(module, "run_path", lambda path, run_name: calls.append((path, run_name)))
+
+    module.main()
+
+    assert calls == [(str(REPO_ROOT / "scripts" / "failure_injection_rehearsal.py"), "__main__")]
+
+
+def test_entrypoint_guard_runs_main_when_executed_as_script(monkeypatch, capsys) -> None:
+    entrypoint = REPO_ROOT / "deploy" / "kind" / "failure_injection_rehearsal.py"
+    monkeypatch.setattr(sys, "argv", [str(entrypoint), "--help"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        runpy.run_path(str(entrypoint), run_name="__main__")
+
+    assert excinfo.value.code == 0
+    assert "usage:" in capsys.readouterr().out.lower()

@@ -409,7 +409,7 @@ jobs:
             set +e
             uv run --no-build --no-sync pytest tests/unit/ \
                  -n 2 -x -q --timeout=120 --dist worksteal \
-                 --cov=src/farna --cov-report= --cov-fail-under=0 \
+                 --cov=src/farna --cov=../deploy/kind --cov-report= --cov-fail-under=0 \
                  -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
                  --junitxml="${RUNNER_TEMP}/junit/unit-shard-${{ matrix.shard }}-attempt${attempt}.xml" \
                  "${IGNORE_ARGS[@]}"
