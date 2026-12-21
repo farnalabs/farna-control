@@ -43,6 +43,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -719,7 +720,7 @@ class Rehearsal:
         self.evidence_key_pem = ""
 
     @contextlib.contextmanager
-    def phase(self, name: str):
+    def phase(self, name: str) -> Iterator[None]:
         started = time.monotonic()
         try:
             yield
@@ -925,10 +926,10 @@ class Rehearsal:
                 print(f"dependency pods:\n{pods.stdout}\ndependency events:\n{events.stdout}\nstub logs:\n{stub_logs.stdout}", flush=True)
                 raise
             pod_json = json.loads(self.kube("postgres-pod-name", "-n", NAMESPACE, "get", "pods", "-l", "app=real-roll-postgres", "-o", "json", timeout=60).stdout)
-            pods = pod_json.get("items") or []
-            if not pods:
+            pod_items: list[dict[str, Any]] = pod_json.get("items") or []
+            if not pod_items:
                 raise RehearsalError("no postgres pod found")
-            self._postgres_pod = str(pods[0]["metadata"]["name"])
+            self._postgres_pod = str(pod_items[0]["metadata"]["name"])
             self.psql("postgres-select-1", "SELECT 1")
 
     def psql(self, name: str, statement: str, *, expected: str = "success") -> CommandResult:
