@@ -769,7 +769,7 @@ def _job_effects(job: Mapping[str, Any]) -> tuple[float, bool, bool, bool, bool,
     is_build = name == "Merge train: build"
     build_executed = is_build and not was_skipped
     build_success = is_build and conclusion == "success"
-    validation_ran = (name.startswith("Validation:") or workflow_name == "Merge train: validate") and not was_skipped
+    validation_ran = ledger.is_validation_job(name, workflow_name) and not was_skipped
     merge_executed = name == "Merge train: merge" and not was_skipped
     return duration, missing, build_executed, build_success, validation_ran, merge_executed
 

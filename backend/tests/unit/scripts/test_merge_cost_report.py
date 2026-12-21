@@ -370,6 +370,38 @@ def test_normalize_run_record_classifies_validation_and_revalidation_block() -> 
     assert missing2 == 0
 
 
+def test_normalize_run_record_matches_prefixed_reusable_workflow_validation_jobs() -> None:
+    run = {"id": 79, "created_at": "2026-12-20T10:00:00Z", "conclusion": "failure"}
+    jobs = [
+        {
+            "name": "Merge train: build",
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-12-20T10:00:00Z",
+            "completed_at": "2026-12-20T10:02:00Z",
+        },
+        {
+            "name": "Merge train: validate / Validation: backend non-unit suites",
+            "status": "completed",
+            "conclusion": "failure",
+            "started_at": "2026-12-20T10:02:00Z",
+            "completed_at": "2026-12-20T10:12:00Z",
+            "workflow_name": "Merge: Queue",
+        },
+        {
+            "name": "Merge train: merge",
+            "status": "completed",
+            "conclusion": "failure",
+            "started_at": "2026-12-20T10:12:00Z",
+            "completed_at": "2026-12-20T10:13:00Z",
+        },
+    ]
+    record, missing = report_mod.normalize_run_record(run, jobs)
+    assert record["validation_ran"] is True
+    assert record["revalidation_blocked"] is False
+    assert missing == 0
+
+
 def test_collect_queue_records_filters_batch_prs_and_uses_approval_before_merge() -> None:
     calls: list[str] = []
 

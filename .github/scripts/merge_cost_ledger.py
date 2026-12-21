@@ -1176,15 +1176,20 @@ def _job_minutes(job: Mapping[str, Any]) -> float:
     return seconds / 60.0
 
 
+def is_validation_job(name: str, workflow_name: str = "") -> bool:
+    # GitHub reports reusable-workflow jobs as "<caller job> / <called job>";
+    # validation jobs are the leaf names prefixed "Validation:". A direct job
+    # name may itself contain " / ", so match the full name as well.
+    leaf_name = name.rsplit(" / ", 1)[-1]
+    return name.startswith("Validation:") or leaf_name.startswith("Validation:") or workflow_name == "Merge train: validate"
+
+
 def _validation_jobs(jobs: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     selected: list[Mapping[str, Any]] = []
     for job in jobs:
         name = str(job.get("name") or "")
         workflow_name = str(job.get("workflow_name") or "")
-        # GitHub reports reusable-workflow jobs as "<caller job> / <called job>";
-        # validation jobs are the leaf names prefixed "Validation:".
-        leaf_name = name.rsplit(" / ", 1)[-1]
-        if leaf_name.startswith("Validation:") or workflow_name == "Merge train: validate":
+        if is_validation_job(name, workflow_name):
             selected.append(job)
     return selected
 

@@ -595,6 +595,12 @@ def test_build_run_observations_keeps_legacy_validation_workflow_name_match() ->
     assert records[0]["runner_minutes"] == 5.0
 
 
+def test_is_validation_job_matches_direct_job_name_containing_slash() -> None:
+    assert ledger.is_validation_job("Validation: x / y") is True
+    assert ledger.is_validation_job("Merge train: validate / Validation: summary") is True
+    assert ledger.is_validation_job("Merge train: build", "Merge: Queue") is False
+
+
 def test_build_run_observations_fails_closed_on_missing_validation_timing() -> None:
     jobs_payload = {
         "jobs": [
