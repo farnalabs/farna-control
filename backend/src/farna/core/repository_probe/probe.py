@@ -36,12 +36,17 @@ from farna.version_manifest import StackTuple, load_manifest
 PYTHON_UV_PYTEST_STACK_ID: Final[str] = "python-uv-pytest"
 PYTHON_UV_PYTEST_PROBE_METHOD: Final[str] = "repository_probe.python-uv-pytest.v1"
 MAX_CONFIG_FILE_BYTES: Final[int] = 1_048_576
+_PYPROJECT_TOML: Final[str] = "pyproject.toml"
+_UV_LOCK: Final[str] = "uv.lock"
+_PYTEST_INI: Final[str] = "pytest.ini"
+_RUFF_TOML: Final[str] = "ruff.toml"
+_RUFF_DOT_TOML: Final[str] = ".ruff.toml"
 PROBE_RELEVANT_FILES: Final[tuple[str, ...]] = (
-    "pyproject.toml",
-    "uv.lock",
-    "pytest.ini",
-    "ruff.toml",
-    ".ruff.toml",
+    _PYPROJECT_TOML,
+    _UV_LOCK,
+    _PYTEST_INI,
+    _RUFF_TOML,
+    _RUFF_DOT_TOML,
 )
 
 _REQUIREMENT_SPLIT = re.compile(r"[<>=!~;\[\s@]")
@@ -202,30 +207,33 @@ def _requirement_name(raw: str) -> str:
     return _REQUIREMENT_SPLIT.split(raw.strip(), maxsplit=1)[0].lower()
 
 
+def _dependency_entries(entries: object) -> list[object]:
+    if isinstance(entries, list):
+        return list(entries)
+    return []
+
+
+def _dependency_group_entries(groups: object) -> list[object]:
+    if not isinstance(groups, dict):
+        return []
+    entries: list[object] = []
+    for values in groups.values():
+        entries.extend(_dependency_entries(values))
+    return entries
+
+
 def _dependency_groups(pyproject: dict[str, Any]) -> list[object]:
     groups: list[object] = []
     project = pyproject.get("project")
     if isinstance(project, dict):
-        dependencies = project.get("dependencies")
-        if isinstance(dependencies, list):
-            groups.extend(dependencies)
-        optional = project.get("optional-dependencies")
-        if isinstance(optional, dict):
-            for entries in optional.values():
-                if isinstance(entries, list):
-                    groups.extend(entries)
-    dependency_groups = pyproject.get("dependency-groups")
-    if isinstance(dependency_groups, dict):
-        for entries in dependency_groups.values():
-            if isinstance(entries, list):
-                groups.extend(entries)
+        groups.extend(_dependency_entries(project.get("dependencies")))
+        groups.extend(_dependency_group_entries(project.get("optional-dependencies")))
+    groups.extend(_dependency_group_entries(pyproject.get("dependency-groups")))
     tool = pyproject.get("tool")
     if isinstance(tool, dict):
         uv = tool.get("uv")
         if isinstance(uv, dict):
-            dev_dependencies = uv.get("dev-dependencies")
-            if isinstance(dev_dependencies, list):
-                groups.extend(dev_dependencies)
+            groups.extend(_dependency_entries(uv.get("dev-dependencies")))
     return groups
 
 
@@ -233,8 +241,41 @@ def _declares_dependency(pyproject: dict[str, Any], name: str) -> bool:
     return any(isinstance(entry, str) and _requirement_name(entry) == name for entry in _dependency_groups(pyproject))
 
 
+def _uv_evidence(files: Mapping[str, str], tool_table: dict[str, Any]) -> list[ProvenanceRecord]:
+    evidence: list[ProvenanceRecord] = []
+    if _UV_LOCK in files:
+        evidence.append(_observed("toolchain.uv.lock", "uv.lock present"))
+    if isinstance(tool_table.get("uv"), dict):
+        evidence.append(_observed("toolchain.uv.pyproject", "pyproject.toml declares [tool.uv]"))
+    return evidence
+
+
+def _pytest_evidence(files: Mapping[str, str], pyproject: dict[str, Any], tool_table: dict[str, Any]) -> list[ProvenanceRecord]:
+    evidence: list[ProvenanceRecord] = []
+    if "pytest" in tool_table:
+        evidence.append(_observed("test.pytest.pyproject", "pyproject.toml declares [tool.pytest]"))
+    if _PYTEST_INI in files:
+        evidence.append(_observed("test.pytest.ini", "pytest.ini present"))
+    if _declares_dependency(pyproject, "pytest"):
+        evidence.append(_observed("test.pytest.dependency", "pyproject.toml declares the pytest dependency"))
+    return evidence
+
+
+def _ruff_evidence(files: Mapping[str, str], pyproject: dict[str, Any], tool_table: dict[str, Any]) -> list[ProvenanceRecord]:
+    evidence: list[ProvenanceRecord] = []
+    if "ruff" in tool_table:
+        evidence.append(_observed("lint.ruff.pyproject", "pyproject.toml declares [tool.ruff]"))
+    if _RUFF_TOML in files:
+        evidence.append(_observed("lint.ruff.toml", "ruff.toml present"))
+    if _RUFF_DOT_TOML in files:
+        evidence.append(_observed("lint.ruff.dotfile", ".ruff.toml present"))
+    if _declares_dependency(pyproject, "ruff"):
+        evidence.append(_observed("lint.ruff.dependency", "pyproject.toml declares the ruff dependency"))
+    return evidence
+
+
 def _probe_python_uv_pytest(stack: StackTuple, files: Mapping[str, str]) -> RepositoryProbeResult:
-    pyproject_text = files.get("pyproject.toml")
+    pyproject_text = files.get(_PYPROJECT_TOML)
     if pyproject_text is None:
         evidence = (_observed("repository.pyproject", "pyproject.toml not present"),)
         return _decline(
@@ -259,11 +300,7 @@ def _probe_python_uv_pytest(stack: StackTuple, files: Mapping[str, str]) -> Repo
     tool = pyproject.get("tool")
     tool_table: dict[str, Any] = tool if isinstance(tool, dict) else {}
 
-    uv_evidence: list[ProvenanceRecord] = []
-    if "uv.lock" in files:
-        uv_evidence.append(_observed("toolchain.uv.lock", "uv.lock present"))
-    if isinstance(tool_table.get("uv"), dict):
-        uv_evidence.append(_observed("toolchain.uv.pyproject", "pyproject.toml declares [tool.uv]"))
+    uv_evidence = _uv_evidence(files, tool_table)
     if not uv_evidence:
         evidence = (_observed("toolchain.uv", "no uv.lock and no [tool.uv] in pyproject.toml"),)
         return _decline(
@@ -273,15 +310,9 @@ def _probe_python_uv_pytest(stack: StackTuple, files: Mapping[str, str]) -> Repo
             "The repository does not declare uv (no uv.lock and no [tool.uv] in pyproject.toml), so it does not match the Python with uv and pytest stack.",
             evidence=evidence,
         )
-    uv_command = "uv sync --frozen" if "uv.lock" in files else "uv sync"
+    uv_command = "uv sync --frozen" if _UV_LOCK in files else "uv sync"
 
-    pytest_evidence: list[ProvenanceRecord] = []
-    if "pytest" in tool_table:
-        pytest_evidence.append(_observed("test.pytest.pyproject", "pyproject.toml declares [tool.pytest]"))
-    if "pytest.ini" in files:
-        pytest_evidence.append(_observed("test.pytest.ini", "pytest.ini present"))
-    if _declares_dependency(pyproject, "pytest"):
-        pytest_evidence.append(_observed("test.pytest.dependency", "pyproject.toml declares the pytest dependency"))
+    pytest_evidence = _pytest_evidence(files, pyproject, tool_table)
     if not pytest_evidence:
         evidence = (_observed("test.pytest", "no pytest config or dependency in the repository"),)
         return _decline(
@@ -292,15 +323,7 @@ def _probe_python_uv_pytest(stack: StackTuple, files: Mapping[str, str]) -> Repo
             evidence=evidence,
         )
 
-    ruff_evidence: list[ProvenanceRecord] = []
-    if "ruff" in tool_table:
-        ruff_evidence.append(_observed("lint.ruff.pyproject", "pyproject.toml declares [tool.ruff]"))
-    if "ruff.toml" in files:
-        ruff_evidence.append(_observed("lint.ruff.toml", "ruff.toml present"))
-    if ".ruff.toml" in files:
-        ruff_evidence.append(_observed("lint.ruff.dotfile", ".ruff.toml present"))
-    if _declares_dependency(pyproject, "ruff"):
-        ruff_evidence.append(_observed("lint.ruff.dependency", "pyproject.toml declares the ruff dependency"))
+    ruff_evidence = _ruff_evidence(files, pyproject, tool_table)
     if not ruff_evidence:
         evidence = (_observed("lint.ruff", "no ruff config or dependency in the repository"),)
         return _decline(
@@ -376,15 +399,15 @@ def _contained_file(root: Path, name: str) -> Path | None:
 
 def _read_probe_files(root: Path) -> tuple[dict[str, str], str | None]:
     files: dict[str, str] = {}
-    pyproject_path = _contained_file(root, "pyproject.toml")
+    pyproject_path = _contained_file(root, _PYPROJECT_TOML)
     if pyproject_path is not None:
         try:
             if pyproject_path.stat().st_size > MAX_CONFIG_FILE_BYTES:
                 return files, "The repository's pyproject.toml exceeds the repository probe size limit, so the stack could not be verified."
-            files["pyproject.toml"] = pyproject_path.read_text(encoding="utf-8")
+            files[_PYPROJECT_TOML] = pyproject_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             return files, "The repository's pyproject.toml could not be read as UTF-8 text, so the stack could not be verified."
-    for name in ("uv.lock", "pytest.ini", "ruff.toml", ".ruff.toml"):
+    for name in (_UV_LOCK, _PYTEST_INI, _RUFF_TOML, _RUFF_DOT_TOML):
         if _contained_file(root, name) is not None:
             files[name] = ""
     return files, None
