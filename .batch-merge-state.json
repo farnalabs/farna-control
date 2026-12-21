@@ -212,6 +212,37 @@
       "title": "fix(FAR-3483) [partial]: coalesce concurrent readiness evaluations with bounded single-flight"
     }
   ],
+  "failed_at": "2026-12-21T13:26:46Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 156806998752,
+      "name": "Validation: coverage + changed lines"
+    },
+    {
+      "conclusion": "failure",
+      "id": 156807990381,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 156806998752,
+        "name": "Validation: coverage + changed lines"
+      },
+      {
+        "conclusion": "failure",
+        "id": 156807990381,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 50807198537
+  },
   "included": [
     {
       "head_ref": "slop/FAR-3183-key-bridge-test",
@@ -262,10 +293,11 @@
       "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
     }
   ],
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 50807198537,
-  "updated_at": "2026-12-21T13:06:54Z",
+  "updated_at": "2026-12-21T13:26:46Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4562,
   "version": 1
 }
