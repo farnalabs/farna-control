@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "d74cc53dfa35b1c6838f41680e913be6d5ca810a",
-  "batch_head_sha": null,
+  "batch_head_sha": "9112f0f4a07e6207a45727f9afeaf67206b72910",
   "batch_id": "1797816073-53116d97",
   "branch": "batch/1797816073-53116d97",
   "created_at": "2026-12-21T01:21:13Z",
@@ -230,10 +230,7 @@
       "title": "chore(deps): update debian docker digest to db311a2"
     }
   ],
-  "included": [],
-  "phase": "composing",
-  "run_id": null,
-  "selected": [
+  "included": [
     {
       "head_ref": "improve-arch-1797687204",
       "head_sha": "6b460562130354ddafd33ffdb52dbc9eccc5a5d6",
@@ -283,6 +280,9 @@
       "title": "test(FAR-3252) [partial]: close ssrf fail-closed and host-validation survivors"
     }
   ],
-  "updated_at": "2026-12-21T01:21:13Z",
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": null,
+  "updated_at": "2026-12-21T01:21:31Z",
   "version": 1
 }
