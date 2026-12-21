@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "1972e6b78a078dfa3d9b7e345c2876cd9dea60cb",
-  "batch_head_sha": "95d959258e25c29d3821137705d9ecfe5f237ece",
+  "batch_head_sha": "4824dccc476903037737bd0f288293cc4b1a4c26",
   "batch_id": "1797894688-588a895a",
   "branch": "batch/1797894688-588a895a",
-  "checkpointed_at": "2026-12-21T23:12:05Z",
+  "checkpointed_at": "2026-12-21T23:12:09Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -41,6 +41,13 @@
       "included_count": 5,
       "pending_count": 3,
       "pr_number": 4546
+    },
+    {
+      "checkpointed_at": "2026-12-21T23:12:09Z",
+      "head_sha": "4824dccc476903037737bd0f288293cc4b1a4c26",
+      "included_count": 6,
+      "pending_count": 2,
+      "pr_number": 4548
     }
   ],
   "created_at": "2026-12-21T23:11:28Z",
@@ -292,13 +299,7 @@
       ],
       "number": 4546,
       "title": "test(FAR-3340): measure capacity with one and two backend replicas"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "renovate/lock-file-maintenance-javascript-dependencies",
       "head_sha": "9c0306c06d7fc28994969ac892f5d8647d253494",
@@ -307,7 +308,13 @@
       ],
       "number": 4548,
       "title": "chore(deps): lock file maintenance"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "renovate/lock-file-maintenance-python-dependencies",
       "head_sha": "99b7b53d36582ed25dec32863e43bf8a27a30a80",
@@ -332,6 +339,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-21T23:12:05Z",
+  "updated_at": "2026-12-21T23:12:09Z",
   "version": 1
 }
