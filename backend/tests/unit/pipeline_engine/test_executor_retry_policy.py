@@ -951,6 +951,28 @@ async def test_execute_retry_policy_cap_refusal_names_the_cap_when_transport_bud
     assert result is not None
 
 
+async def test_execute_retry_policy_cap_binds_when_terminal_code_is_provider_upgraded():
+    """FAR-2565: a provider signature upgrades the terminal code to
+    model.rate_limited, but the originating class cap still binds the
+    run-level retry_policy path — no re-dispatch past the cap."""
+    from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
+
+    diagnostic = 'agent produced no output for 600s. Retained stdout tail: {"type":"error","error":{"name":"RateLimitError","data":{"statusCode":429}}}'
+    compiled = _mock_compiled_raising(SandboxNodeFailedError(diagnostic, node_id="node-a"))
+    kind, result, statements, mock_finalize = await _run_single_retry_attempt(
+        node_attempt_count=2,
+        retry_policy={"on": ["failure"], "max_retries": 5},
+        compiled=compiled,
+    )
+    assert kind == "terminal"
+    assert not any("status='pending'" in s for s in statements)
+    mock_finalize.assert_awaited_once()
+    assert mock_finalize.await_args.kwargs["error_code"] == "model.rate_limited"
+    detail = mock_finalize.await_args.kwargs["error_detail"]
+    assert "capped at 2 attempt(s)" in detail
+    assert result is not None
+
+
 # ---------------------------------------------------------------------------
 # FAR-503 — check_failed re-dispatch, budget exhaustion, deadline alias,
 # and the delivery-sentinel composition (guard A)

@@ -503,8 +503,9 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         # FAR-2562: still retryable (a provider hiccup or a stream drop can be
         # genuinely transient), but capped at TWO executions — exactly one
         # retry. A no-output death is usually deterministic: the retrying run
-        # re-hits the same wall, and the measured cost was 5 x 600s idle
-        # timeouts (~137 minutes) before the terminal failure. One retry keeps
+        # re-hits the same wall, and the measured cost was about 136.8 minutes
+        # across 5 attempts (about 27 minutes per attempt including provisioning)
+        # before the terminal failure. One retry keeps
         # the recovery path for a real blip and removes ~4 of those attempts.
         #
         # FAR-2929: TWO is the DETERMINISTIC cap. The retry policy raises it by

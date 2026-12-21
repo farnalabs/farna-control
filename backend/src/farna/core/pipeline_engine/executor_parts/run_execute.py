@@ -818,6 +818,8 @@ class RunExecuteMixin(_ExecutorHost):
         connector_hub: Any | None,
         broker: RunEventBroker,
         retry_policy_eligible: bool,
+        failure_class_code: str | None = None,
+        transient_retry: bool = False,
     ) -> tuple[str, str, str | None, str | None]:
         """Apply retry policy; return potentially updated status tuple."""
 
@@ -850,6 +852,8 @@ class RunExecuteMixin(_ExecutorHost):
                     read_retry_attempt_state_fn=self._read_retry_attempt_state,
                     graph_has_script_mode_fn=_ref("_graph_has_script_mode"),
                     node_timeouts=self._node_timeouts.values(),
+                    failure_class_code=failure_class_code,
+                    transient_retry=transient_retry,
                     transport_retry_available=self._dispatcher_retry_verdict(),
                 )
             )
@@ -1223,7 +1227,15 @@ class RunExecuteMixin(_ExecutorHost):
         )
 
         # Phase 7: Stream and handle exceptions
-        final_status, error_code, error_detail, node_token_usage, retry_policy_eligible = await self._execute_stream_phase(
+        (
+            final_status,
+            error_code,
+            error_detail,
+            node_token_usage,
+            retry_policy_eligible,
+            failure_class_code,
+            transient_retry,
+        ) = await self._execute_stream_phase(
             scope=scope,
             stream_config=stream_config,
             graph_idempotent=graph_idempotent,
@@ -1246,6 +1258,8 @@ class RunExecuteMixin(_ExecutorHost):
             error_detail=error_detail,
             node_token_usage=node_token_usage,
             retry_policy_eligible=retry_policy_eligible,
+            failure_class_code=failure_class_code,
+            transient_retry=transient_retry,
         )
 
     async def _execute_admit_pre_stream(
@@ -1332,13 +1346,14 @@ class RunExecuteMixin(_ExecutorHost):
         graph_idempotent: bool,
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
-    ) -> tuple[str, str | None, str | None, dict[str, Any] | None, bool]:
+    ) -> tuple[str, str | None, str | None, dict[str, Any] | None, bool, str | None, bool]:
         """Stream the graph and translate every exit into a status tuple.
 
         Returns ``(final_status, error_code, error_detail, node_token_usage,
-        retry_policy_eligible)``. The ``requeue`` / ``superseded`` transient
-        decisions re-raise the original exception (via
-        ``_apply_transient_decision``) so the SAQ job retry path re-dispatches.
+        retry_policy_eligible, failure_class_code, transient_retry)``. The
+        ``requeue`` / ``superseded`` transient decisions re-raise the original
+        exception (via ``_apply_transient_decision``) so the SAQ job retry path
+        re-dispatches.
         """
         graph_json = stream_config.graph_json
         broker = stream_config.broker
@@ -1349,6 +1364,8 @@ class RunExecuteMixin(_ExecutorHost):
         node_token_usage: dict[str, Any] | None = None
         retry_policy_eligible = True
         gate_suppressed = False
+        failure_class_code: str | None = None
+        transient_retry = False
 
         try:
             final_status, error_code, error_detail, node_token_usage = await self._prepare_and_stream(
@@ -1396,6 +1413,8 @@ class RunExecuteMixin(_ExecutorHost):
                     completed_node_outputs=completed_node_outputs,
                     gate_suppressed=gate_suppressed,
                 )
+                failure_class_code = transient.get("failure_class_code")
+                transient_retry = bool(transient.get("transient_retry", False))
         except Exception as exc:
             (
                 final_status,
@@ -1409,7 +1428,7 @@ class RunExecuteMixin(_ExecutorHost):
                 node_token_usage=node_token_usage,
                 retry_policy_eligible=retry_policy_eligible,
             )
-        return final_status, error_code, error_detail, node_token_usage, retry_policy_eligible
+        return final_status, error_code, error_detail, node_token_usage, retry_policy_eligible, failure_class_code, transient_retry
 
     async def _finish_execute_after_stream(
         self,
@@ -1426,6 +1445,8 @@ class RunExecuteMixin(_ExecutorHost):
         error_detail: str | None,
         node_token_usage: dict[str, Any] | None,
         retry_policy_eligible: bool,
+        failure_class_code: str | None = None,
+        transient_retry: bool = False,
     ) -> Run:
         """Apply the retry policy, run the post-stream tail, then finalize."""
         graph_json = stream_config.graph_json
@@ -1447,6 +1468,8 @@ class RunExecuteMixin(_ExecutorHost):
             connector_hub=connector_hub,
             broker=stream_config.broker,
             retry_policy_eligible=retry_policy_eligible,
+            failure_class_code=failure_class_code,
+            transient_retry=transient_retry,
         )
 
         # Phase 9: Post-stream tail and teardown
@@ -1871,6 +1894,8 @@ class RunExecuteMixin(_ExecutorHost):
             "final_status": "failed",
             "error_code": error_code,
             "error_detail": error_detail,
+            "failure_class_code": failure_class_code,
+            "transient_retry": transient_retry,
         }
 
     def _apply_transient_decision(
