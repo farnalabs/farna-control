@@ -23,7 +23,7 @@ _loader.exec_module(mod)
 _REPO_ROOT = script_path.parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
-from scripts.git_hook_env import PREPUSH_CONFIRM_ENV, PREPUSH_CONFIRM_FLAGS  # noqa: E402
+from scripts.git_hook_env import PREPUSH_CONFIRM_ENV, PREPUSH_CONFIRM_FLAGS  # noqa: E402 - import follows sys.path setup
 
 ENV_TESTS = PREPUSH_CONFIRM_ENV["tests"]
 ENV_COVERAGE = PREPUSH_CONFIRM_ENV["coverage"]

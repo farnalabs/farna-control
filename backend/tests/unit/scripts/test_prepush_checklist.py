@@ -23,7 +23,7 @@ _loader.exec_module(mod)
 _REPO_ROOT = script_path.parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
-from scripts.git_hook_env import PREPUSH_CONFIRM_ENV, strip_git_hook_context_vars  # noqa: E402
+from scripts.git_hook_env import PREPUSH_CONFIRM_ENV, strip_git_hook_context_vars  # noqa: E402 - import follows sys.path setup
 
 ENV_BY_KEY = PREPUSH_CONFIRM_ENV
 ENV_VARS = tuple(PREPUSH_CONFIRM_ENV.values())
@@ -126,6 +126,7 @@ def test_marker_present_and_missing_env_rejects_with_full_checklist(tmp_path: Pa
     assert "98% line AND 98% branch" in captured.out
     assert "python3 scripts/check_changed_coverage.py --modules <changed-module>[,<more>] [--tests <affected-test-path>]" in captured.out
     assert "uv run --project backend --no-sync --frozen python scripts/run_affected_tests.py --base origin/main --prepush" in captured.out
+    assert "frontend changes (from frontend/): pnpm exec vitest run <affected-spec-path> - only the affected Vitest specs, not the full suite when a targeted selection suffices." in captured.out
     assert "do NOT run `pytest tests/unit` at pre-push" in captured.out
     assert "do NOT run the full backend `tests/unit` suite (35-40 min) at pre-push" in captured.out
     assert "docs-only diff or a diff with no executable lines: run `python3 scripts/run_coverage_gate.py --compare-branch origin/main` directly (it reports the exemption)." in captured.out

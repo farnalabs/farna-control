@@ -27,6 +27,7 @@ ITEMS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "tests: affected tests were run and pass (only the affected test files, NOT the full backend unit suite)",
         (
             "run: uv run --project backend --no-sync --frozen python scripts/run_affected_tests.py --base origin/main --prepush",
+            "frontend changes (from frontend/): pnpm exec vitest run <affected-spec-path> - only the affected Vitest specs, not the full suite when a targeted selection suffices.",
             "do NOT run `pytest tests/unit` at pre-push - the full backend unit suite takes 35-40 minutes and CI runs it.",
         ),
     ),

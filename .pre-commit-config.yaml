@@ -308,11 +308,6 @@ repos:
         pass_filenames: false
         stages: [pre-commit]
 
-  # CI-parity pre-push gate: mirrors key CI checks so a red-PR push is caught
-  # locally before the CI round-trip. Tests are NOT included — CI's
-  # "Test (Backend)" job runs the full suite properly; a pre-push best-guess
-  # subset duplicates CI, costs minutes, and can fail on files unrelated to the
-  # change. Install: pre-commit install --hook-type pre-push (see CONTRIBUTING.md).
   - repo: local
     hooks:
       - id: prepush-checklist
