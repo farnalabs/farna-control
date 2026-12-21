@@ -4,6 +4,7 @@
   "batch_head_sha": "d114c26895f52cfb3979a21ce6c59d36ffe4e0ce",
   "batch_id": "1797858073-2f51e594",
   "branch": "batch/1797858073-2f51e594",
+  "continuation_run_id": "7dc7cbe3-1ae9-4bde-b97e-ab7aadeb350e",
   "created_at": "2026-12-21T13:01:14Z",
   "dispatched_at": "2026-12-21T13:46:40Z",
   "excluded": [
@@ -289,7 +290,7 @@
   ],
   "repair_commit": "d114c26895f52cfb3979a21ce6c59d36ffe4e0ce",
   "run_id": 50814496442,
-  "updated_at": "2026-12-21T13:47:11Z",
+  "updated_at": "2026-12-21T13:47:14Z",
   "validation_pr_number": 4562,
   "version": 1
 }
