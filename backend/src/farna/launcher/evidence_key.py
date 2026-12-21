@@ -167,7 +167,10 @@ def _apply_windows_acl(path: Path) -> None:
 # farna.launcher.upgrade and the ``--out`` path in farna.support.bundle).
 def _validate_existing(path: Path) -> None:
     """Fail closed when an existing key file is not a usable Ed25519 private key."""
-    from farna.core.evidence_pack.signing import public_key_pem_from_private
+    # FAR-3028: import the lightweight leaf module, not
+    # farna.core.evidence_pack.signing, whose package __init__ drags in the
+    # heavy evidence_pack build chain (~7s at boot, measured on failover).
+    from farna.core.crypto import public_key_pem_from_private
 
     try:
         pem = path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707 - operator-chosen local key dir, not HTTP/model input
