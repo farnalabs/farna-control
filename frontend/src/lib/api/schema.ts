@@ -16628,12 +16628,18 @@ export interface components {
         FeatureFlagInfo: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
             /** Tier */
             tier: string;
             /** Active */
             active: boolean;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
         };
         /**
          * FeatureVisibilityResponse
@@ -19408,13 +19414,22 @@ export interface components {
          *     "on by default" from "on because someone set it". FAR-3345: ``position``
          *     is the organisation's own position — ``off`` / ``available`` / ``on`` — or
          *     ``None`` when the org has no explicit entry (legacy boolean entries read as
-         *     ``on`` / ``off``).
+         *     ``on`` / ``off``). FAR-3488: ``display_name`` / ``category`` /
+         *     ``non_configurable_reason`` carry the same backend-owned feature metadata
+         *     as the plan payload, so the org list never falls back to title-casing the
+         *     identifier.
          */
         OrgFeatureFlagItem: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
             /** Enabled */
             enabled: boolean;
             /** Overridden */
@@ -20731,16 +20746,30 @@ export interface components {
          *     default sidebar membership, which the client decides from this field
          *     without a second request. The effective state still comes from the shared
          *     resolver, so an instance kill wins over any organisation position.
+         *
+         *     FAR-3488: ``display_name``, ``category`` and ``non_configurable_reason`` are
+         *     the backend-owned display and grouping metadata for the Admin Features
+         *     page — never inferred from ``name`` by a client. ``display_name`` keeps true
+         *     acronym casing; ``category`` is one of ``optional`` / ``core`` /
+         *     ``not_configurable`` (fail-closed, so a category-less feature is never
+         *     presented as configurable); ``non_configurable_reason`` is the enum key
+         *     explaining a ``not_configurable`` grouping (``None`` for optional/core).
          */
         PlanFlagInfo: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
             /** Tier */
             tier: string;
             /** Currently Active */
             currently_active: boolean;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
             /** Depends On */
             depends_on?: string[] | null;
             /** Source */
