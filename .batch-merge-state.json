@@ -236,6 +236,37 @@
       "title": "feat(FAR-3385): prove binding swap needs no pipeline definition change"
     }
   ],
+  "failed_at": "2026-12-21T15:41:41Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 156886744665,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 156897912422,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 156886744665,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 156897912422,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 50833424511
+  },
   "included": [
     {
       "head_ref": "slop/FAR-3183-key-bridge-test",
@@ -325,10 +356,11 @@
       "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
     }
   ],
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 50833424511,
-  "updated_at": "2026-12-21T15:24:50Z",
+  "updated_at": "2026-12-21T15:41:41Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4569,
   "version": 1
 }
