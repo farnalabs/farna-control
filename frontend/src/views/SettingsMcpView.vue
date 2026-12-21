@@ -611,7 +611,8 @@ const createKeyScopeChoice = ref<'org' | 'user'>('org')
 const createKeyScope = computed<'org' | 'user'>({
   get: () => (planStore.featureEnabled('user_scoped_mcp_keys') ? createKeyScopeChoice.value : 'org'),
   set: (scope) => {
-    createKeyScopeChoice.value = scope
+    createKeyScopeChoice.value =
+      scope === 'user' && !planStore.featureEnabled('user_scoped_mcp_keys') ? 'org' : scope
   },
 })
 const createKeyRole = ref('operator')
