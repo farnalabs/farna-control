@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "9f73fe5fcd7d639c58097a17657d184669c9c250",
-  "batch_head_sha": "65d8999bf62aea50f2c19425ddbacd7f48430db1",
+  "batch_head_sha": "92fe236f912fb7838f27183bef4cdcbfafd1849d",
   "batch_id": "1797889286-313f66d8",
   "branch": "batch/1797889286-313f66d8",
-  "checkpointed_at": "2026-12-21T21:41:41Z",
+  "checkpointed_at": "2026-12-21T21:41:45Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 7,
       "pr_number": 4514
+    },
+    {
+      "checkpointed_at": "2026-12-21T21:41:45Z",
+      "head_sha": "92fe236f912fb7838f27183bef4cdcbfafd1849d",
+      "included_count": 2,
+      "pending_count": 6,
+      "pr_number": 4518
     }
   ],
   "created_at": "2026-12-21T21:41:26Z",
@@ -267,13 +274,7 @@
       ],
       "number": 4514,
       "title": "feat(FAR-3338): run two system worker replicas with a cron reconcile guard"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3293-split-pipeline-editor",
       "head_sha": "37eeb342dee809d7c267c4119308ea8c4e691756",
@@ -284,7 +285,13 @@
       ],
       "number": 4518,
       "title": "refactor(FAR-3293) [partial]: extract graph payload builders from PipelineEditorView"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/runtime-provider-fstring-syntax-20261220",
       "head_sha": "f3faf05f4b63a91f7175c15f6d9375b1ce71a486",
@@ -355,6 +362,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-21T21:41:41Z",
+  "updated_at": "2026-12-21T21:41:45Z",
   "version": 1
 }
