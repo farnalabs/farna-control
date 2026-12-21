@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "d74cc53dfa35b1c6838f41680e913be6d5ca810a",
-  "batch_head_sha": null,
+  "batch_head_sha": "e63b550a1b68bb363809e061371be695635d737a",
   "batch_id": "1797814823-402b01d4",
   "branch": "batch/1797814823-402b01d4",
   "created_at": "2026-12-21T01:00:24Z",
@@ -224,10 +224,7 @@
       "title": "fix(e2e): use onboarding check test id"
     }
   ],
-  "included": [],
-  "phase": "composing",
-  "run_id": null,
-  "selected": [
+  "included": [
     {
       "head_ref": "improve-arch-1797687204",
       "head_sha": "6b460562130354ddafd33ffdb52dbc9eccc5a5d6",
@@ -277,6 +274,9 @@
       "title": "test(FAR-3252) [partial]: close ssrf fail-closed and host-validation survivors"
     }
   ],
-  "updated_at": "2026-12-21T01:00:24Z",
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": null,
+  "updated_at": "2026-12-21T01:00:41Z",
   "version": 1
 }
