@@ -242,6 +242,37 @@
       "title": "fix(FAR-3508): bound health Redis probes with per-check deadlines and share one health Redis client"
     }
   ],
+  "failed_at": "2026-12-21T16:23:15Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 156915303309,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 156927567350,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 156915303309,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 156927567350,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 50841594748
+  },
   "included": [
     {
       "head_ref": "slop/FAR-3183-key-bridge-test",
@@ -331,10 +362,11 @@
       "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
     }
   ],
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 50841594748,
-  "updated_at": "2026-12-21T16:05:46Z",
+  "updated_at": "2026-12-21T16:23:15Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4571,
   "version": 1
 }
