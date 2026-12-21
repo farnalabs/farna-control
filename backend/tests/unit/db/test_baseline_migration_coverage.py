@@ -65,17 +65,30 @@ _RENAME_MIGRATION = _load_version_module("0362_rename_legacy_db_objects.py")
 _EVAL_TO_CHECK_MIGRATION = _load_version_module("0386_eval_to_check_rename.py")
 
 
+_POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
+    {
+        "invitations",
+        "onboarding_dismissal",
+        "snippet_folders",
+        "snippets",
+        "snippet_versions",
+        "tags",
+        "snippet_tags",
+        "agent_versions",
+        "agent_version_snippets",
+        "agent_version_files",
+        "agent_version_mcp_servers",
+        "agent_version_secret_refs",
+    }
+)
+
+
 def _org_scoped_tables() -> set[str]:
-    # ``organisations`` is the root tenant (no RLS by design). ``invitations`` is
-    # excluded because its RLS is NOT in the frozen baseline: migration 0368
-    # enabled it later, together with the scoped pre-auth bootstrap grant, so the
-    # ``0351_baseline_rls`` text legitimately does not name it. Its policy shape
-    # is pinned by ``tests/integration/test_rls_policy_gate.py`` instead.
-    # ``onboarding_dismissal`` is excluded for the same reason: it is created
-    # post-baseline by migration 0382, which enables and forces its RLS with the
-    # org+account isolation policy, so ``0351_baseline_rls`` legitimately does
-    # not name it; its policy shape is pinned by the same RLS policy gate.
-    return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations", "invitations", "onboarding_dismissal"}}
+    # ``organisations`` is the root tenant (no RLS by design). Tables created
+    # after the frozen baseline (invitations, onboarding_dismissal and the
+    # FAR-3513 Farna Agents tables) carry their own ENABLE/FORCE RLS and
+    # rls_org_isolation policy in their migrations, pinned by the RLS policy gate.
+    return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in _POST_BASELINE_RLS_TABLES and name != "organisations"}
 
 
 def test_baseline_preserves_org_isolation_and_force_rls() -> None:
