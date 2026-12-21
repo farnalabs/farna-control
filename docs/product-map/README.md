@@ -1535,6 +1535,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-provenance](core/provenance.md) => PRD N/A
 - [feat-core-reference-stack-boundary](core/reference-stack-boundary.md) => PRD N/A
 - [feat-core-conformance-kit](core/conformance-kit.md) => PRD N/A
+- [feat-core-detection-only](core/detection-only.md) => PRD 7.6
 - [feat-core-ci-cell-matrix](core/ci-cell-matrix.md) => PRD N/A
 - [feat-core-reference-stack-tuples](core/reference-stack-tuples.md) => PRD N/A
 - [feat-core-run-binding-snapshot](core/run-binding-snapshot.md) => PRD N/A
@@ -1558,6 +1559,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-homebrew-cask](infra/homebrew-cask.md) => PRD N/A
 - [feat-infra-health](infra/health-checks.md) => PRD N/A
 - [feat-native-single-install](infra/native-single-install.md) => PRD N/A
+- [feat-no-relay-phone-home](infra/no-relay-phone-home.md) => PRD N/A
 - [feat-support](infra/support-diagnostics.md) => PRD N/A
 
 ### Library
