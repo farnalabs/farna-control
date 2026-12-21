@@ -11,9 +11,11 @@ pass/fail matrix live here so the two transports cannot drift.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import secrets as _secrets
+import socket
 import subprocess  # nosec B404 - fixed argv lists, no shell
 import time
 import uuid
@@ -107,8 +109,80 @@ def _parse_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 def _generate_fernet_key() -> str:
     return base64.urlsafe_b64encode(_secrets.token_bytes(32)).decode("ascii")
+
+
+class PortForward:
+    """One kubectl port-forward process, restartable and always terminated on cleanup."""
+
+    def __init__(self, context: str, namespace: str, service: str, *, port: int | None = None) -> None:
+        self.context = context
+        self.namespace = namespace
+        self.service = service
+        self.port = _free_port() if port is None else port
+        self.process: subprocess.Popen[str] | None = None
+
+    @property
+    def argv(self) -> list[str]:
+        return [
+            "kubectl",
+            "--context",
+            self.context,
+            "-n",
+            self.namespace,
+            "port-forward",
+            f"service/{self.service}",
+            f"{self.port}:8000",
+        ]
+
+    def start(self, timeout: float = 45.0) -> int:
+        self.process = subprocess.Popen(
+            self.argv,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                stderr = self.process.stderr.read() if self.process.stderr else ""
+                raise RehearsalError(f"port-forward {self.namespace}/{self.service} exited early: {stderr.strip()}")
+            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", self.port), timeout=0.25):
+                return self.port
+            time.sleep(0.2)
+        self.stop()
+        raise RehearsalError(f"port-forward {self.namespace}/{self.service} did not listen on 127.0.0.1:{self.port} within {timeout}s")
+
+    def alive(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def ensure(self) -> int:
+        if not self.alive():
+            self.stop()
+            self.port = _free_port()
+            return self.start()
+        return self.port
+
+    def stop(self) -> None:
+        proc = self.process
+        self.process = None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+        if proc.poll() is None:
+            proc.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=3)
 
 
 class Evidence:

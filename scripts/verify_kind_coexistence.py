@@ -34,7 +34,6 @@ import os
 import platform
 import re
 import shutil
-import socket
 import subprocess  # nosec B404 - fixed argv lists, no shell
 import sys
 import tempfile
@@ -54,7 +53,9 @@ from coexistence_assertions import (
     CoexistenceRehearsal,
     CommandResult,
     Evidence,
+    PortForward,
     RehearsalError,
+    _free_port,
     _generate_fernet_key,
     _redact,
     _write_final_evidence,
@@ -96,12 +97,6 @@ _TO_TAG_OPTION = "--to-tag"
 
 class KindError(RehearsalError):
     """A mandatory kind setup or teardown operation failed."""
-
-
-def _free_loopback_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def _git_tags() -> set[str]:
@@ -376,7 +371,7 @@ class KindRehearsal(CoexistenceRehearsal):
         self.phases: list[dict[str, Any]] = []
         self.postgres_pod = ""
         self.cluster_created = False
-        self._port_forwards: list[subprocess.Popen[str]] = []
+        self._port_forwards: list[PortForward] = []
 
     # -- timing ------------------------------------------------------------
 
@@ -509,37 +504,17 @@ class KindRehearsal(CoexistenceRehearsal):
     # -- port-forward ------------------------------------------------------
 
     def start_port_forward(self, name: str, namespace: str, service: str, port: int) -> None:
-        argv = ["kubectl", "--context", self.context, "-n", namespace, "port-forward", f"service/{service}", f"{port}:8000"]
-        process = subprocess.Popen(  # nosec B603 - fixed argv list
-            argv,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        self._port_forwards.append(process)
-        self.evidence.record(CommandResult(name, tuple(argv), 0, "", ""), outcome="started")
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            if process.poll() is not None:
-                stderr = process.stderr.read() if process.stderr else ""
-                raise KindError(f"port-forward for {service} exited early: {stderr.strip()}")
-            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), timeout=0.25):
-                return
-            time.sleep(0.2)
-        raise KindError(f"port-forward for {service} did not start listening on 127.0.0.1:{port} within 60s")
+        forward = PortForward(self.context, namespace, service, port=port)
+        self._port_forwards.append(forward)
+        self.evidence.record(CommandResult(name, tuple(forward.argv), 0, "", ""), outcome="started")
+        try:
+            forward.start(timeout=60)
+        except RehearsalError as exc:
+            raise KindError(str(exc)) from exc
 
     def stop_port_forwards(self) -> None:
-        for process in self._port_forwards:
-            if process.poll() is None:
-                process.terminate()
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    process.wait(timeout=10)
-                if process.poll() is None:
-                    process.kill()
-                    with contextlib.suppress(subprocess.TimeoutExpired):
-                        process.wait(timeout=5)
+        for forward in self._port_forwards:
+            forward.stop()
         self._port_forwards.clear()
 
 
@@ -761,10 +736,10 @@ def _prepare_rehearsal_files(targets: _ReleaseTargets, credentials: _RehearsalCr
 
 
 def _choose_ports() -> tuple[int, int]:
-    from_port = _free_loopback_port()
-    to_port = _free_loopback_port()
+    from_port = _free_port()
+    to_port = _free_port()
     while to_port == from_port:
-        to_port = _free_loopback_port()
+        to_port = _free_port()
     return from_port, to_port
 
 

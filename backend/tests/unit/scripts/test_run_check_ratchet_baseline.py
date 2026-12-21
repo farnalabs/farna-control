@@ -1558,7 +1558,7 @@ def test_real_branch_guard_passes_against_origin_main():
 # ESLint no-explicit-any suppression baseline (FAR-3184)
 # ---------------------------------------------------------------------------
 def test_eslint_baseline_constant_ignores_comments_and_parses_the_value():
-    text = "// const BASELINE = 99\n/*\n * const BASELINE = 99\n */\nconst BASELINE = 7 // current\n"
+    text = "// const BASELINE = 99\n/*\n * const BASELINE = 99\nconst BASELINE = 98\n */\nconst BASELINE = 7 // current\n"
 
     assert mod._parse_eslint_baseline_constant(text, source="t") == 7
 

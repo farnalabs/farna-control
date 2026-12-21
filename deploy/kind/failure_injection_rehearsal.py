@@ -39,13 +39,11 @@ This rehearsal is truthful about substitutions:
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
 import json
 import platform
 import secrets
 import shutil
-import socket
 import subprocess  # nosec B404 - fixed argv lists, never a shell
 import sys
 import tempfile
@@ -58,9 +56,11 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(Path(__file__).resolve().parent) not in sys.path:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+for _IMPORT_DIR in (REPO_ROOT / "scripts", Path(__file__).resolve().parent):
+    if str(_IMPORT_DIR) not in sys.path:
+        sys.path.insert(0, str(_IMPORT_DIR))
 
+from coexistence_assertions import PortForward, _generate_fernet_key  # noqa: E402
 from failure_injection_lib import (  # noqa: E402
     CASE_IDS,
     CASE_TITLES,
@@ -215,12 +215,6 @@ def _tail(text: str, lines: int = 8, limit: int = 1200) -> str:
     return "\n".join(kept)[:limit]
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 def _split_image(ref: str) -> tuple[str, str]:
     base = ref.split("@", 1)[0]
     last = base.rsplit("/", 1)[-1]
@@ -228,68 +222,6 @@ def _split_image(ref: str) -> tuple[str, str]:
         raise RehearsalError(f"image reference must carry an explicit tag: {ref!r}")
     repo, tag = base.rsplit(":", 1)
     return repo, tag
-
-
-def _fernet_key() -> str:
-    return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
-
-
-class PortForward:
-    """One kubectl port-forward process, restartable and always terminated on cleanup."""
-
-    def __init__(self, context: str, namespace: str, service: str) -> None:
-        self.context = context
-        self.namespace = namespace
-        self.service = service
-        self.port = _free_port()
-        self.process: subprocess.Popen[str] | None = None
-
-    def start(self, timeout: float = 45.0) -> int:
-        argv = [
-            "kubectl",
-            "--context",
-            self.context,
-            "-n",
-            self.namespace,
-            "port-forward",
-            f"service/{self.service}",
-            f"{self.port}:8000",
-        ]
-        self.process = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)  # noqa: S603
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                stderr = self.process.stderr.read() if self.process.stderr else ""
-                raise RehearsalError(f"port-forward {self.namespace}/{self.service} exited early: {stderr.strip()}")
-            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", self.port), timeout=0.25):
-                return self.port
-            time.sleep(0.2)
-        self.stop()
-        raise RehearsalError(f"port-forward {self.namespace}/{self.service} did not listen on 127.0.0.1:{self.port} within {timeout}s")
-
-    def alive(self) -> bool:
-        return self.process is not None and self.process.poll() is None
-
-    def ensure(self) -> int:
-        if not self.alive():
-            self.stop()
-            self.port = _free_port()
-            return self.start()
-        return self.port
-
-    def stop(self) -> None:
-        proc = self.process
-        self.process = None
-        if proc is None:
-            return
-        if proc.poll() is None:
-            proc.terminate()
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=5)
-        if proc.poll() is None:
-            proc.kill()
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=3)
 
 
 class Rehearsal:
@@ -308,7 +240,7 @@ class Rehearsal:
         # Generated per-run credentials, never written to the evidence directory.
         self.db_password = f"FiDb-{uuid.uuid4().hex}"
         self.secret_key = secrets.token_urlsafe(48)
-        self.fernet_key = _fernet_key()
+        self.fernet_key = _generate_fernet_key()
         self.saq_password = secrets.token_urlsafe(24)
         self.admin_password = f"FiAdmin-{uuid.uuid4().hex}"
         self.connector_token = f"FiConnector-{uuid.uuid4().hex}"
@@ -2656,7 +2588,7 @@ class Rehearsal:
         values_new: Path,
         current_revision: str,
         partial: list[str],
-    ) -> tuple[str, list[str], bool, dict[str, Any], bool]:
+    ) -> tuple[str, list[str], bool, dict[str, Any], bool, str | None]:
         final_revision = current_revision
         final_partial = partial
         if fix_forward_ok:
@@ -2667,9 +2599,16 @@ class Rehearsal:
         self.port_forwards.append(new_forward)
         new_port = new_forward.start()
         seeded_ok = self._verify_migration_post_forward(postgres_pod, old_pipeline_id, new_port)
-        new_deployment = self.api_request("migrate-new-deployment", "GET", "/api/v1/deployment", port=new_port) if fix_forward_ok else {}
+        new_deployment: dict[str, Any] = {}
+        new_deployment_error: str | None = None
+        if fix_forward_ok:
+            try:
+                new_deployment = self.api_request("migrate-new-deployment", "GET", "/api/v1/deployment", port=new_port) or {}
+            except RehearsalError as exc:
+                new_deployment_error = self.redact(str(exc))
+                self.evidence.write_text("migration-new-deployment-error.txt", new_deployment_error)
         chart_sets_snapshot = self._chart_sets_snapshot_dir(values_new)
-        return final_revision, final_partial, seeded_ok, new_deployment, chart_sets_snapshot
+        return final_revision, final_partial, seeded_ok, new_deployment, chart_sets_snapshot, new_deployment_error
 
     def _migration_case_result(self, data: dict[str, Any]) -> CaseResult:
         name = data["name"]
@@ -2688,6 +2627,7 @@ class Rehearsal:
         fix_forward_seconds = data["fix_forward_seconds"]
         upgrade2 = data["upgrade2"]
         new_deployment = data["new_deployment"]
+        new_deployment_error = data["new_deployment_error"]
         chart_sets_snapshot = data["chart_sets_snapshot"]
         old_serving = data["old_serving"]
         old_serving_detail = data["old_serving_detail"]
@@ -2760,6 +2700,7 @@ class Rehearsal:
                 "fix_forward_exit": upgrade2.returncode,
                 "fix_forward_stderr_tail": self.redact(_tail(upgrade2.stderr or "")),
                 "new_release_version": (new_deployment or {}).get("version") if isinstance(new_deployment, dict) else None,
+                "new_release_deployment_error": new_deployment_error,
                 "chart_sets_snapshot_dir": chart_sets_snapshot,
                 "injection_epoch": injection_ts,
             },
@@ -2865,7 +2806,14 @@ class Rehearsal:
                 upgrade2 = self._helm_fix_forward_upgrade(values_new)
                 fix_forward_seconds = round(time.monotonic() - fix_forward_started, 3)
                 fix_forward_ok = upgrade2.returncode == 0
-                final_revision, final_partial, seeded_ok, new_deployment, chart_sets_snapshot = self._verify_migration_fix_forward(
+                (
+                    final_revision,
+                    final_partial,
+                    seeded_ok,
+                    new_deployment,
+                    chart_sets_snapshot,
+                    new_deployment_error,
+                ) = self._verify_migration_fix_forward(
                     fix_forward_ok=fix_forward_ok,
                     postgres_pod=postgres_pod,
                     old_pipeline_id=old_pipeline_id,
@@ -2894,6 +2842,7 @@ class Rehearsal:
                         "fix_forward_seconds": fix_forward_seconds,
                         "upgrade2": upgrade2,
                         "new_deployment": new_deployment,
+                        "new_deployment_error": new_deployment_error,
                         "chart_sets_snapshot": chart_sets_snapshot,
                         "old_serving": old_serving,
                         "old_serving_detail": old_serving_detail,

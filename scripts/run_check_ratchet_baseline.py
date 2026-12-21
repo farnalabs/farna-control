@@ -1658,12 +1658,38 @@ def _mypy_loosenings(base: dict[str, dict[str, Any]], current: dict[str, dict[st
 _ESLINT_BASELINE_ASSIGN_RE = re.compile(r"^const\s+BASELINE\s*=\s*(?P<value>[^;\s]+)\s*;?$")
 
 
+def _strip_js_comments(line: str, in_block_comment: bool) -> tuple[str, bool]:
+    """Strip JS comments from one line while carrying ``/* ... */`` block state."""
+    kept: list[str] = []
+    index = 0
+    length = len(line)
+    while index < length:
+        if in_block_comment:
+            end = line.find("*/", index)
+            if end == -1:
+                return "".join(kept), True
+            index = end + 2
+            in_block_comment = False
+            continue
+        if line.startswith("//", index):
+            break
+        if line.startswith("/*", index):
+            in_block_comment = True
+            index += 2
+            continue
+        kept.append(line[index])
+        index += 1
+    return "".join(kept), in_block_comment
+
+
 def _parse_eslint_baseline_constant(text: str, source: str) -> int:
     """The single ``const BASELINE = <int>`` constant in the ESLint suppression gate."""
     found: list[tuple[int, str]] = []
+    in_block_comment = False
     for lineno, raw in enumerate(text.splitlines(), start=1):
-        code = raw.split("//", 1)[0].strip()
-        if not code or code.startswith(("*", "/*")):
+        unstripped, in_block_comment = _strip_js_comments(raw, in_block_comment)
+        code = unstripped.strip()
+        if not code:
             continue
         match = _ESLINT_BASELINE_ASSIGN_RE.match(code)
         if match is not None:
