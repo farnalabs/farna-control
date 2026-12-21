@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "9f73fe5fcd7d639c58097a17657d184669c9c250",
-  "batch_head_sha": "92fe236f912fb7838f27183bef4cdcbfafd1849d",
+  "batch_head_sha": "575f0efd28df88d44d4f93cbd8d0601901c875ac",
   "batch_id": "1797889286-313f66d8",
   "branch": "batch/1797889286-313f66d8",
-  "checkpointed_at": "2026-12-21T21:41:45Z",
+  "checkpointed_at": "2026-12-21T21:41:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -20,6 +20,13 @@
       "included_count": 2,
       "pending_count": 6,
       "pr_number": 4518
+    },
+    {
+      "checkpointed_at": "2026-12-21T21:41:49Z",
+      "head_sha": "575f0efd28df88d44d4f93cbd8d0601901c875ac",
+      "included_count": 3,
+      "pending_count": 5,
+      "pr_number": 4519
     }
   ],
   "created_at": "2026-12-21T21:41:26Z",
@@ -285,13 +292,7 @@
       ],
       "number": 4518,
       "title": "refactor(FAR-3293) [partial]: extract graph payload builders from PipelineEditorView"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/runtime-provider-fstring-syntax-20261220",
       "head_sha": "f3faf05f4b63a91f7175c15f6d9375b1ce71a486",
@@ -301,7 +302,13 @@
       ],
       "number": 4519,
       "title": "fix: repair runtime_provider f-string syntax error breaking bundle smoke"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "ticket-far-239",
       "head_sha": "607a22d5fe3b385faa55e63447de9a996e5d9054",
@@ -362,6 +369,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-21T21:41:45Z",
+  "updated_at": "2026-12-21T21:41:49Z",
   "version": 1
 }
