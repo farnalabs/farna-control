@@ -30,7 +30,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, LargeBinary, String, Uuid
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, LargeBinary, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, ONDELETE_SET_NULL, OrgScoped, SoftDeleteMixin
@@ -66,6 +66,7 @@ class McpServer(SoftDeleteMixin, OrgScoped):
             "approval_status IN ('unapproved', 'approved', 'approved-stale', 'blocked')",
             name="ck_mcp_servers_approval_status",
         ),
+        Index("uq_mcp_servers_id_organisation_id", "id", "organisation_id", unique=True),
     )
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)

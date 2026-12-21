@@ -219,6 +219,12 @@ class AgentVersionMcpServer(OrgScoped):
             ondelete="CASCADE",
             name="fk_agent_version_mcp_servers_version",
         ),
+        ForeignKeyConstraint(
+            ["mcp_server_id", "organisation_id"],
+            ["mcp_servers.id", "mcp_servers.organisation_id"],
+            ondelete="RESTRICT",
+            name="fk_agent_version_mcp_servers_server",
+        ),
         CheckConstraint("tools_hash IS NULL OR length(tools_hash) = 64", name="ck_agent_version_mcp_servers_tools_hash_len"),
         UniqueConstraint("agent_version_id", "mcp_server_id", name="uq_agent_version_mcp_servers_version_server"),
         Index("ix_agent_version_mcp_servers_mcp_server_id", "mcp_server_id"),

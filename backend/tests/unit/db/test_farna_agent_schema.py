@@ -669,12 +669,20 @@ def test_composite_fk_columns_are_declared_on_models() -> None:
     agent_version_files = Base.metadata.tables["agent_version_files"]
     file_fk_columns = {tuple(column.name for column in constraint.columns) for constraint in agent_version_files.foreign_key_constraints}
     assert ("agent_version_id", "organisation_id") in file_fk_columns
+    mcp_links = Base.metadata.tables["agent_version_mcp_servers"]
+    mcp_fk_columns = {tuple(column.name for column in constraint.columns) for constraint in mcp_links.foreign_key_constraints}
+    assert ("agent_version_id", "organisation_id") in mcp_fk_columns
+    assert ("mcp_server_id", "organisation_id") in mcp_fk_columns
+    mcp_server_fks = {constraint.name for constraint in mcp_links.foreign_key_constraints}
+    assert "fk_agent_version_mcp_servers_server" in mcp_server_fks
 
 
 def test_unique_indexes_exist_in_metadata() -> None:
     agent_indexes = {index.name for index in Base.metadata.tables["agents"].indexes}
     assert "uq_agents_id_organisation_id" in agent_indexes
     assert "uq_agents_org_slug_live" in agent_indexes
+    mcp_server_indexes = {index.name for index in Base.metadata.tables["mcp_servers"].indexes}
+    assert "uq_mcp_servers_id_organisation_id" in mcp_server_indexes
     snippet_indexes = {index.name for index in Base.metadata.tables["snippets"].indexes}
     assert "uq_snippets_org_slug_live" in snippet_indexes
     folder_indexes = {index.name for index in Base.metadata.tables["snippet_folders"].indexes}
