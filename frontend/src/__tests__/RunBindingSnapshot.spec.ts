@@ -84,7 +84,9 @@ describe('RunBindingSnapshot', () => {
   it('renders the frozen binding configuration from the snapshot', () => {
     const wrapper = mountSnapshot()
 
-    const config = wrapper.findAll('[data-testid="run-binding-snapshot-config"]')[0]
+    const disclosure = wrapper.find('[data-testid="run-binding-snapshot-config-disclosure"]')
+    expect(disclosure.exists()).toBe(true)
+    const config = disclosure.find('[data-testid="run-binding-snapshot-config"]')
     expect(config.exists()).toBe(true)
     expect(config.text()).toContain('"model_id": "snapshot-model"')
     expect(config.text()).toContain('"name": "Snap Backend"')

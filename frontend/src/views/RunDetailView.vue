@@ -1256,6 +1256,7 @@ const guardrailBuckets = computed(() => {
 })
 
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
+
 function stateClass(state: string): string {
   const classes: Record<string, string> = {
     enforced: 'bg-success/10 text-success-text',

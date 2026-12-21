@@ -30,7 +30,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.binding_snapshot.historical import binding_snapshot_payload, load_run_binding_snapshot_in_session
+from farna.binding_snapshot.historical import binding_snapshot_payload, load_run_binding_snapshots_in_session
 from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.guardrails.coverage import SeamCoverageState, parse_seam_coverage
@@ -238,13 +238,15 @@ async def collect_release_records(
     resolved_now = _as_utc(now) if now is not None else datetime.now(UTC)
     ticket_set = set(tickets)
     run_rows, matched = await _select_runs(session, org_id=org_id, ticket_set=ticket_set, explicit_run_ids=explicit_run_ids)
+    run_ids = [run.id for run, _refs in run_rows]
+    snapshots_by_run = await load_run_binding_snapshots_in_session(session, org_id=org_id, run_ids=run_ids)
     run_references: list[RunReference] = []
     for run, refs in run_rows:
         # The release manifest names the SHA-256 of the exact run-record.json
         # bytes the evidence pack signs. The pack includes the frozen binding
         # snapshot when the run has one (SNAP-02), rendered and masked by the
         # same helpers; mirror that here so the digest matches the signed bytes.
-        snapshots = await load_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run.id)
+        snapshots = snapshots_by_run.get(run.id)
         binding_snapshot = mask_binding_snapshot_payload(binding_snapshot_payload(snapshots))
         run_references.append(
             RunReference(
@@ -256,7 +258,6 @@ async def collect_release_records(
             )
         )
     runs = tuple(run_references)
-    run_ids = [run.id for run, _refs in run_rows]
     check_outcomes = await _load_check_outcomes(session, org_id=org_id, run_ids=run_ids)
     skipped_checks, gaps = _skipped_checks_and_gaps([run for run, _refs in run_rows])
     gaps.extend([_GAP_CHECK_COVERAGE, _GAP_CI_CHECKS])

@@ -14,10 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 import farna.binding_snapshot.mint as binding_mint
 from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
 from farna.binding_snapshot import (
+    BindingSnapshotIncompleteError,
     BindingSnapshotMintRefusedError,
     ensure_run_binding_snapshot,
     ensure_run_binding_snapshot_in_session,
     load_run_binding_snapshot_in_session,
+    load_run_binding_snapshots_in_session,
     mint_run_binding_snapshot_in_session,
     validate_complete_slot_set,
 )
@@ -677,3 +679,72 @@ async def test_historical_loader_reads_only_the_minted_snapshot_rows(session: As
     await session.flush()
 
     assert await load_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=run.id) is None
+
+
+async def test_historical_batch_loader_groups_runs_and_skips_legacy(session: AsyncSession) -> None:
+    await _seed(session)
+    minted_run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=2,
+        input_hash="f" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.flush()
+
+    assert not await load_run_binding_snapshots_in_session(session, org_id=_ORG, run_ids=[])
+
+    snapshots_by_run = await load_run_binding_snapshots_in_session(
+        session,
+        org_id=_ORG,
+        run_ids=[minted_run.id, legacy_run.id],
+    )
+
+    assert set(snapshots_by_run) == {minted_run.id, legacy_run.id}
+    minted_snapshots = snapshots_by_run[minted_run.id]
+    assert minted_snapshots is not None
+    assert {snapshot.slot for snapshot in minted_snapshots} == set(BINDING_SNAPSHOT_SLOT_VALUES)
+    assert snapshots_by_run[legacy_run.id] is None
+
+    foreign_org = await load_run_binding_snapshots_in_session(
+        session,
+        org_id=uuid.uuid4(),
+        run_ids=[minted_run.id, legacy_run.id],
+    )
+    assert foreign_org == {minted_run.id: None, legacy_run.id: None}
+
+
+async def test_historical_batch_loader_fails_closed_on_an_incomplete_snapshot(session: AsyncSession) -> None:
+    await _seed(session)
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    await session.execute(
+        delete(RunBindingSnapshot).where(
+            RunBindingSnapshot.run_id == run.id,
+            RunBindingSnapshot.slot == "agent_runtime",
+        )
+    )
+    await session.flush()
+
+    with pytest.raises(BindingSnapshotIncompleteError):
+        await load_run_binding_snapshots_in_session(session, org_id=_ORG, run_ids=[run.id])

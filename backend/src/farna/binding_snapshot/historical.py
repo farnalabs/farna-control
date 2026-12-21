@@ -45,6 +45,38 @@ async def load_run_binding_snapshot_in_session(
     return snapshots
 
 
+async def load_run_binding_snapshots_in_session(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_ids: Sequence[uuid.UUID],
+) -> dict[uuid.UUID, tuple[SlotBindingSnapshot, ...] | None]:
+    """Batch-read minted binding snapshots for *run_ids* in one query.
+
+    Returns a mapping keyed by every supplied run id: runs with no minted rows
+    map to ``None`` (legacy runs), while present rows are grouped per run,
+    ordered by slot and validated as a complete slot set. Never reads live
+    configuration and never mints.
+    """
+    if not run_ids:
+        return {}
+    stmt = select(RunBindingSnapshot).join(Run, Run.id == RunBindingSnapshot.run_id).where(Run.id.in_(list(run_ids)), Run.organisation_id == org_id).order_by(RunBindingSnapshot.run_id.asc(), RunBindingSnapshot.slot.asc())
+    result = await session.execute(stmt)
+    grouped: dict[uuid.UUID, list[RunBindingSnapshot]] = {}
+    for row in result.scalars().all():
+        grouped.setdefault(row.run_id, []).append(row)
+    snapshots_by_run: dict[uuid.UUID, tuple[SlotBindingSnapshot, ...] | None] = {}
+    for run_id in run_ids:
+        rows = grouped.get(run_id)
+        if not rows:
+            snapshots_by_run[run_id] = None
+            continue
+        snapshots = tuple(SlotBindingSnapshot.from_record(row) for row in rows)
+        validate_complete_slot_set(snapshots)
+        snapshots_by_run[run_id] = snapshots
+    return snapshots_by_run
+
+
 def binding_snapshot_payload(snapshots: Sequence[SlotBindingSnapshot] | None) -> dict[str, Any] | None:
     """Render the snapshot values for a historical read (no live lookups).
 
@@ -65,4 +97,5 @@ def binding_snapshot_payload(snapshots: Sequence[SlotBindingSnapshot] | None) ->
 __all__ = [
     "binding_snapshot_payload",
     "load_run_binding_snapshot_in_session",
+    "load_run_binding_snapshots_in_session",
 ]

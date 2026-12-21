@@ -15,6 +15,7 @@ from farna.binding_snapshot.build import (
 from farna.binding_snapshot.historical import (
     binding_snapshot_payload,
     load_run_binding_snapshot_in_session,
+    load_run_binding_snapshots_in_session,
 )
 from farna.binding_snapshot.mint import (
     ensure_run_binding_snapshot,
@@ -69,6 +70,7 @@ __all__ = [
     "get_run_binding_snapshot",
     "get_run_binding_snapshot_run_id",
     "load_run_binding_snapshot_in_session",
+    "load_run_binding_snapshots_in_session",
     "mint_run_binding_snapshot_in_session",
     "set_run_binding_snapshot",
     "slot_snapshot",

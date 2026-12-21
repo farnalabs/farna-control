@@ -1566,6 +1566,9 @@ elements:
       - testid: run-binding-snapshot-config
         type: element
         dynamic_testid: false
+      - testid: run-binding-snapshot-config-disclosure
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-result-screen
         type: element
         dynamic_testid: false
@@ -6512,6 +6515,9 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-binding-snapshot-config
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config-disclosure
         type: element
         dynamic_testid: false
       - testid: run-detail-override-guardrail

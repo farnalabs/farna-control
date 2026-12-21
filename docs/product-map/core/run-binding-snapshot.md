@@ -82,8 +82,14 @@ minted snapshot renders a null snapshot on the run record (the signed record
 omits the field). Operator controls
 stay live and fail closed (disabled or unhealthy model backends block minted
 runs at validation; the hub loads only active backends; bound runner-binding
-backends must exist and be active), and credentials remain live-only reads
-because the snapshot never stores secrets. The frozen binding snapshot is
+backends must exist and be active). Decrypted model-backend credentials and
+runner-binding secret values remain live-only reads from the secrets backend and
+live secret store and are not copied into the snapshot; the frozen binding
+configuration itself is stored verbatim in the immutable rows (including any
+credential-shaped values in an environment profile's `config_json` or a
+model-backend's `default_params`), and historical render paths mask those values
+through the canonical config mask so the run-detail response, receipt source and
+signed run record never render them raw. The frozen binding snapshot is
 rendered on the run-detail page (`/runs/:id`) and in the first-run receipt
 (`FirstRunWizardResultScreen`), and travels in the signed evidence-pack run
 record.
@@ -100,7 +106,7 @@ record.
 ## Known Gaps
 
 - Mint-time model class resolution and gateway fallback identity handling (SNAP-03) are tracked by their own ticket. The masked binding snapshot (slot identity, capabilities, per-field model identity provenance and frozen binding configuration) now travels inside the signed `run-record.json` of the single-run evidence pack, so the offline verifier covers its file integrity like any other manifest-listed file (SNAP-02); dedicated offline verification that the snapshot identity and provenance fields appear in the signed artefact and match the run record (SNAP-05) remains tracked by its own ticket.
-- Served model identity is recorded unavailable at mint (and arrives as an empty list with unavailable provenance) because no model call has happened yet; recording the observed served identity is part of SNAP-03. Concrete connector-instance credentials, health and binding/ACL validation still resolve through the live connector rows at execution setup. Model-backend credentials are decrypted from the live secrets backend/live ciphertext at hub setup and runner-binding credential values come from the live secret store (the snapshot never stores secrets); finalization per-agent token-budget enforcement still reads live Agent/token-budget configuration. Operator controls remain live by design: model-backend deactivation/health is enforced at validation and active-only hub loading for minted runs, and a bound runner-credential backend must still exist and be active at dispatch. The snapshot freezes model-backend membership/config/identity/name (including fallbacks, eval judges and correction backends), runner-binding definitions and bound backend identity/config, the frozen environment profile and Local-tier opt-in, the closed slot adapter identity/capabilities, and the agent capability/connector-grant/conformance facts — not decrypted credentials.
+- Served model identity is recorded unavailable at mint (and arrives as an empty list with unavailable provenance) because no model call has happened yet; recording the observed served identity is part of SNAP-03. Concrete connector-instance credentials, health and binding/ACL validation still resolve through the live connector rows at execution setup. Model-backend credentials are decrypted from the live secrets backend/live ciphertext at hub setup and runner-binding credential values come from the live secret store (not copied into the snapshot: the frozen configuration is stored verbatim in the immutable row, including any credential-shaped values in the environment profile's `config_json` or a model-backend's `default_params`, and masked only at render time); finalization per-agent token-budget enforcement still reads live Agent/token-budget configuration. Operator controls remain live by design: model-backend deactivation/health is enforced at validation and active-only hub loading for minted runs, and a bound runner-credential backend must still exist and be active at dispatch. The snapshot freezes model-backend membership/config/identity/name (including fallbacks, eval judges and correction backends), runner-binding definitions and bound backend identity/config, the frozen environment profile and Local-tier opt-in, the closed slot adapter identity/capabilities, and the agent capability/connector-grant/conformance facts — it does not store decrypted credentials.
 
 ## QA History
 

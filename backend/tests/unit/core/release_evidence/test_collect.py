@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 import farna.db.models  # noqa: F401  (registers every mapper on Base.metadata)
@@ -372,3 +372,25 @@ class TestReleaseEvidenceSnapshotMasking:
         stored_backend = stored_config["model_backends"][0]
         assert stored_backend["default_params"]["headers"]["Authorization"] == _RAW_AUTHORIZATION
         assert stored_backend["default_params"]["api_key"] == _RAW_API_KEY
+
+    async def test_binding_snapshots_are_batch_loaded_in_one_query(self, engine: AsyncEngine) -> None:
+        await _seed(engine)
+        snapshots = build_slot_snapshots()
+        async with AsyncSession(engine, expire_on_commit=False) as session, session.begin():
+            for run_id in (_RUN_1, _RUN_3):
+                session.add_all([RunBindingSnapshot(run_id=run_id, **snapshot.to_record()) for snapshot in snapshots])
+        statements: list[str] = []
+
+        def _record(_conn: Any, _cursor: Any, statement: str, _parameters: Any, _context: Any, _executemany: bool) -> None:
+            statements.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", _record)
+        try:
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-101", "FAR-102"], now=_NOW)
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", _record)
+
+        assert len(records.runs) == 2
+        snapshot_queries = [statement for statement in statements if "run_binding_snapshots" in statement.lower()]
+        assert len(snapshot_queries) == 1

@@ -39,7 +39,7 @@
             <span class="text-muted-foreground">{{ $t('components.RunBindingSnapshot.model_origins') }}:</span>
             {{ slot.model_identity_origins.join(', ') }}
           </p>
-          <details v-if="Object.keys(slot.binding_config).length > 0" class="mt-1">
+          <details v-if="Object.keys(slot.binding_config).length > 0" class="mt-1" data-testid="run-binding-snapshot-config-disclosure">
             <summary class="cursor-pointer text-muted-foreground">{{ $t('components.RunBindingSnapshot.config') }}</summary>
             <pre
               class="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded bg-muted/40 p-2 font-mono text-[11px]"
