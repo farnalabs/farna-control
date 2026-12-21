@@ -21,7 +21,7 @@ import pytest
 from fastapi import Response
 
 import farna.api.routes.health as health_mod
-from farna.api.models.problem import ProblemException
+from farna.api.models.problem import ProblemDetail, ProblemException, ProblemType
 from farna.api.routes.health import (
     ReadinessResponse,
     _check_decision_record_reconcile,
@@ -1412,7 +1412,7 @@ class TestReadinessCoalescing:
             await asyncio.sleep(0)
 
         assert excinfo.value.status_code == 504
-        assert excinfo.value.problem.type == "urn:problem:modulo:gateway_timeout"
+        assert excinfo.value.problem.type == ProblemDetail.from_type(ProblemType.GATEWAY_TIMEOUT, "detail").type
         assert self._inflight_for_current_loop() is None
 
     @pytest.mark.asyncio
