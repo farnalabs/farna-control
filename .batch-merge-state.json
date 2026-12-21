@@ -1,12 +1,11 @@
 {
-  "attempt": 5,
+  "attempt": 6,
   "base_sha": "b9f249cff4f5c65048e64d733995b2fe7bd2b4b9",
   "batch_head_sha": "35f7d67f41a74e076130f40abc296afec1a9c769",
   "batch_id": "1797872425-cee6ae03",
   "branch": "batch/1797872425-cee6ae03",
-  "continuation_run_id": "2c9118fc-f5e5-4038-9959-6291e26adae6",
   "created_at": "2026-12-21T17:00:25Z",
-  "dispatched_at": "2026-12-21T19:18:16Z",
+  "dispatched_at": "2026-12-21T19:51:03Z",
   "excluded": [
     {
       "head_sha": "9d8ed4dd022d20bbc5956a7de7b2bc3b58bd7cba",
@@ -255,37 +254,6 @@
       "title": "fix(FAR-3508): bound health Redis probes with per-check deadlines and share one health Redis client"
     }
   ],
-  "failed_at": "2026-12-21T19:40:04Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 157056003459,
-      "name": "Validation: sonarcloud"
-    },
-    {
-      "conclusion": "failure",
-      "id": 157058463616,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 5,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 157056003459,
-        "name": "Validation: sonarcloud"
-      },
-      {
-        "conclusion": "failure",
-        "id": 157058463616,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 50878840339
-  },
   "included": [
     {
       "head_ref": "slop/FAR-3183-key-bridge-test",
@@ -375,12 +343,13 @@
       "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
     }
   ],
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     50853697672,
     50858020512,
     50863529981,
-    50871941222
+    50871941222,
+    50878840339
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -476,34 +445,8 @@
     }
   ],
   "repair_commit": "35f7d67f41a74e076130f40abc296afec1a9c769",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: sonarcloud"
-        ],
-        "key": "job:Validation: sonarcloud",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: summary"
-        ],
-        "key": "job:Validation: summary",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: sonarcloud",
-      "job:Validation: summary"
-    ],
-    "run_id": 50878840339
-  },
-  "run_id": 50878840339,
-  "updated_at": "2026-12-21T19:50:59Z",
-  "validation_conclusion": "failure",
+  "run_id": 50884919152,
+  "updated_at": "2026-12-21T19:51:34Z",
   "validation_pr_number": 4574,
   "version": 1
 }
