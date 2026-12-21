@@ -315,8 +315,17 @@ async def _resolve_frozen_agent_bindings(
     bindings = _frozen_bindings_for_agent(entry)
     if not bindings:
         return None
+    from farna.core.environment_profile_pinning import get_node_profile_binding_context
+
     frozen_profile = frozen_environment_profile(env_slot)
-    live_profile_override = environment_profile_id is not None and (frozen_profile is None or getattr(frozen_profile, "id", None) != environment_profile_id)
+    node_ctx = get_node_profile_binding_context()
+    per_node_profile = node_ctx is not None and environment_profile_id is not None and node_ctx.effective_profile_id == str(environment_profile_id)
+    if environment_profile_id is not None and frozen_profile is None and not per_node_profile:
+        raise LocalProviderBindingsRefusedError(
+            agent_label,
+            reason=(f"Runner bindings refused (fail-closed): agent '{agent_label}' carries bindings but its environment profile '{environment_profile_id}' was not frozen in the run binding snapshot; refusing binding injection."),
+        )
+    live_profile_override = per_node_profile and (frozen_profile is None or getattr(frozen_profile, "id", None) != environment_profile_id)
     opted_in, profile_rationale = (True, None)
     if not live_profile_override and frozen_profile is not None:
         opted_in, profile_rationale = _profile_opt_in_from_profile(frozen_profile, agent_label)

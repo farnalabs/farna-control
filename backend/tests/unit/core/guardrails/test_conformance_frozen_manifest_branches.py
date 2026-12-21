@@ -255,3 +255,54 @@ async def test_check_node_start_run_scoped_loads_snapshot_via_ensure(monkeypatch
     assert result.state == "unknown"
     assert result.review_id == "guardrail_conformance_g_block"
     ensure.assert_awaited_once_with(session_factory, org_id=_ORG_ID, run_id=run_id)
+
+
+async def test_check_node_start_frozen_snapshot_loads_live_effective_node_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+
+    import farna.core.guardrails.conformance as conformance
+
+    frozen_id = uuid.uuid4()
+    live_id = uuid.uuid4()
+    snapshots = build_slot_snapshots(environment_profile=_profile(frozen_id))
+    run_id = uuid.uuid4()
+    set_run_binding_snapshot(snapshots, run_id=run_id)
+    live_profile = _profile(live_id)
+    seen: list[uuid.UUID] = []
+
+    class _Result:
+        def scalar_one_or_none(self) -> Any:
+            return live_profile
+
+    class _Session:
+        async def execute(self, _stmt: Any) -> _Result:
+            return _Result()
+
+    @contextlib.asynccontextmanager
+    async def _background(*_args: Any, **_kwargs: Any) -> Any:
+        yield _Session()
+
+    monkeypatch.setattr(conformance, "background_session", _background)
+    original_build = conformance.build_frozen_manifest
+
+    def _capture(*args: Any, **kwargs: Any) -> dict[str, bool | None]:
+        seen.append(kwargs["effective_profile"].id)  # type: ignore[union-attr]
+        return original_build(*args, **kwargs)
+
+    monkeypatch.setattr(conformance, "build_frozen_manifest", _capture)
+    try:
+        result = await check_node_start(
+            object(),
+            org_id=_ORG_ID,
+            pipeline_id=uuid.uuid4(),
+            node_id="n1",
+            connector_instance_ids=[],
+            environment_profile_id=live_id,
+            agent_id=None,
+            claimed_guardrails=[_gr("g_block", "block", ["workspace.exec"])],
+            run_id=run_id,
+        )
+    finally:
+        clear_run_binding_snapshot()
+    assert seen == [live_id]
+    assert result.blocked is False

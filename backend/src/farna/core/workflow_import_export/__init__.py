@@ -1822,6 +1822,8 @@ def _strip_unknown_node_fields(nodes: list[Any], warnings: list[str]) -> list[di
         if not isinstance(node, dict):
             cleaned.append(node)
             continue
+        if "_resolved_environment_profile_id" in node:
+            raise ValueError("_resolved_environment_profile_id is server-reserved and cannot be supplied by clients")
         allowed_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id"}
         unknown = {key for key in node if not key.startswith("_") and key not in allowed_fields}
         if not unknown:

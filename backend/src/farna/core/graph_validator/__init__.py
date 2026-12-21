@@ -3466,8 +3466,6 @@ class GraphValidator:
             if profiles.get(target["profile_id"]) is None:
                 continue
             for node in target["capability_nodes"]:
-                if not isinstance(node, dict):
-                    continue
                 parsed_agent = try_parse_uuid(node.get("agent_id"))
                 if parsed_agent is not None:
                     capability_agent_ids.add(parsed_agent)
@@ -3519,15 +3517,11 @@ class GraphValidator:
                     )
                 effective_cap = min(max_node_seconds, transport_cap)
                 for node in target["timeout_nodes"]:
-                    if not isinstance(node, dict):
-                        continue
                     nid = _string_or_default(node.get("id"))
                     _check_sandbox_timeout_cap(node, nid, result, effective_cap)
             profile_caps: set[str] = set(getattr(profile, "capabilities_json", None) or [])
             seen_agent_ids: set[uuid.UUID] = set()
             for node in target["capability_nodes"]:
-                if not isinstance(node, dict):
-                    continue
                 parsed_agent = try_parse_uuid(node.get("agent_id"))
                 if parsed_agent is None or parsed_agent in seen_agent_ids:
                     continue
@@ -3538,7 +3532,7 @@ class GraphValidator:
 
     async def _check_legacy_single_environment_profile(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
         self,
-        environment_profile_id: uuid.UUID | None,
+        environment_profile_id: uuid.UUID,
         graph_json: dict[str, Any],
         session: AsyncSession,
         result: ValidationResult,
@@ -3547,9 +3541,6 @@ class GraphValidator:
         pipeline_owner_team_id: uuid.UUID | None = None,
     ) -> None:
         """Legacy single pipeline-profile check (pre-P0 snapshots and save path without node bindings)."""
-        if environment_profile_id is None:
-            return
-
         from farna.binding_snapshot import frozen_environment_profile, get_run_binding_snapshot, snapshot_by_slot
 
         active_snapshots = get_run_binding_snapshot()

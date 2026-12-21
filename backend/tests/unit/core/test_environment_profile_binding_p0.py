@@ -6,6 +6,7 @@ import asyncio
 import uuid
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -776,6 +777,7 @@ async def test_scope_change_guard_includes_node_template_and_snapshot_refs(monke
                 f"snapshot:{snapshot_id}",
                 f"snapshot_pin:{snapshot_id}:leaf",
                 "composite_template:tpl:leaf",
+                "unknown:ref",
             ]
         }
 
@@ -842,3 +844,571 @@ entities:
         current_error = executor.fetch_current(config)
         assert not current_error["environment_profiles"]
         assert current_error["environment_profiles_error"] == "boom"
+
+
+def test_pipeline_graph_node_rejects_reserved_stamp_and_wrong_node_type() -> None:
+    from pydantic import ValidationError
+
+    from farna.api.routes.pipelines import PipelineGraphNode
+
+    base = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "agent_commands": ["echo hi"],
+        "agent_prompt": "do it",
+    }
+    node = PipelineGraphNode.model_validate({**base, "environment_profile_id": str(PROFILE_A)})
+    assert node.environment_profile_id == PROFILE_A
+    with pytest.raises(ValidationError, match="server-reserved"):
+        PipelineGraphNode.model_validate({**base, "_resolved_environment_profile_id": str(PROFILE_A)})
+    with pytest.raises(ValidationError, match="only allowed on sandbox_agent and composite nodes"):
+        PipelineGraphNode.model_validate({"id": str(uuid.uuid4()), "node_type": "agent", "agent_id": str(uuid.uuid4()), "position": {"x": 0, "y": 0}, "environment_profile_id": str(PROFILE_A)})
+    plain = PipelineGraphNode.model_validate({"id": str(uuid.uuid4()), "node_type": "agent", "agent_id": str(uuid.uuid4()), "position": {"x": 0, "y": 0}})
+    assert plain.environment_profile_id is None
+
+
+def test_cli_plan_view_reports_environment_profile_errors() -> None:
+    from farna.cli.apply.pipeline_apply import _plan_pipeline_view
+
+    node = ApplyGraphNode(
+        id=uuid.uuid4(),
+        node_type="sandbox_agent",
+        position={"x": 0, "y": 0},
+        environment_profile_id=PROFILE_A,
+        template_id="opencode",
+        agent_commands=["echo hi"],
+        agent_prompt="do it",
+    )
+    entity = PipelineEntity(name="pipe", graph={"nodes": [node.model_dump(mode="json")], "edges": []})
+    reason = _plan_pipeline_view(entity, {}, {"environment_profiles": {}}, None)
+    assert isinstance(reason, str)
+    assert "does not resolve" in reason
+
+    wrong_node = SimpleNamespace(id=uuid.uuid4(), node_type="agent", environment_profile_id=PROFILE_A)
+    wrong_entity = SimpleNamespace(graph=SimpleNamespace(nodes=[wrong_node]))
+    wrong_reason = resolve_node_environment_profiles(wrong_entity, {"environment_profiles": {str(PROFILE_A): {}}})
+    assert wrong_reason is not None
+    assert "only allowed" in wrong_reason
+
+    good_reason = _plan_pipeline_view(entity, {}, {"environment_profiles": {str(PROFILE_A): {"id": str(PROFILE_A)}}, "users": {}}, None)
+    assert isinstance(good_reason, tuple)
+
+
+async def test_expander_non_sandbox_and_empty_scope_branches() -> None:
+    template_id = uuid.uuid4()
+    template = _template(
+        template_id,
+        [
+            {"id": "leaf-agent", "node_type": "agent"},
+            {"id": "leaf-sandbox", "node_type": "sandbox_agent"},
+        ],
+    )
+    session = _ExpanderSession({template_id: template})
+    nodes = [
+        {"id": "top-agent", "node_type": "agent"},
+        {"id": "scope", "node_type": "composite", "composite_ref": str(template_id), "environment_profile_id": "   "},
+        {"id": "top-sandbox", "node_type": "sandbox_agent"},
+    ]
+    expanded, _, _ = await expand_composites_in_graph(
+        session,
+        ORG,
+        nodes,
+        [],
+        pipeline_default_profile_id=PROFILE_B,
+    )
+    leaf_agent = next(n for n in expanded if n.get("_composite_parent_id") == "scope" and n.get("_composite_index") == 0)
+    assert RESOLVED_ENVIRONMENT_PROFILE_FIELD not in leaf_agent
+    top_agent = next(n for n in expanded if n.get("id") == "top-agent")
+    assert RESOLVED_ENVIRONMENT_PROFILE_FIELD not in top_agent
+    leaf_sandbox = next(n for n in expanded if n.get("_composite_parent_id") == "scope" and n.get("_composite_index") == 1)
+    assert leaf_sandbox["_environment_profile_scope_source"] == "pipeline_default"
+    top_sandbox = next(n for n in expanded if n.get("id") == "top-sandbox")
+    assert top_sandbox[RESOLVED_ENVIRONMENT_PROFILE_FIELD] == str(PROFILE_B)
+
+
+async def test_expander_inherits_outer_scope_when_inner_has_no_profile() -> None:
+    inner_id = uuid.uuid4()
+    outer_id = uuid.uuid4()
+    inner = _template(inner_id, [{"id": "inner-leaf", "node_type": "sandbox_agent"}])
+    outer = _template(
+        outer_id,
+        [
+            {"id": "outer-leaf", "node_type": "sandbox_agent"},
+            {"id": "nested", "node_type": "composite", "composite_ref": str(inner_id)},
+        ],
+    )
+    session = _ExpanderSession({outer_id: outer, inner_id: inner})
+    nodes = [{"id": "outer-scope", "node_type": "composite", "composite_ref": str(outer_id), "environment_profile_id": str(PROFILE_A)}]
+    expanded, _, _ = await expand_composites_in_graph(session, ORG, nodes, [])
+    inner_leaf = next(n for n in expanded if n.get("_composite_parent_id") == "nested")
+    assert inner_leaf[RESOLVED_ENVIRONMENT_PROFILE_FIELD] == str(PROFILE_A)
+    assert inner_leaf["_environment_profile_scope_source"] == "composite:outer-scope"
+
+
+async def test_dispatch_node_context_without_pin_routes_effective_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = _profile(PROFILE_A)
+
+    async def _loader(_factory: Any, _org: Any, _profile_id: Any) -> Any:
+        return profile
+
+    async def _route(profile_arg: Any) -> Any:
+        return SimpleNamespace(provider_type="e2b", profile=profile_arg)
+
+    async def _team(_factory: Any, _org: Any, _pipeline_id: Any) -> Any:
+        return None
+
+    monkeypatch.setattr(runner_dispatch, "load_environment_profile", _loader)
+    monkeypatch.setattr(runner_dispatch, "_resolve_route_for_profile", _route)
+    monkeypatch.setattr(runner_dispatch, "_pipeline_owner_team_for_dispatch", _team)
+    token = set_node_profile_binding_context(NodeProfileBindingContext(node_id="n", effective_profile_id=str(PROFILE_A), scope_source="node", pinned_digest=None, has_pin=False))
+    try:
+        route = await resolve_sandbox_dispatch_route(None, ORG, None)
+        assert route.provider_type == "e2b"
+    finally:
+        reset_node_profile_binding_context(token)
+
+
+async def test_feature_flag_resolver_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.feature_flags import resolve_node_environment_profile_binding
+
+    get_registry().clear_override(NODE_ENVIRONMENT_PROFILE_BINDING_FLAG)
+    assert await resolve_node_environment_profile_binding(org_id=None, session=None) is False
+
+    class _FakeRegistry:
+        def __init__(self) -> None:
+            self._overrides: dict[str, bool] = {}
+            self._flags: list[Any] = []
+
+        async def resolve_flag(self, *_args: Any, **_kwargs: Any) -> bool:
+            return True
+
+    monkeypatch.setattr("farna.core.feature_flags.get_registry", lambda: _FakeRegistry())
+    assert await resolve_node_environment_profile_binding(org_id=ORG, session=None) is True
+    monkeypatch.setattr("farna.core.feature_flags.get_registry", get_registry)
+
+    class _BoomSession:
+        async def execute(self, _stmt: Any) -> Any:
+            raise RuntimeError("db down")
+
+    assert await resolve_node_environment_profile_binding(org_id=ORG, session=_BoomSession()) is False
+
+    class _CancelSession:
+        async def execute(self, _stmt: Any) -> Any:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await resolve_node_environment_profile_binding(org_id=ORG, session=_CancelSession())
+
+
+async def test_housekeeping_delete_guard_and_uuid_helper(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core import housekeeping
+    from farna.db.crud.environment_profile import EnvironmentProfileInUseError
+    from farna.db.models.environment_profile import EnvironmentProfile
+
+    async def _refs(*_args: Any, **_kwargs: Any) -> list[str]:
+        return ["pipeline:p1"]
+
+    monkeypatch.setattr("farna.db.crud.environment_profile.find_environment_profile_references", _refs)
+    with pytest.raises(EnvironmentProfileInUseError):
+        await housekeeping.delete_one_in_savepoint(object(), EnvironmentProfile, str(PROFILE_A), ORG)  # type: ignore[arg-type]
+
+    class _BeginNested:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+    class _NoRowsSession:
+        def begin_nested(self) -> _BeginNested:
+            return _BeginNested()
+
+        async def execute(self, _stmt: Any) -> Any:
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+
+    assert await housekeeping.delete_one_in_savepoint(_NoRowsSession(), EnvironmentProfile, "not-a-uuid", ORG) is False  # type: ignore[arg-type]
+
+    async def _no_refs(*_args: Any, **_kwargs: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr("farna.db.crud.environment_profile.find_environment_profile_references", _no_refs)
+    assert await housekeeping.delete_one_in_savepoint(_NoRowsSession(), EnvironmentProfile, str(PROFILE_A), ORG) is False  # type: ignore[arg-type]
+    assert housekeeping._is_uuid_string("not-a-uuid") is False
+    assert housekeeping._is_uuid_string(str(PROFILE_A)) is True
+
+
+async def test_environment_profile_crud_unreferenced_and_missing_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.db.crud.environment_profile import (
+        _node_environment_profile_ids,
+        delete_environment_profile,
+        soft_delete_environment_profile,
+    )
+
+    assert _node_environment_profile_ids("not-a-dict") == set()
+    assert _node_environment_profile_ids({"environment_profile_id": None, "_resolved_environment_profile_id": " "}) == set()
+    assert _node_environment_profile_ids({"environment_profile_id": str(PROFILE_A)}) == {str(PROFILE_A)}
+
+    class _CrudSession(_RefSession):
+        def __init__(self, *, profile: Any, refs: list[str] | None = None, update_result: Any = None) -> None:
+            super().__init__(profile=profile)
+            self.refs = list(refs or [])
+            self.update_result = update_result
+            self.deleted: list[Any] = []
+            self.flushed = False
+
+        async def execute(self, statement: Any) -> _RefRows:
+            sql = str(statement)
+            if "FROM environment_profiles" in sql:
+                return _RefRows([], scalar=self.profile)
+            if sql.strip().lower().startswith("update") or "UPDATE environment_profiles" in sql:
+                return _RefRows([], scalar=self.update_result)
+            if "FROM composite_templates" in sql or "FROM pipeline_snapshots" in sql:
+                return _RefRows([])
+            if "FROM pipelines" in sql:
+                if self.refs:
+                    return _RefRows([(uuid.uuid4(), PROFILE_A, [])])
+                return _RefRows([])
+            return _RefRows([])
+
+        async def flush(self) -> None:
+            self.flushed = True
+
+        async def delete(self, obj: Any) -> None:
+            self.deleted.append(obj)
+
+    assert await soft_delete_environment_profile(_CrudSession(profile=None), PROFILE_A) is None  # type: ignore[arg-type]
+    profile = _profile(PROFILE_A)
+    session = _CrudSession(profile=profile, update_result=profile)
+    result = await soft_delete_environment_profile(session, PROFILE_A)  # type: ignore[arg-type]
+    assert result is profile
+    assert session.flushed
+
+    missing_session = _CrudSession(profile=None)
+    monkeypatch.setattr("farna.db.crud.environment_profile.get_environment_profile", AsyncMock(return_value=None))
+    assert await delete_environment_profile(missing_session, PROFILE_A) is False  # type: ignore[arg-type]
+
+    monkeypatch.setattr("farna.db.crud.environment_profile.get_environment_profile", AsyncMock(return_value=profile))
+    delete_session = _CrudSession(profile=profile)
+    assert await delete_environment_profile(delete_session, PROFILE_A) is True  # type: ignore[arg-type]
+    assert delete_session.deleted == [profile]
+
+
+async def test_scope_change_guard_handles_malformed_rows_and_matching_refs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+
+    from farna.api.routes import environment_profiles as route_mod
+
+    @asynccontextmanager
+    async def _scope(*_args: Any, **_kwargs: Any) -> Any:
+        yield None
+
+    monkeypatch.setattr(route_mod, "team_blind_org_scope", _scope)
+    profile = _profile(PROFILE_A)
+    owner = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    snapshot_id = uuid.uuid4()
+
+    class _MalformedSession(_RefSession):
+        async def execute(self, statement: Any) -> _RefRows:
+            sql = str(statement)
+            if "FROM environment_profiles" in sql:
+                return _RefRows([], scalar=profile)
+            if "FROM pipelines" in sql and "pipelines.graph_nodes_json" not in sql and "pipelines.environment_profile_id" not in sql:
+                return _RefRows([SimpleNamespace()])
+            if "FROM pipeline_snapshots" in sql:
+                return _RefRows([SimpleNamespace()])
+            return _RefRows([])
+
+    async def _collect(*_args: Any, **_kwargs: Any) -> dict[str, list[str]]:
+        return {
+            str(PROFILE_A): [
+                f"snapshot:{snapshot_id}",
+                f"snapshot_pin:{snapshot_id}:leaf",
+                "composite_template:tpl:leaf",
+            ]
+        }
+
+    monkeypatch.setattr(route_mod, "collect_environment_profile_references", _collect)
+    with pytest.raises(HTTPException) as exc:
+        await route_mod._assert_scope_change_keeps_bindings_eligible(
+            _MalformedSession(),  # type: ignore[arg-type]
+            profile_id=PROFILE_A,
+            org_id=ORG,
+            updates={"visibility": "team", "owner_team_id": owner},
+        )
+    assert exc.value.status_code == 422
+
+    async def _collect_match(*_args: Any, **_kwargs: Any) -> dict[str, list[str]]:
+        return {str(PROFILE_A): [f"pipeline_node:{pipeline_id}:leaf"]}
+
+    monkeypatch.setattr(route_mod, "collect_environment_profile_references", _collect_match)
+    session = _RefSession(profile=profile, owner_rows=[(pipeline_id, owner)])
+    await route_mod._assert_scope_change_keeps_bindings_eligible(
+        session,  # type: ignore[arg-type]
+        profile_id=PROFILE_A,
+        org_id=ORG,
+        updates={"visibility": "team", "owner_team_id": owner},
+    )
+
+
+class _GvResult:
+    def __init__(self, rows: list[Any] | None = None) -> None:
+        self.rows = list(rows or [])
+
+    def scalars(self) -> _GvResult:
+        return self
+
+    def all(self) -> list[Any]:
+        return self.rows
+
+    def scalar_one_or_none(self) -> Any:
+        return self.rows[0] if self.rows else None
+
+
+class _GvSession:
+    def __init__(
+        self,
+        profiles: dict[uuid.UUID, Any] | None = None,
+        agents: list[Any] | None = None,
+        *,
+        owner_team: Any = None,
+        owner_raises: bool = False,
+    ) -> None:
+        self.profiles = dict(profiles or {})
+        self.agents = list(agents or [])
+        self.owner_team = owner_team
+        self.owner_raises = owner_raises
+
+    async def get(self, _model: Any, ident: Any) -> Any:
+        return self.profiles.get(ident)
+
+    async def execute(self, statement: Any) -> _GvResult:
+        sql = str(statement)
+        if "FROM agents" in sql:
+            return _GvResult(self.agents)
+        if "FROM pipelines" in sql and "owner_team_id" in sql:
+            if self.owner_raises:
+                raise RuntimeError("owner lookup failed")
+            return _GvResult([self.owner_team] if self.owner_team is not None else [])
+        return _GvResult([])
+
+
+async def test_graph_validator_effective_profile_pin_branch_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.graph_validator import ValidationResult
+
+    monkeypatch.setattr("farna.core.graph_validator.settings.get_settings", lambda: SimpleNamespace(saq_run_timeout=1000))
+    agent_id = uuid.uuid4()
+    agent = SimpleNamespace(id=agent_id, name="agent-a", required_environment_capabilities=["gpu"])
+    profile_a = _profile(PROFILE_A, capabilities_json=[], max_node_seconds="bad")
+    profile_cap = _profile(PROFILE_B, capabilities_json=["docker"], max_node_seconds=50)
+    profiles = {PROFILE_A: profile_a, PROFILE_B: profile_cap}
+    session = _GvSession(profiles=profiles, agents=[agent])
+    validator = GraphValidator()
+
+    result = ValidationResult()
+    await validator._check_environment_capabilities(
+        None,
+        {"nodes": "not-a-list"},
+        session,  # type: ignore[arg-type]
+        result,
+        environment_profile_pins_json={"leaves": {"bad": "x", "null": {"effective_profile_id": None}}},
+    )
+    assert result.is_valid
+
+    missing_default = uuid.uuid4()
+    pins = {
+        "leaves": {
+            "leaf-a": build_pin_entry(effective_profile_id=str(PROFILE_A), scope_source="node", profile_runtime_digest="d"),
+            "leaf-dup": build_pin_entry(effective_profile_id=str(PROFILE_A), scope_source="node", profile_runtime_digest="d"),
+            "leaf-missing": build_pin_entry(effective_profile_id=str(uuid.uuid4()), scope_source="composite:outer", profile_runtime_digest="d"),
+            "leaf-null": build_pin_entry(effective_profile_id=None, scope_source=None, profile_runtime_digest=None),
+            "leaf-absent-node": build_pin_entry(effective_profile_id=str(PROFILE_B), scope_source="node", profile_runtime_digest="d"),
+            "leaf-unknown-agent": build_pin_entry(effective_profile_id=str(PROFILE_A), scope_source="node", profile_runtime_digest="d"),
+        }
+    }
+    graph = {
+        "nodes": [
+            {"id": "leaf-a", "node_type": "sandbox_agent", "agent_id": str(agent_id), "timeout_seconds": 100},
+            {"id": "leaf-a-dupe", "node_type": "sandbox_agent", "agent_id": str(agent_id)},
+            {"id": "leaf-bad-agent", "node_type": "sandbox_agent", "agent_id": "not-a-uuid"},
+            {"id": "leaf-unknown-agent", "node_type": "sandbox_agent", "agent_id": str(uuid.uuid4())},
+            {"id": "leaf-missing", "node_type": "sandbox_agent", "timeout_seconds": 200},
+        ]
+    }
+    result = ValidationResult()
+    await validator._check_environment_capabilities(
+        missing_default,
+        graph,
+        session,  # type: ignore[arg-type]
+        result,
+        environment_profile_pins_json=pins,
+    )
+    assert any(issue.code == "ENV_MISSING_CAPABILITIES" for issue in result.issues)
+    assert any(issue.code == "ENV_PROFILE_NOT_FOUND" and issue.node_id is None for issue in result.issues)
+    assert any(issue.code == "ENV_PROFILE_NOT_FOUND" and issue.node_id == "leaf-missing" for issue in result.issues)
+
+    result = ValidationResult()
+    await validator._check_environment_capabilities(
+        None,
+        {"nodes": [{"id": "leaf-cap", "node_type": "sandbox_agent", "timeout_seconds": 100}]},
+        session,  # type: ignore[arg-type]
+        result,
+        environment_profile_pins_json={"leaves": {"leaf-cap": build_pin_entry(effective_profile_id=str(PROFILE_B), scope_source="node", profile_runtime_digest="d")}},
+    )
+    assert any(issue.code == "SANDBOX_TIMEOUT_EXCEEDS_PROFILE_CAP" for issue in result.issues)
+
+
+async def test_graph_validator_effective_profiles_node_binding_and_frozen_snapshot_branches(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+    from farna.core.graph_validator import ValidationResult
+
+    monkeypatch.setattr("farna.core.graph_validator.settings.get_settings", lambda: SimpleNamespace(saq_run_timeout=1000))
+    profiles = {
+        PROFILE_A: _profile(PROFILE_A, capabilities_json=["docker"], max_node_seconds=None),
+        PROFILE_B: _profile(PROFILE_B, capabilities_json=["docker"], max_node_seconds=4000),
+    }
+    session = _GvSession(profiles=profiles)
+    validator = GraphValidator()
+    graph = {
+        "nodes": [
+            {"id": "wrong", "node_type": "agent", "environment_profile_id": str(PROFILE_A)},
+            {"id": "comp", "node_type": "composite", "environment_profile_id": str(PROFILE_A)},
+            {"id": "leaf", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)},
+            {"id": "inherited", "node_type": "sandbox_agent"},
+        ]
+    }
+    result = ValidationResult()
+    await validator._check_environment_capabilities(PROFILE_B, graph, session, result)  # type: ignore[arg-type]
+    assert any(issue.code == "NODE_ENV_PROFILE_INVALID" and issue.node_id == "wrong" for issue in result.issues)
+    assert any(issue.code == "ENV_PROFILE_WALL_CLOCK_EXCEEDS_RUN_CEILING" for issue in result.issues)
+
+    snapshots = build_slot_snapshots(environment_profile=_profile(PROFILE_A, capabilities_json=["docker"], max_node_seconds=100))
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        result = ValidationResult()
+        await validator._check_environment_capabilities(
+            None,
+            {"nodes": [{"id": "leaf", "node_type": "sandbox_agent"}]},
+            _GvSession(profiles={}),  # type: ignore[arg-type]
+            result,
+            environment_profile_pins_json={"leaves": {"leaf": build_pin_entry(effective_profile_id=str(PROFILE_A), scope_source="node", profile_runtime_digest="d")}},
+        )
+        assert result.is_valid
+    finally:
+        clear_run_binding_snapshot()
+
+    clear_run_binding_snapshot()
+    set_run_binding_snapshot(build_slot_snapshots(), run_id=uuid.uuid4())
+    try:
+        result = ValidationResult()
+        await validator._check_environment_capabilities(
+            None,
+            {"nodes": [{"id": "leaf", "node_type": "sandbox_agent"}]},
+            session,  # type: ignore[arg-type]
+            result,
+            environment_profile_pins_json={"leaves": {"leaf": build_pin_entry(effective_profile_id=str(PROFILE_A), scope_source="node", profile_runtime_digest="d")}},
+        )
+        assert result.is_valid
+    finally:
+        clear_run_binding_snapshot()
+
+    result = ValidationResult()
+    await validator._check_environment_capabilities(
+        None,
+        {"nodes": [{"id": "leaf", "node_type": "sandbox_agent"}]},
+        session,  # type: ignore[arg-type]
+        result,
+        environment_profile_pins_json={"leaves": {"leaf": build_pin_entry(effective_profile_id="not-a-uuid", scope_source="node", profile_runtime_digest="d")}},
+        pipeline_id=uuid.uuid4(),
+    )
+    assert any(issue.code == "ENV_PROFILE_NOT_FOUND" for issue in result.issues)
+
+
+async def test_graph_validator_team_visibility_and_owner_lookup_branches() -> None:
+    from farna.core.graph_validator import ValidationResult
+
+    team_owner = uuid.uuid4()
+    other_owner = uuid.uuid4()
+    team_profile = _profile(PROFILE_A, visibility="team", owner_team_id=team_owner)
+    session = _GvSession(profiles={PROFILE_A: team_profile})
+    validator = GraphValidator()
+    graph = {"nodes": [{"id": "leaf", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)}]}
+
+    result = ValidationResult()
+    await validator._check_environment_capabilities(None, graph, session, result)  # type: ignore[arg-type]
+    assert any(issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH" for issue in result.issues)
+
+    two_team_graph = {
+        "nodes": [
+            {"id": "leaf-1", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)},
+            {"id": "leaf-2", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)},
+        ]
+    }
+    result = ValidationResult()
+    await validator._check_environment_capabilities(None, two_team_graph, session, result)  # type: ignore[arg-type]
+    assert sum(1 for issue in result.issues if issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH") == 2
+
+    match_session = _GvSession(profiles={PROFILE_A: team_profile}, owner_team=team_owner)
+    result = ValidationResult()
+    await validator._check_environment_capabilities(None, graph, match_session, result, pipeline_id=uuid.uuid4())  # type: ignore[arg-type]
+    assert not any(issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH" for issue in result.issues)
+
+    mismatch_session = _GvSession(profiles={PROFILE_A: team_profile}, owner_team=other_owner)
+    result = ValidationResult()
+    await validator._check_environment_capabilities(None, graph, mismatch_session, result, pipeline_id=uuid.uuid4())  # type: ignore[arg-type]
+    assert any(issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH" for issue in result.issues)
+
+    raise_session = _GvSession(profiles={PROFILE_A: team_profile}, owner_raises=True)
+    result = ValidationResult()
+    await validator._check_environment_capabilities(None, graph, raise_session, result, pipeline_id=uuid.uuid4())  # type: ignore[arg-type]
+    assert any(issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH" for issue in result.issues)
+
+    legacy_profile_id = uuid.uuid4()
+    legacy_profile = _profile(legacy_profile_id, visibility="team", owner_team_id=team_owner)
+    legacy_session = _GvSession(profiles={legacy_profile_id: legacy_profile}, owner_team=other_owner)
+    result = ValidationResult()
+    await validator._check_environment_capabilities(legacy_profile_id, {"nodes": []}, legacy_session, result)  # type: ignore[arg-type]
+    assert any(issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH" for issue in result.issues)
+
+    match_legacy_session = _GvSession(profiles={legacy_profile_id: legacy_profile}, owner_team=team_owner)
+    result = ValidationResult()
+    await validator._check_environment_capabilities(legacy_profile_id, {"nodes": []}, match_legacy_session, result, pipeline_id=uuid.uuid4())  # type: ignore[arg-type]
+    assert not any(issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH" for issue in result.issues)
+
+    assert await validator._resolve_pipeline_owner_team(_GvSession(), None) is None  # type: ignore[arg-type]
+    assert await validator._resolve_pipeline_owner_team(_GvSession(owner_raises=True), uuid.uuid4()) is None  # type: ignore[arg-type]
+    assert await validator._resolve_pipeline_owner_team(_GvSession(owner_team=team_owner), uuid.uuid4()) == team_owner  # type: ignore[arg-type]
+    assert await validator._resolve_pipeline_owner_team(_GvSession(owner_team="not-a-uuid"), uuid.uuid4()) is None  # type: ignore[arg-type]
+
+
+async def test_collect_environment_profile_references_skips_malformed_rows() -> None:
+    from farna.db.crud.environment_profile import collect_environment_profile_references
+
+    class _MalformedRefSession:
+        async def execute(self, statement: Any) -> _RefRows:
+            sql = str(statement)
+            if "FROM pipelines" in sql:
+                return _RefRows([SimpleNamespace(), (1, None, None), (2, "", [])])
+            if "FROM composite_templates" in sql:
+                return _RefRows([SimpleNamespace(), (1, "not-a-dict"), (2, {"nodes": ["not-a-dict", {"id": "n", "environment_profile_id": ""}]})])
+            if "FROM pipeline_snapshots" in sql:
+                return _RefRows([SimpleNamespace(), (1, "", None, None), (2, None, {"leaves": {"n": {"effective_profile_id": ""}}}, {"nodes": [{"id": "n", "environment_profile_id": str(PROFILE_B)}]})])
+            return _RefRows([])
+
+    refs = await collect_environment_profile_references(_MalformedRefSession(), ORG)  # type: ignore[arg-type]
+    assert str(PROFILE_B) in refs
+    assert refs[str(PROFILE_B)] == ["snapshot_node:2:n"]
+
+
+def test_workflow_import_rejects_reserved_stamp_and_preserves_binding() -> None:
+    from farna.core.workflow_import_export import _strip_unknown_node_fields
+
+    warnings: list[str] = []
+    nodes = [{"id": "n", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)}]
+    cleaned = _strip_unknown_node_fields(nodes, warnings)
+    assert cleaned[0]["environment_profile_id"] == str(PROFILE_A)
+    assert not warnings
+    with pytest.raises(ValueError, match="server-reserved"):
+        _strip_unknown_node_fields([{"id": "n", "_resolved_environment_profile_id": str(PROFILE_A)}], [])

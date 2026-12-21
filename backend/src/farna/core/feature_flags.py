@@ -1921,6 +1921,8 @@ async def resolve_node_environment_profile_binding(*, org_id: uuid.UUID | None, 
         instance_active = flag.currently_active if flag is not None else False
         instance_killed = flag is not None and flag.instance_available is False
         org_override: bool | None = None
+        if session is None and org_id is not None:
+            return bool(await registry.resolve_flag(flag_name, org_id=org_id))
         if session is not None and org_id is not None:
             from sqlalchemy import select
 
