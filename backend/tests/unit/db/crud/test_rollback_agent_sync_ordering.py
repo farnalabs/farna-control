@@ -243,3 +243,20 @@ async def test_rollback_strips_server_only_environment_profile_stamps_and_live_n
     # The restored live node passes the same Pydantic model used by graph reads/PATCH.
     parsed = PipelineGraphNode.model_validate(live_nodes[0])
     assert str(parsed.id) == "00000000-0000-0000-0000-0000000000af"
+
+
+def test_strip_snapshot_internal_node_fields_handles_non_list_and_non_dict() -> None:
+    from farna.db.crud.pipeline_snapshot_versioning import _strip_snapshot_internal_node_fields
+
+    assert not _strip_snapshot_internal_node_fields("not-a-list")
+    stripped = _strip_snapshot_internal_node_fields(
+        [
+            None,
+            {
+                "id": "n1",
+                "_resolved_environment_profile_id": "profile",
+                "_environment_profile_scope_source": "node",
+            },
+        ]
+    )
+    assert stripped == [{"id": "n1"}]

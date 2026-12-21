@@ -9,7 +9,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
 
-from farna.core.team_visibility import environment_profile_team_mismatch
+from farna.core.team_visibility import ENVIRONMENT_PROFILE_TEAM_MISMATCH, environment_profile_team_mismatch
 
 NODE_ENVIRONMENT_PROFILE_BINDING_FLAG = "node_environment_profile_binding"
 
@@ -21,6 +21,7 @@ ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD = "_environment_profile_scope_source"
 
 NODE_ENV_PROFILE_INVALID = "node_environment_profile_invalid"
 PIPELINE_ENV_PROFILE_INVALID = "pipeline_environment_profile_invalid"
+NODE_ENVIRONMENT_PROFILE_BINDING_DISABLED = "node_environment_profile_binding_disabled"
 ENVIRONMENT_PROFILE_PIN_MISMATCH = "environment_profile_pin_mismatch"
 
 _RUNTIME_DIGEST_FIELDS: tuple[str, ...] = (
@@ -98,13 +99,165 @@ def resolve_effective_profile_scope(
     return None, None
 
 
-def _profile_id_text(value: Any) -> str | None:
+def canonical_profile_id_text(value: Any) -> str | None:
+    """Return the canonical UUID text for a profile id; preserve unknown text.
+
+    FAR-3512 review: template/import JSON can spell a UUID uppercase, braced or
+    padded. Reference guards look rows up by canonical ``str(uuid.UUID)`` so a
+    non-canonical spelling must normalise to the same key or the guard misses a
+    live reference. Non-UUID text is preserved (stripped) so malformed
+    references are still reported rather than silently dropped.
+    """
     if value is None:
         return None
     if isinstance(value, uuid.UUID):
         return str(value)
     text = str(value).strip()
-    return text or None
+    if not text:
+        return None
+    try:
+        return str(uuid.UUID(text))
+    except (AttributeError, TypeError, ValueError):
+        return text
+
+
+def _profile_id_text(value: Any) -> str | None:
+    return canonical_profile_id_text(value)
+
+
+async def validate_node_environment_profile_bindings(
+    session: Any,
+    nodes: list[Any],
+    org_id: uuid.UUID,
+    pipeline_owner_team_id: uuid.UUID | None,
+) -> None:
+    """Validate declared per-node/composite environment-profile bindings.
+
+    Shared by the REST/MCP/template writers, workflow import and collection
+    install. Raises :class:`EnvironmentProfileBindingError` so every caller can
+    translate it to its own typed surface (HTTP 422 / MCP validation_failed /
+    queued trigger refusal). Checks, in order: node type, feature flag,
+    same-organisation live profile existence, and team visibility.
+    """
+    from sqlalchemy import select
+
+    from farna.core.feature_flags import resolve_node_environment_profile_binding
+    from farna.db.crud.team_scope import team_blind_org_scope
+    from farna.db.models.environment_profile import EnvironmentProfile
+
+    declared: list[tuple[str, str, Any]] = []
+    for node in nodes:
+        raw_profile = getattr(node, "environment_profile_id", None)
+        if raw_profile is None and isinstance(node, dict):
+            raw_profile = node.get("environment_profile_id")
+        if raw_profile is None:
+            continue
+        node_id = str(getattr(node, "id", None) or (node.get("id") if isinstance(node, dict) else ""))
+        node_type = str(getattr(node, "node_type", None) or (node.get("node_type") if isinstance(node, dict) else ""))
+        if node_type not in ("sandbox_agent", "composite"):
+            raise EnvironmentProfileBindingError(
+                f"environment_profile_id is only allowed on sandbox_agent and composite nodes (node '{node_id}' is {node_type or 'unknown'})",
+                error_code=NODE_ENV_PROFILE_INVALID,
+            )
+        declared.append((node_id, node_type, raw_profile))
+    if not declared:
+        return
+    if not await resolve_node_environment_profile_binding(org_id=org_id, session=session):
+        raise EnvironmentProfileBindingError(
+            f"{NODE_ENVIRONMENT_PROFILE_BINDING_DISABLED}: node and composite environment_profile_id bindings require the node_environment_profile_binding feature flag",
+            error_code=NODE_ENVIRONMENT_PROFILE_BINDING_DISABLED,
+        )
+    profile_ids: set[uuid.UUID] = set()
+    for node_id, _node_type, raw_profile in declared:
+        try:
+            profile_ids.add(raw_profile if isinstance(raw_profile, uuid.UUID) else uuid.UUID(str(raw_profile)))
+        except (TypeError, ValueError):
+            raise EnvironmentProfileBindingError(
+                f"{NODE_ENV_PROFILE_INVALID}: node '{node_id}' has an invalid environment_profile_id value",
+                error_code=NODE_ENV_PROFILE_INVALID,
+            ) from None
+    async with team_blind_org_scope(session, org_id):
+        rows = (
+            (
+                await session.execute(
+                    select(EnvironmentProfile).where(
+                        EnvironmentProfile.id.in_(list(profile_ids)),
+                        EnvironmentProfile.organisation_id == org_id,
+                        EnvironmentProfile.deleted_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    profiles_by_id = {row.id: row for row in rows}
+    for node_id, node_type, raw_profile in declared:
+        profile_id = raw_profile if isinstance(raw_profile, uuid.UUID) else uuid.UUID(str(raw_profile))
+        profile = profiles_by_id.get(profile_id)
+        if profile is None:
+            raise EnvironmentProfileBindingError(
+                f"{NODE_ENV_PROFILE_INVALID}: node '{node_id}' environment_profile_id '{profile_id}' does not resolve to an environment profile in this organisation",
+                error_code=NODE_ENV_PROFILE_INVALID,
+            )
+        if is_environment_profile_team_mismatch(profile, pipeline_owner_team_id):
+            raise EnvironmentProfileBindingError(
+                f"{ENVIRONMENT_PROFILE_TEAM_MISMATCH}: node '{node_id}' ({node_type}) environment profile '{profile_id}' is team-private and not owned by this pipeline's owner team",
+                error_code=ENVIRONMENT_PROFILE_TEAM_MISMATCH,
+            )
+
+
+def validate_effective_environment_profile_capabilities(
+    *,
+    node_id: str,
+    scope_source: str | None,
+    node: dict[str, Any],
+    profile: Any,
+    agent: Any | None,
+    transport_cap: int,
+) -> None:
+    """Validate capability compatibility and wall-clock ceilings for one leaf.
+
+    Mirrors the GraphValidator effective-profile rules so snapshot mint refuses
+    an incompatible or over-ceiling per-node/composite/pipeline-default profile
+    before any snapshot or run row is persisted.
+    """
+    error_code = PIPELINE_ENV_PROFILE_INVALID if scope_source == "pipeline_default" else NODE_ENV_PROFILE_INVALID
+    if agent is not None:
+        required = list(getattr(agent, "required_environment_capabilities", None) or [])
+        profile_caps = set(getattr(profile, "capabilities_json", None) or [])
+        missing = [cap for cap in required if cap not in profile_caps]
+        if missing:
+            agent_name = getattr(agent, "name", None) or getattr(agent, "id", "agent")
+            raise EnvironmentProfileBindingError(
+                f"Agent '{agent_name}' requires capabilities {missing} not declared by EnvironmentProfile '{getattr(profile, 'name', profile)}'",
+                error_code=error_code,
+            )
+    raw_max = getattr(profile, "max_node_seconds", None)
+    try:
+        max_node_seconds = int(raw_max) if raw_max is not None else None
+    except (TypeError, ValueError):
+        max_node_seconds = None
+    if max_node_seconds is None:
+        return
+    profile_id = getattr(profile, "id", None) or "unknown"
+    if max_node_seconds > transport_cap:
+        raise EnvironmentProfileBindingError(
+            f"Environment profile {profile_id} max_node_seconds={max_node_seconds} exceeds the run transport ceiling of {transport_cap}s",
+            error_code=error_code,
+        )
+    timeout = node.get("timeout_seconds")
+    if timeout is None:
+        return
+    try:
+        parsed_timeout = int(timeout) if not isinstance(timeout, int) else timeout
+    except (TypeError, ValueError):
+        return
+    effective_cap = min(max_node_seconds, transport_cap)
+    if parsed_timeout > effective_cap:
+        raise EnvironmentProfileBindingError(
+            f"Sandbox agent node '{node_id}' timeout_seconds {parsed_timeout} exceeds the selected environment profile capability max_node_seconds={effective_cap}",
+            error_code=error_code,
+        )
 
 
 def profile_missing_error(

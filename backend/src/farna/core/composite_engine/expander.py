@@ -27,6 +27,7 @@ from farna.core.environment_profile_pinning import is_environment_profile_team_m
 from farna.core.environment_profile_pinning import profile_missing_error as profile_missing_error  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import profile_team_mismatch_error as profile_team_mismatch_error  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import resolve_effective_profile_scope as resolve_effective_profile_scope  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import validate_effective_environment_profile_capabilities as validate_effective_environment_profile_capabilities  # noqa: PLC0414 - explicit re-export
 from farna.core.graph_validator.mask_sentinel import (
     MASK_SENTINEL_ISSUE_CODE,
     find_mask_sentinel_values,

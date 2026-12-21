@@ -104,12 +104,10 @@ from farna.core.capability_scope import (
     validate_no_self_tools,
 )
 from farna.core.environment_profile_pinning import (
-    NODE_ENV_PROFILE_INVALID,
     EnvironmentProfileBindingError,
-    is_environment_profile_team_mismatch,
+    validate_node_environment_profile_bindings,
 )
 from farna.core.exceptions import SnapshotLockNotAvailableError
-from farna.core.feature_flags import resolve_node_environment_profile_binding
 from farna.core.graph_validator import HITL_DESCRIPTION_MIN_LENGTH, GraphValidator
 from farna.core.pipeline_engine.git_content import GitContentRefError
 from farna.core.pipeline_engine.scatter_join import (
@@ -188,7 +186,6 @@ from farna.db.crud.pipeline_snapshot_versioning import (
     tag_snapshot,
 )
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
-from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -3325,65 +3322,14 @@ async def _validate_node_environment_profile_bindings(
     org_id: uuid.UUID,
     pipeline_owner_team_id: uuid.UUID | None,
 ) -> None:
-    declared: list[tuple[str, str, Any]] = []
-    for node in nodes:
-        raw_profile = getattr(node, "environment_profile_id", None)
-        if raw_profile is None and isinstance(node, dict):
-            raw_profile = node.get("environment_profile_id")
-        if raw_profile is None:
-            continue
-        node_id = str(getattr(node, "id", None) or (node.get("id") if isinstance(node, dict) else ""))
-        node_type = str(getattr(node, "node_type", None) or (node.get("node_type") if isinstance(node, dict) else ""))
-        if node_type not in ("sandbox_agent", "composite"):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"environment_profile_id is only allowed on sandbox_agent and composite nodes (node '{node_id}' is {node_type or 'unknown'})",
-            )
-        declared.append((node_id, node_type, raw_profile))
-    if not declared:
-        return
-    if not await resolve_node_environment_profile_binding(org_id=org_id, session=session):
+    """REST adapter for the shared per-node environment-profile binding check."""
+    try:
+        await validate_node_environment_profile_bindings(session, nodes, org_id, pipeline_owner_team_id)
+    except EnvironmentProfileBindingError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=("node_environment_profile_binding_disabled: node and composite environment_profile_id bindings require the node_environment_profile_binding feature flag"),
-        )
-    profile_ids: set[uuid.UUID] = set()
-    for _node_id, _node_type, raw_profile in declared:
-        try:
-            profile_ids.add(raw_profile if isinstance(raw_profile, uuid.UUID) else uuid.UUID(str(raw_profile)))
-        except (TypeError, ValueError):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{NODE_ENV_PROFILE_INVALID}: node '{_node_id}' has an invalid environment_profile_id value",
-            ) from None
-    async with team_blind_org_scope(session, org_id):
-        rows = (
-            (
-                await session.execute(
-                    select(EnvironmentProfile).where(
-                        EnvironmentProfile.id.in_(list(profile_ids)),
-                        EnvironmentProfile.organisation_id == org_id,
-                        EnvironmentProfile.deleted_at.is_(None),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-    profiles_by_id = {row.id: row for row in rows}
-    for node_id, node_type, raw_profile in declared:
-        profile_id = raw_profile if isinstance(raw_profile, uuid.UUID) else uuid.UUID(str(raw_profile))
-        profile = profiles_by_id.get(profile_id)
-        if profile is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{NODE_ENV_PROFILE_INVALID}: node '{node_id}' environment_profile_id '{profile_id}' does not resolve to an environment profile in this organisation",
-            )
-        if is_environment_profile_team_mismatch(profile, pipeline_owner_team_id):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{ENVIRONMENT_PROFILE_TEAM_MISMATCH}: node '{node_id}' ({node_type}) environment profile '{profile_id}' is team-private and not owned by this pipeline's owner team",
-            )
+            detail=str(exc),
+        ) from None
 
 
 async def _resolve_graph_references(

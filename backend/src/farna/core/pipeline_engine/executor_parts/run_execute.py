@@ -628,7 +628,12 @@ class RunExecuteMixin(_ExecutorHost):
                 exc_info=exc,
             )
             final_status = "failed"
-            error_code = type(exc).__name__
+            # FAR-3512: the dispatch-time per-node profile-pin mismatch is a
+            # typed config fault — persist its canonical code on the resume path
+            # too, never the raw exception class name.
+            from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
+
+            error_code = exc.error_code if isinstance(exc, EnvironmentProfilePinMismatchError) else type(exc).__name__
         return final_status, error_code, error_detail, node_token_usage
 
     async def _resume_cleanup_and_finalize(

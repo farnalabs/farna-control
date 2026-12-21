@@ -27,6 +27,7 @@ from farna.core.composite_engine.expander import (
     profile_missing_error,
     profile_team_mismatch_error,
     resolve_node_environment_profile_binding_for_mint,
+    validate_effective_environment_profile_capabilities,
 )
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.model_class_registry import ModelClassResolutionError, resolve_graph_model_classes
@@ -1060,7 +1061,42 @@ async def _build_environment_profile_pins(
         if is_environment_profile_team_mismatch(default_profile, owner_team_id):
             raise profile_team_mismatch_error(node_id="pipeline_default", effective_profile_id=pipeline_default_text, scope_source="pipeline_default")
 
+    # FAR-3512: mint validates capability compatibility and the profile's
+    # wall-clock ceiling for every effective leaf (node, composite-inherited or
+    # pipeline-default), before any snapshot/run row is persisted. Composite
+    # bindings can only be expanded here, so save-time validation cannot see
+    # the leaves.
+    agent_ids = _ids(node.get("agent_id") for node, *_ in leaf_meta if node.get("agent_id") is not None)
+    agents_by_id: dict[uuid.UUID, Agent] = {}
+    if agent_ids:
+        agent_rows = (await session.execute(select(Agent).where(Agent.id.in_(agent_ids), Agent.organisation_id == pipeline.organisation_id))).scalars().all()
+        agents_by_id = {row.id: row for row in agent_rows if getattr(row, "id", None) is not None}
+    transport_cap = int(get_settings().saq_run_timeout)
+
+    def _validate_leaf_profile(node: dict[str, Any], node_id: str, scope_source: str | None, profile: Any) -> None:
+        agent = None
+        raw_agent_id = node.get("agent_id")
+        if raw_agent_id is not None:
+            try:
+                agent = agents_by_id.get(uuid.UUID(str(raw_agent_id)))
+            except (TypeError, ValueError):
+                agent = None
+        validate_effective_environment_profile_capabilities(
+            node_id=node_id,
+            scope_source=scope_source,
+            node=node,
+            profile=profile,
+            agent=agent,
+            transport_cap=transport_cap,
+        )
+
     if not flag_on:
+        for node, node_id, effective, scope_source in leaf_meta:
+            if effective is None:
+                continue
+            profile = profiles_by_id.get(effective)
+            if profile is not None:
+                _validate_leaf_profile(node, node_id, scope_source, profile)
         return None
 
     entries: dict[str, Any] = {}
@@ -1072,6 +1108,7 @@ async def _build_environment_profile_pins(
                 raise profile_missing_error(node_id=node_id, effective_profile_id=effective, scope_source=scope_source)
             if is_environment_profile_team_mismatch(profile, owner_team_id):
                 raise profile_team_mismatch_error(node_id=node_id, effective_profile_id=effective, scope_source=scope_source)
+            _validate_leaf_profile(_node, node_id, scope_source, profile)
             digest = canonical_profile_runtime_digest(profile)
         entries[node_id] = build_pin_entry(
             effective_profile_id=effective,

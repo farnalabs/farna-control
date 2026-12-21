@@ -1605,3 +1605,360 @@ async def test_mcp_trigger_pipeline_maps_environment_profile_binding_error() -> 
         "error_code": NODE_ENV_PROFILE_INVALID,
         "detail": str(error),
     }
+
+
+# ---------------------------------------------------------------------------
+# FAR-3512 review round 2: canonical reference ids, mint capability/timeout,
+# workflow import and collection install validation.
+# ---------------------------------------------------------------------------
+
+
+def test_canonical_profile_id_text_handles_uppercase_braced_padded_and_invalid() -> None:
+    from farna.core.environment_profile_pinning import _profile_id_text
+
+    assert _profile_id_text(f"  {{{str(PROFILE_A).upper()}}}  ") == str(PROFILE_A)
+    assert _profile_id_text(f" {str(PROFILE_A).upper()} ") == str(PROFILE_A)
+    assert _profile_id_text("not-a-uuid") == "not-a-uuid"
+    assert _profile_id_text("   ") is None
+    scope_id, source = resolve_effective_profile_scope(
+        node_profile_id=f" {{{str(PROFILE_A).upper()}}} ",
+        enclosing_scope=None,
+        pipeline_default_profile_id=None,
+    )
+    assert (scope_id, source) == (str(PROFILE_A), "node")
+
+
+async def test_noncanonical_template_reference_blocks_delete_and_scope_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+
+    from farna.api.routes import environment_profiles as route_mod
+    from farna.db.crud.environment_profile import (
+        EnvironmentProfileInUseError,
+        _node_environment_profile_ids,
+        collect_environment_profile_references,
+        soft_delete_environment_profile,
+    )
+
+    braced = f"  {{{str(PROFILE_A).upper()}}}  "
+    assert _node_environment_profile_ids({"environment_profile_id": braced}) == {str(PROFILE_A)}
+    template_id = uuid.uuid4()
+    template_session = _RefSession(
+        profile=_profile(PROFILE_A),
+        templates=[(template_id, {"nodes": [{"id": "tpl-leaf", "node_type": "sandbox_agent", "environment_profile_id": braced}]})],
+    )
+    refs = await collect_environment_profile_references(template_session, ORG)  # type: ignore[arg-type]
+    assert refs[str(PROFILE_A)] == [f"composite_template:{template_id}:tpl-leaf"]
+
+    class _DeleteSession(_RefSession):
+        def __init__(self) -> None:
+            super().__init__(
+                profile=_profile(PROFILE_A),
+                templates=[(template_id, {"nodes": [{"id": "tpl-leaf", "node_type": "sandbox_agent", "environment_profile_id": braced}]})],
+            )
+
+        async def flush(self) -> None:
+            return None
+
+        async def delete(self, _obj: Any) -> None:
+            return None
+
+    with pytest.raises(EnvironmentProfileInUseError) as exc:
+        await soft_delete_environment_profile(_DeleteSession(), PROFILE_A)  # type: ignore[arg-type]
+    assert "composite_template" in str(exc.value)
+
+    @asynccontextmanager
+    async def _scope(*_args: Any, **_kwargs: Any) -> Any:
+        yield None
+
+    monkeypatch.setattr(route_mod, "team_blind_org_scope", _scope)
+    owner_a = uuid.uuid4()
+    with pytest.raises(HTTPException) as scope_exc:
+        await route_mod._assert_scope_change_keeps_bindings_eligible(
+            _RefSession(
+                profile=_profile(PROFILE_A),
+                templates=[(template_id, {"nodes": [{"id": "tpl-leaf", "node_type": "sandbox_agent", "environment_profile_id": braced}]})],
+            ),  # type: ignore[arg-type]
+            profile_id=PROFILE_A,
+            org_id=ORG,
+            updates={"visibility": "team", "owner_team_id": owner_a},
+        )
+    assert scope_exc.value.status_code == 422
+    assert "environment_profile_binding_team_mismatch" in scope_exc.value.detail
+
+
+async def test_mint_pin_builder_refuses_composite_and_pipeline_default_capability_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    _flag_on()
+    monkeypatch.setattr("farna.db.crud.pipeline_snapshot.get_settings", lambda: SimpleNamespace(saq_run_timeout=1000))
+    agent_id = uuid.uuid4()
+    agent = SimpleNamespace(id=agent_id, name="agent-gpu", required_environment_capabilities=["gpu"])
+    pipeline = SimpleNamespace(organisation_id=ORG, environment_profile_id=None, owner_team_id=None)
+
+    # Composite-inherited profile lacks the required capability.
+    session = _FakeSession(profiles=[_profile(PROFILE_A, capabilities_json=[])], rows=[agent])
+    composite_nodes = [
+        {
+            "id": "composite-leaf",
+            "node_type": "sandbox_agent",
+            "agent_id": str(agent_id),
+            RESOLVED_ENVIRONMENT_PROFILE_FIELD: str(PROFILE_A),
+            "_environment_profile_scope_source": "composite:scope-node",
+        }
+    ]
+    with pytest.raises(EnvironmentProfileBindingError, match="requires capabilities"):
+        await _build_environment_profile_pins(session, pipeline, composite_nodes)
+
+    # Composite-inherited profile wall-clock ceiling is below the leaf timeout.
+    session = _FakeSession(profiles=[_profile(PROFILE_A, max_node_seconds=100)], rows=[agent])
+    timeout_nodes = [
+        {
+            "id": "composite-leaf",
+            "node_type": "sandbox_agent",
+            "timeout_seconds": 200,
+            RESOLVED_ENVIRONMENT_PROFILE_FIELD: str(PROFILE_A),
+            "_environment_profile_scope_source": "composite:scope-node",
+        }
+    ]
+    with pytest.raises(EnvironmentProfileBindingError, match="timeout_seconds 200 exceeds"):
+        await _build_environment_profile_pins(session, pipeline, timeout_nodes)
+
+    # Pipeline-default effective profile gets the same checks.
+    default_pipeline = SimpleNamespace(organisation_id=ORG, environment_profile_id=PROFILE_A, owner_team_id=None)
+    default_nodes = [
+        {
+            "id": "default-leaf",
+            "node_type": "sandbox_agent",
+            "agent_id": str(agent_id),
+            "timeout_seconds": 50,
+            RESOLVED_ENVIRONMENT_PROFILE_FIELD: str(PROFILE_A),
+            "_environment_profile_scope_source": "pipeline_default",
+        }
+    ]
+    session = _FakeSession(profiles=[_profile(PROFILE_A, capabilities_json=[])], rows=[agent])
+    with pytest.raises(EnvironmentProfileBindingError, match="requires capabilities"):
+        await _build_environment_profile_pins(session, default_pipeline, default_nodes)
+
+    # A profile above the run transport ceiling is refused before insert.
+    monkeypatch.setattr("farna.db.crud.pipeline_snapshot.get_settings", lambda: SimpleNamespace(saq_run_timeout=50))
+    transport_nodes = [
+        {
+            "id": "transport-leaf",
+            "node_type": "sandbox_agent",
+            RESOLVED_ENVIRONMENT_PROFILE_FIELD: str(PROFILE_A),
+            "_environment_profile_scope_source": "pipeline_default",
+        }
+    ]
+    session = _FakeSession(profiles=[_profile(PROFILE_A, max_node_seconds=100)], rows=[agent])
+    with pytest.raises(EnvironmentProfileBindingError, match="exceeds the run transport ceiling"):
+        await _build_environment_profile_pins(session, default_pipeline, transport_nodes)
+
+
+def _workflow_import_bundle(node: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "format_version": "1",
+        "pipeline": {"name": "Imported Profile Pipeline", "graph_nodes_json": [node]},
+        "agents": [],
+        "schemas": [],
+        "edges": [],
+        "model_backends": [],
+    }
+
+
+class _ImportValidationSession:
+    def __init__(self, profiles: list[Any] | None = None) -> None:
+        self.profiles = list(profiles or [])
+
+    def get_bind(self) -> Any:
+        return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+
+    async def execute(self, statement: Any) -> Any:
+        sql = str(statement)
+        if "FROM environment_profiles" in sql:
+            return _Rows(self.profiles)
+        return _Rows([])
+
+    def add(self, _obj: Any) -> None:
+        return None
+
+    async def flush(self) -> None:
+        return None
+
+
+def _import_binding_cases() -> list[tuple[str, dict[str, Any], bool, list[Any], uuid.UUID | None, str]]:
+    team_a = uuid.uuid4()
+    team_b = uuid.uuid4()
+    team_profile = _profile(PROFILE_A, visibility="team", owner_team_id=team_a, name="team-profile")
+    missing_id = uuid.uuid4()
+    return [
+        (
+            "flag-off",
+            {"id": "n1", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)},
+            False,
+            [_profile(PROFILE_A)],
+            None,
+            "node_environment_profile_binding_disabled",
+        ),
+        (
+            "non-sandbox",
+            {"id": "n1", "node_type": "agent", "environment_profile_id": str(PROFILE_A)},
+            True,
+            [_profile(PROFILE_A)],
+            None,
+            "only allowed on sandbox_agent and composite nodes",
+        ),
+        (
+            "missing-profile",
+            {"id": "n1", "node_type": "sandbox_agent", "environment_profile_id": str(missing_id)},
+            True,
+            [],
+            None,
+            "does not resolve to an environment profile in this organisation",
+        ),
+        (
+            "team-mismatch",
+            {"id": "n1", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)},
+            True,
+            [team_profile],
+            team_b,
+            "environment_profile_team_mismatch",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("case", "node", "flag_on", "profiles", "owner_team_id", "expected"),
+    _import_binding_cases(),
+    ids=lambda value: value if isinstance(value, str) and len(value) < 40 else None,
+)
+async def test_workflow_import_refuses_invalid_node_environment_profile_binding(
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    node: dict[str, Any],
+    flag_on: bool,
+    profiles: list[Any],
+    owner_team_id: uuid.UUID | None,
+    expected: str,
+) -> None:
+    from farna.core import workflow_import_export as import_mod
+
+    monkeypatch.setattr(import_mod, "_validate_owner_team", AsyncMock())
+    monkeypatch.setattr("farna.core.feature_flags.resolve_node_environment_profile_binding", AsyncMock(return_value=flag_on))
+    session = _ImportValidationSession(profiles)
+    with pytest.raises(EnvironmentProfileBindingError, match=expected):
+        await import_mod.materialize_import(
+            session,  # type: ignore[arg-type]
+            org_id=ORG,
+            created_by=uuid.uuid4(),
+            bundle=_workflow_import_bundle(node),
+            owner_team_id=owner_team_id,
+        )
+    assert session.profiles == profiles
+
+
+@pytest.mark.parametrize(
+    ("case", "node", "flag_on", "profiles", "owner_team_id", "expected"),
+    _import_binding_cases(),
+    ids=lambda value: value if isinstance(value, str) and len(value) < 40 else None,
+)
+async def test_collection_install_refuses_invalid_node_environment_profile_binding(
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    node: dict[str, Any],
+    flag_on: bool,
+    profiles: list[Any],
+    owner_team_id: uuid.UUID | None,
+    expected: str,
+) -> None:
+    from farna.core import workflow_import_export as import_mod
+    from farna.core.library_service import install as install_mod
+
+    monkeypatch.setattr(import_mod, "_validate_owner_team", AsyncMock())
+    monkeypatch.setattr("farna.core.feature_flags.resolve_node_environment_profile_binding", AsyncMock(return_value=flag_on))
+    session = _ImportValidationSession(profiles)
+    primitive = SimpleNamespace(id=uuid.uuid4(), version="1.0", source="local")
+    with pytest.raises(EnvironmentProfileBindingError, match=expected):
+        await install_mod._materialise_install(
+            session,  # type: ignore[arg-type]
+            org_id=ORG,
+            created_by=uuid.uuid4(),
+            primitive=primitive,  # type: ignore[arg-type]
+            collection_row_id=uuid.uuid4(),
+            resolved_pins=[],
+            bundle=_workflow_import_bundle(node),
+            pipeline_name_override="Imported Profile Pipeline",
+            owner_team_id=owner_team_id,
+        )
+
+
+async def test_mint_pin_builder_valid_and_malformed_capability_timeout_inputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    _flag_on()
+    monkeypatch.setattr("farna.db.crud.pipeline_snapshot.get_settings", lambda: SimpleNamespace(saq_run_timeout=1000))
+    agent_id = uuid.uuid4()
+    agent = SimpleNamespace(id=agent_id, name="agent-gpu", required_environment_capabilities=["gpu"])
+    pipeline = SimpleNamespace(organisation_id=ORG, environment_profile_id=None, owner_team_id=None)
+
+    base_node = {
+        "id": "leaf-ok",
+        "node_type": "sandbox_agent",
+        "agent_id": str(agent_id),
+        RESOLVED_ENVIRONMENT_PROFILE_FIELD: str(PROFILE_A),
+        "_environment_profile_scope_source": "node",
+    }
+    # Compatible agent, malformed profile ceiling -> skips timeout comparison.
+    profile_bad_max = _profile(PROFILE_A, capabilities_json=["gpu"], max_node_seconds="bad")
+    pins = await _build_environment_profile_pins(_FakeSession(profiles=[profile_bad_max], rows=[agent]), pipeline, [dict(base_node)])
+    assert pins is not None
+    assert pins["leaves"]["leaf-ok"]["effective_profile_id"] == str(PROFILE_A)
+
+    # Compatible agent, numeric ceiling, malformed node timeout -> skipped.
+    profile_cap = _profile(PROFILE_A, capabilities_json=["gpu"], max_node_seconds=100)
+    malformed_timeout = {**base_node, "timeout_seconds": "bad"}
+    pins = await _build_environment_profile_pins(_FakeSession(profiles=[profile_cap], rows=[agent]), pipeline, [malformed_timeout])
+    assert pins is not None
+
+    # Compatible agent, timeout under ceiling -> accepted.
+    ok_timeout = {**base_node, "timeout_seconds": 50}
+    pins = await _build_environment_profile_pins(_FakeSession(profiles=[profile_cap], rows=[agent]), pipeline, [ok_timeout])
+    assert pins is not None
+
+
+async def test_mint_pin_builder_flag_off_validates_pipeline_default_leaf() -> None:
+    _flag_off()
+    profile = _profile(PROFILE_A, capabilities_json=[], max_node_seconds=100)
+    pipeline = SimpleNamespace(organisation_id=ORG, environment_profile_id=PROFILE_A, owner_team_id=None)
+    leaf = {
+        "id": "default-leaf",
+        "node_type": "sandbox_agent",
+        "timeout_seconds": 50,
+        RESOLVED_ENVIRONMENT_PROFILE_FIELD: str(PROFILE_A),
+        "_environment_profile_scope_source": "pipeline_default",
+    }
+    assert await _build_environment_profile_pins(_FakeSession(profiles=[profile]), pipeline, [leaf]) is None
+
+    no_resolved = {"id": "unresolved-leaf", "node_type": "sandbox_agent"}
+    assert await _build_environment_profile_pins(_FakeSession(profiles=[profile]), pipeline, [no_resolved]) is None
+
+
+def test_node_environment_profile_ids_preserves_invalid_reference_text() -> None:
+    from farna.db.crud.environment_profile import _node_environment_profile_ids
+
+    assert _node_environment_profile_ids({"environment_profile_id": "not-a-uuid"}) == {"not-a-uuid"}
+
+
+async def test_mint_pin_builder_flag_off_skips_unloaded_effective_profile() -> None:
+    _flag_off()
+    profile = _profile(PROFILE_A, capabilities_json=[], max_node_seconds=100)
+    pipeline = SimpleNamespace(organisation_id=ORG, environment_profile_id=PROFILE_A, owner_team_id=None)
+    leaf = {
+        "id": "stamped-leaf",
+        "node_type": "sandbox_agent",
+        RESOLVED_ENVIRONMENT_PROFILE_FIELD: str(PROFILE_B),
+        "_environment_profile_scope_source": "pipeline_default",
+    }
+    assert await _build_environment_profile_pins(_FakeSession(profiles=[profile]), pipeline, [leaf]) is None
+
+
+async def test_dispatch_default_route_without_node_context_or_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_dispatch, "load_environment_profile", AsyncMock(return_value=None))
+    route = await resolve_sandbox_dispatch_route(None, ORG, None)
+    assert route.provider_type == "none"
+    assert route.profile is None
