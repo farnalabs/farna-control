@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -110,7 +110,7 @@ class GovernanceEnvelope:
         }
 
 
-def build_governance_envelope(port: Port, event_names: Sequence[str]) -> GovernanceEnvelope:
+def build_governance_envelope(port: Port, event_names: Iterable[str]) -> GovernanceEnvelope:
     """Build the canonical governance envelope for *port* from governance event names."""
     names = tuple(sorted(event_names))
     identifiers = tuple(f"{port.value}:event:{index:02d}" for index in range(len(names)))
