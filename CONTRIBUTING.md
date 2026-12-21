@@ -342,6 +342,20 @@ caught locally before the push. Tests are not included: the composed-branch vali
 on files unrelated to the change. (PR CI does run the tests your change affects
 — `Test (Backend) affected` — but that is a selection, not a substitute.)
 
+Local development clones can opt into the `prepush-checklist` hook, which runs
+first and requires explicit confirmation of affected tests, changed-lines
+coverage and the local pre-PR review. It enforces only when the marker
+`.git/info/prepush-checklist-enabled` exists in the clone's common git dir, and
+prints one skip note (exit 0) when absent - automated sandbox runs never create
+it. After completing all three items, push through the wrapper, which carries
+the confirmation flags `git push` cannot accept:
+
+```powershell
+python3 scripts/confirmed_push.py --confirm-tests --confirm-coverage --confirm-reviewed <your normal git push arguments>
+```
+
+Only pass a confirmation flag for an item you actually completed.
+
 ### Commit guidelines
 
 - Use present-tense, imperative-style commit messages
