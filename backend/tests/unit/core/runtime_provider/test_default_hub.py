@@ -157,6 +157,21 @@ class TestBuildHub:
         assert hub.get("runner_docker") is None
         assert isinstance(hub.get("local"), LocalRuntimeProvider)
 
+    def test_skips_docker_when_provider_constructor_rejects_endpoint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
+        monkeypatch.delenv("FARNA_CONTROL_KUBERNETES_ENABLED", raising=False)
+        monkeypatch.setenv("DOCKER_HOST", "tcp://localhost:2375")
+
+        class _RejectingDocker(DockerRuntimeProvider):
+            def __init__(self) -> None:
+                raise ValueError("TLS required")
+
+        with patch("farna.core.runtime_provider.docker.DockerRuntimeProvider", _RejectingDocker):
+            hub = build_hub()
+
+        assert hub.get("runner_docker") is None
+        assert isinstance(hub.get("local"), LocalRuntimeProvider)
+
 
 class TestMatchesProviderType:
     def test_matches_provider_id(self) -> None:

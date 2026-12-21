@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Iterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,14 +14,18 @@ import pytest
 from farna.api.db_error_handling import mint_refusal_http
 from farna.composition_root.binding_validation import validate_snapshot_installation_bindings
 from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
-from farna.core.runtime_provider import build_hub, env_var_for_provider_type
+from farna.core.runtime_provider import (
+    ProviderNotConfiguredError,
+    build_hub,
+    configured_runner_providers,
+    env_var_for_provider_type,
+)
 from farna.db.bundled_runner_template import (
     BUNDLED_RUNNER_IMAGE_REF,
     BUNDLED_RUNNER_PROVIDER_TYPE,
     KUBERNETES_RUNNER_PROFILE_NAME,
     KUBERNETES_RUNNER_PROVIDER_TYPE,
     TEMPLATE_PROFILE_NAME,
-    configured_runner_providers,
 )
 from farna.db.seed import seed_bundled_runner_profile
 from farna.ports import UNBOUND_SLOT_ERROR_CODE, UnboundSlotError
@@ -30,15 +35,23 @@ _ENGINE_ENV = (
     "FARNA_CONTROL_DOCKER_HOST",
     "DOCKER_HOST",
     "FARNA_CONTROL_KUBERNETES_ENABLED",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+    "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT",
 )
 _ORG = uuid.uuid4()
 _ACCOUNT = uuid.uuid4()
 
 
 @pytest.fixture(autouse=True)
-def _clean_engine_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _clean_engine_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    from farna.core.runtime_config.store import RuntimeConfigStore
+
     for name in _ENGINE_ENV:
         monkeypatch.delenv(name, raising=False)
+    RuntimeConfigStore.reset()
+    yield
+    RuntimeConfigStore.reset()
 
 
 def _session(existing: bool) -> MagicMock:
@@ -181,6 +194,7 @@ async def test_e2b_configured_install_seeds_no_runner_profile(monkeypatch: pytes
 def test_configured_runner_providers_matches_registration_signals() -> None:
     assert not configured_runner_providers({})
     assert not configured_runner_providers({"FARNA_CONTROL_DOCKER_HOST": "   "})
+    assert not configured_runner_providers({"FARNA_CONTROL_DOCKER_HOST": "tcp://remote-engine:2375"})
     assert configured_runner_providers({"DOCKER_HOST": "tcp://127.0.0.1:2375"}) == ("runner_docker",)
     assert configured_runner_providers({"FARNA_CONTROL_DOCKER_HOST": "unix:///var/run/docker.sock"}) == ("runner_docker",)
     assert configured_runner_providers({"FARNA_CONTROL_DOCKER_HOST": "", "DOCKER_HOST": "unix:///var/run/docker.sock"}) == ("runner_docker",)
@@ -202,3 +216,79 @@ def test_configured_runner_providers_matches_registration_signals() -> None:
     ) == ("runner_docker", "kubernetes", "e2b")
     assert env_var_for_provider_type("runner_docker") in ("FARNA_CONTROL_DOCKER_HOST", "DOCKER_HOST")
     assert env_var_for_provider_type("kubernetes") == "FARNA_CONTROL_KUBERNETES_ENABLED"
+
+
+async def test_unusable_docker_endpoint_seeds_no_profile_and_refusal_names_tls(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://remote-engine:2375")
+    session = _session(existing=False)
+    with caplog.at_level(logging.WARNING, logger="farna.db.seed"):
+        await seed_bundled_runner_profile(session, _ORG, _ACCOUNT)
+
+    assert not _added_profiles(session)
+    assert session.flush.await_count == 0
+    assert not configured_runner_providers()
+    skipped = [record for record in caplog.records if "seed.runner_profile_skipped_no_provider" in record.getMessage()]
+    assert len(skipped) == 1
+    assert "requires TLS" in str(skipped[0].remediation)
+
+    hub = build_hub()
+    try:
+        assert hub.get("runner_docker") is None
+        with pytest.raises(ProviderNotConfiguredError) as exc_info:
+            hub.resolve(SimpleNamespace(provider_type="runner_docker", provider_hint=None))
+    finally:
+        await hub.aclose()
+    assert "requires TLS" in str(exc_info.value)
+    assert "DOCKER_TLS_VERIFY" in str(exc_info.value)
+
+
+async def test_kubernetes_enabled_without_sdk_seeds_no_profile_and_hub_agrees(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    real_import = cast(Any, __import__)
+
+    def _fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "kubernetes_asyncio" or name.startswith("kubernetes_asyncio."):
+            raise ImportError("kubernetes_asyncio not installed")
+        return real_import(name, *args, **kwargs)
+
+    session = _session(existing=False)
+    with patch("builtins.__import__", side_effect=_fake_import), caplog.at_level(logging.WARNING, logger="farna.db.seed"):
+        configured = configured_runner_providers()
+        await seed_bundled_runner_profile(session, _ORG, _ACCOUNT)
+        hub = build_hub()
+        try:
+            registered = hub.get("kubernetes")
+        finally:
+            await hub.aclose()
+
+    assert not configured
+    assert not _added_profiles(session)
+    assert registered is None
+    skipped = [record for record in caplog.records if "seed.runner_profile_skipped_no_provider" in record.getMessage()]
+    assert len(skipped) == 1
+
+
+async def test_e2b_runtime_override_is_seen_by_seed_gate_and_hub(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.runtime_config.store import get_runtime_config_store
+
+    monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
+    store = get_runtime_config_store()
+    store.set_override("FARNA_CONTROL_E2B_API_KEY", "hot-key")
+    session = _session(existing=False)
+    try:
+        assert configured_runner_providers() == ("e2b",)
+        await seed_bundled_runner_profile(session, _ORG, _ACCOUNT)
+        assert not _added_profiles(session)
+        hub = build_hub()
+        try:
+            assert hub.get("e2b") is not None
+        finally:
+            await hub.aclose()
+    finally:
+        store.clear_override("FARNA_CONTROL_E2B_API_KEY")

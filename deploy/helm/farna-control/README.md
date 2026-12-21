@@ -94,8 +94,9 @@ saqSystem:
     FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
 ```
 
-After the rollout the boot seed creates the **Bundled Runner (Docker)** profile.
-Bind it to a pipeline, then trigger the run.
+After the rollout the boot seed creates the **Bundled Runner (Docker)** profile
+once the configured endpoint passes the TLS gate. Bind it to a pipeline, then
+trigger the run.
 
 ### E2B
 
@@ -749,9 +750,10 @@ kubectl delete namespace farna-control  # If namespace.create=true
   reproduced this on two boots. It did not block readiness or the pipeline run
   above (a plain agent node needs no environment profile). Current behaviour
   (FAR-2803 + FAR-3490): the boot seed creates a runner profile only for a
-  configured provider — **Bundled Runner (Docker)** when a Docker endpoint is
-  set, **Kubernetes Runner** when the Kubernetes runtime provider is enabled —
-  and seeds none on a fresh default install; see
+  provider the hub actually registers — **Bundled Runner (Docker)** when a
+  Docker endpoint is set and passes TLS, **Kubernetes Runner** when the
+  Kubernetes runtime provider is enabled and its SDK is available — and seeds
+  none on a fresh default install; see
   [First Run: Configure an Execution Engine](#first-run-configure-an-execution-engine).
 
   Superseded attempt (2026-11-25, FAR-2770; PR #3525): the chart installed and four

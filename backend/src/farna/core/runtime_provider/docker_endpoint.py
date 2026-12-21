@@ -87,13 +87,17 @@ def resolve_docker_host(env: Mapping[str, str] | None = None) -> str | None:
 
     This is THE env resolution every Docker consumer shares:
     ``FARNA_CONTROL_DOCKER_HOST`` first (the value the native launcher
-    establishes, or an operator override), then ``DOCKER_HOST``. ``None`` means
-    "nothing explicit" — aiodocker would fall back to a context or a local
-    socket, which is exactly the second-class path this module replaces for a
-    native install.
+    establishes, or an operator override), then ``DOCKER_HOST``. Blank values
+    are treated as unset. ``None`` means "nothing explicit" — aiodocker would
+    fall back to a context or a local socket, which is exactly the second-class
+    path this module replaces for a native install.
     """
     source = os.environ if env is None else env
-    return source.get(ESTABLISHED_ENV_VAR) or source.get("DOCKER_HOST") or None
+    for name in DOCKER_ENDPOINT_ENV_VARS:
+        value = (source.get(name) or "").strip()
+        if value:
+            return value
+    return None
 
 
 def local_docker_socket_paths(home: Path | None = None) -> tuple[Path, ...]:

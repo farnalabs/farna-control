@@ -101,7 +101,8 @@ backend, saqRunner and saqSystem env maps):
     guide. The boot seed then creates the "Kubernetes Runner" environment profile.
   - Bundled Runner (Docker):
       FARNA_CONTROL_DOCKER_HOST=<docker endpoint> (remote endpoints require TLS)
-    The boot seed then creates the "Bundled Runner (Docker)" environment profile.
+    The boot seed then creates the "Bundled Runner (Docker)" environment profile
+    once the endpoint passes the TLS gate.
   - E2B:
       FARNA_CONTROL_E2B_API_KEY=<key>
 

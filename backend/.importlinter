@@ -142,6 +142,14 @@ ignore_imports =
     # layer only invokes the append; audit-chain semantics stay in core).
     farna.db.seed -> farna.core.audit_logger
     farna.db.seed -> farna.core.audit_logger.labels
+    # FAR-3490 boot runner-profile seeding: the seed asks the runtime-provider
+    # factory which runner providers will actually register (Docker endpoint
+    # passing FAR-1038 TLS, Kubernetes enable flag + SDK import, E2B key) so a
+    # seeded profile never appears for an unregistered provider. The seed only
+    # reads that registration decision; provider construction and hub semantics
+    # stay in core.runtime_provider (same narrow boot-seed category as the
+    # db.seed -> core.audit_logger exemption above).
+    farna.db.seed -> farna.core.runtime_provider
     # FAR-208 guardrails: the ingestion-edge interception lives in create_run
     # (the single chokepoint for all run-creation dispatch paths), so the DB
     # layer is the ONLY caller of the core guardrail pass. The mapping is a

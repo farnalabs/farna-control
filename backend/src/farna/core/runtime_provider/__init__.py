@@ -14,13 +14,14 @@ import posixpath
 import shlex
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from farna.core.runtime_provider.docker_endpoint import (
     DOCKER_ENDPOINT_ENV_VARS,
     docker_endpoint_unusable_reason,
+    docker_provider_would_register,
     resolve_docker_host,
 )
 from farna.execution_environment_capabilities import (
@@ -56,7 +57,10 @@ __all__ = [
     "WorkspaceNetworkValidationError",
     "WorkspaceSpec",
     "build_hub",
+    "configured_runner_providers",
     "create_default_hub",
+    "docker_endpoint_unusable_reason",
+    "docker_provider_would_register",
     "egress_tier_for_provider_type",
     "env_var_for_provider_type",
     "runtime_provider_class_for_type",
@@ -268,9 +272,10 @@ def egress_tier_for_provider_type(provider_type: str) -> str | None:
     return resolved[1] if resolved is not None else None
 
 
-def _env_flag_enabled(env_var: str) -> bool:
+def _env_flag_enabled(env_var: str, env: Mapping[str, str] | None = None) -> bool:
     """Return whether an operator opt-in flag env var is set to an enabling value."""
-    value = (os.environ.get(env_var) or "").strip().lower()
+    source = os.environ if env is None else env
+    value = (source.get(env_var) or "").strip().lower()
     return bool(value) and value not in _ENV_FLAG_OFF_VALUES
 
 
@@ -867,6 +872,50 @@ class RuntimeProvider(ABC):
         _log.debug("Runtime provider close has no base cleanup")
 
 
+def _e2b_registration_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether an E2B API key is configured (runtime override wins over env)."""
+    if env is not None:
+        return bool((env.get(_E2B_ENV_VAR) or "").strip())
+    from farna.core.runtime_config.key_bridge import get_e2b_api_key
+
+    return bool(get_e2b_api_key())
+
+
+def _kubernetes_sdk_available() -> bool:
+    """Whether the ``kubernetes-asyncio`` client SDK is importable."""
+    try:
+        import kubernetes_asyncio  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _kubernetes_registration_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether Kubernetes is opted in and its client SDK is importable."""
+    return _env_flag_enabled(_KUBERNETES_ENV_VAR, env) and _kubernetes_sdk_available()
+
+
+def configured_runner_providers(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """Return the runner provider types :func:`build_hub` registers for this process.
+
+    Mirrors the factory's registration gates through the same predicates:
+    ``runner_docker`` when a Docker endpoint is configured and passes FAR-1038
+    TLS, ``kubernetes`` when its enable flag is enabling and the
+    ``kubernetes-asyncio`` SDK imports, and ``e2b`` when an API key is
+    configured (environment variable or runtime-config override). Boot seeding
+    and first-run readiness read this so a seeded profile exists only for a
+    provider the hub actually registers.
+    """
+    providers: list[str] = []
+    if docker_provider_would_register(env):
+        providers.append("runner_docker")
+    if _kubernetes_registration_enabled(env):
+        providers.append("kubernetes")
+    if _e2b_registration_enabled(env):
+        providers.append("e2b")
+    return tuple(providers)
+
+
 def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
     """Build a fresh RuntimeProviderHub from the process environment.
 
@@ -906,7 +955,6 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
         )
         max_local_concurrency = 2
 
-    from farna.core.runtime_config.key_bridge import get_e2b_api_key
     from farna.core.runtime_provider.hub import RuntimeProviderHub
     from farna.core.runtime_provider.local import LocalRuntimeProvider
 
@@ -915,7 +963,7 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
     local = LocalRuntimeProvider(max_concurrency=max_local_concurrency)
     hub.register("local", local)
 
-    if get_e2b_api_key():
+    if _e2b_registration_enabled():
         try:
             from farna.core.runtime_provider.e2b import E2BRuntimeProvider
 
@@ -925,21 +973,25 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
             _log.warning("E2B dependency not installed; skipping E2B provider")
 
     if resolve_docker_host() is not None:
-        try:
-            from farna.core.runtime_provider.docker import DockerRuntimeProvider
+        unusable_reason = docker_endpoint_unusable_reason()
+        if unusable_reason is not None:
+            _log.warning("Docker provider not registered (TLS required): %s", unusable_reason)
+        else:
+            try:
+                from farna.core.runtime_provider.docker import DockerRuntimeProvider
 
-            docker = DockerRuntimeProvider()
-            hub.register("runner_docker", docker)
-        except ImportError:
-            _log.warning("Docker dependency not installed; skipping Docker provider")
-        except ValueError as exc:
-            # FAR-1038: TLS validation failure during provider registration
-            # is a configuration error — surface it as a warning (the provider
-            # stays unregistered; a dispatch attempt later raises
-            # ProviderNotConfiguredError with remediation).
-            _log.warning("Docker provider not registered (TLS required): %s", exc)
+                docker = DockerRuntimeProvider()
+                hub.register("runner_docker", docker)
+            except ImportError:
+                _log.warning("Docker dependency not installed; skipping Docker provider")
+            except ValueError as exc:
+                # FAR-1038: TLS validation failure during provider registration
+                # is a configuration error — surface it as a warning (the provider
+                # stays unregistered; a dispatch attempt later raises
+                # ProviderNotConfiguredError with remediation).
+                _log.warning("Docker provider not registered (TLS required): %s", exc)
 
-    if _env_flag_enabled(_KUBERNETES_ENV_VAR):
+    if _kubernetes_registration_enabled():
         try:
             from farna.core.runtime_provider.k8s import KubernetesRuntimeProvider
 
@@ -947,6 +999,8 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
             hub.register("kubernetes", kubernetes_provider)
         except ImportError:
             _log.warning("Kubernetes dependency (kubernetes-asyncio) not installed; skipping Kubernetes provider")
+    elif _env_flag_enabled(_KUBERNETES_ENV_VAR):
+        _log.warning("Kubernetes dependency (kubernetes-asyncio) not installed; skipping Kubernetes provider")
 
     return hub
 

@@ -31,10 +31,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.auth.permissions import PermissionDenied, assert_org_role, grants_permit, resolve_required
 from farna.core.bundled_runner.health_probe import aggregate_strip_state, strip_state_for_row
+from farna.core.runtime_provider import configured_runner_providers
 from farna.db.bundled_runner_template import (
     KUBERNETES_RUNNER_PROVIDER_TYPE,
     SEEDED_RUNNER_PROVIDER_TYPES,
-    configured_runner_providers,
 )
 from farna.db.crud.runner_probe import list_runner_probe_cache
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -208,8 +208,9 @@ def _runner_engine_configured(docker_engine_configured: bool) -> bool:
     """True when a dispatch-capable runner engine is configured on this deployment.
 
     The caller reports the Docker engine state (``docker_engine_configured``);
-    the Kubernetes runtime provider is configured from its own enable signal so
-    a Kubernetes-only install does not read as "no engine configured".
+    the Kubernetes runtime provider is configured through the shared
+    runtime-provider registration gate so a Kubernetes-only install does not
+    read as "no engine configured".
     """
     if docker_engine_configured:
         return True
