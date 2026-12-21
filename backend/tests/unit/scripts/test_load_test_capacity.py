@@ -20,6 +20,11 @@ from typing import Any
 import load_test_capacity as harness
 import pytest
 
+# The tests talk to a real loopback HTTP server, so opt out of the autouse
+# ``assert_all_mocked`` sentinel router installed under the strict transport
+# policy.
+pytestmark = pytest.mark.transport_allow_live_http
+
 _TOKEN = "capacity-bearer-token"
 _LIST_PAYLOAD = json.dumps({"items": [], "total": 0}).encode()
 _PROXY_ENV_VARS = (
