@@ -40,7 +40,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "agent_bundles"
 AGENT_ID = "11111111-1111-4111-8111-111111111111"
 AGENT_VERSION_ID = "22222222-2222-4222-9222-222222222222"
 TOOLS_HASH = "a" * 64
-GOLDEN_DIGEST = "be1f5e6a5425501d2c08e3520497eadf7271fc77d794419ca98d19b96b01397c"
+GOLDEN_DIGEST = "dd9b95fad5373beaee0d34208624e632d3783098b7c7dba7323b7c4b47853ccb"
 DEMO_FIXTURE_DIGEST = "47eeca5ec35bff192021a166b69073fe62f33863f34b5e116cf386c689bf4104"
 UNICODE_FIXTURE_DIGEST = "9a1828ca204da65165cd7706c416f26eb298ef2fbc8b084632688b0ebd40a21f"
 
@@ -220,6 +220,10 @@ def test_golden_resolution_matches_bundle_fixture_and_keeps_secrets_internal_onl
     parsed_files = {entry["path"]: entry["content"] for entry in json.loads(result.bundle_text)["files"]}
     assert '"fromEnv": "GITHUB_TOKEN"' in parsed_files["resources/mcp/github.jsonc"]
     assert '"fromEnv": "DOCS_TOKEN"' in parsed_files["resources/mcp/docs.jsonc"]
+    assert '"active": "python-reviewer"' in parsed_files["config.jsonc"]
+    persona_doc = parsed_files["personas/python-reviewer.yaml"]
+    for resource_ref in ("rule/house-style", "guidance/python-guidance", "mcp/docs", "mcp/github", "skill/review", "command/check", "hook/audit", "permission/python-reviewer"):
+        assert f"- {resource_ref}" in persona_doc
     mcp_by_id = {entry["mcpServerId"]: entry for entry in result.resolved_json["mcpServers"]}
     assert mcp_by_id["mcp-github"]["envRefs"] == {"GITHUB_TOKEN": "GITHUB_TOKEN"}
     assert mcp_by_id["mcp-docs"]["headerRefs"] == {"Authorization": "DOCS_TOKEN"}
@@ -475,6 +479,8 @@ def test_validate_runner_bundle_content_rules() -> None:
         ("vault_key: K", "agent_bundle_secret_reference"),
         ("-----BEGIN PRIVATE KEY-----\nabc", "agent_bundle_literal_secret"),
         ('value "ghp_abcdefghijklmnopqrstuvwxyz"', "agent_bundle_literal_secret"),
+        ('{"token":"ghp_abcdefghijklmnopqrstuvwxyz"}', "agent_bundle_literal_secret"),
+        ("--token=ghp_abcdefghijklmnopqrstuvwxyz", "agent_bundle_literal_secret"),
     ]
     for content, code in bad_contents:
         bundle = {**valid, "files": [{"path": "config.jsonc", "content": content}]}
@@ -526,6 +532,18 @@ def test_verify_bundle_bytes_verifies_raw_digest_before_parse_and_rejects_malfor
     error = AgentBundleError("agent_bundle_invalid", "detail")
     assert error.code == "agent_bundle_invalid"
     assert str(error).startswith("agent_bundle_invalid:")
+
+
+def test_bundle_size_and_resource_caps(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core import agent_bundle as bundle_module
+
+    composition = golden_composition()
+    identity = golden_identity()
+    monkeypatch.setattr(bundle_module, "GUIDANCE_ALWAYS_MAX_BYTES", 1)
+    assert unresolved_code(lambda: build_runner_bundle(composition, identity, "gpt-4o-mini")) == "agent_guidance_size_exceeded"
+    monkeypatch.undo()
+    monkeypatch.setattr(bundle_module, "MAX_PERSONA_RESOURCES", 1)
+    assert unresolved_code(lambda: build_runner_bundle(composition, identity, "gpt-4o-mini")) == "agent_bundle_too_many_resources"
 
 
 def test_missing_skill_and_identity_mismatch_raise_bundle_error_type() -> None:

@@ -19,6 +19,7 @@ from farna.core.agent_composition import (
     SnippetOperation,
     SnippetVersionInput,
     assert_no_literal_secret,
+    contains_literal_secret,
     looks_secret_shaped,
     normalise_secret_reference,
     normalise_snippet_body,
@@ -149,6 +150,14 @@ def test_literal_secret_scanner_matches_prefix_jwt_long_tokens_and_private_keys(
     assert "ghp_" not in str(exc_info.value)
     assert unresolved_code(lambda: assert_no_literal_secret("-----BEGIN PRIVATE KEY-----\nabc", subject="body")) == "agent_literal_secret"
     assert_no_literal_secret("ordinary prose", subject="body")
+    assert contains_literal_secret('{"token":"ghp_abcdefghijklmnopqrstuvwxyz"}')
+    assert contains_literal_secret("--token=ghp_abcdefghijklmnopqrstuvwxyz")
+    assert contains_literal_secret("Authorization: Bearer abcdef0123456789abcdef")
+    assert contains_literal_secret("https://x.test/#ghp_abcdefghijklmnopqrstuvwxyz")
+    assert contains_literal_secret("abcdefghijklmnopqrstuvwxyz0123456789")
+    assert contains_literal_secret("jwt eyJhbGciOiJIUzI1NiJ9.payload.signature")
+    assert not contains_literal_secret("ordinary prose without credentials")
+    assert not contains_literal_secret("a" * 40)
 
 
 def test_secret_reference_normalisation_accepts_reference_forms_only() -> None:
@@ -223,7 +232,7 @@ def test_guidance_config_validation_covers_all_modes() -> None:
     assert unresolved_code(lambda: resolve_composition(version(snippets=(op,)), {}, snippets={"sv": guidance_snippet(name="x" * 81, config_json={"load": "always"})})) == "agent_guidance_config_invalid"
 
 
-def test_snippet_input_validation_failures() -> None:
+def test_snippet_input_validation_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     op = SnippetOperation(mode="include", target_key="t", snippet_version_id="sv", ordinal=0)
     bad_inputs: list[tuple[SnippetVersionInput, str]] = [
         (role_snippet(kind="other"), "agent_snippet_invalid"),
@@ -241,6 +250,9 @@ def test_snippet_input_validation_failures() -> None:
     matching = role_snippet(body_sha256=hashlib.sha256(b"Role body\n").hexdigest())
     resolved = resolve_composition(version(snippets=(op,)), {}, snippets={"sv": matching})
     assert resolved.role_snippets[0].body_sha256 == hashlib.sha256(b"Role body\n").hexdigest()
+    monkeypatch.setattr("farna.core.agent_composition.MAX_SNIPPET_BYTES", 4)
+    too_large = role_snippet(body="12345\n")
+    assert unresolved_code(lambda: resolve_composition(version(snippets=(op,)), {}, snippets={"sv": too_large})) == "agent_snippet_invalid"
 
 
 def test_chain_validation_missing_foreign_unpublished_kind_cycle_and_depth() -> None:
@@ -373,6 +385,22 @@ def test_snippet_merge_rules_override_append_remove_union_and_errors() -> None:
         )
     )
     assert len(resolve_composition(reused, {}, snippets=snippets).role_snippets) == 2
+    append_ordered = child_version(
+        snippets=(
+            SnippetOperation(mode="append", target_key="guide-b", snippet_version_id="g2", ordinal=0),
+            SnippetOperation(mode="include", target_key="role-b", snippet_version_id="r2", ordinal=5),
+        )
+    )
+    ordered = resolve_composition(append_ordered, {PARENT_ID: parent}, snippets=snippets)
+    assert [entry.slug for entry in ordered.role_snippets] == ["role-a", "role-b"]
+    assert [entry.slug for entry in ordered.guidance_snippets] == ["guide-a", "guide-b"]
+    duplicate_override_remove = child_version(
+        snippets=(
+            SnippetOperation(mode="override", target_key="role-a", snippet_version_id="r1", ordinal=0),
+            SnippetOperation(mode="remove", target_key="role-a", ordinal=1),
+        )
+    )
+    assert unresolved_code(lambda: resolve_composition(duplicate_override_remove, {PARENT_ID: parent}, snippets=snippets)) == "agent_snippet_duplicate_operation"
 
 
 def test_file_merge_rules_hashes_override_remove_and_errors(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -457,6 +485,11 @@ def test_mcp_merge_rules_validation_and_errors() -> None:
     assert unresolved_code(lambda: resolve_composition(root_version(mcp_servers=(McpOperation(mode="repin", mcp_server_id="mcp-1", server=mcp_server()),)), {}, snippets={})) == "agent_mcp_override_target_missing"
     changed_pin = child_version(mcp_servers=(McpOperation(mode="repin", mcp_server_id="mcp-1", server=mcp_server(observed_tools_hash=HASH_B), tools_hash=HASH_B),))
     assert unresolved_code(lambda: resolve_composition(changed_pin, {PARENT_ID: parent}, snippets={})) == "agent_mcp_tools_changed"
+    duplicate_child_include = child_version(mcp_servers=(mcp_include(),))
+    assert unresolved_code(lambda: resolve_composition(duplicate_child_include, {PARENT_ID: parent}, snippets={})) == "agent_mcp_duplicate"
+    two_server_parent = version(mcp_servers=(mcp_include(), McpOperation(mode="include", mcp_server_id="mcp-2", server=mcp_server(mcp_server_id="mcp-2", bundle_id="other"))))
+    repin_collision = child_version(mcp_servers=(McpOperation(mode="repin", mcp_server_id="mcp-1", server=mcp_server(bundle_id="other"), tools_hash=HASH_A, allowed_tools=()),))
+    assert unresolved_code(lambda: resolve_composition(repin_collision, {PARENT_ID: two_server_parent}, snippets={})) == "agent_mcp_bundle_id_duplicate"
     bad_ops: list[tuple[McpOperation, str]] = [
         (McpOperation(mode="bad", mcp_server_id="mcp-1"), "agent_mcp_mode_invalid"),
         (McpOperation(mode="include", mcp_server_id=""), "agent_mcp_invalid"),
@@ -469,7 +502,7 @@ def test_mcp_merge_rules_validation_and_errors() -> None:
     for op, code in bad_ops:
         assert unresolved_code(lambda op=op: resolve_composition(version(mcp_servers=(op,)), {}, snippets={})) == code
     duplicate_ops = version(mcp_servers=(mcp_include(), mcp_include()))
-    assert unresolved_code(lambda: resolve_composition(duplicate_ops, {}, snippets={})) == "agent_mcp_duplicate"
+    assert unresolved_code(lambda: resolve_composition(duplicate_ops, {}, snippets={})) == "agent_mcp_duplicate_operation"
     duplicate_bundle = version(mcp_servers=(mcp_include(), McpOperation(mode="include", mcp_server_id="mcp-2", server=mcp_server(mcp_server_id="mcp-2", bundle_id="github"))))
     assert unresolved_code(lambda: resolve_composition(duplicate_bundle, {}, snippets={})) == "agent_mcp_bundle_id_duplicate"
     invalid_servers: list[tuple[McpServerInput, str]] = [
@@ -481,11 +514,16 @@ def test_mcp_merge_rules_validation_and_errors() -> None:
         (mcp_server(observed_tools_hash="bad"), "agent_mcp_tools_hash_invalid"),
         (mcp_server(command=None), "agent_mcp_invalid"),
         (mcp_server(command="bad command"), "agent_mcp_invalid"),
+        (mcp_server(command="x" * 2049), "agent_mcp_invalid"),
+        (mcp_server(command="bad\x01command"), "agent_mcp_invalid"),
         (mcp_server(endpoint="https://x.test"), "agent_mcp_invalid"),
         (mcp_server(command="sk-live-secret"), "agent_literal_secret"),
         (mcp_server(args=("",)), "agent_mcp_invalid"),
         (mcp_server(args=("bad\x00",)), "agent_mcp_invalid"),
         (mcp_server(args=("sk-live-secret",)), "agent_literal_secret"),
+        (mcp_server(args=("x" * 2049,)), "agent_mcp_invalid"),
+        (mcp_server(args=("bad\x01arg",)), "agent_mcp_invalid"),
+        (mcp_server(args=tuple("x" for _ in range(65))), "agent_mcp_invalid"),
         (mcp_server(header_refs={"Authorization": "TOKEN"}), "agent_mcp_invalid"),
         (mcp_server(env_refs={"": "TOKEN"}), "agent_mcp_invalid"),
         (mcp_server(env_refs={"KEY": "lower"}), "agent_mcp_invalid"),
@@ -496,6 +534,7 @@ def test_mcp_merge_rules_validation_and_errors() -> None:
         (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="https://user:pass@x.test"), "agent_mcp_invalid"),
         (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="https://x.test/sk-live-secret"), "agent_literal_secret"),
         (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="https://x.test/?token=ghp_abcdefghijklmnopqrstuvwxyz"), "agent_literal_secret"),
+        (mcp_server(transport="http", command=None, args=(), env_refs=None, endpoint="https://x.test/#ghp_abcdefghijklmnopqrstuvwxyz"), "agent_literal_secret"),
         (mcp_server(transport="http", command=None, args=(), env_refs={"KEY": "TOKEN"}, endpoint="https://x.test"), "agent_mcp_invalid"),
         (mcp_server(transport="http", command=None, args=(), env_refs=None, header_refs={"Authorization": "lower"}, endpoint="https://x.test"), "agent_mcp_invalid"),
     ]
@@ -543,11 +582,13 @@ def test_secret_ref_merge_rules_and_errors() -> None:
     assert unresolved_code(lambda: resolve_composition(root_version(secret_refs=(SecretRefOperation(mode="include", env_var="KEY", secret_key="secretref://K", purpose="x" * 256),)), {}, snippets={})) == "agent_secret_ref_invalid"
     assert unresolved_code(lambda: resolve_composition(root_version(secret_refs=(SecretRefOperation(mode="include", env_var="KEY", secret_key="secretref://K", purpose=5),)), {}, snippets={})) == "agent_secret_ref_invalid"
     duplicate = version(secret_refs=(SecretRefOperation(mode="include", env_var="KEY", secret_key="secretref://A"), SecretRefOperation(mode="include", env_var="key", secret_key="secretref://B")))
-    assert unresolved_code(lambda: resolve_composition(duplicate, {}, snippets={})) == "agent_secret_ref_duplicate"
+    assert unresolved_code(lambda: resolve_composition(duplicate, {}, snippets={})) == "agent_secret_ref_duplicate_operation"
+    child_duplicate = child_version(secret_refs=(SecretRefOperation(mode="include", env_var="API_KEY", secret_key="secretref://A"),))
+    assert unresolved_code(lambda: resolve_composition(child_duplicate, {PARENT_ID: parent}, snippets={})) == "agent_secret_ref_duplicate"
     assert unresolved_code(lambda: resolve_composition(child_version(secret_refs=(SecretRefOperation(mode="override", env_var="MISSING", secret_key="secretref://K"),)), {PARENT_ID: parent}, snippets={})) == "agent_secret_ref_override_target_missing"
     assert unresolved_code(lambda: resolve_composition(child_version(secret_refs=(SecretRefOperation(mode="remove", env_var="MISSING"),)), {PARENT_ID: parent}, snippets={})) == "agent_secret_ref_remove_target_missing"
     child_added_remove = root_version(secret_refs=(SecretRefOperation(mode="include", env_var="KEY", secret_key="secretref://A"), SecretRefOperation(mode="remove", env_var="KEY")))
-    assert unresolved_code(lambda: resolve_composition(child_added_remove, {}, snippets={})) == "agent_secret_ref_remove_target_missing"
+    assert unresolved_code(lambda: resolve_composition(child_added_remove, {}, snippets={})) == "agent_secret_ref_duplicate_operation"
 
 
 def test_permission_merge_stricter_wins_wildcard_remove_and_validation() -> None:

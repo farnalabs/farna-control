@@ -28,6 +28,7 @@ from typing import Any
 import yaml
 
 from farna.core.agent_composition import (
+    GUIDANCE_ALWAYS_MAX_BYTES,
     HARNESS_TARGETS,
     ID_RE,
     MAX_BUNDLE_BYTES,
@@ -40,13 +41,14 @@ from farna.core.agent_composition import (
     ResolvedComposition,
     ResolvedMcpServer,
     ResolvedSnippet,
-    looks_secret_shaped,
+    contains_literal_secret,
     validate_identifier,
     validate_safe_identifier,
 )
 
 BUNDLE_SCHEMA_VERSION = 1
 RESOLVED_MODEL_SCHEMA_VERSION = 1
+MAX_PERSONA_RESOURCES = 200
 _BUNDLE_IDENTITY_KEYS = frozenset({"schemaVersion", "agentId", "agentVersionId", "harness", "personaId", "modelId", "files"})
 _BUNDLE_FILE_KEYS = frozenset({"path", "content"})
 _RESOURCE_SINGLE_FILE_KINDS = frozenset({"rules", "permissions", "mcp", "commands", "hooks", "guidance"})
@@ -341,12 +343,8 @@ def _validate_bundle_content(content: Any) -> str:
         raise AgentBundleError("agent_bundle_too_large", "bundle file content exceeds the per-file size cap")
     if _contains_secret_reference(content):
         raise AgentBundleError("agent_bundle_secret_reference", "bundle file content contains a secret reference or vault key name")
-    if "-----BEGIN " in content and "PRIVATE KEY-----" in content:
-        raise AgentBundleError("agent_bundle_literal_secret", "bundle file content contains a private key block")
-    for raw in content.split():
-        candidate = raw.lstrip("`\"'([{").rstrip("`\"')]}>.,;:!?")
-        if candidate and looks_secret_shaped(candidate):
-            raise AgentBundleError("agent_bundle_literal_secret", "bundle file content contains a credential-shaped literal")
+    if contains_literal_secret(content):
+        raise AgentBundleError("agent_bundle_literal_secret", "bundle file content contains a credential-shaped literal")
     return content
 
 
@@ -417,6 +415,9 @@ def _build_runner_bundle(composition: ResolvedComposition, identity: AgentIdenti
     if model_class is None:
         raise AgentBundleError("agent_model_class_missing", "resolved composition has no model class")
     _assert_native_directories_disjoint(composition.guidance_snippets)
+    always_guidance_bytes = sum(len(entry.body.encode("utf-8")) for entry in composition.guidance_snippets if entry.config_json.get("load") == "always")
+    if always_guidance_bytes > GUIDANCE_ALWAYS_MAX_BYTES:
+        raise AgentBundleError("agent_guidance_size_exceeded", "always-on guidance exceeds the root AGENTS.md ceiling")
     files: dict[str, str] = {}
     resources: list[str] = []
     for snippet in composition.role_snippets:
@@ -435,10 +436,17 @@ def _build_runner_bundle(composition: ResolvedComposition, identity: AgentIdenti
         resources.append(f"permission/{permission_id}")
     for entry in composition.files:
         _add_file(files, _bundle_path_for_internal(entry.path), entry.content)
-    skill_ids = {entry.path.split("/")[1] for entry in composition.files if entry.path.startswith("skill/")}
+    skill_ids = sorted({entry.path.split("/")[1] for entry in composition.files if entry.path.startswith("skill/")}, key=_utf16_key)
     for skill_id in skill_ids:
         if f"resources/skills/{skill_id}/SKILL.md" not in files:
             raise AgentBundleError("agent_file_skill_missing_skill_md", f"skill {skill_id} must include SKILL.md")
+        resources.append(f"skill/{skill_id}")
+    command_ids = sorted({entry.path.split("/")[1][:-3] for entry in composition.files if entry.path.startswith("command/")}, key=_utf16_key)
+    resources.extend(f"command/{command_id}" for command_id in command_ids)
+    hook_ids = sorted({entry.path.split("/")[1][:-6] for entry in composition.files if entry.path.startswith("hook/")}, key=_utf16_key)
+    resources.extend(f"hook/{hook_id}" for hook_id in hook_ids)
+    if len(resources) > MAX_PERSONA_RESOURCES:
+        raise AgentBundleError("agent_bundle_too_many_resources", "persona resource count exceeds the source schema cap")
     persona_doc = {
         "kind": "persona",
         "id": identity.persona_id,
@@ -448,7 +456,7 @@ def _build_runner_bundle(composition: ResolvedComposition, identity: AgentIdenti
         "resources": resources,
     }
     _add_file(files, f"personas/{identity.persona_id}.yaml", _yaml_document(persona_doc))
-    _add_file(files, "config.jsonc", canonical_json_file({"schemaVersion": 1, "targets": {harness: {}}, "models": {model_class: {harness: model_id}}}))
+    _add_file(files, "config.jsonc", canonical_json_file({"schemaVersion": 1, "targets": {harness: {"active": identity.persona_id}}, "models": {model_class: {harness: model_id}}}))
     bundle_files = [{"path": path, "content": files[path]} for path in sorted(files, key=_utf16_key)]
     bundle: dict[str, Any] = {
         "schemaVersion": BUNDLE_SCHEMA_VERSION,

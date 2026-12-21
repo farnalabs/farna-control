@@ -3,7 +3,9 @@
 Resolves one harness agent version plus its single-parent ``extends`` chain into
 a flattened composition: role and guidance snippets, text files, MCP server
 references, secret references, permission categories, required capabilities,
-harness, model class and per-item provenance.  The resolver is pure: it reads
+harness, model class and per-item provenance.  Snippet additions are ordered by
+ordinal after inherited entries, and explicit ``append`` operations are placed
+after same-version ``include`` additions.  The resolver is pure: it reads
 explicit version inputs and returns deterministic values without touching the
 database.  Every failure raises :class:`AgentCompositionError` with a stable
 machine-readable ``code``.
@@ -17,7 +19,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import urlsplit
 
 from farna.core.secrets_backend.references import CredentialReferenceError, parse_secret_ref
 from farna.db.runner_binding_constraints import BindingValidationError, validate_target_env_var
@@ -38,8 +40,14 @@ PERMISSION_RANK: Mapping[str, int] = {"allow": 1, "ask": 2, "deny": 3}
 MCP_TRANSPORTS: tuple[str, ...] = ("stdio", "http")
 MAX_RESOURCE_FILES = 512
 MAX_FILE_BYTES = 512 * 1024
+MAX_SNIPPET_BYTES = 256 * 1024
 MAX_BUNDLE_BYTES = 2 * 1024 * 1024
 MAX_PATH_LENGTH = 512
+GUIDANCE_SCOPE_MAX_LENGTH = 512
+GUIDANCE_ALWAYS_MAX_BYTES = 20 * 1024
+MCP_COMMAND_MAX_LENGTH = 2048
+MCP_ARG_MAX_LENGTH = 2048
+MCP_ARGS_MAX_COUNT = 64
 SECRET_REF_PREFIX = "secretref://"
 
 ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -67,8 +75,6 @@ _SECRET_PREFIXES: tuple[str, ...] = (
     "AKIA",
     "AIza",
 )
-_LEADING_PUNCTUATION = "`\"'([{"
-_TRAILING_PUNCTUATION = "`\"')]}>.,;:!?"
 
 
 class AgentCompositionError(ValueError):
@@ -328,23 +334,38 @@ def validate_sha256(value: Any, *, code: str, field: str) -> str:
     return value
 
 
+_SECRET_PREFIX_RE = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(prefix) for prefix in _SECRET_PREFIXES) + r")[A-Za-z0-9._~+/=-]+")
+_JWT_RE = re.compile(r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.")
+_LONG_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_+/=-])[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_+/=-])")
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}")
+
+
 def looks_secret_shaped(value: str) -> bool:
     """Return true when a token looks like a published credential literal."""
     if any(value.startswith(prefix) for prefix in _SECRET_PREFIXES):
         return True
-    if re.match(r"^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.", value):
+    if _JWT_RE.match(value):
         return True
     return len(value) >= 32 and bool(re.fullmatch(r"[A-Za-z0-9_+/=-]+", value)) and bool(re.search(r"\d", value)) and bool(re.search(r"[A-Za-z]", value))
 
 
+def contains_literal_secret(text: str) -> bool:
+    """Return true when text contains a credential-shaped literal, including embedded JSON or flag values."""
+    if "-----BEGIN " in text and "PRIVATE KEY-----" in text:
+        return True
+    if _SECRET_PREFIX_RE.search(text) is not None:
+        return True
+    if _JWT_RE.search(text) is not None:
+        return True
+    if _BEARER_RE.search(text) is not None:
+        return True
+    return any(looks_secret_shaped(match.group(0)) for match in _LONG_TOKEN_RE.finditer(text))
+
+
 def assert_no_literal_secret(text: str, *, subject: str) -> None:
     """Fail closed when text contains a credential-shaped literal, without echoing it."""
-    if "-----BEGIN " in text and "PRIVATE KEY-----" in text:
-        raise _error("agent_literal_secret", f"{subject} contains a private key block")
-    for raw in text.split():
-        candidate = raw.lstrip(_LEADING_PUNCTUATION).rstrip(_TRAILING_PUNCTUATION)
-        if candidate and looks_secret_shaped(candidate):
-            raise _error("agent_literal_secret", f"{subject} contains a credential-shaped literal")
+    if contains_literal_secret(text):
+        raise _error("agent_literal_secret", f"{subject} contains a credential-shaped literal")
 
 
 def _validate_text(content: Any, subject: str, *, code: str, max_bytes: int) -> str:
@@ -368,7 +389,7 @@ def normalise_snippet_body(body: Any, kind: str, *, subject: str) -> str:
     """Validate and LF-normalise a snippet body, raising on empty or literal-secret content."""
     if not isinstance(body, str):
         raise _error("agent_snippet_invalid", f"{subject} body must be a string")
-    normalised = _validate_text(body, subject, code="agent_snippet_invalid", max_bytes=MAX_FILE_BYTES)
+    normalised = _validate_text(body, subject, code="agent_snippet_invalid", max_bytes=MAX_SNIPPET_BYTES)
     normalised = normalised.strip("\n") + "\n" if kind == "guidance" else normalised.rstrip("\n") + "\n"
     if not normalised.strip():
         raise _error("agent_snippet_invalid", f"{subject} body must not be empty")
@@ -418,8 +439,8 @@ def validate_agent_file_path(path: Any) -> str:
 
 
 def _validate_scope_entry(entry: Any) -> str:
-    if not isinstance(entry, str) or not entry or entry != entry.strip() or entry.startswith("/") or re.match(r"^[A-Za-z]:", entry):
-        raise _error("agent_guidance_config_invalid", "guidance scope entries must be repo-relative paths")
+    if not isinstance(entry, str) or not entry or len(entry) > GUIDANCE_SCOPE_MAX_LENGTH or entry != entry.strip() or entry.startswith("/") or re.match(r"^[A-Za-z]:", entry):
+        raise _error("agent_guidance_config_invalid", "guidance scope entries must be bounded repo-relative paths")
     if entry.startswith(("\\\\", "//")) or "\\" in entry:
         raise _error("agent_guidance_config_invalid", "guidance scope entries must use forward slashes")
     segments = entry.split("/")
@@ -598,8 +619,7 @@ def _validate_mcp_url(endpoint: Any) -> str:
     parsed = urlsplit(endpoint)
     if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username is not None or parsed.password is not None:
         raise _error("agent_mcp_invalid", "MCP http endpoint must use http or https without userinfo credentials")
-    for part in [endpoint, *parsed.path.split("/"), *(value for _, value in parse_qsl(parsed.query))]:
-        assert_no_literal_secret(part, subject="mcp endpoint")
+    assert_no_literal_secret(endpoint, subject="mcp endpoint")
     return endpoint
 
 
@@ -648,11 +668,13 @@ def _validate_mcp_server(server: McpServerInput, tools_hash: str | None, allowed
     pinned_hash = tools_hash if tools_hash is not None else server.observed_tools_hash
     validated_tools = _validate_allowed_tools(allowed_tools)
     if server.transport == "stdio":
-        if not isinstance(server.command, str) or not server.command or any(char.isspace() for char in server.command) or server.endpoint is not None:
-            raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} needs a command and no endpoint")
+        if not isinstance(server.command, str) or not server.command or len(server.command) > MCP_COMMAND_MAX_LENGTH or any(ord(char) <= 0x20 or ord(char) == 0x7F for char in server.command) or server.endpoint is not None:
+            raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} needs a bounded command without whitespace or control and no endpoint")
         assert_no_literal_secret(server.command, subject=f"MCP server {server.bundle_id} command")
+        if len(server.args) > MCP_ARGS_MAX_COUNT:
+            raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} has too many arguments")
         for argument in server.args:
-            if not isinstance(argument, str) or not argument or any(ord(char) < 0x20 or ord(char) == 0x7F for char in argument):
+            if not isinstance(argument, str) or not argument or len(argument) > MCP_ARG_MAX_LENGTH or any(ord(char) < 0x20 or ord(char) == 0x7F for char in argument):
                 raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} has an invalid argument")
             assert_no_literal_secret(argument, subject=f"MCP server {server.bundle_id} argument")
         if server.header_refs:
@@ -676,7 +698,8 @@ def _apply_snippets(state: _State, version: AgentVersionInput, snippets: Mapping
     if not version.snippets:
         return
     ordinals: set[int] = set()
-    operations = sorted(version.snippets, key=lambda op: op.ordinal)
+    operations = sorted(version.snippets, key=lambda op: (op.mode == "append", op.ordinal))
+    seen_target_ops: set[str] = set()
     for op in operations:
         _check_snippet_operation(op)
         if op.ordinal in ordinals:
@@ -690,6 +713,9 @@ def _apply_snippets(state: _State, version: AgentVersionInput, snippets: Mapping
             located_kind, located_index = located
             inherited_entry = state.role_snippets[located_index] if located_kind == "role" else state.guidance_snippets[located_index]
         if op.mode in ("override", "remove"):
+            if op.target_key in seen_target_ops:
+                raise _error("agent_snippet_duplicate_operation", f"snippet target {op.target_key} has more than one override or remove operation")
+            seen_target_ops.add(op.target_key)
             if located is None or inherited_entry is None or located_kind is None or op.target_key not in inherited:
                 raise _error(
                     "agent_snippet_override_target_missing" if op.mode == "override" else "agent_snippet_remove_target_missing",
@@ -810,11 +836,15 @@ def _apply_files(state: _State, version: AgentVersionInput, *, is_child: bool) -
 
 def _apply_mcp(state: _State, version: AgentVersionInput, *, is_child: bool) -> None:
     inherited = set(state.mcp_servers)
+    seen_operations: set[str] = set()
     for op in version.mcp_servers:
         if op.mode not in MCP_MODES:
             raise _error("agent_mcp_mode_invalid", "MCP operation mode is invalid")
         if not isinstance(op.mcp_server_id, str) or not op.mcp_server_id:
             raise _error("agent_mcp_invalid", "MCP server id is required")
+        if op.mcp_server_id in seen_operations:
+            raise _error("agent_mcp_duplicate_operation", f"MCP server {op.mcp_server_id} has more than one operation in one version")
+        seen_operations.add(op.mcp_server_id)
         existing = state.mcp_servers.get(op.mcp_server_id)
         if op.mode == "remove":
             if existing is None or op.mcp_server_id not in inherited:
@@ -828,12 +858,11 @@ def _apply_mcp(state: _State, version: AgentVersionInput, *, is_child: bool) -> 
         server, pinned_hash, allowed_tools, env_refs, header_refs = _validate_mcp_server(op.server, op.tools_hash, op.allowed_tools)
         if server.mcp_server_id != op.mcp_server_id:
             raise _error("agent_mcp_invalid", "MCP operation server id does not match its metadata")
+        if any(other_id != op.mcp_server_id and entry.bundle_id == server.bundle_id for other_id, entry in state.mcp_servers.items()):
+            raise _error("agent_mcp_bundle_id_duplicate", f"MCP bundle id {server.bundle_id} is not unique")
         if op.mode == "include":
             if existing is not None:
                 raise _error("agent_mcp_duplicate", f"MCP server {op.mcp_server_id} is already present")
-            bundle_ids = {entry.bundle_id for entry in state.mcp_servers.values()}
-            if server.bundle_id in bundle_ids:
-                raise _error("agent_mcp_bundle_id_duplicate", f"MCP bundle id {server.bundle_id} is not unique")
             state.mcp_servers[op.mcp_server_id] = ResolvedMcpServer(
                 mcp_server_id=op.mcp_server_id,
                 bundle_id=server.bundle_id,
@@ -873,6 +902,7 @@ def _apply_mcp(state: _State, version: AgentVersionInput, *, is_child: bool) -> 
 
 def _apply_secret_refs(state: _State, version: AgentVersionInput, *, is_child: bool) -> None:
     inherited = set(state.secret_refs)
+    seen_operations: set[str] = set()
     for op in version.secret_refs:
         if op.mode not in SECRET_REF_MODES:
             raise _error("agent_secret_ref_mode_invalid", "secret reference mode is invalid")
@@ -880,6 +910,9 @@ def _apply_secret_refs(state: _State, version: AgentVersionInput, *, is_child: b
             env_var = validate_target_env_var(op.env_var)
         except BindingValidationError as exc:
             raise _error("agent_secret_ref_env_invalid", "secret reference env var is invalid or reserved") from exc
+        if env_var in seen_operations:
+            raise _error("agent_secret_ref_duplicate_operation", f"secret reference {env_var} has more than one operation in one version")
+        seen_operations.add(env_var)
         existing = state.secret_refs.get(env_var)
         if op.mode == "remove":
             if existing is None or env_var not in inherited:
