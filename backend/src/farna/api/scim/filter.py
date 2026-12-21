@@ -49,8 +49,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, and_, func, not_, or_, true
-from sqlalchemy.orm import InstrumentedAttribute
+from sqlalchemy import ColumnElement, SQLColumnExpression, and_, func, not_, or_, true
 
 from farna.db.models.account import Account
 from farna.db.models.org_membership import OrgMembership
@@ -104,7 +103,7 @@ class _Attribute:
 
     name: str
     kind: str
-    column: InstrumentedAttribute[Any]
+    column: SQLColumnExpression[Any]
 
     @property
     def operators(self) -> frozenset[str]:
@@ -113,14 +112,19 @@ class _Attribute:
         return _SCALAR_OPERATORS
 
 
-#: Users: ``userName`` (the account email), ``displayName`` (the account display
-#: name), ``emails.value`` (the same projected email), ``active`` (membership-
-#: scoped: ``org_memberships.deactivated_at``), ``externalId`` (membership-
-#: scoped IdP identifier) and ``id``.
+#: Users: ``userName`` (the account email), ``displayName`` (the rendered value:
+#: the stored membership override when present, else the account display name),
+#: ``emails.value`` (the account email only; additional stored SCIM emails are
+#: not matched), ``active`` (membership-scoped: ``org_memberships.deactivated_at``),
+#: ``externalId`` (membership-scoped IdP identifier) and ``id``.
 _USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
     {
         "username": _Attribute("userName", _KIND_TEXT, Account.email),
-        "displayname": _Attribute("displayName", _KIND_TEXT, Account.display_name),
+        "displayname": _Attribute(
+            "displayName",
+            _KIND_TEXT,
+            func.coalesce(OrgMembership.scim_display_name, Account.display_name),
+        ),
         "emails.value": _Attribute("emails.value", _KIND_TEXT, Account.email),
         "active": _Attribute("active", _KIND_ACTIVE, OrgMembership.deactivated_at),
         "externalid": _Attribute("externalId", _KIND_TEXT, OrgMembership.scim_external_id),
