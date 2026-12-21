@@ -21,6 +21,7 @@ import pytest
 from fastapi import Response
 
 import farna.api.routes.health as health_mod
+from farna.api.models.problem import ProblemException
 from farna.api.routes.health import (
     ReadinessResponse,
     _check_decision_record_reconcile,
@@ -45,16 +46,6 @@ def _reset_repo_heads_cache() -> Generator[None, None, None]:
     health_mod._REPO_HEADS_CACHE = None
     yield
     health_mod._REPO_HEADS_CACHE = None
-
-
-@pytest.fixture(autouse=True)
-def _reset_readiness_coalescing() -> Generator[None, None, None]:
-    """FAR-3483: reset the readiness coalescing cache and in-flight task."""
-    health_mod._readiness_inflight = None
-    health_mod._readiness_cached = None
-    yield
-    health_mod._readiness_inflight = None
-    health_mod._readiness_cached = None
 
 
 @pytest.fixture(autouse=True)
@@ -1262,6 +1253,10 @@ class TestReadinessCoalescing:
     def _readiness(status: str = "ok") -> ReadinessResponse:
         return ReadinessResponse(status=status, version="test", uptime_seconds=1.0, checks={})
 
+    @staticmethod
+    def _inflight_for_current_loop() -> asyncio.Task[ReadinessResponse] | None:
+        return health_mod._readiness_inflight.get(asyncio.get_running_loop())
+
     @pytest.mark.asyncio
     async def test_concurrent_callers_share_one_evaluation(self) -> None:
         started = asyncio.Event()
@@ -1288,38 +1283,27 @@ class TestReadinessCoalescing:
         assert calls == 1
         assert first_result is expected
         assert second_result is expected
+        assert self._inflight_for_current_loop() is None
 
     @pytest.mark.asyncio
-    async def test_result_is_cached_within_ttl_and_reevaluated_after(self) -> None:
+    async def test_sequential_call_after_completion_runs_a_fresh_evaluation(self) -> None:
         calls = 0
-        clock = 100.0
-        expected = self._readiness()
+        results = [self._readiness(), self._readiness()]
 
         async def fake_evaluate() -> ReadinessResponse:
             nonlocal calls
             calls += 1
-            return expected
+            return results[calls - 1]
 
-        def fake_monotonic() -> float:
-            return clock
-
-        with (
-            patch.object(health_mod, "evaluate_readiness", fake_evaluate),
-            patch.object(health_mod.time, "monotonic", fake_monotonic),
-        ):
+        with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
             first = await health_mod._coalesced_readiness()
-            await asyncio.sleep(0)
-            clock = 100.0 + health_mod._READINESS_COALESCE_TTL_SECONDS - 0.5
             second = await health_mod._coalesced_readiness()
-            await asyncio.sleep(0)
-            clock = 100.0 + health_mod._READINESS_COALESCE_TTL_SECONDS + 0.5
-            third = await health_mod._coalesced_readiness()
             await asyncio.sleep(0)
 
         assert calls == 2
-        assert first is expected
-        assert second is expected
-        assert third is expected
+        assert first is results[0]
+        assert second is results[1]
+        assert self._inflight_for_current_loop() is None
 
     @pytest.mark.asyncio
     async def test_cancelling_one_waiter_does_not_cancel_the_shared_evaluation(self) -> None:
@@ -1349,6 +1333,7 @@ class TestReadinessCoalescing:
 
         assert calls == 1
         assert result is expected
+        assert self._inflight_for_current_loop() is None
 
     @pytest.mark.asyncio
     async def test_exception_clears_inflight_state_so_next_call_retries(self) -> None:
@@ -1366,14 +1351,72 @@ class TestReadinessCoalescing:
             with pytest.raises(RuntimeError, match="evaluation failed"):
                 await health_mod._coalesced_readiness()
             await asyncio.sleep(0)
+            assert self._inflight_for_current_loop() is None
             result = await health_mod._coalesced_readiness()
             await asyncio.sleep(0)
 
         assert calls == 2
         assert result is expected
+        assert self._inflight_for_current_loop() is None
 
     @pytest.mark.asyncio
-    async def test_route_maps_unavailable_to_503_including_cached_result(self) -> None:
+    async def test_stale_done_callback_does_not_clear_a_newer_inflight_task(self) -> None:
+        loop = asyncio.get_running_loop()
+        expected = self._readiness()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            return expected
+
+        stale = asyncio.create_task(fake_evaluate())
+        current = asyncio.create_task(fake_evaluate())
+        health_mod._readiness_inflight[loop] = current
+        try:
+            health_mod._clear_readiness_inflight(loop, stale)
+            assert health_mod._readiness_inflight.get(loop) is current
+        finally:
+            health_mod._readiness_inflight.pop(loop, None)
+            await asyncio.gather(stale, current)
+
+    @pytest.mark.asyncio
+    async def test_budget_timeout_clears_inflight_state(self) -> None:
+        never = asyncio.Event()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            await never.wait()
+            return self._readiness()
+
+        with (
+            patch.object(health_mod, "evaluate_readiness", fake_evaluate),
+            patch.object(health_mod, "_READINESS_EVALUATION_BUDGET_SECONDS", 0.05),
+        ):
+            with pytest.raises(TimeoutError):
+                await health_mod._coalesced_readiness()
+            await asyncio.sleep(0)
+
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_route_maps_budget_timeout_to_504(self) -> None:
+        never = asyncio.Event()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            await never.wait()
+            return self._readiness()
+
+        with (
+            patch.object(health_mod, "evaluate_readiness", fake_evaluate),
+            patch.object(health_mod, "_READINESS_EVALUATION_BUDGET_SECONDS", 0.05),
+        ):
+            with pytest.raises(ProblemException) as excinfo:
+                await health_mod.readiness(Response())
+            await asyncio.sleep(0)
+
+        assert excinfo.value.status_code == 504
+        assert excinfo.value.problem.type == "urn:problem:modulo:gateway_timeout"
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_route_maps_unavailable_to_503(self) -> None:
         calls = 0
         unavailable = self._readiness(status="unavailable")
 
@@ -1390,7 +1433,7 @@ class TestReadinessCoalescing:
             second_result = await health_mod.readiness(second_response)
             await asyncio.sleep(0)
 
-        assert calls == 1
+        assert calls == 2
         assert first_response.status_code == 503
         assert second_response.status_code == 503
         assert first_result.status == "unavailable"

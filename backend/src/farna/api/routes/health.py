@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
+from weakref import WeakKeyDictionary
 
 import redis.asyncio as aioredis
 from alembic.config import Config
@@ -57,6 +58,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import get_or_create_engine
+from farna.api.models.problem import ProblemException, ProblemType
 from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_reason
 from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_dispatcher_reconcile_stats
 from farna.core.health_alerts import report_event_loop_stall_attribution
@@ -356,11 +358,16 @@ class ReadinessResponse(BaseModel):
 # Pollers (the desktop launcher polls every 1s with a 2s timeout) can overlap
 # an in-flight evaluation; each evaluation runs 17 sub-checks and creates ~13
 # fresh Redis clients, so uncoalesced retries pile up connection churn and
-# event-loop pressure. One shared evaluation per overlap, and a short TTL for
-# immediate re-polls, bounds that cost without changing any check itself.
-_READINESS_COALESCE_TTL_SECONDS = 1.0
-_readiness_inflight: asyncio.Task[ReadinessResponse] | None = None
-_readiness_cached: tuple[float, ReadinessResponse] | None = None
+# event-loop pressure. Concurrent callers share ONE in-flight evaluation and
+# there is deliberately no result cache: a request arriving after the previous
+# evaluation completed runs a fresh one, so the consecutive-probe escalation
+# counters advance on every probe. The shared evaluation is bounded below the
+# 15s readiness middleware timeout so a stalled check can never wedge later
+# polls. In-flight state is keyed per event loop (a process serves one loop;
+# tests and TestClient apps use separate loops) so a task bound to one loop is
+# never awaited on another.
+_READINESS_EVALUATION_BUDGET_SECONDS = 10.0
+_readiness_inflight: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Task[ReadinessResponse]] = WeakKeyDictionary()
 
 
 def _check_break_glass() -> CheckResult:
@@ -2177,45 +2184,46 @@ async def evaluate_readiness() -> ReadinessResponse:
     )
 
 
-def _store_readiness_result(task: asyncio.Task[ReadinessResponse]) -> None:
-    """Record a finished shared readiness evaluation and clear in-flight state.
+def _clear_readiness_inflight(
+    loop: asyncio.AbstractEventLoop,
+    finished: asyncio.Future[ReadinessResponse],
+) -> None:
+    """Drop the finished shared evaluation for *loop* if it is still current.
 
-    A failed or cancelled evaluation is not cached; clearing the in-flight
-    reference lets the next call start a fresh evaluation.
+    Identity-checked so a stale task callback can never remove a newer
+    in-flight evaluation for the same loop.
     """
-    global _readiness_inflight, _readiness_cached
-    if _readiness_inflight is task:
-        _readiness_inflight = None
-    if task.cancelled():
-        return
-    if task.exception() is not None:
-        return
-    _readiness_cached = (time.monotonic(), task.result())
+    if _readiness_inflight.get(loop) is finished:
+        del _readiness_inflight[loop]
+
+
+async def _evaluate_readiness_with_budget() -> ReadinessResponse:
+    return await asyncio.wait_for(
+        evaluate_readiness(),
+        timeout=_READINESS_EVALUATION_BUDGET_SECONDS,
+    )
 
 
 async def _coalesced_readiness() -> ReadinessResponse:
     """Return readiness, coalescing concurrent /healthz/ready evaluations.
 
-    FAR-3483: pollers overlap a slow cold evaluation (each runs 17 sub-checks
-    and ~13 fresh Redis clients), so one shared evaluation per in-flight
-    window — reused for a short TTL — bounds connection churn and loop
-    pressure. The shared task is awaited through ``asyncio.shield`` so a
-    cancelled waiter (client timeout) never cancels the evaluation for other
-    waiters; consecutive-probe counters advance once per real evaluation.
+    FAR-3483: overlapping pollers each run 17 sub-checks and ~13 fresh Redis
+    clients, so concurrent callers share ONE in-flight evaluation (never a
+    cached result — sequential probes must each evaluate so the
+    consecutive-probe escalation counters advance). Waiters await the shared
+    task through ``asyncio.shield`` so one cancelled waiter (client timeout)
+    never cancels the evaluation for the others; the done callback clears the
+    per-loop entry however the evaluation ends, so a failed or timed-out
+    evaluation is never reused and a later caller retries. The shared
+    evaluation is bounded by ``_READINESS_EVALUATION_BUDGET_SECONDS`` (below
+    the middleware timeout) and raises ``TimeoutError`` on exhaustion.
     """
-    global _readiness_inflight
-
-    if _readiness_cached is not None:
-        cached_at, cached = _readiness_cached
-        if time.monotonic() - cached_at < _READINESS_COALESCE_TTL_SECONDS:
-            return cached
-
-    task = _readiness_inflight
-    if task is None:
-        task = asyncio.create_task(evaluate_readiness())
-        task.add_done_callback(_store_readiness_result)
-        _readiness_inflight = task
-
+    loop = asyncio.get_running_loop()
+    task = _readiness_inflight.get(loop)
+    if task is None or task.done():
+        task = asyncio.create_task(_evaluate_readiness_with_budget())
+        _readiness_inflight[loop] = task
+        task.add_done_callback(lambda _finished: _clear_readiness_inflight(loop, _finished))
     return await asyncio.shield(task)
 
 
@@ -2229,7 +2237,17 @@ async def readiness(response: Response) -> ReadinessResponse:
     # every deploy gate key on. Deliberately NO docstring — FastAPI would
     # publish it as the OpenAPI operation description and stale
     # frontend/src/lib/api/schema.ts.
-    result = await _coalesced_readiness()
+    try:
+        result = await _coalesced_readiness()
+    except TimeoutError:
+        _log.warning(
+            "health.readiness.evaluation_timeout",
+            extra={"budget_seconds": _READINESS_EVALUATION_BUDGET_SECONDS},
+        )
+        raise ProblemException(
+            ProblemType.GATEWAY_TIMEOUT,
+            detail=f"Readiness evaluation exceeded {_READINESS_EVALUATION_BUDGET_SECONDS:g}s budget",
+        ) from None
     if result.status == "unavailable":
         response.status_code = 503
     return result

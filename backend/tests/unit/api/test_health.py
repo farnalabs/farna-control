@@ -78,8 +78,6 @@ def _reset_repo_heads_cache() -> Generator[None, None, None]:
     health_mod._REPO_HEADS_CACHE = None
     health_mod._DEPLOY_RUN_URL_CACHE = None
     health_mod._consecutive_schema_alignment_unreadable_probes = 0
-    health_mod._readiness_inflight = None
-    health_mod._readiness_cached = None
     health_mod.set_checkpointer_boot_state("not_run", "checkpointer initialisation has not run in this process")
     schema_alignment_patch = patch(
         "farna.api.routes.health._check_schema_alignment",
@@ -91,8 +89,6 @@ def _reset_repo_heads_cache() -> Generator[None, None, None]:
     health_mod._REPO_HEADS_CACHE = None
     health_mod._DEPLOY_RUN_URL_CACHE = None
     health_mod._consecutive_schema_alignment_unreadable_probes = 0
-    health_mod._readiness_inflight = None
-    health_mod._readiness_cached = None
     health_mod.set_checkpointer_boot_state("not_run", "checkpointer initialisation has not run in this process")
 
 
@@ -1947,11 +1943,6 @@ class TestEventLoopStallGuard:
             report.assert_not_called()
 
         assert healthy.status_code == 200
-
-        # FAR-3483: the readiness route caches an evaluation briefly, so clear
-        # the cache to force the second request to run its own evaluation.
-        health_mod._readiness_cached = None
-        health_mod._readiness_inflight = None
 
         with (
             patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
