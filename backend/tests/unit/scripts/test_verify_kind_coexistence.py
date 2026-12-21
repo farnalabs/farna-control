@@ -20,13 +20,13 @@ import pytest
 import yaml
 
 for _parent in Path(__file__).resolve().parents:
-    _script_path = _parent / "deploy" / "kind" / "verify_kind_coexistence.py"
+    _script_path = _parent / "scripts" / "verify_kind_coexistence.py"
     if _script_path.exists():
         break
 else:
-    raise RuntimeError("Could not find repo root (deploy/kind/verify_kind_coexistence.py)")
+    raise RuntimeError("Could not find repo root (scripts/verify_kind_coexistence.py)")
 
-_REPO_ROOT = _script_path.parents[2]
+_REPO_ROOT = _script_path.parents[1]
 _SHARED_PATH = _REPO_ROOT / "scripts" / "coexistence_assertions.py"
 
 _shared_loader = SourceFileLoader("coexistence_assertions", str(_SHARED_PATH))
