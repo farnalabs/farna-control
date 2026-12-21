@@ -1219,7 +1219,6 @@ router.beforeEach(routeTierGuard)
  */
 /** In-app retries before falling back to a hard document load. */
 const CHUNK_RETRY_LIMIT = 1
-
 /**
  * FAR-2594: the retry budget above is module state, so it is wiped by every
  * document load. If the destination's chunk is missing in the NEW bundle too
