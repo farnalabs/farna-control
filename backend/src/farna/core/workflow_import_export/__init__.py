@@ -1822,7 +1822,8 @@ def _strip_unknown_node_fields(nodes: list[Any], warnings: list[str]) -> list[di
         if not isinstance(node, dict):
             cleaned.append(node)
             continue
-        unknown = {key for key in node if not key.startswith("_") and key not in _GRAPH_NODE_FIELDS}
+        allowed_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id"}
+        unknown = {key for key in node if not key.startswith("_") and key not in allowed_fields}
         if not unknown:
             cleaned.append(node)
             continue

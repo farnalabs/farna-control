@@ -156,6 +156,10 @@ _KNOWN_FLAGS: list[FeatureFlag] = [
         name="environment_profiles",
         description="Sandbox environment profiles for code execution",
     ),
+    FeatureFlag(
+        name="node_environment_profile_binding",
+        description="Per-node environment-profile binding and composite runner scope (rollout flag; default off - turning it off stops new node/composite bindings, but roll back only after draining runs with non-default pinned runners)",
+    ),
     # FAR-2663: schema versioning is provenance, not organisation-scale
     # capability — the audit boundary principle puts it in Community. It was
     # gated on the write path as well as the reads, so a Community author could
@@ -376,6 +380,7 @@ DEFAULT_OFF_FLAGS: frozenset[str] = frozenset(
         # "fix" the default by removing the flag — remove it and authoring
         # loses its opt-in gate.
         "library_collection",
+        "node_environment_profile_binding",
         "sso_unrestricted_provisioning",
         "api_key_grants",
         "autonomy_gating",
@@ -1900,6 +1905,44 @@ def get_registry() -> FeatureFlagRegistry:
         _registry = FeatureFlagRegistry(current_tier="community")
         _registry._catalog_backed = True
     return _registry
+
+
+NODE_ENVIRONMENT_PROFILE_BINDING_FLAG = "node_environment_profile_binding"
+
+
+async def resolve_node_environment_profile_binding(*, org_id: uuid.UUID | None, session: Any | None = None) -> bool:
+    """Resolve the per-node environment-profile binding rollout flag for an organisation."""
+    try:
+        registry = get_registry()
+        flag_name = NODE_ENVIRONMENT_PROFILE_BINDING_FLAG
+        if flag_name in registry._overrides:
+            return bool(registry._overrides[flag_name])
+        flag = next((candidate for candidate in registry._flags if candidate.name == flag_name), None)
+        instance_active = flag.currently_active if flag is not None else False
+        instance_killed = flag is not None and flag.instance_available is False
+        org_override: bool | None = None
+        if session is not None and org_id is not None:
+            from sqlalchemy import select
+
+            from farna.db.models.organisation import Organisation
+
+            row = await session.execute(select(Organisation.settings_json).where(Organisation.id == org_id))
+            settings_json = row.scalar_one_or_none()
+            org_override = feature_overrides_from_settings(settings_json).get(flag_name)
+        resolution = resolve_flag_layers(
+            instance_active=instance_active,
+            system_override=system_override_for(flag_name),
+            org_override=org_override,
+            hard_disabled=flag_name in HARD_DISABLED_FLAGS,
+            org_overridable=flag_name not in NON_ORG_OVERRIDABLE_FLAGS,
+            instance_killed=instance_killed,
+        )
+        return bool(resolution.active)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("node_environment_profile_binding flag read failed; failing closed")
+        return False
 
 
 SSO_UNRESTRICTED_PROVISIONING_FLAG = "sso_unrestricted_provisioning"

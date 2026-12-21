@@ -316,13 +316,9 @@ async def _resolve_frozen_agent_bindings(
     if not bindings:
         return None
     frozen_profile = frozen_environment_profile(env_slot)
-    if environment_profile_id is not None and frozen_profile is None:
-        raise LocalProviderBindingsRefusedError(
-            agent_label,
-            reason=(f"Runner bindings refused (fail-closed): agent '{agent_label}' carries bindings but its environment profile '{environment_profile_id}' was not frozen in the run binding snapshot; refusing binding injection."),
-        )
+    live_profile_override = environment_profile_id is not None and (frozen_profile is None or getattr(frozen_profile, "id", None) != environment_profile_id)
     opted_in, profile_rationale = (True, None)
-    if frozen_profile is not None:
+    if not live_profile_override and frozen_profile is not None:
         opted_in, profile_rationale = _profile_opt_in_from_profile(frozen_profile, agent_label)
     if not opted_in:
         raise LocalProviderBindingsRefusedError(agent_label, reason=profile_rationale)
@@ -331,6 +327,10 @@ async def _resolve_frozen_agent_bindings(
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_uuid)
         await set_rls_execution_context(session)
+        if live_profile_override:
+            opted_in, profile_rationale = await _profile_opt_in_state(session, org_uuid, environment_profile_id, agent_label)
+            if not opted_in:
+                raise LocalProviderBindingsRefusedError(agent_label, reason=profile_rationale)
         credential_result = await session.execute(
             select(
                 ModelBackend.id,

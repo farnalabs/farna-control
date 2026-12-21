@@ -54,7 +54,9 @@ from farna.core.team_visibility import (
 )
 from farna.db.bundled_runner_template import TEMPLATE_CONFIG_JSON
 from farna.db.crud.environment_profile import (
+    collect_environment_profile_references,
     create_environment_profile,
+    find_environment_profile_references,
     get_environment_profile,
     list_environment_profiles,
     restore_environment_profile,
@@ -64,6 +66,7 @@ from farna.db.crud.environment_profile import (
 from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.environment_profile import PROVIDER_TYPES, EnvironmentProfile
 from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.util import WorkspaceNetworkValidationError
@@ -490,13 +493,47 @@ async def _assert_scope_change_keeps_bindings_eligible(
                 )
             )
         ).all()
-    stranded = [row.id for row in bound_rows if environment_profile_team_mismatch(new_visibility, new_owner_team_id, row.owner_team_id)]
+        references_map = await collect_environment_profile_references(session, org_id)
+        pipeline_rows = (await session.execute(select(Pipeline.id, Pipeline.owner_team_id).where(Pipeline.organisation_id == org_id))).all()
+        snapshot_rows = (await session.execute(select(PipelineSnapshot.id, PipelineSnapshot.pipeline_id).where(PipelineSnapshot.organisation_id == org_id))).all()
+    stranded: list[str] = []
+    for row in bound_rows:
+        owner_team = getattr(row, "owner_team_id", None)
+        if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner_team):
+            stranded.append(str(getattr(row, "id", "pipeline")))
+    pipeline_owner_by_id: dict[str, uuid.UUID | None] = {}
+    for row in pipeline_rows:
+        try:
+            pid, owner = row[0], row[1]
+        except (TypeError, KeyError, IndexError):
+            continue
+        pipeline_owner_by_id[str(pid)] = owner
+    snapshot_pipeline_by_id: dict[str, str] = {}
+    for row in snapshot_rows:
+        try:
+            sid, pid = row[0], row[1]
+        except (TypeError, KeyError, IndexError):
+            continue
+        snapshot_pipeline_by_id[str(sid)] = str(pid)
+    for ref in references_map.get(str(profile_id), []):
+        if ref.startswith(("pipeline_node:", "snapshot:", "snapshot_node:")):
+            parts = ref.split(":")
+            if ref.startswith("pipeline_node:"):
+                owner = pipeline_owner_by_id.get(parts[1]) if len(parts) > 1 else None
+            else:
+                snapshot_id = parts[1] if len(parts) > 1 else ""
+                pipeline_id = snapshot_pipeline_by_id.get(snapshot_id)
+                owner = pipeline_owner_by_id.get(pipeline_id) if pipeline_id is not None else None
+            if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner):
+                stranded.append(ref)
+        elif ref.startswith(("composite_template:", "snapshot_pin:")):
+            stranded.append(ref)
     if stranded:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=(
-                f"{ENVIRONMENT_PROFILE_BINDING_TEAM_MISMATCH}: this profile is bound to "
-                f"{len(stranded)} pipeline(s) whose owner team would not match the "
+                f"{ENVIRONMENT_PROFILE_BINDING_TEAM_MISMATCH}: this profile is referenced by "
+                f"{len(stranded)} pipeline, composite-template or snapshot binding(s) whose owner team would not match the "
                 "team-private scope; rebind or unbind them first (PATCH "
                 "/api/v1/pipelines/{pipeline_id} with environment_profile_id, null to "
                 "clear) before changing the profile's visibility or owner team"
@@ -701,6 +738,13 @@ async def delete_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            async with team_blind_org_scope(session, principal.organisation_id):
+                references = await find_environment_profile_references(session, principal.organisation_id, profile_id)
+            if references:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"environment_profile_in_use: environment profile {profile_id} is still referenced by {', '.join(references)}",
+                )
             deleted = await soft_delete_environment_profile(session, profile_id)
     except ProgrammingError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_DELETE_PROFILE)
@@ -715,6 +759,8 @@ async def delete_profile(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DATABASE_ERROR_OCCURRED_PLEASE,
         ) from None
+    except HTTPException:
+        raise
     except Exception as exc:
         _log.exception("Unexpected error deleting environment profile: %s", exc)
         raise HTTPException(

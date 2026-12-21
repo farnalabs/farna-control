@@ -27,7 +27,9 @@ the CLI would write – as a comment on the PR, and merging to `main` runs the
   reviewers) to an environment, every job that names it – plan jobs included –
   pauses until the rules pass, so keep rules only where you want a hold.
 - **The apply config** – the YAML file `farna-control apply -f` consumes, committed to
-  this repo (the example uses `farna-control.yaml`).
+  this repo (the example uses `farna-control.yaml`). A `sandbox_agent` or `composite`
+  graph node may declare `environment_profile_id` (a profile UUID); the CLI validates
+  that the profile exists in the target organisation at plan time and never creates one.
 - **CLI installation in CI** – the `farna-control` distribution (declared in
   `backend/pyproject.toml` as `[project].name`) installs the `farna-control`
   command from `[project.scripts]`. It is published on PyPI and requires

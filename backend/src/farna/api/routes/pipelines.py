@@ -103,7 +103,12 @@ from farna.core.capability_scope import (
     validate_allowed_connectors_subset,
     validate_no_self_tools,
 )
+from farna.core.environment_profile_pinning import (
+    NODE_ENV_PROFILE_INVALID,
+    is_environment_profile_team_mismatch,
+)
 from farna.core.exceptions import SnapshotLockNotAvailableError
+from farna.core.feature_flags import resolve_node_environment_profile_binding
 from farna.core.graph_validator import HITL_DESCRIPTION_MIN_LENGTH, GraphValidator
 from farna.core.pipeline_engine.git_content import GitContentRefError
 from farna.core.pipeline_engine.scatter_join import (
@@ -1535,6 +1540,10 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     composite_parameter_values: dict[str, Any] | None = None
     composite_input_mapping: dict[str, Any] | None = None
     composite_output_mapping: dict[str, Any] | None = None
+    environment_profile_id: uuid.UUID | None = Field(
+        default=None,
+        description="Optional EnvironmentProfile binding for a sandbox_agent node, or a default runner scope for sandbox nodes inside a composite node.",
+    )
     parameter_set_id: uuid.UUID | None = None
     parameter_overrides: dict[str, Any] | None = None
     template_id: str | None = None
@@ -1814,14 +1823,14 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
             raise ValueError("model_class must be a non-empty registry class name (e.g. 'builder')")
         return stripped
 
-    # ``arg-type`` is required: pydantic's mypy plugin marks a
-    # ``model_validator(mode="wrap")`` function as an implicit classmethod on top
-    # of the explicit ``@classmethod`` here, so its wrap-validator protocol can no
-    # longer bind the model TypeVar and reports it as ``Never``. Runtime is
-    # unaffected (pydantic keeps the explicit classmethod); see FAR-2869. Do NOT
-    # drop this ignore — it is only "unused" against a stale .mypy_cache; a cold
-    # run of the exact CI command (`mypy src/farna/`) needs it.
-    @model_validator(mode="wrap")  # type: ignore[arg-type]
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_resolved_environment_profile_stamp(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "_resolved_environment_profile_id" in data:
+            raise ValueError("_resolved_environment_profile_id is server-reserved and cannot be supplied by clients")
+        return data
+
+    @model_validator(mode="wrap")
     @classmethod
     def validate_node_type(
         cls,
@@ -1869,12 +1878,17 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         # and must be persisted non-idempotent too.
         self._validate_dispatch_binding_non_idempotent()
         self._validate_fan_out_cross_checks()
+        self._validate_environment_profile_binding()
         self._validate_sandbox_only_fields()
         self._validate_stdout_retention()
         self._validate_agent_only_fields()
         self._validate_dispatch_only_fields()
         self._validate_output_schema_pin_consistency()
         return self
+
+    def _validate_environment_profile_binding(self) -> None:
+        if self.environment_profile_id is not None and self.node_type not in ("sandbox_agent", "composite"):
+            raise ValueError("environment_profile_id is only allowed on sandbox_agent and composite nodes")
 
     def _validate_fan_out_cross_checks(self) -> None:
         """FAR-402 P3 / FAR-417: fan_out / collect / aggregate cross-checks."""
@@ -3294,6 +3308,72 @@ def _validate_capability_scopes(
         )
 
 
+async def _validate_node_environment_profile_bindings(
+    session: AsyncSession,
+    nodes: list[Any],
+    org_id: uuid.UUID,
+    pipeline_owner_team_id: uuid.UUID | None,
+) -> None:
+    declared: list[tuple[str, str, Any]] = []
+    for node in nodes:
+        raw_profile = getattr(node, "environment_profile_id", None)
+        if raw_profile is None and isinstance(node, dict):
+            raw_profile = node.get("environment_profile_id")
+        if raw_profile is None:
+            continue
+        node_id = str(getattr(node, "id", None) or (node.get("id") if isinstance(node, dict) else ""))
+        node_type = str(getattr(node, "node_type", None) or (node.get("node_type") if isinstance(node, dict) else ""))
+        if node_type not in ("sandbox_agent", "composite"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"environment_profile_id is only allowed on sandbox_agent and composite nodes (node '{node_id}' is {node_type or 'unknown'})",
+            )
+        declared.append((node_id, node_type, raw_profile))
+    if not declared:
+        return
+    if not await resolve_node_environment_profile_binding(org_id=org_id, session=session):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=("node_environment_profile_binding_disabled: node and composite environment_profile_id bindings require the node_environment_profile_binding feature flag"),
+        )
+    profile_ids: set[uuid.UUID] = set()
+    for _node_id, _node_type, raw_profile in declared:
+        try:
+            profile_ids.add(raw_profile if isinstance(raw_profile, uuid.UUID) else uuid.UUID(str(raw_profile)))
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"{NODE_ENV_PROFILE_INVALID}: node '{_node_id}' has an invalid environment_profile_id value",
+            ) from None
+    rows = (
+        (
+            await session.execute(
+                select(EnvironmentProfile).where(
+                    EnvironmentProfile.id.in_(list(profile_ids)),
+                    EnvironmentProfile.organisation_id == org_id,
+                    EnvironmentProfile.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    profiles_by_id = {row.id: row for row in rows}
+    for node_id, node_type, raw_profile in declared:
+        profile_id = raw_profile if isinstance(raw_profile, uuid.UUID) else uuid.UUID(str(raw_profile))
+        profile = profiles_by_id.get(profile_id)
+        if profile is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"{NODE_ENV_PROFILE_INVALID}: node '{node_id}' environment_profile_id '{profile_id}' does not resolve to an environment profile in this organisation",
+            )
+        if is_environment_profile_team_mismatch(profile, pipeline_owner_team_id):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"{ENVIRONMENT_PROFILE_TEAM_MISMATCH}: node '{node_id}' ({node_type}) environment profile '{profile_id}' is team-private and not owned by this pipeline's owner team",
+            )
+
+
 async def _resolve_graph_references(
     session: AsyncSession,
     nodes: list[PipelineGraphNode],
@@ -3331,6 +3411,12 @@ async def _resolve_graph_references(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=detail,
         ) from exc
+    await _validate_node_environment_profile_bindings(
+        session,
+        list(nodes),
+        org_id,
+        pipeline_owner_team_id,
+    )
     await _load_existing_schema_ids(session, org_id, _collect_schema_ids(nodes))
     schema_pins, model_backend_pins = _build_schema_and_backend_pins(nodes, agents_by_id)
     if model_backend_pins:
@@ -3646,6 +3732,7 @@ async def _validate_graph_save(
         model_backend_pins=model_backend_pins,
         guardrail_definitions=list(guardrail_rows),
         environment_profile_id=environment_profile_id,
+        pipeline_id=pipeline_id,
     )
     _reject_graph_validation_issues(validation.issues)
     return [
@@ -3766,6 +3853,7 @@ class PipelineGraphNodePatch(BaseModel):
 
     label: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
+    environment_profile_id: uuid.UUID | None = None
     timeout_seconds: int | None = Field(
         default=None,
         ge=60,
@@ -6054,6 +6142,7 @@ class SnapshotDetailResponse(SnapshotResponse):
     schema_pins_json: list[dict[str, Any]] | None = None
     prompt_pins_json: list[dict[str, Any]] | None = None
     model_backend_pins_json: list[dict[str, Any]] | None = None
+    environment_profile_pins_json: dict[str, Any] | None = None
     default_autonomy_level: str | None = None
     max_autonomy_level: str | None = None
     run_context_defaults: dict[str, Any] | None = None
@@ -6064,6 +6153,11 @@ class SnapshotDetailResponse(SnapshotResponse):
         # Legacy snapshots are NULL; partial test stand-ins may expose a
         # non-string — coerce to None (same pattern as PipelineResponse).
         return value if isinstance(value, str) or value is None else None
+
+    @field_validator("environment_profile_pins_json", mode="before")
+    @classmethod
+    def _coerce_environment_profile_pins(cls, value: Any) -> dict[str, Any] | None:
+        return value if isinstance(value, dict) else None
 
 
 class SnapshotTagUpdate(BaseModel):
@@ -6186,6 +6280,7 @@ def _snapshot_to_detail_response(s: Any) -> SnapshotDetailResponse:
         schema_pins_json=s.schema_pins_json,
         prompt_pins_json=s.prompt_pins_json,
         model_backend_pins_json=s.model_backend_pins_json,
+        environment_profile_pins_json=getattr(s, "environment_profile_pins_json", None),
         default_autonomy_level=s.default_autonomy_level,
         max_autonomy_level=getattr(s, "max_autonomy_level", None),
         run_context_defaults=s.run_context_defaults,

@@ -1778,6 +1778,8 @@ def _team_scope_session(
             return _team_scope_result(first=(queried,) if queried in existing_teams else None)
         if "FROM pipelines" in sql:
             return _team_scope_result(all_rows=bound_pipelines)
+        if "composite_templates" in sql:
+            return _team_scope_result(all_rows=[])
         if "pipeline_snapshots" in sql:
             result = MagicMock()
             result.all.return_value = list(bound_pipelines or [])
