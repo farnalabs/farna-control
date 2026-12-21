@@ -1250,6 +1250,17 @@ class TestCheckSaqWorkersPerQueue:
         assert "system" in results[-1].detail
         assert "advisory" in results[-1].detail
 
+    async def test_missing_system_queue_in_boot_grace_reports_ok(self, reset_stale_probes: None) -> None:
+        """A missing system queue inside the boot grace reports ok and does not
+        advance the gating counter — the advisory branch shares the grace."""
+        import farna.api.routes.health as health_mod
+
+        with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
+            result = await self._run({"runs": {"machine-a"}, "system": set()})
+        assert result.status == "ok"
+        assert "boot grace" in result.detail
+        assert health_mod._consecutive_stale_probes == 0
+
     async def test_live_runs_queue_resets_counter_after_system_advisory(self, reset_stale_probes: None) -> None:
         """The gating queue's probe counter resets when runs is healthy even
         while the system queue stays missing, so the next runs outage starts
