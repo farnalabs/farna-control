@@ -683,7 +683,7 @@ async def test_collect_environment_profile_references_covers_all_surfaces() -> N
     assert not missing
 
 
-async def test_profile_crud_delete_refuses_referenced_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_profile_crud_delete_refuses_referenced_profile() -> None:
     from farna.db.crud.environment_profile import EnvironmentProfileInUseError, delete_environment_profile, soft_delete_environment_profile
 
     profile = _profile(PROFILE_A)
@@ -1046,8 +1046,8 @@ async def test_environment_profile_crud_unreferenced_and_missing_paths(monkeypat
         soft_delete_environment_profile,
     )
 
-    assert _node_environment_profile_ids("not-a-dict") == set()
-    assert _node_environment_profile_ids({"environment_profile_id": None, "_resolved_environment_profile_id": " "}) == set()
+    assert not _node_environment_profile_ids("not-a-dict")
+    assert not _node_environment_profile_ids({"environment_profile_id": None, "_resolved_environment_profile_id": " "})
     assert _node_environment_profile_ids({"environment_profile_id": str(PROFILE_A)}) == {str(PROFILE_A)}
 
     class _CrudSession(_RefSession):
