@@ -1,0 +1,190 @@
+<template>
+  <div data-testid="pipeline-editor-node-runner-section">
+    <dt class="text-muted-foreground text-xs uppercase tracking-wider">
+      <label for="pipeline-node-runner">{{ labelText }}</label>
+    </dt>
+    <dd class="mt-1 space-y-2">
+      <AppSelect
+        id="pipeline-node-runner"
+        :model-value="selectorValue"
+        class="w-full"
+        size="small"
+        :options="selectorOptions"
+        option-label="label"
+        option-value="value"
+        :label="labelText"
+        :aria-label="labelText"
+        :pt="{ label: { 'aria-describedby': 'pipeline-node-runner-help' } }"
+        :disabled="readOnly"
+        :title="hintText"
+        data-testid="pipeline-editor-node-runner"
+        @update:model-value="onSelect"
+      >
+        <template #option="{ option }">
+          <span :data-value="option.value">{{ option.label }}</span>
+        </template>
+      </AppSelect>
+      <span id="pipeline-node-runner-help" class="sr-only">{{ hintText }}</span>
+      <p class="text-[11px] text-muted-foreground">{{ hintText }}</p>
+      <p class="text-xs" aria-live="polite">
+        <span class="text-muted-foreground">{{ $t('views.PipelineEditorView.node_runner_effective_label') }}:</span>
+        <span class="ml-1 font-medium" data-testid="pipeline-editor-node-runner-effective">{{ effectiveLabel }}</span>
+        <span class="mx-1 text-muted-foreground" aria-hidden="true">·</span>
+        <span class="text-muted-foreground">{{ $t('views.PipelineEditorView.node_runner_source_label') }}:</span>
+        <span class="ml-1 font-medium" data-testid="pipeline-editor-node-runner-source">{{ sourceLabel }}</span>
+      </p>
+      <div
+        v-if="serverError"
+        role="alert"
+        class="space-y-1 text-xs text-destructive"
+        data-testid="pipeline-editor-node-runner-error"
+      >
+        <p class="break-words">{{ $t('views.PipelineEditorView.node_runner_validation_error', { error: serverError }) }}</p>
+        <p class="text-[11px]">{{ $t('views.PipelineEditorView.node_runner_error_guidance') }}</p>
+      </div>
+    </dd>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import AppSelect from '../shared/AppSelect.vue'
+import { runnerTierLabelKeyForProvider } from '../../lib/runnerTiers'
+import {
+  parseRunnerPinEntry,
+  resolveCompositeRunnerScope,
+  resolveSandboxNodeRunner,
+  selectNodeRunnerServerError,
+  type CompositeRunnerScope,
+  type RunnerResolution,
+  type RunnerSource,
+  type RunnerValidationIssue,
+} from './nodeRunner'
+
+interface RunnerProfileOption {
+  id: string
+  name: string
+  provider_type?: string | null
+}
+
+interface Props {
+  nodeId: string
+  nodeType: string
+  environmentProfileId?: string | null
+  pipelineDefaultProfileId?: string | null
+  profiles?: ReadonlyArray<RunnerProfileOption>
+  readOnly?: boolean
+  saveError?: string | null
+  runError?: string | null
+  validationIssues?: ReadonlyArray<RunnerValidationIssue> | null
+  snapshotPins?: Record<string, unknown> | null
+  enclosingCompositeScopes?: ReadonlyArray<CompositeRunnerScope>
+}
+
+const props = withDefaults(defineProps<Props>(), {
+  environmentProfileId: null,
+  pipelineDefaultProfileId: null,
+  profiles: () => [],
+  readOnly: false,
+  saveError: null,
+  runError: null,
+  validationIssues: () => [],
+  snapshotPins: null,
+  enclosingCompositeScopes: () => [],
+})
+
+const emit = defineEmits<{
+  (e: 'update:environmentProfileId', value: string | null): void
+}>()
+
+const { t } = useI18n()
+
+const isComposite = computed(() => props.nodeType === 'composite')
+const labelText = computed(() =>
+  isComposite.value
+    ? t('views.PipelineEditorView.node_runner_scope_label')
+    : t('views.PipelineEditorView.node_runner_label'),
+)
+const hintText = computed(() =>
+  isComposite.value
+    ? t('views.PipelineEditorView.node_runner_scope_hint')
+    : t('views.PipelineEditorView.node_runner_hint'),
+)
+
+const resolution = computed<RunnerResolution>(() => {
+  if (isComposite.value) {
+    return resolveCompositeRunnerScope({
+      environmentProfileId: props.environmentProfileId,
+      pipelineDefaultProfileId: props.pipelineDefaultProfileId,
+    })
+  }
+  const pinned = parseRunnerPinEntry(props.snapshotPins, props.nodeId)
+  if (pinned) return pinned
+  return resolveSandboxNodeRunner({
+    environmentProfileId: props.environmentProfileId,
+    enclosingComposites: props.enclosingCompositeScopes,
+    pipelineDefaultProfileId: props.pipelineDefaultProfileId,
+  })
+})
+
+const profilesById = computed(() => new Map(props.profiles.map((profile) => [profile.id, profile])))
+
+function labelForProfile(profileId: string): string {
+  const profile = profilesById.value.get(profileId)
+  if (!profile) return profileId
+  const labelKey = runnerTierLabelKeyForProvider(profile.provider_type)
+  return labelKey ? `${profile.name} — ${t(labelKey)}` : profile.name
+}
+
+const effectiveLabel = computed(() =>
+  resolution.value.profileId
+    ? labelForProfile(resolution.value.profileId)
+    : t('views.PipelineEditorView.node_runner_no_profile'),
+)
+
+const SOURCE_LABEL_KEYS: Record<RunnerSource, string> = {
+  node: 'views.PipelineEditorView.node_runner_source_node',
+  composite: 'views.PipelineEditorView.node_runner_source_composite',
+  pipeline_default: 'views.PipelineEditorView.node_runner_source_pipeline_default',
+  legacy_default: 'views.PipelineEditorView.node_runner_source_legacy_default',
+}
+
+const sourceLabel = computed(() => t(SOURCE_LABEL_KEYS[resolution.value.source]))
+
+const selectorValue = computed(() => props.environmentProfileId ?? '')
+
+const selectorOptions = computed(() => {
+  const rows = props.profiles.map((profile) => ({
+    value: profile.id,
+    label: labelForProfile(profile.id),
+  }))
+  const bound = selectorValue.value
+  if (bound && !rows.some((row) => row.value === bound)) {
+    rows.unshift({
+      value: bound,
+      label: t('views.PipelineEditorView.environment_profile_unavailable'),
+    })
+  }
+  return [
+    { value: '', label: t('views.PipelineEditorView.node_runner_inherit_pipeline_default') },
+    ...rows,
+  ]
+})
+
+const serverError = computed(() =>
+  selectNodeRunnerServerError({
+    nodeId: props.nodeId,
+    effectiveProfileId: resolution.value.profileId,
+    saveError: props.saveError,
+    runError: props.runError,
+    validationIssues: props.validationIssues,
+  }),
+)
+
+function onSelect(value: unknown): void {
+  if (props.readOnly) return
+  const raw = typeof value === 'string' ? value : ''
+  emit('update:environmentProfileId', raw === '' ? null : raw)
+}
+</script>
