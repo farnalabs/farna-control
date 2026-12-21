@@ -56,6 +56,15 @@ def test_snapshot_records_served_identity_with_derived_provenance() -> None:
     )
 
 
+def test_snapshot_records_served_identity_without_requested_class_without_pairing() -> None:
+    node = _node()
+    node.pop("model_class")
+    node.pop("_model_requested_class")
+    model_slot = _model_slot(build_slot_snapshots(graph_json={"nodes": [node], "edges": []}))
+    assert model_slot.model_served_identities == ("gateway/served-builder",)
+    assert not frozen_model_class_resolutions(model_slot)
+
+
 def test_snapshot_records_baked_requested_class_without_declared_node_class() -> None:
     node = _node()
     node.pop("model_class")
@@ -155,7 +164,10 @@ def test_frozen_model_class_resolutions_tolerates_missing_malformed_and_non_mode
             "model_class_resolutions": [
                 "not-a-mapping",
                 {"node_id": None},
+                {"node_id": "n", "requested_class": None},
                 {"node_id": "n", "requested_class": "builder"},
+                {"node_id": "n", "requested_class": "builder", "served_identity": "m"},
+                {"node_id": "n", "requested_class": "builder", "served_identity": "m", "origin": "   "},
                 {"node_id": "n", "requested_class": "builder", "served_identity": "m", "origin": "x"},
                 {"node_id": " n ", "requested_class": " builder ", "served_identity": " m ", "origin": " gateway_served_class "},
             ]
