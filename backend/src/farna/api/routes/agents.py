@@ -28,8 +28,10 @@ from farna.api.dependencies import get_db_session, require_permission, require_p
 from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.agent_backfill import backfill_existing_agents
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
+from farna.core.feature_flags import resolve_farna_agents
 from farna.core.line_diff import iter_line_diffs
 from farna.core.prompt_optimizer import (
     LLMCallable,
@@ -57,6 +59,7 @@ from farna.db.crud.agent_runner_binding import (
 )
 from farna.db.crud.parameter_schema import get_owned_schema
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.schema import SchemaVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -222,6 +225,46 @@ class AgentListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+_AGENT_VERSION_READ_FIELDS: tuple[str, ...] = (
+    "prompt_template",
+    "model_backend_id",
+    "agent_commands",
+    "token_budget",
+    "parameter_schema_id",
+    "input_schema_id",
+    "input_schema_version",
+    "output_schema_id",
+    "output_schema_version",
+    "schema_profile",
+    "required_environment_capabilities",
+)
+
+
+async def _build_agent_response(session: AsyncSession, agent: Any, *, org_id: uuid.UUID) -> AgentResponse:
+    """Build the read response, using the frozen current version when farna_agents is on."""
+    response = AgentResponse.model_validate(agent)
+    if not hasattr(agent, "current_version_id"):
+        return response
+    version_id = agent.current_version_id
+    if version_id is None:
+        if not await resolve_farna_agents(org_id=org_id, session=session):
+            return response
+        await backfill_existing_agents(session, organisation_id=org_id)
+        return response
+    if not isinstance(version_id, uuid.UUID):
+        return response
+    if not await resolve_farna_agents(org_id=org_id, session=session):
+        return response
+    version = await session.get(AgentVersion, version_id)
+    if version is None:
+        return response
+    if version.status != "published":
+        return response
+    if version.prompt_template is None:
+        return response
+    return response.model_copy(update={field: getattr(version, field) for field in _AGENT_VERSION_READ_FIELDS})
 
 
 class PromptOptimizeRequest(BaseModel):
@@ -448,6 +491,7 @@ async def list_agents_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             result = await list_agents(session, org_id=principal.organisation_id, page=page, page_size=page_size)
+            response_items = [await _build_agent_response(session, item, org_id=principal.organisation_id) for item in result.items]
     except ProgrammingError:
         _log.exception("agents.list_agents_endpoint")
         raise HTTPException(
@@ -470,7 +514,7 @@ async def list_agents_endpoint(
             detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE,
         ) from None
     return AgentListResponse(
-        items=[AgentResponse.model_validate(a) for a in result.items],
+        items=response_items,
         total=result.total,
         page=result.page,
         page_size=result.page_size,
@@ -575,10 +619,13 @@ async def get_agent_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_AGENT_LIST),
 ) -> AgentResponse:
+    response: AgentResponse | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             agent = await get_agent(session, agent_id)
+            if agent is not None and agent.organisation_id == principal.organisation_id:
+                response = await _build_agent_response(session, agent, org_id=principal.organisation_id)
     except ProgrammingError:
         _log.exception("agents.get_agent_endpoint")
         raise HTTPException(
@@ -600,9 +647,9 @@ async def get_agent_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE,
         ) from None
-    if agent is None or agent.organisation_id != principal.organisation_id:
+    if response is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_NOT_FOUND)
-    return AgentResponse.model_validate(agent)
+    return response
 
 
 async def _run_org_scoped_query[T](

@@ -12,6 +12,12 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.crud.agent_version import (
+    FROZEN_CONTENT_FIELDS,
+    append_published_version,
+    create_initial_published_version,
+    generate_unique_agent_slug,
+)
 from farna.db.crud.base import PageResult, apply_updates
 from farna.db.crud.pagination import CursorPaginator
 from farna.db.models.agent import Agent
@@ -87,9 +93,11 @@ async def create_agent(
     if unknown_options:
         raise TypeError(f"unexpected create_agent options: {sorted(unknown_options)}")
 
+    slug = await generate_unique_agent_slug(session, org_id=org_id, name=name)
     agent = Agent(
         organisation_id=org_id,
         name=name,
+        slug=slug,
         account_id=account_id,
         is_executable=is_executable,
         input_schema_id=input_schema_id,
@@ -114,11 +122,12 @@ async def create_agent(
     )
     session.add(agent)
     await session.flush()
+    await create_initial_published_version(session, agent, source="authored")
     return agent
 
 
 async def get_agent(session: AsyncSession, agent_id: uuid.UUID) -> Agent | None:
-    result = await session.execute(select(Agent).where(Agent.id == agent_id))
+    result = await session.execute(select(Agent).where(Agent.id == agent_id, Agent.deleted_at.is_(None)))
     return result.scalar_one_or_none()
 
 
@@ -136,7 +145,7 @@ async def list_agents(
     # shared/sentinel-org agent), so the clamp hides nothing it should show and
     # closes the BYPASSRLS / misconfigured-RLS hole. ``org_id`` is REQUIRED so a
     # future caller cannot fall back to the RLS-only shape.
-    base = select(Agent).where(Agent.organisation_id == org_id)
+    base = select(Agent).where(Agent.organisation_id == org_id, Agent.deleted_at.is_(None))
     if cursor is not None:
         paginator = CursorPaginator()
         cp = await paginator.paginate(
@@ -157,10 +166,10 @@ async def list_agents(
         )
     offset = (page - 1) * page_size
     try:
-        total = (await session.execute(select(func.count()).select_from(Agent).where(Agent.organisation_id == org_id))).scalar_one()
+        total = (await session.execute(select(func.count()).select_from(Agent).where(Agent.organisation_id == org_id, Agent.deleted_at.is_(None)))).scalar_one()
     except ProgrammingError:
         return PageResult(items=[], total=0, page=page, page_size=page_size)
-    items = list((await session.execute(select(Agent).where(Agent.organisation_id == org_id).order_by(Agent.created_at.desc()).offset(offset).limit(page_size))).scalars())
+    items = list((await session.execute(select(Agent).where(Agent.organisation_id == org_id, Agent.deleted_at.is_(None)).order_by(Agent.created_at.desc()).offset(offset).limit(page_size))).scalars())
     has_more = (offset + len(items)) < total
     return PageResult(items=items, total=total, page=page, page_size=page_size, has_more=has_more)
 
@@ -184,6 +193,7 @@ async def list_agents_by_name(
         select(Agent).where(
             Agent.organisation_id == org_id,
             func.lower(Agent.name) == name.lower(),
+            Agent.deleted_at.is_(None),
         )
     )
     return list(result.scalars().all())
@@ -197,8 +207,13 @@ async def update_agent(
     agent = await get_agent(session, agent_id)
     if agent is None:
         return None
+    previous = {field: getattr(agent, field) for field in FROZEN_CONTENT_FIELDS}
     apply_updates(agent, updates)
-    await session.flush()
+    content_changed = any(field in updates and getattr(agent, field) != previous[field] for field in FROZEN_CONTENT_FIELDS)
+    if content_changed or agent.current_version_id is None:
+        await append_published_version(session, agent, source="authored")
+    else:
+        await session.flush()
     return agent
 
 
@@ -206,7 +221,7 @@ async def delete_agent(session: AsyncSession, agent_id: uuid.UUID) -> bool:
     agent = await get_agent(session, agent_id)
     if agent is None:
         return False
-    await session.delete(agent)
+    agent.deleted_at = datetime.now(UTC)
     await session.flush()
     return True
 
@@ -252,7 +267,7 @@ async def add_prompt_version(
 
     agent.prompt_version_history = history
     agent.prompt_template = new_template
-    await session.flush()
+    await append_published_version(session, agent, source="authored")
     return agent
 
 
@@ -350,7 +365,7 @@ async def rollback_prompt_version(
 
     agent.prompt_version_history = history
     agent.prompt_template = target_template
-    await session.flush()
+    await append_published_version(session, agent, source="authored")
     return agent
 
 

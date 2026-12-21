@@ -15,7 +15,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from farna.db.models.base import JSONB_COL, OrgScoped
+from farna.db.models.base import JSONB_COL, OrgScoped, SoftDeleteMixin
 
 # Repeated FK ondelete behaviour (S1192).
 _ONDELETE_SET_NULL = "SET NULL"
@@ -28,7 +28,7 @@ _VALID_SCHEMA_PROFILES = ("verbatim", "provider-strict", "runtime-sdk")
 AGENT_KINDS: tuple[str, ...] = ("inline_llm", "harness")
 
 
-class Agent(OrgScoped):
+class Agent(SoftDeleteMixin, OrgScoped):
     __tablename__ = "agents"
     __table_args__ = (
         ForeignKeyConstraint(

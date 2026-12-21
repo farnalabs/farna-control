@@ -27,12 +27,26 @@ def mock_session() -> AsyncMock:
 
 def _make_agent(**overrides: Any) -> MagicMock:
     agent = MagicMock()
-    agent.id = _AGENT_ID
+    agent.id = overrides.get("id", _AGENT_ID)
     agent.organisation_id = _ORG_ID
+    agent.account_id = overrides.get("account_id", _ACCOUNT_ID)
     agent.name = overrides.get("name", "planner")
     agent.prompt_template = overrides.get("prompt_template", "original prompt")
     agent.prompt_version_history = overrides.get("history", [])
     agent.updated_at = overrides.get("updated_at", datetime(2026, 1, 1, tzinfo=UTC))
+    agent.model_backend_id = overrides.get("model_backend_id")
+    agent.agent_commands = overrides.get("agent_commands")
+    agent.token_budget = overrides.get("token_budget")
+    agent.parameter_schema_id = overrides.get("parameter_schema_id")
+    agent.input_schema_id = overrides.get("input_schema_id")
+    agent.input_schema_version = overrides.get("input_schema_version")
+    agent.output_schema_id = overrides.get("output_schema_id")
+    agent.output_schema_version = overrides.get("output_schema_version")
+    agent.schema_profile = overrides.get("schema_profile")
+    agent.required_environment_capabilities = overrides.get("required_environment_capabilities", [])
+    agent.slug = overrides.get("slug", "planner")
+    agent.kind = overrides.get("kind", "inline_llm")
+    agent.current_version_id = overrides.get("current_version_id", uuid.uuid4())
     agent.check_id = None
     agent.__table__ = MagicMock()
     return agent
@@ -51,6 +65,7 @@ def _exec_result(scalar_value: Any = None, scalars_list: list[Any] | None = None
 
 class TestCreateAgent:
     async def test_creates_agent_with_org_id_and_defaults(self, mock_session: AsyncMock) -> None:
+        mock_session.execute = AsyncMock(return_value=_exec_result())
         with patch("farna.db.crud.agent.Agent", return_value=_make_agent()) as mock_agent_cls:
             from farna.db.crud.agent import create_agent
 
@@ -66,14 +81,18 @@ class TestCreateAgent:
         assert kwargs["organisation_id"] == _ORG_ID
         assert kwargs["account_id"] == _ACCOUNT_ID
         assert kwargs["prompt_template"] == "hello"
+        assert kwargs["slug"] == "planner"
         assert not kwargs["connector_type_refs"]
         assert not kwargs["retry_policy"]
         assert kwargs["input_schema_version"] == "latest"
-        mock_session.add.assert_called_once()
-        mock_session.flush.assert_awaited_once()
+        added = [call.args[0] for call in mock_session.add.call_args_list]
+        assert added[0] is result
+        assert len(added) == 2
+        assert mock_session.flush.await_count == 3
         assert result is not None
 
     async def test_create_agent_keeps_explicit_lists(self, mock_session: AsyncMock) -> None:
+        mock_session.execute = AsyncMock(return_value=_exec_result())
         with patch("farna.db.crud.agent.Agent", return_value=_make_agent()) as mock_agent_cls:
             from farna.db.crud.agent import create_agent
 
@@ -167,7 +186,9 @@ class TestUpdateDeleteAgent:
 
             result = await delete_agent(mock_session, _AGENT_ID)
         assert result is True
-        mock_session.delete.assert_awaited_once_with(agent)
+        assert agent.deleted_at is not None
+        mock_session.delete.assert_not_called()
+        mock_session.flush.assert_awaited_once()
 
     async def test_delete_agent_returns_false_when_missing(self, mock_session: AsyncMock) -> None:
         with patch("farna.db.crud.agent.get_agent", AsyncMock(return_value=None)):
@@ -194,7 +215,7 @@ class TestAddPromptVersion:
         assert latest["notes"] == "tuned"
         assert isinstance(latest["created_at"], str)
         assert result.prompt_template == "new prompt"
-        mock_session.flush.assert_awaited_once()
+        assert mock_session.flush.await_count == 2
         assert datetime.fromisoformat(latest["created_at"]) >= before
 
     async def test_appends_with_version_label_and_check_refs(self, mock_session: AsyncMock) -> None:
@@ -280,7 +301,7 @@ class TestRollbackPromptVersion:
         assert latest["version"] == "v3"
         assert latest["template"] == "new prompt"
         assert "Rolled back from v2 to v1" in latest["notes"]
-        mock_session.flush.assert_awaited_once()
+        assert mock_session.flush.await_count == 2
 
     async def test_rolls_back_from_current_when_no_history(self, mock_session: AsyncMock) -> None:
         agent = _make_agent(history=[{"version": "v1", "template": "old prompt"}])
@@ -342,7 +363,7 @@ class TestRollbackPromptVersion:
         result = await rollback_prompt_version(mock_session, _AGENT_ID, "v1")
         assert result is agent
         assert result.prompt_template == _PINNED_REF
-        mock_session.flush.assert_awaited_once()
+        assert mock_session.flush.await_count == 2
 
 
 class TestGetCheckResultsWithDefs:
