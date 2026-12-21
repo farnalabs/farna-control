@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.db.crud.agent_version import (
+    FARNA_AGENTS_FLAG,
     FROZEN_CONTENT_FIELDS,
     INLINE_AGENT_KIND,
     InlineVersionArtifacts,
@@ -29,6 +30,7 @@ from farna.db.crud.agent_version import (
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion
 from farna.db.models.base import Base
+from farna.db.soft_delete import include_soft_deleted
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _AGENT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
@@ -295,3 +297,28 @@ async def test_append_published_version_increments_and_moves_current(session: As
     first = await append_published_version(session, fresh_agent, source="authored")
     assert first.version_no == 1
     assert fresh_agent.current_version_id == first.id
+
+
+async def test_orm_hard_delete_of_agent_is_converted_to_soft_delete(session: AsyncSession) -> None:
+    agent = await _seed_agent(session, prompt_template="keep me")
+    draft_version = AgentVersion(
+        id=uuid.uuid4(),
+        organisation_id=_ORG_ID,
+        agent_id=agent.id,
+        version_no=2,
+        status="draft",
+        kind="inline_llm",
+        source="authored",
+        required_environment_capabilities=[],
+        permissions_json={},
+    )
+    session.add(draft_version)
+    await session.flush()
+    await session.delete(agent)
+    await session.delete(draft_version)
+    await session.commit()
+    stored_agent = (await session.execute(include_soft_deleted(select(Agent).where(Agent.id == agent.id)))).scalar_one()
+    assert stored_agent.deleted_at is not None
+    stored_version = (await session.execute(select(AgentVersion).where(AgentVersion.id == draft_version.id))).scalar_one_or_none()
+    assert stored_version is None
+    assert FARNA_AGENTS_FLAG == "farna_agents"

@@ -536,7 +536,7 @@ async def create_agent_endpoint(
     # gate the pipeline graph gets (an Agent's prompt/commands never pass
     # through the graph validator, only through here / the linked pipeline).
     _validate_agent_git_content(prompt_template=req.prompt_template, agent_commands=req.agent_commands)
-    response: AgentResponse | None = None
+    response: AgentResponse
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -604,8 +604,6 @@ async def create_agent_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE,
         ) from None
-    if response is None:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE)
     return response
 
 
