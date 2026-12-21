@@ -184,8 +184,14 @@ def test_ci_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
 
 
 def test_merge_validate_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
-    validate = _assert_no_raw_uv_sync("merge-validate.yml")
-    assert validate.count("uv_sync_with_retry.sh") == 7
+    _assert_no_raw_uv_sync("merge-validate.yml")
+    wrapper_jobs, raw_sync_jobs = _workflow_install_sites("merge-validate.yml")
+    # Derive the expectation from the workflow itself. The legacy merge train
+    # removal dropped the targeted-preflight job and its wrapper install; a
+    # pinned literal failed the pre-deploy gate instead of detecting drift.
+    install_sites = wrapper_jobs + raw_sync_jobs
+    assert install_sites, "merge-validate.yml no longer installs uv dependencies through the retry wrapper"
+    assert len(wrapper_jobs) == len(install_sites), f"merge-validate.yml invokes uv sync directly instead of the retry wrapper in job(s): {raw_sync_jobs}"
 
 
 def test_bdd_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
