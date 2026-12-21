@@ -17,8 +17,8 @@ supported_stacks:
       test: null
       lint: null
     support_window: null
-    repository_probe: null
-    declined_outcome: null
+    repository_probe: "Pass: the uv toolchain, pytest test command and ruff lint command are discovered from repository files with provenance"
+    declined_outcome: "Decline with a named reason shown in the wizard; setup stops and no run is created"
     proof_cell: null
     pending_reason: "Exact tuple versions, support-window wording and a passing end-to-end proof cell are not recorded yet; the release ticket that ships the tuple records them before it is listed as supported."
   - id: typescript-pnpm-vitest

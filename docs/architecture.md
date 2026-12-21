@@ -1316,6 +1316,29 @@ meta-check asserts the matrix shape and rejects a full cross-product job set; th
 architecture suite (`backend/tests/architecture/test_ci_cell_matrix.py`) runs the
 drift check and the meta-check. There is no full cross-product adapter matrix.
 
+### Repository probe for named stack tuples
+
+`backend/src/farna/core/repository_probe/` probes a repository for a named stack
+tuple declared in the pinned version manifest. The Beta proof tuple
+`python-uv-pytest` inspects only fixed root-level configuration files
+(`pyproject.toml`, `uv.lock`, `pytest.ini`, `ruff.toml`, `.ruff.toml`) and
+either passes with the toolchain, test and lint commands discovered from
+observed repository facts or declines with a named reason (`unknown_stack`,
+`stack_not_supported`, `repository_unrecognised`, `toolchain_not_uv`,
+`test_tooling_not_pytest`, `lint_tooling_not_found`, `pyproject_invalid`,
+`repository_not_found`, `repository_path_not_allowed`). Each discovered command
+carries a derived provenance record naming the probe method and observed
+evidence records; a command is never labelled observed or estimated, and a
+missing tool is a decline rather than an empty command. No generic fallback
+probe exists, so a repository outside the named tuple is declined rather than
+claimed as supported. `POST /api/v1/onboarding/repository-probe` (operator-level
+`pipeline.create`) exposes the probe to the first-run wizard, which shows the
+named decline reason and stops without creating a run; an optional
+`FARNA_CONTROL_REPOSITORY_PROBE_ROOT` confines probed paths to a configured
+root. An architecture copy check
+(`backend/tests/architecture/test_repository_probe_copy.py`) rejects arbitrary
+repository support wording in buyer-facing copy and templates.
+
 ### Boundary exceptions
 
 An `ignore_imports` entry is a deliberate transitional seam, not a general escape hatch.

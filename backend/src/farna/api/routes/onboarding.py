@@ -5,7 +5,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,12 +17,14 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.bundled_runner.health_probe import docker_engine_configured
 from farna.core.first_run import FirstRunReadiness, build_first_run_readiness, read_onboarding_dismissed
+from farna.core.repository_probe import RepositoryProbeResult, probe_repository_path
 from farna.db.crud.agent import create_agent
 from farna.db.crud.pipeline import GraphWriteActor, create_pipeline, replace_pipeline_graph
 from farna.db.crud.schema import create_schema, create_schema_version
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.settings import Settings, get_settings
 
 router = APIRouter(prefix="/api/v1/onboarding", tags=["onboarding"])
 
@@ -31,6 +33,11 @@ _TRUTH_CLASSIFIER_NAME = "Truth Classifier"
 
 class DismissResponse(BaseModel):
     dismissed: bool
+
+
+class RepositoryProbeRequest(BaseModel):
+    stack_id: str = Field(min_length=1)
+    repository_path: str = Field(min_length=1)
 
 
 class SeedExamplesResponse(BaseModel):
@@ -95,6 +102,33 @@ async def get_first_run_readiness(
             key_grants=principal.key_grants,
             engine_configured=engine_configured,
         )
+
+
+@router.post(
+    "/repository-probe",
+    dependencies=[Depends(audited("repository_probed", "repository", principal_dep=get_current_tenant_user))],
+)
+async def probe_repository_endpoint(
+    request: RepositoryProbeRequest,
+    principal: TenantPrincipal = require_permission("pipeline.create"),
+    settings: Settings = Depends(get_settings),
+) -> RepositoryProbeResult:
+    """Probe a repository for a named supported stack tuple.
+
+    Returns a pass result with the discovered toolchain, lint and test commands
+    recorded with provenance, or a decline result with a named reason the
+    wizard shows before stopping. The probe never guesses and never claims
+    support for a repository outside the named stack tuple. Requires the
+    operator-level ``pipeline.create`` permission because it reads fixed
+    configuration file names from an operator-supplied path.
+    """
+    del principal  # authorization gate only; the probe is read-only
+    return await asyncio.to_thread(
+        probe_repository_path,
+        request.stack_id,
+        request.repository_path,
+        base_root=(settings.repository_probe_root or "").strip() or None,
+    )
 
 
 @router.post(

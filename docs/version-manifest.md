@@ -30,7 +30,7 @@ The same drift check runs in CI through the backend architecture suite in `backe
 
 The manifest records these gaps explicitly rather than inventing values or claiming unsupported capability:
 
-- The Python with uv and pytest stack tuple is the Beta proof tuple, but exact tuple versions, support-window wording, probe outcome, declined outcome and the passing proof cell are recorded by the release ticket that ships the tuple. Until then it is listed under declared stack tuples not yet supported, never as supported.
+- The Python with uv and pytest stack tuple is the Beta proof tuple. Its repository probe outcome and declined outcome are recorded from the repository probe (`backend/src/farna/core/repository_probe/`), but exact tuple versions, support-window wording and the passing proof cell are recorded by the release ticket that ships the tuple. Until then it is listed under declared stack tuples not yet supported, never as supported.
 - The TypeScript with pnpm and vitest stack is deferred to v1 and is not supported.
 - Component image digests are not pinned by the current repository configuration. They are shown as not pinned and recorded when the packaging pins them.
 - The bundled Farna Router gateway is declared as a pending component with a null digest. Its digest is recorded here when the router packaging work pins the wrapped MIT gateway.
@@ -48,7 +48,7 @@ No supported stack tuples are claimed yet. A tuple is listed here only when the 
 
 | Stack | ID | Milestone | Status | Language | Toolchain | Package manager | Test | Lint | Support window | Repository probe | Declined outcome | Proof cell | Reason not supported |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Python with uv and pytest | python-uv-pytest | Beta | not_yet_supported | pending | pending | pending | pending | pending | pending | pending | pending | pending | Exact tuple versions, support-window wording and a passing end-to-end proof cell are not recorded yet; the release ticket that ships the tuple records them before it is listed as supported. |
+| Python with uv and pytest | python-uv-pytest | Beta | not_yet_supported | pending | pending | pending | pending | pending | pending | Pass: the uv toolchain, pytest test command and ruff lint command are discovered from repository files with provenance | Decline with a named reason shown in the wizard; setup stops and no run is created | pending | Exact tuple versions, support-window wording and a passing end-to-end proof cell are not recorded yet; the release ticket that ships the tuple records them before it is listed as supported. |
 | TypeScript with pnpm and vitest | typescript-pnpm-vitest | v1 | planned | pending | pending | pending | pending | pending | pending | pending | pending | pending | Deferred to v1; exact tuple versions, support window and proof cell are recorded when the TypeScript stack ships. |
 
 ### Component inventory
