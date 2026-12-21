@@ -7,6 +7,7 @@ classification against the documented boundary, matrix/report rendering.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -539,3 +540,16 @@ def test_case_result_dict_is_json_serializable() -> None:
     assert "node-drain" in text
     assert payload["verdict"] == VERDICT_INSIDE
     assert payload["inside_contract"] is True
+
+
+def test_documented_kind_entrypoint_delegates_to_scripts_harness() -> None:
+    entrypoint = REPO_ROOT / "deploy" / "kind" / "failure_injection_rehearsal.py"
+    proc = subprocess.run(  # noqa: S603 - fixed argv: interpreter + repo entrypoint, no shell
+        [sys.executable, str(entrypoint), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "usage:" in proc.stdout.lower()
