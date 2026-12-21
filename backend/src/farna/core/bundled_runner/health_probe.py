@@ -7,6 +7,11 @@ resources (``/info`` CPU/memory for the engine-resource preflight) — and
 upserts one :class:`~farna.db.models.runner_probe_cache.RunnerProbeCache`
 row per (organisation, machine).
 
+This probe is DOCKER-ONLY: it sweeps only orgs holding a non-deleted
+``runner_docker`` profile. Kubernetes Runner profiles are configured by the
+Kubernetes runtime provider registration and are never engine-probed; E2B
+has no probe. Neither Kubernetes nor E2B readiness reads this cache.
+
 The Runners page + node editor read ONLY this cache; a synchronous probe
 never runs on the request path. Multi-machine deployments get per-machine
 rows (one shared row would collapse per-machine engine health); the strip
@@ -340,9 +345,10 @@ async def _emit_unreachable_transition(
 
 
 async def _read_org_refs(session_factory: Any) -> dict[Any, list[str]]:
-    """Phase 1 (read): the orgs holding runner profiles + their pinned refs.
+    """Phase 1 (read): the orgs holding runner_docker profiles + their pinned refs.
 
-    Short read, no engine calls. qa (bundled-runner-probe): an explicit
+    Only Docker (``runner_docker``) profiles are swept — Kubernetes profiles
+    are never engine-probed. Short read, no engine calls. qa (bundled-runner-probe): an explicit
     ``begin()`` is REQUIRED here, not only on the write phase — the system
     session factory is built with ``autobegin=False``
     (saq_worker._make_system_session_factory), so ``session.execute()`` without

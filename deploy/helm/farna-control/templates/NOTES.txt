@@ -80,11 +80,18 @@ Redis is EXTERNAL. Ensure REDIS_URL is set in backend.env or
 the redis.existingSecret secret contains a valid connection string.
 {{- end }}
 
-{{- $backendEnv := .Values.backend.env | default dict -}}
-{{- $e2bKey := $backendEnv.FARNA_CONTROL_E2B_API_KEY | default "" | toString -}}
-{{- $dockerHost := $backendEnv.FARNA_CONTROL_DOCKER_HOST | default ($backendEnv.DOCKER_HOST | default "") | toString -}}
-{{- $k8sFlag := $backendEnv.FARNA_CONTROL_KUBERNETES_ENABLED | default "" | toString | lower -}}
-{{- $k8sEnabled := and $k8sFlag (not (has $k8sFlag (list "0" "false" "no" "off"))) -}}
+{{- $engineEnvMaps := list (.Values.backend.env | default dict) (.Values.saqRunner.env | default dict) (.Values.saqSystem.env | default dict) -}}
+{{- $e2bKey := "" -}}
+{{- $dockerHost := "" -}}
+{{- $k8sEnabled := false -}}
+{{- range $engineEnv := $engineEnvMaps -}}
+  {{- $e2bKey = or $e2bKey (($engineEnv.FARNA_CONTROL_E2B_API_KEY | default "") | toString) -}}
+  {{- $dockerHost = or $dockerHost (($engineEnv.FARNA_CONTROL_DOCKER_HOST | default "") | toString) (($engineEnv.DOCKER_HOST | default "") | toString) -}}
+  {{- $k8sFlag := ($engineEnv.FARNA_CONTROL_KUBERNETES_ENABLED | default "" | toString | lower) -}}
+  {{- if and $k8sFlag (not (has $k8sFlag (list "0" "false" "no" "off"))) -}}
+    {{- $k8sEnabled = true -}}
+  {{- end -}}
+{{- end -}}
 {{- if and (not $e2bKey) (not $dockerHost) (not $k8sEnabled) }}
 
 === Execution engine ===

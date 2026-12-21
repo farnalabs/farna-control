@@ -180,6 +180,7 @@ def _patch_status(
     active_workspaces: int = 0,
     local_state: str = "executor_missing",
     engine_configured: bool | None = None,
+    configured_providers: tuple[str, ...] = (),
 ):
     contract = SimpleNamespace(cap=cap, is_default=is_default)
     patchers: list[Any] = [
@@ -196,6 +197,7 @@ def _patch_status(
             "farna.core.runtime_provider.process_sandbox.local_runner_status",
             new=AsyncMock(return_value=_local_status(local_state)),
         ),
+        patch(f"{_ROUTES}.configured_runner_providers", return_value=configured_providers),
     ]
     if engine_configured is not None:
         patchers.append(patch(f"{_ROUTES}.docker_engine_configured", return_value=engine_configured))
@@ -285,6 +287,63 @@ class TestRunnersStatus:
         with _enter_patchers(_patch_status(rows=[_probe_row()], profiles=[profile], local_state="available")):
             resp = client.get(self.URL)
         assert resp.json()["profiles"][0]["available"] is True
+
+    def test_kubernetes_configured_install_reports_engine_and_profile_available(self, client: TestClient) -> None:
+        profile = _profile_row(
+            provider_type="kubernetes",
+            image_ref="ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "1" * 64,
+        )
+        with _enter_patchers(
+            _patch_status(
+                rows=[],
+                profiles=[profile],
+                local_state="executor_missing",
+                engine_configured=False,
+                configured_providers=("kubernetes",),
+            )
+        ):
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["engine_configured"] is True
+        assert data["execution_path"] == "engine_configured"
+        runner = data["profiles"][0]
+        assert runner["health_state"] is None
+        assert runner["available"] is True
+
+    def test_kubernetes_profile_unavailable_without_the_kubernetes_provider(self, client: TestClient) -> None:
+        profile = _profile_row(
+            provider_type="kubernetes",
+            image_ref="ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "1" * 64,
+        )
+        with _enter_patchers(
+            _patch_status(
+                rows=[],
+                profiles=[profile],
+                local_state="executor_missing",
+                engine_configured=False,
+                configured_providers=(),
+            )
+        ):
+            resp = client.get(self.URL)
+        data = resp.json()
+        assert data["engine_configured"] is False
+        assert data["execution_path"] == "no_execution_path"
+        assert data["profiles"][0]["available"] is False
+
+    def test_e2b_configured_install_reports_engine_configured(self, client: TestClient) -> None:
+        with _enter_patchers(
+            _patch_status(
+                rows=[],
+                local_state="executor_missing",
+                engine_configured=False,
+                configured_providers=("e2b",),
+            )
+        ):
+            resp = client.get(self.URL)
+        data = resp.json()
+        assert data["engine_configured"] is True
+        assert data["execution_path"] == "engine_configured"
 
 
 class TestRunnersStatusPermission:
@@ -551,6 +610,7 @@ class TestRunnersStatusAirGap:
                 "farna.core.runtime_provider.process_sandbox.local_runner_status",
                 new=AsyncMock(return_value=_local_status()),
             ),
+            patch(f"{_ROUTES}.configured_runner_providers", return_value=()),
         )
 
     def test_off_mode_offers_every_profile(self, client: TestClient) -> None:

@@ -22,10 +22,13 @@ from farna.core.runtime_provider import (
 )
 from farna.db.bundled_runner_template import (
     BUNDLED_RUNNER_IMAGE_REF,
+    BUNDLED_RUNNER_IMAGE_REPOSITORY,
     BUNDLED_RUNNER_PROVIDER_TYPE,
     KUBERNETES_RUNNER_PROFILE_NAME,
     KUBERNETES_RUNNER_PROVIDER_TYPE,
     TEMPLATE_PROFILE_NAME,
+    build_kubernetes_runner_profile_values,
+    template_drift_fields,
 )
 from farna.db.seed import seed_bundled_runner_profile
 from farna.ports import UNBOUND_SLOT_ERROR_CODE, UnboundSlotError
@@ -292,3 +295,49 @@ async def test_e2b_runtime_override_is_seen_by_seed_gate_and_hub(monkeypatch: py
             await hub.aclose()
     finally:
         store.clear_override("FARNA_CONTROL_E2B_API_KEY")
+
+
+def test_seeded_kubernetes_profile_participates_in_template_drift(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A release image advance reaches the seeded Kubernetes Runner via drift."""
+    values = build_kubernetes_runner_profile_values()
+    advanced = BUNDLED_RUNNER_IMAGE_REPOSITORY + "@sha256:" + "9" * 64
+    monkeypatch.setattr("farna.db.bundled_runner_template.BUNDLED_RUNNER_IMAGE_REF", advanced)
+
+    drift = template_drift_fields(
+        provider_type=values["provider_type"],
+        image_ref=values["image_ref"],
+        network_policy=values["network_policy"],
+        persistence_policy=values["persistence_policy"],
+        config_json=dict(values["config_json"]),
+    )
+
+    assert drift["is_seeded"] is True
+    assert drift["drifted_fields"] == ["image_ref"]
+    assert drift["drifted"] is True
+
+
+async def test_apply_template_advances_seeded_kubernetes_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """apply-template refreshes the Kubernetes Runner image without altering its preset."""
+    from farna.db.crud.environment_profile import apply_bundled_runner_template
+
+    values = build_kubernetes_runner_profile_values()
+    advanced = BUNDLED_RUNNER_IMAGE_REPOSITORY + "@sha256:" + "9" * 64
+    monkeypatch.setattr("farna.db.bundled_runner_template.BUNDLED_RUNNER_IMAGE_REF", advanced)
+    profile = MagicMock()
+    profile.id = uuid.uuid4()
+    profile.provider_type = values["provider_type"]
+    profile.image_ref = values["image_ref"]
+    profile.network_policy = values["network_policy"]
+    profile.persistence_policy = values["persistence_policy"]
+    profile.config_json = dict(values["config_json"])
+    session = MagicMock()
+    session.flush = AsyncMock()
+
+    with patch("farna.db.crud.environment_profile.get_environment_profile", AsyncMock(return_value=profile)):
+        applied = await apply_bundled_runner_template(session, profile.id)
+
+    assert applied is profile
+    assert profile.image_ref == advanced
+    assert profile.config_json == values["config_json"]
+    assert profile.network_policy == values["network_policy"]
+    assert profile.persistence_policy == values["persistence_policy"]

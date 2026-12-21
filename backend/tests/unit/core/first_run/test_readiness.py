@@ -458,24 +458,11 @@ async def test_the_builder_reports_a_ready_runner_from_a_fresh_probe(db_session:
     assert result.runner_readiness.runner == "Bundled Runner (Docker)"
 
 
-async def test_the_builder_reads_the_seeded_kubernetes_runner_profile(db_session: AsyncSession, no_side_facts: None) -> None:
-    await _seed(db_session, _kubernetes_runner_profile())
-
-    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=True, now=_NOW)
-
-    assert result.runner_readiness.state == "unknown"
-    assert result.runner_readiness.runner == "Kubernetes Runner"
-
-
-async def test_a_kubernetes_enabled_install_reads_as_engine_configured(
+async def test_the_builder_reads_the_seeded_kubernetes_runner_profile(
     db_session: AsyncSession,
     no_side_facts: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _fresh_probe(session: AsyncSession, *, org_id: uuid.UUID) -> list[RunnerProbeCache]:
-        return [_probe()]
-
-    monkeypatch.setattr(first_run, "list_runner_probe_cache", _fresh_probe)
     monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
     await _seed(db_session, _kubernetes_runner_profile())
 
@@ -484,3 +471,52 @@ async def test_a_kubernetes_enabled_install_reads_as_engine_configured(
     assert result.runner_readiness.state == "ready"
     assert result.runner_readiness.runner == "Kubernetes Runner"
     assert result.runner_readiness.reason is None
+    assert result.runner_readiness.fix is None
+
+
+async def test_a_kubernetes_enabled_install_reads_as_engine_configured(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # no_side_facts yields NO Docker probe rows: a Kubernetes-only install is
+    # ready from provider registration + its seeded profile, never from the
+    # Docker probe cache.
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    await _seed(db_session, _kubernetes_runner_profile())
+
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False, now=_NOW)
+
+    assert result.runner_readiness.state == "ready"
+    assert result.runner_readiness.runner == "Kubernetes Runner"
+    assert result.runner_readiness.reason is None
+
+
+async def test_a_kubernetes_enabled_install_without_a_kubernetes_profile_is_not_ready(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False, now=_NOW)
+
+    assert result.runner_readiness.state == "not_ready"
+    assert result.runner_readiness.reason is not None
+    assert "runner profile" in result.runner_readiness.reason
+    assert "No execution engine is configured" not in result.runner_readiness.reason
+
+
+async def test_an_e2b_configured_install_is_ready_with_the_e2b_runner(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "e2b-test-key")
+
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False, now=_NOW)
+
+    assert result.runner_readiness.state == "ready"
+    assert result.runner_readiness.runner == "E2B"
+    assert result.runner_readiness.reason is None
+    assert result.runner_readiness.fix is None

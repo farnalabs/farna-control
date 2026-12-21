@@ -53,6 +53,7 @@ from farna.core.bundled_runner.health_probe import (
     docker_engine_configured,
     strip_state_for_row,
 )
+from farna.core.runtime_provider import configured_runner_providers
 from farna.db.crud.environment_profile import (
     apply_bundled_runner_template,
     list_environment_profiles,
@@ -83,8 +84,10 @@ PreflightState = Literal["ok", "exceeds_cpu", "exceeds_mem", "exceeds_cpu_and_me
 #:     state;
 #:   - "local_sandboxed_unproven": an executor resolved but its probe failed
 #:     (never "available"/proven);
-#:   - "engine_configured": no proven local sandbox, but a Docker engine is set;
-#:   - "no_execution_path": neither a proven local sandbox nor a Docker engine.
+#:   - "engine_configured": no proven local sandbox, but a configured execution
+#:     engine (Docker, Kubernetes runtime provider or E2B) is registered;
+#:   - "no_execution_path": neither a proven local sandbox nor a configured
+#:     execution engine.
 LocalExecutionPath = Literal["local_sandboxed", "local_sandboxed_unproven", "engine_configured", "no_execution_path"]
 
 
@@ -141,10 +144,12 @@ class ProfileHealthResponse(BaseModel):
     persistence_policy: str
     status: str
     #: Worst-of machine strip state for runner_docker rows; null when no
-    #: probe applies (E2B / local tiers are not engine-probed).
+    #: probe applies (Kubernetes / E2B / local tiers are not Docker-probed).
     health_state: StripState | None = None
-    #: True when the row can dispatch right now (healthy OR an un-probed
-    #: tier); the editor greys/hides rows where this is False.
+    #: True when the row can dispatch right now (Docker healthy; a Kubernetes
+    #: row only when the Kubernetes runtime provider is registered; an
+    #: un-probed non-Kubernetes non-local tier; local only when proven); the
+    #: editor greys/hides rows where this is False.
     available: bool
     placeholder_digest: bool = False
     drift: ProfileDriftResponse = Field(default_factory=ProfileDriftResponse)
@@ -158,10 +163,10 @@ class ProfileHealthResponse(BaseModel):
 
 class RunnersStatusResponse(BaseModel):
     aggregate_state: StripState
-    #: False when this deployment has no Docker engine endpoint at all (no
-    #: ``FARNA_CONTROL_DOCKER_HOST``/``DOCKER_HOST`` and no local socket). The UI
-    #: shows a neutral "not available" state instead of "engine unreachable"
-    #: (FAR-2239); a configured-but-failing engine keeps ``True``.
+    #: False when this deployment has no configured execution engine (no Docker
+    #: endpoint that would register, no Kubernetes runtime provider and no E2B
+    #: key). The UI shows a neutral "not available" state instead of "engine
+    #: unreachable" (FAR-2239); a configured-but-failing engine keeps ``True``.
     engine_configured: bool = True
     probe_interval_seconds: int
     staleness_threshold_seconds: int
@@ -231,24 +236,30 @@ def _profile_health(
     active_workspaces: int = 0,
     *,
     local_runner_state: str | None = None,
+    kubernetes_configured: bool = False,
 ) -> ProfileHealthResponse:
     from farna.db.bundled_runner_template import is_placeholder_bundled_runner_image_ref
 
     drift = template_drift_status(profile)
     provider_type = (profile.provider_type or "").strip().lower()
     is_runner = provider_type == "runner_docker"
+    is_kubernetes = provider_type == "kubernetes"
     is_local = provider_type == "local"
     state = worst_state if is_runner else None
     placeholder = is_placeholder_bundled_runner_image_ref(profile.image_ref)
-    # Availability: healthy (or an un-probed non-local tier) dispatches; the
-    # placeholder digest can NEVER provision (no registry image exists). A
-    # local profile is available ONLY when the shared local-runner status says
+    # Availability: healthy (or an un-probed non-local non-Kubernetes tier)
+    # dispatches; the placeholder digest can NEVER provision (no registry image
+    # exists). A Kubernetes profile is available ONLY when the Kubernetes
+    # runtime provider is registered (it is never Docker-probed). A local
+    # profile is available ONLY when the shared local-runner status says
     # "available" (the current executor was probed successfully) — never by
     # default with no executor.
     if placeholder:
         available = False
     elif is_local:
         available = local_runner_state == "available"
+    elif is_kubernetes:
+        available = kubernetes_configured
     elif state is None:
         available = True
     else:
@@ -390,6 +401,20 @@ async def get_runners_status(
 
     local_status = await local_runner_status(use_cache=True)
 
+    # FAR-2239 audit: docker_engine_configured() resolves the Docker endpoint
+    # synchronously (docker-context config.json read + json parse, local
+    # socket is_socket() checks) — the same FAR-1439/FAR-1771 class the
+    # health checks off-thread. Move it off the event loop; behaviour is
+    # identical, only no longer a potential stall source.
+    docker_configured = await asyncio.to_thread(docker_engine_configured)
+    # The shared runtime-provider registration gate is the single source for
+    # Kubernetes/E2B; Docker keeps its docker_engine_configured() seam (which
+    # delegates to the same predicate) so the existing status contract is
+    # unchanged when only Docker is configured.
+    configured_providers = configured_runner_providers()
+    kubernetes_configured = "kubernetes" in configured_providers
+    engine_configured = docker_configured or kubernetes_configured or "e2b" in configured_providers
+
     # Per-profile health: runner_docker rows inherit the worst-of machine
     # state (per-machine rows collapse per-profile — the profile executes on
     # whichever machine dispatches, so worst-of is the safe display). With
@@ -402,6 +427,7 @@ async def get_runners_status(
             aggregate if p.provider_type == "runner_docker" else None,
             active_workspaces,
             local_runner_state=local_status.state,
+            kubernetes_configured=kubernetes_configured,
         )
         for p in profiles_page
     ]
@@ -413,17 +439,10 @@ async def get_runners_status(
         preflight=_preflight(contract.cap, engine_infos),
     )
 
-    # FAR-2239 audit: docker_engine_configured() resolves the Docker endpoint
-    # synchronously (docker-context config.json read + json parse, local
-    # socket is_socket() checks) — the same FAR-1439/FAR-1771 class the
-    # health checks off-thread. Move it off the event loop; behaviour is
-    # identical, only no longer a potential stall source.
-    engine_configured = await asyncio.to_thread(docker_engine_configured)
-
     # Map the shared status onto the route's execution_path vocabulary:
     # available+proven -> local_sandboxed; executor resolved but probe failed
-    # -> local_sandboxed_unproven; nothing local -> Docker engine if configured,
-    # else no execution path at all.
+    # -> local_sandboxed_unproven; nothing local -> a configured execution
+    # engine (Docker, Kubernetes or E2B), else no execution path at all.
     proven = local_status.state == "available"
     if proven:
         execution_path: LocalExecutionPath = "local_sandboxed"

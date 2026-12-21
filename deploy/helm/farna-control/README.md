@@ -61,8 +61,11 @@ saqSystem:
 ```
 
 `FARNA_CONTROL_KUBERNETES_NAMESPACE` defaults to `modulo`; set it to the
-namespace the release and the Role/RoleBinding live in (`farna-control` in the
-chart's default release namespace). Workspace pods are created there, and the
+namespace the release and the Role/RoleBinding live in. The chart's namespace
+helper uses `namespace.name` when set in values, otherwise the Helm release
+namespace (`.Release.Namespace`, which is `default` unless you pass `-n` or
+`--create-namespace` with a name; `values.eks.example.yaml` sets
+`namespace.name: farna-control`). Workspace pods are created there, and the
 Role grants access only in that namespace.
 
 Grant the ServiceAccount the namespaced Role and RoleBinding from the
