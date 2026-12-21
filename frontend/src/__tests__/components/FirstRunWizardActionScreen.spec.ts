@@ -486,6 +486,65 @@ describe('FirstRunWizardActionScreen', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-repository-error"]').text()).toContain('network down')
   })
 
+  it('runs the first run after the repository probe passes when Run it is clicked', async () => {
+    postMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/onboarding/repository-probe') {
+        return {
+          data: {
+            outcome: 'pass',
+            stack_id: 'python-uv-pytest',
+            stack_name: null,
+            reason_code: null,
+            reason: null,
+            commands: [
+              {
+                role: 'test',
+                command: 'uv run pytest',
+                provenance: {
+                  field: 'test_command',
+                  provenance_class: 'derived',
+                  value: 'uv run pytest',
+                  method: 'repository_probe.python-uv-pytest.v1',
+                  author: null,
+                  reason: null,
+                },
+                evidence: [],
+              },
+            ],
+            evidence: [],
+          },
+          error: undefined,
+        }
+      }
+      return { data: null, error: undefined }
+    })
+    const wrapper = mountScreen({ modelBackendConfigured: true })
+    await settle()
+
+    await wrapper.find('[data-testid="first-run-wizard-repository-path"]').setValue('/srv/demo')
+    await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-repository-pass"]').text()).toContain('python-uv-pytest')
+    expect(wrapper.emitted('run')).toEqual([[{ modelBackendName: null }]])
+  })
+
+  it('does not emit run when the repository probe fails during Run it', async () => {
+    postMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/onboarding/repository-probe') return { data: undefined, error: { detail: 'probe offline' } }
+      return { data: null, error: undefined }
+    })
+    const wrapper = mountScreen({ modelBackendConfigured: true })
+    await settle()
+
+    await wrapper.find('[data-testid="first-run-wizard-repository-path"]').setValue('/srv/demo')
+    await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-repository-error"]').exists()).toBe(true)
+    expect(wrapper.emitted('run')).toBeUndefined()
+  })
+
   it('clears a previous decline when the repository path changes', async () => {
     postMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/onboarding/repository-probe') {

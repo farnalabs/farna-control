@@ -269,11 +269,14 @@ const canRun = computed(() => {
   return configured.value || canSubmitCreate.value
 })
 
-function commandRoleLabel(role: string): string {
-  if (role === 'toolchain') return t('components.onboarding.FirstRunWizard.repository_command_toolchain')
-  if (role === 'test') return t('components.onboarding.FirstRunWizard.repository_command_test')
-  if (role === 'lint') return t('components.onboarding.FirstRunWizard.repository_command_lint')
-  return role
+const COMMAND_ROLE_KEYS: Record<components['schemas']['CommandRole'], string> = {
+  toolchain: 'components.onboarding.FirstRunWizard.repository_command_toolchain',
+  test: 'components.onboarding.FirstRunWizard.repository_command_test',
+  lint: 'components.onboarding.FirstRunWizard.repository_command_lint',
+}
+
+function commandRoleLabel(role: components['schemas']['CommandRole']): string {
+  return t(COMMAND_ROLE_KEYS[role])
 }
 
 function provenanceLabel(value: string): string {
@@ -281,7 +284,7 @@ function provenanceLabel(value: string): string {
 }
 
 function evidenceSummary(evidence: Array<{ value?: unknown }>): string {
-  return evidence.map(record => String(record.value ?? '')).join('; ')
+  return evidence.map(record => String(record.value)).join('; ')
 }
 
 async function checkRepository(): Promise<components['schemas']['RepositoryProbeResult'] | null> {
@@ -312,7 +315,6 @@ async function checkRepository(): Promise<components['schemas']['RepositoryProbe
 }
 
 async function handleRun(): Promise<void> {
-  if (probeDeclined.value) return
   if (repositoryPath.value.trim() && probeResult.value?.outcome !== 'pass') {
     const result = await checkRepository()
     if (!result || result.outcome !== 'pass') return
