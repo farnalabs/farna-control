@@ -51,8 +51,8 @@ def _config() -> dict[str, Any]:
     return {
         "schema_version": 1,
         "window_hours": 48,
-        "max_runner_minutes": 2805.0,
-        "warn_runner_minutes": 2244.0,
+        "max_runner_minutes": 3750.0,
+        "warn_runner_minutes": 3000.0,
         "max_cost_usd": 30.0,
         "warn_cost_usd": 24.0,
         "runner_usd_per_minute": 0.008,
@@ -499,10 +499,155 @@ def test_collect_queue_records_counts_batch_delivered_sources_and_ignores_unland
     assert not any("/pulls/911/" in url or "/pulls/912/" in url for url in calls)
 
 
+def test_job_duration_treats_inverted_timestamps_as_missing_timing() -> None:
+    normal = {
+        "name": "Merge train: build",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-20T10:00:00Z",
+        "completed_at": "2026-12-20T10:02:00Z",
+    }
+    duration, missing = report_mod._job_duration_minutes(normal)
+    assert duration == pytest.approx(2.0)
+    assert missing is False
+
+    inverted = {
+        "name": "Merge train: cleanup",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-20T10:05:00Z",
+        "completed_at": "2026-12-20T10:02:00Z",
+    }
+    duration, missing = report_mod._job_duration_minutes(inverted)
+    assert duration == 0.0
+    assert missing is True
+
+
+def test_job_duration_handles_skipped_and_unstarted_jobs() -> None:
+    skipped = {
+        "name": "Validation: skipped",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-12-20T10:05:00Z",
+        "completed_at": "2026-12-20T10:02:00Z",
+    }
+    duration, missing = report_mod._job_duration_minutes(skipped)
+    assert duration == 0.0
+    assert missing is False
+
+    unstarted = {
+        "name": "Merge train: merge",
+        "status": "queued",
+        "conclusion": None,
+        "started_at": None,
+        "completed_at": None,
+    }
+    duration, missing = report_mod._job_duration_minutes(unstarted)
+    assert duration == 0.0
+    assert missing is True
+
+
+def test_job_duration_still_rejects_malformed_timestamps() -> None:
+    malformed = {
+        "name": "Merge train: build",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "not-a-timestamp",
+        "completed_at": "2026-12-20T10:02:00Z",
+    }
+    with pytest.raises(report_mod.ReportError):
+        report_mod._job_duration_minutes(malformed)
+
+
+def test_collect_queue_records_counts_inverted_job_timing_as_missing(capsys: pytest.CaptureFixture[str]) -> None:
+    def fake_runner(args: Sequence[str]) -> str:
+        url = args[1]
+        if "/actions/workflows/merge-queue.yml/runs" in url:
+            return json.dumps(
+                {
+                    "workflow_runs": [
+                        {
+                            "id": 601,
+                            "run_attempt": 1,
+                            "created_at": "2026-12-20T10:00:00Z",
+                            "conclusion": "success",
+                        }
+                    ]
+                }
+            )
+        if "/actions/runs/601/attempts/1/jobs" in url:
+            return json.dumps(
+                {
+                    "jobs": [
+                        {
+                            "name": "Merge train: cleanup",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": "2026-12-20T10:05:00Z",
+                            "completed_at": "2026-12-20T10:02:00Z",
+                        }
+                    ]
+                }
+            )
+        if "/pulls?" in url:
+            return json.dumps([])
+        raise AssertionError(f"unexpected URL {url}")
+
+    records = report_mod.collect_queue_records("farnalabs/farna-control", days=2, now=NOW, runner=fake_runner)
+    assert records["runs"][0]["runner_minutes"] == 0.0
+    assert "missing_timing_jobs=1" in capsys.readouterr().err
+
+
 def test_shipped_config_is_valid_and_matches_budget_shape() -> None:
     config = ledger.load_config(CONFIG_PATH)
     assert config["window_hours"] == 48.0
-    assert config["max_runner_minutes"] == 2805.0
+    assert config["max_runner_minutes"] == 3750.0
+    assert config["warn_runner_minutes"] == 3000.0
     assert config["max_cost_usd"] == 30.0
+    assert config["warn_cost_usd"] == 24.0
     assert config["runner_usd_per_minute"] == pytest.approx(0.008)
+    assert config["max_runner_minutes"] * config["runner_usd_per_minute"] == pytest.approx(config["max_cost_usd"])
+    assert config["warn_runner_minutes"] * config["runner_usd_per_minute"] == pytest.approx(config["warn_cost_usd"])
     assert config["worst_case"]["validation"]["runner_minutes"] == 535.0
+
+
+def test_shipped_config_allows_warning_only_projection_and_refuses_over_max() -> None:
+    config = ledger.load_config(CONFIG_PATH)
+    state = ledger.initial_ledger()
+    result = ledger.reserve_cost(
+        state,
+        "cost-warning-projection",
+        ledger.KIND_VALIDATION,
+        {"runner_minutes": 3260.0, "sandbox_usd": 0.0, "model_usd": 0.0},
+        now=NOW,
+        config=config,
+    )
+    assert result["verdict"] == ledger.VERDICT_WARN
+    assert result["changed"] is True
+    assert result["projected"]["runner_minutes"] == pytest.approx(3260.0)
+    assert result["projected"]["cost_usd"] == pytest.approx(26.08)
+    assert any("reached warn" in reason for reason in result["reasons"])
+
+    over_runner = ledger.initial_ledger()
+    with pytest.raises(ledger.LedgerBudgetError):
+        ledger.reserve_cost(
+            over_runner,
+            "cost-over-runner-max",
+            ledger.KIND_VALIDATION,
+            {"runner_minutes": 3751.0, "sandbox_usd": 0.0, "model_usd": 0.0},
+            now=NOW,
+            config=config,
+        )
+    assert not over_runner["reservations"]
+
+    over_dollar = ledger.initial_ledger()
+    with pytest.raises(ledger.LedgerBudgetError):
+        ledger.reserve_cost(
+            over_dollar,
+            "cost-over-dollar-max",
+            ledger.KIND_VALIDATION,
+            {"runner_minutes": 3000.0, "sandbox_usd": 6.01, "model_usd": 0.0},
+            now=NOW,
+            config=config,
+        )
+    assert not over_dollar["reservations"]

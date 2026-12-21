@@ -5,7 +5,7 @@ ADR 074 keeps the locked ``merge-queue`` workflow as the sole merger and makes
 the validated batch the single unit that lands. This module owns the promotion
 decision and the one merge call:
 
-* **Authority transfer.** Before authorisation, every reserved source PR is
+* **Authority transfer.** Before authorisation, every included source PR is
   re-checked (open, base ``main``, head unchanged at its pinned reviewed commit,
   approved by the repository's trusted approvers, release freeze open). Passing
   that check records an explicit authority transfer in the durable batch state
@@ -75,13 +75,17 @@ PASSING_CHECK_STATES = frozenset({"success"})
 
 MERGE_ATTEMPTS = 5
 MERGE_RETRY_SLEEP_SECONDS = 5
-MERGEABILITY_POLL_ATTEMPTS = 6
+# GitHub briefly reports UNKNOWN or MERGEABLE/BLOCKED after validation,
+# approval and the merge-gate status post while it recomputes mergeability.
+# Re-read that transient state for a bounded window, never indefinitely.
+MERGEABILITY_POLL_ATTEMPTS = 8
 MERGEABILITY_POLL_SLEEP_SECONDS = 5
+MERGEABILITY_POLL_MAX_SECONDS = 40.0
 PROVE_CHECK_WAIT_ATTEMPTS = 30
 PROVE_CHECK_WAIT_SLEEP_SECONDS = 10
 CHECK_PENDING_STATES = frozenset({"", "pending", "queued", "in_progress", "waiting", "requested", "expected"})
 ACCEPTABLE_MERGE_STATES = frozenset({"CLEAN", "HAS_HOOKS", "UNSTABLE"})
-CONFLICTING_MERGE_STATES = frozenset({"DIRTY", "BEHIND"})
+CONFLICTING_MERGE_STATES = frozenset({"DIRTY"})
 TRANSIENT_MERGE_REFUSAL_RE = re.compile(r"base branch policy prohibits the merge|not mergeable", re.IGNORECASE)
 SOURCE_NUMBER_FIELD = "source.number"
 BATCH_HEAD_FIELD = "batch.batch_head"
@@ -208,6 +212,10 @@ def _sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
+def _monotonic() -> float:
+    return time.monotonic()
+
+
 def _write_github_output(path: str, pairs: Sequence[tuple[str, str]]) -> None:
     if not path:
         return
@@ -332,6 +340,13 @@ def source_eligibility_problems(
     for source in sources:
         if not isinstance(source, Mapping):
             raise BatchPromotionError("batch source entry is malformed")
+    # A source the build excluded (released, outside the composition) is not
+    # part of the validated batch and must stay open/untouched: only the
+    # included sources are re-checked for eligibility.
+    included = batch_state.included_sources(batch)
+    if not included:
+        problems.append("batch has no included source PRs to re-check (fail closed)")
+    for source in included:
         number = _validate_pr_number(source.get("number"), SOURCE_NUMBER_FIELD)
         pinned = _validate_sha(source.get("head_sha"), f"source #{number}.head_sha")
         problems.extend(_source_observation_problems(number, pinned, observed_sources.get(number)))
@@ -490,6 +505,11 @@ def _mergeability_acceptable(observation: Mapping[str, str]) -> bool:
 
 def _mergeability_conflicting(observation: Mapping[str, str]) -> bool:
     return observation.get("mergeable") == "CONFLICTING" or observation.get("merge_state_status") in CONFLICTING_MERGE_STATES
+
+
+def _mergeability_transient(observation: Mapping[str, str]) -> bool:
+    """Transient mergeability worth re-reading: UNKNOWN, or MERGEABLE with a non-acceptable state (BLOCKED/UNKNOWN/...)."""
+    return not _mergeability_acceptable(observation) and not _mergeability_conflicting(observation)
 
 
 def _parse_transfer_window(authority_transfer: Mapping[str, Any], observed_at: str) -> tuple[datetime, list[Any]]:
@@ -1005,12 +1025,17 @@ def _verify_batch_pr(
 
 def _observe_mergeability(repo: str, number: int) -> dict[str, str]:
     last: dict[str, str] = {"mergeable": "UNKNOWN", "merge_state_status": "UNKNOWN"}
+    started = _monotonic()
     for attempt in range(1, MERGEABILITY_POLL_ATTEMPTS + 1):
         last = get_mergeability(repo, number)
-        if _mergeability_acceptable(last) or _mergeability_conflicting(last):
+        if not _mergeability_transient(last):
             return last
-        if attempt < MERGEABILITY_POLL_ATTEMPTS:
-            _sleep(MERGEABILITY_POLL_SLEEP_SECONDS)
+        if attempt >= MERGEABILITY_POLL_ATTEMPTS:
+            break
+        remaining = MERGEABILITY_POLL_MAX_SECONDS - (_monotonic() - started)
+        if remaining < MERGEABILITY_POLL_SLEEP_SECONDS:
+            break
+        _sleep(MERGEABILITY_POLL_SLEEP_SECONDS)
     return last
 
 
@@ -1205,7 +1230,7 @@ def _record_late_events(
 
 def _observe_batch_sources(batch: Mapping[str, Any], repo: str) -> dict[int, dict[str, Any]]:
     observed_sources: dict[int, dict[str, Any]] = {}
-    for source in batch["sources"]:
+    for source in batch_state.included_sources(batch):
         number = _validate_pr_number(source["number"], SOURCE_NUMBER_FIELD)
         observed_sources[number] = observe_source_pr(repo, number)
     return observed_sources
@@ -1430,11 +1455,14 @@ def promote_batch(
     batch = manifest["batches"].get(batch_id)
     if batch is None:
         raise PromotionBlockedError(f"unknown batch {batch_id!r}: refusing promotion")
-    source_numbers = [int(source["number"]) for source in batch["sources"]]
     if batch["status"] == batch_state.BATCH_LANDED:
-        return _landed_batch_result(batch_id, batch, source_numbers, state_ref)
+        landed_numbers = [int(source["number"]) for source in batch["sources"] if source["state"] == batch_state.SOURCE_LANDED]
+        return _landed_batch_result(batch_id, batch, landed_numbers, state_ref)
     if batch["status"] != batch_state.BATCH_ACTIVE:
         raise PromotionBlockedError(f"batch {batch_id!r} is in status {batch['status']!r}; refusing promotion")
+    included_numbers = batch_state.included_source_numbers(batch)
+    if not included_numbers:
+        raise PromotionBlockedError(f"batch {batch_id!r} has no included sources to promote")
     batch_head = _promotable_batch_head(batch_id, batch)
     transfer = _transfer_for_head(batch_id, batch, batch_head)
 
@@ -1517,7 +1545,7 @@ def promote_batch(
         "batch_id": batch_id,
         "batch_head": batch_head,
         "batch_pr_number": batch_pr,
-        "merged_source_numbers": source_numbers,
+        "merged_source_numbers": included_numbers,
         "landing_commit": landing_commit,
         "approver": decision["approver"],
         "late_events": late_events,

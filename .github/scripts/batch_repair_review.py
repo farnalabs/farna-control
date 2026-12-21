@@ -233,7 +233,7 @@ def _source_and_diff_problems(
     combined_diff_sha256: object,
 ) -> list[str]:
     problems: list[str] = []
-    batch_numbers = sorted(int(source["number"]) for source in batch.get("sources", []))
+    batch_numbers = sorted(batch_state.included_source_numbers(batch))
     if source_prs is None or sorted(source_prs) != batch_numbers:
         problems.append(f"reviewer decision must judge the original PR requirements {batch_numbers}, got {source_prs!r}")
     if not isinstance(diff_raw, str) or not FP_RE.fullmatch(diff_raw):
@@ -850,7 +850,7 @@ def record_repair_review(
     composition = _fingerprint(proof.get("composition_fingerprint"), "composition_fingerprint")
     candidate = _sha(proof.get("candidate_sha"), "candidate_sha")
     base_sha = _sha(batch.get("base_sha"), "base_sha")
-    source_numbers = [int(source["number"]) for source in batch["sources"]]
+    source_numbers = batch_state.included_source_numbers(batch)
     actual_diff = combined_diff_digest(repo_root, base_sha=base_sha, head_sha=batch_head)
     reviewed_diff = reviewed_combined_diff_sha256 or actual_diff
     if reviewed_combined_diff_sha256 and reviewed_combined_diff_sha256 != actual_diff:
@@ -1077,7 +1077,7 @@ def landing_gate(
     batch_author = ""
     combined_diff: str | None = None
     if repo:
-        source_authors = source_pr_authors(repo, [int(source["number"]) for source in batch["sources"]])
+        source_authors = source_pr_authors(repo, batch_state.included_source_numbers(batch))
         repair_authors = repair_commit_authors(repo, batch.get("repair_commit"))
         batch_pr = batch_artifact_pr_number(manifest, batch_id)
         if batch_pr is not None:

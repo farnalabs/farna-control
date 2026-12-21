@@ -23,6 +23,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -188,6 +189,11 @@ def test_ledger_and_report_modules_are_stdlib_only_with_no_paid_egress() -> None
 
 
 def test_merge_cost_ledger_config_declares_budget_and_worst_case_profiles() -> None:
+    """Runner-minute caps mirror the dollar caps; strictest verdict wins.
+
+    Precedence is unknown > block > warn > ok. A projection between the warn and
+    max thresholds reserves with a warning; exceeding either max refuses.
+    """
     raw = json.loads(CONFIG.read_text(encoding="utf-8"))
     assert raw["schema_version"] == 1
     assert raw["window_hours"] > 0
@@ -197,6 +203,9 @@ def test_merge_cost_ledger_config_declares_budget_and_worst_case_profiles() -> N
     assert raw["warn_cost_usd"] <= raw["max_cost_usd"]
     assert raw["runner_usd_per_minute"] > 0
     assert raw["orphan_after_minutes"] > 0
+    rate = raw["runner_usd_per_minute"]
+    assert raw["max_runner_minutes"] * rate == pytest.approx(raw["max_cost_usd"])
+    assert raw["warn_runner_minutes"] * rate == pytest.approx(raw["warn_cost_usd"])
     assert sorted(raw["worst_case"]) == ["diagnostic", "repair", "validation"]
     for profile in raw["worst_case"].values():
         total = profile["runner_minutes"] + profile["sandbox_usd"] + profile["model_usd"]

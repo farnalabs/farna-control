@@ -88,6 +88,19 @@ async def get_model_backend(session: AsyncSession, model_backend_id: uuid.UUID) 
     return result.scalar_one_or_none()
 
 
+async def get_model_backend_by_name_for_update(session: AsyncSession, *, org_id: uuid.UUID, name: str) -> ModelBackend | None:
+    """Lock and return the organisation's model backend with *name*, if present."""
+    result = await session.execute(
+        select(ModelBackend)
+        .where(
+            ModelBackend.organisation_id == org_id,
+            ModelBackend.name == name,
+        )
+        .with_for_update()
+    )
+    return result.scalar_one_or_none()
+
+
 async def list_model_backends(
     session: AsyncSession,
     *,

@@ -56,9 +56,14 @@ from admission while it is reserved by an active/uncertain batch, when its
 exact commit revision already landed (a newer head on the same source branch is
 new work and must pass fresh eligibility and review), or when it is a
 batch-artefact PR (carrying the batch-artefact branch prefix or label). Landed
-revisions are never re-admitted. Reservations are released only by a confirmed
-abort, or for the sources a partially landed batch excluded (recorded
-released, while the merged sources stay landed), never by an unknown state.
+revisions are never re-admitted. Revisions are reserved only while they remain part of a batch composition; a
+build can exclude an admitted source (a migration-head collision, or a PR with
+no changes to merge), which records that source explicitly ``released`` and
+drops its squash commit. Released sources keep no reservation and stay outside
+the batch's composition, landing and delivery. Other reservations are released
+only by a confirmed abort, or for the sources a partially landed batch excluded
+(recorded released, while the merged sources stay landed), never by an unknown
+state.
 
 Crash recovery
 ==============
@@ -551,9 +556,9 @@ def _validate_authority_transfer(
                 "head_sha": _require_sha(source["head_sha"], f"{item_field}.head_sha"),
             }
         )
-    expected = [{"number": source["number"], "head_sha": source["head_sha"]} for source in batch_sources]
+    expected = [{"number": source["number"], "head_sha": source["head_sha"]} for source in _included_sources_from(batch_sources)]
     if snapshots != expected:
-        raise ManifestInvalidError(f"{field}.sources must match the reserved batch source revisions in order")
+        raise ManifestInvalidError(f"{field}.sources must match the included batch source revisions in order")
     return {"batch_head": transfer_head, "transferred_at": transfer["transferred_at"], "sources": snapshots}
 
 
@@ -667,9 +672,10 @@ def _validate_delivery(
     _require_exact_keys(delivery, DELIVERY_KEYS, field)
     if status not in DELIVERY_BATCH_STATUSES or landing_commit is None:
         raise ManifestInvalidError(f"{field} is only valid on a landed or partially landed batch with a landing_commit")
-    # A partial landing records only the sources that actually landed; the
-    # released sources were not delivered and must never appear in the manifest.
-    expected_sources = list(sources) if status == BATCH_LANDED else [source for source in sources if source.get("state") == SOURCE_LANDED]
+    # A delivery manifest records ONLY the sources that actually landed. A
+    # build-excluded source (released) and any released source of a partial
+    # landing were not delivered and must never appear in the manifest.
+    expected_sources = [source for source in sources if source.get("state") == SOURCE_LANDED]
     if not expected_sources:
         raise ManifestInvalidError(f"{field} cannot record delivery for a batch with no landed sources")
     batch_pr_number = _validate_pr_number(delivery["batch_pr_number"], f"{field}.batch_pr_number")
@@ -742,11 +748,36 @@ def _validate_validation_attempts(batch: Mapping[str, object], field: str) -> li
     return attempts
 
 
+def _included_source(source: Mapping[str, Any]) -> bool:
+    """True when a source belongs to the batch composition.
+
+    A source excluded by the build (released before any squash commit was
+    recorded) is outside the composition. A source released by a partial
+    landing keeps its recorded squash commit and remains part of the original
+    composition for historical evidence (authority transfer, reviewer decision).
+    """
+    return source["state"] != SOURCE_RELEASED or source.get("squash_commit") is not None
+
+
+def included_sources(batch: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Sources composing the batch (build-excluded released sources omitted)."""
+    return [dict(source) for source in batch["sources"] if _included_source(source)]
+
+
+def included_source_numbers(batch: Mapping[str, Any]) -> list[int]:
+    """Ordered PR numbers of the sources composing the batch."""
+    return [int(source["number"]) for source in batch["sources"] if _included_source(source)]
+
+
+def _included_sources_from(sources: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [source for source in sources if _included_source(source)]
+
+
 def _require_landed_batch(field: str, source_states: set[str], landing_commit: str | None) -> None:
     if landing_commit is None:
         raise ManifestInvalidError(f"{field}: a landed batch must record landing_commit")
-    if source_states != {SOURCE_LANDED}:
-        raise ManifestInvalidError(f"{field}: a landed batch must have every source in state 'landed'")
+    if SOURCE_LANDED not in source_states or not source_states <= {SOURCE_LANDED, SOURCE_RELEASED}:
+        raise ManifestInvalidError(f"{field}: a landed batch must hold at least one landed source and only landed or released sources")
 
 
 def _require_partially_landed_batch(field: str, source_states: set[str], landing_commit: str | None) -> None:
@@ -772,8 +803,10 @@ def _require_unresolved_batch(
 ) -> None:
     if landing_commit is not None:
         raise ManifestInvalidError(f"{field}: an unresolved batch must not carry a landing_commit")
-    if not source_states <= SOURCE_UNRESOLVED_STATES:
-        raise ManifestInvalidError(f"{field}: an unresolved batch cannot hold landed/released sources")
+    if not source_states <= (SOURCE_UNRESOLVED_STATES | {SOURCE_RELEASED}):
+        raise ManifestInvalidError(f"{field}: an unresolved batch cannot hold landed sources or unknown states")
+    if not source_states & SOURCE_UNRESOLVED_STATES:
+        raise ManifestInvalidError(f"{field}: an unresolved batch must retain at least one unresolved included source")
 
 
 def _validate_batch_status(
@@ -795,8 +828,8 @@ def _validate_batch_status(
             raise ManifestInvalidError(f"{field}: a partitioned batch must hold both parked and released source states")
     elif status == BATCH_PARKED:
         _require_unresolved_batch(field, source_states, landing_commit)
-        if source_states != {SOURCE_PARKED}:
-            raise ManifestInvalidError(f"{field}: a parked batch must have every source parked")
+        if SOURCE_PARKED not in source_states or not source_states <= {SOURCE_PARKED, SOURCE_RELEASED}:
+            raise ManifestInvalidError(f"{field}: a parked batch must hold at least one parked source and only parked or build-excluded released sources")
     else:
         _require_unresolved_batch(field, source_states, landing_commit)
         if status == BATCH_ACTIVE and SOURCE_PARKED in source_states:
@@ -1017,12 +1050,13 @@ def _validate_isolation_member_outcomes(
 ) -> dict[str, str]:
     outcomes = _require_dict(outcomes_raw, f"{field}.member_outcomes")
     expected_keys = {str(source["number"]) for source in sources}
-    if set(outcomes.keys()) != expected_keys:
-        raise ManifestInvalidError(f"{field}.member_outcomes must cover exactly the batch source PRs {sorted(int(key) for key in expected_keys)}")
+    unknown = sorted(set(outcomes.keys()) - expected_keys)
+    if unknown:
+        raise ManifestInvalidError(f"{field}.member_outcomes names unknown source PR(s) {unknown}; expected a subset of {sorted(int(key) for key in expected_keys)}")
     member_outcomes: dict[str, str] = {}
     for key, raw_outcome in outcomes.items():
-        if not isinstance(key, str) or not key.isdigit():
-            raise ManifestInvalidError(f"{field}.member_outcomes key {key!r} is not a PR number string")
+        if not isinstance(key, str) or not key.isdigit() or str(int(key)) != key:
+            raise ManifestInvalidError(f"{field}.member_outcomes key {key!r} is not a canonical PR number string")
         if not isinstance(raw_outcome, str) or raw_outcome not in ISOLATION_MEMBER_OUTCOMES:
             raise ManifestInvalidError(f"{field}.member_outcomes[{key!r}] is not a recognised member outcome: {raw_outcome!r}")
         member_outcomes[key] = raw_outcome
@@ -1051,8 +1085,8 @@ def _validate_parked_isolation(
     parked_members = [key for key, outcome in member_outcomes.items() if outcome in ISOLATION_PARKED_OUTCOMES]
     if healthy_members or not parked_members:
         raise ManifestInvalidError(f"{field}: a parked batch cannot release healthy members")
-    if source_states != {SOURCE_PARKED}:
-        raise ManifestInvalidError(f"{field}: a parked batch must have every source parked")
+    if SOURCE_PARKED not in source_states or not source_states <= {SOURCE_PARKED, SOURCE_RELEASED}:
+        raise ManifestInvalidError(f"{field}: a parked batch must hold at least one parked source and only parked or build-excluded released sources")
 
 
 def _validate_isolation_status(
@@ -1079,7 +1113,13 @@ def _validate_isolation_source_states(
     if batch_head is None:
         return
     for source in sources:
-        outcome = member_outcomes[str(source["number"])]
+        key = str(source["number"])
+        if key not in member_outcomes:
+            if source["state"] != SOURCE_RELEASED:
+                raise ManifestInvalidError(f"{field}.member_outcomes is missing a recorded outcome for unresolved source PR #{source['number']}")
+            # A build-excluded released source is outside the isolation composition.
+            continue
+        outcome = member_outcomes[key]
         expected_state = SOURCE_RELEASED if outcome == "healthy" else SOURCE_PARKED
         if status in {BATCH_PARTITIONED, BATCH_PARKED} and source["state"] != expected_state:
             raise ManifestInvalidError(f"{field}.member_outcomes[{source['number']}] conflicts with source state {source['state']!r}")
@@ -1136,6 +1176,10 @@ def _validate_batch_core_fields(
         raise ManifestInvalidError(f"{field}.status is not a recognised batch status: {status!r}")
     base_sha = _require_sha(batch["base_sha"], f"{field}.base_sha")
     sources = _validate_batch_sources(batch, field)
+    if status in {BATCH_ACTIVE, BATCH_UNCERTAIN, BATCH_PARKED, BATCH_LANDED}:
+        for index, source in enumerate(sources):
+            if source["state"] == SOURCE_RELEASED and source["squash_commit"] is not None:
+                raise ManifestInvalidError(f"{field}.sources[{index}]: a released source in status {status!r} must not carry a squash_commit")
     numbers = [source["number"] for source in sources]
     batch_head = _optional_sha(batch["batch_head"], f"{field}.batch_head")
     attempts = _validate_validation_attempts(batch, field)
@@ -1334,13 +1378,14 @@ def _validate_batch(batch_id_key: str, input_value: object) -> dict[str, Any]:
         batch_head=core["batch_head"],
         repair_commit=core["repair_commit"],
     )
+    included_numbers = [int(source["number"]) for source in _included_sources_from(core["sources"])]
     reviewer_decision = _validate_batch_reviewer_decision(
         batch,
         field,
         batch_head=core["batch_head"],
         repair_commit=core["repair_commit"],
         repair_proof=repair_proof,
-        numbers=core["numbers"],
+        numbers=included_numbers,
     )
     repair_validation = _validate_batch_repair_validation(
         batch,
@@ -1434,7 +1479,7 @@ def _check_source_entry(
         if head_sha in seen_heads:
             raise ManifestInvalidError(f"source revision {head_sha} appears in both batch {seen_heads[head_sha]!r} and {batch_id!r}")
         seen_heads[head_sha] = batch_id
-    if _holds_source_reservation(batch):
+    if _holds_source_reservation(batch) and source["state"] != SOURCE_RELEASED:
         owner = unresolved_owner.get(source["number"])
         if owner is not None:
             raise ManifestInvalidError(f"PR #{source['number']} is reserved by two unresolved batches ({owner!r}, {batch_id!r})")
@@ -1846,6 +1891,8 @@ def _index_unresolved_sources(batches: Mapping[str, Any]) -> tuple[dict[int, str
     for other_id, other in batches.items():
         if _holds_source_reservation(other):
             for source in other["sources"]:
+                if source["state"] == SOURCE_RELEASED:
+                    continue
                 unresolved_numbers[source["number"]] = other_id
                 unresolved_revisions[source["head_sha"]] = other_id
     return unresolved_numbers, unresolved_revisions
@@ -1962,6 +2009,8 @@ def _record_squash_commits_impl(working: dict[str, Any], batch_id: str, commits:
         sha = _require_sha(raw_sha, f"squash_commits[{number}]")
         if number not in by_number:
             raise BatchStateError(f"PR #{number} is not a source of batch {batch_id!r}")
+        if by_number[number]["state"] == SOURCE_RELEASED:
+            raise BatchStateError(f"PR #{number} is released (excluded from batch {batch_id!r}); refusing to record a squash commit")
         existing = by_number[number]["squash_commit"]
         if existing is not None and existing != sha:
             raise BatchStateError(f"PR #{number} already has a recorded squash commit {existing}; refusing to rewrite it")
@@ -1977,6 +2026,104 @@ def _record_squash_commits_impl(working: dict[str, Any], batch_id: str, commits:
 def record_squash_commits(state: dict[str, Any], batch_id: str, commits: Mapping[int, str]) -> dict[str, Any]:
     """Record each source PR's squash commit on the batch branch (idempotent)."""
     return _apply_transition(state, lambda working: _record_squash_commits_impl(working, batch_id, commits))
+
+
+def _normalise_build_merged_prs(merged_prs: object, batch_id: str, source_numbers: set[int]) -> list[int]:
+    if not isinstance(merged_prs, Sequence) or isinstance(merged_prs, (str, bytes)):
+        raise ManifestInvalidError("merged_prs must be a list of PR numbers")
+    validated: list[int] = []
+    for index, item in enumerate(merged_prs):
+        if not _is_int(item):
+            raise ManifestInvalidError(f"merged_prs[{index}] must be an integer PR number")
+        number = _validate_pr_number(item, f"merged_prs[{index}]")
+        validated.append(number)
+    if not validated:
+        raise ManifestInvalidError("merged_prs must name at least one included source PR")
+    if len(set(validated)) != len(validated):
+        raise ManifestInvalidError("merged_prs contains duplicate PR numbers")
+    unknown = sorted(set(validated) - source_numbers)
+    if unknown:
+        raise ManifestInvalidError(f"merged_prs names PR(s) {unknown} that are not reserved sources of batch {batch_id!r}")
+    return validated
+
+
+def _record_build_sources_impl(
+    working: dict[str, Any],
+    batch_id: str,
+    merged_prs: Sequence[int],
+    squash_commits: Mapping[int, str],
+) -> dict[str, Any]:
+    batch = _get_batch(working, batch_id)
+    if batch["status"] != BATCH_ACTIVE:
+        raise BatchStateError(f"cannot record squash commits for batch {batch_id!r} in status {batch['status']!r}")
+    if batch.get("authority_transfer") is not None:
+        raise BatchStateError(f"cannot record build composition for batch {batch_id!r}: authority has already transferred")
+    by_number = {int(source["number"]): source for source in batch["sources"]}
+    merged = _normalise_build_merged_prs(merged_prs, batch_id, set(by_number))
+    merged_numbers = set(merged)
+    if not isinstance(squash_commits, Mapping) or not squash_commits:
+        raise ManifestInvalidError("squash_commits must map every included source PR to its squash commit")
+    validated: dict[int, str] = {}
+    for raw_number, raw_sha in squash_commits.items():
+        if not _is_int(raw_number):
+            raise ManifestInvalidError("squash commit map keys must be integer PR numbers")
+        number = int(raw_number)
+        if number not in by_number:
+            raise ManifestInvalidError(f"squash commit names unknown PR #{number} for batch {batch_id!r}")
+        if number not in merged_numbers:
+            raise ManifestInvalidError(f"squash commit names PR #{number}, which is not an included (merged) source of batch {batch_id!r}")
+        validated[number] = _require_sha(raw_sha, f"squash_commits[{number}]")
+    missing_commits = sorted(merged_numbers - set(validated))
+    if missing_commits:
+        raise ManifestInvalidError(f"squash_commits is missing the squash commit for included source PR(s) {missing_commits}")
+    for number in merged:
+        if by_number[number]["state"] == SOURCE_RELEASED:
+            raise BatchStateError(f"PR #{number} was released (excluded) in batch {batch_id!r}; refusing to re-include it")
+    changed = False
+    excluded: list[int] = []
+    for source in batch["sources"]:
+        number = int(source["number"])
+        if number in merged_numbers:
+            sha = validated[number]
+            existing = source["squash_commit"]
+            if existing is not None and existing != sha:
+                raise BatchStateError(f"PR #{number} already has a recorded squash commit {existing}; refusing to rewrite it")
+            if existing is None:
+                source["squash_commit"] = sha
+                changed = True
+            continue
+        excluded.append(number)
+        if source["state"] != SOURCE_RELEASED:
+            source["state"] = SOURCE_RELEASED
+            changed = True
+        if source["squash_commit"] is not None:
+            source["squash_commit"] = None
+            changed = True
+    return {
+        "changed": changed,
+        "batch_id": batch_id,
+        "recorded": len(merged),
+        "excluded": sorted(excluded),
+    }
+
+
+def record_build_sources(
+    state: dict[str, Any],
+    batch_id: str,
+    *,
+    merged_prs: Sequence[int],
+    squash_commits: Mapping[int, str],
+) -> dict[str, Any]:
+    """Record a build composition: squash commits for merged sources, RELEASED for excluded.
+
+    ``merged_prs`` must name a non-empty subset of the batch's reserved source
+    PRs with no duplicates. Every source not named there (excluded by the build
+    for a migration collision or no_changes) is recorded explicitly RELEASED
+    with any squash commit cleared. Exactly one squash commit must be recorded
+    for each merged (included) source; the batch's exactly-one-commit-per-
+    included-source guarantee is preserved.
+    """
+    return _apply_transition(state, lambda working: _record_build_sources_impl(working, batch_id, merged_prs, squash_commits))
 
 
 def _recorded_attempt_matches(
@@ -2195,9 +2342,9 @@ def _validate_reviewer_decision_against_batch(batch: Mapping[str, Any], validate
             raise BatchStateError("stale reviewer decision: composition_fingerprint does not match the repair proof")
         if validated["reviewer"].lower() == proof["published_by"].lower():
             raise BatchStateError("self-approval refused: reviewer must be independent of the publication identity")
-    source_numbers = [int(source["number"]) for source in batch["sources"]]
+    source_numbers = [int(source["number"]) for source in _included_sources_from(batch["sources"])]
     if sorted(validated["source_prs"]) != sorted(source_numbers):
-        raise BatchStateError("reviewer decision must cover every original source PR requirement")
+        raise BatchStateError("reviewer decision must cover every original source PR requirement (included sources only)")
 
 
 def _store_reviewer_decision(
@@ -2434,7 +2581,9 @@ def _record_authority_transfer_impl(working: dict[str, Any], batch_id: str, batc
     if recorded_head != batch_head:
         raise BatchStateError(f"authority transfer head {batch_head} does not match the recorded combined batch head {recorded_head}")
     _parse_iso_timestamp(transferred_at, "transferred_at")
-    snapshots = [{"number": source["number"], "head_sha": source["head_sha"]} for source in batch["sources"]]
+    snapshots = [{"number": source["number"], "head_sha": source["head_sha"]} for source in _included_sources_from(batch["sources"])]
+    if not snapshots:
+        raise BatchStateError(f"batch {batch_id!r} has no included sources to transfer authority over")
     existing = batch.get("authority_transfer")
     if existing is not None:
         if existing["batch_head"] == batch_head and existing["sources"] == snapshots:
@@ -2512,6 +2661,8 @@ def _record_landing_impl(working: dict[str, Any], batch_id: str, landing_commit:
     batch["landing_commit"] = landing_commit
     batch["reason"] = ""
     for source in batch["sources"]:
+        if source["state"] == SOURCE_RELEASED:
+            continue
         source["state"] = SOURCE_LANDED
     return {"changed": True, "batch_id": batch_id, "landing_commit": landing_commit, "status": BATCH_LANDED}
 
@@ -2540,13 +2691,19 @@ def _record_partial_landing_impl(
 ) -> dict[str, Any]:
     batch = _get_batch(working, batch_id)
     landing_commit = _require_sha(landing_commit, "landing_commit")
-    batch_numbers = {int(source["number"]) for source in batch["sources"]}
-    unknown = sorted(merged_prs - batch_numbers)
+    all_numbers = {int(source["number"]) for source in batch["sources"]}
+    included_numbers = {int(source["number"]) for source in _included_sources_from(batch["sources"])}
+    unknown = sorted(merged_prs - all_numbers)
     if unknown:
         raise BatchStateError(f"merged PR(s) {unknown} are not sources of batch {batch_id!r}")
     if not merged_prs:
         raise BatchStateError("a partial landing requires at least one merged source PR")
-    missing = batch_numbers - merged_prs
+    excluded_merged = sorted(merged_prs - included_numbers)
+    if excluded_merged:
+        raise BatchStateError(f"merged PR(s) {excluded_merged} are released/excluded from batch {batch_id!r}; they cannot be recorded as landed")
+    # Missing is computed only over the batch's included/non-released sources;
+    # a source already released because the build excluded it is not missing.
+    missing = included_numbers - merged_prs
     if not missing:
         return _record_landing_impl(working, batch_id, landing_commit, approver)
     if batch["status"] == BATCH_PARTIALLY_LANDED:
@@ -2591,8 +2748,12 @@ def record_partial_landing(
     merged_prs: Iterable[int],
     approver: str | None = None,
 ) -> dict[str, Any]:
-    """Record a partial landing: merged sources stay landed, unmerged sources release."""
-    merged = {_validate_pr_number(number, "merged_prs") for number in merged_prs}
+    """Record a partial landing: merged sources stay landed, unmerged included sources release."""
+    raw_numbers = list(merged_prs)
+    validated = [_validate_pr_number(number, "merged_prs") for number in raw_numbers]
+    if len(set(validated)) != len(validated):
+        raise ManifestInvalidError("merged_prs contains duplicate PR numbers")
+    merged = set(validated)
     return _apply_transition(state, lambda working: _record_partial_landing_impl(working, batch_id, landing_commit, merged, approver))
 
 
@@ -2606,6 +2767,8 @@ def _mark_parked_impl(working: dict[str, Any], batch_id: str, reason: str) -> di
     batch["status"] = BATCH_PARKED
     batch["reason"] = reason
     for source in batch["sources"]:
+        if source["state"] == SOURCE_RELEASED:
+            continue
         source["state"] = SOURCE_PARKED
     return {"changed": True, "batch_id": batch_id, "status": BATCH_PARKED, "reason": reason}
 
@@ -2694,11 +2857,17 @@ def _prepare_new_isolation(
     if batch["batch_head"] is None:
         raise BatchStateError(f"cannot isolate batch {batch_id!r}: no recorded combined batch head")
     normalised, outcomes = _normalised_isolation_outcomes(isolation)
-    expected_numbers = {source["number"] for source in batch["sources"]}
+    expected_numbers = {source["number"] for source in batch["sources"] if source["state"] != SOURCE_RELEASED}
+    if not expected_numbers:
+        raise BatchStateError(f"cannot isolate batch {batch_id!r}: no unresolved included sources remain")
     _validate_isolation_outcome_keys(outcomes, expected_numbers)
-    # Set the source states that the status validator will require.
+    # Set the source states that the status validator will require. A source
+    # already released by the build (excluded) stays outside the isolation
+    # composition and untouched.
     any_healthy = any(value == "healthy" for value in outcomes.values())
     for source in batch["sources"]:
+        if source["state"] == SOURCE_RELEASED:
+            continue
         outcome = outcomes[str(source["number"])]
         source["state"] = SOURCE_RELEASED if outcome == "healthy" else SOURCE_PARKED
     status = BATCH_PARTITIONED if any_healthy else BATCH_PARKED
@@ -2904,7 +3073,7 @@ def _batch_candidate_commits(batch: Mapping[str, Any]) -> list[str]:
     for value in (batch.get("landing_commit"), batch.get("batch_head")):
         if isinstance(value, str) and value and value not in candidates:
             candidates.append(value)
-    for source in batch.get("sources", []):
+    for source in _included_sources_from(batch.get("sources", [])):
         for field in ("head_sha", "squash_commit"):
             value = source.get(field)
             if isinstance(value, str) and value and value not in candidates:
@@ -2933,7 +3102,7 @@ def _observed_batch_landing(
 
 def _observed_source_landings(batch: Mapping[str, Any], landed_commits: Mapping[str, str]) -> dict[int, str]:
     observed: dict[int, str] = {}
-    for source in batch.get("sources", []):
+    for source in _included_sources_from(batch.get("sources", [])):
         for candidate in _source_candidate_commits(source):
             if candidate in landed_commits:
                 observed[int(source["number"])] = landed_commits[candidate]
@@ -2947,17 +3116,22 @@ def _mark_batch_landed(batch: dict[str, Any], landing_commit: str) -> None:
     batch["landing_commit"] = landing_commit
     batch["reason"] = ""
     for source in batch["sources"]:
+        if source["state"] == SOURCE_RELEASED:
+            continue
         source["state"] = SOURCE_LANDED
 
 
 def _mark_batch_partially_landed(batch: dict[str, Any], landing_commit: str, landed_numbers: set[int]) -> None:
     _require_sha(landing_commit, "landed_commits value")
-    missing = sorted(int(source["number"]) for source in batch["sources"] if int(source["number"]) not in landed_numbers)
+    missing = sorted(int(source["number"]) for source in batch["sources"] if source["state"] != SOURCE_RELEASED and int(source["number"]) not in landed_numbers)
     batch["status"] = BATCH_PARTIALLY_LANDED
     batch["landing_commit"] = landing_commit
     batch["reason"] = f"reconcile: observed partial landing of PR(s) {sorted(landed_numbers)}; released PR(s) {missing}"[:MAX_REASON_LENGTH]
     for source in batch["sources"]:
-        source["state"] = SOURCE_LANDED if int(source["number"]) in landed_numbers else SOURCE_RELEASED
+        number = int(source["number"])
+        if source["state"] == SOURCE_RELEASED:
+            continue
+        source["state"] = SOURCE_LANDED if number in landed_numbers else SOURCE_RELEASED
 
 
 def _classify_batch_for_reconcile(
@@ -2985,9 +3159,10 @@ def _classify_batch_for_reconcile(
         _mark_batch_landed(batch, observed_landing)
         return "landed", True
     if observed_sources:
-        landing_commit = [observed_sources[source["number"]] for source in batch["sources"] if source["number"] in observed_sources][-1]
+        landing_commit = [observed_sources[source["number"]] for source in _included_sources_from(batch["sources"]) if source["number"] in observed_sources][-1]
         landed_numbers = set(observed_sources)
-        if landed_numbers == {int(source["number"]) for source in batch["sources"]}:
+        included_numbers = {int(source["number"]) for source in _included_sources_from(batch["sources"])}
+        if landed_numbers == included_numbers:
             _mark_batch_landed(batch, landing_commit)
             return "landed", True
         _mark_batch_partially_landed(batch, landing_commit, landed_numbers)
@@ -3099,6 +3274,8 @@ def reserved_source_reason(manifest: Mapping[str, Any], *, number: int | None = 
         if not _holds_source_reservation(batch):
             continue
         for source in batch["sources"]:
+            if source["state"] == SOURCE_RELEASED:
+                continue
             if number is not None and source["number"] == number:
                 return f"PR #{number} is reserved by batch {batch_id!r} ({batch['status']})"
             if head_sha is not None and source["head_sha"] == head_sha:
@@ -3619,7 +3796,7 @@ def _observe_squash_landings(
         raise BatchStateError(f"could not resolve batch base_sha {batch['base_sha']!r} for landing observation")
     landed_by_patch = _landed_patch_ids(root, base_sha, main_sha, patch_cache, patch_id_cache)
     observed: dict[str, str] = {}
-    for source in batch["sources"]:
+    for source in _included_sources_from(batch["sources"]):
         squash_commit = source.get("squash_commit")
         if not isinstance(squash_commit, str) or not squash_commit:
             continue
@@ -3715,6 +3892,7 @@ def _parse_merged_prs(raw: str) -> list[int]:
     if not raw.strip():
         return []
     numbers: list[int] = []
+    seen: set[int] = set()
     for token in re.split(r"[\s,]+", raw.strip()):
         if not token:
             continue
@@ -3723,6 +3901,9 @@ def _parse_merged_prs(raw: str) -> list[int]:
         number = int(token)
         if number < 1:
             raise BatchStateError(f"merged PR list contains a non-positive number {token!r}")
+        if number in seen:
+            raise BatchStateError(f"merged PR list contains duplicate PR #{number}")
+        seen.add(number)
         numbers.append(number)
     return numbers
 
@@ -3886,17 +4067,17 @@ def _cmd_record_build(args: argparse.Namespace) -> int:
         manifest = load_manifest(args.state)
         batch = _get_batch(manifest, args.batch_id)
         source_numbers = {int(source["number"]) for source in batch["sources"]}
-        merged_prs: set[int] = set(source_numbers)
-        if train_state is not None:
-            raw_merged = train_state.get("merged_prs")
-            if not isinstance(raw_merged, list) or not all(_is_int(item) for item in raw_merged):
-                raise ManifestInvalidError("train state merged_prs must be a list of PR numbers")
-            merged_prs = {int(item) for item in raw_merged}
+        merged_list = _normalise_build_merged_prs(train_state.get("merged_prs"), args.batch_id, source_numbers) if train_state is not None else [int(source["number"]) for source in batch["sources"]]
         found = _parse_squash_commits_from_log(repo_root, batch["base_sha"], batch_head, source_numbers)
-        missing = sorted((source_numbers & merged_prs) - set(found))
+        merged_set = set(merged_list)
+        missing = sorted(merged_set - set(found))
         if missing:
             raise BatchStateError(f"could not find a squash commit on the train branch for merged PR(s) {missing}")
-        result_squash = record_squash_commits(manifest, args.batch_id, found)
+        # Record squash commits only for the merged (included) sources; a
+        # source excluded by the build (migration collision or no_changes) is
+        # recorded RELEASED with no squash commit.
+        squash_commits = {number: found[number] for number in merged_list if number in found}
+        result_squash = record_build_sources(manifest, args.batch_id, merged_prs=merged_list, squash_commits=squash_commits)
         result_attempt = record_validation_attempt(manifest, args.batch_id, args.attempt_key, outcome=ATTEMPT_STARTED, head_sha=batch_head)
         changed = bool(result_squash.get("changed") or result_attempt.get("changed"))
         new_ref = ref
@@ -3913,7 +4094,7 @@ def _cmd_record_build(args: argparse.Namespace) -> int:
             )
             write_state_ref(args.ref_file, new_ref)
     _write_github_output(args.github_output, [("batch_head", batch_head), ("state_ref", new_ref)])
-    print(f"batch_state: recorded build head={batch_head} squash_commits={result_squash.get('recorded', 0)} changed={changed}")
+    print(f"batch_state: recorded build head={batch_head} squash_commits={result_squash.get('recorded', 0)} excluded={result_squash.get('excluded', [])} changed={changed}")
     return 0
 
 
@@ -3972,6 +4153,7 @@ def _cmd_record_landing(args: argparse.Namespace) -> int:
             merged = set(_parse_merged_prs(args.merged_prs))
             batch = _get_batch(manifest, args.batch_id)
             batch_numbers = {int(source["number"]) for source in batch["sources"]}
+            included_numbers = set(included_source_numbers(batch))
             batch_merged = batch_numbers & merged
             if not batch_merged:
                 result = abort_batch(
@@ -3981,18 +4163,22 @@ def _cmd_record_landing(args: argparse.Namespace) -> int:
                     reason=f"confirmed non-landing: none of {sorted(batch_numbers)} present in merged set {sorted(merged)}",
                 )
                 message = f"batch_state: confirmed non-landing abort of {args.batch_id}"
-            elif batch_merged != batch_numbers:
-                result = record_partial_landing(
-                    manifest,
-                    args.batch_id,
-                    landing_commit=args.landing_commit,
-                    merged_prs=batch_merged,
-                    approver=args.approver,
-                )
-                message = f"batch_state: record partial landing {args.landing_commit} for {args.batch_id}"
             else:
-                result = record_landing(manifest, args.batch_id, landing_commit=args.landing_commit, approver=args.approver)
-                message = f"batch_state: record landing {args.landing_commit} for {args.batch_id}"
+                excluded_merged = sorted(batch_merged - included_numbers)
+                if excluded_merged:
+                    raise BatchStateError(f"merged PR(s) {excluded_merged} are excluded/released sources of batch {args.batch_id!r}; refusing to record them as landed")
+                if batch_merged != included_numbers:
+                    result = record_partial_landing(
+                        manifest,
+                        args.batch_id,
+                        landing_commit=args.landing_commit,
+                        merged_prs=batch_merged,
+                        approver=args.approver,
+                    )
+                    message = f"batch_state: record partial landing {args.landing_commit} for {args.batch_id}"
+                else:
+                    result = record_landing(manifest, args.batch_id, landing_commit=args.landing_commit, approver=args.approver)
+                    message = f"batch_state: record landing {args.landing_commit} for {args.batch_id}"
         else:
             result = record_landing(manifest, args.batch_id, landing_commit=args.landing_commit, approver=args.approver)
             message = f"batch_state: record landing {args.landing_commit} for {args.batch_id}"

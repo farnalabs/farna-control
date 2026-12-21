@@ -21,7 +21,8 @@ Creation is tied to the durable batch reservation
 
 ``ensure`` reads the durable manifest, requires an active reserved batch with a
 valid branch name, and verifies the batch branch holds exactly one source squash
-commit per reserved source PR in reservation order. Existing PRs and recorded
+commit per included source PR in composition order (a source the build excluded
+and recorded RELEASED has no branch commit and is not required). Existing PRs and recorded
 artefacts are reused idempotently; a PR created before a crash is adopted and
 registered on the next run. Generated title/body contain only machine metadata
 and the ``Proves:`` test references derived from the reserved source PRs (so the
@@ -171,7 +172,7 @@ def _require_branch_ref(value: object, field: str = "branch_ref") -> str:
 
 def _validate_source_numbers(source_numbers: Sequence[object]) -> list[int]:
     if not source_numbers:
-        raise BatchPrError("a batch PR requires at least one reserved source PR")
+        raise BatchPrError("a batch PR requires at least one included source PR")
     numbers: list[int] = []
     for index, raw in enumerate(source_numbers):
         numbers.append(_validate_pr_number(raw, f"source_numbers[{index}]"))
@@ -305,7 +306,7 @@ def validate_branch_commits(
     commit_subjects: Sequence[str],
     source_numbers: Sequence[int],
 ) -> list[str]:
-    """Return composition problems; empty means exactly one commit per source."""
+    """Return composition problems; empty means exactly one commit per included source."""
     problems: list[str] = []
     _require_sha(base_sha, "base_sha")
     _require_sha(head_sha, "head_sha")
@@ -314,7 +315,7 @@ def validate_branch_commits(
     except BatchPrError as exc:
         return [str(exc)]
     if len(commit_subjects) != len(numbers):
-        problems.append(f"batch branch has {len(commit_subjects)} commit(s) for {len(numbers)} reserved source(s); exactly one commit per source is required")
+        problems.append(f"batch branch has {len(commit_subjects)} commit(s) for {len(numbers)} included source(s); exactly one commit per included source is required")
     parsed: list[int] = []
     for index, subject in enumerate(commit_subjects):
         number = parse_source_commit_subject(subject)
@@ -325,10 +326,10 @@ def validate_branch_commits(
     if problems:
         return problems
     if sorted(parsed) != sorted(numbers):
-        problems.append(f"batch branch commits {parsed} do not match the reserved source numbers {numbers} one-for-one")
+        problems.append(f"batch branch commits {parsed} do not match the included source numbers {numbers} one-for-one")
         return problems
     if parsed != numbers:
-        problems.append(f"batch branch commit order {parsed} does not match the reserved source order {numbers}")
+        problems.append(f"batch branch commit order {parsed} does not match the included source order {numbers}")
     return problems
 
 
@@ -508,7 +509,10 @@ def _validate_composed_branch(
     branch: str,
     expected_head_sha: str | None,
 ) -> tuple[str, list[int], str]:
-    source_numbers = [int(source["number"]) for source in batch["sources"]]
+    # Only the sources included in the composition must have one branch commit
+    # each; a source the build excluded (released, no squash commit) is outside
+    # the composed branch and is not required.
+    source_numbers = batch_state.included_source_numbers(batch)
     base_sha = str(batch["base_sha"])
     head_sha, subjects = read_branch_composition(repo_root, base_sha=base_sha, branch_ref=branch)
     if expected_head_sha is not None:
@@ -599,7 +603,7 @@ def _source_proves_refs(
     if not any(path.startswith(PRODUCT_SOURCE_PREFIXES) for path in changed):
         return []
     refs: list[str] = []
-    for source in batch["sources"]:
+    for source in batch_state.included_sources(batch):
         number = _validate_pr_number(source["number"], "source number")
         refs.extend(extract_proves_refs(get_pull_body(repo, number), changed_files=changed))
     return list(dict.fromkeys(refs))
