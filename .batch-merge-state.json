@@ -29,6 +29,23 @@
       "pr_number": 4519
     }
   ],
+  "conflict_retries": {
+    "1797889286-313f66d8::4520": {
+      "agent_returncode": 124,
+      "attempts": 1,
+      "batch_id": "1797889286-313f66d8",
+      "diagnostics": {
+        "agent_stderr": "agent timed out after 900s",
+        "agent_stdout": ""
+      },
+      "forbidden_paths": [],
+      "last_failure_at": "2026-12-21T21:57:19Z",
+      "last_reason": "conflict_agent_timeout",
+      "pr_number": 4520,
+      "timed_out": true,
+      "timeout_seconds": 900.0
+    }
+  },
   "created_at": "2026-12-21T21:41:26Z",
   "dispatched_at": null,
   "excluded": [
@@ -369,6 +386,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-21T21:41:52Z",
+  "updated_at": "2026-12-21T21:57:19Z",
   "version": 1
 }
