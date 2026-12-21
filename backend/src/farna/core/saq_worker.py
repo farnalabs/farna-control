@@ -3332,18 +3332,18 @@ async def _start_system_worker(
         await worker.queue.connect()
         await reconcile_cron_registrations(cast(RedisQueue, worker.queue), worker.cron_jobs)
         await worker.start()
-        if not startup_failure:
-            # SAQ's Worker.start installs its own SIGTERM handler (self.event.set)
-            # over aiohttp's graceful-exit handler, so when SIGTERM stops the
-            # worker the web app keeps serving forever and the process only dies
-            # at the kubelet/supervisor grace-period SIGKILL (180s in Helm —
-            # the real-image roll rehearsal measured the system worker stuck for the full
-            # grace period).
-            # Raise aiohttp's GracefulExit once the worker has drained so
-            # run_app tears the web app down and the process exits cleanly.
-            from aiohttp.web import GracefulExit
+        # SAQ's Worker.start installs its own SIGTERM handler (self.event.set)
+        # over aiohttp's graceful-exit handler, so when SIGTERM stops the
+        # worker the web app keeps serving forever and the process only dies
+        # at the kubelet/supervisor grace-period SIGKILL (180s in Helm —
+        # the real-image roll rehearsal measured the system worker stuck for
+        # the full grace period). Raise aiohttp's GracefulExit once the worker
+        # has drained so run_app tears the web app down and the process exits
+        # cleanly. A startup failure raises out of worker.start() instead and
+        # takes the except path below (non-zero exit, never a graceful exit).
+        from aiohttp.web import GracefulExit
 
-            raise GracefulExit
+        raise GracefulExit
     except asyncio.CancelledError:
         raise
     except Exception as exc:
