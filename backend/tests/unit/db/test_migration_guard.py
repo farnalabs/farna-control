@@ -76,6 +76,20 @@ class TestLoadRepoRevisionsEdgeCases:
         with patch("alembic.script.ScriptDirectory.from_config", side_effect=RuntimeError("boom")):
             assert not _load_repo_revisions()
 
+    def test_empty_tree_load_returns_empty_and_stays_uncached(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.db.migration_guard as mg
+
+        monkeypatch.setattr(mg, "_REPO_REVISIONS", None)
+        fake_script = MagicMock()
+        fake_script.walk_revisions.return_value = []
+        with patch("alembic.script.ScriptDirectory.from_config", return_value=fake_script):
+            first = _load_repo_revisions()
+            second = _load_repo_revisions()
+        assert not first
+        assert not second
+        assert mg._REPO_REVISIONS is None
+        assert fake_script.walk_revisions.call_count == 2
+
     def test_concurrent_cold_revision_loads_are_single_flight(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """FAR-3536: sibling readiness checks must not parse the migration tree
         concurrently — the second cold caller waits on the shared parse lock
