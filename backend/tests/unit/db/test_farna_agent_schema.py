@@ -211,7 +211,7 @@ def test_new_tables_are_declared_org_global_in_tenant_scope() -> None:
 def test_migration_declares_identity_and_parent() -> None:
     module = _load_migration()
     assert module.revision == "0388_farna_agent_schema"
-    assert module.down_revision == "0386_eval_to_check_rename"
+    assert module.down_revision == "0387_scim_user_attributes"
     assert tuple(module._NEW_TABLES) == _NEW_TABLES
 
 
