@@ -528,9 +528,9 @@ jobs:
       - name: Run repaired step-rot BDD modules
         shell: bash
         run: |
-          uv run --no-build --no-sync pytest tests/bdd/steps/test_auth.py tests/bdd/steps/test_eval.py \
-            tests/bdd/steps/test_eval_block_steps.py tests/bdd/steps/test_hitl.py \
-            tests/bdd/steps/test_eval_scorer_gates.py \
+          uv run --no-build --no-sync pytest tests/bdd/steps/test_auth.py tests/bdd/steps/test_check.py \
+            tests/bdd/steps/test_check_block_steps.py tests/bdd/steps/test_hitl.py \
+            tests/bdd/steps/test_check_scorer_gates.py \
             -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
             --junitxml="${RUNNER_TEMP}/junit/nonunit-bdd-modules.xml"
       - name: Collect sanitized non-unit test evidence

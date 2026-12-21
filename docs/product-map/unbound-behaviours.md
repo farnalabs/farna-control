@@ -698,7 +698,7 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
 - `audit-trail-14` - Org-lifecycle audit records survive a hard delete via an org-independent
   - refs: backend/tests/integration/test_system_audit_org_deletion.py, backend/tests/unit/core/test_system_audit_logger.py
 - `audit-trail-15` - Background, cron and boot write paths are audited or explicitly
-  - refs: backend/tests/architecture/test_background_audit_coverage.py, backend/tests/unit/audit_logger/test_background_audit.py, backend/tests/unit/core/test_background_audit_wiring.py, backend/tests/unit/db/test_seed_users.py, backend/tests/unit/core/eval_engine/test_execute_suite_run.py, backend/tests/unit/cli/test_users_cli.py
+  - refs: backend/tests/architecture/test_background_audit_coverage.py, backend/tests/unit/audit_logger/test_background_audit.py, backend/tests/unit/core/test_background_audit_wiring.py, backend/tests/unit/db/test_seed_users.py, backend/tests/unit/core/check_engine/test_execute_check_suite_run.py, backend/tests/unit/cli/test_users_cli.py
 - `audit-trail-16` - The durable org-lifecycle ledger has a system-admin read surface
   - refs: backend/tests/unit/api/test_admin_system_audit.py, backend/tests/unit/crud/test_system_audit_event.py
 - `auth-01` - Login authenticates credentials, resolves org membership, and mints JWT
@@ -762,11 +762,11 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
 - `environments-16` - The binding is exposed on the read and non-REST surfaces (FAR-1599):
   - refs: backend/tests/unit/cli/test_apply_environment_profile.py, backend/tests/unit/api/test_mcp_update_pipeline.py, backend/tests/unit/api/test_snapshot_environment_profile_coercion.py
 - `evals-04` - Policy-gate decision records (`PolicyGateDecision`, FAR-1060 / FAR-1102):
-  - refs: backend/tests/unit/core/eval_engine/test_policy_gate_decision_row.py, backend/tests/unit/core/test_eval_persist_order_failopen.py, backend/tests/unit/db/crud/test_policy_gate_decision_purge.py, backend/tests/integration/api/test_policy_gate_acceptance.py, backend/tests/unit/api/test_admin_housekeeping_decision_block.py
+  - refs: backend/tests/unit/core/check_engine/test_policy_gate_decision_row.py, backend/tests/unit/core/test_check_persist_order_failopen.py, backend/tests/unit/db/crud/test_policy_gate_decision_purge.py, backend/tests/integration/api/test_policy_gate_acceptance.py, backend/tests/unit/api/test_admin_housekeeping_decision_block.py
 - `evals-09` - Policy-gate binding (`POST`/`PUT /api/v1/checks/{check_id}/policy-gate`)
   - refs: backend/tests/unit/core/evidence/test_author_warnings.py
 - `evals-10` - Policy-gate operator control and pin-set integrity (FAR-967 chunk 10):
-  - refs: backend/tests/unit/core/test_policy_gate_pin.py, backend/tests/unit/core/pipeline_engine/test_policy_gate_eval_wiring.py, backend/tests/unit/api/test_policy_gate_routes_coverage.py
+  - refs: backend/tests/unit/core/test_policy_gate_pin.py, backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py, backend/tests/unit/api/test_policy_gate_routes_coverage.py
 - `evidence-store-02` - RLS org-isolation is enforced by the baseline RLS migration
   - refs: backend/tests/architecture/test_evidence_deletion_carveout.py
 - `evidence-store-04` - First production write path (FAR-1293): `append_evidence()` in

@@ -21,18 +21,18 @@ code:
   - frontend/src/views/CheckEditorView.vue
   - frontend/src/views/CheckProposalsQueueView.vue
 unit-tests:
-  - backend/tests/unit/api/test_evals_endpoint.py
-  - backend/tests/unit/api/test_evals_compare.py
-  - backend/tests/unit/api/test_evals_coverage_gap.py
-  - backend/tests/unit/api/test_eval_regression_alert.py
-  - backend/tests/unit/api/test_eval_leaderboards.py
+  - backend/tests/unit/api/test_checks_endpoint.py
+  - backend/tests/unit/api/test_checks_compare.py
+  - backend/tests/unit/api/test_checks_coverage_gap.py
+  - backend/tests/unit/api/test_check_regression_alert.py
+  - backend/tests/unit/api/test_check_leaderboards.py
   - backend/tests/unit/api/test_policy_gate_routes_coverage.py
-  - backend/tests/unit/core/test_eval_engine.py
-  - backend/tests/unit/core/test_eval_suite.py
-  - backend/tests/unit/core/test_eval_persist_order_failopen.py
+  - backend/tests/unit/core/test_check_engine.py
+  - backend/tests/unit/core/test_check_suite.py
+  - backend/tests/unit/core/test_check_persist_order_failopen.py
   - backend/tests/unit/core/test_policy_gate_pin.py
-  - backend/tests/unit/core/pipeline_engine/test_policy_gate_eval_wiring.py
-  - backend/tests/unit/core/eval_engine/test_policy_gate_decision_row.py
+  - backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py
+  - backend/tests/unit/core/check_engine/test_policy_gate_decision_row.py
   - backend/tests/unit/core/evidence/test_author_warnings.py
   - backend/tests/unit/db/crud/test_policy_gate_decision_purge.py
   - backend/tests/integration/api/test_policy_gate_acceptance.py
@@ -47,9 +47,9 @@ bdd:
   - backend/tests/bdd/features/checks/check_block.feature
   - backend/tests/bdd/features/checks/check_model_judge.feature
   - backend/tests/bdd/features/checks/check_regex.feature
-  - backend/tests/bdd/steps/test_eval.py
-  - backend/tests/bdd/steps/test_eval_block_steps.py
-  - backend/tests/bdd/steps/test_eval_scorer_gates.py
+  - backend/tests/bdd/steps/test_check.py
+  - backend/tests/bdd/steps/test_check_block_steps.py
+  - backend/tests/bdd/steps/test_check_scorer_gates.py
 depends-on: []
 status: partial
 ---
@@ -97,12 +97,12 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
       decision rows still reference it hard-deletes to 409 (RESTRICT FK mapped
       to 409); org-deletion purges decision rows child-most
       (`db/models/policy_gate_decision.py`, `test_policy_gate_decision_row.py`,
-      `test_eval_persist_order_failopen.py`,
+      `test_check_persist_order_failopen.py`,
       `test_policy_gate_decision_purge.py` for the purge-first ordering,
       `test_policy_gate_acceptance.py` for the FK RESTRICT guard, and
       `test_admin_housekeeping_decision_block.py` for the housekeeping
       `blocked_by` surfacing)
-      <!-- behaviour: evals-04 | tests: backend/tests/unit/core/eval_engine/test_policy_gate_decision_row.py, backend/tests/unit/core/test_eval_persist_order_failopen.py, backend/tests/unit/db/crud/test_policy_gate_decision_purge.py, backend/tests/integration/api/test_policy_gate_acceptance.py, backend/tests/unit/api/test_admin_housekeeping_decision_block.py -->
+      <!-- behaviour: evals-04 | tests: backend/tests/unit/core/check_engine/test_policy_gate_decision_row.py, backend/tests/unit/core/test_check_persist_order_failopen.py, backend/tests/unit/db/crud/test_policy_gate_decision_purge.py, backend/tests/integration/api/test_policy_gate_acceptance.py, backend/tests/unit/api/test_admin_housekeeping_decision_block.py -->
 - [x] The `/checks` list shows every check in the organisation in one table
       (name, pipeline, node, type, judging, pass threshold, version) without
       picking a pipeline first, filterable by pipeline and check type and
@@ -178,10 +178,10 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
       `core/pipeline_engine/executor.py`, `api/routes/checks.py`,
       `db/models/policy_gate.py`,
       `db/migrations/versions/0350_baseline_schema.py`,
-      `test_policy_gate_pin.py`, `test_policy_gate_eval_wiring.py`,
+      `test_policy_gate_pin.py`, `test_policy_gate_check_wiring.py`,
       `test_policy_gate_routes_coverage.py`,
       `CheckEditorViewPolicyGate.spec.ts`)
-      <!-- behaviour: evals-10 | tests: backend/tests/unit/core/test_policy_gate_pin.py, backend/tests/unit/core/pipeline_engine/test_policy_gate_eval_wiring.py, backend/tests/unit/api/test_policy_gate_routes_coverage.py -->
+      <!-- behaviour: evals-10 | tests: backend/tests/unit/core/test_policy_gate_pin.py, backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py, backend/tests/unit/api/test_policy_gate_routes_coverage.py -->
 - [x] Results are queryable per run (`GET /api/v1/runs/{run_id}/checks`) and
       comparable side-by-side between two runs (`POST /api/v1/checks/compare`)
       <!-- behaviour: evals-11 | tests: none -->
@@ -284,7 +284,7 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
   evaluation universe (`_resolve_governed_gate`). Registered the newly visible
   `/checks/editor` policy-gate testids in the manifest `elements:` inventory and
   added the checked behavior line + code/unit-test citations (the baseline
-  schema migration, `test_policy_gate_pin.py`, `test_policy_gate_eval_wiring.py`,
+  schema migration, `test_policy_gate_pin.py`, `test_policy_gate_check_wiring.py`,
   `test_policy_gate_routes_coverage.py`,
   `CheckEditorViewPolicyGate.spec.ts`). The policy-gate UI controls were written
   with a `data-test-id` typo that hid them from the product-map element guard and
@@ -327,7 +327,7 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
 - 2026-09-25: **Improve Architecture product-map walk** – closed the stale
   `feat-checks` registry gap: manifest now `status: covered` and ticks the
   comparison surface that #972 had left unchecked – `GET /api/v1/runs/{run_id}/checks`
-  + `POST /api/v1/checks/compare` (verified against `test_evals_compare.py`) and the
+  + `POST /api/v1/checks/compare` (verified against `test_checks_compare.py`) and the
   variant check-score/prompt-diff/coverage comparison surfaces owned by
   `feat-variants`. The genuinely missing per-token breakdown sub-surface stays
   tracked under `feat-variants`.
@@ -358,7 +358,7 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
 - 2026-08-30: **product-map review pass** – closed the
   "no executing BDD surface for the `llm_judge` / `regex` scorer types" gap:
   `checks/check_model_judge.feature` and `checks/check_regex.feature` now execute
-  through the new step module `tests/bdd/steps/test_eval_scorer_gates.py`
+  through the new step module `tests/bdd/steps/test_check_scorer_gates.py`
   (14 scenarios, registered in CI alongside the repaired step-rot modules).
   The steps drive the real `CheckEngine` so they lock the scorer contracts:
   regex scoring against an output field (incl. numeric coercion and nested
