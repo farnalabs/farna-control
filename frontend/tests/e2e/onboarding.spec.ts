@@ -8,7 +8,7 @@ const RUNS_CREATE_URL = /\/api\/v1\/runs(?:\?.*)?$/
 const RUN_RECORD_URL = /\/api\/v1\/runs\/run-1(?:\?.*)?$/
 const RUN_IO_URL = /\/api\/v1\/runs\/run-1\/io(?:\?.*)?$/
 const RUN_LOGS_URL = /\/api\/v1\/runs\/run-1\/logs(?:\?.*)?$/
-const RUN_EVALS_URL = /\/api\/v1\/runs\/run-1\/evals(?:\?.*)?$/
+const RUN_CHECKS_URL = /\/api\/v1\/runs\/run-1\/checks(?:\?.*)?$/
 
 function firstRunReadiness(overrides: Record<string, unknown> = {}) {
   return {
@@ -170,14 +170,14 @@ test.describe('First-run onboarding modal', { tag: '@regression' }, () => {
         ],
       }),
     )
-    await page.route(RUN_EVALS_URL, (route) =>
+    await page.route(RUN_CHECKS_URL, (route) =>
       fulfilJson(route, {
         items: [
           {
-            id: 'eval-result-1',
+            id: 'check-result-1',
             run_id: 'run-1',
             node_id: null,
-            eval_id: 'eval-def-1',
+            check_id: 'check-def-1',
             outcome: 'pass',
             passed: true,
             score: 0.9,
@@ -207,7 +207,7 @@ test.describe('First-run onboarding modal', { tag: '@regression' }, () => {
     await expect(page.getByTestId('first-run-wizard-usage')).toContainText('150 tokens')
     await expect(page.getByTestId('first-run-wizard-receipt-run-id')).toContainText('run-1')
     await expect(page.getByTestId('first-run-wizard-audit')).toContainText('run_started')
-    await expect(page.getByTestId('first-run-wizard-eval')).toContainText('Passed')
+    await expect(page.getByTestId('first-run-wizard-check')).toContainText('Passed')
     await expect(page.getByTestId('first-run-wizard-output')).toContainText('Done: implemented greet()')
 
     await page.getByTestId('first-run-wizard-close').click()
