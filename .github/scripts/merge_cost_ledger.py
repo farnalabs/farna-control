@@ -1177,9 +1177,6 @@ def _job_minutes(job: Mapping[str, Any]) -> float:
 
 
 def is_validation_job(name: str, workflow_name: str = "") -> bool:
-    # GitHub reports reusable-workflow jobs as "<caller job> / <called job>";
-    # validation jobs are the leaf names prefixed "Validation:". A direct job
-    # name may itself contain " / ", so match the full name as well.
     leaf_name = name.rsplit(" / ", 1)[-1]
     return name.startswith("Validation:") or leaf_name.startswith("Validation:") or workflow_name == "Merge train: validate"
 
