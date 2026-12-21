@@ -1,36 +1,36 @@
-"""Single-seam swap proofs for the tracker and source-host ports (TRK-01)."""
+"""Single-seam swap proofs for the tracker and source-host ports (TRK-01).
+
+The base binding is assembled by the production composition root from the
+configured connector type. The alternate binding is an explicitly
+reference-derived test adapter (not a second shipped named binding, and not a
+live provider binding). Both run through the production run-binding snapshot
+builder on the same binding-agnostic pipeline graph definition and through the
+core controller's single capability decision.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
+from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
+from farna.binding_snapshot import build_slot_snapshots
 from farna.core.capability_manifest import CapabilityManifest, Port, load_capability_manifest
-from farna.core.conformance_kit import (
-    AdapterUnderTest,
-    GovernanceEnvelope,
-    WireReplayResult,
-    contract_reference_adapter,
-    run_conformance_kit,
-)
 from farna.core.controller import decide_binding
+from farna.port_contracts import port_contract
 from farna.ports import CapabilityProbeResult
-from farna.reference_bindings import binding_adapter_digest, reference_binding_payload
-from tests.unit.core.conformance_kit._tracker_source_host_conformance import (
-    build_source_host_adapter_under_test,
-    build_tracker_adapter_under_test,
-)
+from farna.reference_bindings import binding_adapter_digest, reference_binding_payload, reference_capability_declarations
 
-PIPELINE_DEFINITION: dict[str, Any] = {
+PIPELINE_GRAPH_DEFINITION: dict[str, Any] = {
     "id": "beta-governed-ticket-to-pr-tracker-source-host",
     "description": "Binding-agnostic governed ticket-to-PR steps naming port capabilities only.",
     "nodes": [
-        {"id": "intake-ticket", "port": "tracker", "capability": "ticket.read"},
-        {"id": "fetch-repository", "port": "source_host", "capability": "repo.read"},
-        {"id": "open-pull-request", "port": "source_host", "capability": "pull_request.create"},
-        {"id": "link-ticket", "port": "tracker", "capability": "ticket.link"},
+        {"id": "intake-ticket", "node_type": "agent", "port": "tracker", "capability": "ticket.read"},
+        {"id": "fetch-repository", "node_type": "agent", "port": "source_host", "capability": "repo.read"},
+        {"id": "open-pull-request", "node_type": "agent", "port": "source_host", "capability": "pull_request.create"},
+        {"id": "link-ticket", "node_type": "agent", "port": "tracker", "capability": "ticket.link"},
     ],
     "edges": [
         {"from": "intake-ticket", "to": "fetch-repository"},
@@ -41,44 +41,36 @@ PIPELINE_DEFINITION: dict[str, Any] = {
 
 
 @dataclass(frozen=True)
-class _Binding:
-    manifest: CapabilityManifest
-    observed_capabilities: tuple[str, ...]
+class _ReferenceDerivedAdapter:
+    """Test-only adapter derived from the reference contract, with an alternate identity."""
+
+    _manifest: CapabilityManifest
+
+    def manifest(self) -> CapabilityManifest:
+        return self._manifest
 
     def probe(self) -> CapabilityProbeResult:
         return CapabilityProbeResult(
-            port=self.manifest.port.value,
-            contract_version=self.manifest.contract_version,
-            observed_capabilities=frozenset(self.observed_capabilities),
+            port=self._manifest.port.value,
+            contract_version=self._manifest.contract_version,
+            observed_capabilities=self._manifest.supported_capabilities,
             succeeded=True,
         )
 
 
-def _binding_from_adapter(adapter: AdapterUnderTest) -> _Binding:
-    return _Binding(
-        manifest=adapter.manifest,
-        observed_capabilities=adapter.exercised_capabilities,
-    )
-
-
-def _pipeline_digest(definition: dict[str, Any]) -> str:
+def _graph_digest(definition: dict[str, Any]) -> str:
     canonical = json.dumps(definition, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return f"sha256:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
 
 
-def _governance_envelope(manifest: CapabilityManifest) -> GovernanceEnvelope:
-    reference = contract_reference_adapter(manifest.port).governance_envelope
-    names = tuple(sorted(manifest.observability_events))
-    if names != tuple(event.name for event in reference.events):
-        raise AssertionError("manifest observability events differ from the canonical port envelope")
-    return reference
+def _slot(snapshots: tuple[Any, ...], slot: str) -> Any:
+    return next(snapshot for snapshot in snapshots if snapshot.slot == slot)
 
 
-def _alternate_binding(port: Port) -> _Binding:
+def _reference_derived_alternate(port: Port) -> _ReferenceDerivedAdapter:
     payload = reference_binding_payload(port)
-    required = list(payload["required_capabilities"])
-    optional = list(payload["optional_capabilities"])
-    identifier = f"alternate-{port.value}-reference"
+    required, optional = reference_capability_declarations(port)
+    identifier = f"alternate-{port.value}-reference-derived"
     payload["adapter"] = {
         "identifier": identifier,
         "version": "1",
@@ -91,112 +83,107 @@ def _alternate_binding(port: Port) -> _Binding:
             optional_capabilities=optional,
         ),
     }
-    manifest = load_capability_manifest(payload)
-    reference_adapter = contract_reference_adapter(port)
-    alternate_adapter = replace(
-        reference_adapter,
-        manifest=manifest,
-        exercised_capabilities=tuple(sorted(manifest.supported_capabilities)),
-        wire_fixtures=(
-            replace(
-                reference_adapter.wire_fixtures[0],
-                name=f"alternate:{port.value}",
-            ),
-        ),
-        wire_replays={
-            f"alternate:{port.value}": WireReplayResult(
-                request=reference_adapter.wire_fixtures[0].request,
-                response=reference_adapter.wire_fixtures[0].response,
-            ),
-        },
+    return _ReferenceDerivedAdapter(load_capability_manifest(payload))
+
+
+def _base_tracker_adapter() -> Any:
+    tracker, _source_host = resolve_configured_tracker_source_host_adapters(
+        ({"present": True, "status": "active", "connector_type_id": "linear"},),
     )
-    result = run_conformance_kit(alternate_adapter)
-    assert result.passed is True
-    return _binding_from_adapter(alternate_adapter)
+    assert tracker is not None
+    return tracker
 
 
-def _execute_pipeline(definition: dict[str, Any], bindings: dict[str, _Binding]) -> tuple[tuple[str, str, str, str], ...]:
-    outcomes: list[tuple[str, str, str, str]] = []
-    for node in definition["nodes"]:
-        port = str(node["port"])
-        binding = bindings[port]
-        decision = decide_binding(
-            binding.manifest,
-            binding.probe(),
-            required_capabilities=(node["capability"],),
-        )
-        assert decision.eligible is True
-        outcomes.append((str(node["id"]), port, str(node["capability"]), binding.manifest.adapter.identifier))
-    return tuple(outcomes)
+def _base_source_host_adapter() -> Any:
+    _tracker, source_host = resolve_configured_tracker_source_host_adapters(
+        ({"present": True, "status": "active", "connector_type_id": "github"},),
+    )
+    assert source_host is not None
+    return source_host
 
 
-def _base_bindings() -> dict[str, _Binding]:
-    tracker_adapter, _tracker_manifest, _tracker, _tracker_connector = build_tracker_adapter_under_test()
-    source_host_adapter, _source_host_manifest, _source_host, _source_host_connector = build_source_host_adapter_under_test()
-    return {
-        "tracker": _binding_from_adapter(tracker_adapter),
-        "source_host": _binding_from_adapter(source_host_adapter),
+def _required_optional(port: Port) -> tuple[frozenset[str], frozenset[str]]:
+    required, optional = reference_capability_declarations(port)
+    return frozenset(required), frozenset(optional)
+
+
+def _assert_governance_fields_equal(port: Port, base_adapter: Any, alternate_adapter: Any) -> None:
+    canonical_events = tuple(sorted(port_contract(port).governance_events))
+    assert tuple(base_adapter.manifest().observability_events) == canonical_events
+    assert tuple(alternate_adapter.manifest().observability_events) == canonical_events
+    required, optional = _required_optional(port)
+    base_decision = decide_binding(base_adapter.manifest(), base_adapter.probe(), required_capabilities=required, optional_capabilities=optional)
+    alternate_decision = decide_binding(alternate_adapter.manifest(), alternate_adapter.probe(), required_capabilities=required, optional_capabilities=optional)
+    assert alternate_decision == base_decision
+    assert base_decision.eligible is True
+
+
+def _swap_one_slot(
+    *,
+    port: Port,
+    base_adapter: Any,
+    alternate_adapter: Any,
+) -> Any:
+    base_bindings = {
+        "tracker_binding": base_adapter if port is Port.TRACKER else _base_tracker_adapter(),
+        "source_host_binding": base_adapter if port is Port.SOURCE_HOST else _base_source_host_adapter(),
     }
-
-
-def _replay_safety(definition: dict[str, Any], base_bindings: dict[str, _Binding], swapped_port: str, swapped_binding: _Binding) -> None:
-    before = json.loads(json.dumps(definition))
-    digest_before = _pipeline_digest(definition)
-    base_outcomes = _execute_pipeline(definition, base_bindings)
-    swapped_bindings = {**base_bindings, swapped_port: swapped_binding}
-    swapped_outcomes = _execute_pipeline(definition, swapped_bindings)
-    assert _pipeline_digest(definition) == digest_before
-    assert definition == before
-    assert len(swapped_outcomes) == len(base_outcomes)
-    for base_outcome, swapped_outcome in zip(base_outcomes, swapped_outcomes, strict=True):
-        node_id, port, capability, base_adapter = base_outcome
-        swapped_node_id, swapped_port_name, swapped_capability, swapped_adapter = swapped_outcome
-        assert (swapped_node_id, swapped_port_name, swapped_capability) == (node_id, port, capability)
-        if port == swapped_port:
-            assert swapped_adapter == swapped_binding.manifest.adapter.identifier
-            assert swapped_adapter != base_adapter
-        else:
-            assert swapped_adapter == base_adapter
-    base_envelope = _governance_envelope(base_bindings[swapped_port].manifest)
-    swapped_envelope = _governance_envelope(swapped_binding.manifest)
-    assert swapped_envelope.to_canonical() == base_envelope.to_canonical()
-
-
-def test_tracker_binding_swap_requires_no_pipeline_change() -> None:
-    base_bindings = _base_bindings()
-    alternate = _alternate_binding(Port.TRACKER)
-    _replay_safety(PIPELINE_DEFINITION, base_bindings, "tracker", alternate)
-    serialized = json.dumps(PIPELINE_DEFINITION, sort_keys=True)
+    swapped_key = "tracker_binding" if port is Port.TRACKER else "source_host_binding"
+    swapped_bindings = {**base_bindings, swapped_key: alternate_adapter}
+    before = json.loads(json.dumps(PIPELINE_GRAPH_DEFINITION))
+    digest_before = _graph_digest(PIPELINE_GRAPH_DEFINITION)
+    base_snapshots = build_slot_snapshots(graph_json=PIPELINE_GRAPH_DEFINITION, **base_bindings)
+    swapped_snapshots = build_slot_snapshots(graph_json=PIPELINE_GRAPH_DEFINITION, **swapped_bindings)
+    assert _graph_digest(PIPELINE_GRAPH_DEFINITION) == digest_before
+    assert before == PIPELINE_GRAPH_DEFINITION
+    for slot in ("agent_runtime", "model_endpoint", "execution_environment", "rules_projection", "policy_decision", "policy_enforcement"):
+        assert _slot(swapped_snapshots, slot) == _slot(base_snapshots, slot)
+    unchanged_key = "source_host_binding" if port is Port.TRACKER else "tracker_binding"
+    assert swapped_bindings[unchanged_key] is base_bindings[unchanged_key]
+    base_slot = _slot(base_snapshots, port.value)
+    swapped_slot = _slot(swapped_snapshots, port.value)
+    assert base_slot.adapter_identifier == base_bindings[swapped_key].manifest().adapter.identifier
+    assert swapped_slot.adapter_identifier == alternate_adapter.manifest().adapter.identifier
+    assert swapped_slot.adapter_identifier != base_slot.adapter_identifier
+    assert swapped_slot.adapter_digest != base_slot.adapter_digest
+    assert swapped_slot.manifest_digest != base_slot.manifest_digest
+    assert swapped_slot.contract_version == base_slot.contract_version
+    assert swapped_slot.resolved_capabilities == base_slot.resolved_capabilities
+    assert [(delta.capability, delta.required, delta.reason, delta.effect) for delta in swapped_slot.capability_deltas] == [(delta.capability, delta.required, delta.reason, delta.effect) for delta in base_slot.capability_deltas]
+    assert swapped_slot.binding_config["binding"] == alternate_adapter.manifest().adapter.identifier
+    _assert_governance_fields_equal(port, base_adapter, alternate_adapter)
+    serialized = json.dumps(PIPELINE_GRAPH_DEFINITION, sort_keys=True)
     assert "linear" not in serialized
     assert "github" not in serialized
-    assert alternate.manifest.adapter.identifier not in serialized
+    assert alternate_adapter.manifest().adapter.identifier not in serialized
+    return swapped_slot
 
 
-def test_source_host_binding_swap_requires_no_pipeline_change() -> None:
-    base_bindings = _base_bindings()
-    alternate = _alternate_binding(Port.SOURCE_HOST)
-    _replay_safety(PIPELINE_DEFINITION, base_bindings, "source_host", alternate)
-    serialized = json.dumps(PIPELINE_DEFINITION, sort_keys=True)
-    assert "linear" not in serialized
-    assert "github" not in serialized
-    assert alternate.manifest.adapter.identifier not in serialized
-
-
-def test_base_and_swapped_bindings_share_the_canonical_governance_envelope() -> None:
-    base_bindings = _base_bindings()
-    alternate_tracker = _alternate_binding(Port.TRACKER)
-    alternate_source_host = _alternate_binding(Port.SOURCE_HOST)
-    assert (
-        _governance_envelope(alternate_tracker.manifest).to_canonical()
-        == _governance_envelope(
-            base_bindings["tracker"].manifest,
-        ).to_canonical()
+def test_tracker_binding_swap_through_the_production_snapshot_seam_requires_no_pipeline_change() -> None:
+    swapped_slot = _swap_one_slot(
+        port=Port.TRACKER,
+        base_adapter=_base_tracker_adapter(),
+        alternate_adapter=_reference_derived_alternate(Port.TRACKER),
     )
-    assert (
-        _governance_envelope(alternate_source_host.manifest).to_canonical()
-        == _governance_envelope(
-            base_bindings["source_host"].manifest,
-        ).to_canonical()
+    assert swapped_slot.adapter_identifier == "alternate-tracker-reference-derived"
+
+
+def test_source_host_binding_swap_through_the_production_snapshot_seam_requires_no_pipeline_change() -> None:
+    swapped_slot = _swap_one_slot(
+        port=Port.SOURCE_HOST,
+        base_adapter=_base_source_host_adapter(),
+        alternate_adapter=_reference_derived_alternate(Port.SOURCE_HOST),
     )
-    assert alternate_tracker.manifest.port is Port.TRACKER
-    assert alternate_source_host.manifest.port is Port.SOURCE_HOST
+    assert swapped_slot.adapter_identifier == "alternate-source_host-reference-derived"
+
+
+def test_alternate_reference_derived_binding_decision_matches_the_base_binding_decision() -> None:
+    for port, base_adapter in ((Port.TRACKER, _base_tracker_adapter()), (Port.SOURCE_HOST, _base_source_host_adapter())):
+        alternate = _reference_derived_alternate(port)
+        assert "reference-derived" in alternate.manifest().adapter.identifier
+        _assert_governance_fields_equal(port, base_adapter, alternate)
+        required, optional = _required_optional(port)
+        base_decision = decide_binding(base_adapter.manifest(), base_adapter.probe(), required_capabilities=required, optional_capabilities=optional)
+        alternate_decision = decide_binding(alternate.manifest(), alternate.probe(), required_capabilities=required, optional_capabilities=optional)
+        assert alternate_decision.capability_deltas == base_decision.capability_deltas
+        assert alternate.manifest().port is port

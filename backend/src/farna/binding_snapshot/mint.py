@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from sqlalchemy import select
@@ -416,6 +416,40 @@ async def _load_conformance_connector_surfaces(
     return tuple(surfaces)
 
 
+def resolve_configured_slot_binding(
+    conformance_connectors: tuple[dict[str, Any], ...],
+    *,
+    connector_type_id: str,
+    build_adapter: Callable[[str], Any | None],
+) -> Any | None:
+    """Resolve one tracker/source-host adapter from an active graph-bound connector surface.
+
+    A connector surface is the frozen graph's connector-binding instance loaded
+    from the organisation's configured connector rows. No surface (or only a
+    missing/disabled/non-matching connector) yields ``None`` so the mint records
+    the honest unbound slot state instead of claiming reference capabilities.
+    The concrete adapter builder is supplied by the caller (the run-creation DB
+    seam) so the snapshot package itself stays adapter-free.
+    """
+    for surface in conformance_connectors:
+        if not isinstance(surface, Mapping):
+            continue
+        if surface.get("present") is not True:
+            continue
+        if str(surface.get("status", "active") or "active").strip().lower() != "active":
+            continue
+        raw_type = surface.get("connector_type_id")
+        if not isinstance(raw_type, str) or raw_type.strip().lower() != connector_type_id:
+            continue
+        adapter = build_adapter(raw_type)
+        if adapter is not None:
+            return adapter
+    return None
+
+
+ConnectorBindingResolver = Callable[[tuple[dict[str, Any], ...]], tuple[Any | None, Any | None]]
+
+
 async def mint_run_binding_snapshot_in_session(
     session: AsyncSession,
     *,
@@ -428,6 +462,7 @@ async def mint_run_binding_snapshot_in_session(
     variant_config_snapshot: Any = None,
     tracker_binding: Any = None,
     source_host_binding: Any = None,
+    connector_binding_resolver: ConnectorBindingResolver | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build and stage every slot snapshot row for one run (mint-time, same transaction)."""
     profile = await _load_environment_profile(session, org_id=org_id, environment_profile_id=environment_profile_id)
@@ -463,6 +498,14 @@ async def mint_run_binding_snapshot_in_session(
         org_id=org_id,
         conformance_agents=conformance_agents,
     )
+    resolved_tracker_binding = tracker_binding
+    resolved_source_host_binding = source_host_binding
+    if connector_binding_resolver is not None and (resolved_tracker_binding is None or resolved_source_host_binding is None):
+        resolved_tracker, resolved_source_host = connector_binding_resolver(conformance_connectors)
+        if resolved_tracker_binding is None:
+            resolved_tracker_binding = resolved_tracker
+        if resolved_source_host_binding is None:
+            resolved_source_host_binding = resolved_source_host
     snapshots = build_slot_snapshots(
         graph_json=graph_json,
         model_backend_pins_json=model_backend_pins_json,
@@ -472,8 +515,8 @@ async def mint_run_binding_snapshot_in_session(
         conformance_agents=conformance_agents,
         conformance_connectors=conformance_connectors,
         runner_binding_backends=runner_binding_backends,
-        tracker_binding=tracker_binding,
-        source_host_binding=source_host_binding,
+        tracker_binding=resolved_tracker_binding,
+        source_host_binding=resolved_source_host_binding,
     )
     validate_complete_slot_set(snapshots)
     for slot_snapshot in snapshots:
@@ -539,7 +582,9 @@ async def ensure_run_binding_snapshot(
 
 
 __all__ = [
+    "ConnectorBindingResolver",
     "ensure_run_binding_snapshot",
     "ensure_run_binding_snapshot_in_session",
     "mint_run_binding_snapshot_in_session",
+    "resolve_configured_slot_binding",
 ]

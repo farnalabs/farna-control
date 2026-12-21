@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from farna.binding_decision import decide_binding
 from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
 from farna.binding_snapshot.schema import (
     MODEL_IDENTITY_PROVENANCE_FIELDS,
@@ -35,10 +36,10 @@ from farna.model_endpoint_capabilities import (
     model_endpoint_capabilities_for_providers,
 )
 from farna.port_contracts import Port, port_contract, reference_manifest_payload
-from farna.ports import missing_required_capability_error
+from farna.ports import BindingRefusedError, CapabilityProbeResult
 from farna.ports.source_host import SOURCE_HOST_REQUIRED_CAPABILITIES
 from farna.ports.tracker import TRACKER_REQUIRED_CAPABILITIES
-from farna.reference_bindings import ReferenceBindingError, reference_binding_payload
+from farna.reference_bindings import ReferenceBindingError
 from farna.util.uuid import coerce_uuid as _optional_uuid
 
 MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.graph_json.nodes.model_class"
@@ -56,7 +57,7 @@ NON_MODEL_SLOT_PROVENANCE_REASON = "slot is not the model endpoint binding"
 _CAPABILITY_DELTA_REASON_NOT_DECLARED = "not_declared"
 _CAPABILITY_DELTA_REASON_UNBOUND = "unbound"
 
-_BOUND_REFERENCE_REQUIRED_CAPABILITIES: dict[Port, frozenset[str]] = {
+_BOUND_SLOT_REQUIRED_CAPABILITIES: dict[Port, frozenset[str]] = {
     Port.TRACKER: TRACKER_REQUIRED_CAPABILITIES,
     Port.SOURCE_HOST: SOURCE_HOST_REQUIRED_CAPABILITIES,
 }
@@ -343,43 +344,61 @@ def _is_closed_capability_manifest(binding: Any) -> bool:
     return binding_type.__name__ == "CapabilityManifest" and binding_type.__module__ == "farna.core.capability_manifest.manifest"
 
 
-def _validated_manifest_payload(port: Port, binding: Any) -> dict[str, Any]:
-    """Return the closed manifest payload for a validated manifest binding or the named reference binding."""
-    if binding is None:
-        return reference_binding_payload(port)
-    if not _is_closed_capability_manifest(binding):
+def _validated_manifest_and_probe(port: Port, binding: Any) -> tuple[Any, CapabilityProbeResult]:
+    """Validate a bound tracker/source-host adapter-shaped binding and its probe result."""
+    manifest_method = getattr(binding, "manifest", None)
+    probe_method = getattr(binding, "probe", None)
+    if _is_closed_capability_manifest(binding) and not callable(manifest_method):
+        manifest = binding
+        probe = None
+    elif callable(manifest_method) and callable(probe_method):
+        manifest = manifest_method()
+        probe = probe_method()
+    else:
+        raise ReferenceBindingError(f"Binding for port {port.value!r} must be a validated closed capability manifest adapter exposing manifest() and probe().")
+    if not _is_closed_capability_manifest(manifest):
         raise ReferenceBindingError(f"Binding manifest for port {port.value!r} must be a validated closed capability manifest.")
-    payload = binding.model_dump(mode="json")
+    payload = manifest.model_dump(mode="json")
     if str(payload.get("port", "")) != port.value:
         raise ReferenceBindingError(f"Binding manifest for port {port.value!r} does not match the closed port contract.")
-    return dict(payload)
+    if not isinstance(probe, CapabilityProbeResult):
+        raise ReferenceBindingError(f"Binding for port {port.value!r} must expose a capability probe result.")
+    return manifest, probe
 
 
-def _bound_reference_slot_manifest_and_deltas(
+def _bound_slot_manifest_and_deltas(
     port: Port,
-    payload: Any,
-) -> tuple[SlotManifest, tuple[CapabilityDeltaRecord, ...]]:
-    """Resolve a named tracker/source-host binding at mint, failing closed on missing required capabilities."""
-    resolved_payload = _validated_manifest_payload(port, payload)
-    manifest = slot_manifest_from_payload(resolved_payload)
-    required = _BOUND_REFERENCE_REQUIRED_CAPABILITIES[port]
-    refusal = missing_required_capability_error(
-        port=port.value,
-        adapter_identity=manifest.adapter_identifier,
-        supported_capabilities=manifest.supported_capabilities,
+    binding: Any,
+) -> tuple[SlotManifest, tuple[str, ...], tuple[CapabilityDeltaRecord, ...]]:
+    """Resolve a bound tracker/source-host adapter through the core controller's single decision path."""
+    manifest, probe = _validated_manifest_and_probe(port, binding)
+    required = _BOUND_SLOT_REQUIRED_CAPABILITIES[port]
+    optional = port_contract(port).capabilities - required
+    decision = decide_binding(
+        manifest,
+        probe,
         required_capabilities=required,
+        optional_capabilities=optional,
     )
-    if refusal is not None:
-        raise refusal
-    deltas = _capability_deltas(
-        port,
-        adapter_identifier=manifest.adapter_identifier,
-        adapter_version=manifest.adapter_version,
-        resolved_capabilities=manifest.supported_capabilities,
-        required_capabilities=required,
-        reference=f"binding_snapshot.{port.value}:{manifest.adapter_identifier}",
+    if not decision.eligible:
+        raise BindingRefusedError(decision, adapter_identity=str(manifest.adapter.identifier))
+    manifest_facts = slot_manifest_from_payload(manifest.model_dump(mode="json"))
+    reference = f"binding_snapshot.{port.value}:{manifest.adapter.identifier}"
+    deltas = tuple(
+        CapabilityDeltaRecord(
+            port=port.value,
+            contract_version=manifest.contract_version,
+            adapter_identifier=manifest.adapter.identifier,
+            adapter_version=manifest.adapter.version,
+            capability=delta.capability,
+            required=delta.required,
+            reason=delta.reason,
+            effect=delta.effect,
+            reference=reference,
+        )
+        for delta in decision.capability_deltas
     )
-    return manifest, deltas
+    return manifest_facts, tuple(sorted(decision.available_capabilities)), deltas
 
 
 def _unbound_slot_manifest_and_deltas(port: Port) -> tuple[SlotManifest, tuple[CapabilityDeltaRecord, ...]]:
@@ -408,7 +427,9 @@ def _snapshot_for_manifest(
     model_fields: dict[str, Any],
     binding_config: Mapping[str, Any],
     capability_deltas: tuple[CapabilityDeltaRecord, ...] = (),
+    resolved_capabilities: tuple[str, ...] | None = None,
 ) -> SlotBindingSnapshot:
+    resolved = manifest.supported_capabilities if resolved_capabilities is None else resolved_capabilities
     return SlotBindingSnapshot(
         slot=manifest.port,
         contract_version=manifest.contract_version,
@@ -416,7 +437,7 @@ def _snapshot_for_manifest(
         adapter_version=manifest.adapter_version,
         adapter_digest=manifest.adapter_digest,
         manifest_digest=manifest.manifest_digest,
-        resolved_capabilities=manifest.supported_capabilities,
+        resolved_capabilities=resolved,
         capability_deltas=capability_deltas,
         model_requested_classes=model_fields["requested_classes"],
         model_requested_identities=model_fields["requested_identities"],
@@ -612,9 +633,10 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build every closed slot snapshot for a run's mint before any node executes.
 
-    The tracker and source-host slots resolve the named Beta reference bindings
-    unless an explicit closed capability-manifest payload is supplied (for a
-    binding swap or a fault-injected mint test).
+    The tracker and source-host slots record the named Beta adapters only when a
+    bound adapter is supplied; with no bound adapter they record the same honest
+    unbound state as every other unbound slot, never claiming the reference
+    capability surface.
     """
     frozen_profile = FrozenEnvironmentProfile.from_profile(environment_profile) if environment_profile is not None else None
     model_fields, frozen_backends, _backend_ids = _model_fields(
@@ -692,27 +714,30 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
                 )
             )
             continue
-        if slot == Port.TRACKER.value:
-            manifest, deltas = _bound_reference_slot_manifest_and_deltas(Port.TRACKER, tracker_binding)
-            snapshots.append(
-                _snapshot_for_manifest(
-                    manifest,
-                    model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
-                    binding_config={"binding": manifest.adapter_identifier},
-                    capability_deltas=deltas,
+        if slot in {Port.TRACKER.value, Port.SOURCE_HOST.value}:
+            port = Port(slot)
+            bound_adapter = tracker_binding if port is Port.TRACKER else source_host_binding
+            if bound_adapter is None:
+                manifest, deltas = _unbound_slot_manifest_and_deltas(port)
+                snapshots.append(
+                    _snapshot_for_manifest(
+                        manifest,
+                        model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
+                        binding_config={},
+                        capability_deltas=deltas,
+                    )
                 )
-            )
-            continue
-        if slot == Port.SOURCE_HOST.value:
-            manifest, deltas = _bound_reference_slot_manifest_and_deltas(Port.SOURCE_HOST, source_host_binding)
-            snapshots.append(
-                _snapshot_for_manifest(
-                    manifest,
-                    model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
-                    binding_config={"binding": manifest.adapter_identifier},
-                    capability_deltas=deltas,
+            else:
+                manifest, resolved, deltas = _bound_slot_manifest_and_deltas(port, bound_adapter)
+                snapshots.append(
+                    _snapshot_for_manifest(
+                        manifest,
+                        resolved_capabilities=resolved,
+                        model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
+                        binding_config={"binding": manifest.adapter_identifier},
+                        capability_deltas=deltas,
+                    )
                 )
-            )
             continue
         manifest, deltas = _unbound_slot_manifest_and_deltas(Port(slot))
         model_slot_fields = model_fields if slot == Port.MODEL_ENDPOINT.value else _unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON)

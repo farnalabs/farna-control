@@ -21,7 +21,9 @@ from farna.adapters.tracker import (
 )
 from farna.composition_root import (
     build_source_host_adapter,
+    build_source_host_adapter_for_connector_type,
     build_tracker_adapter,
+    build_tracker_adapter_for_connector_type,
     register_source_host_adapter,
     register_tracker_adapter,
     require_source_host_binding,
@@ -64,6 +66,7 @@ from farna.reference_bindings import (
     reference_adapter_identifier,
     reference_binding_payload,
     reference_capability_declarations,
+    reference_degraded_modes,
 )
 
 
@@ -198,7 +201,7 @@ def test_tracker_adapter_probe_catches_raising_capability_check(monkeypatch: pyt
     def _explode(connector: Any, capability: str) -> bool:
         raise RuntimeError("tracker probe exploded")
 
-    monkeypatch.setattr("farna.adapters.tracker._capability_available", _explode)
+    monkeypatch.setattr("farna.tracker_source_host_bindings._tracker_capability_available", _explode)
     adapter = build_tracker_adapter(_FakeTrackerConnector())
     probe = adapter.probe()
     assert probe.succeeded is False
@@ -364,7 +367,7 @@ def test_source_host_adapter_probe_catches_raising_capability_check(monkeypatch:
     def _explode(connector: Any, capability: str) -> bool:
         raise RuntimeError("source-host probe exploded")
 
-    monkeypatch.setattr("farna.adapters.source_host._capability_available", _explode)
+    monkeypatch.setattr("farna.tracker_source_host_bindings._source_host_capability_available", _explode)
     adapter = build_source_host_adapter(_FakeSourceHostConnector())
     probe = adapter.probe()
     assert probe.succeeded is False
@@ -505,6 +508,57 @@ async def test_source_host_adapter_wraps_connector_failures_in_named_errors(exce
     assert exc_info.value.error_code == expected_code
 
 
+def test_configured_binding_builders_resolve_only_matching_connector_types() -> None:
+    from farna.tracker_source_host_bindings import build_configured_source_host_binding, build_configured_tracker_binding
+
+    tracker = build_configured_tracker_binding("linear")
+    assert tracker is not None
+    assert tracker.manifest().adapter.identifier == BETA_TRACKER_BINDING
+    assert tracker.probe().succeeded is True
+    assert build_configured_tracker_binding("github") is None
+    assert build_configured_tracker_binding(" ") is None
+    source_host = build_configured_source_host_binding("github")
+    assert source_host is not None
+    assert source_host.manifest().adapter.identifier == BETA_SOURCE_HOST_BINDING
+    assert source_host.probe().succeeded is True
+    assert build_configured_source_host_binding("linear") is None
+    assert build_configured_source_host_binding("") is None
+
+
+def test_api_binding_resolution_uses_composition_root_adapters() -> None:
+    from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
+
+    surfaces = (
+        {"connector_instance_id": "linear-1", "present": True, "status": "active", "connector_type_id": "linear"},
+        {"connector_instance_id": "github-1", "present": True, "status": "active", "connector_type_id": "github"},
+    )
+    tracker, source_host = resolve_configured_tracker_source_host_adapters(surfaces)
+    assert tracker is not None
+    assert source_host is not None
+    assert isinstance(tracker, TrackerAdapter)
+    assert isinstance(source_host, SourceHostAdapter)
+    assert tracker.adapter_identity == BETA_TRACKER_BINDING
+    assert source_host.adapter_identity == BETA_SOURCE_HOST_BINDING
+    assert tracker.probe().succeeded is True
+    assert source_host.probe().succeeded is True
+    assert resolve_configured_tracker_source_host_adapters(()) == (None, None)
+
+
+def test_composition_root_builds_adapters_for_configured_connector_types_only() -> None:
+    tracker = build_tracker_adapter_for_connector_type("linear")
+    assert tracker is not None
+    assert tracker.adapter_identity == BETA_TRACKER_BINDING
+    assert tracker.probe().succeeded is True
+    assert build_tracker_adapter_for_connector_type("github") is None
+    assert build_tracker_adapter_for_connector_type(" ") is None
+    source_host = build_source_host_adapter_for_connector_type("github")
+    assert source_host is not None
+    assert source_host.adapter_identity == BETA_SOURCE_HOST_BINDING
+    assert source_host.probe().succeeded is True
+    assert build_source_host_adapter_for_connector_type("linear") is None
+    assert build_source_host_adapter_for_connector_type("") is None
+
+
 def test_composition_root_builds_and_registers_both_reference_bindings() -> None:
     tracker_connector = _FakeTrackerConnector()
     source_host_connector = _FakeSourceHostConnector()
@@ -526,7 +580,9 @@ def test_composition_root_requires_eligible_bindings_and_records_optional_deltas
     assert tracker_decision.eligible is True
     assert tracker_decision.refusal_code is None
     assert {delta.capability for delta in tracker_decision.capability_deltas} == {CAPABILITY_WORK_ITEM_LIST}
-    assert tracker_decision.capability_deltas[0].reason == DELTA_REASON_NOT_DECLARED
+    declared_mode = reference_degraded_modes(Port.TRACKER)[0]
+    assert tracker_decision.capability_deltas[0].reason == declared_mode["reason"]
+    assert tracker_decision.capability_deltas[0].effect == declared_mode["effect"]
     source_adapter = SourceHostAdapter(_FakeSourceHostConnector(), optional_capabilities=())
     source_decision = require_source_host_binding(source_adapter)
     assert source_decision.eligible is True

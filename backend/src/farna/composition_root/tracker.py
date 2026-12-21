@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from farna.adapters.tracker import TrackerAdapter
+from farna.connectors.linear import LinearConnector
 from farna.core.capability_manifest import CapabilityManifest, Port, load_capability_manifest
 from farna.core.conformance_kit import AdapterRegistration, ConformanceKitRegistry, register_adapter
 from farna.core.controller import decide_binding
@@ -20,6 +21,7 @@ from farna.ports.tracker import TRACKER_OPTIONAL_CAPABILITIES, TRACKER_REQUIRED_
 from farna.reference_bindings import BETA_TRACKER_BINDING, REFERENCE_ADAPTER_VERSION, reference_binding_payload
 
 BETA_TRACKER_BINDING_NAME = BETA_TRACKER_BINDING
+_STRUCTURAL_PROBE_CREDENTIAL = "structural-probe-no-credentials"
 
 
 def build_tracker_adapter(
@@ -35,6 +37,20 @@ def build_tracker_adapter(
         adapter_version=adapter_version,
         adapter_digest=adapter_digest,
     )
+
+
+def build_tracker_adapter_for_connector_type(connector_type_id: str) -> TrackerAdapter | None:
+    """Assemble the Beta tracker adapter for a configured tracker connector type.
+
+    Returns ``None`` for a connector type that is not the named Beta tracker
+    binding. The adapter already carries the concrete Linear connector
+    implementation configured for that instance type; the capability probe is
+    structural and makes no network request, so no live credential is resolved
+    at mint (credentials are resolved by the connector hub at execution time).
+    """
+    if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_TRACKER_BINDING:
+        return None
+    return build_tracker_adapter(LinearConnector(token=_STRUCTURAL_PROBE_CREDENTIAL))
 
 
 def tracker_capability_manifest(
@@ -105,6 +121,7 @@ def _resolve_tracker_adapter(source: Any | None) -> Any:
 __all__ = [
     "BETA_TRACKER_BINDING_NAME",
     "build_tracker_adapter",
+    "build_tracker_adapter_for_connector_type",
     "register_tracker_adapter",
     "require_tracker_binding",
     "tracker_binding_manifest_payload",

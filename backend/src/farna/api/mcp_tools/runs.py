@@ -77,6 +77,7 @@ from farna.api.mcp_tools._patch_surface import (
     read_run_blobs,
     validate_current_auth,
 )
+from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -253,6 +254,7 @@ async def _create_manual_run(
         snapshot_id=snapshot.id,
         trigger_type="manual",
         input_payload=payload,
+        connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
         # FAR-794 slice 2a: MCP caller-supplied refs; provenance is
         # engine-assigned (caller) inside create_run — the wire source is
         # never trusted.

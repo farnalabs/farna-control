@@ -31,12 +31,15 @@ from farna.ports.source_host import (
     CAPABILITY_PULL_REQUEST_READ,
     CAPABILITY_REPO_READ,
     CAPABILITY_REPO_WRITE,
+    SOURCE_HOST_OPTIONAL_CAPABILITIES,
+    SOURCE_HOST_REQUIRED_CAPABILITIES,
 )
 from farna.ports.tracker import (
     CAPABILITY_TICKET_LINK,
     CAPABILITY_TICKET_READ,
     CAPABILITY_TICKET_WRITE,
     CAPABILITY_WORK_ITEM_LIST,
+    TRACKER_REQUIRED_CAPABILITIES,
 )
 from farna.reference_bindings import (
     reference_adapter_digest,
@@ -45,12 +48,23 @@ from farna.reference_bindings import (
 )
 from farna.version_manifest import load_manifest
 from tests.unit.core.conformance_kit._tracker_source_host_conformance import (
+    SOURCE_HOST_FIXTURE_PACKAGE,
+    TRACKER_FIXTURE_PACKAGE,
     build_source_host_adapter_under_test,
     build_tracker_adapter_under_test,
     drift_wire_replays,
+    load_reference_wire_fixtures,
     replay_source_host_record,
     replay_tracker_record,
 )
+
+
+def _exchanges(record: dict[str, object]) -> list[dict[str, object]]:
+    request = record["request"]
+    assert isinstance(request, dict)
+    exchanges = request["exchanges"]
+    assert isinstance(exchanges, list)
+    return exchanges
 
 
 def test_linear_tracker_binding_passes_full_conformance_kit_and_registers() -> None:
@@ -61,9 +75,7 @@ def test_linear_tracker_binding_passes_full_conformance_kit_and_registers() -> N
     assert manifest.port is Port.TRACKER
     assert manifest.adapter.identifier == BETA_TRACKER_BINDING_NAME
     assert manifest.adapter.digest == reference_adapter_digest(Port.TRACKER)
-    assert manifest.supported_capabilities == frozenset(
-        {CAPABILITY_TICKET_LINK, CAPABILITY_TICKET_READ, CAPABILITY_TICKET_WRITE},
-    )
+    assert manifest.supported_capabilities == frozenset({CAPABILITY_TICKET_LINK, CAPABILITY_TICKET_READ, CAPABILITY_TICKET_WRITE})
     assert CAPABILITY_WORK_ITEM_LIST not in manifest.supported_capabilities
     registry = ConformanceKitRegistry()
     record_kit_result(registry, result)
@@ -119,9 +131,7 @@ def test_real_adapter_projections_derive_manifest_probe_and_wire_fixtures() -> N
             },
         ),
     )
-    assert tuple(event.name for event in tracker_adapter.governance_envelope.events) == tuple(
-        sorted(port_contract(Port.TRACKER).governance_events),
-    )
+    assert tuple(event.name for event in tracker_adapter.governance_envelope.events) == tuple(sorted(port_contract(Port.TRACKER).governance_events))
     assert tuple(event.name for event in source_host_adapter.governance_envelope.events) == tuple(
         sorted(port_contract(Port.SOURCE_HOST).governance_events),
     )
@@ -138,75 +148,76 @@ def test_real_adapter_projections_derive_manifest_probe_and_wire_fixtures() -> N
     assert tracker_manifest.manifest_digest != source_host_manifest.manifest_digest
 
 
-def test_captured_wire_fixtures_replay_through_the_real_connectors() -> None:
-    tracker_adapter, _tracker_manifest, _adapter, _connector = build_tracker_adapter_under_test()
-    source_host_adapter, _source_host_manifest, _source_adapter, _source_connector = build_source_host_adapter_under_test()
-    assert tuple(fixture.name for fixture in tracker_adapter.wire_fixtures) == ("tracker:linear:ticket-read",)
-    assert tuple(fixture.name for fixture in source_host_adapter.wire_fixtures) == (
-        "source_host:github:repository.read",
-        "source_host:github:pull-request.create",
-        "source_host:github:pull-request.read",
-    )
-    tracker_replay = replay_tracker_record(
-        {
-            "name": "tracker:linear:ticket-read",
-            "operation": "read_ticket",
-            "arguments": {"issue_ref": "FAR-3384"},
-            "wire_response": {
-                "status": 200,
-                "body": {
-                    "data": {
-                        "issue": {
-                            "id": "c1a2b3c4-0000-0000-0000-000000000001",
-                            "identifier": "FAR-3384",
-                            "title": "Tracker and source-host bindings",
-                            "description": "Add tracker and source-host ports",
-                            "state": {"name": "In Progress"},
-                            "assignee": {"name": "Dana"},
-                            "url": "https://linear.app/farnalabs/issue/FAR-3384",
-                            "updatedAt": "2026-12-21T10:00:00.000Z",
-                        },
-                    },
-                },
-            },
-        },
-    )
-    assert tracker_replay.request["method"] == "POST"
-    assert tracker_replay.request["path"] == "/graphql"
-    assert tracker_replay.response == {
-        "assignee": "Dana",
-        "id": "c1a2b3c4-0000-0000-0000-000000000001",
-        "identifier": "FAR-3384",
-        "link": "https://linear.app/farnalabs/issue/FAR-3384",
-        "status": "In Progress",
-        "title": "Tracker and source-host bindings",
-        "updated_at": "2026-12-21T10:00:00.000Z",
+def test_reference_wire_fixtures_declare_synthetic_provenance_and_cover_required_operations() -> None:
+    tracker_provenance, tracker_records = load_reference_wire_fixtures(TRACKER_FIXTURE_PACKAGE)
+    source_provenance, source_records = load_reference_wire_fixtures(SOURCE_HOST_FIXTURE_PACKAGE)
+    for provenance in (tracker_provenance, source_provenance):
+        assert provenance["kind"] == "synthetic_reference_wire_fixture"
+        assert provenance["recorded_from_live_provider"] is False
+        assert provenance["live_parity_claimed"] is False
+        assert provenance["description"]
+        assert provenance["source"]
+    assert {record["operation"] for record in tracker_records} == {
+        "read_ticket",
+        "write_ticket_status",
+        "write_ticket_comment",
+        "link_ticket",
     }
-    source_host_replay = replay_source_host_record(
-        {
-            "name": "source_host:github:pull-request.create",
-            "operation": "create_pull_request",
-            "arguments": {
-                "repo": "farnalabs/farna-control",
-                "title": "Tracker bindings",
-                "head": "feature/tracker",
-                "base": "main",
-                "body": "Adds tracker bindings",
-            },
-            "wire_response": {
-                "status": 201,
-                "body": {
-                    "number": 12,
-                    "html_url": "https://github.com/farnalabs/farna-control/pull/12",
-                    "state": "open",
-                    "title": "Tracker bindings",
-                },
-            },
-        },
-    )
-    assert source_host_replay.request["method"] == "POST"
-    assert source_host_replay.request["path"] == "/repos/farnalabs/farna-control/pulls"
-    assert source_host_replay.response["number"] == 12
+    assert {record["operation"] for record in source_records} == {
+        "read_repository",
+        "read_repository_file",
+        "read_pull_request",
+        "create_pull_request",
+        "create_branch",
+        "create_commit",
+        "write_repository_file",
+    }
+    assert {
+        CAPABILITY_TICKET_READ,
+        CAPABILITY_TICKET_WRITE,
+        CAPABILITY_TICKET_LINK,
+    } >= TRACKER_REQUIRED_CAPABILITIES
+    tracker_capabilities = {
+        "read_ticket": CAPABILITY_TICKET_READ,
+        "write_ticket_status": CAPABILITY_TICKET_WRITE,
+        "write_ticket_comment": CAPABILITY_TICKET_WRITE,
+        "link_ticket": CAPABILITY_TICKET_LINK,
+    }
+    source_capabilities = {
+        "read_repository": CAPABILITY_REPO_READ,
+        "read_repository_file": CAPABILITY_REPO_READ,
+        "read_pull_request": CAPABILITY_PULL_REQUEST_READ,
+        "create_pull_request": CAPABILITY_PULL_REQUEST_CREATE,
+        "create_branch": CAPABILITY_BRANCH_CREATE,
+        "create_commit": CAPABILITY_COMMIT_CREATE,
+        "write_repository_file": CAPABILITY_REPO_WRITE,
+    }
+    assert {tracker_capabilities[record["operation"]] for record in tracker_records} == set(TRACKER_REQUIRED_CAPABILITIES)
+    assert {source_capabilities[record["operation"]] for record in source_records} == {*SOURCE_HOST_REQUIRED_CAPABILITIES, *SOURCE_HOST_OPTIONAL_CAPABILITIES}
+
+
+def test_reference_wire_fixtures_replay_through_the_real_connectors_with_method_path_shape_and_response_assertions() -> None:
+    _tracker_provenance, tracker_records = load_reference_wire_fixtures(TRACKER_FIXTURE_PACKAGE)
+    _source_provenance, source_records = load_reference_wire_fixtures(SOURCE_HOST_FIXTURE_PACKAGE)
+    for record in tracker_records:
+        exchanges = _exchanges(record)
+        assert all(exchange["method"] == "POST" and exchange["path"] == "/graphql" for exchange in exchanges)
+        assert all("variables" in exchange["body"] for exchange in exchanges if isinstance(exchange.get("body"), dict))
+        replay = replay_tracker_record(record)
+        assert replay.request == record["request"]
+        assert replay.response == record["response"]
+    for record in source_records:
+        exchanges = _exchanges(record)
+        assert all(isinstance(exchange["method"], str) and exchange["path"].startswith("/repos/farnalabs/farna-control") for exchange in exchanges)
+        replay = replay_source_host_record(record)
+        assert replay.request == record["request"]
+        assert replay.response == record["response"]
+    tracker_names = tuple(record["name"] for record in tracker_records)
+    source_names = tuple(record["name"] for record in source_records)
+    tracker_adapter, _tracker_manifest, _adapter, _connector = build_tracker_adapter_under_test()
+    source_host_adapter, _source_host_manifest, _source_adapter, _connector = build_source_host_adapter_under_test()
+    assert tuple(fixture.name for fixture in tracker_adapter.wire_fixtures) == tracker_names
+    assert tuple(fixture.name for fixture in source_host_adapter.wire_fixtures) == source_names
 
 
 @pytest.mark.parametrize(
@@ -218,7 +229,7 @@ def test_captured_wire_fixtures_replay_through_the_real_connectors() -> None:
         (build_source_host_adapter_under_test, "response"),
     ],
 )
-def test_captured_wire_fixture_drift_fails_the_conformance_kit(builder, drift: str) -> None:
+def test_reference_wire_fixture_drift_fails_the_conformance_kit(builder, drift: str) -> None:
     adapter_under_test, _manifest, _adapter, _connector = builder()
     drifted = replace(adapter_under_test, wire_replays=drift_wire_replays(adapter_under_test, drift=drift))
     result = run_conformance_kit(drifted)
@@ -301,11 +312,11 @@ def test_version_manifest_names_beta_bindings_and_records_their_conformance_proo
     assert deltas[0].requirement == "optional"
 
 
-def test_real_bindings_record_captured_wire_fixtures_with_response_shapes() -> None:
+def test_real_bindings_record_reference_wire_fixtures_with_response_shapes_and_provenance() -> None:
     tracker_adapter, _tracker_manifest, _adapter, _connector = build_tracker_adapter_under_test()
-    source_host_adapter, _source_manifest, _source_adapter, _source_connector = build_source_host_adapter_under_test()
+    source_host_adapter, _source_manifest, _source_adapter, _connector = build_source_host_adapter_under_test()
     for adapter in (tracker_adapter, source_host_adapter):
         assert adapter.wire_fixtures
         assert all(isinstance(fixture.request, dict) for fixture in adapter.wire_fixtures)
         assert all(isinstance(fixture.response, dict) for fixture in adapter.wire_fixtures)
-        assert all(isinstance(fixture.request.get("path"), str) for fixture in adapter.wire_fixtures)
+        assert all(isinstance(_exchanges({"request": fixture.request})[0].get("method"), str) for fixture in adapter.wire_fixtures)

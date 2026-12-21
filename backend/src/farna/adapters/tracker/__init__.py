@@ -5,27 +5,23 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, cast
 
-from farna.core.capability_manifest import CapabilityManifest, load_capability_manifest
+from farna.core.capability_manifest import CapabilityManifest
 from farna.port_contracts import Port
 from farna.ports import CapabilityProbeResult
-from farna.ports.tracker import (
-    CAPABILITY_TICKET_LINK,
-    CAPABILITY_TICKET_READ,
-    CAPABILITY_TICKET_WRITE,
-    TRACKER_REQUIRED_CAPABILITIES,
-)
+from farna.ports.tracker import TRACKER_REQUIRED_CAPABILITIES
 from farna.reference_bindings import (
     BETA_TRACKER_BINDING,
     REFERENCE_ADAPTER_VERSION,
     binding_adapter_digest,
-    binding_manifest_payload,
     reference_degraded_modes,
 )
-
-TRACKER_PORT = "tracker"
-TRACKER_CONTRACT_VERSION = "1.0"
-
-_BASE_MODULES: frozenset[str] = frozenset({"farna.connectors.base", "farna.connectors.ticket_tracker.base"})
+from farna.tracker_source_host_bindings import (
+    TRACKER_CONTRACT_VERSION,
+    TRACKER_PORT,
+    build_tracker_manifest,
+    probe_tracker_connector,
+    tracker_lists_work_items,
+)
 
 
 class TrackerAdapterError(RuntimeError):
@@ -95,50 +91,26 @@ class TrackerAdapter:
 
     def manifest(self) -> CapabilityManifest:
         """Return the closed capability manifest for this tracker binding."""
-        supported = set(self._required_capabilities) | set(self._optional_capabilities)
-        degraded_modes = [mode for mode in self._degraded_modes if mode.get("capability") not in supported]
-        return load_capability_manifest(
-            binding_manifest_payload(
-                Port.TRACKER,
-                adapter_identifier=self._adapter_identity,
+        return cast(
+            "CapabilityManifest",
+            build_tracker_manifest(
+                adapter_identity=self._adapter_identity,
                 adapter_version=self._adapter_version,
+                contract_version=self._contract_version,
                 adapter_digest=self._adapter_digest,
                 required_capabilities=self._required_capabilities,
                 optional_capabilities=self._optional_capabilities,
-                contract_version=self._contract_version,
-                degraded_modes=degraded_modes,
+                degraded_modes=self._degraded_modes,
             ),
         )
 
     def probe(self) -> CapabilityProbeResult:
         """Observe the tracker capabilities the bound connector actually provides."""
         manifest = self.manifest()
-        if self._connector is None:
-            return CapabilityProbeResult(
-                port=TRACKER_PORT,
-                contract_version=self._contract_version,
-                observed_capabilities=frozenset(),
-                succeeded=False,
-                detail="no tracker connector is bound",
-            )
-        try:
-            observed = frozenset(capability for capability in manifest.supported_capabilities if _capability_available(self._connector, capability))
-        except Exception as exc:
-            return CapabilityProbeResult(
-                port=TRACKER_PORT,
-                contract_version=self._contract_version,
-                observed_capabilities=frozenset(),
-                succeeded=False,
-                detail=f"tracker capability probe raised {type(exc).__name__}: {exc}",
-            )
-        succeeded = bool(observed)
-        detail = "" if succeeded else "tracker connector exposes no tracker capability method"
-        return CapabilityProbeResult(
-            port=TRACKER_PORT,
+        return probe_tracker_connector(
+            self._connector,
+            manifest.supported_capabilities,
             contract_version=self._contract_version,
-            observed_capabilities=observed,
-            succeeded=succeeded,
-            detail=detail,
         )
 
     async def read_ticket(self, issue_ref: str) -> dict[str, Any]:
@@ -232,7 +204,7 @@ class TrackerAdapter:
         if connector is None:
             raise TrackerConnectorUnboundError("tracker.list_work_items requires a bound tracker connector")
         lister = getattr(connector, "list_tickets", None)
-        if not callable(lister) or not _method_overridden(type(connector), "list_tickets"):
+        if not callable(lister) or not tracker_lists_work_items(connector):
             raise TrackerAdapterError("tracker binding does not provide work_item.list", error_code="tracker.capability_unavailable")
 
         async def _list(_connector: Any) -> list[Any]:
@@ -255,31 +227,6 @@ class TrackerAdapter:
             raise TrackerAdapterError(f"tracker {operation} mediator unavailable: {exc}", error_code="tracker.unavailable_mediator") from exc
         except Exception as exc:
             raise TrackerAdapterError(f"tracker {operation} failed: {type(exc).__name__}: {exc}", error_code="tracker.adapter_exception") from exc
-
-
-def _capability_available(connector: Any, capability: str) -> bool:
-    connector_type = type(connector)
-    if capability == CAPABILITY_TICKET_READ:
-        return _method_overridden(connector_type, "resolve") or _method_overridden(connector_type, "get_ticket")
-    if capability == CAPABILITY_TICKET_WRITE:
-        return _method_overridden(connector_type, "update_status") or _supports_comment(connector)
-    if capability == CAPABILITY_TICKET_LINK:
-        return _supports_comment(connector)
-    return _method_overridden(connector_type, "list_tickets")
-
-
-def _supports_comment(connector: Any) -> bool:
-    connector_type = type(connector)
-    return _method_overridden(connector_type, "comment") or _method_overridden(connector_type, "_post_comment")
-
-
-def _method_overridden(connector_type: type[Any], method_name: str) -> bool:
-    for klass in connector_type.__mro__:
-        if method_name in klass.__dict__:
-            if klass.__module__ in _BASE_MODULES:
-                return False
-            return callable(getattr(connector_type, method_name, None))
-    return False
 
 
 __all__ = [

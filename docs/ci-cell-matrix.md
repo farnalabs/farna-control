@@ -14,7 +14,7 @@ The matrix contains:
 - a generated pairwise covering array for the ports that share a run path,
   covering every interacting port pair without enumerating the full cross-product;
 - live parity checks for the runtime and gateway seams; low-risk ports use
-  captured-wire fixtures and never claim live parity;
+  (synthetic) reference wire fixtures and never claim live parity;
 - negative-control checks for mutation runs, the import contract and redaction.
 
 The matrix defines the cells. The cells' own execution proofs ship with their own

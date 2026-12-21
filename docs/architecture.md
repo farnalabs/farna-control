@@ -1239,12 +1239,13 @@ as `log.tail` and `isolation.enforce` are recorded present, and only genuinely a
 contract capabilities become named deltas) and the concrete model-endpoint adapter's
 declared capabilities (for example `completion.structured` is recorded present for
 adapters that declare native structured output such as Anthropic and OpenAI-compatible
-providers). The tracker and source-host slots resolve the named Beta reference bindings
-(`linear` and `github`) unless an explicit binding manifest is supplied for a swap or a
-fault-injected mint test. Slots with no bound concrete adapter (the four non-overlay
-slots, plus an execution-environment or model-endpoint slot with no binding) record an
-explicit unbound adapter identity with no claimed capabilities and a named `unbound`
-delta for every contract capability. The snapshot also records the model requested classes and identities
+providers). The tracker and source-host slots bind the named Beta adapters (`linear` and
+`github`) only from an active graph-bound configured connector of the matching type; with
+no such bound connector they record the same honest unbound state as any other unbound
+slot and never claim the reference capability surface. Slots with no bound concrete
+adapter (the four non-overlay slots, plus an execution-environment, model-endpoint,
+tracker or source-host slot with no binding) record an explicit unbound adapter identity
+with no claimed capabilities and a named `unbound` delta for every contract capability. The snapshot also records the model requested classes and identities
 (separate values, never joined) with per-field provenance while served identity is
 recorded unavailable at mint until observed, and the frozen dispatch binding configuration
 (model backend membership/identity/config including fallback chains, eval/model-judge and
@@ -1275,8 +1276,10 @@ binding/ACL validation still resolve through the live connector rows at executio
 `backend/src/farna/core/conformance_kit/` runs one versioned component list
 against an adapter under test, real or fault-injecting fake: capability probe,
 canonical governance-envelope diff, per-field provenance table, fault battery,
-edge battery, captured-wire fixtures, redaction and credential checks and negative
-controls. The redaction and credential component rejects a credential leaked into an
+edge battery, wire fixtures (the kit's captured-wire component; the low-risk
+tracker/source-host bindings supply explicitly synthetic reference wire fixtures
+with provenance, not recorded live captures), redaction and credential checks and
+negative controls. The redaction and credential component rejects a credential leaked into an
 event field or error message; negative controls inject each CONF-02 violation,
 require a named diagnostic for each and are themselves mutation-tested so a kit
 component that cannot fail is detected. Each result records
@@ -1319,20 +1322,41 @@ assembled only by `farna.composition_root.tracker` and
 manifest and a structural probe over its bound connector; `require_tracker_binding`
 and `require_source_host_binding` judge the binding through the core controller
 and fail closed with a named `BindingRefusedError` when a required capability is
-absent. The conformance kit runs for both bindings with captured-wire fixtures
-stored beside each adapter package and replayed through the real connectors:
-Linear's issue query for `ticket.read` and GitHub's pull-request create and read
-requests. A fixture request or response drift fails the captured-wire component.
-The run-binding snapshot records the named tracker and source-host bindings in
-their closed slots and fails closed at mint when a bound adapter lacks a required
-capability, while an absent optional capability is recorded as a named
+absent. The conformance kit runs for both bindings with synthetic reference wire
+fixtures stored beside each adapter package `reference_wire_fixtures.json` and
+declared with provenance `recorded_from_live_provider: false` and
+`live_parity_claimed: false`. They are hand-authored from the connector
+implementation and the provider API contract, not recorded live captures, and
+cover every required tracker operation (`read_ticket`, `write_ticket_status`,
+`write_ticket_comment`, `link_ticket`) and every required/optional source-host
+capability operation (`read_repository`, `read_repository_file`,
+`read_pull_request`, `create_pull_request`, `create_branch`, `create_commit`,
+`write_repository_file`). Each replays through the real connector with exact
+method, path, request body shape and response assertions; request or response
+drift fails the kit's wire-fixture component. Production mint resolves the
+tracker and source-host slots only from the frozen graph's active configured
+connectors of type `linear` and `github`. API-created runs resolve the concrete
+adapters through `farna.composition_root.tracker` / `source_host` and pass that
+resolver into run creation; core-originated runs build the same closed manifest
+and structural probe facts through the neutral shared binding module
+(`farna.tracker_source_host_bindings`), because the core controller's import
+closure must stay adapter-free. Both paths feed the real manifest and probe
+facts into the core controller's single `decide_binding` path; a missing
+required capability, port or contract mismatch, undeclared observed capability
+or failed probe fails closed with a named `BindingRefusedError`, and no bound
+connector yields the honest unbound slot state. An absent optional capability is recorded as a named
 `CapabilityDelta` (port, contract version, adapter identity and version,
-capability, optional requirement, reason, effect and snapshot reference) with a
-display row that the run detail response exposes as ``capability_deltas``. A
-single-seam swap test executes the same binding-agnostic
-ticket-to-PR step definition against the Beta bindings and against alternate
-tracker or source-host bindings, proving no pipeline change is needed and the
-governance envelope is identical.
+capability, optional requirement, reason, effect and snapshot reference) using
+the decision's computed reason and the declared degraded-mode reason and effect
+when one is declared. The run detail response exposes ``capability_deltas``
+display rows and the run detail page renders a Binding capability deltas section
+labelling port, adapter, capability, requirement, reason, effect and snapshot
+reference. A single-seam swap proof runs the production run-binding snapshot
+builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
+definition and swaps one slot to an explicitly reference-derived test adapter
+(not a second shipped named binding and not a live end-to-end cell), proving the
+pipeline graph definition is unchanged and the capability decision and governance
+fields match.
 
 ### Conformance CI cell matrix
 

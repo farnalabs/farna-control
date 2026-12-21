@@ -6,16 +6,10 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, cast
 
 from farna.connectors.base import ConnectorPayload, ConnectorQuery
-from farna.core.capability_manifest import CapabilityManifest, load_capability_manifest
+from farna.core.capability_manifest import CapabilityManifest
 from farna.port_contracts import Port
 from farna.ports import CapabilityProbeResult
 from farna.ports.source_host import (
-    CAPABILITY_BRANCH_CREATE,
-    CAPABILITY_COMMIT_CREATE,
-    CAPABILITY_PULL_REQUEST_CREATE,
-    CAPABILITY_PULL_REQUEST_READ,
-    CAPABILITY_REPO_READ,
-    CAPABILITY_REPO_WRITE,
     SOURCE_HOST_OPTIONAL_CAPABILITIES,
     SOURCE_HOST_REQUIRED_CAPABILITIES,
 )
@@ -23,22 +17,14 @@ from farna.reference_bindings import (
     BETA_SOURCE_HOST_BINDING,
     REFERENCE_ADAPTER_VERSION,
     binding_adapter_digest,
-    binding_manifest_payload,
     reference_degraded_modes,
 )
-
-SOURCE_HOST_PORT = "source_host"
-SOURCE_HOST_CONTRACT_VERSION = "1.0"
-
-_CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
-    CAPABILITY_BRANCH_CREATE: ("create_branch",),
-    CAPABILITY_COMMIT_CREATE: ("write",),
-    CAPABILITY_PULL_REQUEST_CREATE: ("write",),
-    CAPABILITY_PULL_REQUEST_READ: ("query",),
-    CAPABILITY_REPO_READ: ("get_repository", "query"),
-    CAPABILITY_REPO_WRITE: ("write",),
-}
-_CONNECTOR_BASE_MODULES: frozenset[str] = frozenset({"farna.connectors.base"})
+from farna.tracker_source_host_bindings import (
+    SOURCE_HOST_CONTRACT_VERSION,
+    SOURCE_HOST_PORT,
+    build_source_host_manifest,
+    probe_source_host_connector,
+)
 
 
 class SourceHostAdapterError(RuntimeError):
@@ -117,50 +103,26 @@ class SourceHostAdapter:
 
     def manifest(self) -> CapabilityManifest:
         """Return the closed capability manifest for this source-host binding."""
-        supported = set(self._required_capabilities) | set(self._optional_capabilities)
-        degraded_modes = [mode for mode in self._degraded_modes if mode.get("capability") not in supported]
-        return load_capability_manifest(
-            binding_manifest_payload(
-                Port.SOURCE_HOST,
-                adapter_identifier=self._adapter_identity,
+        return cast(
+            "CapabilityManifest",
+            build_source_host_manifest(
+                adapter_identity=self._adapter_identity,
                 adapter_version=self._adapter_version,
+                contract_version=self._contract_version,
                 adapter_digest=self._adapter_digest,
                 required_capabilities=self._required_capabilities,
                 optional_capabilities=self._optional_capabilities,
-                contract_version=self._contract_version,
-                degraded_modes=degraded_modes,
+                degraded_modes=self._degraded_modes,
             ),
         )
 
     def probe(self) -> CapabilityProbeResult:
         """Observe the source-host capabilities the bound connector actually provides."""
         manifest = self.manifest()
-        if self._connector is None:
-            return CapabilityProbeResult(
-                port=SOURCE_HOST_PORT,
-                contract_version=self._contract_version,
-                observed_capabilities=frozenset(),
-                succeeded=False,
-                detail="no source-host connector is bound",
-            )
-        try:
-            observed = frozenset(capability for capability in manifest.supported_capabilities if _capability_available(self._connector, capability))
-        except Exception as exc:
-            return CapabilityProbeResult(
-                port=SOURCE_HOST_PORT,
-                contract_version=self._contract_version,
-                observed_capabilities=frozenset(),
-                succeeded=False,
-                detail=f"source-host capability probe raised {type(exc).__name__}: {exc}",
-            )
-        succeeded = bool(observed)
-        detail = "" if succeeded else "source-host connector exposes no source-host capability method"
-        return CapabilityProbeResult(
-            port=SOURCE_HOST_PORT,
+        return probe_source_host_connector(
+            self._connector,
+            manifest.supported_capabilities,
             contract_version=self._contract_version,
-            observed_capabilities=observed,
-            succeeded=succeeded,
-            detail=detail,
         )
 
     async def read_repository(self, repo: str, *, path: str | None = None, ref: str = "main") -> dict[str, Any]:
@@ -302,23 +264,6 @@ class SourceHostAdapter:
 def _require_text(value: str, message: str) -> None:
     if not isinstance(value, str) or not value.strip():
         raise SourceHostInputError(message)
-
-
-def _capability_available(connector: Any, capability: str) -> bool:
-    connector_type = type(connector)
-    if capability == CAPABILITY_REPO_READ:
-        return _method_overridden(connector_type, "get_repository") and _method_overridden(connector_type, "query")
-    required_methods = _CAPABILITY_METHODS[capability]
-    return any(_method_overridden(connector_type, method_name) for method_name in required_methods)
-
-
-def _method_overridden(connector_type: type[Any], method_name: str) -> bool:
-    for klass in connector_type.__mro__:
-        if method_name in klass.__dict__:
-            if klass.__module__ in _CONNECTOR_BASE_MODULES:
-                return False
-            return callable(getattr(connector_type, method_name, None))
-    return False
 
 
 __all__ = [

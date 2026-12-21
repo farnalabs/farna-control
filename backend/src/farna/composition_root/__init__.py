@@ -29,6 +29,7 @@ from farna.composition_root.selection import (
 from farna.composition_root.source_host import (
     BETA_SOURCE_HOST_BINDING_NAME,
     build_source_host_adapter,
+    build_source_host_adapter_for_connector_type,
     register_source_host_adapter,
     require_source_host_binding,
     source_host_binding_manifest_payload,
@@ -37,6 +38,7 @@ from farna.composition_root.source_host import (
 from farna.composition_root.tracker import (
     BETA_TRACKER_BINDING_NAME,
     build_tracker_adapter,
+    build_tracker_adapter_for_connector_type,
     register_tracker_adapter,
     require_tracker_binding,
     tracker_binding_manifest_payload,
@@ -51,7 +53,9 @@ __all__ = [
     "SANDBOX_TEST_REQUIRED_CAPABILITIES",
     "build_execution_environment_adapter",
     "build_source_host_adapter",
+    "build_source_host_adapter_for_connector_type",
     "build_tracker_adapter",
+    "build_tracker_adapter_for_connector_type",
     "execution_environment_capability_manifest",
     "execution_environment_refusal_message",
     "is_runtime_provider_registered",

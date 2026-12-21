@@ -53,6 +53,7 @@ from farna.api.routes.runs import (
     pipeline_not_runnable_http,
     triggers_paused_http,
 )
+from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 from farna.api.team_scope import (
     enforce_principal_team_scope,
     evaluate_team_gate,
@@ -1792,6 +1793,7 @@ async def _record_manual_test_run(
         input_payload=payload,
         account_id=principal.account_id,
         trigger_id=trigger.id,
+        connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
     )
     event.run_id = run.id
     return str(run.id)

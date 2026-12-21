@@ -179,7 +179,7 @@ def test_base_cell_run_populates_every_slot_field() -> None:
         assert snapshot.adapter_version
         assert snapshot.adapter_digest.startswith("sha256:")
         assert snapshot.manifest_digest.startswith("sha256:")
-        if snapshot.slot in {"model_endpoint", "execution_environment", "tracker", "source_host"}:
+        if snapshot.slot in {"model_endpoint", "execution_environment"}:
             assert snapshot.resolved_capabilities
         else:
             assert not snapshot.resolved_capabilities
@@ -574,14 +574,9 @@ def test_model_endpoint_capabilities_intersect_mixed_bound_providers() -> None:
     assert "completion.structured" in {delta.capability for delta in model_slot.capability_deltas}
 
 
-def test_default_run_binds_reference_tracker_source_host_and_records_honest_unbound_deltas() -> None:
+def test_default_run_records_honest_unbound_deltas_for_every_unbound_slot() -> None:
     snapshots = build_slot_snapshots()
     for snapshot in snapshots:
-        if snapshot.slot in {"tracker", "source_host"}:
-            assert snapshot.adapter_identifier in {"linear", "github"}
-            assert snapshot.resolved_capabilities
-            assert not snapshot.model_requested_classes
-            continue
         assert snapshot.adapter_identifier == f"unbound:{snapshot.slot}"
         assert not snapshot.resolved_capabilities
         assert {delta.capability for delta in snapshot.capability_deltas} == port_contract(Port(snapshot.slot)).capabilities

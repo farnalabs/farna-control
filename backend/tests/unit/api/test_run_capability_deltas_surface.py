@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncGenerator
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,11 +18,23 @@ from farna.api.routes.runs import (
     _RunDisplayContext,
 )
 from farna.binding_snapshot import build_slot_snapshots
+from farna.composition_root import build_tracker_adapter
 from farna.db.models.base import Base
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 
 _RUN_ID = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
+
+
+class _FakeTrackerConnector:
+    async def resolve(self, issue_ref: str) -> dict[str, Any]:
+        return {"id": issue_ref}
+
+    async def update_status(self, issue_ref: str, status: str) -> dict[str, Any]:
+        return {"issue_id": issue_ref, "status": status}
+
+    async def comment(self, issue_ref: str, body: str) -> dict[str, Any]:
+        return {"issue_id": issue_ref, "body": body}
 
 
 @pytest.fixture
@@ -51,10 +64,13 @@ async def _seed_snapshot_rows(engine: AsyncEngine, *, run_id: uuid.UUID) -> None
         image_ref=None,
         provider_hint=None,
     )
-    snapshots = build_slot_snapshots(environment_profile=profile)
+    snapshots = build_slot_snapshots(
+        environment_profile=profile,
+        tracker_binding=build_tracker_adapter(_FakeTrackerConnector()),
+    )
     async with maker() as session:
         for slot in snapshots:
-            if slot.slot in {"tracker", "source_host"}:
+            if slot.slot == "tracker":
                 session.add(RunBindingSnapshot(run_id=run_id, **slot.to_record()))
         await session.commit()
 
@@ -72,8 +88,8 @@ async def test_capability_deltas_helper_reads_snapshot_rows_for_display(engine: 
     assert delta["adapter_version"] == "1"
     assert delta["capability"] == "work_item.list"
     assert delta["requirement"] == "optional"
-    assert delta["reason"] == "not_declared"
-    assert delta["effect"]
+    assert delta["reason"] == "The Linear tracker binding is bound by issue reference and does not list work items."
+    assert delta["effect"] == "Ticket read, link and write remain available; work-item listing is reported as an optional capability delta."
     assert delta["reference"] == "binding_snapshot.tracker:linear"
 
 
@@ -87,6 +103,15 @@ async def test_capability_deltas_helper_logs_and_returns_none_on_failure(engine:
     monkeypatch.setattr("farna.api.routes.runs.set_rls_org", AsyncMock(side_effect=RuntimeError("database unavailable")))
     maker = async_sessionmaker(engine, expire_on_commit=False)
     assert await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4()), _RUN_ID) is None
+
+
+async def test_capability_deltas_helper_reraises_cancellation(engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr("farna.api.routes.runs.set_rls_org", AsyncMock(side_effect=asyncio.CancelledError()))
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    with pytest.raises(asyncio.CancelledError):
+        await _do_get_capability_deltas(maker, SimpleNamespace(organisation_id=uuid.uuid4()), _RUN_ID)
 
 
 def test_capability_delta_display_rows_ignores_missing_deltas() -> None:

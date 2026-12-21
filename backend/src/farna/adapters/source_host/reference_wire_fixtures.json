@@ -1,0 +1,360 @@
+{
+  "provenance": {
+    "kind": "synthetic_reference_wire_fixture",
+    "recorded_from_live_provider": false,
+    "live_parity_claimed": false,
+    "description": "Hand-authored reference request and response shapes derived from the connector implementation and the provider's published API contract. These are deterministic conformance fixtures, not recorded live captures.",
+    "source": "backend/src/farna/connectors/github/__init__.py and the public GitHub REST API contract"
+  },
+  "fixtures": [
+    {
+      "name": "source_host:github:repo-read",
+      "operation": "read_repository",
+      "arguments": {
+        "repo": "farnalabs/farna-control"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/repos/farnalabs/farna-control",
+            "body": null
+          }
+        ]
+      },
+      "response": {
+        "id": 123,
+        "full_name": "farnalabs/farna-control",
+        "default_branch": "main",
+        "private": false
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "id": 123,
+            "full_name": "farnalabs/farna-control",
+            "default_branch": "main",
+            "private": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:github:repo-read-file",
+      "operation": "read_repository_file",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "path": "README.md",
+        "ref": "main"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/repos/farnalabs/farna-control/contents/README.md",
+            "body": null,
+            "params": {
+              "ref": "main"
+            }
+          }
+        ]
+      },
+      "response": {
+        "name": "README.md",
+        "path": "README.md",
+        "encoding": "base64",
+        "content": "hello\n"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "name": "README.md",
+            "path": "README.md",
+            "encoding": "base64",
+            "content": "aGVsbG8K"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:github:pull-request-read",
+      "operation": "read_pull_request",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "pull_number": "12"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/repos/farnalabs/farna-control/pulls/12",
+            "body": null
+          }
+        ]
+      },
+      "response": {
+        "number": 12,
+        "html_url": "https://github.com/farnalabs/farna-control/pull/12",
+        "state": "open",
+        "title": "Tracker bindings"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "number": 12,
+            "html_url": "https://github.com/farnalabs/farna-control/pull/12",
+            "state": "open",
+            "title": "Tracker bindings"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:github:pull-request-create",
+      "operation": "create_pull_request",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "title": "Tracker bindings",
+        "head": "feature/tracker",
+        "base": "main",
+        "body": "Adds tracker bindings"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "POST",
+            "path": "/repos/farnalabs/farna-control/pulls",
+            "body": {
+              "title": "Tracker bindings",
+              "head": "feature/tracker",
+              "base": "main",
+              "body": "Adds tracker bindings"
+            }
+          }
+        ]
+      },
+      "response": {
+        "number": 12,
+        "html_url": "https://github.com/farnalabs/farna-control/pull/12",
+        "state": "open",
+        "title": "Tracker bindings"
+      },
+      "wire_responses": [
+        {
+          "status": 201,
+          "body": {
+            "number": 12,
+            "html_url": "https://github.com/farnalabs/farna-control/pull/12",
+            "state": "open",
+            "title": "Tracker bindings"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:github:branch-create",
+      "operation": "create_branch",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "branch": "feature/test",
+        "from_ref": "main"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/repos/farnalabs/farna-control/commits/main",
+            "body": null
+          },
+          {
+            "method": "POST",
+            "path": "/repos/farnalabs/farna-control/git/refs",
+            "body": {
+              "ref": "refs/heads/feature/test",
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        ]
+      },
+      "response": {
+        "ref": "refs/heads/feature/test",
+        "object": {
+          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        {
+          "status": 201,
+          "body": {
+            "ref": "refs/heads/feature/test",
+            "object": {
+              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:github:commit-create",
+      "operation": "create_commit",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "actions": [
+          {
+            "action": "create",
+            "path": "a.txt",
+            "content": "a"
+          }
+        ],
+        "ref": "main",
+        "message": "Add a.txt"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/repos/farnalabs/farna-control/commits/main",
+            "body": null
+          },
+          {
+            "method": "POST",
+            "path": "/repos/farnalabs/farna-control/git/blobs",
+            "body": {
+              "content": "a",
+              "encoding": "utf-8"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/repos/farnalabs/farna-control/git/trees",
+            "body": {
+              "base_tree": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "tree": [
+                {
+                  "path": "a.txt",
+                  "mode": "100644",
+                  "type": "blob",
+                  "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              ]
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/repos/farnalabs/farna-control/git/commits",
+            "body": {
+              "message": "Add a.txt",
+              "tree": "cccccccccccccccccccccccccccccccccccccccc",
+              "parents": [
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "/repos/farnalabs/farna-control/git/refs/refs/heads/main",
+            "body": {
+              "sha": "dddddddddddddddddddddddddddddddddddddddd",
+              "force": false
+            }
+          }
+        ]
+      },
+      "response": {
+        "ref": "refs/heads/main",
+        "object": {
+          "sha": "dddddddddddddddddddddddddddddddddddddddd"
+        }
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        {
+          "status": 201,
+          "body": {
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        {
+          "status": 201,
+          "body": {
+            "sha": "cccccccccccccccccccccccccccccccccccccccc"
+          }
+        },
+        {
+          "status": 201,
+          "body": {
+            "sha": "dddddddddddddddddddddddddddddddddddddddd"
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "ref": "refs/heads/main",
+            "object": {
+              "sha": "dddddddddddddddddddddddddddddddddddddddd"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:github:repo-write-file",
+      "operation": "write_repository_file",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "path": "README.md",
+        "content": "hello\n",
+        "message": "Update via Farna Control"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "PUT",
+            "path": "/repos/farnalabs/farna-control/contents/README.md",
+            "body": {
+              "message": "Update via Farna Control",
+              "content": "aGVsbG8K"
+            }
+          }
+        ]
+      },
+      "response": {
+        "content": {
+          "name": "README.md",
+          "path": "README.md"
+        },
+        "commit": {
+          "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        }
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "content": {
+              "name": "README.md",
+              "path": "README.md"
+            },
+            "commit": {
+              "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

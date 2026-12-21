@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from farna.adapters.source_host import SourceHostAdapter
+from farna.connectors.github import GitHubConnector
 from farna.core.capability_manifest import CapabilityManifest, Port, load_capability_manifest
 from farna.core.conformance_kit import AdapterRegistration, ConformanceKitRegistry, register_adapter
 from farna.core.controller import decide_binding
@@ -20,6 +21,7 @@ from farna.ports.source_host import SOURCE_HOST_OPTIONAL_CAPABILITIES, SOURCE_HO
 from farna.reference_bindings import BETA_SOURCE_HOST_BINDING, REFERENCE_ADAPTER_VERSION, reference_binding_payload
 
 BETA_SOURCE_HOST_BINDING_NAME = BETA_SOURCE_HOST_BINDING
+_STRUCTURAL_PROBE_CREDENTIAL = "structural-probe-no-credentials"
 
 
 def build_source_host_adapter(
@@ -35,6 +37,20 @@ def build_source_host_adapter(
         adapter_version=adapter_version,
         adapter_digest=adapter_digest,
     )
+
+
+def build_source_host_adapter_for_connector_type(connector_type_id: str) -> SourceHostAdapter | None:
+    """Assemble the Beta source-host adapter for a configured source-host connector type.
+
+    Returns ``None`` for a connector type that is not the named Beta source-host
+    binding. The adapter already carries the concrete GitHub connector
+    implementation configured for that instance type; the capability probe is
+    structural and makes no network request, so no live credential is resolved
+    at mint (credentials are resolved by the connector hub at execution time).
+    """
+    if not isinstance(connector_type_id, str) or connector_type_id.strip().lower() != BETA_SOURCE_HOST_BINDING:
+        return None
+    return build_source_host_adapter(GitHubConnector(token=_STRUCTURAL_PROBE_CREDENTIAL))
 
 
 def source_host_capability_manifest(
@@ -105,6 +121,7 @@ def _resolve_source_host_adapter(source: Any | None) -> Any:
 __all__ = [
     "BETA_SOURCE_HOST_BINDING_NAME",
     "build_source_host_adapter",
+    "build_source_host_adapter_for_connector_type",
     "register_source_host_adapter",
     "require_source_host_binding",
     "source_host_binding_manifest_payload",
