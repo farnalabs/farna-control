@@ -14,6 +14,7 @@ from farna.ports import (
     REFUSAL_PORT_MISMATCH,
     REFUSAL_PROBE_FAILED,
     REFUSAL_UNDECLARED_CAPABILITY,
+    BindingDecision,
     CapabilityProbeResult,
     binding_refusal_message,
 )
@@ -249,6 +250,25 @@ def test_binding_refusal_message_names_the_actual_port_for_non_execution_environ
     assert "tracker" in message
     assert "ticket.write" in message
     assert "execution environment" not in message
+    for refusal_code in (
+        REFUSAL_MISSING_REQUIRED_CAPABILITY,
+        REFUSAL_PORT_MISMATCH,
+        REFUSAL_CONTRACT_VERSION_MISMATCH,
+        REFUSAL_PROBE_FAILED,
+        REFUSAL_UNDECLARED_CAPABILITY,
+        None,
+    ):
+        port_decision = BindingDecision(
+            port="tracker",
+            eligible=False,
+            refusal_code=refusal_code,
+            missing_required=("ticket.write",),
+            capability_deltas=(),
+            available_capabilities=frozenset(),
+        )
+        port_message = binding_refusal_message(port_decision)
+        assert "tracker" in port_message
+        assert "execution environment" not in port_message
 
 
 def test_decision_ignores_adapter_identity_on_the_manifest() -> None:
