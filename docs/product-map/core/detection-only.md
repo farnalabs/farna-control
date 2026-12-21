@@ -6,7 +6,7 @@ code:
   - backend/src/farna/detection_only.py
   - backend/src/farna/db/models/detection_only_output.py
   - backend/src/farna/db/crud/detection_only.py
-  - backend/src/farna/db/migrations/versions/0387_detection_only_outputs.py
+  - backend/src/farna/db/migrations/versions/0388_detection_only_outputs.py
   - backend/src/farna/api/routes/detection_only.py
   - frontend/src/components/runs/RunDetectionOnlyOutputs.vue
   - frontend/src/views/RunDetailView.vue
@@ -33,7 +33,7 @@ not prevention.
 
 `farna.detection_only` records each hook or rule-projection output with
 reported provenance naming its author and the canonical `detection-only` label.
-The `detection_only_outputs` table (migration 0387) carries CHECK constraints
+The `detection_only_outputs` table (migration 0388) carries CHECK constraints
 for the closed source vocabulary, reported provenance, the true detection-only
 flag and the canonical label. The run detail page renders the recorded outputs
 through `GET /api/v1/runs/{run_id}/detection-only-outputs` in a detection-only

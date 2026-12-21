@@ -1322,7 +1322,7 @@ In-harness hooks and projected rule files are detection or reported data only;
 they are not prevention. `backend/src/farna/detection_only.py` records
 hook and projected-rule outputs with reported provenance naming the author and
 the canonical `detection-only` label, fails closed on a prevention claim, and
-checks recorded evidence. Migration 0387 creates
+checks recorded evidence. Migration 0388 creates
 the run-scoped `detection_only_outputs` table with CHECK constraints for the
 reported class, the true detection-only flag and the canonical label;
 `GET /api/v1/runs/{run_id}/detection-only-outputs` serves them through the

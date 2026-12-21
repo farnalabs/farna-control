@@ -32,12 +32,12 @@ VUE_COMPONENT_PATH = REPO_ROOT / "frontend" / "src" / "components" / "runs" / "R
 CONTRACT_PATH = REPO_ROOT / "backend" / "src" / "farna" / "detection_only.py"
 MODEL_PATH = REPO_ROOT / "backend" / "src" / "farna" / "db" / "models" / "detection_only_output.py"
 CRUD_PATH = REPO_ROOT / "backend" / "src" / "farna" / "db" / "crud" / "detection_only.py"
-MIGRATION_PATH = REPO_ROOT / "backend" / "src" / "farna" / "db" / "migrations" / "versions" / "0387_detection_only_outputs.py"
+MIGRATION_PATH = REPO_ROOT / "backend" / "src" / "farna" / "db" / "migrations" / "versions" / "0388_detection_only_outputs.py"
 BACKEND_SURFACE_PATHS = {
     "backend:detection_only contract docstrings": CONTRACT_PATH,
     "backend:detection_only_output model docstrings": MODEL_PATH,
     "backend:detection_only crud docstrings": CRUD_PATH,
-    "backend:0387_detection_only_outputs migration docstrings": MIGRATION_PATH,
+    "backend:0388_detection_only_outputs migration docstrings": MIGRATION_PATH,
     "appearance:api-route docstrings": ROUTE_PATH,
 }
 
