@@ -249,6 +249,37 @@
       "title": "fix(FAR-3483) [partial]: coalesce concurrent readiness evaluations with bounded single-flight"
     }
   ],
+  "failed_at": "2026-12-21T09:31:05Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 156668185819,
+      "name": "Validation: sonarcloud"
+    },
+    {
+      "conclusion": "failure",
+      "id": 156671776219,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 156668185819,
+        "name": "Validation: sonarcloud"
+      },
+      {
+        "conclusion": "failure",
+        "id": 156671776219,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 50766394634
+  },
   "included": [
     {
       "head_ref": "improve-arch-1797687204",
@@ -299,12 +330,13 @@
       "title": "test(FAR-3252) [partial]: close ssrf fail-closed and host-validation survivors"
     }
   ],
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     50756883350
   ],
   "repair_commit": "d6187c8717c01bf71a1ae30c81a27638010cb6a1",
   "run_id": 50766394634,
-  "updated_at": "2026-12-21T09:07:15Z",
+  "updated_at": "2026-12-21T09:31:05Z",
+  "validation_conclusion": "failure",
   "version": 1
 }
