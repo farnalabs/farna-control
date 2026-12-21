@@ -529,8 +529,20 @@ _KNOWN_INTENTIONAL_REPEATS: dict[tuple[str, str], str] = {
     (TRAIN_WORKFLOW, "script:release-freeze-check.py"): "the merge job re-checks the release freeze so a freeze that starts mid-train still blocks the merge",
     (
         TRAIN_WORKFLOW,
+        "script:release_coordination.py",
+    ): "the shared durable release-coordination lock service is invoked once per distinct critical section: startup reconciliation in admit, the freeze-gate abandoned-freeze guidance, and the merge job's lock/promote-gate/complete steps - the jobs run on separate runners, so each authorised operation must call the service",
+    (
+        TRAIN_WORKFLOW,
         "script:batch_state.py",
     ): "the eligibility gate fetches the durable batch manifest; the admit job reconciles then reserves before validation; the build records the composed batch head and validation start; the merge job records the landing commit or a confirmed abort - each job runs on a separate runner, so the single-writer state client is invoked once per stage of the one locked train",
+    (
+        TRAIN_WORKFLOW,
+        "script:batch_reconcile.py",
+    ): "the eligibility gate reconciles any landed batch whose delivery bookkeeping was interrupted before deciding the train's eligibility; the merge job reconciles the batch it just landed in the same locked run - each runs on a separate runner, so the idempotent delivery reconciler is invoked once per stage",
+    (
+        TRAIN_WORKFLOW,
+        "script:merge_cost_ledger.py",
+    ): "the rolling single-writer cost ledger is invoked once per distinct critical section across jobs: admitting reconciles stale reservations, the build job reserves worst-case validation spend before validation, and the merge job reserves before repair/diagnostic dispatch then settles the run's reservations from GitHub records - each job runs on a separate runner, so the ledger client must be called once per stage",
     (
         TRAIN_WORKFLOW,
         "script:train_evidence.py",
@@ -1635,10 +1647,10 @@ def _error_reasons(fetch_stats: _FetchStats, pr_ci: dict[str, int], train: dict[
 
 
 def _sample_counts(sample: dict[str, Any]) -> dict[str, Any]:
-    raw_ci = sample.get("ci")
-    raw_train = sample.get("train")
-    sample_ci = raw_ci if isinstance(raw_ci, dict) else {}
-    sample_train = raw_train if isinstance(raw_train, dict) else {}
+    sample_ci_raw = sample.get("ci")
+    sample_train_raw = sample.get("train")
+    sample_ci: dict[str, Any] = sample_ci_raw if isinstance(sample_ci_raw, dict) else {}
+    sample_train: dict[str, Any] = sample_train_raw if isinstance(sample_train_raw, dict) else {}
     return {
         "ci_runs_truncated": int(sample_ci.get("runs_truncated", 0) or 0),
         "train_runs_truncated": int(sample_train.get("runs_truncated", 0) or 0),

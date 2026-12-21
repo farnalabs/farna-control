@@ -60,9 +60,16 @@ name: "Merge train: validate"
 #                     (backend coverage.xml) and `frontend` (frontend-coverage
 #                     lcov produced by `frontend-coverage-merge`); a missing
 #                     frontend artifact now fails this job fast and loudly (FAR-2949).
+#                     SonarCloud FREE organisations reject non-main branch
+#                     analysis: a main ref pins branch 'main'; a non-main ref
+#                     with pr_number (a draft validation PR) runs explicit
+#                     pull-request analysis; a non-main ref without pr_number
+#                     keeps plain branch analysis (which may fail on FREE - it
+#                     is never silently skipped and the quality gate still applies).
 #   sonar-new-issues  PR-scoped BUG/VULNERABILITY + BLOCKER/CRITICAL CODE_SMELL
-#                     count gate for a MANUAL dispatch that passes a PR number;
-#                     the train passes none, so it reports a notice. The PR tier
+#                     count gate for a validation run that passes a PR number
+#                     (a draft validation PR); the train passes none, so it
+#                     reports a notice. The PR tier
 #                     now runs the attributable version of this gate on the PR
 #                     itself (ci.yml `sonarcloud`, FAR-2949) - see the job note.
 #   coverage          ci.yml backend-coverage thresholds + coverage-gate
@@ -105,10 +112,12 @@ on:
         default: main
       pr_number:
         description: >-
-          Optional PR number. When set, the PR-scoped Sonar new-issues gate runs.
-          The train validates a branch (no PR analysis), so it leaves this empty
-          and that gate reports a clear notice instead; the SonarCloud quality
-          gate on the scan still applies.
+          Optional PR number of the pull request under validation. When set on a
+          non-main ref (a draft validation PR), the SonarCloud scan runs in
+          pull-request mode against that PR and the PR-scoped new-issues gate
+          runs. The train validates a branch and leaves this empty, so the scan
+          uses branch analysis and that gate reports a clear notice instead; the
+          SonarCloud quality gate on the scan still applies.
         required: false
         type: string
         default: ""
@@ -176,7 +185,11 @@ on:
         type: string
         default: main
       pr_number:
-        description: Optional PR number for the PR-scoped Sonar new-issues gate.
+        description: >-
+          Optional PR number of the pull request under validation. When set on a
+          non-main ref (a draft validation PR), the SonarCloud scan runs in
+          pull-request mode against that PR and the PR-scoped new-issues gate
+          runs.
         required: false
         type: string
         default: ""
@@ -1363,6 +1376,16 @@ jobs:
     # FAILS the job when the artifact is missing (FAR-2949): without the edge the
     # download could run while `frontend` was still producing it and the train
     # would fail with a misleading "frontend job must produce coverage" message.
+    #
+    # SonarCloud FREE organisation farnalabs rejects branch analysis on
+    # non-main branches ("Organization is not allowed to access data from non
+    # main branches") but allows pull-request analysis. The scan therefore has
+    # three modes:
+    #   * main ref -> pin `sonar.branch.name=main` (main-baseline update);
+    #   * non-main ref WITH pr_number -> explicit pull-request mode for the
+    #     draft validation PR (`sonar.pullrequest.*`);
+    #   * non-main ref WITHOUT pr_number -> existing plain branch analysis (may
+    #     fail on FREE; never silently skipped, quality gate still enforced).
     name: "Validation: sonarcloud"
     if: ${{ inputs.full && inputs.test_selection == '' }}
     needs: [coverage, frontend]
@@ -1449,6 +1472,12 @@ jobs:
           # SONAR_SCANNER_JAVA_OPTS (SONAR_SCANNER_ + camelCase suffix). 4 GB
           # matches the PR tier and leaves room for the rest of the runner.
           SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
+          # Pass the PR/branch/base inputs through env, never interpolated into
+          # the shell script. They drive pull-request mode on non-main refs when
+          # pr_number is supplied (see the mode selection below).
+          PR_NUMBER: ${{ inputs.pr_number }}
+          PR_BRANCH: ${{ inputs.ref }}
+          BASE_BRANCH: ${{ inputs.base_ref }}
           # MAIN-branch analysis. ci.yml lost its push trigger in the fast-tier
           # cut, and nothing dispatches this workflow with `ref: main`
           # automatically (the merge queue dispatches ci.yml on main and calls
@@ -1471,13 +1500,49 @@ jobs:
           LOG="$(mktemp)"
           trap 'rm -f "$LOG"' EXIT
           CE_FAILURES=0
-          # Only main is named explicitly; every other ref stays a plain branch
-          # analysis, so a train-branch scan can never overwrite the main
-          # baseline.
+          # Mode selection:
+          #   * main ref -> pin sonar.branch.name=main (existing behaviour).
+          #   * non-main ref + pr_number -> pull-request analysis for the draft
+          #     validation PR. SonarCloud FREE org farnalabs rejects non-main
+          #     branch analysis but allows PR analysis, so we pass the explicit
+          #     GitHub PR properties the scanner CLI needs outside a
+          #     pull_request event. Never pin sonar.branch.name in PR mode.
+          #   * non-main ref without pr_number -> existing plain branch analysis
+          #     (the scanner's default). On FREE this may be rejected; it is
+          #     not silently skipped and the quality gate still applies.
           SCAN_ARGS=(-Dsonar.projectBaseDir=.)
           if [ -n "${MERGE_TIER_SONAR_BRANCH:-}" ]; then
             echo "::notice::SonarCloud analysis is pinned to branch '${MERGE_TIER_SONAR_BRANCH}' (main-baseline update)."
             SCAN_ARGS+=("-Dsonar.branch.name=${MERGE_TIER_SONAR_BRANCH}")
+          elif [ -n "${PR_NUMBER:-}" ]; then
+            # Strip an explicit refs/heads/ prefix so sonar.pullrequest.branch
+            # is the branch name SonarCloud matches to the PR.
+            PR_BRANCH="${PR_BRANCH#refs/heads/}"
+            BASE_BRANCH="${BASE_BRANCH:-main}"
+            BASE_BRANCH="${BASE_BRANCH#refs/heads/}"
+            if [ -z "${PR_BRANCH}" ]; then
+              echo "::error::SonarCloud pull-request analysis requires a PR head branch, but inputs.ref is empty."
+              exit 1
+            fi
+            if [ -z "${BASE_BRANCH}" ]; then
+              BASE_BRANCH="main"
+            fi
+            HEAD_SHA="$(git rev-parse HEAD)"
+            if [ -z "${HEAD_SHA}" ]; then
+              echo "::error::Could not resolve the checked-out commit for sonar.scm.revision; failing closed."
+              exit 1
+            fi
+            echo "::notice::SonarCloud analysis is running in pull-request mode for PR #${PR_NUMBER} (${PR_BRANCH} -> ${BASE_BRANCH})."
+            SCAN_ARGS+=(
+              "-Dsonar.pullrequest.key=${PR_NUMBER}"
+              "-Dsonar.pullrequest.branch=${PR_BRANCH}"
+              "-Dsonar.pullrequest.base=${BASE_BRANCH}"
+              "-Dsonar.pullrequest.provider=github"
+              "-Dsonar.pullrequest.github.repository=farnalabs/farna-control"
+              "-Dsonar.scm.revision=${HEAD_SHA}"
+            )
+          else
+            echo "::notice::SonarCloud analysis is running as a branch analysis for '${PR_BRANCH:-<unknown>}' (no pr_number). SonarCloud FREE organisations reject non-main branch analysis; supply pr_number for a draft validation PR to run pull-request mode."
           fi
           for attempt in 1 2 3; do
             : > "$LOG"
@@ -1532,10 +1597,11 @@ jobs:
     # PR-tier scan imports NO coverage and does NOT wait on the quality gate (a
     # PR tier produces no full coverage report). THIS train job belongs to the
     # full scan above, which imports coverage and enforces the new-code quality
-    # gate; its count gate still serves a MANUAL dispatch that supplies a PR
-    # number. The train itself validates a BRANCH with no PR analysis, so with no
-    # pr_number it reports a clear notice rather than a false pass. Wiring a
-    # branch-scoped issue count is a phase-2 refinement, not a silent gap.
+    # gate; its count gate serves a validation run that supplies a PR number
+    # (the draft validation PR passed to workflow_dispatch). The train itself
+    # validates a BRANCH with no PR analysis, so with no pr_number it reports a
+    # clear notice rather than a false pass. Wiring a branch-scoped issue count
+    # is a phase-2 refinement, not a silent gap.
     name: "Validation: new issues gate (SonarCloud)"
     if: ${{ always() && inputs.full && inputs.test_selection == '' && needs.sonar.result == 'success' }}
     needs: [sonar]
@@ -1552,7 +1618,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${PR_NUMBER}" ]; then
-            echo "::notice::Sonar new-issues gate skipped: this validation targets a branch, not a PR, so there is no PR-scoped analysis to query. The SonarCloud quality gate on the scan (new-code ratios) still applies. Phase 2 can add a branch-scoped issue count."
+            echo "::notice::Sonar new-issues gate skipped: this validation run has no PR number (pr_number is empty), so there is no PR-scoped analysis to query. The SonarCloud quality gate on the scan (new-code ratios) still applies. Phase 2 can add a branch-scoped issue count."
             exit 0
           fi
           if [ -z "${SONAR_TOKEN:-}" ]; then

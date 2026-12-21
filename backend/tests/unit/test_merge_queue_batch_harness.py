@@ -77,10 +77,12 @@ def test_the_merge_gate_status_is_posted_before_the_merge() -> None:
     """The required landing status is posted on the batch head before the merge."""
     module = PROMOTION.read_text(encoding="utf-8")
     promote = _promotion_function_source("promote_batch", "def _add_state_args(")
+    merge_helper = _promotion_function_source("_execute_promotion_merge", "def promote_batch(")
     status_call = '_post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success"'
     status_post = promote.index(status_call)
-    merge = promote.index("execute_merge(repo=repo")
-    assert status_post < merge, "merge-gate/verified is no longer posted before the merge"
+    merge_call = promote.index("merge_result = _execute_promotion_merge(")
+    assert status_post < merge_call, "merge-gate/verified is no longer posted before the merge"
+    assert "execute_merge(repo=repo" in merge_helper, "the promotion merge helper no longer executes the protected merge"
     assert "merge-gate/verified" in module, "the status context is no longer merge-gate/verified"
     assert "repos/{repo}/statuses/{sha}" in module, "the status is no longer posted on the exact head SHA"
 
@@ -94,6 +96,6 @@ def test_a_failed_merge_gate_status_post_fails_closed_before_merging() -> None:
     assert "_gh(" in status_helper, "the status post no longer goes through the fail-closed gh runner"
     assert "BatchPromotionError" in module, "a failed status post no longer raises fail-closed"
     status_call = promote.index('_post_commit_status(repo, batch_head, MERGE_GATE_CONTEXT, "success"')
-    merge = promote.index("execute_merge(repo=repo")
+    merge = promote.index("merge_result = _execute_promotion_merge(")
     assert status_call < merge, "the merge runs even when the status post is not ordered before it"
     assert "Merge queue refused promotion" in module, "a post-gate failure does not clear the gate fail-closed"
