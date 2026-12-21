@@ -39,7 +39,11 @@ from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot, RunBindingSnapshotImmutableError
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
-from farna.ports import UnboundSlotError
+from farna.port_contracts import Port
+from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, BindingRefusedError, UnboundSlotError
+from farna.ports.source_host import CAPABILITY_REPO_WRITE
+from farna.ports.tracker import CAPABILITY_TICKET_READ
+from farna.reference_bindings import reference_binding_payload
 from tests.unit.pipeline_engine.conftest import FakeDispatchProvider
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-000000000011")
@@ -181,7 +185,7 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
         assert row.adapter_identifier
         assert row.adapter_digest.startswith("sha256:")
         assert row.manifest_digest.startswith("sha256:")
-        if row.slot in {"model_endpoint", "execution_environment"}:
+        if row.slot in {"model_endpoint", "execution_environment", "tracker", "source_host"}:
             assert row.resolved_capabilities
         else:
             assert not row.resolved_capabilities
@@ -224,6 +228,54 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
         "workspace.teardown",
     ]
     assert {delta["capability"] for delta in execution_row.capability_deltas} == {"egress.mediate"}
+
+
+async def test_mint_refuses_missing_required_tracker_capability_without_adding_rows(session: AsyncSession) -> None:
+    await _seed(session)
+    payload = reference_binding_payload(Port.TRACKER)
+    payload["required_capabilities"] = [capability for capability in payload["required_capabilities"] if capability != CAPABILITY_TICKET_READ]
+    run_id = uuid.uuid4()
+    with pytest.raises(BindingRefusedError) as exc_info:
+        await binding_mint.mint_run_binding_snapshot_in_session(
+            session,
+            run_id=run_id,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            graph_json={"nodes": [], "edges": []},
+            model_backend_pins_json=[],
+            environment_profile_id=_ENV_PROFILE,
+            tracker_binding=payload,
+        )
+    assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+    assert exc_info.value.decision.missing_required == (CAPABILITY_TICKET_READ,)
+    assert not await _snapshot_rows(session, run_id)
+
+
+async def test_mint_persists_optional_source_host_capability_delta(session: AsyncSession) -> None:
+    await _seed(session)
+    payload = reference_binding_payload(Port.SOURCE_HOST)
+    payload["optional_capabilities"] = [capability for capability in payload["optional_capabilities"] if capability != CAPABILITY_REPO_WRITE]
+    run_id = uuid.uuid4()
+    snapshots = await binding_mint.mint_run_binding_snapshot_in_session(
+        session,
+        run_id=run_id,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        graph_json={"nodes": [], "edges": []},
+        model_backend_pins_json=[],
+        environment_profile_id=_ENV_PROFILE,
+        source_host_binding=payload,
+    )
+    source_snapshot = next(snapshot for snapshot in snapshots if snapshot.slot == Port.SOURCE_HOST.value)
+    delta = next(entry for entry in source_snapshot.capability_deltas if entry.capability == CAPABILITY_REPO_WRITE)
+    assert delta.display_row()["requirement"] == "optional"
+    rows = await _snapshot_rows(session, run_id)
+    source_row = next(row for row in rows if row.slot == Port.SOURCE_HOST.value)
+    assert any(entry["capability"] == CAPABILITY_REPO_WRITE for entry in source_row.capability_deltas)
+    restored = SlotBindingSnapshot.from_record(source_row)
+    restored_delta = next(entry for entry in restored.capability_deltas if entry.capability == CAPABILITY_REPO_WRITE)
+    assert restored_delta.display_row()["effect"]
+    assert restored_delta.display_row()["reference"] == delta.reference
 
 
 async def test_snapshot_row_cannot_be_updated_after_mint(session: AsyncSession) -> None:

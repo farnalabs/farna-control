@@ -83,6 +83,7 @@ def test_generated_block_carries_all_required_tables() -> None:
     assert "### Supported stack tuples" in rendered
     assert "### Declared stack tuples not yet supported" in rendered
     assert "### Component inventory" in rendered
+    assert "### Beta proof bindings" in rendered
     assert "### Adapter capability manifests" in rendered
     assert "### Capability deltas" in rendered
     assert "### CI cell matrix base cell" in rendered

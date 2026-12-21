@@ -76,7 +76,7 @@ claim capability support before a recorded passing proof. Infra-only surface wit
 
 ## Known Gaps
 
-- Concrete reference-stack adapters are registered by the binding tickets that follow.
+- Concrete reference-stack adapters for the remaining ports are registered by the binding tickets that follow. The execution-environment, tracker (`linear`, with captured-wire fixtures) and source-host (`github`, with captured-wire fixtures) adapters are registered; the low-risk tracker and source-host bindings use fixtures, not live parity.
 
 ## QA History
 

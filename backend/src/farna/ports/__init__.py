@@ -7,6 +7,7 @@ contracts and on capability decisions; concrete adapters live in
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -91,6 +92,29 @@ class BindingRefusedError(RuntimeError):
         )
 
 
+def missing_required_capability_error(
+    *,
+    port: str,
+    adapter_identity: str,
+    supported_capabilities: Iterable[str],
+    required_capabilities: Iterable[str],
+) -> BindingRefusedError | None:
+    """Build the named fail-closed refusal when required capabilities are absent."""
+    supported = frozenset(supported_capabilities)
+    missing = tuple(sorted(set(required_capabilities) - supported))
+    if not missing:
+        return None
+    decision = BindingDecision(
+        port=port,
+        eligible=False,
+        refusal_code=REFUSAL_MISSING_REQUIRED_CAPABILITY,
+        missing_required=missing,
+        capability_deltas=(),
+        available_capabilities=supported,
+    )
+    return BindingRefusedError(decision, adapter_identity=adapter_identity)
+
+
 def binding_refusal_message(decision: BindingDecision) -> str:
     """Build the operator-facing refusal sentence for an ineligible binding."""
     if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY:
@@ -126,4 +150,5 @@ __all__ = [
     "SlotRequirement",
     "UnboundSlotError",
     "binding_refusal_message",
+    "missing_required_capability_error",
 ]

@@ -50,7 +50,7 @@ route.
 
 ## Known Gaps
 
-- Concrete adapter manifests for the Beta reference stack are registered by the binding tickets that follow this contract schema.
+- Concrete adapter manifests for the remaining Beta reference-stack ports are registered by the binding tickets that follow this contract schema. The execution-environment, tracker (`linear`) and source-host (`github`) manifests are registered.
 
 ## QA History
 

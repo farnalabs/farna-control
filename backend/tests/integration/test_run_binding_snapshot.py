@@ -325,7 +325,7 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(
             assert row["adapter_version"]
             assert row["adapter_digest"].startswith("sha256:")
             assert row["manifest_digest"].startswith("sha256:")
-            if row["slot"] in {"model_endpoint", "execution_environment"}:
+            if row["slot"] in {"model_endpoint", "execution_environment", "tracker", "source_host"}:
                 assert row["resolved_capabilities"]
             else:
                 assert not row["resolved_capabilities"]

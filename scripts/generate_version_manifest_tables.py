@@ -2,8 +2,9 @@
 """Generate and drift-check the tables derived from the pinned version manifest.
 
 The manifest lives at ``backend/src/farna/version_manifest/manifest.yaml``. This
-script renders the supported-stack, component, capability and CI cell matrix
-base-cell tables into the generated block in ``docs/version-manifest.md``.
+script renders the supported-stack, component, Beta proof binding, capability
+and CI cell matrix base-cell tables into the generated block in
+``docs/version-manifest.md``.
 
 Usage::
 
@@ -157,6 +158,23 @@ def _render_components(manifest: VersionManifest) -> list[str]:
     return lines + _render_table(["Component", "ID", "Version", "Digest", "Licence", "Status", "Pin source / pending reason"], rows)
 
 
+def _render_bindings(manifest: VersionManifest) -> list[str]:
+    lines = ["### Beta proof bindings", ""]
+    if not manifest.bindings:
+        lines.append("No Beta proof bindings are declared yet.")
+        return lines
+    rows = [
+        [
+            _cell(binding.role, "-"),
+            _cell(binding.port, "-"),
+            _cell(binding.adapter, "-"),
+            _cell(binding.contract_version, "-"),
+        ]
+        for binding in manifest.bindings
+    ]
+    return lines + _render_table(["Role", "Port", "Named binding", "Contract version"], rows)
+
+
 def _render_capabilities(manifest: VersionManifest) -> list[str]:
     lines = ["### Adapter capability manifests", ""]
     if not manifest.capabilities:
@@ -216,6 +234,8 @@ def render_generated_block(manifest: VersionManifest) -> str:
     lines.extend(_render_declared_stacks(manifest.supported_stacks))
     lines.append("")
     lines.extend(_render_components(manifest))
+    lines.append("")
+    lines.extend(_render_bindings(manifest))
     lines.append("")
     lines.extend(_render_capabilities(manifest))
     lines.append("")

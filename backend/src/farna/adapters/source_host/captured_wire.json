@@ -1,0 +1,66 @@
+[
+  {
+    "name": "source_host:github:pull-request.create",
+    "operation": "create_pull_request",
+    "arguments": {
+      "repo": "farnalabs/farna-control",
+      "title": "Tracker bindings",
+      "head": "feature/tracker",
+      "base": "main",
+      "body": "Adds tracker bindings"
+    },
+    "request": {
+      "method": "POST",
+      "path": "/repos/farnalabs/farna-control/pulls",
+      "body": {
+        "base": "main",
+        "body": "Adds tracker bindings",
+        "head": "feature/tracker",
+        "title": "Tracker bindings"
+      }
+    },
+    "wire_response": {
+      "status": 201,
+      "body": {
+        "number": 12,
+        "html_url": "https://github.com/farnalabs/farna-control/pull/12",
+        "state": "open",
+        "title": "Tracker bindings"
+      }
+    },
+    "expected_response": {
+      "html_url": "https://github.com/farnalabs/farna-control/pull/12",
+      "number": 12,
+      "state": "open",
+      "title": "Tracker bindings"
+    }
+  },
+  {
+    "name": "source_host:github:pull-request.read",
+    "operation": "read_pull_request",
+    "arguments": {
+      "repo": "farnalabs/farna-control",
+      "pull_number": "12"
+    },
+    "request": {
+      "method": "GET",
+      "path": "/repos/farnalabs/farna-control/pulls/12",
+      "body": null
+    },
+    "wire_response": {
+      "status": 200,
+      "body": {
+        "number": 12,
+        "html_url": "https://github.com/farnalabs/farna-control/pull/12",
+        "state": "open",
+        "title": "Tracker bindings"
+      }
+    },
+    "expected_response": {
+      "html_url": "https://github.com/farnalabs/farna-control/pull/12",
+      "number": 12,
+      "state": "open",
+      "title": "Tracker bindings"
+    }
+  }
+]

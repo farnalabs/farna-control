@@ -1239,10 +1239,12 @@ as `log.tail` and `isolation.enforce` are recorded present, and only genuinely a
 contract capabilities become named deltas) and the concrete model-endpoint adapter's
 declared capabilities (for example `completion.structured` is recorded present for
 adapters that declare native structured output such as Anthropic and OpenAI-compatible
-providers). Slots with no bound concrete adapter (the six non-overlay slots, plus an
-execution-environment or model-endpoint slot with no binding) record an explicit unbound
-adapter identity with no claimed capabilities and a named `unbound` delta for every
-contract capability. The snapshot also records the model requested classes and identities
+providers). The tracker and source-host slots resolve the named Beta reference bindings
+(`linear` and `github`) unless an explicit binding manifest is supplied for a swap or a
+fault-injected mint test. Slots with no bound concrete adapter (the four non-overlay
+slots, plus an execution-environment or model-endpoint slot with no binding) record an
+explicit unbound adapter identity with no claimed capabilities and a named `unbound`
+delta for every contract capability. The snapshot also records the model requested classes and identities
 (separate values, never joined) with per-field provenance while served identity is
 recorded unavailable at mint until observed, and the frozen dispatch binding configuration
 (model backend membership/identity/config including fallback chains, eval/model-judge and
@@ -1302,6 +1304,34 @@ treats same-major contract versions as compatible and refuses a malformed or
 different major version. The composition root builds the closed
 execution-environment manifest and routes registration through that gate with
 `register_execution_environment_adapter`.
+
+### Tracker and source-host bindings
+
+The tracker and source-host ports carry the named Beta proof bindings in
+`farna.reference_bindings` and the pinned version manifest: `linear` for the
+tracker port (required `ticket.link`, `ticket.read` and `ticket.write`; optional
+`work_item.list` recorded as a capability delta) and `github` for the source-host
+port (required `branch.create`, `commit.create`, `pull_request.create`,
+`pull_request.read` and `repo.read`; optional `repo.write`). The concrete
+`TrackerAdapter` and `SourceHostAdapter` live under `farna.adapters` and are
+assembled only by `farna.composition_root.tracker` and
+`farna.composition_root.source_host`. Each adapter exposes a closed capability
+manifest and a structural probe over its bound connector; `require_tracker_binding`
+and `require_source_host_binding` judge the binding through the core controller
+and fail closed with a named `BindingRefusedError` when a required capability is
+absent. The conformance kit runs for both bindings with captured-wire fixtures
+stored beside each adapter package and replayed through the real connectors:
+Linear's issue query for `ticket.read` and GitHub's pull-request create and read
+requests. A fixture request or response drift fails the captured-wire component.
+The run-binding snapshot records the named tracker and source-host bindings in
+their closed slots and fails closed at mint when a bound adapter lacks a required
+capability, while an absent optional capability is recorded as a named
+`CapabilityDelta` (port, contract version, adapter identity and version,
+capability, optional requirement, reason, effect and snapshot reference) with a
+display row. A single-seam swap test executes the same binding-agnostic
+ticket-to-PR step definition against the Beta bindings and against alternate
+tracker or source-host bindings, proving no pipeline change is needed and the
+governance envelope is identical.
 
 ### Conformance CI cell matrix
 

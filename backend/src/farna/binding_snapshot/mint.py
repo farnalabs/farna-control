@@ -426,6 +426,8 @@ async def mint_run_binding_snapshot_in_session(
     model_backend_pins_json: Any,
     environment_profile_id: Any,
     variant_config_snapshot: Any = None,
+    tracker_binding: Mapping[str, Any] | None = None,
+    source_host_binding: Mapping[str, Any] | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build and stage every slot snapshot row for one run (mint-time, same transaction)."""
     profile = await _load_environment_profile(session, org_id=org_id, environment_profile_id=environment_profile_id)
@@ -470,6 +472,8 @@ async def mint_run_binding_snapshot_in_session(
         conformance_agents=conformance_agents,
         conformance_connectors=conformance_connectors,
         runner_binding_backends=runner_binding_backends,
+        tracker_binding=tracker_binding,
+        source_host_binding=source_host_binding,
     )
     validate_complete_slot_set(snapshots)
     for slot_snapshot in snapshots:
