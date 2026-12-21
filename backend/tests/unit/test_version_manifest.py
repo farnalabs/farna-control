@@ -1096,3 +1096,12 @@ def test_generated_block_renders_empty_proof_cells_state() -> None:
     rendered = render_generated_block(validate_manifest_data(data))
 
     assert "No proof cells are declared yet." in rendered
+
+
+def test_supported_stack_rejects_an_unknown_proof_cell() -> None:
+    data = _manifest_data()
+    _promote_stack(data)
+    data["supported_stacks"][0]["proof_cell"] = "missing-proof-cell"
+
+    with pytest.raises(VersionManifestError, match="is not a declared passing proof cell"):
+        validate_manifest_data(data)

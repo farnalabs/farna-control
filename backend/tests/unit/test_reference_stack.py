@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import runpy
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -131,3 +133,13 @@ def test_install_reference_stack_rejects_a_duplicate_port_on_a_constructed_manif
 
     with pytest.raises(ReferenceStackError, match="binds port 'agent_runtime' more than once"):
         install_reference_stack(manifest)
+
+
+def test_module_entrypoint_runs_main_when_executed_as_a_script(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(sys, "argv", ["farna.reference_stack"])
+
+    with pytest.raises(SystemExit) as exc_info:
+        runpy.run_path(str(reference_stack_module.__file__), run_name="__main__")
+
+    assert exc_info.value.code == 0
+    assert "agent_runtime -> contract-reference:agent_runtime" in capsys.readouterr().out
