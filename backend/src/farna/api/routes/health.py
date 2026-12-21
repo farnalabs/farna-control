@@ -1359,8 +1359,10 @@ async def _check_dispatcher_reconcile() -> CheckResult:
         return CheckResult(status="degraded", detail="dispatcher_reconcile last_run_at unparsable")
     stale_seconds = (datetime.now(UTC) - last_run).total_seconds()
     if stale_seconds > _RECONCILE_UNAVAILABLE_SECONDS:
-        reason = f"dispatcher_reconcile stale ({stale_seconds:.0f}s since last run, last_run_at={stats['last_run_at']}); {_format_reconcile_detail(stats)}"
-        return CheckResult(status="unavailable", detail=reason)
+        return CheckResult(
+            status="unavailable",
+            detail=(f"dispatcher_reconcile stale ({stale_seconds:.0f}s since last run, last_run_at={stats['last_run_at']}); {_format_reconcile_detail(stats)}"),
+        )
     if stale_seconds > _RECONCILE_STALE_SECONDS:
         return CheckResult(
             status="degraded",

@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-KIND_DIR = REPO_ROOT / "deploy" / "kind"
-if str(KIND_DIR) not in sys.path:
-    sys.path.insert(0, str(KIND_DIR))
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
 
 from failure_injection_lib import (  # noqa: E402
     CASE_IDS,
