@@ -63,6 +63,7 @@ __all__ = [
     "docker_provider_would_register",
     "egress_tier_for_provider_type",
     "env_var_for_provider_type",
+    "kubernetes_registration_blocked_reason",
     "runtime_provider_class_for_type",
     "validate_workspace_network",
 ]
@@ -895,6 +896,21 @@ def _kubernetes_registration_enabled(env: Mapping[str, str] | None = None) -> bo
     return _env_flag_enabled(_KUBERNETES_ENV_VAR, env) and _kubernetes_sdk_available()
 
 
+def kubernetes_registration_blocked_reason(env: Mapping[str, str] | None = None) -> str | None:
+    """Why the opted-in Kubernetes provider cannot register, or ``None``.
+
+    Returns remediation naming the missing ``kubernetes-asyncio`` SDK when
+    ``FARNA_CONTROL_KUBERNETES_ENABLED`` is enabling but the SDK does not
+    import. ``None`` when Kubernetes is not opted in (the flag is not what
+    blocked it) or when it will register.
+    """
+    if not _env_flag_enabled(_KUBERNETES_ENV_VAR, env):
+        return None
+    if _kubernetes_sdk_available():
+        return None
+    return "FARNA_CONTROL_KUBERNETES_ENABLED is set but the kubernetes-asyncio SDK is not installed; install kubernetes-asyncio and restart"
+
+
 def configured_runner_providers(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """Return the runner provider types :func:`build_hub` registers for this process.
 
@@ -932,7 +948,9 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
       runtime override — both resolved via ``key_bridge.get_e2b_api_key``,
       the same bridge the node-runner enforcement check uses, FAR-1159).
     - ``runner_docker`` (aliases ``docker`` / ``local_docker``) — registered
-      when ``FARNA_CONTROL_DOCKER_HOST`` or ``DOCKER_HOST`` is set.  An unrelated
+      when ``FARNA_CONTROL_DOCKER_HOST`` or ``DOCKER_HOST`` is set AND the
+      endpoint passes the FAR-1038 TLS gate (an unusable endpoint logs its
+      remediation and stays unregistered). An unrelated
       ``FARNA_CONTROL_RUNNER_*`` variable does NOT register Docker (FAR-996).
       On a NATIVE install the launcher sets ``FARNA_CONTROL_DOCKER_HOST`` at
       boot from a discovered LOCAL endpoint (unix socket / loopback / named

@@ -170,7 +170,7 @@ async def _seed_runner_profile_values(
 
 
 async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> None:
-    """Seed a shipped runner EnvironmentProfile for every provider ``build_hub`` registers.
+    """Seed a shipped runner EnvironmentProfile for every provider the hub registers.
 
     Docker registers (and seeds "Bundled Runner (Docker)") when an explicit
     endpoint is configured and passes FAR-1038 TLS; Kubernetes registers (and
@@ -178,12 +178,17 @@ async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, 
     enabling and the ``kubernetes-asyncio`` SDK imports; E2B registers when an
     API key is configured (environment variable or runtime override) and has
     no shipped profile. A fresh install with no registered runner provider
-    seeds no profile; the skip log names the configuration to set, or the
-    Docker TLS remediation when a configured endpoint is unusable. Idempotent
-    per provider: an org that already carries a live profile of that provider
-    keeps it, and template updates stay live-drift surfaced.
+    seeds no profile; the skip log names the configuration to set, the Docker
+    TLS remediation when a configured endpoint is unusable, or the missing
+    ``kubernetes-asyncio`` SDK when Kubernetes is enabled without it.
+    Idempotent per provider: an org that already carries a live profile of
+    that provider keeps it, and template updates stay live-drift surfaced.
     """
-    from farna.core.runtime_provider import configured_runner_providers, docker_endpoint_unusable_reason
+    from farna.core.runtime_provider import (
+        configured_runner_providers,
+        docker_endpoint_unusable_reason,
+        kubernetes_registration_blocked_reason,
+    )
     from farna.db.bundled_runner_template import (
         BUNDLED_RUNNER_PROVIDER_TYPE,
         KUBERNETES_RUNNER_PROVIDER_TYPE,
@@ -194,7 +199,13 @@ async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, 
     configured = configured_runner_providers()
     if not configured:
         unusable_reason = docker_endpoint_unusable_reason()
-        remediation = f"{unusable_reason} No runner profile was seeded." if unusable_reason is not None else "Configure an execution engine and restart: set FARNA_CONTROL_E2B_API_KEY, FARNA_CONTROL_DOCKER_HOST, or FARNA_CONTROL_KUBERNETES_ENABLED=1; no runner profile was seeded."
+        kubernetes_blocked_reason = kubernetes_registration_blocked_reason()
+        if unusable_reason is not None:
+            remediation = f"{unusable_reason} No runner profile was seeded."
+        elif kubernetes_blocked_reason is not None:
+            remediation = f"{kubernetes_blocked_reason}; no runner profile was seeded."
+        else:
+            remediation = "Configure an execution engine and restart: set FARNA_CONTROL_E2B_API_KEY, FARNA_CONTROL_DOCKER_HOST, or FARNA_CONTROL_KUBERNETES_ENABLED=1; no runner profile was seeded."
         _log.warning(
             "seed.runner_profile_skipped_no_provider",
             extra={

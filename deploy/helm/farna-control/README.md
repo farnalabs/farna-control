@@ -34,8 +34,12 @@ always registered, but it requires an MXC host executor that the container image
 do not ship, so it cannot dispatch inside this chart. Until an engine is
 configured, a profile-less pipeline resolves the default E2B route and run
 creation returns 409 with an actionable refusal naming the missing configuration.
-No runner profile is seeded for an unregistered provider, so the Runners page
-never offers a profile that cannot resolve.
+No runner profile is seeded for an unregistered provider. A Docker profile left
+behind after `FARNA_CONTROL_DOCKER_HOST` is later removed can still read
+`available` while a cached health-probe row is healthy — Docker profile
+availability derives from the cached probe rows, not the current
+`engine_configured` flag — so use the status strip's `engine_configured` value as
+the authoritative signal for such a row.
 
 Choose one engine and apply it with `helm upgrade`. Each workload reads its own
 env map, so set the variables under `backend.env`, `saqRunner.env` and
@@ -801,9 +805,14 @@ kubectl delete namespace farna-control  # If namespace.create=true
   backend image through `backend/entrypoint.sh` (the Helm chart and the root
   development `docker-compose.yml`); the production Docker Compose install was
   unaffected.
-- **FAR-2803:** boot seed for `environment_profiles` fails on a fresh install (RLS
-  rejection) and leaves the table empty; observed during the 2026-11-26 run, not
-  fixed here.
+- **FAR-2803 (fixed):** the 2026-11-26 fresh-install run observed the boot seed
+  fail for `environment_profiles` with an RLS rejection and leave the table
+  empty. Current behaviour (FAR-2803 + FAR-3490): the boot seed creates a runner
+  profile only for a registered provider — **Bundled Runner (Docker)** when a
+  Docker endpoint is set and passes TLS, **Kubernetes Runner** when Kubernetes
+  is enabled with the `kubernetes-asyncio` SDK — and seeds none on a default
+  fresh install; see
+  [First Run: Configure an Execution Engine](#first-run-configure-an-execution-engine).
 - **FAR-2675:** pre-upgrade snapshot for the Helm path (documented as a limitation
   in Validation Status; not implemented)
 - CI `helm lint` job (requires `workflow`-scoped token)

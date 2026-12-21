@@ -179,11 +179,19 @@ _TEMPLATE_NETWORK: dict[str, Any] = {
     "workspace_network": BUNDLED_RUNNER_WORKSPACE_NETWORK,
 }
 
-TEMPLATE_CONFIG_JSON: dict[str, Any] = {
-    "template": "bundled-runner",
+_TEMPLATE_SHARED_CONFIG: dict[str, Any] = {
     **_TEMPLATE_HARDENING,
     **_TEMPLATE_NETWORK,
     "timeout_seconds": 3600,
+}
+
+#: The Docker template keeps its historical ``template`` identifier so an
+#: existing seeded Bundled Runner (Docker) row (whose config_json already
+#: carries ``"template": "bundled-runner-docker"``) does NOT report a one-time
+#: config drift on upgrade.
+TEMPLATE_CONFIG_JSON: dict[str, Any] = {
+    "template": "bundled-runner-docker",
+    **_TEMPLATE_SHARED_CONFIG,
 }
 
 #: The complete shipped template of template-owned fields (drift source).
@@ -203,12 +211,21 @@ TEMPLATE_OWNED_FIELDS: dict[str, Any] = {
     "config_json": TEMPLATE_CONFIG_JSON,
 }
 
+#: Kubernetes Runner template-owned config. Defined separately from the
+#: Docker template (own ``template`` identifier, same shared hardening/network
+#: preset) so neither provider's template is a blind copy of the other and
+#: each participates in live template drift and ``apply-template`` against its
+#: OWN shipped field set.
+KUBERNETES_TEMPLATE_CONFIG_JSON: dict[str, Any] = {
+    "template": "kubernetes-runner",
+    **_TEMPLATE_SHARED_CONFIG,
+}
+
 #: Kubernetes Runner template-owned fields. The Kubernetes provider enforces
 #: the same pod hardening in code and honours the shared ``memory_mb`` /
 #: ``timeout_seconds`` defaults, so the seeded Kubernetes profile carries the
 #: same shipped preset and participates in live template drift and
 #: ``apply-template`` alongside the Docker row.
-KUBERNETES_TEMPLATE_CONFIG_JSON: dict[str, Any] = {**TEMPLATE_CONFIG_JSON}
 KUBERNETES_TEMPLATE_OWNED_FIELDS: dict[str, Any] = {
     "provider_type": KUBERNETES_RUNNER_PROVIDER_TYPE,
     "network_policy": "outbound",
@@ -220,6 +237,18 @@ _TEMPLATE_OWNED_FIELDS_BY_PROVIDER: dict[str, dict[str, Any]] = {
     BUNDLED_RUNNER_PROVIDER_TYPE: TEMPLATE_OWNED_FIELDS,
     KUBERNETES_RUNNER_PROVIDER_TYPE: KUBERNETES_TEMPLATE_OWNED_FIELDS,
 }
+
+
+def template_owned_fields_for_provider(provider_type: str | None) -> dict[str, Any] | None:
+    """Return the shipped template-owned field set for a seeded runner provider.
+
+    ``runner_docker`` -> the "Bundled Runner (Docker)" template;
+    ``kubernetes`` -> the "Kubernetes Runner" template. Every other provider
+    type (or ``None``) is not a seeded runner template and returns ``None``.
+    Shared by ``template_drift_fields`` and ``apply_bundled_runner_template``
+    so drift and apply can never resolve a different template for one row.
+    """
+    return _TEMPLATE_OWNED_FIELDS_BY_PROVIDER.get(provider_type or "")
 
 
 def build_bundled_runner_profile_values() -> dict[str, Any]:
@@ -284,7 +313,7 @@ def template_drift_fields(
     operator-set BYO image in another repository is not drift and is never
     reported as a "shipped template updated" state.
     """
-    owned = _TEMPLATE_OWNED_FIELDS_BY_PROVIDER.get(provider_type or "")
+    owned = template_owned_fields_for_provider(provider_type)
     if owned is None:
         # Only template-shaped seeded runner rows (Docker or Kubernetes)
         # participate in drift.

@@ -1,6 +1,7 @@
 """Unit tests for the Bundled Runner shipped template + live drift (FAR-590 D4)."""
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -16,9 +17,13 @@ from farna.db.bundled_runner_template import (
     BUNDLED_RUNNER_IMAGE_REPOSITORY,
     BUNDLED_RUNNER_LEGACY_IMAGE_NAME,
     BUNDLED_RUNNER_PLACEHOLDER_DIGEST,
+    KUBERNETES_RUNNER_PROVIDER_TYPE,
+    KUBERNETES_TEMPLATE_CONFIG_JSON,
+    KUBERNETES_TEMPLATE_OWNED_FIELDS,
     is_first_party_runner_image_ref,
     is_template_owned_image_ref,
     shipped_image_ref_is_real_pin,
+    template_owned_fields_for_provider,
 )
 
 #: The shipped placeholder reference (the committed default on a non-release build).
@@ -41,6 +46,33 @@ def test_template_constants_shape() -> None:
     assert TEMPLATE_CONFIG_JSON["user"] == "1001:1001"
     assert TEMPLATE_CONFIG_JSON["workspace_network"] == "modulo-runner-workspace"
     assert TEMPLATE_CONFIG_JSON["timeout_seconds"] == 3600
+
+
+def test_docker_template_keeps_its_historical_identifier() -> None:
+    # Existing seeded Docker rows carry "template": "bundled-runner-docker";
+    # changing the constant would surface a one-time drift on upgrade.
+    assert TEMPLATE_CONFIG_JSON["template"] == "bundled-runner-docker"
+
+
+def test_kubernetes_template_is_defined_separately_from_the_docker_template() -> None:
+    assert KUBERNETES_TEMPLATE_CONFIG_JSON["template"] == "kubernetes-runner"
+    assert KUBERNETES_TEMPLATE_CONFIG_JSON["template"] != TEMPLATE_CONFIG_JSON["template"]
+    for shared_key in (
+        "memory_mb",
+        "cpu_limit",
+        "read_only_rootfs",
+        "tmpfs_paths",
+        "capabilities_drop",
+        "no_new_privileges",
+        "user",
+        "workspace_network",
+        "timeout_seconds",
+    ):
+        assert KUBERNETES_TEMPLATE_CONFIG_JSON[shared_key] == TEMPLATE_CONFIG_JSON[shared_key]
+    assert template_owned_fields_for_provider(BUNDLED_RUNNER_PROVIDER_TYPE) is TEMPLATE_OWNED_FIELDS
+    assert template_owned_fields_for_provider(KUBERNETES_RUNNER_PROVIDER_TYPE) is KUBERNETES_TEMPLATE_OWNED_FIELDS
+    assert template_owned_fields_for_provider("e2b") is None
+    assert template_owned_fields_for_provider(None) is None
 
 
 def test_build_values_round_trip() -> None:
@@ -273,3 +305,28 @@ def test_drift_ignores_non_template_rows() -> None:
     row = _row(provider_type="e2b")
     status = template_drift_status(row)
     assert status == {"is_seeded": False, "drifted": False, "drifted_fields": []}
+    assert template_drift_status(_row(provider_type=None)) == {"is_seeded": False, "drifted": False, "drifted_fields": []}
+
+
+def test_existing_seeded_docker_row_with_historical_template_identifier_does_not_drift() -> None:
+    row = _row(config_json={**TEMPLATE_CONFIG_JSON, "template": "bundled-runner-docker"})
+    assert template_drift_status(row) == {"is_seeded": True, "drifted": False, "drifted_fields": []}
+
+
+@pytest.mark.parametrize(
+    ("provider_type", "owned_config"),
+    [
+        (BUNDLED_RUNNER_PROVIDER_TYPE, TEMPLATE_CONFIG_JSON),
+        (KUBERNETES_RUNNER_PROVIDER_TYPE, KUBERNETES_TEMPLATE_CONFIG_JSON),
+    ],
+    ids=["docker", "kubernetes"],
+)
+def test_template_drift_matches_and_detects_each_providers_policies(provider_type: str, owned_config: dict[str, Any]) -> None:
+    matching = _row(provider_type=provider_type, config_json=dict(owned_config))
+    assert not template_drift_status(matching)["drifted_fields"]
+
+    drifted_network = _row(provider_type=provider_type, network_policy="none", config_json=dict(owned_config))
+    assert template_drift_status(drifted_network)["drifted_fields"] == ["network_policy"]
+
+    drifted_persistence = _row(provider_type=provider_type, persistence_policy="retained", config_json=dict(owned_config))
+    assert template_drift_status(drifted_persistence)["drifted_fields"] == ["persistence_policy"]

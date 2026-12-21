@@ -247,6 +247,21 @@ def test_runner_names_a_seeded_kubernetes_profile() -> None:
     assert readiness.reason is None
 
 
+def test_runner_without_a_kubernetes_profile_names_the_kubernetes_profile() -> None:
+    # A non-Kubernetes profile exists, but the Kubernetes-configured install
+    # still needs ITS seeded Kubernetes Runner profile.
+    readiness = resolve_runner_readiness(
+        engine_configured=True,
+        runner_profiles=[_runner_profile()],
+        probe_rows=[_probe()],
+        now=_NOW,
+        configured_providers=("kubernetes",),
+    )
+    assert readiness.state == "not_ready"
+    assert readiness.reason == "No Kubernetes Runner profile exists in this organisation."
+    assert readiness.fix == "Seed or create the Kubernetes Runner environment profile on the Runners page, then re-check."
+
+
 def test_runner_with_a_missing_image_is_not_ready() -> None:
     readiness = resolve_runner_readiness(engine_configured=True, runner_profiles=[_runner_profile()], probe_rows=[_probe(images_present=False)], now=_NOW)
     assert readiness.state == "not_ready"
@@ -498,13 +513,13 @@ async def test_a_kubernetes_enabled_install_without_a_kubernetes_profile_is_not_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    await _seed(db_session, _runner_profile())
 
     result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False, now=_NOW)
 
     assert result.runner_readiness.state == "not_ready"
-    assert result.runner_readiness.reason is not None
-    assert "runner profile" in result.runner_readiness.reason
-    assert "No execution engine is configured" not in result.runner_readiness.reason
+    assert result.runner_readiness.reason == "No Kubernetes Runner profile exists in this organisation."
+    assert result.runner_readiness.fix == "Seed or create the Kubernetes Runner environment profile on the Runners page, then re-check."
 
 
 async def test_an_e2b_configured_install_is_ready_with_the_e2b_runner(

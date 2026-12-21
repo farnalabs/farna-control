@@ -65,6 +65,8 @@ _REASON_NO_ENGINE = "No execution engine is configured on this deployment, so th
 _FIX_NO_ENGINE = "Configure an execution engine and restart: set FARNA_CONTROL_KUBERNETES_ENABLED=1 for the Kubernetes runtime provider, FARNA_CONTROL_DOCKER_HOST (or DOCKER_HOST) for the Bundled Runner (Docker), or FARNA_CONTROL_E2B_API_KEY for E2B."
 _REASON_NO_PROFILE = "No runner profile exists in this organisation."
 _FIX_NO_PROFILE = "Seed or create a runner environment profile on the Runners page, then re-check."
+_REASON_NO_KUBERNETES_PROFILE = "No Kubernetes Runner profile exists in this organisation."
+_FIX_NO_KUBERNETES_PROFILE = "Seed or create the Kubernetes Runner environment profile on the Runners page, then re-check."
 _REASON_IMAGE_MISSING = "The Docker engine is reachable but the pinned runner image is not present on it."
 _FIX_IMAGE_MISSING = "Pull the runner image from the Runners page (re-apply the bundled template), then re-check."
 _REASON_ENGINE_UNREACHABLE = "The Docker engine is configured but unreachable."
@@ -141,7 +143,7 @@ def resolve_runner_readiness(
     if KUBERNETES_RUNNER_PROVIDER_TYPE in configured_providers:
         kubernetes_profiles = [profile for profile in runner_profiles if profile.provider_type == KUBERNETES_RUNNER_PROVIDER_TYPE]
         if not kubernetes_profiles:
-            return RunnerReadiness(state="not_ready", reason=_REASON_NO_PROFILE, fix=_FIX_NO_PROFILE)
+            return RunnerReadiness(state="not_ready", reason=_REASON_NO_KUBERNETES_PROFILE, fix=_FIX_NO_KUBERNETES_PROFILE)
         kubernetes_names = ", ".join(sorted(profile.name for profile in kubernetes_profiles))
         return RunnerReadiness(state="ready", runner=kubernetes_names)
     if not runner_profiles:

@@ -19,6 +19,7 @@ from farna.core.runtime_provider import (
     build_hub,
     configured_runner_providers,
     env_var_for_provider_type,
+    kubernetes_registration_blocked_reason,
 )
 from farna.db.bundled_runner_template import (
     BUNDLED_RUNNER_IMAGE_REF,
@@ -26,6 +27,7 @@ from farna.db.bundled_runner_template import (
     BUNDLED_RUNNER_PROVIDER_TYPE,
     KUBERNETES_RUNNER_PROFILE_NAME,
     KUBERNETES_RUNNER_PROVIDER_TYPE,
+    TEMPLATE_CONFIG_JSON,
     TEMPLATE_PROFILE_NAME,
     build_kubernetes_runner_profile_values,
     template_drift_fields,
@@ -275,6 +277,20 @@ async def test_kubernetes_enabled_without_sdk_seeds_no_profile_and_hub_agrees(
     assert registered is None
     skipped = [record for record in caplog.records if "seed.runner_profile_skipped_no_provider" in record.getMessage()]
     assert len(skipped) == 1
+    remediation = str(skipped[0].remediation)
+    assert "kubernetes-asyncio" in remediation
+    assert "FARNA_CONTROL_E2B_API_KEY" not in remediation
+
+
+def test_kubernetes_registration_blocked_reason_distinguishes_flag_and_sdk() -> None:
+    assert kubernetes_registration_blocked_reason({"FARNA_CONTROL_KUBERNETES_ENABLED": "0"}) is None
+    with patch("farna.core.runtime_provider._kubernetes_sdk_available", return_value=True):
+        assert kubernetes_registration_blocked_reason({"FARNA_CONTROL_KUBERNETES_ENABLED": "1"}) is None
+    with patch("farna.core.runtime_provider._kubernetes_sdk_available", return_value=False):
+        blocked = kubernetes_registration_blocked_reason({"FARNA_CONTROL_KUBERNETES_ENABLED": "1"})
+    assert blocked is not None
+    assert "kubernetes-asyncio SDK is not installed" in blocked
+    assert "install kubernetes-asyncio" in blocked
 
 
 async def test_e2b_runtime_override_is_seen_by_seed_gate_and_hub(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -317,7 +333,7 @@ def test_seeded_kubernetes_profile_participates_in_template_drift(monkeypatch: p
 
 
 async def test_apply_template_advances_seeded_kubernetes_profile(monkeypatch: pytest.MonkeyPatch) -> None:
-    """apply-template refreshes the Kubernetes Runner image without altering its preset."""
+    """apply-template refreshes the Kubernetes Runner with ITS OWN template fields."""
     from farna.db.crud.environment_profile import apply_bundled_runner_template
 
     values = build_kubernetes_runner_profile_values()
@@ -327,9 +343,9 @@ async def test_apply_template_advances_seeded_kubernetes_profile(monkeypatch: py
     profile.id = uuid.uuid4()
     profile.provider_type = values["provider_type"]
     profile.image_ref = values["image_ref"]
-    profile.network_policy = values["network_policy"]
-    profile.persistence_policy = values["persistence_policy"]
-    profile.config_json = dict(values["config_json"])
+    profile.network_policy = "none"
+    profile.persistence_policy = "retained"
+    profile.config_json = {"template": "bundled-runner-docker", "timeout_seconds": 42, "operator_note": "keep me"}
     session = MagicMock()
     session.flush = AsyncMock()
 
@@ -338,6 +354,10 @@ async def test_apply_template_advances_seeded_kubernetes_profile(monkeypatch: py
 
     assert applied is profile
     assert profile.image_ref == advanced
-    assert profile.config_json == values["config_json"]
     assert profile.network_policy == values["network_policy"]
     assert profile.persistence_policy == values["persistence_policy"]
+    assert profile.config_json["template"] == values["config_json"]["template"]
+    assert profile.config_json["template"] == "kubernetes-runner"
+    assert profile.config_json["template"] != TEMPLATE_CONFIG_JSON["template"]
+    assert profile.config_json["timeout_seconds"] == values["config_json"]["timeout_seconds"]
+    assert profile.config_json["operator_note"] == "keep me"
