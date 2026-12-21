@@ -493,13 +493,26 @@ Each workload is sized to its own shutdown:
 | backend | 60 | 10 | sleep 10 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 | frontend | 30 | 5 | sleep 5 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 | saq-runner | 180 | 0 | — | RollingUpdate |
-| saq-system | 180 | 0 | — | **Recreate** |
+| saq-system | 180 | 0 | — | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 
 The SAQ grace (180 s) sits above SAQ's own shutdown ceiling (30 s job-drain
 grace + 60 s cancellation hard deadline) plus the FAR-1627 handback, mirroring
-the Fly shape (140 s drain against a 180 s `kill_timeout`). `saq-system` uses
-`Recreate` because it owns the scheduler and every system cron; two of them at
-once would mean two schedulers, so a rollout must never overlap old and new pods.
+the Fly shape (140 s drain against a 180 s `kill_timeout`).
+
+`saq-system` runs **two replicas** by default (FAR-3338) with `maxSurge 1` /
+`maxUnavailable 0`, so the scheduler, cron and reconcile loops have a hot
+standby through a rollout and after a crash. Two replicas are safe because every
+system cron is `unique=True` (SAQ dedupes on the fleet-wide
+`cron:<function>` key, pinned by `backend/tests/unit/test_saq_worker.py`),
+`dispatcher_reconcile` takes a Redis single-flight lease (FAR-3149), and
+startup cron reconciliation preserves active/queued/due/retry registrations and
+atomically replaces a stale future schedule with the current expression
+(FAR-3338). A second replica booting mid-cron therefore neither clears the
+active job's dedupe key, drops a pending retry, nor lets a peer on the old
+expression re-add a stale schedule. The per-loop safety table and the
+two-replica concurrency proof are in
+[docs/operations/topology.md](../../../docs/operations/topology.md); never add a
+non-unique system cron or raise this replica count without those invariants.
 
 The backend and frontend each default to **two replicas** with `maxSurge 1` /
 `maxUnavailable 0`, so a rollout always keeps a ready pod serving and may run a
@@ -511,10 +524,11 @@ the previous release's hashed assets in the new image for one release window so
 an open tab can finish loading after a roll.
 
 A `PodDisruptionBudget` (`pdb.minAvailable`, default 1) is rendered **only for a
-workload running at least two replicas**. At two replicas it permits one eviction
-(so a node drain can proceed) while keeping one replica serving. A one-replica
-PDB would protect nothing real and would block every node drain (the only pod
-could never be evicted), so it is deliberately absent at one replica.
+workload running at least two replicas** — backend and `saq-system` by default.
+At two replicas it permits one eviction (so a node drain can proceed) while
+keeping one replica serving. A one-replica PDB would protect nothing real and
+would block every node drain (the only pod could never be evicted), so it is
+deliberately absent at one replica.
 
 ### Chart lifecycle test
 
@@ -530,10 +544,13 @@ properties in the real cluster, not just in `helm template`:
 - the Secret mounts and reads identically on **both** nodes (the property the
   RWO PVC could not provide), and the mounted file is read-only with a
   restrictive mode;
-- a **two-replica roll** (1 -> 2 replicas, v1 -> v2) with a live request loop
-  against the Service produces zero connection errors and zero 5xx, peaks at
-  three backend pods (`maxSurge 1`), runs the migration once (single owner), and
-  leaves a PDB that permits a drain;
+- a **two-replica roll** (backend and `saq-system` 1 -> 2 replicas, v1 -> v2)
+  with a live request loop against the backend Service produces zero connection
+  errors and zero 5xx, peaks at three backend pods (`maxSurge 1`), leaves two
+  ready `saq-system` pods, runs the migration once (single owner), and leaves a
+  PDB for each workload that permits a drain (stub images — this proves the
+  chart/rollout mechanics, not SAQ cron concurrency; that is proven by
+  `backend/tests/integration/saq/test_two_system_workers.py`);
 - deleting the Secret and upgrading **fails closed** rather than minting a new
   identity.
 
@@ -688,20 +705,30 @@ kubectl delete namespace farna-control  # If namespace.create=true
   FAR-3132 Job — but that migrates, it does not snapshot.) Recovery on Kubernetes
   has not been proven by the 2026-09-23 run or by the 2026-11-26 run. FAR-2675 is
   open.
-- [x] **Chart lifecycle in kind (FAR-3132):** `scripts/helm-lifecycle-test.sh`
+- [x] **Chart lifecycle in kind (FAR-3132, FAR-3338):** `scripts/helm-lifecycle-test.sh`
   installs, upgrades, rolls back and drains a 2-node kind cluster. Observed
-  sequence: fresh install 20 s (pre-install migration Job completed before the
-  backend pod was created), upgrade 11 s (pre-upgrade Job completed before the
-  replacement pod), rollback 3 s (image returned `:v1`, workloads Ready), node
-  drain 8 s (no one-replica PDB blocked it) and the workloads recovered.
-  `saq-system` used `Recreate`. The Job uses stub images/command in this test
-  (hermetic); the real `alembic upgrade heads` runner + timeouts are asserted by
-  `helm template` in the same script. The test overlay sets
-  `migration.hookDeletePolicy` to `before-hook-creation` only so the completed
-  Job survives for these ordering assertions (the production default additionally
-  deletes it on success and on failure). Note this moves migration OFF the backend
-  boot entrypoint onto the Job, so the "backend container ran the migration"
-  description in the 2026-11-26 run below is now historical.
+  FAR-3338 run (2026-12-20): fresh install 19 s (pre-install migration Job
+  completed before the backend pod was created), upgrade 11 s (pre-upgrade Job
+  completed before the replacement pod), rollback 3 s (image returned `:v1`,
+  workloads Ready), node drain 9 s (no one-replica PDB blocked it), and the
+  two-replica upgrade 26 s, peaking at the `maxSurge 1` bound of three
+  non-terminating pods for each of backend and saq-system (a raw `kubectl get
+  pod` count can also show a terminating pod during the roll); the request loop
+  made 963 requests with 0 errors and 0 5xx, ending with 2
+  ready backend + 2 ready saq-system replicas, one migration Job, both PDBs
+  permitting a drain, and the evidence key unchanged. That two-replica leg
+  exercises two `saq-system` pods with **stub images** — it proves the chart
+  and rollout mechanics, not SAQ cron concurrency, which is proven against real
+  Redis and two real SAQ workers in
+  `backend/tests/integration/saq/test_two_system_workers.py`. The Job uses stub
+  images/command in this test (hermetic); the real `alembic upgrade heads`
+  runner + timeouts are asserted by `helm template` in the same script. The
+  test overlay sets `migration.hookDeletePolicy` to `before-hook-creation` only
+  so the completed Job survives for these ordering assertions (the production
+  default additionally deletes it on success and on failure). Note this moves
+  migration OFF the backend boot entrypoint onto the Job, so the "backend
+  container ran the migration" description in the 2026-11-26 run below is now
+  historical.
 - [ ] Live kind validation (FAR-1053)
 
 ## Follow-ups
