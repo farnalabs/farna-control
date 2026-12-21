@@ -641,10 +641,6 @@ async def _run_bundle_install(
         return None, {"error": "connector_unresolved", "detail": str(exc)}
     except CollectionInstallError as exc:
         return None, {"error": "install_failed", "detail": str(exc)}
-    except EnvironmentProfileBindingError as exc:
-        # FAR-3512: invalid or flag-off node environment-profile binding in the
-        # installed bundle is a typed validation refusal, not a server_error.
-        return None, {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
     return result, None
 
 
@@ -803,6 +799,11 @@ async def install_bundle(
         )
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: caught OUTSIDE the install transaction so the refusal rolls
+        # back any flushed CollectionInstall/primitive rows before returning the
+        # typed validation envelope (retry then creates a clean install).
+        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
     except HTTPException as exc:
         # The connector-team gate raises the named 409 from inside the install
         # transaction (already rolled back by the time it reaches here).

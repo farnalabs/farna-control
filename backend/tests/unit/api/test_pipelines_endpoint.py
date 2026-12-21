@@ -4303,3 +4303,53 @@ async def test_rollback_gate_allows_a_pipeline_without_the_opt_in() -> None:
         admitted = await gate(target, pipeline)
 
     assert admitted is None
+
+
+def test_update_pipeline_graph_and_owner_transfer_validates_with_effective_owner_team(client: TestClient) -> None:
+    profile_id = uuid.uuid4()
+    team_a = uuid.uuid4()
+    team_b = uuid.uuid4()
+    pipeline = _make_pipeline()
+    pipeline.owner_team_id = team_a
+    node = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "agent_prompt": "do work",
+        "agent_commands": ["echo hi"],
+        "environment_profile_id": str(profile_id),
+    }
+    validation = MagicMock(issues=[])
+
+    with (
+        patch("farna.api.routes.pipelines.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.routes.pipelines.find_connector_team_mismatches",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch(
+            "farna.api.routes.pipelines._resolve_graph_references",
+            new=AsyncMock(return_value=([], [])),
+        ),
+        patch("farna.api.routes.pipelines.replace_pipeline_graph", return_value=([node], [])),
+        patch(
+            "farna.api.routes.pipelines.GraphValidator.validate_definition",
+            new=AsyncMock(return_value=validation),
+        ) as validate_definition,
+        patch("farna.api.routes.pipelines.update_pipeline", return_value=pipeline),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={
+                "owner_team_id": str(team_b),
+                "graph_json": {"nodes": [node], "edges": []},
+            },
+        )
+
+    assert resp.status_code == 200, resp.text
+    kwargs = validate_definition.await_args.kwargs
+    assert kwargs["pipeline_owner_team_id"] == team_b
+    assert kwargs["org_id"] == _ORG_ID

@@ -62,6 +62,7 @@ from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.schema import SchemaVersion
+from farna.db.soft_delete import include_soft_deleted
 
 _log = logging.getLogger(__name__)
 _SKIPPED_EDGE_TYPES = frozenset({"reject", "kickback", "loop"})
@@ -3381,8 +3382,11 @@ class GraphValidator:
         from farna.db.models.pipeline import Pipeline
 
         try:
+            stmt = select(Pipeline.owner_team_id).where(Pipeline.id == pipeline_id)
+            if isinstance(org_id, uuid.UUID):
+                stmt = stmt.where(Pipeline.organisation_id == org_id)
             async with _maybe_team_blind_org_scope(session, org_id):
-                row = await session.execute(select(Pipeline.owner_team_id).where(Pipeline.id == pipeline_id))
+                row = await session.execute(include_soft_deleted(stmt))
                 owner_team = row.scalar_one_or_none()
         except Exception:
             return None

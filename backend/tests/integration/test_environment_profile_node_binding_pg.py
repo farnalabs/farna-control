@@ -567,3 +567,50 @@ async def test_team_private_profile_on_team_owned_pipeline_mints_for_non_member_
     assert leaf_pin["effective_profile_id"] == str(profile_id)
     assert leaf_pin["scope_source"] == "node"
     assert leaf_pin["profile_runtime_digest"]
+
+
+async def test_archived_pipeline_resolves_owner_team_for_team_private_profile_validation(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+) -> None:
+    """FAR-3512 review round 4: an archived (soft-deleted) pipeline's recorded
+    owner team still resolves for in-flight validation of a team-private
+    profile, even when the validating caller is not a member of that team."""
+    from farna.core.graph_validator import GraphValidator, ValidationResult
+
+    org_id = await _seed_org(db_engine, flag_enabled=True)
+    owner_account = await _seed_account(db_engine, org_id, role="operator")
+    operator_account = await _seed_account(db_engine, org_id, role="operator")
+    team_a = await _seed_team(db_engine, org_id, owner_account, "a")
+    profile_id = await _seed_profile(db_engine, org_id, owner_account, visibility="team", owner_team_id=team_a, provider_type="local")
+    pipeline_id = await _seed_pipeline(
+        db_engine,
+        org_id,
+        owner_account,
+        [_sandbox_node(profile_id)],
+        owner_team_id=team_a,
+        visibility="org",
+    )
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE pipelines SET deleted_at = CURRENT_TIMESTAMP WHERE id = :pid"),
+            {"pid": str(pipeline_id)},
+        )
+
+    app_factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    async with app_factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_user_context(session, operator_account, "operator")
+        result = ValidationResult()
+        await GraphValidator()._check_environment_capabilities(
+            None,
+            {"nodes": [_sandbox_node(profile_id)]},
+            session,
+            result,
+            pipeline_id=pipeline_id,
+            org_id=org_id,
+        )
+    codes = {issue.code for issue in result.issues}
+    assert "ENVIRONMENT_PROFILE_TEAM_MISMATCH" not in codes
+    assert "ENV_PROFILE_NOT_FOUND" not in codes
+    assert result.is_valid

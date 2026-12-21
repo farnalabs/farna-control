@@ -3670,6 +3670,7 @@ async def _validate_graph_save(
     connector_bindings: list[dict[str, Any]],
     model_backend_pins: list[dict[str, Any]],
     environment_profile_id: uuid.UUID | None,
+    pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> list[GraphValidationIssue]:
     """Run save-time graph validation, returning the advisory issue list.
 
@@ -3691,6 +3692,7 @@ async def _validate_graph_save(
         guardrail_definitions=list(guardrail_rows),
         environment_profile_id=environment_profile_id,
         pipeline_id=pipeline_id,
+        pipeline_owner_team_id=pipeline_owner_team_id,
         org_id=org_id,
     )
     _reject_graph_validation_issues(validation.issues)
@@ -4113,6 +4115,7 @@ async def _replace_graph_under_lock(
         connector_bindings=connector_bindings,
         model_backend_pins=model_backend_pins,
         environment_profile_id=pipeline.environment_profile_id,
+        pipeline_owner_team_id=pipeline.owner_team_id,
     )
     return graph, issues
 
@@ -4666,6 +4669,7 @@ async def _apply_graph_update(
         connector_bindings=graph_bindings,
         model_backend_pins=model_backend_pins,
         environment_profile_id=updates.get("environment_profile_id", getattr(existing, "environment_profile_id", None)),
+        pipeline_owner_team_id=effective_owner_team_id,
     )
     saved_nodes, saved_edges = graph
     return saved_nodes, saved_edges, issues
@@ -7005,6 +7009,7 @@ async def _save_locked_graph(
         connector_bindings=connector_bindings,
         model_backend_pins=model_backend_pins,
         environment_profile_id=environment_profile_id,
+        pipeline_owner_team_id=pipeline_owner_team_id,
     )
     for issue in issues:
         logger.info(

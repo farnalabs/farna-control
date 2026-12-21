@@ -628,10 +628,12 @@ class _RefSession:
         self.owner_rows = list(owner_rows or [])
         self.snapshot_owner_rows = list(snapshot_owner_rows or [])
         self.statements: list[str] = []
+        self.raw_statements: list[Any] = []
 
     async def execute(self, statement: Any) -> _RefRows:
         sql = str(statement)
         self.statements.append(sql)
+        self.raw_statements.append(statement)
         if "FROM composite_templates" in sql:
             return _RefRows(self.templates)
         if "FROM pipeline_snapshots" in sql:
@@ -2024,3 +2026,85 @@ async def test_graph_validator_profile_lookup_uses_team_blind_scope(monkeypatch:
     )
     assert used == [(session, ORG)]
     assert not any(issue.code == "ENV_PROFILE_NOT_FOUND" for issue in result.issues)
+
+
+async def test_scope_change_guard_snapshot_pin_matches_owner_and_lookup_includes_archived(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from farna.api.routes import environment_profiles as route_mod
+
+    @asynccontextmanager
+    async def _scope(*_args: Any, **_kwargs: Any) -> Any:
+        yield None
+
+    monkeypatch.setattr(route_mod, "team_blind_org_scope", _scope)
+    profile = _profile(PROFILE_A)
+    owner_a = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    snapshot_id = uuid.uuid4()
+
+    async def _collect(*_args: Any, **_kwargs: Any) -> dict[str, list[str]]:
+        return {
+            str(PROFILE_A): [
+                f"snapshot_pin:{snapshot_id}:leaf",
+                f"snapshot_node:{snapshot_id}:leaf",
+            ]
+        }
+
+    monkeypatch.setattr(route_mod, "collect_environment_profile_references", _collect)
+    session = _RefSession(
+        profile=profile,
+        owner_rows=[(pipeline_id, owner_a)],
+        snapshot_owner_rows=[(snapshot_id, pipeline_id)],
+    )
+    await route_mod._assert_scope_change_keeps_bindings_eligible(
+        session,  # type: ignore[arg-type]
+        profile_id=PROFILE_A,
+        org_id=ORG,
+        updates={"visibility": "team", "owner_team_id": owner_a},
+    )
+    lookup_stmts = [s for s in session.raw_statements if "FROM pipelines" in str(s) and "owner_team_id" in str(s) and "environment_profile_id" not in str(s)]
+    assert lookup_stmts
+    assert all(stmt.get_execution_options().get("include_deleted") is True for stmt in lookup_stmts)
+
+
+async def test_graph_validator_pipeline_owner_lookup_includes_archived_and_org_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from farna.core.graph_validator import GraphValidator
+
+    @asynccontextmanager
+    async def _scope(*_args: Any, **_kwargs: Any) -> Any:
+        yield None
+
+    monkeypatch.setattr("farna.db.crud.team_scope.team_blind_org_scope", _scope)
+    owner_team = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+
+    class _OwnerSession:
+        def __init__(self) -> None:
+            self.statements: list[Any] = []
+
+        def get_bind(self) -> Any:
+            return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+
+        async def execute(self, statement: Any) -> Any:
+            self.statements.append(statement)
+            return SimpleNamespace(scalar_one_or_none=lambda: owner_team)
+
+    session = _OwnerSession()
+    resolved = await GraphValidator()._resolve_pipeline_owner_team(
+        session,  # type: ignore[arg-type]
+        pipeline_id,
+        org_id=ORG,
+    )
+    assert resolved == owner_team
+    assert len(session.statements) == 1
+    stmt = session.statements[0]
+    assert stmt.get_execution_options().get("include_deleted") is True
+    assert "organisation_id" in str(stmt)
+    assert "pipelines.id" in str(stmt)

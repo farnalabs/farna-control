@@ -7,7 +7,7 @@ import sys
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
@@ -68,6 +68,7 @@ from farna.db.models.environment_profile import PROVIDER_TYPES, EnvironmentProfi
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.db.soft_delete import include_soft_deleted
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.util import WorkspaceNetworkValidationError
 
@@ -494,7 +495,7 @@ async def _assert_scope_change_keeps_bindings_eligible(
             )
         ).all()
         references_map = await collect_environment_profile_references(session, org_id)
-        pipeline_rows = (await session.execute(select(Pipeline.id, Pipeline.owner_team_id).where(Pipeline.organisation_id == org_id))).all()
+        pipeline_rows = (await session.execute(include_soft_deleted(cast(Any, select(Pipeline.id, Pipeline.owner_team_id).where(Pipeline.organisation_id == org_id))))).all()
         snapshot_rows = (await session.execute(select(PipelineSnapshot.id, PipelineSnapshot.pipeline_id).where(PipelineSnapshot.organisation_id == org_id))).all()
     stranded: list[str] = []
     for row in bound_rows:
@@ -516,7 +517,7 @@ async def _assert_scope_change_keeps_bindings_eligible(
             continue
         snapshot_pipeline_by_id[str(sid)] = str(pid)
     for ref in references_map.get(str(profile_id), []):
-        if ref.startswith(("pipeline_node:", "snapshot:", "snapshot_node:")):
+        if ref.startswith(("pipeline_node:", "snapshot:", "snapshot_node:", "snapshot_pin:")):
             parts = ref.split(":")
             if ref.startswith("pipeline_node:"):
                 owner = pipeline_owner_by_id.get(parts[1]) if len(parts) > 1 else None
@@ -526,7 +527,7 @@ async def _assert_scope_change_keeps_bindings_eligible(
                 owner = pipeline_owner_by_id.get(pipeline_id) if pipeline_id is not None else None
             if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner):
                 stranded.append(ref)
-        elif ref.startswith(("composite_template:", "snapshot_pin:")):
+        elif ref.startswith("composite_template:"):
             stranded.append(ref)
     if stranded:
         raise HTTPException(
