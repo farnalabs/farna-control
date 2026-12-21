@@ -275,6 +275,8 @@ class TestMaskBindingSnapshotPayload:
         assert mask_binding_snapshot_payload({"schema_version": "1"}) == {"schema_version": "1"}
         unchanged = {"schema_version": "1", "slots": ["not-a-slot-dict"]}
         assert mask_binding_snapshot_payload(unchanged) == unchanged
+        slot_without_config = {"schema_version": "1", "slots": [{"slot": "agent_runtime", "binding_config": None}]}
+        assert mask_binding_snapshot_payload(slot_without_config) == slot_without_config
 
 
 # ---------------------------------------------------------------------------
