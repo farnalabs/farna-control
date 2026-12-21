@@ -1,12 +1,11 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "35f7d67f41a74e076130f40abc296afec1a9c769",
   "batch_head_sha": "9f73fe5fcd7d639c58097a17657d184669c9c250",
   "batch_id": "1797885035-0dc07b8b",
   "branch": "batch/1797885035-0dc07b8b",
-  "continuation_run_id": "d49bfe2c-35ce-4c0b-bb7f-c8ce8b528759",
   "created_at": "2026-12-21T20:30:35Z",
-  "dispatched_at": "2026-12-21T20:42:31Z",
+  "dispatched_at": "2026-12-21T21:14:21Z",
   "excluded": [
     {
       "head_sha": "9d8ed4dd022d20bbc5956a7de7b2bc3b58bd7cba",
@@ -267,37 +266,6 @@
       "title": "feat(FAR-3364): add repository probe with loud decline"
     }
   ],
-  "failed_at": "2026-12-21T21:05:08Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 157099147893,
-      "name": "Validation: frontend unit (shard 1/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 157113451503,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 157099147893,
-        "name": "Validation: frontend unit (shard 1/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 157113451503,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 50894561130
-  },
   "included": [
     {
       "head_ref": "fix/FAR-3487-legacy-checkpointer-owner-v3",
@@ -404,8 +372,10 @@
       "title": "feat(FAR-3028): boot timing instrumentation, cold-install and failover measurements, Beta targets"
     }
   ],
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    50894561130
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -428,34 +398,8 @@
     }
   ],
   "repair_commit": "9f73fe5fcd7d639c58097a17657d184669c9c250",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 1/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 1/2)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: summary"
-        ],
-        "key": "job:Validation: summary",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: frontend unit (shard 1/2)",
-      "job:Validation: summary"
-    ],
-    "run_id": 50894561130
-  },
-  "run_id": 50894561130,
-  "updated_at": "2026-12-21T21:14:17Z",
-  "validation_conclusion": "failure",
+  "run_id": 50900630868,
+  "updated_at": "2026-12-21T21:14:51Z",
   "validation_pr_number": 4587,
   "version": 1
 }
