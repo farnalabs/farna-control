@@ -23,15 +23,14 @@
 #   * It is stdlib-only Python reading the PR body and a git diff, so it needs
 #     no checkout of dependencies and no uv sync: it runs in seconds.
 #
-# FAR-3471/FAR-3472: a reserved merge-train batch PR is created by
-# `batch_pr.py ensure` with the repository GITHUB_TOKEN, so GitHub does NOT
-# emit a `pull_request` event for it and this workflow never starts on its own.
-# The merge train therefore dispatches it explicitly against the batch branch
+# A PR created with the repository GITHUB_TOKEN does not emit a `pull_request`
+# event, so this workflow never starts on its own for it. An external
+# orchestrator can dispatch it explicitly against the PR branch
 # (`workflow_dispatch` below, `pr_number` + the exact `head_sha`). The run's
-# head commit is the batch branch head, so the `Prove the fix marker` check run
-# produced here binds the exact combined batch head, which promotion requires.
-# The batch PR body carries `Proves:` lines derived from the reserved source
-# PRs (`batch_pr.py`), so this workflow runs the same real checker as any PR.
+# head commit is the PR branch head, so the `Prove the fix marker` check run
+# produced here binds the exact head being validated. The dispatched PR body
+# carries its own `Proves:` lines, so this workflow runs the same real checker
+# as any PR.
 on:
   pull_request:
     branches: [main]
@@ -39,7 +38,7 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: 'PR number to check (merge-train batch dispatch)'
+        description: 'PR number to check (explicit dispatch)'
         required: true
         type: string
       head_sha:
@@ -53,7 +52,7 @@ permissions:
   pull-requests: read
 
 # A newer event for the same PR supersedes an in-flight check (a second body
-# edit must not queue behind the first run). The explicit batch dispatch and a
+# edit must not queue behind the first run). An explicit dispatch and a
 # pull_request event for one PR share the group.
 concurrency:
   group: prove-the-fix-${{ github.event.pull_request.number || github.event.inputs.pr_number }}
@@ -72,8 +71,8 @@ jobs:
           # `git diff base...head` - so pin the head ref and fetch full history.
           # (The default pull_request checkout is the merge ref, which does not
           # exist for a conflicted PR and would fail the check for the wrong
-          # reason.) On the batch `workflow_dispatch` the input head SHA is the
-          # batch head and the run's ref is the batch branch; fall back to the
+          # reason.) On an explicit `workflow_dispatch` the input head SHA is the
+          # expected PR head and the run's ref is the PR branch; fall back to the
           # dispatched ref's SHA when no explicit head is supplied.
           ref: ${{ github.event.pull_request.head.sha || github.event.inputs.head_sha || github.sha }}
           fetch-depth: 0
@@ -97,9 +96,9 @@ jobs:
             BASE_SHA="$EVENT_BASE_SHA"
             HEAD_SHA="$EVENT_HEAD_SHA"
           else
-            # Explicit merge-train batch dispatch: resolve the PR through the
-            # API and require the checked-out commit to be that PR's exact head
-            # (the workflow run's head commit, which the check run attaches to).
+            # Explicit dispatch: resolve the PR through the API and require the
+            # checked-out commit to be that PR's exact head (the workflow run's
+            # head commit, which the check run attaches to).
             PR_NUMBER="$PR_NUMBER_INPUT"
             gh api "repos/${REPO}/pulls/${PR_NUMBER}" > /tmp/pull.json
             jq -r '(.body // "")' /tmp/pull.json > /tmp/pr-body.md
@@ -116,7 +115,7 @@ jobs:
             fi
             CHECKOUT_HEAD=$(git rev-parse HEAD)
             if [ "$CHECKOUT_HEAD" != "$HEAD_SHA" ]; then
-              echo "::error::Checked-out commit ${CHECKOUT_HEAD} is not PR #${PR_NUMBER} head ${HEAD_SHA} - dispatch this workflow on the batch branch at its head."
+              echo "::error::Checked-out commit ${CHECKOUT_HEAD} is not PR #${PR_NUMBER} head ${HEAD_SHA} - dispatch this workflow on the PR branch at its head."
               exit 1
             fi
           fi

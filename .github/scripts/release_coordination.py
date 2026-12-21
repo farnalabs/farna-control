@@ -1554,7 +1554,7 @@ def _commit_available_locally(repo_root: str | Path, sha: str) -> bool:
 def _ensure_restore_commit(repo_root: str | Path, restore_sha: str, *, marker_remote: str) -> None:
     """Ensure ``restore_sha`` exists locally before creating the freeze branch.
 
-    The merge-queue watchdog checks out main with ``fetch-depth: 1``, so an
+    A watchdog reconcile checks out main with ``fetch-depth: 1``, so an
     older RC commit recorded in ``publication_intent.target_sha`` is not
     present locally until it is fetched from the marker remote.
     """
