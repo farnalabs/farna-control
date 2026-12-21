@@ -58,7 +58,7 @@ CI's merge train enforces 98% line and 98% branch coverage on changed production
 python3 scripts/check_changed_coverage.py --modules <changed-module>[,<more>] [--tests <affected-test-path>]
 ```
 
-Add changed modules or tests with `--modules` / `--tests` until no unmeasured changed lines remain; the fast mode runs the same `scripts/run_coverage_gate.py` changed-lines gate (98% line AND 98% branch). Frontend changes: run the affected Vitest specs with coverage (or `pnpm run test:unit:coverage` when the change is broad) and the changed-lines gate. A docs-only diff, or a diff with no executable lines, is exempt: the gate reports the exemption.
+Add changed modules or tests with `--modules` / `--tests` until no unmeasured changed lines remain; the fast mode runs the same `scripts/run_coverage_gate.py` changed-lines gate (98% line AND 98% branch). Frontend changes: run the affected Vitest specs with coverage (or `pnpm run test:unit:coverage` when the change is broad) and the changed-lines gate. A docs-only diff, or a diff with no executable lines, is exempt: run `python3 scripts/run_coverage_gate.py --compare-branch origin/main` directly (it reports the exemption; do not pass `--modules`/`--tests`).
 
 Do NOT run the full backend `tests/unit` suite (35-40 min) at pre-push; CI runs it. Full mode (`python3 scripts/check_changed_coverage.py` with no flags) runs `tests/unit` with branch coverage and then the same CI gate, so exit 0 means the gate would pass. Never lower the gate or add `# pragma: no cover`; add tests for the reported uncovered lines or branches.
 
@@ -76,6 +76,6 @@ The local pre-push hook `prepush-checklist` prints this checklist and rejects th
 python3 scripts/confirmed_push.py --confirm-tests --confirm-coverage --confirm-reviewed <your normal git push arguments>
 ```
 
-The checklist is local-clone opt-in: it is enforced only when the marker `.git/info/prepush-checklist-enabled` exists in the clone's common git dir (it resolves through linked worktrees). When the marker is absent the hook prints one skip note and exits 0, so CI and automated sandbox runs are unaffected; only local development clones that created the marker enforce it.
+The checklist is local-clone opt-in: it is enforced only when the marker `.git/info/prepush-checklist-enabled` exists in the clone's common git dir (it resolves through linked worktrees). `bash scripts/setup-dev.sh` creates the marker. For an existing clone, create it from the clone root: `mkdir -p .git/info && printf 'prepush-checklist enabled\n' > .git/info/prepush-checklist-enabled`. When the marker is absent the hook prints one skip note and exits 0, so CI and automated sandbox runs are unaffected; only local development clones that created the marker enforce it.
 
 Only pass a confirmation flag for an item you actually completed. Passing a flag without doing the work is a delivery-contract breach and does not make the gate pass.

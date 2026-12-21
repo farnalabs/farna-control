@@ -203,23 +203,24 @@ def test_hook_wrapper_uv_subprocess_argv_is_frozen():
 
 
 def test_prepush_checklist_hook_is_configured_in_pre_push_stage():
-    """The local pre-push confirmation checklist runs from pre-push with the frozen backend env."""
     hook = _hook("prepush-checklist")
     assert hook.get("name") == "prepush confirmation checklist (local opt-in)"
     assert hook.get("entry") == "uv run --project backend --no-sync --frozen python scripts/prepush_checklist.py"
     assert hook.get("language") == "system"
     assert hook.get("pass_filenames") is False
     assert hook.get("always_run") is True
+    assert hook.get("fail_fast") is True
     assert hook.get("stages") == ["pre-push"]
     assert Path(REPO_ROOT, "scripts", "prepush_checklist.py").is_file()
     assert Path(REPO_ROOT, "scripts", "confirmed_push.py").is_file()
 
 
 def test_prepush_checklist_precedes_every_other_pre_push_hook():
-    """It must reject an unconfirmed push before mypy/vue-tsc/schema/merge-conflict run."""
     hooks = _hooks()
     prepush_ids = [str(hook.get("id")) for hook in hooks if "pre-push" in (hook.get("stages") or [])]
     assert "prepush-checklist" in prepush_ids
     assert "prepush-mypy" in prepush_ids
     assert prepush_ids[0] == "prepush-checklist"
     assert prepush_ids.index("prepush-checklist") < prepush_ids.index("prepush-mypy")
+    checklist_hook = _hook("prepush-checklist")
+    assert checklist_hook.get("fail_fast") is True

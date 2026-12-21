@@ -1,11 +1,3 @@
-"""Unit tests for scripts/prepush_checklist.py (local pre-push checklist hook).
-
-Covers the opt-in marker gate (absent = skip + exit 0), the checklist output
-and remedies, every confirmation combination, and marker resolution through a
-linked git worktree. No real repository is mutated: git fixtures live in
-``tmp_path``.
-"""
-
 from __future__ import annotations
 
 import os
@@ -28,16 +20,20 @@ _loader = SourceFileLoader("prepush_checklist", str(script_path))
 mod = module_from_spec(spec_from_loader("prepush_checklist", _loader))
 _loader.exec_module(mod)
 
-ENV_BY_KEY = {
-    "tests": "FARNA_PUSH_CONFIRM_TESTS",
-    "coverage": "FARNA_PUSH_CONFIRM_COVERAGE",
-    "reviewed": "FARNA_PUSH_CONFIRM_REVIEWED",
-}
-ENV_VARS = tuple(ENV_BY_KEY.values())
+_REPO_ROOT = script_path.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from scripts.git_hook_env import PREPUSH_CONFIRM_ENV, strip_git_hook_context_vars  # noqa: E402
+
+ENV_BY_KEY = PREPUSH_CONFIRM_ENV
+ENV_VARS = tuple(PREPUSH_CONFIRM_ENV.values())
+SETUP_DEV_SCRIPT = script_path.parent / "setup-dev.sh"
 
 
 def _clean_env(**overrides: str) -> dict[str, str]:
-    env = {key: value for key, value in os.environ.items() if key not in ENV_VARS}
+    env = strip_git_hook_context_vars(os.environ)
+    for var in ENV_VARS:
+        env.pop(var, None)
     env.update(overrides)
     return env
 
@@ -68,11 +64,25 @@ def _git(repo: Path, *args: str) -> None:
         text=True,
         check=True,
         timeout=60,
+        env=strip_git_hook_context_vars(os.environ),
     )
 
 
+def _write_executable(path: Path, content: str) -> None:
+    path.write_text(content, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _setup_dev_stubs(tmp_path: Path) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("uv", "pnpm", "node"):
+        _write_executable(bin_dir / name, "#!/bin/sh\nexit 0\n")
+    return _clean_env(PATH=f"{bin_dir}:/usr/bin:/bin")
+
+
 def test_marker_absent_exits_zero_with_skip_note(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    rc = mod.main([], environ={}, common_dir=tmp_path)
+    rc = mod.main(environ={}, common_dir=tmp_path)
 
     captured = capsys.readouterr()
     assert rc == 0
@@ -90,10 +100,21 @@ def test_marker_absent_in_real_git_repo_skips_via_git_common_dir(tmp_path: Path)
     assert not completed.stdout
 
 
+def test_unresolved_git_common_dir_skips_with_note(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(mod, "git_common_dir", lambda: None)
+
+    rc = mod.main(environ={})
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "could not resolve the git common dir" in captured.err
+    assert not captured.out
+
+
 def test_marker_present_and_missing_env_rejects_with_full_checklist(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _write_marker(tmp_path)
 
-    rc = mod.main([], environ={}, common_dir=tmp_path)
+    rc = mod.main(environ={}, common_dir=tmp_path)
 
     captured = capsys.readouterr()
     assert rc == 1
@@ -104,10 +125,10 @@ def test_marker_present_and_missing_env_rejects_with_full_checklist(tmp_path: Pa
     assert mod.WRAPPER_COMMAND in captured.out
     assert "98% line AND 98% branch" in captured.out
     assert "python3 scripts/check_changed_coverage.py --modules <changed-module>[,<more>] [--tests <affected-test-path>]" in captured.out
-    assert "uv run --project backend --no-sync --frozen python scripts/run_affected_tests.py --base origin/main" in captured.out
+    assert "uv run --project backend --no-sync --frozen python scripts/run_affected_tests.py --base origin/main --prepush" in captured.out
     assert "do NOT run `pytest tests/unit` at pre-push" in captured.out
     assert "do NOT run the full backend `tests/unit` suite (35-40 min) at pre-push" in captured.out
-    assert "docs-only diff" in captured.out
+    assert "docs-only diff or a diff with no executable lines: run `python3 scripts/run_coverage_gate.py --compare-branch origin/main` directly (it reports the exemption)." in captured.out
     assert "/pre-pr-review --worktree <this worktree>" in captured.out
     assert "Critical: 0 / Major: 0" in captured.out
     assert "git push itself rejects custom --confirm-* flags" in captured.out
@@ -147,7 +168,7 @@ def test_each_confirmation_combination_marks_and_lists_the_right_items(
     _write_marker(tmp_path)
     env = {ENV_BY_KEY[key]: "1" for key in confirmed_keys}
 
-    rc = mod.main([], environ=env, common_dir=tmp_path)
+    rc = mod.main(environ=env, common_dir=tmp_path)
 
     captured = capsys.readouterr()
     assert rc == expected_rc
@@ -166,7 +187,7 @@ def test_env_var_value_other_than_one_is_not_confirmed(tmp_path: Path, capsys: p
     env = dict.fromkeys(ENV_VARS, "true")
     env[ENV_BY_KEY["tests"]] = "1"
 
-    rc = mod.main([], environ=env, common_dir=tmp_path)
+    rc = mod.main(environ=env, common_dir=tmp_path)
 
     captured = capsys.readouterr()
     assert rc == 1
@@ -190,3 +211,63 @@ def test_marker_resolves_through_a_linked_worktree(tmp_path: Path) -> None:
     assert mod.SKIP_NOTE not in completed.stderr
     assert "[ ] tests:" in completed.stdout
     assert "push rejected - unconfirmed item(s): tests, coverage, reviewed" in completed.stderr
+
+
+@pytest.mark.posix_only
+def test_setup_dev_creates_marker_in_common_dir(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "backend").mkdir()
+    (repo / "frontend").mkdir()
+    (repo / "scripts" / "setup-dev.sh").write_text(SETUP_DEV_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init")
+    env = _setup_dev_stubs(tmp_path)
+
+    for _ in range(2):
+        completed = subprocess.run(  # noqa: S603 - fixed argv against a temp repo
+            ["sh", str(repo / "scripts" / "setup-dev.sh")],  # noqa: S607 - sh from PATH in test
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert completed.returncode == 0
+        marker = repo / ".git" / "info" / "prepush-checklist-enabled"
+        assert marker.is_file()
+        assert marker.read_text(encoding="utf-8") == "prepush-checklist enabled\n"
+        assert "prepush-checklist-enabled" in completed.stdout
+
+
+@pytest.mark.posix_only
+def test_setup_dev_creates_marker_in_common_dir_from_linked_worktree(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "setup-dev.sh").write_text(SETUP_DEV_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init")
+    worktree = tmp_path / "linked-wt"
+    _git(repo, "worktree", "add", "-q", "-b", "linked-setup-branch", str(worktree))
+    (worktree / "backend").mkdir()
+    (worktree / "frontend").mkdir()
+    env = _setup_dev_stubs(tmp_path)
+
+    completed = subprocess.run(  # noqa: S603 - fixed argv against a temp repo
+        ["sh", str(worktree / "scripts" / "setup-dev.sh")],  # noqa: S607 - sh from PATH in test
+        cwd=worktree,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+    assert completed.returncode == 0
+    marker = repo / ".git" / "info" / "prepush-checklist-enabled"
+    assert marker.is_file()
+    assert marker.read_text(encoding="utf-8") == "prepush-checklist enabled\n"
+    assert ".git" in completed.stdout

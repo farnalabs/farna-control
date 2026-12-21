@@ -336,18 +336,33 @@ pre-commit install
 pre-commit install --hook-type pre-push
 ```
 
-The pre-push gate mirrors key commands PR CI runs so a branch that fails CI is
-caught locally before the push. Tests are not included: the composed-branch validation
-(`merge-validate.yml`) runs the full suite properly, and a best-guess pre-push subset duplicates it while risking failures
-on files unrelated to the change. (PR CI does run the tests your change affects
-— `Test (Backend) affected` — but that is a selection, not a substitute.)
+The pre-push gate mirrors key static commands PR CI runs (mypy, vue-tsc,
+schema freshness, merge-conflict-with-main) so a branch that fails CI is caught
+locally before the push; the hooks themselves do not auto-run tests. The
+composed-branch validation (`merge-validate.yml`) runs the full suite properly,
+and a best-guess pre-push subset duplicates it while risking failures on files
+unrelated to the change. (PR CI does run the tests your change affects — `Test
+(Backend) affected` — but that is a selection, not a substitute.) When the
+opt-in `prepush-checklist` hook is enabled it requires you to confirm you ran
+only the affected tests (`scripts/run_affected_tests.py --base origin/main --prepush`),
+the fast changed-lines coverage check (or, for a docs-only diff or a diff with no
+executable lines, that you ran `python3 scripts/run_coverage_gate.py --compare-branch
+origin/main` directly and saw its exemption), and the local pre-PR review; never
+run the full backend `pytest tests/unit` suite at pre-push.
 
 Local development clones can opt into the `prepush-checklist` hook, which runs
 first and requires explicit confirmation of affected tests, changed-lines
 coverage and the local pre-PR review. It enforces only when the marker
 `.git/info/prepush-checklist-enabled` exists in the clone's common git dir, and
 prints one skip note (exit 0) when absent - automated sandbox runs never create
-it. After completing all three items, push through the wrapper, which carries
+it. `bash scripts/setup-dev.sh` creates the marker; for an existing clone,
+create it from the clone root:
+
+```bash
+mkdir -p .git/info && printf 'prepush-checklist enabled\n' > .git/info/prepush-checklist-enabled
+```
+
+After completing all three items, push through the wrapper, which carries
 the confirmation flags `git push` cannot accept:
 
 ```powershell
