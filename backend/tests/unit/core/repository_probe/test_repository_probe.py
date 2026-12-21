@@ -354,6 +354,7 @@ def test_probe_repository_path_enforces_configured_base_root(tmp_path: Path) -> 
     repo = root / "demo"
     repo.mkdir(parents=True)
     _write_passing_repository(repo)
+    _write_passing_repository(tmp_path)
 
     allowed = probe_repository_path(_STACK, repo, base_root=root)
     outside = probe_repository_path(_STACK, tmp_path, base_root=root)
@@ -405,7 +406,9 @@ def test_probe_repository_path_ignores_a_probe_file_whose_resolve_fails(tmp_path
 
 def test_probe_repository_path_ignores_a_probe_file_resolving_outside_the_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "pyproject.toml").write_text(_PYPROJECT_FULL, encoding="utf-8")
-    outside = tmp_path.parent / "outside.toml"
+    (tmp_path / "uv.lock").write_text("", encoding="utf-8")
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.toml"
+    outside.write_text(_PYPROJECT_FULL, encoding="utf-8")
     original_resolve = Path.resolve
 
     def escaping_resolve(self: Path, *args: Any, **kwargs: Any) -> Path:
@@ -416,6 +419,24 @@ def test_probe_repository_path_ignores_a_probe_file_resolving_outside_the_reposi
     monkeypatch.setattr(Path, "resolve", escaping_resolve)
 
     result = probe_repository_path(_STACK, tmp_path)
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
+    assert result.reason
+
+
+def test_probe_repository_path_ignores_a_symlinked_probe_file_pointing_outside_the_repository(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "uv.lock").write_text("", encoding="utf-8")
+    outside = tmp_path / "outside-pyproject.toml"
+    outside.write_text(_PYPROJECT_FULL, encoding="utf-8")
+    try:
+        (repo / "pyproject.toml").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("this host cannot create file symlinks")
+
+    result = probe_repository_path(_STACK, repo)
 
     assert result.outcome is ProbeOutcome.DECLINE
     assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
