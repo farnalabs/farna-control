@@ -1,7 +1,7 @@
 {
   "attempt": 3,
   "base_sha": "b9f249cff4f5c65048e64d733995b2fe7bd2b4b9",
-  "batch_head_sha": "c3f16b929d4d63fbe3e355c87ce058b318a89e01",
+  "batch_head_sha": "0c1ea53564205005aed773b3fbb94a2e3cba39de",
   "batch_id": "1797872425-cee6ae03",
   "branch": "batch/1797872425-cee6ae03",
   "continuation_run_id": "9760cdbd-0d61-4c47-b2e8-e45b9b9e1c31",
@@ -417,11 +417,44 @@
       "group_total": 2,
       "partial": false,
       "sha": "c3f16b929d4d63fbe3e355c87ce058b318a89e01"
+    },
+    {
+      "attempt": 3,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: sonarcloud",
+      "group_total": 2,
+      "partial": false,
+      "sha": "0c1ea53564205005aed773b3fbb94a2e3cba39de"
     }
   ],
-  "repair_commit": "c3f16b929d4d63fbe3e355c87ce058b318a89e01",
+  "repair_commit": "0c1ea53564205005aed773b3fbb94a2e3cba39de",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: sonarcloud"
+        ],
+        "key": "job:Validation: sonarcloud",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: summary"
+        ],
+        "key": "job:Validation: summary",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: sonarcloud"
+    ],
+    "run_id": 50863529981
+  },
   "run_id": 50863529981,
-  "updated_at": "2026-12-21T18:25:02Z",
+  "updated_at": "2026-12-21T18:30:28Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4574,
   "version": 1
