@@ -21,6 +21,7 @@ from farna.binding_snapshot import (
     validate_complete_slot_set,
 )
 from farna.binding_snapshot.schema import SlotBindingSnapshot
+from farna.core.capability_manifest import load_capability_manifest
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
@@ -244,7 +245,7 @@ async def test_mint_refuses_missing_required_tracker_capability_without_adding_r
             graph_json={"nodes": [], "edges": []},
             model_backend_pins_json=[],
             environment_profile_id=_ENV_PROFILE,
-            tracker_binding=payload,
+            tracker_binding=load_capability_manifest(payload),
         )
     assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
     assert exc_info.value.decision.missing_required == (CAPABILITY_TICKET_READ,)
@@ -264,7 +265,7 @@ async def test_mint_persists_optional_source_host_capability_delta(session: Asyn
         graph_json={"nodes": [], "edges": []},
         model_backend_pins_json=[],
         environment_profile_id=_ENV_PROFILE,
-        source_host_binding=payload,
+        source_host_binding=load_capability_manifest(payload),
     )
     source_snapshot = next(snapshot for snapshot in snapshots if snapshot.slot == Port.SOURCE_HOST.value)
     delta = next(entry for entry in source_snapshot.capability_deltas if entry.capability == CAPABILITY_REPO_WRITE)

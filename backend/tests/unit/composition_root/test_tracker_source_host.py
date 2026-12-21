@@ -612,3 +612,44 @@ def test_composition_root_default_digest_tracks_the_requested_adapter_version() 
     source_version_two = build_source_host_adapter(_FakeSourceHostConnector(), adapter_version="2")
     source_direct = SourceHostAdapter(_FakeSourceHostConnector(), adapter_version="2")
     assert source_version_two.manifest().adapter.digest == source_direct.manifest().adapter.digest
+
+
+def test_tracker_probe_ignores_non_callable_comment_attribute() -> None:
+    class _NullCommentConnector:
+        comment = None
+
+        async def resolve(self, issue_ref: str) -> dict[str, Any]:
+            return {"id": issue_ref}
+
+    probe = build_tracker_adapter(_NullCommentConnector()).probe()
+    assert probe.observed_capabilities == frozenset({CAPABILITY_TICKET_READ})
+    with pytest.raises(BindingRefusedError) as exc_info:
+        require_tracker_binding(_NullCommentConnector())
+    assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+
+
+def test_source_host_probe_ignores_non_callable_create_branch_and_private_only_handlers() -> None:
+    class _PrivateOnlyConnector:
+        create_branch = None
+
+        async def _write_commit(self, payload: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+        async def _write_pr(self, payload: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+        async def _query_pull(self, query: Any) -> Any:
+            return SimpleNamespace(records=[])
+
+        async def _query_file(self, query: Any) -> Any:
+            return SimpleNamespace(records=[])
+
+        async def _write_file(self, payload: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+    probe = build_source_host_adapter(_PrivateOnlyConnector()).probe()
+    assert probe.succeeded is False
+    assert not probe.observed_capabilities
+    with pytest.raises(BindingRefusedError) as exc_info:
+        require_source_host_binding(_PrivateOnlyConnector())
+    assert exc_info.value.code == REFUSAL_PROBE_FAILED

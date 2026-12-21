@@ -7,6 +7,11 @@ from typing import Any
 import pytest
 
 from farna.binding_snapshot import build_slot_snapshots
+from farna.core.capability_manifest import (
+    IncompatibleContractVersionError,
+    UnknownCapabilityError,
+    load_capability_manifest,
+)
 from farna.port_contracts import Port
 from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, BindingRefusedError
 from farna.ports.source_host import (
@@ -27,20 +32,19 @@ from farna.reference_bindings import (
     ReferenceBindingError,
     reference_adapter_digest,
     reference_binding_payload,
-    validate_binding_manifest_payload,
 )
 
 
-def _payload_with_required_removed(port: Port, capability: str) -> dict[str, Any]:
+def _manifest_with_required_removed(port: Port, capability: str) -> Any:
     payload = reference_binding_payload(port)
     payload["required_capabilities"] = [value for value in payload["required_capabilities"] if value != capability]
-    return payload
+    return load_capability_manifest(payload)
 
 
-def _payload_with_optional_removed(port: Port, capability: str) -> dict[str, Any]:
+def _manifest_with_optional_removed(port: Port, capability: str) -> Any:
     payload = reference_binding_payload(port)
     payload["optional_capabilities"] = [value for value in payload["optional_capabilities"] if value != capability]
-    return payload
+    return load_capability_manifest(payload)
 
 
 def _slot(snapshots: tuple[Any, ...], slot: str) -> Any:
@@ -90,7 +94,7 @@ def test_absent_optional_tracker_capability_records_named_displayed_delta() -> N
 
 
 def test_fault_injected_absent_optional_source_host_capability_records_and_displays_delta() -> None:
-    payload = _payload_with_optional_removed(Port.SOURCE_HOST, CAPABILITY_REPO_WRITE)
+    payload = _manifest_with_optional_removed(Port.SOURCE_HOST, CAPABILITY_REPO_WRITE)
     snapshots = build_slot_snapshots(source_host_binding=payload)
     source_host = _slot(snapshots, Port.SOURCE_HOST.value)
     delta = next(entry for entry in source_host.capability_deltas if entry.capability == CAPABILITY_REPO_WRITE)
@@ -110,7 +114,7 @@ def test_fault_injected_absent_optional_source_host_capability_records_and_displ
 
 
 def test_missing_required_tracker_capability_fails_closed_at_mint_with_named_error() -> None:
-    payload = _payload_with_required_removed(Port.TRACKER, CAPABILITY_TICKET_READ)
+    payload = _manifest_with_required_removed(Port.TRACKER, CAPABILITY_TICKET_READ)
     with pytest.raises(BindingRefusedError) as exc_info:
         build_slot_snapshots(tracker_binding=payload)
     error = exc_info.value
@@ -124,7 +128,7 @@ def test_missing_required_tracker_capability_fails_closed_at_mint_with_named_err
 
 
 def test_missing_required_source_host_capability_fails_closed_at_mint_with_named_error() -> None:
-    payload = _payload_with_required_removed(Port.SOURCE_HOST, CAPABILITY_PULL_REQUEST_CREATE)
+    payload = _manifest_with_required_removed(Port.SOURCE_HOST, CAPABILITY_PULL_REQUEST_CREATE)
     with pytest.raises(BindingRefusedError) as exc_info:
         build_slot_snapshots(source_host_binding=payload)
     error = exc_info.value
@@ -144,97 +148,28 @@ def test_required_capability_sets_match_the_declared_reference_bindings() -> Non
     assert tuple(source_host_payload["required_capabilities"]) == tuple(sorted(SOURCE_HOST_REQUIRED_CAPABILITIES))
 
 
-def _valid_payload() -> dict[str, Any]:
-    return reference_binding_payload(Port.TRACKER)
+def test_reference_binding_payloads_validate_against_the_closed_manifest_schema() -> None:
+    for port in (Port.TRACKER, Port.SOURCE_HOST):
+        manifest = load_capability_manifest(reference_binding_payload(port))
+        assert manifest.port is port
+        assert manifest.claimable_as_supported() is False
 
 
-@pytest.mark.parametrize(
-    ("mutate", "message"),
-    ids=[
-        "not-mapping",
-        "wrong-port",
-        "unknown-contract-version",
-        "incompatible-contract-version",
-        "adapter-not-mapping",
-        "adapter-identifier-blank",
-        "adapter-version-blank",
-        "adapter-digest-invalid",
-        "required-not-list",
-        "unknown-capability",
-        "duplicate-capability",
-        "required-optional-overlap",
-        "degraded-modes-not-list",
-        "degraded-mode-not-mapping",
-        "degraded-mode-name-blank",
-        "degraded-mode-capability-blank",
-        "duplicate-degraded-mode",
-        "unknown-degraded-capability",
-        "degraded-capability-supported",
-        "degraded-reason-blank",
-        "degraded-effect-blank",
-        "observability-not-list",
-        "observability-empty-event",
-        "duplicate-observability-event",
-        "unknown-observability-event",
-        "private-events-not-list",
-        "private-event-collision",
-        "configuration-schema-not-mapping",
-        "configuration-schema-not-object",
-    ],
-    argvalues=[
-        (lambda payload: "not-a-mapping", "must be a mapping"),
-        (lambda payload: {**payload, "port": "source_host"}, "does not match expected port"),
-        (lambda payload: {**payload, "contract_version": "v1"}, "unknown contract version"),
-        (lambda payload: {**payload, "contract_version": "2.0"}, "incompatible contract version"),
-        (lambda payload: {**payload, "adapter": "linear"}, "adapter identity mapping"),
-        (lambda payload: {**payload, "adapter": {**payload["adapter"], "identifier": " "}}, "adapter identifier"),
-        (lambda payload: {**payload, "adapter": {**payload["adapter"], "version": ""}}, "adapter version"),
-        (lambda payload: {**payload, "adapter": {**payload["adapter"], "digest": "sha256:bad"}}, "sha256 digest"),
-        (lambda payload: {**payload, "required_capabilities": "ticket.read"}, "must be a list of capability names"),
-        (lambda payload: {**payload, "required_capabilities": ["ticket.read", "made.up"]}, "Unknown capability"),
-        (lambda payload: {**payload, "required_capabilities": ["ticket.read", "ticket.read"]}, "Duplicate capability"),
-        (lambda payload: {**payload, "optional_capabilities": ["ticket.read"]}, "both required and optional"),
-        (lambda payload: {**payload, "degraded_modes": "none"}, "degraded_modes"),
-        (lambda payload: {**payload, "degraded_modes": ["bad"]}, "degraded mode"),
-        (lambda payload: {**payload, "degraded_modes": [{**payload["degraded_modes"][0], "name": " "}]}, "record a name"),
-        (lambda payload: {**payload, "degraded_modes": [{**payload["degraded_modes"][0], "capability": " "}]}, "record a capability"),
-        (
-            lambda payload: {**payload, "degraded_modes": [payload["degraded_modes"][0], payload["degraded_modes"][0]]},
-            "Duplicate degraded mode",
-        ),
-        (lambda payload: {**payload, "degraded_modes": [{**payload["degraded_modes"][0], "capability": "made.up"}]}, "Unknown degraded-mode capability"),
-        (lambda payload: {**payload, "degraded_modes": [{**payload["degraded_modes"][0], "capability": "ticket.read"}]}, "declared as supported"),
-        (lambda payload: {**payload, "degraded_modes": [{**payload["degraded_modes"][0], "reason": " "}]}, "must record a reason"),
-        (lambda payload: {**payload, "degraded_modes": [{**payload["degraded_modes"][0], "effect": " "}]}, "must record an effect"),
-        (lambda payload: {**payload, "observability_events": "tracker.read"}, "observability_events"),
-        (lambda payload: {**payload, "observability_events": [" "]}, "non-empty strings"),
-        (lambda payload: {**payload, "observability_events": ["tracker.read", "tracker.read"]}, "Duplicate event"),
-        (lambda payload: {**payload, "observability_events": ["invented.event"]}, "Unknown governance event"),
-        (lambda payload: {**payload, "adapter_private_events": "private.event"}, "adapter_private_events"),
-        (lambda payload: {**payload, "adapter_private_events": ["tracker.read"]}, "collides with the governance envelope"),
-        (lambda payload: {**payload, "configuration_schema": []}, "object configuration schema"),
-        (lambda payload: {**payload, "configuration_schema": {"type": "array"}}, "object configuration schema"),
-    ],
-)
-def test_closed_binding_payload_validation_rejects_corrupt_manifests(mutate: Any, message: str) -> None:
-    payload = mutate(_valid_payload())
-    with pytest.raises(ReferenceBindingError, match=message):
-        validate_binding_manifest_payload(Port.TRACKER, payload)
-
-
-def test_closed_binding_payload_validation_accepts_the_reference_bindings() -> None:
-    tracker = reference_binding_payload(Port.TRACKER)
-    source_host = reference_binding_payload(Port.SOURCE_HOST)
-    assert validate_binding_manifest_payload(Port.TRACKER, tracker) == tracker
-    assert validate_binding_manifest_payload(Port.SOURCE_HOST, source_host) == source_host
-
-
-def test_mint_refuses_unknown_capability_and_incompatible_contract_version_payloads() -> None:
-    unknown = _valid_payload()
+def test_closed_manifest_schema_rejects_unknown_capability_and_major_contract_version() -> None:
+    unknown = reference_binding_payload(Port.TRACKER)
     unknown["required_capabilities"] = [*unknown["required_capabilities"], "made.up.capability"]
-    with pytest.raises(ReferenceBindingError, match="Unknown capability"):
-        build_slot_snapshots(tracker_binding=unknown)
-    incompatible = _valid_payload()
+    with pytest.raises(UnknownCapabilityError):
+        load_capability_manifest(unknown)
+    incompatible = reference_binding_payload(Port.TRACKER)
     incompatible["contract_version"] = "9.9"
-    with pytest.raises(ReferenceBindingError, match="incompatible contract version"):
-        build_slot_snapshots(tracker_binding=incompatible)
+    with pytest.raises(IncompatibleContractVersionError):
+        load_capability_manifest(incompatible)
+
+
+def test_snapshot_binding_requires_a_validated_closed_manifest_object() -> None:
+    with pytest.raises(ReferenceBindingError, match="validated closed capability manifest"):
+        build_slot_snapshots(tracker_binding=reference_binding_payload(Port.TRACKER))
+
+    source_host_manifest = load_capability_manifest(reference_binding_payload(Port.SOURCE_HOST))
+    with pytest.raises(ReferenceBindingError, match="does not match the closed port contract"):
+        build_slot_snapshots(tracker_binding=source_host_manifest)

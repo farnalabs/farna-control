@@ -32,11 +32,11 @@ SOURCE_HOST_CONTRACT_VERSION = "1.0"
 
 _CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
     CAPABILITY_BRANCH_CREATE: ("create_branch",),
-    CAPABILITY_COMMIT_CREATE: ("_write_commit",),
-    CAPABILITY_PULL_REQUEST_CREATE: ("_write_pr",),
-    CAPABILITY_PULL_REQUEST_READ: ("_query_pull",),
-    CAPABILITY_REPO_READ: ("get_repository", "_query_file"),
-    CAPABILITY_REPO_WRITE: ("_write_file",),
+    CAPABILITY_COMMIT_CREATE: ("write",),
+    CAPABILITY_PULL_REQUEST_CREATE: ("write",),
+    CAPABILITY_PULL_REQUEST_READ: ("query",),
+    CAPABILITY_REPO_READ: ("get_repository", "query"),
+    CAPABILITY_REPO_WRITE: ("write",),
 }
 _CONNECTOR_BASE_MODULES: frozenset[str] = frozenset({"farna.connectors.base"})
 
@@ -307,7 +307,7 @@ def _require_text(value: str, message: str) -> None:
 def _capability_available(connector: Any, capability: str) -> bool:
     connector_type = type(connector)
     if capability == CAPABILITY_REPO_READ:
-        return _method_overridden(connector_type, "get_repository") and _method_overridden(connector_type, "_query_file")
+        return _method_overridden(connector_type, "get_repository") and _method_overridden(connector_type, "query")
     required_methods = _CAPABILITY_METHODS[capability]
     return any(_method_overridden(connector_type, method_name) for method_name in required_methods)
 
@@ -315,7 +315,9 @@ def _capability_available(connector: Any, capability: str) -> bool:
 def _method_overridden(connector_type: type[Any], method_name: str) -> bool:
     for klass in connector_type.__mro__:
         if method_name in klass.__dict__:
-            return klass.__module__ not in _CONNECTOR_BASE_MODULES
+            if klass.__module__ in _CONNECTOR_BASE_MODULES:
+                return False
+            return callable(getattr(connector_type, method_name, None))
     return False
 
 

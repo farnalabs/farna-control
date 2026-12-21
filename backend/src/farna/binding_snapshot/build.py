@@ -38,7 +38,7 @@ from farna.port_contracts import Port, port_contract, reference_manifest_payload
 from farna.ports import missing_required_capability_error
 from farna.ports.source_host import SOURCE_HOST_REQUIRED_CAPABILITIES
 from farna.ports.tracker import TRACKER_REQUIRED_CAPABILITIES
-from farna.reference_bindings import reference_binding_payload, validate_binding_manifest_payload
+from farna.reference_bindings import ReferenceBindingError, reference_binding_payload
 from farna.util.uuid import coerce_uuid as _optional_uuid
 
 MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.graph_json.nodes.model_class"
@@ -338,12 +338,29 @@ def _capability_deltas(
     return tuple(deltas)
 
 
+def _is_closed_capability_manifest(binding: Any) -> bool:
+    binding_type = type(binding)
+    return binding_type.__name__ == "CapabilityManifest" and binding_type.__module__ == "farna.core.capability_manifest.manifest"
+
+
+def _validated_manifest_payload(port: Port, binding: Any) -> dict[str, Any]:
+    """Return the closed manifest payload for a validated manifest binding or the named reference binding."""
+    if binding is None:
+        return reference_binding_payload(port)
+    if not _is_closed_capability_manifest(binding):
+        raise ReferenceBindingError(f"Binding manifest for port {port.value!r} must be a validated closed capability manifest.")
+    payload = binding.model_dump(mode="json")
+    if str(payload.get("port", "")) != port.value:
+        raise ReferenceBindingError(f"Binding manifest for port {port.value!r} does not match the closed port contract.")
+    return dict(payload)
+
+
 def _bound_reference_slot_manifest_and_deltas(
     port: Port,
-    payload: Mapping[str, Any] | None,
+    payload: Any,
 ) -> tuple[SlotManifest, tuple[CapabilityDeltaRecord, ...]]:
     """Resolve a named tracker/source-host binding at mint, failing closed on missing required capabilities."""
-    resolved_payload = validate_binding_manifest_payload(port, payload) if payload is not None else reference_binding_payload(port)
+    resolved_payload = _validated_manifest_payload(port, payload)
     manifest = slot_manifest_from_payload(resolved_payload)
     required = _BOUND_REFERENCE_REQUIRED_CAPABILITIES[port]
     refusal = missing_required_capability_error(
@@ -590,8 +607,8 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     conformance_agents: tuple[Mapping[str, Any], ...] = (),
     conformance_connectors: tuple[Mapping[str, Any], ...] = (),
     runner_binding_backends: tuple[Mapping[str, Any], ...] = (),
-    tracker_binding: Mapping[str, Any] | None = None,
-    source_host_binding: Mapping[str, Any] | None = None,
+    tracker_binding: Any = None,
+    source_host_binding: Any = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build every closed slot snapshot for a run's mint before any node executes.
 

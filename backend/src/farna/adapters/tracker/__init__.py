@@ -276,7 +276,9 @@ def _supports_comment(connector: Any) -> bool:
 def _method_overridden(connector_type: type[Any], method_name: str) -> bool:
     for klass in connector_type.__mro__:
         if method_name in klass.__dict__:
-            return klass.__module__ not in _BASE_MODULES
+            if klass.__module__ in _BASE_MODULES:
+                return False
+            return callable(getattr(connector_type, method_name, None))
     return False
 
 
