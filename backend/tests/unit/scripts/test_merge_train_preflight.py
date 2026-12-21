@@ -490,7 +490,7 @@ def test_unreliable_preflight_decision_is_not_recordable(tmp_path: Path) -> None
 def test_full_validation_decision_records_unattributed_failing_file_in_the_selection(tmp_path: Path) -> None:
     """The failure record's selection includes a failing file no PR touched (the attribution gap)."""
     report_dir = tmp_path / "evidence"
-    for shard in range(1, 5):
+    for shard in range(1, 7):
         tests = [_test_entry("backend/tests/unit/test_ok.py", "passed")]
         if shard == 1:
             tests.append(_test_entry("backend/tests/unit/test_untouched.py", "failed"))

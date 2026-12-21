@@ -231,6 +231,11 @@ def test_batch_artefact_branch_and_label_are_excluded() -> None:
     assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=777, head_sha=_sha("6"), head_ref="merge-train-999"))
     assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=778, head_sha=_sha("6"), labels={batch_state.BATCH_ARTEFACT_LABEL}))
     assert batch_state.exclusion_reason(state, number=779, head_sha=_sha("7"), head_ref="feature", labels=set()) is None
+    batch_state.register_artefact(state, 4242, head_sha=_sha("4"), batch_id="batch-1")
+    assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=4242))
+    assert "batch-artefact" in str(batch_state.exclusion_reason(state, number=777, head_sha=_sha("4")))
+    batch_state.abandon_artefact(state, 4242, reason="batch abandoned its artefact")
+    assert "abandoned" in str(batch_state.exclusion_reason(state, number=4242))
 
 
 def test_landed_revision_is_never_readmitted_but_newer_head_is_new_work() -> None:
@@ -287,6 +292,47 @@ def test_squash_commits_are_recorded_per_source_and_idempotent() -> None:
         batch_state.record_squash_commits(state, "batch-1", {999: SQUASH1})
 
 
+def test_repair_is_single_cycle_and_clears_stale_approval() -> None:
+    state = _reserved_state()
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
+    repair = batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=REPAIR_HEAD)
+    assert repair["changed"] is True
+    batch = state["batches"]["batch-1"]
+    assert batch["repair_commit"] == REPAIR_COMMIT
+    assert batch["batch_head"] == REPAIR_HEAD
+    assert batch["approval"] is None
+    assert all(source["state"] == batch_state.SOURCE_REPAIRED for source in batch["sources"])
+    repeat = batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=REPAIR_HEAD)
+    assert repeat["changed"] is False
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_repair(state, "batch-1", repair_commit=_sha("6"), batch_head=_sha("5"))
+
+
+def test_repair_rejects_unchanged_head_and_requires_prior_head() -> None:
+    state = _reserved_state()
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=REPAIR_HEAD)
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_repair(state, "batch-1", repair_commit=REPAIR_COMMIT, batch_head=BATCH_HEAD)
+
+
+def test_approval_must_bind_exact_batch_head_and_is_idempotent() -> None:
+    state = _reserved_state()
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    first = batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
+    assert first["changed"] is True
+    repeat = batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
+    assert repeat["changed"] is False
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="other")
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_approval(state, "batch-1", batch_head=_sha("6"), approver="farna-reviewbot")
+
+
 def test_landing_records_commit_and_idempotently_marks_sources_landed() -> None:
     state, _ = _ready_to_land()
     result = batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="farna-reviewbot")
@@ -314,6 +360,344 @@ def test_landing_requires_approval_or_approver() -> None:
     result = batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
     assert result["changed"] is True
     assert state["batches"]["batch-1"]["approval"]["approver"] == "merge-queue"
+
+
+# --- durable delivery manifest (FAR-3473) -----------------------------------
+
+
+def _landed_for_delivery() -> tuple[dict[str, Any], dict[str, Any]]:
+    state = _reserved_state()
+    batch_state.record_squash_commits(state, "batch-1", {101: SQUASH1, 102: SQUASH2})
+    batch_state.record_validation_attempt(state, "batch-1", "run-7-attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
+    batch_state.record_landing(state, "batch-1", landing_commit=LANDING)
+    delivery = {
+        "batch_pr_number": 900,
+        "source_prs": [
+            {
+                "number": 101,
+                "reviewed_commit": S1,
+                "squash_commit": SQUASH1,
+                "delivered_revision": S1,
+                "status": batch_state.DELIVERY_DELIVERED,
+            },
+            {
+                "number": 102,
+                "reviewed_commit": S2,
+                "squash_commit": SQUASH2,
+                "delivered_revision": S2,
+                "status": batch_state.DELIVERY_NEWER_WORK_PRESERVED,
+            },
+        ],
+        "reviewed_commits": [S1, S2],
+        "squash_commits": [SQUASH1, SQUASH2],
+        "validation_run": "run-7-attempt-1",
+        "landing_commit": LANDING,
+        "reconciled_at": "2026-12-19T12:30:00Z",
+        "changelog_labels": ["changelog: feature", "changelog: fix"],
+        "github_issue_references": [55, 56],
+        "linear_ticket_ids": ["FAR-123", "FAR-456"],
+    }
+    return state, delivery
+
+
+def test_record_delivery_requires_a_landed_batch_and_matching_pins() -> None:
+    state = _reserved_state()
+    _landed_state, delivery = _landed_for_delivery()
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_delivery(state, "batch-1", delivery)
+    state, _delivery = _landed_for_delivery()
+    wrong = json.loads(json.dumps(delivery))
+    wrong["landing_commit"] = REPAIR_HEAD
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_delivery(state, "batch-1", wrong)
+    wrong_reviewed = json.loads(json.dumps(delivery))
+    wrong_reviewed["reviewed_commits"] = [S2, S1]
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_delivery(state, "batch-1", wrong_reviewed)
+    wrong_source = json.loads(json.dumps(delivery))
+    wrong_source["source_prs"][0]["delivered_revision"] = S3
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_delivery(state, "batch-1", wrong_source)
+
+
+def test_record_delivery_is_idempotent_and_roundtrips_durably() -> None:
+    state, delivery = _landed_for_delivery()
+    result = batch_state.record_delivery(state, "batch-1", delivery)
+    assert result["changed"] is True
+    assert result["recorded"] is True
+    stored = state["batches"]["batch-1"]["delivery"]
+    assert stored["source_prs"][0]["status"] == batch_state.DELIVERY_DELIVERED
+    assert stored["source_prs"][1]["status"] == batch_state.DELIVERY_NEWER_WORK_PRESERVED
+    assert stored["landing_commit"] == LANDING
+    revision = state["revision"]
+    repeat = batch_state.record_delivery(state, "batch-1", {**delivery, "reconciled_at": "2026-12-19T13:00:00Z"})
+    assert repeat["changed"] is False
+    assert state["revision"] == revision
+    assert state["batches"]["batch-1"]["delivery"]["reconciled_at"] == "2026-12-19T12:30:00Z"
+    serialized = batch_state.serialize_manifest(state)
+    roundtripped = batch_state.parse_manifest_text(serialized.decode("utf-8"))
+    assert roundtripped["batches"]["batch-1"]["delivery"] == stored
+
+
+def test_record_delivery_deferral_is_idempotent_and_roundtrips() -> None:
+    state, _delivery = _landed_for_delivery()
+    reason = "legacy_unreconcilable: no batch PR metadata"
+    result = batch_state.record_delivery_deferral(
+        state,
+        "batch-1",
+        status=batch_state.LEGACY_UNRECONCILABLE,
+        reason=reason,
+        recorded_at="2026-12-20T00:00:00Z",
+    )
+    assert result["changed"] is True
+    assert result["recorded"] is True
+    stored = state["batches"]["batch-1"]["delivery_deferral"]
+    assert stored["status"] == batch_state.LEGACY_UNRECONCILABLE
+    assert stored["reason"] == reason
+    roundtripped = batch_state.parse_manifest_text(batch_state.serialize_manifest(state).decode("utf-8"))
+    assert roundtripped["batches"]["batch-1"]["delivery_deferral"] == stored
+    revision = state["revision"]
+    repeat = batch_state.record_delivery_deferral(
+        state,
+        "batch-1",
+        status=batch_state.LEGACY_UNRECONCILABLE,
+        reason=reason,
+        recorded_at="2026-12-20T01:00:00Z",
+    )
+    assert repeat["changed"] is False
+    assert state["revision"] == revision
+    assert state["batches"]["batch-1"]["delivery_deferral"]["recorded_at"] == "2026-12-20T00:00:00Z"
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_delivery_deferral(
+            state,
+            "batch-1",
+            status=batch_state.LEGACY_UNRECONCILABLE,
+            reason="a different reason",
+            recorded_at="2026-12-20T00:00:00Z",
+        )
+
+
+def test_record_delivery_deferral_requires_landed_batch_and_rejects_conflicts() -> None:
+    unlanded = _reserved_state()
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_delivery_deferral(
+            unlanded,
+            "batch-1",
+            status=batch_state.LEGACY_UNRECONCILABLE,
+            reason="legacy",
+            recorded_at="2026-12-20T00:00:00Z",
+        )
+    landed, delivery = _landed_for_delivery()
+    batch_state.record_delivery(landed, "batch-1", delivery)
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_delivery_deferral(
+            landed,
+            "batch-1",
+            status=batch_state.LEGACY_UNRECONCILABLE,
+            reason="legacy",
+            recorded_at="2026-12-20T00:00:00Z",
+        )
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_delivery_deferral(
+            _landed_for_delivery()[0],
+            "batch-1",
+            status="other",
+            reason="legacy",
+            recorded_at="2026-12-20T00:00:00Z",
+        )
+
+
+def test_malformed_delivery_deferral_and_delivery_conflicts_fail_closed() -> None:
+    state, delivery = _landed_for_delivery()
+    state["batches"]["batch-1"]["delivery"] = delivery
+    state["batches"]["batch-1"]["delivery_deferral"] = {
+        "status": batch_state.LEGACY_UNRECONCILABLE,
+        "reason": "legacy",
+        "recorded_at": "2026-12-20T00:00:00Z",
+    }
+    with pytest.raises(batch_state.ManifestInvalidError, match="both a delivery manifest and a delivery deferral"):
+        batch_state.validate_manifest(state)
+
+    invalid_status = _landed_for_delivery()[0]
+    invalid_status["batches"]["batch-1"]["delivery_deferral"] = {
+        "status": "bad",
+        "reason": "legacy",
+        "recorded_at": "2026-12-20T00:00:00Z",
+    }
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(invalid_status)
+
+    missing_key = _landed_for_delivery()[0]
+    missing_key["batches"]["batch-1"]["delivery_deferral"] = {
+        "status": batch_state.LEGACY_UNRECONCILABLE,
+        "reason": "legacy",
+    }
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(missing_key)
+
+    bad_time = _landed_for_delivery()[0]
+    bad_time["batches"]["batch-1"]["delivery_deferral"] = {
+        "status": batch_state.LEGACY_UNRECONCILABLE,
+        "reason": "legacy",
+        "recorded_at": "not-a-time",
+    }
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(bad_time)
+
+    unlanded = _reserved_state()
+    unlanded["batches"]["batch-1"]["delivery_deferral"] = {
+        "status": batch_state.LEGACY_UNRECONCILABLE,
+        "reason": "legacy",
+        "recorded_at": "2026-12-20T00:00:00Z",
+    }
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(unlanded)
+
+
+def test_record_delivery_refuses_to_rewrite_a_different_manifest() -> None:
+    state, delivery = _landed_for_delivery()
+    batch_state.record_delivery(state, "batch-1", delivery)
+    changed = json.loads(json.dumps(delivery))
+    changed["changelog_labels"] = ["changelog: breaking"]
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_delivery(state, "batch-1", changed)
+    assert state["batches"]["batch-1"]["delivery"]["changelog_labels"] == ["changelog: feature", "changelog: fix"]
+
+
+def _partially_landed_for_delivery() -> tuple[dict[str, Any], dict[str, Any]]:
+    state = _reserved_state()
+    batch_state.record_squash_commits(state, "batch-1", {101: SQUASH1, 102: SQUASH2})
+    batch_state.record_validation_attempt(state, "batch-1", "run-7-attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    batch_state.record_approval(state, "batch-1", batch_head=BATCH_HEAD, approver="farna-reviewbot")
+    batch_state.record_partial_landing(state, "batch-1", landing_commit=LANDING, merged_prs=[101])
+    delivery = {
+        "batch_pr_number": 900,
+        "source_prs": [
+            {
+                "number": 101,
+                "reviewed_commit": S1,
+                "squash_commit": SQUASH1,
+                "delivered_revision": S1,
+                "status": batch_state.DELIVERY_DELIVERED,
+            }
+        ],
+        "reviewed_commits": [S1],
+        "squash_commits": [SQUASH1],
+        "validation_run": "run-7-attempt-1",
+        "landing_commit": LANDING,
+        "reconciled_at": "2026-12-19T12:30:00Z",
+        "changelog_labels": ["changelog: feature"],
+        "github_issue_references": [55],
+        "linear_ticket_ids": ["FAR-123"],
+    }
+    return state, delivery
+
+
+def test_record_delivery_for_partial_landing_records_only_landed_sources() -> None:
+    state, delivery = _partially_landed_for_delivery()
+    result = batch_state.record_delivery(state, "batch-1", delivery)
+    assert result["changed"] is True
+    batch = state["batches"]["batch-1"]
+    assert batch["status"] == batch_state.BATCH_PARTIALLY_LANDED
+    stored = batch["delivery"]
+    assert [entry["number"] for entry in stored["source_prs"]] == [101]
+    assert stored["reviewed_commits"] == [S1]
+    assert stored["squash_commits"] == [SQUASH1]
+    roundtripped = batch_state.parse_manifest_text(batch_state.serialize_manifest(state).decode("utf-8"))
+    assert roundtripped["batches"]["batch-1"]["delivery"] == stored
+    revision = state["revision"]
+    repeat = batch_state.record_delivery(state, "batch-1", {**delivery, "reconciled_at": "2026-12-19T13:00:00Z"})
+    assert repeat["changed"] is False
+    assert state["revision"] == revision
+
+
+def test_record_delivery_for_partial_landing_rejects_released_or_empty_sources() -> None:
+    state, delivery = _partially_landed_for_delivery()
+    with_released = json.loads(json.dumps(delivery))
+    with_released["source_prs"].append(
+        {
+            "number": 102,
+            "reviewed_commit": S2,
+            "squash_commit": SQUASH2,
+            "delivered_revision": S2,
+            "status": batch_state.DELIVERY_DELIVERED,
+        }
+    )
+    with_released["reviewed_commits"] = [S1, S2]
+    with_released["squash_commits"] = [SQUASH1, SQUASH2]
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_delivery(state, "batch-1", with_released)
+    only_released = json.loads(json.dumps(delivery))
+    only_released["source_prs"] = [with_released["source_prs"][1]]
+    only_released["reviewed_commits"] = [S2]
+    only_released["squash_commits"] = [SQUASH2]
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.record_delivery(state, "batch-1", only_released)
+    assert state["batches"]["batch-1"].get("delivery") is None
+
+    valid_state, valid_delivery = _partially_landed_for_delivery()
+    batch_state.record_delivery(valid_state, "batch-1", valid_delivery)
+    malformed = json.loads(json.dumps(valid_state))
+    malformed["batches"]["batch-1"]["sources"][0]["state"] = batch_state.SOURCE_RELEASED
+    malformed["batches"]["batch-1"]["delivery"]["source_prs"] = []
+    malformed["batches"]["batch-1"]["delivery"]["reviewed_commits"] = []
+    malformed["batches"]["batch-1"]["delivery"]["squash_commits"] = []
+    with pytest.raises(batch_state.ManifestInvalidError, match="no landed sources"):
+        batch_state.validate_manifest(malformed)
+
+
+def _delivery_mutations() -> list[tuple[str, Callable[[dict[str, Any]], None]]]:
+    def set_field(field: str, value: object) -> Callable[[dict[str, Any]], None]:
+        def apply(manifest: dict[str, Any]) -> None:
+            manifest["batches"]["batch-1"]["delivery"][field] = value
+
+        return apply
+
+    def source_field(field: str, value: object) -> Callable[[dict[str, Any]], None]:
+        def apply(manifest: dict[str, Any]) -> None:
+            manifest["batches"]["batch-1"]["delivery"]["source_prs"][0][field] = value
+
+        return apply
+
+    def drop_field(field: str) -> Callable[[dict[str, Any]], None]:
+        def apply(manifest: dict[str, Any]) -> None:
+            del manifest["batches"]["batch-1"]["delivery"][field]
+
+        return apply
+
+    def duplicate_linear(manifest: dict[str, Any]) -> None:
+        manifest["batches"]["batch-1"]["delivery"]["linear_ticket_ids"] = ["FAR-1", "FAR-1"]
+
+    def invalid_label(manifest: dict[str, Any]) -> None:
+        manifest["batches"]["batch-1"]["delivery"]["changelog_labels"] = ["feature"]
+
+    return [
+        ("missing_landing", drop_field("landing_commit")),
+        ("wrong_landing", set_field("landing_commit", REPAIR_HEAD)),
+        ("wrong_validation_run", set_field("validation_run", "")),
+        ("bad_source_status", source_field("status", "unknown")),
+        ("duplicate_linear", duplicate_linear),
+        ("invalid_label", invalid_label),
+        ("wrong_batch_pr", set_field("batch_pr_number", 0)),
+    ]
+
+
+@pytest.mark.parametrize(("case", "mutate"), _delivery_mutations(), ids=[case for case, _ in _delivery_mutations()])
+def test_malformed_delivery_manifests_fail_closed(
+    case: str,
+    mutate: Callable[[dict[str, Any]], None],
+    tmp_path: Path,
+) -> None:
+    state, delivery = _landed_for_delivery()
+    state["batches"]["batch-1"]["delivery"] = delivery
+    mutate(state)
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.validate_manifest(state)
+    path = tmp_path / f"{case}.json"
+    path.write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(batch_state.ManifestInvalidError):
+        batch_state.load_manifest(path)
 
 
 # --- authority transfer and late events (FAR-3472) --------------------------
@@ -578,6 +962,62 @@ def test_uncertain_batch_holds_reservations_until_confirmed_abort() -> None:
         batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
     assert batch_state.abort_batch(state, "batch-1", confirmed=True, reason="operator confirmed abort")["changed"] is True
     assert batch_state.exclusion_reason(state, number=101, head_sha=S1) is None
+
+
+def test_parked_batch_holds_reservations_and_contradictory_landing_fails_closed() -> None:
+    state = _reserved_state()
+    batch_state.mark_parked(state, "batch-1", reason="inconclusive failure")
+    assert state["batches"]["batch-1"]["status"] == batch_state.BATCH_PARKED
+    assert "reserved" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
+    assert batch_state.has_unresolved_batches(state) is True
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.reconcile_state(state, landed_commits={S1: LANDING})
+    with pytest.raises(batch_state.BatchStateError):
+        batch_state.record_landing(state, "batch-1", landing_commit=LANDING, approver="merge-queue")
+    assert batch_state.mark_parked(state, "batch-1", reason="again")["changed"] is False
+
+
+def _all_parked_isolation() -> dict[str, Any]:
+    return {
+        "session_id": "iso-1",
+        "base_sha": BASE,
+        "batch_head": BATCH_HEAD,
+        "composition_fingerprint": "f" * 64,
+        "failing_files": ["backend/tests/unit/test_example.py"],
+        "attempts": [
+            {
+                "attempt_key": "split-1",
+                "subset": [101],
+                "outcome": "failed",
+                "tests": ["backend/tests/unit/test_example.py"],
+                "detail": "",
+            }
+        ],
+        "classification": "isolated_broken",
+        "member_outcomes": {"101": "broken", "102": "interaction"},
+        "reason": "isolated broken and interacting source revisions",
+    }
+
+
+def test_isolation_parked_batch_is_resolved_without_readmitting_parked_revisions() -> None:
+    state = _reserved_state()
+    batch_state.record_validation_attempt(state, "batch-1", "attempt-1", outcome=batch_state.ATTEMPT_STARTED, head_sha=BATCH_HEAD)
+    transition = batch_state.record_batch_isolation(state, "batch-1", isolation=_all_parked_isolation())
+    assert transition["changed"] is True
+    batch = state["batches"]["batch-1"]
+    assert batch["status"] == batch_state.BATCH_PARKED
+    assert batch["isolation"] is not None
+    assert batch_state.has_unresolved_batches(state) is False
+    reconcile = batch_state.reconcile_state(state, landed_commits={}, live_batch_ids=[])
+    assert reconcile["parked"] == ["batch-1"]
+    assert reconcile["changed"] is False
+    assert batch_state.has_unresolved_batches(state) is False
+    assert "parked" in str(batch_state.exclusion_reason(state, number=101, head_sha=S1))
+    assert batch_state.exclusion_reason(state, number=101) is not None
+    with pytest.raises(batch_state.BatchStateError, match="parked"):
+        batch_state.reserve_sources(state, "batch-2", base_sha=BASE, sources=[{"number": 101, "head_sha": S1}])
+    batch_state.reserve_sources(state, "batch-3", base_sha=BASE, sources=[{"number": 101, "head_sha": _sha("a")}])
+    assert state["batches"]["batch-3"]["status"] == batch_state.BATCH_ACTIVE
 
 
 # --- malformed / partial state fails closed ---------------------------------

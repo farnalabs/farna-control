@@ -230,71 +230,130 @@ def test_evaluate_fails_closed_when_the_approval_cannot_be_verified(monkeypatch)
     assert "could not verify" in detail
 
 
-# --- the 1h cooldown is keyed on the label being PRESENT, not its history -----
+# --- the merge-queue-failed hold is keyed on the failed head revision ---------
 
 #: Fixed clock: every event below is expressed relative to this instant.
 _NOW = dt.datetime(2026, 11, 30, 12, 0, 0, tzinfo=dt.UTC)
+_HEAD_FAILED = "a" * 40
+_HEAD_NEW = "b" * 40
+_HEAD_ANOTHER = "c" * 40
 
 
-def test_cooldown_releases_a_pr_whose_label_was_removed(monkeypatch) -> None:
-    """FAR-2943: a removed label releases the PR now, even if it was labelled a minute ago.
+def _set_label_state(monkeypatch, *, labels: set[str], head: str | None, markers: list[str] | None) -> None:
+    """Wire the admission probes to a fake PR label/head/marker state."""
+    monkeypatch.setattr(admit, "_pr_label_names", lambda _repo, _number: set(labels))
+    if head is not None:
+        monkeypatch.setattr(admit, "_pr_head_sha", lambda _repo, _number: head)
+    if markers is not None:
+        monkeypatch.setattr(admit, "_failed_head_marker_events", lambda _repo, _number: list(markers))
 
-    The old rule keyed on history alone, so an operator removing a mislabelled
-    PR's label could not admit it for the rest of the hour.
-    """
+
+def test_failed_label_removed_releases_the_pr_immediately(monkeypatch) -> None:
+    """Removing the label is the explicit operator release."""
     monkeypatch.setattr(admit, "_pr_label_names", lambda _repo, _number: set())
-    monkeypatch.setattr(admit, "_failed_label_events", lambda _repo, _number: ["2026-11-30T11:59:00Z"])
+
+    def _unexpected(*_args, **_kwargs):
+        raise AssertionError("a removed label must not need the head or marker reads")
+
+    monkeypatch.setattr(admit, "_pr_head_sha", _unexpected)
+    monkeypatch.setattr(admit, "_failed_head_marker_events", _unexpected)
     dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
     assert dropped is False
     assert "eligible immediately" in note
 
 
-def test_cooldown_drops_a_pr_that_still_carries_a_recent_label(monkeypatch) -> None:
-    monkeypatch.setattr(admit, "_pr_label_names", lambda _repo, _number: {admit.FAILED_LABEL})
-    monkeypatch.setattr(admit, "_failed_label_events", lambda _repo, _number: ["2026-11-30T11:30:00Z"])
+def test_unchanged_failed_head_is_held_beyond_one_hour(monkeypatch) -> None:
+    """Time alone never releases a failed revision: the marker still matches the head."""
+    _set_label_state(monkeypatch, labels={admit.FAILED_LABEL}, head=_HEAD_FAILED, markers=[_HEAD_FAILED])
     dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
     assert dropped is True
-    assert "within the 1h cooldown" in note
+    assert "holds failed head" in note
+    assert "new head" in note
 
 
-def test_cooldown_readmits_a_pr_whose_present_label_outlived_the_window(monkeypatch) -> None:
-    monkeypatch.setattr(admit, "_pr_label_names", lambda _repo, _number: {admit.FAILED_LABEL})
-    monkeypatch.setattr(admit, "_failed_label_events", lambda _repo, _number: ["2026-11-30T10:00:00Z"])
+def test_new_head_is_eligible_even_with_the_failed_label_present(monkeypatch) -> None:
+    """A different current head is a new revision, so a stale failed marker does not hold it."""
+    _set_label_state(monkeypatch, labels={admit.FAILED_LABEL}, head=_HEAD_NEW, markers=[_HEAD_FAILED])
     dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
     assert dropped is False
-    assert "outside the 1h cooldown" in note
+    assert "head changed" in note
+
+
+def test_legacy_label_without_marker_is_held_fail_closed(monkeypatch) -> None:
+    """A label from before the marker mechanism is held, never failed open into a loop."""
+    _set_label_state(monkeypatch, labels={admit.FAILED_LABEL}, head=_HEAD_FAILED, markers=[])
+    dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
+    assert dropped is True
+    assert "legacy label" in note
+    assert "fail-closed" in note
+
+
+def test_duplicate_markers_use_the_latest_recorded_head(monkeypatch) -> None:
+    """The latest marker wins: an older marker for the current head cannot override a newer one."""
+    _set_label_state(monkeypatch, labels={admit.FAILED_LABEL}, head=_HEAD_ANOTHER, markers=[_HEAD_ANOTHER, _HEAD_NEW])
+    dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
+    assert dropped is False
+    assert "head changed" in note
+    assert _HEAD_NEW[:12] in note
+
+    _set_label_state(monkeypatch, labels={admit.FAILED_LABEL}, head=_HEAD_NEW, markers=[_HEAD_ANOTHER, _HEAD_ANOTHER, _HEAD_NEW])
+    held, held_note = admit.dropped_within_hour("owner/name", 7, _NOW)
+    assert held is True
+    assert "holds failed head" in held_note
+
+
+def test_failed_head_markers_are_ordered_by_comment_time(monkeypatch) -> None:
+    """Reader returns markers oldest-first, ignoring non-marker comments, so last is latest."""
+    comments = [
+        {
+            "body": f"newer\n{admit.format_failed_head_marker(_HEAD_NEW)}",
+            "created_at": "2026-11-30T11:55:00Z",
+        },
+        {"body": "no marker here", "created_at": "2026-11-30T11:50:00Z"},
+        {
+            "body": f"older\n{admit.format_failed_head_marker(_HEAD_FAILED)}",
+            "created_at": "2026-11-30T11:00:00Z",
+        },
+    ]
+    monkeypatch.setattr(admit, "_pr_bot_comments", lambda _repo, _number: comments)
+    assert admit._failed_head_marker_events("owner/name", 7) == [_HEAD_FAILED, _HEAD_NEW]
 
 
 def _raise_read_error(_repo: str, _number: int) -> set[str]:
     raise RuntimeError("HTTP 502")
 
 
-def _raise_timeline_error(_repo: str, _number: int) -> list[str]:
+def _raise_head_error(_repo: str, _number: int) -> str:
     raise RuntimeError("HTTP 502")
 
 
-def test_cooldown_fails_open_when_the_label_read_errors(monkeypatch) -> None:
+def _raise_marker_error(_repo: str, _number: int) -> list[str]:
+    raise RuntimeError("HTTP 502")
+
+
+def test_hold_fails_closed_when_the_label_read_errors(monkeypatch) -> None:
     monkeypatch.setattr(admit, "_pr_label_names", _raise_read_error)
     dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
-    assert dropped is False
-    assert "fail open" in note
+    assert dropped is True
+    assert "fail-closed" in note
 
 
-def test_cooldown_fails_open_when_the_timeline_read_errors(monkeypatch) -> None:
+def test_hold_fails_closed_when_the_head_read_errors(monkeypatch) -> None:
     monkeypatch.setattr(admit, "_pr_label_names", lambda _repo, _number: {admit.FAILED_LABEL})
-    monkeypatch.setattr(admit, "_failed_label_events", _raise_timeline_error)
+    monkeypatch.setattr(admit, "_failed_head_marker_events", lambda _repo, _number: [_HEAD_FAILED])
+    monkeypatch.setattr(admit, "_pr_head_sha", _raise_head_error)
     dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
-    assert dropped is False
-    assert "fail open" in note
+    assert dropped is True
+    assert "fail-closed" in note
 
 
-def test_cooldown_fails_open_when_a_present_label_has_no_event_timestamp(monkeypatch) -> None:
-    """No datable event means the window cannot be computed, so never claim a drop."""
+def test_hold_fails_closed_when_the_marker_read_errors(monkeypatch) -> None:
     monkeypatch.setattr(admit, "_pr_label_names", lambda _repo, _number: {admit.FAILED_LABEL})
-    monkeypatch.setattr(admit, "_failed_label_events", lambda _repo, _number: [])
+    monkeypatch.setattr(admit, "_pr_head_sha", lambda _repo, _number: _HEAD_FAILED)
+    monkeypatch.setattr(admit, "_failed_head_marker_events", _raise_marker_error)
     dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
-    assert dropped is False
-    assert "fail open" in note
+    assert dropped is True
+    assert "fail-closed" in note
 
 
 def test_pr_label_names_reads_the_current_labels(monkeypatch) -> None:
@@ -312,25 +371,131 @@ def test_pr_label_names_raises_on_an_unreadable_response(monkeypatch) -> None:
         admit._pr_label_names("owner/name", 7)
 
 
-def test_cooldown_does_not_read_the_timeline_when_the_label_is_absent(monkeypatch) -> None:
-    """The presence check answers the common case, so the timeline read is skipped."""
+def test_pr_head_sha_reads_the_current_head(monkeypatch) -> None:
+    monkeypatch.setattr(admit, "_gh_json", lambda _args: {"headRefOid": _HEAD_FAILED})
+    assert admit._pr_head_sha("owner/name", 7) == _HEAD_FAILED
+
+
+@pytest.mark.parametrize("payload", [None, {}, {"headRefOid": ""}, {"headRefOid": "bad sha"}], ids=["none", "empty-map", "blank", "invalid"])
+def test_pr_head_sha_raises_on_an_unreadable_response(monkeypatch, payload: object) -> None:
+    monkeypatch.setattr(admit, "_gh_json", lambda _args: payload)
+    with pytest.raises(RuntimeError):
+        admit._pr_head_sha("owner/name", 7)
+
+
+def test_hold_does_not_read_head_or_markers_when_the_label_is_absent(monkeypatch) -> None:
+    """The presence check answers the common case, so the head/marker reads are skipped."""
     monkeypatch.setattr(admit, "_gh_json", lambda _args: {"labels": []})
 
-    def _unexpected(_argv, **_kwargs):
-        raise AssertionError("timeline must not be read when the label is absent")
+    def _unexpected(*_args, **_kwargs):
+        raise AssertionError("head and marker reads must not run when the label is absent")
 
     monkeypatch.setattr(admit, "_run", _unexpected)
+    monkeypatch.setattr(admit, "_pr_head_sha", _unexpected)
+    monkeypatch.setattr(admit, "_failed_head_marker_events", _unexpected)
     dropped, _note = admit.dropped_within_hour("owner/name", 7, _NOW)
     assert dropped is False
 
 
-def test_cooldown_reads_the_timeline_when_the_label_is_present(monkeypatch) -> None:
-    """End-to-end through the real probes: label present + recent event -> dropped."""
-    monkeypatch.setattr(admit, "_gh_json", lambda _args: {"labels": [{"name": admit.FAILED_LABEL}]})
-    monkeypatch.setattr(admit, "_run", lambda _argv, **_kwargs: "2026-11-30T11:45:00Z\n")
+def test_hold_reads_the_marker_end_to_end_through_real_probes(monkeypatch) -> None:
+    """Label present + bot marker matching the current head -> held."""
+    canned_comments = json.dumps(
+        [
+            [
+                {
+                    "user": {"login": "github-actions[bot]"},
+                    "body": admit.format_failed_head_marker(_HEAD_FAILED),
+                    "created_at": "2026-11-30T11:45:00Z",
+                }
+            ]
+        ]
+    )
+
+    def fake_gh_json(args):
+        if "headRefOid" in args:
+            return {"headRefOid": _HEAD_FAILED}
+        return {"labels": [{"name": admit.FAILED_LABEL}]}
+
+    monkeypatch.setattr(admit, "_gh_json", fake_gh_json)
+    monkeypatch.setattr(admit, "_run", lambda _argv, **_kwargs: canned_comments)
     dropped, note = admit.dropped_within_hour("owner/name", 7, _NOW)
     assert dropped is True
-    assert "within the 1h cooldown" in note
+    assert "holds failed head" in note
+
+
+def test_record_failed_head_marker_writes_the_head_and_no_secret(monkeypatch) -> None:
+    """The record helper posts the marker for the exact head and never leaks a token."""
+    calls: list[list[str]] = []
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_SECRET_SENTINEL")
+
+    def fake_run(argv, **_kwargs):
+        calls.append(list(argv))
+        return ""
+
+    monkeypatch.setattr(admit, "_run", fake_run)
+    resolved = admit.record_failed_head_marker("owner/name", 7, _HEAD_FAILED)
+    assert resolved == _HEAD_FAILED
+    assert len(calls) == 1
+    assert calls[0][:4] == ["gh", "pr", "comment", "7"]
+    body = calls[0][calls[0].index("--body") + 1]
+    assert admit.format_failed_head_marker(_HEAD_FAILED) in body
+    assert _HEAD_FAILED in body
+    assert "ghp_SECRET_SENTINEL" not in body
+
+
+def test_record_failed_head_marker_reads_current_head_when_omitted(monkeypatch) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(admit, "_pr_head_sha", lambda _repo, _number: _HEAD_NEW)
+    monkeypatch.setattr(admit, "_run", lambda argv, **_kwargs: calls.append(list(argv)) or "")
+    resolved = admit.record_failed_head_marker("owner/name", 7)
+    assert resolved == _HEAD_NEW
+    body = calls[0][calls[0].index("--body") + 1]
+    assert admit.format_failed_head_marker(_HEAD_NEW) in body
+
+
+@pytest.mark.parametrize("bad", ["", "bad sha", "x-->\nmore", "a" * 101], ids=["empty", "space", "markup", "too-long"])
+def test_record_failed_head_marker_rejects_an_unsafe_head(monkeypatch, bad: str) -> None:
+    def _unexpected(*_args, **_kwargs):
+        raise AssertionError("an invalid head must not be posted")
+
+    monkeypatch.setattr(admit, "_run", _unexpected)
+    with pytest.raises(ValueError, match="head SHA"):
+        admit.record_failed_head_marker("owner/name", 7, bad)
+
+
+def test_main_record_failed_head_subcommand_records_the_marker(monkeypatch, capsys) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(admit, "_run", lambda argv, **_kwargs: calls.append(list(argv)) or "")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["merge_train_admit.py", "record-failed-head", "--repo", "owner/name", "--pr", "7", "--head-sha", _HEAD_FAILED],
+    )
+    assert admit.main() == 0
+    body = calls[0][calls[0].index("--body") + 1]
+    assert admit.format_failed_head_marker(_HEAD_FAILED) in body
+    captured = capsys.readouterr().out
+    assert "recorded the merge-queue-failed failed-head marker" in captured
+
+
+def test_main_record_failed_head_subcommand_rejects_a_bad_repo(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["merge_train_admit.py", "record-failed-head", "--repo", "bad repo", "--pr", "7"])
+    with pytest.raises(SystemExit):
+        admit.main()
+
+
+def test_main_record_failed_head_subcommand_warns_on_record_failure(monkeypatch, capsys) -> None:
+    def _boom(_argv, **_kwargs):
+        raise RuntimeError("HTTP 502")
+
+    monkeypatch.setattr(admit, "_run", _boom)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["merge_train_admit.py", "record-failed-head", "--repo", "owner/name", "--pr", "7", "--head-sha", _HEAD_FAILED],
+    )
+    assert admit.main() == 1
+    assert "could not record the merge-queue-failed failed-head marker" in capsys.readouterr().err
 
 
 # --- a batch of four per run (FAR-2949) ---------------------------------------
@@ -680,11 +845,11 @@ def test_nominated_hotfix_pr_still_requires_a_green_fast_tier(monkeypatch) -> No
     assert "fast tier" in detail
 
 
-def test_nominated_pr_bypasses_the_merge_queue_failed_cooldown(monkeypatch) -> None:
-    """FAR-3035: a nominated PR inside the 1h cool-down is admitted, not skipped.
+def test_nominated_pr_bypasses_the_failed_revision_hold(monkeypatch) -> None:
+    """FAR-3035: a nominated PR inside the failed-revision hold is admitted, not skipped.
 
     This replaces the earlier FAR-3032 expectation that a nomination covered only
-    the hold/hotfix label gate; the cool-down is a transient SELECTION deferral,
+    the hold/hotfix label gate; the hold is a SELECTION deferral,
     so the same escape hatch now overrides it - while every validation gate below
     still applies.
     """
@@ -692,45 +857,45 @@ def test_nominated_pr_bypasses_the_merge_queue_failed_cooldown(monkeypatch) -> N
         monkeypatch,
         commit_date="2026-11-28T07:00:00Z",
         nominated=[3648],
-        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+        dropped=(True, "merge-queue-failed hold: failed head aaaaaaaaaaaa"),
     )
     assert state == "admit"
     assert detail == "approved and fast-tier green at head"
 
 
-def test_nominated_pr_bypasses_the_cooldown_even_when_it_is_also_held(monkeypatch) -> None:
-    """The two overrides compose: held + in cool-down, nominated, still admitted."""
+def test_nominated_pr_bypasses_the_hold_even_when_it_is_also_held(monkeypatch) -> None:
+    """The two overrides compose: held + failed-revision hold, nominated, still admitted."""
     state, _detail = _evaluate_approved_pr(
         monkeypatch,
         commit_date="2026-11-28T07:00:00Z",
         labels=[{"name": "manual-delivery"}],
         nominated=[3648],
-        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+        dropped=(True, "merge-queue-failed hold: failed head aaaaaaaaaaaa"),
     )
     assert state == "admit"
 
 
-def test_non_nominated_pr_is_still_deferred_by_the_cooldown(monkeypatch) -> None:
-    """Default with no nomination is unchanged: the full cool-down still defers."""
+def test_non_nominated_pr_is_still_deferred_by_the_hold(monkeypatch) -> None:
+    """Default with no nomination is unchanged: the full hold still defers."""
     state, detail = _evaluate_approved_pr(
         monkeypatch,
         commit_date="2026-11-28T07:00:00Z",
-        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+        dropped=(True, "merge-queue-failed hold: failed head aaaaaaaaaaaa"),
     )
     assert state == "skip"
-    assert "cooldown" in detail
+    assert "hold" in detail
 
 
-def test_pr_nominated_under_another_number_is_still_deferred_by_the_cooldown(monkeypatch) -> None:
-    """The cool-down override is scoped to the named PR, never the whole run."""
+def test_pr_nominated_under_another_number_is_still_deferred_by_the_hold(monkeypatch) -> None:
+    """The hold override is scoped to the named PR, never the whole run."""
     state, detail = _evaluate_approved_pr(
         monkeypatch,
         commit_date="2026-11-28T07:00:00Z",
         nominated=[999],
-        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+        dropped=(True, "merge-queue-failed hold: failed head aaaaaaaaaaaa"),
     )
     assert state == "skip"
-    assert "cooldown" in detail
+    assert "hold" in detail
 
 
 def test_nominated_pr_bypasses_the_batch_halve_deferral(monkeypatch) -> None:
@@ -755,34 +920,34 @@ def test_non_nominated_pr_is_still_deferred_by_the_batch_halve(monkeypatch) -> N
     assert "batch halve" in detail
 
 
-def test_nominated_pr_bypassing_the_cooldown_still_requires_a_green_fast_tier(monkeypatch) -> None:
+def test_nominated_pr_bypassing_the_hold_still_requires_a_green_fast_tier(monkeypatch) -> None:
     """Nomination overrides SELECTION, never VALIDATION: a red fast tier still skips."""
     state, detail = _evaluate_approved_pr(
         monkeypatch,
         commit_date="2026-11-28T07:00:00Z",
         nominated=[3648],
-        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+        dropped=(True, "merge-queue-failed hold: failed head aaaaaaaaaaaa"),
         fast_tier=("failed", "fast tier conclusion failure"),
     )
     assert state == "skip"
     assert "fast tier" in detail
 
 
-def test_nominated_cooled_down_pr_still_requires_a_covering_approval(monkeypatch) -> None:
-    """The cool-down override does not relax the approval gate: no approval skips."""
+def test_nominated_failed_revision_hold_pr_still_requires_a_covering_approval(monkeypatch) -> None:
+    """The hold override does not relax the approval gate: no approval skips."""
     state, detail = _evaluate_approved_pr(
         monkeypatch,
         commit_date="2026-11-28T09:11:43Z",
         nominated=[3648],
-        dropped=(True, "dropped from a train 5m ago (within the 1h cooldown)"),
+        dropped=(True, "merge-queue-failed hold: failed head aaaaaaaaaaaa"),
         reviews=[],
     )
     assert state == "skip"
     assert "approval does not cover the head" in detail
 
 
-def test_nominated_cooldown_override_is_recorded_for_audit(monkeypatch) -> None:
-    """A cool-down override must be visible: the accumulator names the deferral."""
+def test_nominated_hold_override_is_recorded_for_audit(monkeypatch) -> None:
+    """A hold override must be visible: the accumulator names the deferral."""
     overrides: list[str] = []
     reviews = [{"state": "APPROVED", "submitted_at": "2026-11-28T07:51:11Z", "commit_id": "abc123"}]
     commits = [{"sha": "abc123", "parents": [{"sha": "p"}], "commit": {"committer": {"date": "2026-11-28T07:00:00Z"}}}]
@@ -794,14 +959,14 @@ def test_nominated_cooldown_override_is_recorded_for_audit(monkeypatch) -> None:
     monkeypatch.setattr(admit, "_run", fake_run)
     monkeypatch.setattr(admit, "_gh_json", lambda _args: detail_json)
     monkeypatch.setattr(admit, "same_repo_ok", lambda _repo, _number: (True, ""))
-    monkeypatch.setattr(admit, "dropped_within_hour", lambda _repo, _number, _now: (True, "dropped from a train 5m ago (within the 1h cooldown)"))
+    monkeypatch.setattr(admit, "dropped_within_hour", lambda _repo, _number, _now: (True, "merge-queue-failed hold: failed head aaaaaaaaaaaa"))
     monkeypatch.setattr(admit, "deferred_by_halve", lambda _repo, _number, _now: (False, ""))
     monkeypatch.setattr(admit, "fast_tier_state", lambda _branch, _sha: ("green", ""))
     pr = {"number": 3648, "baseRefName": "main", "labels": []}
     state, _detail = admit.evaluate("owner/name", pr, admit._utc_now(), nominated=[3648], overrides=overrides)
     assert state == "admit"
     assert len(overrides) == 1
-    assert "merge-queue-failed cool-down" in overrides[0]
+    assert "merge-queue-failed hold" in overrides[0]
 
 
 def _collect_one(monkeypatch, *, labels: list[dict], nominated: list[int] | None, deferral_override: str | None = None) -> dict:
@@ -834,17 +999,17 @@ def test_collect_records_marks_a_nominated_override_and_its_labels(monkeypatch) 
 
 
 def test_collect_records_records_a_deferral_override_for_audit(monkeypatch) -> None:
-    """A cool-down override with no label override still marks the record."""
+    """A hold override with no label override still marks the record."""
     record = _collect_one(
         monkeypatch,
         labels=[],
         nominated=[12],
-        deferral_override="the merge-queue-failed cool-down (dropped from a train 5m ago)",
+        deferral_override="the merge-queue-failed hold (failed head aaaaaaaaaaaa)",
     )
     assert record["nominated_override"] is True
     assert not record["override_labels"]
-    assert record["override_deferrals"] == ["the merge-queue-failed cool-down (dropped from a train 5m ago)"]
-    assert record["detail"].startswith("nominated override of the merge-queue-failed cool-down")
+    assert record["override_deferrals"] == ["the merge-queue-failed hold (failed head aaaaaaaaaaaa)"]
+    assert record["detail"].startswith("nominated override of the merge-queue-failed hold")
     assert record["head_sha"] == "head12"
 
 
@@ -888,7 +1053,7 @@ def test_post_nominated_override_audit_comments_and_writes_the_run_note(monkeypa
 
 
 def test_post_nominated_override_audit_names_a_deferral_override(monkeypatch) -> None:
-    """FAR-3035: a cool-down override with no labels is still called out by name."""
+    """FAR-3035: a hold override with no labels is still called out by name."""
     calls: list[list[str]] = []
 
     def _fake_run(argv, **_kwargs):
@@ -902,7 +1067,7 @@ def test_post_nominated_override_audit_names_a_deferral_override(monkeypatch) ->
             "number": 12,
             "nominated_override": True,
             "override_labels": [],
-            "override_deferrals": ["the merge-queue-failed cool-down (dropped from a train 5m ago)"],
+            "override_deferrals": ["the merge-queue-failed hold (failed head aaaaaaaaaaaa)"],
         }
     ]
 
@@ -911,8 +1076,8 @@ def test_post_nominated_override_audit_names_a_deferral_override(monkeypatch) ->
     assert overridden == [12]
     body = calls[0][calls[0].index("--body") + 1]
     assert admit.NOMINATED_OVERRIDE_MARKER in body
-    assert "merge-queue-failed cool-down" in body
-    assert "dropped from a train 5m ago" in body
+    assert "merge-queue-failed hold" in body
+    assert "failed head aaaaaaaaaaaa" in body
 
 
 def test_post_nominated_override_audit_is_silent_without_an_override(monkeypatch, tmp_path: Path) -> None:
