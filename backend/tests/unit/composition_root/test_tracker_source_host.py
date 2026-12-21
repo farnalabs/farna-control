@@ -577,7 +577,7 @@ def test_configured_surface_acl_limits_probe_and_gates_adapter_operations() -> N
     assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
 
 
-async def test_restricted_connector_adapter_fails_closed_at_minted_binding() -> None:
+def test_restricted_connector_adapter_fails_closed_at_minted_binding() -> None:
     from farna.tracker_source_host_bindings import build_configured_tracker_binding
 
     assert build_configured_tracker_binding("linear", {"allowed_operations": ["read"], "visibility": "org"}) is None
