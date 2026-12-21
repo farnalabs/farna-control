@@ -77,10 +77,6 @@
       "entry": "docs/product-map/infra/container-deployment.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "deployment-drain-11": {
-      "entry": "docs/product-map/infra/deployment-drain.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "determination-01": {
       "entry": "docs/product-map/build/determination.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -457,10 +453,6 @@
       "entry": "docs/product-map/library/library-collections.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
-    "license-18": {
-      "entry": "docs/product-map/licensing/license.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "lifecycle-maps-09": {
       "entry": "docs/product-map/pipelines/lifecycle-maps.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
@@ -575,14 +567,6 @@
     },
     "pipelines-03": {
       "entry": "docs/product-map/pipelines/pipelines.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "product-analytics-06": {
-      "entry": "docs/product-map/admin/product-analytics.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "product-analytics-09": {
-      "entry": "docs/product-map/admin/product-analytics.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
     "product-analytics-14": {
@@ -745,10 +729,6 @@
       "entry": "docs/product-map/core/runtime-provider-core.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "saml-integration-05": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "snapshot-versioning-01": {
       "entry": "docs/product-map/pipelines/snapshot-versioning.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -788,10 +768,6 @@
     "snapshot-versioning-10": {
       "entry": "docs/product-map/pipelines/snapshot-versioning.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "sso-provider-ui-08": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
     "support-diagnostics-10": {
       "entry": "docs/product-map/infra/support-diagnostics.md",
@@ -1102,9 +1078,7 @@
     "trigger-engine-20",
     "trigger-engine-21",
     "trigger-engine-22",
-    "trigger-engine-25",
-    "variants-07",
-    "variants-10"
+    "trigger-engine-25"
   ],
   "id_fingerprints": {
     "air-gap-ui-01": "0a05b103e3e44c96",
