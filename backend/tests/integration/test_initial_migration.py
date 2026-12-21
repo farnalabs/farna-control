@@ -141,6 +141,7 @@ _MIGRATION_OWNED_FKS: dict[str, frozenset[str]] = {
     # (id, organisation_id). Declared in the migration after both tables exist;
     # the ORM keeps only a viewonly relationship (see db/models/system_map.py).
     "agents": frozenset({"fk_agents_current_version"}),
+    "agent_version_mcp_servers": frozenset({"fk_agent_version_mcp_servers_server"}),
     "system_maps": frozenset({"fk_system_maps_published_revision"}),
 }
 
@@ -282,6 +283,7 @@ _MIGRATION_OWNED_FKS: dict[str, frozenset[str]] = {
     # cyclic FK with a warning. The migration owns the DB constraint; the ORM
     # keeps the single-direction relationships.
     "agents": frozenset({"fk_agents_current_version"}),
+    "agent_version_mcp_servers": frozenset({"fk_agent_version_mcp_servers_server"}),
     "system_maps": frozenset({"fk_system_maps_published_revision"}),
 }
 

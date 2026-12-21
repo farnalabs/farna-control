@@ -90,7 +90,7 @@ class Snippet(SoftDeleteMixin, OrgScoped):
 
 
 class SnippetVersion(OrgScoped):
-    """Immutable versioned snippet body and validated guidance config."""
+    """Immutable versioned snippet body and guidance config JSON."""
 
     __tablename__ = "snippet_versions"
     __table_args__ = (

@@ -90,6 +90,13 @@ _FORCE_RLS_SQL = "ALTER TABLE public.__TABLE__ FORCE ROW LEVEL SECURITY"
 _ORG_POLICY_SQL = "CREATE POLICY rls_org_isolation ON public.__TABLE__ FOR ALL USING (" + _ORG_PREDICATE + ") WITH CHECK (" + _ORG_PREDICATE + ")"
 _CHILD_WRITE_ONCE_TRIGGER_SQL = "CREATE TRIGGER trg___TABLE___write_once BEFORE INSERT OR UPDATE OR DELETE ON public.__TABLE__ FOR EACH ROW EXECUTE FUNCTION public.agent_version_child_write_once()"
 _DROP_CHILD_WRITE_ONCE_TRIGGER_SQL = "DROP TRIGGER IF EXISTS trg___TABLE___write_once ON public.__TABLE__"
+_TENANT_GUARD_TRIGGER_SQL = "CREATE TRIGGER __TRIGGER__ BEFORE INSERT OR UPDATE OF __COLUMN__, organisation_id ON public.__TABLE__ FOR EACH ROW EXECUTE FUNCTION public.enforce_same_organisation('__TARGET__', '__COLUMN__')"
+_DROP_TENANT_GUARD_TRIGGER_SQL = "DROP TRIGGER IF EXISTS __TRIGGER__ ON public.__TABLE__"
+_TENANT_GUARDS: tuple[tuple[str, str, str, str], ...] = (
+    ("trg_snippets_folder_id_tenant", "snippets", "folder_id", "snippet_folders"),
+    ("trg_agent_versions_model_backend_id_tenant", "agent_versions", "model_backend_id", "model_backends"),
+    ("trg_agent_versions_parameter_schema_id_tenant", "agent_versions", "parameter_schema_id", "parameter_schemas"),
+)
 
 _AGENTS_UNIQUE_ID_ORG_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_agents_id_organisation_id ON public.agents (id, organisation_id)"
 _AGENTS_SLUG_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_agents_org_slug_live ON public.agents (organisation_id, slug) WHERE slug IS NOT NULL AND deleted_at IS NULL"
@@ -119,6 +126,9 @@ BEGIN
     END IF;
     IF OLD.status = 'published' AND NEW.status = 'archived'
        AND (to_jsonb(NEW) - 'status' - 'updated_at') = (to_jsonb(OLD) - 'status' - 'updated_at') THEN
+        IF EXISTS (SELECT 1 FROM public.agent_versions WHERE parent_version_id = OLD.id) THEN
+            RAISE EXCEPTION 'agent version % is referenced by a child version and cannot be archived', OLD.id;
+        END IF;
         RETURN NEW;
     END IF;
     RAISE EXCEPTION 'agent_versions are immutable once published: only the published -> archived status transition is permitted';
@@ -127,6 +137,26 @@ $$;
 """
 
 _AGENT_VERSIONS_IMMUTABLE_TRIGGER_SQL = "CREATE TRIGGER agent_versions_immutable BEFORE UPDATE OR DELETE ON public.agent_versions FOR EACH ROW EXECUTE FUNCTION public.agent_versions_immutable()"
+
+_AGENT_VERSIONS_PARENT_PUBLISHED_FUNCTION_SQL = """
+CREATE FUNCTION public.agent_versions_parent_published() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    parent_status text;
+BEGIN
+    IF NEW.parent_version_id IS NULL THEN
+        RETURN NEW;
+    END IF;
+    SELECT status INTO parent_status FROM public.agent_versions WHERE id = NEW.parent_version_id;
+    IF parent_status IS DISTINCT FROM 'published' THEN
+        RAISE EXCEPTION 'agent_versions.parent_version_id must reference a published agent version';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+"""
+
+_AGENT_VERSIONS_PARENT_PUBLISHED_TRIGGER_SQL = "CREATE TRIGGER agent_versions_parent_published BEFORE INSERT OR UPDATE OF parent_version_id ON public.agent_versions FOR EACH ROW EXECUTE FUNCTION public.agent_versions_parent_published()"
 
 _SNIPPET_VERSIONS_IMMUTABLE_FUNCTION_SQL = """
 CREATE FUNCTION public.snippet_versions_immutable() RETURNS trigger
@@ -413,7 +443,7 @@ def _create_agent_version_tables() -> None:
             name="ck_agent_versions_digest_lengths",
         ),
         sa.CheckConstraint(
-            "status = 'draft' OR (resolved_json IS NOT NULL AND resolved_digest IS NOT NULL AND bundle_text IS NOT NULL AND bundle_digest IS NOT NULL AND published_at IS NOT NULL)",
+            "status = 'draft' OR (resolved_json IS NOT NULL AND resolved_digest IS NOT NULL AND bundle_text IS NOT NULL AND bundle_digest IS NOT NULL AND published_at IS NOT NULL AND (kind <> 'harness' OR harness IS NOT NULL))",
             name="ck_agent_versions_published_artifacts",
         ),
     )
@@ -543,7 +573,7 @@ def _add_agent_identity_columns() -> None:
     op.add_column("agents", sa.Column("slug", sa.String(length=255), nullable=True))
     op.add_column("agents", sa.Column("kind", sa.String(length=20), server_default=sa.text("'inline_llm'"), nullable=True))
     op.add_column("agents", sa.Column("current_version_id", sa.Uuid(), nullable=True))
-    op.execute("ALTER TABLE public.agents ADD CONSTRAINT ck_agents_kind CHECK (kind IS NULL OR kind IN ('inline_llm', 'harness')) NOT VALID")  # migration-gate: additive-sql
+    op.execute("ALTER TABLE public.agents ADD CONSTRAINT ck_agents_kind CHECK (kind IS NOT NULL AND kind IN ('inline_llm', 'harness')) NOT VALID")  # migration-gate: additive-sql
     op.execute("ALTER TABLE public.agents VALIDATE CONSTRAINT ck_agents_kind")  # migration-gate: additive-sql
 
 
@@ -562,6 +592,8 @@ def _add_agent_current_version_fk() -> None:
 def _create_guard_functions_and_triggers() -> None:
     op.execute(_AGENT_VERSIONS_IMMUTABLE_FUNCTION_SQL)  # migration-gate: additive-sql
     op.execute(_AGENT_VERSIONS_IMMUTABLE_TRIGGER_SQL)  # migration-gate: additive-sql
+    op.execute(_AGENT_VERSIONS_PARENT_PUBLISHED_FUNCTION_SQL)  # migration-gate: additive-sql
+    op.execute(_AGENT_VERSIONS_PARENT_PUBLISHED_TRIGGER_SQL)  # migration-gate: additive-sql
     op.execute(_SNIPPET_VERSIONS_IMMUTABLE_FUNCTION_SQL)  # migration-gate: additive-sql
     op.execute(_SNIPPET_VERSIONS_IMMUTABLE_TRIGGER_SQL)  # migration-gate: additive-sql
     op.execute(_SNIPPET_FOLDERS_NO_CYCLE_FUNCTION_SQL)  # migration-gate: additive-sql
@@ -569,6 +601,9 @@ def _create_guard_functions_and_triggers() -> None:
     op.execute(_AGENT_VERSION_CHILD_WRITE_ONCE_FUNCTION_SQL)  # migration-gate: additive-sql
     for table in _CHILD_TABLES:
         op.execute(_CHILD_WRITE_ONCE_TRIGGER_SQL.replace("__TABLE__", table))  # migration-gate: additive-sql
+    for trigger, table, column, target in _TENANT_GUARDS:
+        sql = _TENANT_GUARD_TRIGGER_SQL.replace("__TRIGGER__", trigger).replace("__TABLE__", table).replace("__COLUMN__", column).replace("__TARGET__", target)
+        op.execute(sql)  # migration-gate: additive-sql
 
 
 def _install_rls_and_grants() -> None:
@@ -592,11 +627,15 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("DROP TRIGGER IF EXISTS agent_versions_immutable ON public.agent_versions")
+    op.execute("DROP TRIGGER IF EXISTS agent_versions_parent_published ON public.agent_versions")
     op.execute("DROP TRIGGER IF EXISTS snippet_versions_immutable ON public.snippet_versions")
     op.execute("DROP TRIGGER IF EXISTS snippet_folders_no_cycle ON public.snippet_folders")
     for table in _CHILD_TABLES:
         op.execute(_DROP_CHILD_WRITE_ONCE_TRIGGER_SQL.replace("__TABLE__", table))
+    for trigger, table, _column, _target in _TENANT_GUARDS:
+        op.execute(_DROP_TENANT_GUARD_TRIGGER_SQL.replace("__TRIGGER__", trigger).replace("__TABLE__", table))
     op.execute("DROP FUNCTION IF EXISTS public.agent_version_child_write_once()")
+    op.execute("DROP FUNCTION IF EXISTS public.agent_versions_parent_published()")
     op.execute("DROP FUNCTION IF EXISTS public.agent_versions_immutable()")
     op.execute("DROP FUNCTION IF EXISTS public.snippet_versions_immutable()")
     op.execute("DROP FUNCTION IF EXISTS public.snippet_folders_no_cycle()")

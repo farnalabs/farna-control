@@ -89,7 +89,7 @@ class AgentVersion(OrgScoped):
             name="ck_agent_versions_digest_lengths",
         ),
         CheckConstraint(
-            "status = 'draft' OR (resolved_json IS NOT NULL AND resolved_digest IS NOT NULL AND bundle_text IS NOT NULL AND bundle_digest IS NOT NULL AND published_at IS NOT NULL)",
+            "status = 'draft' OR (resolved_json IS NOT NULL AND resolved_digest IS NOT NULL AND bundle_text IS NOT NULL AND bundle_digest IS NOT NULL AND published_at IS NOT NULL AND (kind <> 'harness' OR harness IS NOT NULL))",
             name="ck_agent_versions_published_artifacts",
         ),
         Index("ix_agent_versions_org_agent_status", "organisation_id", "agent_id", "status"),
@@ -218,12 +218,6 @@ class AgentVersionMcpServer(OrgScoped):
             ["agent_versions.id", "agent_versions.organisation_id"],
             ondelete="CASCADE",
             name="fk_agent_version_mcp_servers_version",
-        ),
-        ForeignKeyConstraint(
-            ["mcp_server_id", "organisation_id"],
-            ["mcp_servers.id", "mcp_servers.organisation_id"],
-            ondelete="RESTRICT",
-            name="fk_agent_version_mcp_servers_server",
         ),
         CheckConstraint("tools_hash IS NULL OR length(tools_hash) = 64", name="ck_agent_version_mcp_servers_tools_hash_len"),
         UniqueConstraint("agent_version_id", "mcp_server_id", name="uq_agent_version_mcp_servers_version_server"),

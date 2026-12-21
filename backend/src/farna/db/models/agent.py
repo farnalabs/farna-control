@@ -59,7 +59,7 @@ class Agent(OrgScoped):
             name="ck_agents_schema_profile",
         ),
         CheckConstraint(
-            "kind IS NULL OR kind IN ('inline_llm', 'harness')",
+            "kind IS NOT NULL AND kind IN ('inline_llm', 'harness')",
             name="ck_agents_kind",
         ),
         Index("uq_agents_id_organisation_id", "id", "organisation_id", unique=True),

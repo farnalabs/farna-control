@@ -687,3 +687,48 @@ async def test_agents_identity_columns_exist(db: AsyncEngine) -> None:
     async with db.connect() as conn:
         columns = {row[1] for row in (await conn.execute(text("PRAGMA table_info(agents)"))).fetchall()}
     assert {"slug", "kind", "current_version_id"} <= columns
+
+
+async def test_agent_kind_check_rejects_null(db: AsyncEngine) -> None:
+    async with db.begin() as conn:
+        org_id, account_id = await _seed_org_and_account(conn)
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO agents (id, organisation_id, account_id, name, prompt_template, is_executable, "
+                    "prompt_always_visible, prompt_version_history, connector_type_refs, "
+                    "required_environment_capabilities, retry_policy, kind) "
+                    "VALUES (:id, :oid, :aid, 'Null kind', 'prompt', 1, 0, '[]', '[]', '[]', '{}', NULL)"
+                ),
+                {"id": uuid.uuid4().hex, "oid": org_id.hex, "aid": account_id.hex},
+            )
+
+
+async def test_published_harness_agent_version_requires_harness(db: AsyncEngine) -> None:
+    async with db.begin() as conn:
+        org_id, account_id = await _seed_org_and_account(conn)
+        agent_id = await _seed_agent(conn, org_id, account_id, "harness-agent")
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(
+                Base.metadata.tables["agent_versions"]
+                .insert()
+                .values(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    agent_id=agent_id,
+                    version_no=1,
+                    status="published",
+                    kind="harness",
+                    source="authored",
+                    harness=None,
+                    required_environment_capabilities=[],
+                    permissions_json={},
+                    resolved_json={},
+                    resolved_digest="b" * 64,
+                    bundle_text="{}",
+                    bundle_digest="c" * 64,
+                    published_at=datetime(2026, 1, 1, tzinfo=UTC),
+                )
+            )
