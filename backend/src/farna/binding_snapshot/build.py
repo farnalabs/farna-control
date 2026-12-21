@@ -38,7 +38,7 @@ from farna.port_contracts import Port, port_contract, reference_manifest_payload
 from farna.ports import missing_required_capability_error
 from farna.ports.source_host import SOURCE_HOST_REQUIRED_CAPABILITIES
 from farna.ports.tracker import TRACKER_REQUIRED_CAPABILITIES
-from farna.reference_bindings import reference_binding_payload
+from farna.reference_bindings import reference_binding_payload, validate_binding_manifest_payload
 from farna.util.uuid import coerce_uuid as _optional_uuid
 
 MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.graph_json.nodes.model_class"
@@ -343,7 +343,7 @@ def _bound_reference_slot_manifest_and_deltas(
     payload: Mapping[str, Any] | None,
 ) -> tuple[SlotManifest, tuple[CapabilityDeltaRecord, ...]]:
     """Resolve a named tracker/source-host binding at mint, failing closed on missing required capabilities."""
-    resolved_payload = dict(payload) if payload is not None else reference_binding_payload(port)
+    resolved_payload = validate_binding_manifest_payload(port, payload) if payload is not None else reference_binding_payload(port)
     manifest = slot_manifest_from_payload(resolved_payload)
     required = _BOUND_REFERENCE_REQUIRED_CAPABILITIES[port]
     refusal = missing_required_capability_error(

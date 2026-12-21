@@ -1328,7 +1328,8 @@ their closed slots and fails closed at mint when a bound adapter lacks a require
 capability, while an absent optional capability is recorded as a named
 `CapabilityDelta` (port, contract version, adapter identity and version,
 capability, optional requirement, reason, effect and snapshot reference) with a
-display row. A single-seam swap test executes the same binding-agnostic
+display row that the run detail response exposes as ``capability_deltas``. A
+single-seam swap test executes the same binding-agnostic
 ticket-to-PR step definition against the Beta bindings and against alternate
 tracker or source-host bindings, proving no pipeline change is needed and the
 governance envelope is identical.

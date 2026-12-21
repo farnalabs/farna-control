@@ -105,12 +105,6 @@ class _FaultingTrackerConnector:
         raise self._exception_factory()
 
 
-class _RaisingProbeTrackerConnector:
-    @property
-    def resolve(self) -> Any:
-        raise RuntimeError("tracker probe exploded")
-
-
 class _FakeSourceHostConnector:
     def __init__(self, *, records: list[dict[str, Any]] | None = None, write_result: Any | None = None) -> None:
         self._records = records if records is not None else [{"id": 1, "name": "repo"}]
@@ -129,6 +123,10 @@ class _FakeSourceHostConnector:
         self.calls.append(("create_branch", (repo, branch, from_ref)))
         return {"ref": f"refs/heads/{branch}", "sha": "abc123"}
 
+    async def get_repository(self, repo: str) -> dict[str, Any]:
+        self.calls.append(("get_repository", repo))
+        return {"full_name": repo, "default_branch": "main"}
+
     async def _write_commit(self, payload: Any) -> dict[str, Any]:
         return await self.write(payload)
 
@@ -138,15 +136,15 @@ class _FakeSourceHostConnector:
     async def _query_pull(self, query: Any) -> Any:
         return await self.query(query)
 
+    async def _query_file(self, query: Any) -> Any:
+        return await self.query(query)
+
+    async def _write_file(self, payload: Any) -> dict[str, Any]:
+        return await self.write(payload)
+
 
 class _NoBranchMethodConnector(_FakeSourceHostConnector):
     create_branch = None  # type: ignore[assignment]
-
-
-class _RaisingProbeSourceHostConnector(_FakeSourceHostConnector):
-    @property
-    def _query_pull(self) -> Any:
-        raise RuntimeError("source-host probe exploded")
 
 
 class _FaultingSourceHostConnector(_FakeSourceHostConnector):
@@ -196,8 +194,12 @@ def test_tracker_adapter_probe_fails_closed_without_connector_or_methods() -> No
     assert "no tracker capability method" in probe.detail
 
 
-def test_tracker_adapter_probe_catches_raising_connector_attribute() -> None:
-    adapter = build_tracker_adapter(_RaisingProbeTrackerConnector())
+def test_tracker_adapter_probe_catches_raising_capability_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _explode(connector: Any, capability: str) -> bool:
+        raise RuntimeError("tracker probe exploded")
+
+    monkeypatch.setattr("farna.adapters.tracker._capability_available", _explode)
+    adapter = build_tracker_adapter(_FakeTrackerConnector())
     probe = adapter.probe()
     assert probe.succeeded is False
     assert "RuntimeError: tracker probe exploded" in probe.detail
@@ -358,8 +360,12 @@ def test_source_host_adapter_probe_fails_closed_without_connector_or_methods() -
     assert "no source-host capability method" in probe.detail
 
 
-def test_source_host_adapter_probe_catches_raising_connector_attribute() -> None:
-    adapter = build_source_host_adapter(_RaisingProbeSourceHostConnector())
+def test_source_host_adapter_probe_catches_raising_capability_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _explode(connector: Any, capability: str) -> bool:
+        raise RuntimeError("source-host probe exploded")
+
+    monkeypatch.setattr("farna.adapters.source_host._capability_available", _explode)
+    adapter = build_source_host_adapter(_FakeSourceHostConnector())
     probe = adapter.probe()
     assert probe.succeeded is False
     assert "RuntimeError: source-host probe exploded" in probe.detail
@@ -369,14 +375,22 @@ async def test_source_host_adapter_reads_repository_and_pull_requests() -> None:
     connector = _FakeSourceHostConnector(records=[{"name": "README.md", "path": "README.md"}])
     adapter = build_source_host_adapter(connector)
     repo_record = await adapter.read_repository("farnalabs/farna-control")
-    assert repo_record["name"] == "README.md"
+    assert repo_record["full_name"] == "farnalabs/farna-control"
     file_record = await adapter.read_repository("farnalabs/farna-control", path="README.md", ref="main")
     assert file_record["path"] == "README.md"
     pull = await adapter.read_pull_request("farnalabs/farna-control", 12)
     assert pull["name"] == "README.md"
     non_mapping = _FakeSourceHostConnector(records=["plain-record"])
     adapter = build_source_host_adapter(non_mapping)
-    assert await adapter.read_repository("farnalabs/farna-control") == {"value": "plain-record"}
+    assert await adapter.read_repository("farnalabs/farna-control", path="README.md") == {"value": "plain-record"}
+
+    class _NonMappingRepoConnector(_FakeSourceHostConnector):
+        async def get_repository(self, repo: str) -> Any:
+            return ["not", "a", "mapping"]
+
+    with pytest.raises(SourceHostAdapterError) as repo_error:
+        await build_source_host_adapter(_NonMappingRepoConnector()).read_repository("farnalabs/farna-control")
+    assert repo_error.value.error_code == "source_host.empty_result"
 
 
 async def test_source_host_adapter_write_operations_delegate_to_the_connector() -> None:
@@ -410,7 +424,7 @@ async def test_source_host_adapter_write_operations_delegate_to_the_connector() 
 async def test_source_host_adapter_refuses_empty_query_results() -> None:
     adapter = build_source_host_adapter(_FakeSourceHostConnector(records=[]))
     with pytest.raises(SourceHostAdapterError) as repo_error:
-        await adapter.read_repository("farnalabs/farna-control")
+        await adapter.read_repository("farnalabs/farna-control", path="README.md")
     assert repo_error.value.error_code == "source_host.empty_result"
     with pytest.raises(SourceHostAdapterError) as pull_error:
         await adapter.read_pull_request("farnalabs/farna-control", 1)
@@ -448,6 +462,9 @@ async def test_source_host_adapter_input_and_capability_refusals_are_named() -> 
     with pytest.raises(SourceHostAdapterError) as branch_error:
         await adapter.create_branch("farnalabs/farna-control", "feature/test")
     assert branch_error.value.error_code == "source_host.capability_unavailable"
+    with pytest.raises(SourceHostAdapterError) as repo_error:
+        await adapter.read_repository("farnalabs/farna-control")
+    assert repo_error.value.error_code == "source_host.capability_unavailable"
 
 
 async def test_source_host_adapter_operations_fail_closed_when_connector_is_unbound() -> None:
@@ -544,3 +561,54 @@ def test_reference_binding_helpers_reject_ports_without_a_named_binding() -> Non
         reference_capability_declarations(Port.AGENT_RUNTIME)
     with pytest.raises(ReferenceBindingError):
         reference_binding_payload(Port.MODEL_ENDPOINT)
+
+
+def test_tracker_probe_does_not_claim_capabilities_the_adapter_does_not_use() -> None:
+    class _UnrelatedMethodConnector:
+        async def query(self, issue_ref: str) -> dict[str, Any]:
+            return {"id": issue_ref}
+
+        async def write(self, issue_ref: str) -> dict[str, Any]:
+            return {"id": issue_ref}
+
+        async def create_ticket(self, issue_ref: str) -> dict[str, Any]:
+            return {"id": issue_ref}
+
+        async def link_ticket(self, issue_ref: str) -> dict[str, Any]:
+            return {"id": issue_ref}
+
+    probe = build_tracker_adapter(_UnrelatedMethodConnector()).probe()
+    assert probe.succeeded is False
+    assert not probe.observed_capabilities
+
+
+def test_tracker_probe_refuses_connector_without_comment_capability() -> None:
+    class _ReadOnlyConnector:
+        async def get_ticket(self, ticket_id: str) -> Any:
+            return SimpleNamespace(id=ticket_id, title="Read", status="open", assignee=None, url=None, updated_at=None)
+
+    probe = build_tracker_adapter(_ReadOnlyConnector()).probe()
+    assert probe.observed_capabilities == frozenset({CAPABILITY_TICKET_READ})
+
+
+def test_tracker_binding_refuses_github_ticket_tracker_missing_required_write_and_link() -> None:
+    from farna.connectors.ticket_tracker.github import GitHubTicketTracker
+
+    connector = GitHubTicketTracker(config={"repo": "owner/repo"}, creds={"token": "ghp_unit_key"})
+    probe = build_tracker_adapter(connector).probe()
+    assert CAPABILITY_TICKET_READ in probe.observed_capabilities
+    assert CAPABILITY_TICKET_WRITE not in probe.observed_capabilities
+    assert CAPABILITY_TICKET_LINK not in probe.observed_capabilities
+    with pytest.raises(BindingRefusedError) as exc_info:
+        require_tracker_binding(connector)
+    assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+
+
+def test_composition_root_default_digest_tracks_the_requested_adapter_version() -> None:
+    version_two = build_tracker_adapter(_FakeTrackerConnector(), adapter_version="2")
+    direct = TrackerAdapter(_FakeTrackerConnector(), adapter_version="2")
+    assert version_two.manifest().adapter.version == "2"
+    assert version_two.manifest().adapter.digest == direct.manifest().adapter.digest
+    source_version_two = build_source_host_adapter(_FakeSourceHostConnector(), adapter_version="2")
+    source_direct = SourceHostAdapter(_FakeSourceHostConnector(), adapter_version="2")
+    assert source_version_two.manifest().adapter.digest == source_direct.manifest().adapter.digest

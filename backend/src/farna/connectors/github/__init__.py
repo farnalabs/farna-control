@@ -1217,6 +1217,13 @@ class GitHubConnector(ConnectorBase):
         return self._parse_json_object(response)
 
     @redacting
+    async def get_repository(self, owner_repo: str) -> dict[str, Any]:
+        """Read one repository's metadata by ``owner/name``."""
+        validated_repo = _validate_owner_repo(owner_repo, "repo")
+        response = await self._call_api("GET", f"/repos/{validated_repo}")
+        return self._parse_json_object(response)
+
+    @redacting
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         handlers: dict[str, Callable[[ConnectorQuery], Awaitable[ConnectorResult]]] = {
             "repos": self._query_repos,

@@ -17,7 +17,7 @@ from farna.core.conformance_kit import AdapterRegistration, ConformanceKitRegist
 from farna.core.controller import decide_binding
 from farna.ports import BindingDecision, BindingRefusedError
 from farna.ports.tracker import TRACKER_OPTIONAL_CAPABILITIES, TRACKER_REQUIRED_CAPABILITIES
-from farna.reference_bindings import BETA_TRACKER_BINDING, REFERENCE_ADAPTER_VERSION, reference_adapter_digest, reference_binding_payload
+from farna.reference_bindings import BETA_TRACKER_BINDING, REFERENCE_ADAPTER_VERSION, reference_binding_payload
 
 BETA_TRACKER_BINDING_NAME = BETA_TRACKER_BINDING
 
@@ -33,7 +33,7 @@ def build_tracker_adapter(
         connector,
         adapter_identity=BETA_TRACKER_BINDING,
         adapter_version=adapter_version,
-        adapter_digest=adapter_digest if adapter_digest is not None else reference_adapter_digest(Port.TRACKER),
+        adapter_digest=adapter_digest,
     )
 
 

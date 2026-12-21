@@ -12,7 +12,6 @@ from farna.ports.tracker import (
     CAPABILITY_TICKET_LINK,
     CAPABILITY_TICKET_READ,
     CAPABILITY_TICKET_WRITE,
-    CAPABILITY_WORK_ITEM_LIST,
     TRACKER_REQUIRED_CAPABILITIES,
 )
 from farna.reference_bindings import (
@@ -26,13 +25,7 @@ from farna.reference_bindings import (
 TRACKER_PORT = "tracker"
 TRACKER_CONTRACT_VERSION = "1.0"
 
-_CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
-    CAPABILITY_TICKET_LINK: ("comment", "link_ticket", "_post_comment"),
-    CAPABILITY_TICKET_READ: ("resolve", "get_ticket", "query"),
-    CAPABILITY_TICKET_WRITE: ("update_status", "comment", "write", "create_ticket", "_post_comment"),
-    CAPABILITY_WORK_ITEM_LIST: ("list_tickets", "list_work_items"),
-}
-_DECLARED_ELSEWHERE_METHODS: frozenset[str] = frozenset({"comment", "list_tickets"})
+_BASE_MODULES: frozenset[str] = frozenset({"farna.connectors.base", "farna.connectors.ticket_tracker.base"})
 
 
 class TrackerAdapterError(RuntimeError):
@@ -265,20 +258,25 @@ class TrackerAdapter:
 
 
 def _capability_available(connector: Any, capability: str) -> bool:
-    return any(_method_available(connector, method_name) for method_name in _CAPABILITY_METHODS[capability])
+    connector_type = type(connector)
+    if capability == CAPABILITY_TICKET_READ:
+        return _method_overridden(connector_type, "resolve") or _method_overridden(connector_type, "get_ticket")
+    if capability == CAPABILITY_TICKET_WRITE:
+        return _method_overridden(connector_type, "update_status") or _supports_comment(connector)
+    if capability == CAPABILITY_TICKET_LINK:
+        return _supports_comment(connector)
+    return _method_overridden(connector_type, "list_tickets")
 
 
-def _method_available(connector: Any, method_name: str) -> bool:
-    if method_name in _DECLARED_ELSEWHERE_METHODS:
-        return _method_overridden(type(connector), method_name)
-    attribute = getattr(connector, method_name, None)
-    return callable(attribute)
+def _supports_comment(connector: Any) -> bool:
+    connector_type = type(connector)
+    return _method_overridden(connector_type, "comment") or _method_overridden(connector_type, "_post_comment")
 
 
 def _method_overridden(connector_type: type[Any], method_name: str) -> bool:
     for klass in connector_type.__mro__:
         if method_name in klass.__dict__:
-            return klass.__module__ != "farna.connectors.ticket_tracker.base"
+            return klass.__module__ not in _BASE_MODULES
     return False
 
 

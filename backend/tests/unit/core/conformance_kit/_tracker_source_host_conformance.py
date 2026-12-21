@@ -200,6 +200,8 @@ def replay_source_host_record(record: Mapping[str, Any]) -> WireReplayResult:
             )
         if operation == "read_pull_request":
             return await adapter.read_pull_request(arguments["repo"], arguments["pull_number"])
+        if operation == "read_repository":
+            return await adapter.read_repository(arguments["repo"])
         raise ConformanceKitError(f"unsupported captured source-host operation {operation!r}")
 
     try:

@@ -17,7 +17,7 @@ from farna.core.conformance_kit import AdapterRegistration, ConformanceKitRegist
 from farna.core.controller import decide_binding
 from farna.ports import BindingDecision, BindingRefusedError
 from farna.ports.source_host import SOURCE_HOST_OPTIONAL_CAPABILITIES, SOURCE_HOST_REQUIRED_CAPABILITIES
-from farna.reference_bindings import BETA_SOURCE_HOST_BINDING, REFERENCE_ADAPTER_VERSION, reference_adapter_digest, reference_binding_payload
+from farna.reference_bindings import BETA_SOURCE_HOST_BINDING, REFERENCE_ADAPTER_VERSION, reference_binding_payload
 
 BETA_SOURCE_HOST_BINDING_NAME = BETA_SOURCE_HOST_BINDING
 
@@ -33,7 +33,7 @@ def build_source_host_adapter(
         connector,
         adapter_identity=BETA_SOURCE_HOST_BINDING,
         adapter_version=adapter_version,
-        adapter_digest=adapter_digest if adapter_digest is not None else reference_adapter_digest(Port.SOURCE_HOST),
+        adapter_digest=adapter_digest,
     )
 
 

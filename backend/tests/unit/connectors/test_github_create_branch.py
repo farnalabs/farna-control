@@ -50,3 +50,16 @@ async def test_create_branch_rejects_invalid_repo_reference() -> None:
     connector = GitHubConnector(token=TOKEN)
     with pytest.raises(ValueError, match="owner/name"):
         await connector.create_branch("not-a-repo", "feature/test")
+
+
+@respx.mock
+async def test_get_repository_reads_repository_metadata() -> None:
+    connector = GitHubConnector(token=TOKEN)
+    route = respx.get(f"{_BASE}/repos/owner/repo").mock(
+        return_value=httpx.Response(200, json={"full_name": "owner/repo", "default_branch": "main"}),
+    )
+    result = await connector.get_repository("owner/repo")
+    assert result["full_name"] == "owner/repo"
+    assert len(route.calls) == 1
+    await connector.get_repository("owner/repo")
+    assert len(route.calls) == 2

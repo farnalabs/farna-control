@@ -32,13 +32,13 @@ SOURCE_HOST_CONTRACT_VERSION = "1.0"
 
 _CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
     CAPABILITY_BRANCH_CREATE: ("create_branch",),
-    CAPABILITY_COMMIT_CREATE: ("_write_commit", "create_commit"),
-    CAPABILITY_PULL_REQUEST_CREATE: ("_write_pr", "create_pull_request"),
-    CAPABILITY_PULL_REQUEST_READ: ("_query_pull", "_query_pulls", "get_pull_request"),
-    CAPABILITY_REPO_READ: ("query", "_query_repos", "_query_file"),
-    CAPABILITY_REPO_WRITE: ("write", "_write_file"),
+    CAPABILITY_COMMIT_CREATE: ("_write_commit",),
+    CAPABILITY_PULL_REQUEST_CREATE: ("_write_pr",),
+    CAPABILITY_PULL_REQUEST_READ: ("_query_pull",),
+    CAPABILITY_REPO_READ: ("get_repository", "_query_file"),
+    CAPABILITY_REPO_WRITE: ("_write_file",),
 }
-_CONNECTOR_BASE_METHODS: frozenset[str] = frozenset({"query", "write"})
+_CONNECTOR_BASE_MODULES: frozenset[str] = frozenset({"farna.connectors.base"})
 
 
 class SourceHostAdapterError(RuntimeError):
@@ -166,23 +166,30 @@ class SourceHostAdapter:
     async def read_repository(self, repo: str, *, path: str | None = None, ref: str = "main") -> dict[str, Any]:
         """Read repository metadata or one repository file."""
         _require_text(repo, "source_host.read_repository requires a non-empty repository reference")
-        filters: dict[str, Any] = {"repo": repo}
-        resource = "repos"
-        if path is not None:
-            _require_text(path, "source_host.read_repository path must not be blank")
-            resource = "file"
-            filters["path"] = path
-            filters["ref"] = ref
+        if path is None:
+            return cast("dict[str, Any]", await self._invoke("read_repository", lambda connector: self._read_repository_metadata(connector, repo)))
+        _require_text(path, "source_host.read_repository path must not be blank")
+        filters: dict[str, Any] = {"repo": repo, "path": path, "ref": ref}
 
-        async def _read(connector: Any) -> dict[str, Any]:
-            result = await connector.query(ConnectorQuery(resource=resource, filters=filters))
+        async def _read_file(connector: Any) -> dict[str, Any]:
+            result = await connector.query(ConnectorQuery(resource="file", filters=filters))
             records = list(result.records)
             if not records:
-                raise SourceHostAdapterError(f"source-host {resource} read returned no record", error_code="source_host.empty_result")
+                raise SourceHostAdapterError("source-host file read returned no record", error_code="source_host.empty_result")
             first = records[0]
             return dict(first) if isinstance(first, Mapping) else {"value": first}
 
-        return cast("dict[str, Any]", await self._invoke("read_repository", _read))
+        return cast("dict[str, Any]", await self._invoke("read_repository", _read_file))
+
+    @staticmethod
+    async def _read_repository_metadata(connector: Any, repo: str) -> dict[str, Any]:
+        reader = getattr(connector, "get_repository", None)
+        if not callable(reader):
+            raise SourceHostAdapterError("source-host connector does not implement get_repository", error_code="source_host.capability_unavailable")
+        repository = await reader(repo)
+        if not isinstance(repository, Mapping):
+            raise SourceHostAdapterError("source-host repository read returned a non-mapping record", error_code="source_host.empty_result")
+        return dict(repository)
 
     async def read_pull_request(self, repo: str, pull_number: int | str) -> dict[str, Any]:
         """Read one pull request by repository and number."""
@@ -298,20 +305,17 @@ def _require_text(value: str, message: str) -> None:
 
 
 def _capability_available(connector: Any, capability: str) -> bool:
-    return any(_method_available(connector, method_name) for method_name in _CAPABILITY_METHODS[capability])
-
-
-def _method_available(connector: Any, method_name: str) -> bool:
-    if method_name in _CONNECTOR_BASE_METHODS:
-        return _method_overridden(type(connector), method_name)
-    attribute = getattr(connector, method_name, None)
-    return callable(attribute)
+    connector_type = type(connector)
+    if capability == CAPABILITY_REPO_READ:
+        return _method_overridden(connector_type, "get_repository") and _method_overridden(connector_type, "_query_file")
+    required_methods = _CAPABILITY_METHODS[capability]
+    return any(_method_overridden(connector_type, method_name) for method_name in required_methods)
 
 
 def _method_overridden(connector_type: type[Any], method_name: str) -> bool:
     for klass in connector_type.__mro__:
         if method_name in klass.__dict__:
-            return klass.__module__ != "farna.connectors.base"
+            return klass.__module__ not in _CONNECTOR_BASE_MODULES
     return False
 
 

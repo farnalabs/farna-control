@@ -143,6 +143,7 @@ def test_captured_wire_fixtures_replay_through_the_real_connectors() -> None:
     source_host_adapter, _source_host_manifest, _source_adapter, _source_connector = build_source_host_adapter_under_test()
     assert tuple(fixture.name for fixture in tracker_adapter.wire_fixtures) == ("tracker:linear:ticket-read",)
     assert tuple(fixture.name for fixture in source_host_adapter.wire_fixtures) == (
+        "source_host:github:repository.read",
         "source_host:github:pull-request.create",
         "source_host:github:pull-request.read",
     )
