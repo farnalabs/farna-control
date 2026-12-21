@@ -88,7 +88,13 @@
           {{ probeLoading ? $t('components.onboarding.FirstRunWizard.repository_checking') : $t('components.onboarding.FirstRunWizard.repository_check') }}
         </Button>
       </div>
-      <p v-if="probeError" class="text-sm text-destructive" role="alert" data-testid="first-run-wizard-repository-error">{{ probeError }}</p>
+      <ErrorAlert
+        v-if="probeError"
+        :message="probeError"
+        :on-retry="checkRepository"
+        compact
+        data-testid="first-run-wizard-repository-error"
+      />
       <Notice
         v-if="probeResult && probeResult.outcome === 'decline'"
         variant="warning"
@@ -141,6 +147,7 @@ import { useI18n } from 'vue-i18n'
 import { api, type components } from '@/lib/api/client'
 import { formatApiError } from '@/lib/api/formatError'
 import ModelBackendFormFields from '../model-backends/ModelBackendFormFields.vue'
+import ErrorAlert from '../shared/ErrorAlert.vue'
 import Notice from '../shared/Notice.vue'
 import Input from '../ui/Input.vue'
 import Textarea from '../ui/Textarea.vue'
