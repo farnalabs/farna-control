@@ -39,7 +39,8 @@ import json
 import logging
 import os
 import time
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -393,6 +394,56 @@ def _timeout_result(
     )
 
 
+class _ReadinessRedisHolder:
+    """Per-evaluation slot for the lazily created shared Redis client."""
+
+    def __init__(self) -> None:
+        self.client: aioredis.Redis | None = None
+
+
+_readiness_redis_holder: ContextVar[_ReadinessRedisHolder | None] = ContextVar("readiness_redis_holder", default=None)
+
+
+def _new_health_redis(settings: Settings) -> aioredis.Redis:
+    """Build the one Redis client shared by a readiness evaluation.
+
+    The connect timeout is bounded by the Redis per-check timeout (falling
+    back to the global health timeout); every read is additionally wrapped in
+    ``asyncio.wait_for`` with that same deadline.
+    """
+    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
+    return aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=timeout)
+
+
+async def _close_health_redis(client: aioredis.Redis | None) -> None:
+    if client is None:
+        return
+    with contextlib.suppress(Exception):
+        await client.aclose()
+
+
+@contextlib.asynccontextmanager
+async def _health_redis(settings: Settings) -> AsyncIterator[aioredis.Redis]:
+    """Yield the Redis client for a health probe.
+
+    Inside ``evaluate_readiness`` a holder is installed in the context; the
+    first check that reads Redis lazily creates one client in it, every other
+    check shares it, and the evaluation closes it once. A check called
+    directly (unit tests, an ad-hoc probe) creates and closes its own client.
+    """
+    holder = _readiness_redis_holder.get()
+    if holder is not None:
+        if holder.client is None:
+            holder.client = _new_health_redis(settings)
+        yield holder.client
+        return
+    client = _new_health_redis(settings)
+    try:
+        yield client
+    finally:
+        await _close_health_redis(client)
+
+
 async def _check_database() -> CheckResult:
     settings = get_settings()
     timeout = _per_check_timeout(settings, "health_db_timeout_seconds")
@@ -689,10 +740,9 @@ async def _check_redis() -> CheckResult:
     settings = get_settings()
     timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
     start = time.monotonic()
-    r = None
     try:
-        r = aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=timeout)
-        await asyncio.wait_for(r.ping(), timeout=timeout)
+        async with _health_redis(settings) as r:
+            await asyncio.wait_for(r.ping(), timeout=timeout)
         latency_ms = (time.monotonic() - start) * 1000
         return CheckResult(
             status="ok",
@@ -710,10 +760,6 @@ async def _check_redis() -> CheckResult:
             latency_ms=round(latency_ms, 1),
             detail="redis unreachable",
         )
-    finally:
-        if r is not None:
-            with contextlib.suppress(Exception):
-                await r.aclose()
 
 
 def _grade_checkpointer_version(recorded: int | None, expected: int) -> tuple[Literal["ok", "degraded"], str]:
@@ -1133,20 +1179,19 @@ async def _live_worker_hostnames(queue_name: str) -> set[str]:
     masquerade as a dead queue (ADR 043 Decision 3).
     """
     settings = get_settings()
-    r: aioredis.Redis | None = None
-    try:
-        r = aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=3)
-        stats_key = f"saq:{queue_name}:stats"
-        now_ms = int(time.time() * 1000)
-        member_keys = await r.zrangebyscore(stats_key, now_ms, "+inf")
-        if not member_keys:
-            return set()
-        raw = await r.mget(cast("list[bytes | str]", member_keys))
-        return _hostnames_from_worker_blobs(raw)
-    finally:
-        if r is not None:
-            with contextlib.suppress(Exception):
-                await r.aclose()
+    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
+
+    async def _probe() -> set[str]:
+        async with _health_redis(settings) as r:
+            stats_key = f"saq:{queue_name}:stats"
+            now_ms = int(time.time() * 1000)
+            member_keys = await r.zrangebyscore(stats_key, now_ms, "+inf")
+            if not member_keys:
+                return set()
+            raw = await r.mget(cast("list[bytes | str]", member_keys))
+            return _hostnames_from_worker_blobs(raw)
+
+    return await asyncio.wait_for(_probe(), timeout=timeout)
 
 
 def _uptime_seconds() -> float:
@@ -1177,13 +1222,21 @@ async def _collect_fleet_queues() -> tuple[dict[str, set[str]], list[str]]:
         _log.warning("health._check_fleet_saq_workers queue config failed: %s", exc)
         queues = []
         failed_queues.append("<queue-config>")
-    for qname in queues:
+
+    async def _read_queue(qname: str) -> tuple[str, set[str], bool]:
         try:
-            live_by_queue[qname] = await _live_worker_hostnames(qname)
+            return qname, await _live_worker_hostnames(qname), True
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             _log.warning("health._check_fleet_saq_workers queue=%s read failed: %s", qname, exc)
+            return qname, set(), False
+
+    results = await asyncio.gather(*(_read_queue(qname) for qname in queues))
+    for qname, live, ok in results:
+        if ok:
+            live_by_queue[qname] = live
+        else:
             failed_queues.append(qname)
     return live_by_queue, failed_queues
 
@@ -1315,19 +1368,15 @@ async def _check_dispatcher_reconcile() -> CheckResult:
     "unavailable" (gating).
     """
     settings = get_settings()
-    r: aioredis.Redis | None = None
+    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
     try:
-        r = aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=3)
-        stats = await read_dispatcher_reconcile_stats(r)
+        async with _health_redis(settings) as r:
+            stats = await asyncio.wait_for(read_dispatcher_reconcile_stats(r), timeout=timeout)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         _log.warning("health._check_dispatcher_reconcile redis read failed: %s", exc)
         return CheckResult(status="ok", detail="dispatcher_reconcile check unavailable (redis read failed)")
-    finally:
-        if r is not None:
-            with contextlib.suppress(Exception):
-                await r.aclose()
 
     if not stats or stats.get("last_run_at") is None:
         return CheckResult(
@@ -1551,10 +1600,10 @@ async def _check_sweep_stats_advisory(key: str, stale_seconds: int, count_key: s
     hidden by the skip.
     """
     settings = get_settings()
-    r: aioredis.Redis | None = None
+    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
     try:
-        r = aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=3)
-        raw = await r.get(key)
+        async with _health_redis(settings) as r:
+            raw = await asyncio.wait_for(r.get(key), timeout=timeout)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -1563,10 +1612,6 @@ async def _check_sweep_stats_advisory(key: str, stale_seconds: int, count_key: s
         # itself is reported by the non-advisory ``redis`` check.
         _log.warning("health.sweep_stats_read_failed key=%s: %s", key, exc)
         return CheckResult(status="ok", detail="sweep liveness check unavailable (redis read failed)")
-    finally:
-        if r is not None:
-            with contextlib.suppress(Exception):
-                await r.aclose()
 
     if raw is None:
         # FAR-1672 warm-up grace + FAR-1201 not-applicable: the absent-key arm
@@ -1779,35 +1824,35 @@ async def _read_cron_heartbeat_freshness(settings: Settings) -> tuple[bool, bool
     KEYS (KEYS blocks Redis on large keyspaces). An unparseable heartbeat value
     is treated as not-fresh (the store WAS read), never as a read failure.
     """
-    r: aioredis.Redis | None = None
+    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
     read_failed = False
     fresh = False
+
+    async def _scan() -> bool:
+        async with _health_redis(settings) as r:
+            now = time.time()
+            async for key in r.scan_iter(match="saq:cron:heartbeat:fire_due_triggers:*"):
+                raw = await r.get(key)
+                if raw is None:
+                    continue
+                try:
+                    last_ts = float(raw)
+                except (TypeError, ValueError):
+                    # Unparseable heartbeat: the store WAS read (confirmed), the
+                    # value is just garbage — treat as not-fresh, never as a read
+                    # failure. Fail closed on corrupt state, not open.
+                    continue
+                if now - last_ts <= _CRON_STALE_SECONDS:
+                    return True
+        return False
+
     try:
-        r = aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=3)
-        now = time.time()
-        async for key in r.scan_iter(match="saq:cron:heartbeat:fire_due_triggers:*"):
-            raw = await r.get(key)
-            if raw is None:
-                continue
-            try:
-                last_ts = float(raw)
-            except (TypeError, ValueError):
-                # Unparseable heartbeat: the store WAS read (confirmed), the
-                # value is just garbage — treat as not-fresh, never as a read
-                # failure. Fail closed on corrupt state, not open.
-                continue
-            if now - last_ts <= _CRON_STALE_SECONDS:
-                fresh = True
-                break
+        fresh = await asyncio.wait_for(_scan(), timeout=timeout)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         _log.warning("health._check_fleet_system_crons redis read failed: %s", exc)
         read_failed = True
-    finally:
-        if r is not None:
-            with contextlib.suppress(Exception):
-                await r.aclose()
     return fresh, read_failed
 
 
@@ -1946,50 +1991,56 @@ async def evaluate_readiness() -> ReadinessResponse:
     stall still runs and records it before the handler reads the state.
     """
     lag_state: dict[str, float] = {"worst_ms": 0.0, "worst_start": 0.0, "worst_end": 0.0}
+    redis_holder = _ReadinessRedisHolder()
+    redis_token = _readiness_redis_holder.set(redis_holder)
     lag_stop = asyncio.Event()
     lag_task = asyncio.create_task(_track_event_loop_lag(lag_state, lag_stop))
     try:
-        (
-            db_check,
-            redis_check,
-            cp_check,
-            mig_check,
-            hyg_check,
-            saq_check,
-            cron_check,
-            dr_check,
-            srr_check,
-            sr_check,
-            hps_check,
-            rwr_check,
-            rms_check,
-            rhp_check,
-            drr_check,
-            lars_check,
-            schema_align_check,
-        ) = await asyncio.gather(
-            _check_database(),
-            _check_redis(),
-            _check_checkpointer(),
-            _check_migrations(),
-            _check_db_hygiene(),
-            _check_saq_workers(),
-            _check_system_crons(),
-            _check_dispatcher_reconcile(),
-            _check_stale_run_recovery(),
-            _check_slot_reconciliation(),
-            _check_hitl_park_sweep(),
-            _check_runner_workspace_reconcile(),
-            _check_runner_marker_sweep(),
-            _check_runner_health_probe(),
-            _check_decision_record_reconcile(),
-            _check_legacy_agent_return_sweep(),
-            _check_schema_alignment(),
-        )
+        try:
+            (
+                db_check,
+                redis_check,
+                cp_check,
+                mig_check,
+                hyg_check,
+                saq_check,
+                cron_check,
+                dr_check,
+                srr_check,
+                sr_check,
+                hps_check,
+                rwr_check,
+                rms_check,
+                rhp_check,
+                drr_check,
+                lars_check,
+                schema_align_check,
+            ) = await asyncio.gather(
+                _check_database(),
+                _check_redis(),
+                _check_checkpointer(),
+                _check_migrations(),
+                _check_db_hygiene(),
+                _check_saq_workers(),
+                _check_system_crons(),
+                _check_dispatcher_reconcile(),
+                _check_stale_run_recovery(),
+                _check_slot_reconciliation(),
+                _check_hitl_park_sweep(),
+                _check_runner_workspace_reconcile(),
+                _check_runner_marker_sweep(),
+                _check_runner_health_probe(),
+                _check_decision_record_reconcile(),
+                _check_legacy_agent_return_sweep(),
+                _check_schema_alignment(),
+            )
+        finally:
+            lag_stop.set()
+            with contextlib.suppress(asyncio.CancelledError):
+                await lag_task
     finally:
-        lag_stop.set()
-        with contextlib.suppress(asyncio.CancelledError):
-            await lag_task
+        _readiness_redis_holder.reset(redis_token)
+        await _close_health_redis(redis_holder.client)
     bg_check = _check_break_glass()
 
     # FAR-1439: worst event-loop scheduling delay observed while the probe
