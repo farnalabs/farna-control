@@ -472,8 +472,26 @@
     ],
     "run_id": 50871941222
   },
+  "repair_retries": {
+    "50871941222::job:Validation: summary": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "051cac001oIiIHAHoDVg1H6\",\"messageID\":\"msg_29a050752001P2oeXFk6RxvHhK\",\"sessionID\":\"ses_d65fbae3bffedtUlVfucUlngvK\",\"type\":\"text\",\"text\":\"No code fix is appropriate for this group.\\n\\nDiagnosis: `Validation: summary` failed solely because `Validation: sonarcloud` failed. The SonarScanner aborted before analysis with a network timeout downloading an external plugin (`scanner.sonarcloud.io/plugins/iac/...`: `HttpConnectTimeoutException: HTTP connect timed out`), which the workflow's retry classification treated as non-transient. The helper reports `0 unresolved SonarCloud issue(s)` for PR #4574, so there is no finding to fix or mark false-positive.\\n\\nThis is a transient external network failure, not a branch defect; the working tree is left unchanged.\",\"time\":{\"start\":1797880356012,\"end\":1797880357139}}}\n{\"type\":\"step_finish\",\"timestamp\":1797880357189,\"sessionID\":\"ses_d65fbae3bffedtUlVfucUlngvK\",\"part\":{\"id\":\"prt_29a052117001OEX6eXA2A3C5re\",\"reason\":\"stop\",\"messageID\":\"msg_29a050752001P2oeXFk6RxvHhK\",\"sessionID\":\"ses_d65fbae3bffedtUlVfucUlngvK\",\"type\":\"step-finish\",\"tokens\":{\"total\":65184,\"input\":590,\"output\":136,\"reasoning\":202,\"cache\":{\"write\":0,\"read\":64256}},\"cost\":0.000484068}}\n"
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: summary",
+      "last_failure_at": "2026-12-21T19:12:37Z",
+      "last_reason": "repair_failed_empty_diff",
+      "run_id": 50871941222,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 50871941222,
-  "updated_at": "2026-12-21T19:11:32Z",
+  "updated_at": "2026-12-21T19:12:37Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4574,
   "version": 1
