@@ -2479,6 +2479,20 @@ async def _after_process_hook(ctx: dict[str, Any]) -> None:
 
 
 async def _startup_event_bus_hook(_ctx: dict[str, Any]) -> None:
+    """SAQ ``startup`` hook: record the worker-registration phase, then wire the event pipeline.
+
+    FAR-3028: the wrapper records one ``startup.timing`` phase
+    (``worker_registration``) once the shared startup hook finishes, for BOTH
+    worker flavours (the plain ``python -m saq ...runs_settings`` CLI and
+    ``run_system_web``), without changing the hook's identity or behaviour.
+    """
+    from farna.core import boot_timing
+
+    with boot_timing.timing_phase("worker_registration", role="saq_worker"):
+        await _startup_event_bus_hook_impl(_ctx)
+
+
+async def _startup_event_bus_hook_impl(_ctx: dict[str, Any]) -> None:
     """SAQ ``startup`` hook: apply the licence anchor + wire the event pipeline.
 
     0. (FAR-2093) ``configure_license_trust_anchor()`` — apply the SAME

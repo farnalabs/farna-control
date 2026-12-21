@@ -94,6 +94,20 @@ async def _parameter_schema(conn: AsyncConnection, org_id: uuid.UUID, account_id
     return schema_id
 
 
+async def _schema(conn: AsyncConnection, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
+    schema_id = uuid.uuid4()
+    await conn.execute(
+        text("INSERT INTO schemas (id, organisation_id, account_id, name) VALUES (:id, :oid, :aid, :name)"),
+        {
+            "id": str(schema_id),
+            "oid": str(org_id),
+            "aid": str(account_id),
+            "name": f"jsonschema-{schema_id.hex[:6]}",
+        },
+    )
+    return schema_id
+
+
 async def _agent_version(
     conn: AsyncConnection,
     org_id: uuid.UUID,
@@ -453,6 +467,24 @@ async def test_cross_org_tenant_guards_reject_foreign_folder_backend_and_schema(
                     text("INSERT INTO agent_versions (id, organisation_id, agent_id, version_no, status, kind, source, parameter_schema_id, required_environment_capabilities, permissions_json) VALUES (:id, :oid, :aid, 1, 'draft', 'inline_llm', 'authored', :sid, '[]'::jsonb, '{}'::jsonb)"),
                     {"id": str(uuid.uuid4()), "oid": str(org_a), "aid": str(agent_a), "sid": str(schema_b)},
                 )
+
+
+async def test_cross_org_tenant_guards_reject_foreign_io_schema_with_null_version(db_engine: AsyncEngine) -> None:
+    async with _two_orgs(db_engine) as (org_a, org_b, account_id):
+        async with db_engine.begin() as conn:
+            io_schema_b = await _schema(conn, org_b, account_id)
+            agent_a = await _agent(conn, org_a, account_id, "agent-a")
+        statements = (
+            "INSERT INTO agent_versions (id, organisation_id, agent_id, version_no, status, kind, source, input_schema_id, required_environment_capabilities, permissions_json) VALUES (:id, :oid, :aid, 1, 'draft', 'inline_llm', 'authored', :sid, '[]'::jsonb, '{}'::jsonb)",
+            "INSERT INTO agent_versions (id, organisation_id, agent_id, version_no, status, kind, source, output_schema_id, required_environment_capabilities, permissions_json) VALUES (:id, :oid, :aid, 1, 'draft', 'inline_llm', 'authored', :sid, '[]'::jsonb, '{}'::jsonb)",
+        )
+        for statement in statements:
+            with pytest.raises(DBAPIError):
+                async with db_engine.begin() as conn:
+                    await conn.execute(
+                        text(statement),
+                        {"id": str(uuid.uuid4()), "oid": str(org_a), "aid": str(agent_a), "sid": str(io_schema_b)},
+                    )
 
 
 async def test_parent_version_must_be_published_and_cannot_be_archived_with_a_child(db_engine: AsyncEngine) -> None:

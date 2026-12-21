@@ -1,6 +1,6 @@
 """FAR-3513 - Farna Agents schema: snippets, versions, composition and guards.
 
-Adds the Farna Agents data model additively on top of ``0388_node_environment_profile_pins``:
+Adds the Farna Agents data model additively on top of ``0389_node_environment_profile_pins``:
 
 * Snippet library tables: ``snippet_folders``, ``snippets``,
   ``snippet_versions``, ``tags`` and ``snippet_tags``.
@@ -25,8 +25,8 @@ Adds the Farna Agents data model additively on top of ``0388_node_environment_pr
 This migration adds schema only - no backfill and no application read/write
 cutover.
 
-Revision ID: 0389_farna_agent_schema
-Revises: 0388_node_environment_profile_pins
+Revision ID: 0390_farna_agent_schema
+Revises: 0389_node_environment_profile_pins
 Create Date: 2026-12-21
 """
 
@@ -36,8 +36,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0389_farna_agent_schema"
-down_revision: str | None = "0388_node_environment_profile_pins"
+revision: str = "0390_farna_agent_schema"
+down_revision: str | None = "0389_node_environment_profile_pins"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
@@ -96,6 +96,8 @@ _TENANT_GUARDS: tuple[tuple[str, str, str, str], ...] = (
     ("trg_snippets_folder_id_tenant", "snippets", "folder_id", "snippet_folders"),
     ("trg_agent_versions_model_backend_id_tenant", "agent_versions", "model_backend_id", "model_backends"),
     ("trg_agent_versions_parameter_schema_id_tenant", "agent_versions", "parameter_schema_id", "parameter_schemas"),
+    ("trg_agent_versions_input_schema_id_tenant", "agent_versions", "input_schema_id", "schemas"),
+    ("trg_agent_versions_output_schema_id_tenant", "agent_versions", "output_schema_id", "schemas"),
 )
 
 _AGENTS_UNIQUE_ID_ORG_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_agents_id_organisation_id ON public.agents (id, organisation_id)"

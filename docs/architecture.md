@@ -1318,6 +1318,23 @@ meta-check asserts the matrix shape and rejects a full cross-product job set; th
 architecture suite (`backend/tests/architecture/test_ci_cell_matrix.py`) runs the
 drift check and the meta-check. There is no full cross-product adapter matrix.
 
+### Detection-only hooks and projected rules
+
+In-harness hooks and projected rule files are detection or reported data only;
+they are not prevention. `backend/src/farna/detection_only.py` records
+hook and projected-rule outputs with reported provenance naming the author and
+the canonical `detection-only` label, fails closed on a prevention claim, and
+checks recorded evidence. Migration 0388 creates
+the run-scoped `detection_only_outputs` table with CHECK constraints for the
+reported class, the true detection-only flag and the canonical label;
+`GET /api/v1/runs/{run_id}/detection-only-outputs` serves them through the
+org-scoped run loader and fails the response on any prevention claim. The run
+detail page renders the section with Detection only and Reported labels. The
+architecture copy test (`backend/tests/architecture/test_detection_only_copy.py`)
+fails when a prevention claim attaches to the interface copy, the full
+product-map entry, the Vue component template, the API disclosure or the
+detection-only backend docstrings.
+
 ### Boundary exceptions
 
 An `ignore_imports` entry is a deliberate transitional seam, not a general escape hatch.

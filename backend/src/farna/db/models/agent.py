@@ -59,7 +59,7 @@ class Agent(OrgScoped):
             name="ck_agents_schema_profile",
         ),
         CheckConstraint(
-            "kind IS NOT NULL AND kind IN ('inline_llm', 'harness')",
+            "kind IS NOT NULL AND kind IN (" + ", ".join(repr(value) for value in AGENT_KINDS) + ")",
             name="ck_agents_kind",
         ),
         Index("uq_agents_id_organisation_id", "id", "organisation_id", unique=True),
@@ -100,5 +100,5 @@ class Agent(OrgScoped):
     # Node-level schema_profile overrides this; absent on both = verbatim.
     schema_profile: Mapped[str | None] = mapped_column(String(30), nullable=True, default=None)
     slug: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)
-    kind: Mapped[str | None] = mapped_column(String(20), nullable=True, server_default="inline_llm", default="inline_llm")
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, server_default="inline_llm", default="inline_llm")
     current_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True, default=None, index=True)

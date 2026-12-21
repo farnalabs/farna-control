@@ -1,0 +1,507 @@
+"""Real-session lifecycle and pagination coverage for SCIM (FAR-3228).
+
+Runs the REAL SCIM routes against a REAL SQLite session so the lifecycle
+policy and the SQL paging/exclusion contract are exercised end to end in the
+unit tier:
+
+* a tombstoned membership (DELETE or active=false) is not a SCIM resource for
+  external GET (404 noTarget) or LIST, and a filter cannot resurrect it;
+* PUT/PATCH active=true revive a tombstoned membership without lifting the
+  operator-only accounts.active ban;
+* DELETE is idempotent (204 on a repeat) and never touches a break-glass row;
+* LIST applies tombstone, service-principal and break-glass exclusions before
+  paging, so itemsPerPage is the number returned and totalResults is exact;
+* Groups LIST obeys the same pagination rules.
+
+The only replaced seam is the Postgres-only ``deactivate_break_glass`` SECURITY
+DEFINER: the fakes perform the same raw UPDATE the function does, so the
+identity-map and query path are exercised for real.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import AsyncGenerator, Generator
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+
+from farna.api.dependencies import _get_engine, get_db_session
+from farna.api.main import app
+from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context, get_scim_principal
+from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
+from farna.db.models.account import Account
+from farna.db.models.base import Base
+from farna.db.models.org_membership import OrgMembership
+from farna.db.models.organisation import Organisation
+from farna.db.models.team import Team
+from farna.db.models.team_membership import TeamMembership
+from farna.settings import get_settings
+from tests.unit.scim.helpers import (
+    AUTH_HEADERS,
+    ORG_ID,
+    PATCH_USER_ACTIVATE_BODY,
+    PATCH_USER_BODY,
+    assert_scim_error,
+    make_settings,
+)
+
+_ADMIN_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
+_SERVICE_ID = uuid.UUID("00000000-0000-0000-0000-000000000011")
+_BREAK_GLASS_ID = uuid.UUID("00000000-0000-0000-0000-000000000012")
+_TOMBSTONED_ID = uuid.UUID("00000000-0000-0000-0000-000000000013")
+_BANNED_ID = uuid.UUID("00000000-0000-0000-0000-000000000014")
+_LIVE_1_ID = uuid.UUID("00000000-0000-0000-0000-000000000015")
+_LIVE_2_ID = uuid.UUID("00000000-0000-0000-0000-000000000016")
+_LIVE_3_ID = uuid.UUID("00000000-0000-0000-0000-000000000017")
+
+_TEAM_1_ID = uuid.UUID("00000000-0000-0000-0000-000000000021")
+_TEAM_2_ID = uuid.UUID("00000000-0000-0000-0000-000000000022")
+_TEAM_3_ID = uuid.UUID("00000000-0000-0000-0000-000000000023")
+_TEAM_DELETED_ID = uuid.UUID("00000000-0000-0000-0000-000000000024")
+
+_LIVE_EMAILS = {
+    _ADMIN_ID: "admin@example.com",
+    _LIVE_1_ID: "live1@example.com",
+    _LIVE_2_ID: "live2@example.com",
+    _LIVE_3_ID: "live3@example.com",
+}
+_EXCLUDED_IDS = {
+    str(_SERVICE_ID),
+    str(_BREAK_GLASS_ID),
+    str(_TOMBSTONED_ID),
+    str(_BANNED_ID),
+}
+_TABLES = [Organisation.__table__, Account.__table__, OrgMembership.__table__, Team.__table__, TeamMembership.__table__]
+
+
+def _account(
+    account_id: uuid.UUID,
+    email: str | None,
+    display_name: str,
+    *,
+    created_at: datetime,
+    active: bool = True,
+    kind: str = "human",
+    is_break_glass: bool = False,
+) -> Account:
+    account = Account(
+        id=account_id,
+        email=email,
+        display_name=display_name,
+        kind=kind,
+        auth_provider="local" if kind == "human" else None,
+        password_hash=None,
+        active=active,
+        must_change_password=False,
+        is_system_admin=False,
+        is_break_glass=is_break_glass,
+        preferences={},
+        created_at=created_at,
+        updated_at=created_at,
+    )
+    if is_break_glass:
+        account.break_glass_expires_at = datetime(2030, 1, 1, tzinfo=UTC)
+    return account
+
+
+def _membership(account_id: uuid.UUID, *, role: str = "runner", deactivated_at: datetime | None = None) -> OrgMembership:
+    return OrgMembership(
+        organisation_id=ORG_ID,
+        account_id=account_id,
+        role=role,
+        deactivated_at=deactivated_at,
+    )
+
+
+def _team(team_id: uuid.UUID, name: str, *, created_at: datetime, deleted_at: datetime | None = None) -> Team:
+    return Team(
+        id=team_id,
+        organisation_id=ORG_ID,
+        name=name,
+        account_id=_ADMIN_ID,
+        notification_endpoints=[],
+        settings={},
+        created_at=created_at,
+        updated_at=created_at,
+        deleted_at=deleted_at,
+    )
+
+
+async def _seed(engine: AsyncEngine) -> None:
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=_TABLES))
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as session, session.begin():
+        session.add(Organisation(id=ORG_ID, name="SCIM Lifecycle Org", slug="scim-lifecycle-org"))
+        # Service and break-glass accounts get the EARLIEST timestamps so a
+        # query that pages before excluding them would underfill page one.
+        session.add(_account(_SERVICE_ID, None, "SCIM Service", kind="service", created_at=datetime(2020, 1, 1, tzinfo=UTC)))
+        session.add(
+            _account(
+                _BREAK_GLASS_ID,
+                "break-glass@example.com",
+                "Break Glass",
+                is_break_glass=True,
+                created_at=datetime(2020, 1, 2, tzinfo=UTC),
+            )
+        )
+        session.add(_account(_TOMBSTONED_ID, "tombstoned@example.com", "Tombstoned", created_at=datetime(2020, 1, 3, tzinfo=UTC)))
+        session.add(
+            _account(
+                _BANNED_ID,
+                "banned@example.com",
+                "Banned",
+                active=False,
+                created_at=datetime(2020, 1, 4, tzinfo=UTC),
+            )
+        )
+        session.add(_account(_ADMIN_ID, "admin@example.com", "Admin", created_at=datetime(2020, 1, 5, tzinfo=UTC)))
+        session.add(_account(_LIVE_1_ID, "live1@example.com", "Live One", created_at=datetime(2020, 1, 6, tzinfo=UTC)))
+        session.add(_account(_LIVE_2_ID, "live2@example.com", "Live Two", created_at=datetime(2020, 1, 7, tzinfo=UTC)))
+        session.add(_account(_LIVE_3_ID, "live3@example.com", "Live Three", created_at=datetime(2020, 1, 8, tzinfo=UTC)))
+
+        session.add(_membership(_ADMIN_ID, role="admin"))
+        session.add(_membership(_SERVICE_ID, role="viewer"))
+        session.add(_membership(_BREAK_GLASS_ID, role="operator"))
+        session.add(_membership(_TOMBSTONED_ID, deactivated_at=datetime(2025, 1, 1, tzinfo=UTC)))
+        session.add(_membership(_BANNED_ID, deactivated_at=datetime(2025, 1, 1, tzinfo=UTC)))
+        session.add(_membership(_LIVE_1_ID))
+        session.add(_membership(_LIVE_2_ID))
+        session.add(_membership(_LIVE_3_ID))
+
+        session.add(_team(_TEAM_DELETED_ID, "Deleted Team", created_at=datetime(2020, 1, 1, tzinfo=UTC), deleted_at=datetime(2025, 1, 1, tzinfo=UTC)))
+        session.add(_team(_TEAM_1_ID, "Alpha Team", created_at=datetime(2020, 1, 2, tzinfo=UTC)))
+        session.add(_team(_TEAM_2_ID, "Beta Team", created_at=datetime(2020, 1, 3, tzinfo=UTC)))
+        session.add(_team(_TEAM_3_ID, "Gamma Team", created_at=datetime(2020, 1, 4, tzinfo=UTC)))
+
+
+async def _fake_deactivate(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    caller_account_id: uuid.UUID,
+) -> Account | None:
+    """Mirror the SECURITY DEFINER's identity-map-blind membership tombstone."""
+    from farna.db.crud.account import get_account_by_id
+
+    account = await get_account_by_id(session, user_id)
+    if account is None:
+        return None
+    await session.execute(
+        text("UPDATE org_memberships SET deactivated_at = CURRENT_TIMESTAMP WHERE account_id = :account_id AND organisation_id = :org_id"),
+        {"account_id": user_id.hex, "org_id": org_id.hex},
+    )
+    await session.refresh(account)
+    return account
+
+
+async def _fake_delete(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    caller_account_id: uuid.UUID,
+) -> bool:
+    await _fake_deactivate(session, org_id, user_id, caller_account_id=caller_account_id)
+    return True
+
+
+def _read_account_active(engine: AsyncEngine, account_id: uuid.UUID) -> bool:
+    async def _read() -> bool:
+        async with engine.connect() as conn:
+            row = await conn.execute(text("SELECT active FROM accounts WHERE id = :account_id"), {"account_id": account_id.hex})
+            return bool(row.scalar_one())
+
+    return asyncio.run(_read())
+
+
+def _read_membership_live(engine: AsyncEngine, account_id: uuid.UUID) -> bool:
+    async def _read() -> bool:
+        async with engine.connect() as conn:
+            row = await conn.execute(
+                text("SELECT deactivated_at FROM org_memberships WHERE account_id = :account_id AND organisation_id = :org_id"),
+                {"account_id": account_id.hex, "org_id": ORG_ID.hex},
+            )
+            return row.one()[0] is None
+
+    return asyncio.run(_read())
+
+
+def _put_body(email: str, *, active: bool) -> dict[str, object]:
+    return {
+        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+        "userName": email,
+        "name": {"givenName": "Test", "familyName": "User"},
+        "active": active,
+    }
+
+
+@pytest.fixture
+def real_client(tmp_path: Path) -> Generator[tuple[TestClient, AsyncEngine], None, None]:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'scim-lifecycle.db'}", echo=False)
+    seeded = False
+
+    async def override_session() -> AsyncGenerator[AsyncSession, None]:
+        nonlocal seeded
+        if not seeded:
+            await _seed(engine)
+            seeded = True
+        maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+        async with maker() as session:
+            yield session
+
+    overrides = {
+        get_settings: lambda: make_settings(),
+        get_db_session: override_session,
+        _get_engine: lambda: None,
+        get_scim_principal: lambda: ScimPrincipal(organisation_id=ORG_ID),
+        get_scim_plan_context: lambda: DbPlanContext(FeatureFlagRegistry(current_tier="team")),
+    }
+    for dependency, provider in overrides.items():
+        app.dependency_overrides[dependency] = provider
+    try:
+        with (
+            patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+            patch("farna.api.routes.scim._resolve_scim_admin_caller", new=AsyncMock(return_value=_ADMIN_ID)),
+        ):
+            yield TestClient(app), engine
+    finally:
+        for dependency in overrides:
+            app.dependency_overrides.pop(dependency, None)
+        asyncio.run(engine.dispose())
+
+
+# ── DELETE lifecycle and idempotency ─────────────────────────────────
+
+
+def test_delete_then_get_is_404_no_target_and_list_excludes(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    client, engine = real_client
+    with patch("farna.api.routes.scim.scim_delete_user_by_id", new=AsyncMock(side_effect=_fake_delete)):
+        deleted = client.delete(f"/scim/v2/Users/{_LIVE_3_ID}", headers=AUTH_HEADERS)
+    assert deleted.status_code == 204, deleted.text
+    assert _read_membership_live(engine, _LIVE_3_ID) is False
+
+    fetched = client.get(f"/scim/v2/Users/{_LIVE_3_ID}", headers=AUTH_HEADERS)
+    assert_scim_error(fetched, 404, scim_type="noTarget")
+
+    filtered = client.get(
+        "/scim/v2/Users",
+        params={"filter": f'userName eq "{_LIVE_EMAILS[_LIVE_3_ID]}"'},
+        headers=AUTH_HEADERS,
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()["totalResults"] == 0
+    assert not filtered.json()["Resources"]
+
+    listed = client.get("/scim/v2/Users", params={"count": 100}, headers=AUTH_HEADERS)
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body["totalResults"] == 3
+    assert str(_LIVE_3_ID) not in {resource["id"] for resource in body["Resources"]}
+
+
+def test_repeat_delete_is_an_idempotent_204_without_a_second_mutation(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    client, engine = real_client
+    delete_mock = AsyncMock(side_effect=_fake_delete)
+    with patch("farna.api.routes.scim.scim_delete_user_by_id", new=delete_mock):
+        first = client.delete(f"/scim/v2/Users/{_LIVE_2_ID}", headers=AUTH_HEADERS)
+        second = client.delete(f"/scim/v2/Users/{_LIVE_2_ID}", headers=AUTH_HEADERS)
+    assert first.status_code == 204, first.text
+    assert second.status_code == 204, second.text
+    assert delete_mock.await_count == 1
+    assert _read_membership_live(engine, _LIVE_2_ID) is False
+    assert_scim_error(client.get(f"/scim/v2/Users/{_LIVE_2_ID}", headers=AUTH_HEADERS), 404, scim_type="noTarget")
+
+
+def test_delete_of_unknown_id_is_404(real_client: tuple[TestClient, AsyncEngine]) -> None:
+    client, _engine = real_client
+    response = client.delete(f"/scim/v2/Users/{uuid.uuid4()}", headers=AUTH_HEADERS)
+    assert_scim_error(response, 404, scim_type="noTarget")
+
+
+# ── PUT/PATCH active=false ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("method", "user_id", "body"),
+    [
+        pytest.param("PUT", _LIVE_1_ID, _put_body(_LIVE_EMAILS[_LIVE_1_ID], active=False), id="put"),
+        pytest.param("PATCH", _LIVE_2_ID, PATCH_USER_BODY, id="patch"),
+    ],
+)
+def test_active_false_marks_the_user_gone_from_get_and_list(
+    real_client: tuple[TestClient, AsyncEngine],
+    method: str,
+    user_id: uuid.UUID,
+    body: dict[str, object],
+) -> None:
+    client, engine = real_client
+    with patch("farna.api.routes.scim.scim_deactivate_user", new=AsyncMock(side_effect=_fake_deactivate)):
+        response = client.request(method, f"/scim/v2/Users/{user_id}", json=body, headers=AUTH_HEADERS)
+    assert response.status_code == 200, response.text
+    assert response.json()["active"] is False
+    assert _read_membership_live(engine, user_id) is False
+
+    assert_scim_error(client.get(f"/scim/v2/Users/{user_id}", headers=AUTH_HEADERS), 404, scim_type="noTarget")
+    filtered = client.get(
+        "/scim/v2/Users",
+        params={"filter": f'userName eq "{_LIVE_EMAILS[user_id]}"'},
+        headers=AUTH_HEADERS,
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()["totalResults"] == 0
+    assert not filtered.json()["Resources"]
+
+
+# ── PUT/PATCH active=true revive ─────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("method", "body"),
+    [
+        pytest.param("PUT", _put_body("tombstoned@example.com", active=True), id="put"),
+        pytest.param("PATCH", PATCH_USER_ACTIVATE_BODY, id="patch"),
+    ],
+)
+def test_active_true_revives_a_tombstoned_membership(
+    real_client: tuple[TestClient, AsyncEngine],
+    method: str,
+    body: dict[str, object],
+) -> None:
+    client, engine = real_client
+    assert_scim_error(client.get(f"/scim/v2/Users/{_TOMBSTONED_ID}", headers=AUTH_HEADERS), 404, scim_type="noTarget")
+    assert _read_membership_live(engine, _TOMBSTONED_ID) is False
+
+    revived = client.request(method, f"/scim/v2/Users/{_TOMBSTONED_ID}", json=body, headers=AUTH_HEADERS)
+    assert revived.status_code == 200, revived.text
+    assert revived.json()["active"] is True
+    assert _read_membership_live(engine, _TOMBSTONED_ID) is True
+
+    fetched = client.get(f"/scim/v2/Users/{_TOMBSTONED_ID}", headers=AUTH_HEADERS)
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["active"] is True
+
+
+@pytest.mark.parametrize(
+    ("method", "body"),
+    [
+        pytest.param("PUT", _put_body("banned@example.com", active=True), id="put"),
+        pytest.param("PATCH", PATCH_USER_ACTIVATE_BODY, id="patch"),
+    ],
+)
+def test_revive_never_lifts_the_operator_ban(
+    real_client: tuple[TestClient, AsyncEngine],
+    method: str,
+    body: dict[str, object],
+) -> None:
+    client, engine = real_client
+    # The seeded banned user is tombstoned for SCIM (404) while globally banned.
+    assert_scim_error(client.get(f"/scim/v2/Users/{_BANNED_ID}", headers=AUTH_HEADERS), 404, scim_type="noTarget")
+    assert _read_account_active(engine, _BANNED_ID) is False
+
+    revived = client.request(method, f"/scim/v2/Users/{_BANNED_ID}", json=body, headers=AUTH_HEADERS)
+    assert revived.status_code == 200, revived.text
+    assert revived.json()["active"] is True
+    assert _read_account_active(engine, _BANNED_ID) is False
+
+
+def test_break_glass_stays_404_for_every_lifecycle_operation(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    client, engine = real_client
+    assert_scim_error(client.get(f"/scim/v2/Users/{_BREAK_GLASS_ID}", headers=AUTH_HEADERS), 404, scim_type="noTarget")
+    put = client.put(
+        f"/scim/v2/Users/{_BREAK_GLASS_ID}",
+        json=_put_body("break-glass@example.com", active=True),
+        headers=AUTH_HEADERS,
+    )
+    assert put.status_code == 404
+    patch = client.patch(f"/scim/v2/Users/{_BREAK_GLASS_ID}", json=PATCH_USER_ACTIVATE_BODY, headers=AUTH_HEADERS)
+    assert patch.status_code == 404
+    delete = client.delete(f"/scim/v2/Users/{_BREAK_GLASS_ID}", headers=AUTH_HEADERS)
+    assert delete.status_code == 404
+    assert _read_account_active(engine, _BREAK_GLASS_ID) is True
+
+
+# ── listing and pagination truth ─────────────────────────────────────
+
+
+def test_list_users_pagination_totals_and_exclusions_are_truthful(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    client, _engine = real_client
+
+    full = client.get("/scim/v2/Users", params={"count": 100}, headers=AUTH_HEADERS)
+    assert full.status_code == 200, full.text
+    full_body = full.json()
+    full_ids = {resource["id"] for resource in full_body["Resources"]}
+    assert full_body["totalResults"] == 4
+    assert full_body["itemsPerPage"] == 4
+    assert full_ids == {str(account_id) for account_id in _LIVE_EMAILS}
+    assert full_ids & _EXCLUDED_IDS == set()
+
+    # Page one must NOT be underfilled by service-principal / break-glass
+    # removal after paging: those rows predate every human and are excluded in
+    # the SQL predicate before OFFSET/LIMIT.
+    first = client.get("/scim/v2/Users", params={"startIndex": 1, "count": 2}, headers=AUTH_HEADERS)
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["totalResults"] == 4
+    assert first_body["itemsPerPage"] == 2
+    assert len(first_body["Resources"]) == 2
+    assert {resource["id"] for resource in first_body["Resources"]} == {str(_ADMIN_ID), str(_LIVE_1_ID)}
+
+    # Partial last page: requested 2, returned 1, itemsPerPage reports 1.
+    last = client.get("/scim/v2/Users", params={"startIndex": 4, "count": 2}, headers=AUTH_HEADERS)
+    assert last.status_code == 200, last.text
+    last_body = last.json()
+    assert last_body["totalResults"] == 4
+    assert last_body["itemsPerPage"] == 1
+    assert len(last_body["Resources"]) == 1
+    assert last_body["Resources"][0]["id"] == str(_LIVE_3_ID)
+
+    middle = client.get("/scim/v2/Users", params={"startIndex": 3, "count": 2}, headers=AUTH_HEADERS)
+    assert middle.status_code == 200, middle.text
+    middle_body = middle.json()
+    assert middle_body["itemsPerPage"] == 2
+    assert {resource["id"] for resource in middle_body["Resources"]} == {str(_LIVE_2_ID), str(_LIVE_3_ID)}
+
+    # A filter on an excluded resource (tombstone or break-glass) returns empty.
+    for email in ("tombstoned@example.com", "break-glass@example.com"):
+        filtered = client.get("/scim/v2/Users", params={"filter": f'userName eq "{email}"'}, headers=AUTH_HEADERS)
+        assert filtered.status_code == 200, filtered.text
+        assert filtered.json()["totalResults"] == 0
+        assert not filtered.json()["Resources"]
+
+
+def test_groups_list_pagination_uses_returned_count_and_excludes_deleted(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    client, _engine = real_client
+
+    full = client.get("/scim/v2/Groups", params={"count": 100}, headers=AUTH_HEADERS)
+    assert full.status_code == 200, full.text
+    assert full.json()["totalResults"] == 3
+    assert full.json()["itemsPerPage"] == 3
+    assert {resource["displayName"] for resource in full.json()["Resources"]} == {"Alpha Team", "Beta Team", "Gamma Team"}
+
+    last = client.get("/scim/v2/Groups", params={"startIndex": 3, "count": 2}, headers=AUTH_HEADERS)
+    assert last.status_code == 200, last.text
+    body = last.json()
+    assert body["totalResults"] == 3
+    assert body["itemsPerPage"] == 1
+    assert len(body["Resources"]) == 1
+    assert body["Resources"][0]["displayName"] == "Gamma Team"
+    assert body["Resources"][0]["id"] == str(_TEAM_3_ID)
