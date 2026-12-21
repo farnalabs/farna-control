@@ -170,6 +170,52 @@ fails the build on any missing executable, on a missing `share` item and on a
 fails at `initdb` on the operator's host, which is the defect this gate exists to
 prevent.
 
+### Launcher child environment (FAR-3537)
+
+`build_clean_environment` in the Windows launcher C source constructs the
+Python child environment instead of inheriting the caller's. It keeps a fixed
+Windows identity/service inherited allowlist (`SYSTEMROOT`, `WINDIR`, `TEMP`,
+`TMP`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMDATA`,
+`ALLUSERSPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `USERNAME`, `USERDOMAIN`,
+`USERDOMAIN_ROAMINGPROFILE`, `COMPUTERNAME`, `LOGONSERVER`, `SESSIONNAME`,
+`NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `PROCESSOR_IDENTIFIER`,
+`PROCESSOR_LEVEL`, `PROCESSOR_REVISION`, `OS`, `PATHEXT`, `COMSPEC`,
+`SERVICE_NAME`, `SERVICE_ID`, `SERVICE_INSTANCE_ID`), writes the fixed bundle
+bindings (`PATH`, `PYTHONPATH`, `PYTHONHOME`, `FARNA_CONTROL_BUNDLED_BIN_DIR`,
+`FARNA_CONTROL_INSTALL_ROOT`, `FARNA_CONTROL_SERVE_SPA`,
+`FARNA_CONTROL_FRONTEND_DIST`) and forwards the explicit operator-safe
+`FARNA_CONTROL_*` settings below from the launching process when set:
+
+- `FARNA_CONTROL_LOG_LEVEL`, `FARNA_CONTROL_SLOW_CALLBACK_WARN_MS`,
+  `FARNA_CONTROL_ENV`
+- `FARNA_CONTROL_HEALTH_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_REDIS_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_CHECKPOINTER_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_MIGRATIONS_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_MIN_DEAD_TUPLES`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_DEAD_RATIO`
+- `FARNA_CONTROL_WS_TOKEN_TTL_SECONDS`,
+  `FARNA_CONTROL_ACCESS_TOKEN_MINUTES`,
+  `FARNA_CONTROL_REFRESH_TOKEN_TTL_HOURS`,
+  `FARNA_CONTROL_SSE_ZOMBIE_TIMEOUT_SECONDS`
+- `FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED`,
+  `FARNA_CONTROL_AUTH_MAX_ATTEMPTS`, `FARNA_CONTROL_AUTH_WINDOW_SECONDS`
+- `FARNA_CONTROL_TELEMETRY_ENABLED`, `FARNA_CONTROL_OTLP_TRACES_ENDPOINT`,
+  `FARNA_CONTROL_OTEL_SERVICE_NAME`
+
+Anything not on those lists is dropped, deliberately: the clean environment is
+intentional (it excludes interpreter/certificate controls such as
+`PYTHONUSERBASE`, `OPENSSL_CONF`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+`REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`, plus every credential and secret such
+as database URLs, signing/encryption keys, `FARNA_CONTROL_USERS`, admin/demo
+passwords, API keys and tokens). `FARNA_CONTROL_FIRST_RUN_SETUP` is not
+forwarded either: the launcher writes that default into `config.env` so a
+persisted value wins (FAR-3085).
+`backend/tests/unit/launcher/test_env_contract.py` pins both the allowlist and
+the drop behaviour.
+
 ### MXC executor payload (FAR-3318)
 
 `windows-artifacts.yml` calls the reusable `.github/workflows/mxc-build.yml`
