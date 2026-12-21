@@ -1,11 +1,11 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "ff5885feadab844dc9675add2153634243a95420",
-  "batch_head_sha": null,
+  "batch_head_sha": "da4db8aceb01016e6c48ff4658c6d1d1d38b5f0c",
   "batch_id": "1797853216-5033057a",
   "branch": "batch/1797853216-5033057a",
   "created_at": "2026-12-21T11:40:16Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-21T11:44:47Z",
   "excluded": [
     {
       "head_sha": "9d8ed4dd022d20bbc5956a7de7b2bc3b58bd7cba",
@@ -200,10 +200,7 @@
       "title": "fix(FAR-3483) [partial]: coalesce concurrent readiness evaluations with bounded single-flight"
     }
   ],
-  "included": [],
-  "phase": "composing",
-  "run_id": null,
-  "selected": [
+  "included": [
     {
       "head_ref": "slop/FAR-3183-key-bridge-test",
       "head_sha": "c643756d9ee8173d804eb0b9f31930a0b55a31b0",
@@ -253,6 +250,10 @@
       "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
     }
   ],
-  "updated_at": "2026-12-21T11:40:16Z",
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 50793324815,
+  "updated_at": "2026-12-21T11:45:18Z",
+  "validation_pr_number": 4559,
   "version": 1
 }
