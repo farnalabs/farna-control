@@ -1,11 +1,11 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "d74cc53dfa35b1c6838f41680e913be6d5ca810a",
-  "batch_head_sha": null,
+  "batch_head_sha": "1fbd7fe95102ca82da8164f739936baff6f74f05",
   "batch_id": "1797840346-5f55c275",
   "branch": "batch/1797840346-5f55c275",
   "created_at": "2026-12-21T08:05:46Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-21T08:06:05Z",
   "excluded": [
     {
       "head_sha": "9dba2811d840b189daa99ea4f35077e4a6e5a5bf",
@@ -248,10 +248,7 @@
       "title": "fix(FAR-3483) [partial]: coalesce concurrent readiness evaluations with bounded single-flight"
     }
   ],
-  "included": [],
-  "phase": "composing",
-  "run_id": null,
-  "selected": [
+  "included": [
     {
       "head_ref": "improve-arch-1797687204",
       "head_sha": "6b460562130354ddafd33ffdb52dbc9eccc5a5d6",
@@ -301,6 +298,9 @@
       "title": "test(FAR-3252) [partial]: close ssrf fail-closed and host-validation survivors"
     }
   ],
-  "updated_at": "2026-12-21T08:05:46Z",
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 50756883350,
+  "updated_at": "2026-12-21T08:06:36Z",
   "version": 1
 }
