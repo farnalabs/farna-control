@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "35f7d67f41a74e076130f40abc296afec1a9c769",
-  "batch_head_sha": "6b67ec3ada52f82a962fdcd83b02038b1efd8b2b",
+  "batch_head_sha": "0f90f3192c7ae2406d81f64168989fcf2a281b98",
   "batch_id": "1797885035-0dc07b8b",
   "branch": "batch/1797885035-0dc07b8b",
   "continuation_run_id": "c1a6bce8-5032-4649-b519-5f2583498615",
@@ -329,9 +329,7 @@
       ],
       "number": 4508,
       "title": "feat(FAR-3488): group Features page by safety category"
-    }
-  ],
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3410-provenance-surfaces",
       "head_sha": "8bdf73c103434c30aef29be4414f5e527f890168",
@@ -345,7 +343,9 @@
       ],
       "number": 4509,
       "title": "feat(FAR-3410): preserve provenance classes through run surfaces"
-    },
+    }
+  ],
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3237-frontdoor-e2e",
       "head_sha": "d1aa969791161788426a6244ba6aee33eb653aa0",
@@ -377,6 +377,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-21T20:36:31Z",
+  "updated_at": "2026-12-21T20:41:03Z",
   "version": 1
 }
