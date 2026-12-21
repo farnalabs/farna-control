@@ -573,16 +573,6 @@ def _license_response_from_data(d: Any) -> OrgLicenseResponse:
 
 
 def _resolve_org_license(org: Organisation, settings: Settings) -> OrgLicenseResponse:
-    """Resolve the effective license for an org through the shared ladder.
-
-    Delegates to ``core.feature_flags.resolve_effective_license`` — the same
-    session-free walk ``GET /api/v1/plan`` and the admin licence view use — so
-    the admin org readout cannot disagree with entitlement resolution: org key
-    (claim-checked), then the in-memory system licence, then the deployment
-    env-var key (``settings.license_key``). A hand-rolled ladder that skipped
-    the env rung reported ``has_license=false`` / community for an org covered
-    by the deployment Team licence.
-    """
     data = resolve_effective_license(settings, org)
     if data is not None:
         return _license_response_from_data(data)
@@ -611,11 +601,6 @@ async def admin_get_org_license(
             org = await get_organisation(session, org_id)
             if org is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
-            # FAR-3534 / FAR-2153: rung 2 (the in-memory system licence) can be
-            # stale for up to the refresh TTL after another process installs or
-            # removes it. Re-read the persisted row (TTL-throttled, fail-open)
-            # inside this transaction before the ladder resolves, matching
-            # ``GET /api/v1/plan`` and ``GET /api/v1/admin/license``.
             await refresh_persisted_system_license(session)
             return _resolve_org_license(org, settings)
     except ProgrammingError as exc:
