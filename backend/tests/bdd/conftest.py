@@ -164,7 +164,7 @@ def harden_session_double(session: AsyncMock) -> AsyncMock:
     ``in_transaction`` synchronously, and ``begin_nested()`` must be an async
     context manager. A bare ``AsyncMock`` child returns a never-awaited
     coroutine for each, which Python reports at garbage collection as
-    ``PytestUnraisableExceptionWarning`` (the 2026-10-21 merge-queue outage).
+    ``PytestUnraisableExceptionWarning`` (the 2026-10-21 CI outage).
     Every mock session in the BDD suite starts here; per-scenario ``execute``
     stubs and deny-path overrides (``in_transaction`` returning ``False``)
     layer on top.

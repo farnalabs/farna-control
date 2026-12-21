@@ -92,9 +92,9 @@ def test_diff_gate_diffs_the_pr_head_against_its_base_not_the_merge_commit():
 def test_diff_gate_surfaces_not_applicable_without_turning_it_red():
     """FAR-3201: exit 4 (nothing in the mutation surface) must stay GREEN but be surfaced.
 
-    The merge queue's ``checks_pass`` requires every check to be ``success``
-    (dogfood/pipeline-scripts/merge-queue.py), so a skipped/neutral conclusion
-    would block every out-of-surface PR. The gate therefore maps the script's
+    The merge pipeline's ``checks_pass`` requires every check to be ``success``,
+    so a skipped/neutral conclusion would block every out-of-surface PR. The
+    gate therefore maps the script's
     :data:`EXIT_NOT_APPLICABLE` (4) to a zero exit, while the script's
     ``::warning::`` annotation and the summary step's NOT-APPLICABLE headline
     carry the state. A regression that lets rc 4 fail the step (red) or that

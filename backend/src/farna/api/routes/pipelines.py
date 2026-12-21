@@ -1818,10 +1818,12 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     # ``model_validator(mode="wrap")`` function as an implicit classmethod on top
     # of the explicit ``@classmethod`` here, so its wrap-validator protocol can no
     # longer bind the model TypeVar and reports it as ``Never``. Runtime is
-    # unaffected (pydantic keeps the explicit classmethod); see FAR-2869. Do NOT
-    # drop this ignore — it is only "unused" against a stale .mypy_cache; a cold
-    # run of the exact CI command (`mypy src/farna/`) needs it.
-    @model_validator(mode="wrap")  # type: ignore[arg-type]
+    # unaffected (pydantic keeps the explicit classmethod); see FAR-2869.
+    # ``unused-ignore`` is listed alongside it because that diagnostic is
+    # cache-state dependent (it appears against a warm cache where arg-type is
+    # no longer reported). Listing both keeps the load-bearing ignore without
+    # the exact CI mypy command flagging it as unused.
+    @model_validator(mode="wrap")  # type: ignore[arg-type, unused-ignore]
     @classmethod
     def validate_node_type(
         cls,
