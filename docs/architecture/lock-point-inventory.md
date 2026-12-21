@@ -37,7 +37,7 @@
 >   `session.get(Run, with_for_update=True)` locked re-read at `7021`, same
 >   reconcile transaction bound).
 > - `core/checks/finding_resolver.py::apply_mute_policy` (D18; the
->   `.with_for_update()` call at `244`, serializing concurrent mute-policy
+>   `.with_for_update()` call at `299`, serializing concurrent mute-policy
 >   evaluations in the caller-owned transaction, FAR-2028).
 >
 > **FAR-1823 (this branch) removed D4's org-row lock** (`export_org_data`): the
@@ -246,7 +246,7 @@ unrelated writer or is held across non-lock work.
 | D15 | `core/cron_helpers.py:5849` | `_fail_node_deadline_run` | FOR UPDATE (`session.get`) | caller txn, **bounded** by the reconcile org transaction (`cron_helpers.py:9305`, FAR-1601) | FAR-1999 node-deadline reaper: locks the run row, re-checks every premise on the locked row, then terminal-fails it. Background reconciliation only (no request path). | no – single-run fence. |
 | D16 | `core/cron_helpers.py:6009` | `_write_terminal_triage_marker` | FOR UPDATE | own savepoint inside the caller's sweep txn, **bounded** by `_TERMINAL_TRIAGE_PERSIST_TIMEOUT` (`asyncio.wait_for`) and the reconcile org transaction's bound (`cron_helpers.py:9305`) | FAR-704-family terminal-triage marker: locked read-merge-write of the run's triage marker so the delete-absent half never drops a concurrent writer's key (same contract as `node_runner._write_raw_output_marker`). Best-effort observability only. | no – single-run marker fence. |
 | D17 | `core/cron_helpers.py:7021` | `_terminalize_aged_nodeless_zombies` | FOR UPDATE (`session.get`) | caller txn, **bounded** by the reconcile org transaction (same bound at `cron_helpers.py:9305`) | FAR-1329/FAR-1914 age-bound nodeless router: locks the run row so the premise re-check (`_locked_row_disproves_nodeless_premise`) and the terminal write share ONE lock; defers (fails closed) when the locked row is unreadable. Background reconciliation only. | no – single-run fence. |
-| D18 | `core/checks/finding_resolver.py:244` | `apply_mute_policy` | FOR UPDATE | caller txn | FAR-2028 serializes concurrent mute-policy evaluations for one Check definition while the acceptance-rate read and muted-state transition execute in the same transaction. This is a check/guardrail background and API service path; the caller owns the transaction. | no. |
+| D18 | `core/checks/finding_resolver.py:299` | `apply_mute_policy` | FOR UPDATE | caller txn | FAR-2028 serializes concurrent mute-policy evaluations for one Check definition while the acceptance-rate read and muted-state transition execute in the same transaction. This is a check/guardrail background and API service path; the caller owns the transaction. | no. |
 
 > **D9 is retired (FAR-1833).** The org spend-ceiling gate
 > (`core/cost_controller/finalize.py::_apply_spend_ceiling_gate`) no longer takes

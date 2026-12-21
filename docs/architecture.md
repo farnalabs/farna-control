@@ -1462,10 +1462,12 @@ The adapter is pure (constructs new objects), so extra wire keys are dropped.
 
 Coverage: `[tool.coverage.run]` in `backend/pyproject.toml` measures **branch** coverage
 (not just line coverage) over `src/farna`, and `[tool.coverage.report]` sets
-`fail_under = 89`. There is no per-module threshold in that config; the modules named as
-targets in earlier drafts (`farna.auth`, `pipeline_engine`, `db.rls`) are instead the
-mutation-testing (`mutmut`) `source_paths` alongside `core/license.py` and
-`core/check_engine/`.
+`fail_under = 89`. There is no per-module threshold in that config. Mutation testing
+(`[tool.mutmut]`) is configured separately: its `source_paths` is only the whole-package
+copy root (`src/farna/`), and the real mutation surface is `only_mutate`, which lists
+`db/rls.py`, `core/license.py`, `core/graph_validator/*`,
+`core/runtime_config/key_bridge.py`, `auth/jwt.py`, `core/ssrf.py` and
+`core/evidence_pack/verify.py`.
 
 ### Frontend API-path guard
 
