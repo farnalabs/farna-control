@@ -1,8 +1,12 @@
 import { ref, type Ref } from 'vue'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+import { withTimeout } from '../lib/asyncUtils'
 import type { components } from '../lib/api/schema'
 import { useOrgRoleGate } from './usePipelineEditorPermissions'
+
+/** The capability read must settle so a hung request cannot hold the gate open. */
+const CAPABILITIES_TIMEOUT_MS = 15000
 
 /**
  * The minimum org role for using the assistant. A copy of the matching entry in
@@ -25,14 +29,26 @@ export function useAssistantPermissions() {
 
 export type AssistantCapabilities = components['schemas']['AssistantCapabilitiesResponse']
 
+export interface AssistantCapabilitiesOptions {
+  /**
+   * Whether to request the capabilities as soon as the composable is created
+   * (default true). A caller that must gate the request behind another check
+   * (for example the /assistant page, which makes no assistant request for a
+   * refused viewer or a disabled flag) passes false and calls `load()` itself.
+   */
+  autoLoad?: boolean
+}
+
 /**
  * Load the signed-in user's effective assistant capability tier.
- * Exposes `canReadUi` (UI reading: page context + navigation tools) and
- * `canEdit` (MCP tool execution) for the assistant surfaces; the backend
+ * Exposes `canChat` (the chat capability: false for the disabled tier or a
+ * failed read, so callers fail closed), `canReadUi` (UI reading: page context)
+ * and `canEdit` (MCP tool execution) for the assistant surfaces; the backend
  * enforces the same tiers server-side. The route is authenticated only and is
  * not behind the assistant feature gate so the client can always learn the tier.
  */
-export function useAssistantCapabilities() {
+export function useAssistantCapabilities(options: AssistantCapabilitiesOptions = {}) {
+  const canChat: Ref<boolean> = ref(false)
   const canReadUi: Ref<boolean> = ref(false)
   const canEdit: Ref<boolean> = ref(false)
   const tier: Ref<string> = ref('disabled')
@@ -43,6 +59,7 @@ export function useAssistantCapabilities() {
   function failClosed(): void {
     tier.value = 'disabled'
     capabilities.value = []
+    canChat.value = false
     canReadUi.value = false
     canEdit.value = false
   }
@@ -51,7 +68,11 @@ export function useAssistantCapabilities() {
     loading.value = true
     error.value = null
     try {
-      const resp = await api.GET('/api/v1/me/assistant/capabilities')
+      const resp = await withTimeout(
+        api.GET('/api/v1/me/assistant/capabilities'),
+        CAPABILITIES_TIMEOUT_MS,
+        'Assistant capabilities request',
+      )
       if (resp.error) {
         failClosed()
         error.value = formatApiError(resp.error)
@@ -62,12 +83,19 @@ export function useAssistantCapabilities() {
         failClosed()
         return
       }
-      tier.value = typeof data.tier === 'string' ? data.tier : 'disabled'
+      const nextTier = typeof data.tier === 'string' ? data.tier : 'disabled'
+      tier.value = nextTier
       capabilities.value = Array.isArray(data.capabilities)
         ? data.capabilities.filter((item): item is string => typeof item === 'string')
         : []
       canReadUi.value = data.ui_read === true
       canEdit.value = data.edits === true
+      // Fail closed: the chat capability needs the server's `enabled` flag, a
+      // non-disabled tier and the advertised chat capability to all agree.
+      canChat.value =
+        data.enabled === true &&
+        nextTier !== 'disabled' &&
+        capabilities.value.includes('chat')
     } catch (e: unknown) {
       failClosed()
       error.value = formatApiError(e)
@@ -76,7 +104,7 @@ export function useAssistantCapabilities() {
     }
   }
 
-  void load()
+  if (options.autoLoad !== false) void load()
 
-  return { canReadUi, canEdit, tier, capabilities, loading, error, load }
+  return { canChat, canReadUi, canEdit, tier, capabilities, loading, error, load }
 }

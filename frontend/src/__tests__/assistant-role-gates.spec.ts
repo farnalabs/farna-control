@@ -79,12 +79,18 @@ beforeEach(() => {
   localStorage.clear()
   session.role = 'viewer'
   setActivePinia(createPinia())
-  apiMocks.GET.mockImplementation((url: string) =>
-    Promise.resolve({
+  apiMocks.GET.mockImplementation((url: string) => {
+    if (url === '/api/v1/me/assistant/capabilities') {
+      return Promise.resolve({
+        data: { tier: 'chat_only', enabled: true, capabilities: ['chat'], ui_read: false, edits: false },
+        error: undefined,
+      })
+    }
+    return Promise.resolve({
       data: url === '/api/v1/me/assistant/skills' ? [SKILL] : { items: [] },
       error: undefined,
-    }),
-  )
+    })
+  })
   apiMocks.POST.mockResolvedValue({ data: { id: 'sess-1', session_number: 1 }, error: undefined })
 })
 
@@ -245,6 +251,7 @@ describe('assistant capability composable', () => {
     await flushPromises()
 
     expect(capabilities.tier.value).toBe('ui_read')
+    expect(capabilities.canChat.value).toBe(true)
     expect(capabilities.canReadUi.value).toBe(true)
     expect(capabilities.canEdit.value).toBe(false)
     expect(capabilities.capabilities.value).toEqual(['chat', 'ui_read'])
@@ -258,6 +265,7 @@ describe('assistant capability composable', () => {
     const capabilities = useAssistantCapabilities()
     await flushPromises()
 
+    expect(capabilities.canChat.value).toBe(false)
     expect(capabilities.canReadUi.value).toBe(false)
     expect(capabilities.canEdit.value).toBe(false)
     expect(capabilities.tier.value).toBe('disabled')
@@ -271,6 +279,7 @@ describe('assistant capability composable', () => {
     const capabilities = useAssistantCapabilities()
     await flushPromises()
 
+    expect(capabilities.canChat.value).toBe(false)
     expect(capabilities.canReadUi.value).toBe(false)
     expect(capabilities.canEdit.value).toBe(false)
     expect(capabilities.error.value).toContain('offline')
@@ -285,6 +294,7 @@ describe('assistant capability composable', () => {
 
     expect(capabilities.tier.value).toBe('disabled')
     expect(capabilities.capabilities.value).toEqual([])
+    expect(capabilities.canChat.value).toBe(false)
     expect(capabilities.canReadUi.value).toBe(false)
     expect(capabilities.canEdit.value).toBe(false)
     expect(capabilities.error.value).toBeNull()
@@ -304,8 +314,57 @@ describe('assistant capability composable', () => {
 
     expect(capabilities.tier.value).toBe('disabled')
     expect(capabilities.capabilities.value).toEqual([])
+    expect(capabilities.canChat.value).toBe(false)
     expect(capabilities.canReadUi.value).toBe(false)
     expect(capabilities.canEdit.value).toBe(false)
+  })
+
+  it('denies the chat capability when the disabled tier contradicts the enabled flag', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockImplementation(() =>
+      Promise.resolve({
+        data: { tier: 'disabled', enabled: true, capabilities: ['chat'], ui_read: false, edits: false },
+        error: undefined,
+      }),
+    )
+
+    const capabilities = useAssistantCapabilities()
+    await flushPromises()
+
+    expect(capabilities.canChat.value).toBe(false)
+  })
+
+  it('defers the capabilities request when autoLoad is false', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockClear()
+
+    const capabilities = useAssistantCapabilities({ autoLoad: false })
+    await flushPromises()
+
+    expect(apiMocks.GET).not.toHaveBeenCalled()
+    expect(capabilities.canChat.value).toBe(false)
+
+    await capabilities.load()
+    expect(apiMocks.GET).toHaveBeenCalledWith('/api/v1/me/assistant/capabilities')
+    expect(capabilities.canChat.value).toBe(true)
+  })
+
+  it('times out a hung capabilities request and fails closed', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockImplementation(() => new Promise(() => {}))
+    vi.useFakeTimers()
+    try {
+      const capabilities = useAssistantCapabilities()
+      await vi.advanceTimersByTimeAsync(15000)
+      await flushPromises()
+
+      expect(capabilities.loading.value).toBe(false)
+      expect(capabilities.canChat.value).toBe(false)
+      expect(capabilities.tier.value).toBe('disabled')
+      expect(capabilities.error.value).toContain('Assistant capabilities request timed out')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -331,11 +390,13 @@ describe('assistant capability composable reload failure', () => {
     )
     const capabilities = useAssistantCapabilities()
     await flushPromises()
+    expect(capabilities.canChat.value).toBe(true)
     expect(capabilities.canReadUi.value).toBe(true)
     expect(capabilities.canEdit.value).toBe(true)
 
     apiMocks.GET.mockImplementationOnce(() => Promise.resolve({ data: null, error: { detail: 'reload_failed' } }))
     await capabilities.load()
+    expect(capabilities.canChat.value).toBe(false)
     expect(capabilities.canReadUi.value).toBe(false)
     expect(capabilities.canEdit.value).toBe(false)
     expect(capabilities.tier.value).toBe('disabled')
