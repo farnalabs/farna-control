@@ -89,11 +89,6 @@
       "count": 3
     }
   },
-  "src/__tests__/FirstRunFastPath.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "src/__tests__/HitlReviewCard.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 28
@@ -122,11 +117,6 @@
   "src/__tests__/PipelineEditorConnectorNode.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
-    }
-  },
-  "src/__tests__/PipelineEditorKeyboard.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 30
     }
   },
   "src/__tests__/PipelineEditorToolbar.spec.ts": {
@@ -337,11 +327,6 @@
   "src/__tests__/useAssistantTabsStore.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
-    }
-  },
-  "src/__tests__/useOnboarding.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 11
     }
   }
 }
