@@ -23,10 +23,16 @@ _loader.exec_module(mod)
 _REPO_ROOT = script_path.parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
-from scripts.git_hook_env import PREPUSH_CONFIRM_ENV, strip_git_hook_context_vars  # noqa: E402 - import follows sys.path setup
+from scripts.git_hook_env import (  # noqa: E402
+    PIPELINE_EXEMPTION_ENV,
+    PIPELINE_EXEMPTIONS,
+    PREPUSH_CONFIRM_ENV,
+    strip_git_hook_context_vars,
+)
 
 ENV_BY_KEY = PREPUSH_CONFIRM_ENV
 ENV_VARS = tuple(PREPUSH_CONFIRM_ENV.values())
+SANDBOX_HOME = "/home/user"
 SETUP_DEV_SCRIPT = script_path.parent / "setup-dev.sh"
 
 
@@ -34,6 +40,9 @@ def _clean_env(**overrides: str) -> dict[str, str]:
     env = strip_git_hook_context_vars(os.environ)
     for var in ENV_VARS:
         env.pop(var, None)
+    env.pop(PIPELINE_EXEMPTION_ENV, None)
+    if env.get("HOME") == SANDBOX_HOME:
+        env["HOME"] = "/home/not-e2b"
     env.update(overrides)
     return env
 
@@ -88,6 +97,112 @@ def test_marker_absent_exits_zero_with_skip_note(tmp_path: Path, capsys: pytest.
     assert rc == 0
     assert mod.SKIP_NOTE in captured.err
     assert not captured.out
+
+
+def test_local_marker_absent_skips_with_non_sandbox_home(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc = mod.main(environ={"HOME": "/home/dev"}, common_dir=tmp_path)
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert mod.SKIP_NOTE in captured.err
+    assert not captured.out
+
+
+def test_sandbox_without_marker_enforces_checklist(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc = mod.main(environ={"HOME": SANDBOX_HOME}, common_dir=tmp_path)
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert mod.SKIP_NOTE not in captured.err
+    assert "[ ] tests:" in captured.out
+    assert "[ ] coverage:" in captured.out
+    assert "[ ] reviewed:" in captured.out
+    assert "push rejected - unconfirmed item(s): tests, coverage, reviewed" in captured.err
+
+
+def test_sandbox_without_marker_accepts_all_three_confirmations(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    env = {"HOME": SANDBOX_HOME}
+    env.update(dict.fromkeys(ENV_VARS, "1"))
+
+    rc = mod.main(environ=env, common_dir=tmp_path)
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "[x] tests:" in captured.out
+    assert "[x] coverage:" in captured.out
+    assert "[x] reviewed:" in captured.out
+    assert "push rejected" not in captured.err
+    assert mod.SKIP_NOTE not in captured.err
+
+
+def test_sandbox_enforces_through_real_git_repo_without_marker(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+
+    completed = _run_script(tmp_path, _clean_env(HOME=SANDBOX_HOME))
+
+    assert completed.returncode == 1
+    assert mod.SKIP_NOTE not in completed.stderr
+    assert "[ ] tests:" in completed.stdout
+    assert "push rejected - unconfirmed item(s): tests, coverage, reviewed" in completed.stderr
+
+
+@pytest.mark.parametrize("reason", PIPELINE_EXEMPTIONS)
+def test_sandbox_exemption_accepted_for_each_documented_reason(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    reason: str,
+) -> None:
+    rc = mod.main(environ={"HOME": SANDBOX_HOME, PIPELINE_EXEMPTION_ENV: reason}, common_dir=tmp_path)
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert f"ACCEPTED documented pipeline exemption: {reason}" in captured.out
+    assert "confirmations not evaluated" in captured.out
+    assert "[ ] tests:" not in captured.out
+    assert mod.SKIP_NOTE not in captured.err
+
+
+@pytest.mark.parametrize("reason", ["", "made-up", "MERGE-CONFLICT", "merge-conflict "])
+def test_invalid_exemption_reason_rejected_in_sandbox(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    reason: str,
+) -> None:
+    rc = mod.main(environ={"HOME": SANDBOX_HOME, PIPELINE_EXEMPTION_ENV: reason}, common_dir=tmp_path)
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "rejected pipeline exemption" in captured.err
+    assert "allowed values are merge-conflict, deadline-safeguard" in captured.err
+    assert not captured.out
+    assert "[ ] tests:" not in captured.out
+    assert mod.SKIP_NOTE not in captured.err
+
+
+@pytest.mark.parametrize(
+    ("home", "marker_present"),
+    [(None, False), ("/home/dev", False), ("/home/dev", True)],
+)
+def test_exemption_rejected_outside_sandbox(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    home: str | None,
+    marker_present: bool,
+) -> None:
+    if marker_present:
+        _write_marker(tmp_path)
+    env = {PIPELINE_EXEMPTION_ENV: "merge-conflict"}
+    if home is not None:
+        env["HOME"] = home
+
+    rc = mod.main(environ=env, common_dir=tmp_path)
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "rejected pipeline exemption 'merge-conflict'" in captured.err
+    assert "only in an E2B sandbox" in captured.err
+    assert "ACCEPTED" not in captured.out
+    assert mod.SKIP_NOTE not in captured.err
 
 
 def test_marker_absent_in_real_git_repo_skips_via_git_common_dir(tmp_path: Path) -> None:

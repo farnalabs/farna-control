@@ -23,11 +23,17 @@ _loader.exec_module(mod)
 _REPO_ROOT = script_path.parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
-from scripts.git_hook_env import PREPUSH_CONFIRM_ENV, PREPUSH_CONFIRM_FLAGS  # noqa: E402 - import follows sys.path setup
+from scripts.git_hook_env import (  # noqa: E402
+    PIPELINE_EXEMPTION_ENV,
+    PIPELINE_EXEMPTIONS,
+    PREPUSH_CONFIRM_ENV,
+    PREPUSH_CONFIRM_FLAGS,
+)
 
 ENV_TESTS = PREPUSH_CONFIRM_ENV["tests"]
 ENV_COVERAGE = PREPUSH_CONFIRM_ENV["coverage"]
 ENV_REVIEWED = PREPUSH_CONFIRM_ENV["reviewed"]
+EXEMPTION_ENV = PIPELINE_EXEMPTION_ENV
 
 FLAG_BY_ENV = {env_var: flag for flag, env_var in PREPUSH_CONFIRM_FLAGS.items()}
 FLAG_TESTS = FLAG_BY_ENV[ENV_TESTS]
@@ -194,3 +200,121 @@ def test_all_three_confirmed_vars_set_to_one(monkeypatch: pytest.MonkeyPatch) ->
     assert call["env"][ENV_TESTS] == "1"
     assert call["env"][ENV_COVERAGE] == "1"
     assert call["env"][ENV_REVIEWED] == "1"
+
+
+def test_pipeline_exemption_constants_are_the_documented_reasons() -> None:
+    assert set(PIPELINE_EXEMPTIONS) == {"merge-conflict", "deadline-safeguard"}
+    assert EXEMPTION_ENV == "FARNA_PUSH_PIPELINE_EXEMPTION"
+
+
+def test_help_documents_exemption_flag_and_sandbox_only_scope(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = _install(monkeypatch)
+
+    rc = mod.main(["--help"], environ={})
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "--exempt" in captured.out
+    assert EXEMPTION_ENV in captured.out
+    assert "merge-conflict" in captured.out
+    assert "deadline-safeguard" in captured.out
+    assert "E2B sandbox" in captured.out
+    assert not fake.calls
+
+
+@pytest.mark.parametrize("reason", PIPELINE_EXEMPTIONS)
+@pytest.mark.parametrize("style", ["separate", "equals"])
+def test_exempt_flag_is_consumed_and_sets_env(
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    style: str,
+) -> None:
+    fake = _install(monkeypatch)
+    exemption_args = ["--exempt", reason] if style == "separate" else [f"--exempt={reason}"]
+    inherited = {"PATH": "/usr/bin", EXEMPTION_ENV: "merge-conflict" if reason != "merge-conflict" else "deadline-safeguard"}
+
+    rc = mod.main([*exemption_args, "origin", "main"], environ=inherited)
+
+    assert rc == 0
+    assert len(fake.calls) == 1
+    call = fake.calls[0]
+    assert call["cmd"] == ["git", "push", "origin", "main"]
+    assert call["env"][EXEMPTION_ENV] == reason
+    assert call["env"]["PATH"] == "/usr/bin"
+
+
+def test_exempt_flag_after_git_args_is_consumed(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch)
+
+    rc = mod.main(["origin", "main", "--exempt=deadline-safeguard"], environ={})
+
+    assert rc == 0
+    assert fake.calls[0]["cmd"] == ["git", "push", "origin", "main"]
+    assert fake.calls[0]["env"][EXEMPTION_ENV] == "deadline-safeguard"
+
+
+def test_inherited_exemption_cleared_when_not_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch)
+    inherited = {"PATH": "/usr/bin", EXEMPTION_ENV: "merge-conflict", ENV_TESTS: "1"}
+
+    rc = mod.main(["origin", "main"], environ=inherited)
+
+    assert rc == 0
+    call = fake.calls[0]
+    assert call["cmd"] == ["git", "push", "origin", "main"]
+    assert EXEMPTION_ENV not in call["env"]
+    assert ENV_TESTS not in call["env"]
+    assert call["env"]["PATH"] == "/usr/bin"
+
+
+def test_exempt_and_confirmation_flags_are_both_applied(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch)
+
+    rc = mod.main([FLAG_TESTS, "--exempt", "merge-conflict", "origin", "main"], environ={})
+
+    assert rc == 0
+    call = fake.calls[0]
+    assert call["cmd"] == ["git", "push", "origin", "main"]
+    assert call["env"][ENV_TESTS] == "1"
+    assert call["env"][EXEMPTION_ENV] == "merge-conflict"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--exempt"],
+        ["origin", "main", "--exempt"],
+        ["--exempt="],
+        ["--exempt", "bogus", "origin", "main"],
+        ["--exempt=bogus", "origin", "main"],
+        ["origin", "main", "--exempt", "merge-conflict "],
+    ],
+)
+def test_invalid_or_missing_exemption_errors_without_calling_git(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+) -> None:
+    fake = _install(monkeypatch)
+
+    rc = mod.main(argv, environ={})
+
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "--exempt" in captured.err
+    assert not fake.calls
+
+
+def test_exempt_flag_after_double_dash_is_forwarded_to_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch)
+    inherited = {EXEMPTION_ENV: "merge-conflict"}
+
+    rc = mod.main(["origin", "main", "--", "--exempt", "deadline-safeguard"], environ=inherited)
+
+    assert rc == 0
+    call = fake.calls[0]
+    assert call["cmd"] == ["git", "push", "origin", "main", "--", "--exempt", "deadline-safeguard"]
+    assert EXEMPTION_ENV not in call["env"]

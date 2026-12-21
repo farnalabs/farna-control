@@ -10,8 +10,14 @@ from pathlib import Path
 REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
-from scripts.git_hook_env import PREPUSH_CONFIRM_ENV, PREPUSH_CONFIRM_FLAGS
+from scripts.git_hook_env import (
+    PIPELINE_EXEMPTION_ENV,
+    PIPELINE_EXEMPTIONS,
+    PREPUSH_CONFIRM_ENV,
+    PREPUSH_CONFIRM_FLAGS,
+)
 
+E2B_SANDBOX_HOME = "/home/user"
 SKIP_NOTE = "prepush-checklist: skipped (local opt-in marker .git/info/prepush-checklist-enabled is absent in this clone)"
 
 WRAPPER_COMMAND = "python3 scripts/confirmed_push.py --confirm-tests --confirm-coverage --confirm-reviewed <your normal git push arguments>"
@@ -80,6 +86,27 @@ def marker_path(common_dir: Path) -> Path:
     return common_dir / "info" / "prepush-checklist-enabled"
 
 
+def is_e2b_sandbox(env: Mapping[str, str]) -> bool:
+    return env.get("HOME") == E2B_SANDBOX_HOME
+
+
+def exemption_outcome(exemption: str, sandbox: bool) -> int:
+    if not sandbox:
+        print(
+            f"prepush-checklist: rejected pipeline exemption '{exemption}': {PIPELINE_EXEMPTION_ENV} is accepted only in an E2B sandbox (HOME={E2B_SANDBOX_HOME})",
+            file=sys.stderr,
+        )
+        return 1
+    if exemption not in PIPELINE_EXEMPTIONS:
+        print(
+            f"prepush-checklist: rejected pipeline exemption '{exemption}': allowed values are {', '.join(PIPELINE_EXEMPTIONS)}",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"prepush-checklist: ACCEPTED documented pipeline exemption: {exemption} (confirmations not evaluated, E2B sandbox only)")
+    return 0
+
+
 def confirmation_state(environ: Mapping[str, str]) -> dict[str, bool]:
     return {key: environ.get(var) == "1" for key, var, _summary, _remedy in ITEMS}
 
@@ -110,16 +137,21 @@ def main(
     common_dir: Path | None = None,
 ) -> int:
     env = os.environ if environ is None else environ
-    resolved = common_dir if common_dir is not None else git_common_dir()
-    if resolved is None:
-        print(
-            "prepush-checklist: skipped (could not resolve the git common dir with `git rev-parse --git-common-dir`)",
-            file=sys.stderr,
-        )
-        return 0
-    if not marker_path(resolved).exists():
-        print(SKIP_NOTE, file=sys.stderr)
-        return 0
+    sandbox = is_e2b_sandbox(env)
+    exemption = env.get(PIPELINE_EXEMPTION_ENV)
+    if exemption is not None:
+        return exemption_outcome(exemption, sandbox)
+    if not sandbox:
+        resolved = common_dir if common_dir is not None else git_common_dir()
+        if resolved is None:
+            print(
+                "prepush-checklist: skipped (could not resolve the git common dir with `git rev-parse --git-common-dir`)",
+                file=sys.stderr,
+            )
+            return 0
+        if not marker_path(resolved).exists():
+            print(SKIP_NOTE, file=sys.stderr)
+            return 0
 
     confirmed = confirmation_state(env)
     print(render_checklist(confirmed))

@@ -38,6 +38,9 @@ PREPUSH_CONFIRM_FLAGS: dict[str, str] = {
     "--confirm-reviewed": PREPUSH_CONFIRM_ENV["reviewed"],
 }
 
+PIPELINE_EXEMPTION_ENV = "FARNA_PUSH_PIPELINE_EXEMPTION"
+PIPELINE_EXEMPTIONS: tuple[str, ...] = ("merge-conflict", "deadline-safeguard")
+
 
 def strip_git_hook_context_vars(env: Mapping[str, str]) -> dict[str, str]:
     """Return a copy of *env* without the git hook-context variables."""
