@@ -2566,6 +2566,59 @@ def test_train_sonar_waits_for_frontend_and_requires_its_coverage() -> None:
     assert not violations, "merge-validate.yml train sonar/coverage no longer order after frontend and require its coverage (FAR-2949):\n" + "\n".join(violations)
 
 
+def test_train_sonar_uses_pull_request_mode_for_a_validation_pr() -> None:
+    """Non-main validation refs with a PR number must use explicit PR analysis.
+
+    SonarCloud FREE org farnalabs rejects non-main branch analysis but allows
+    pull-request analysis. The merge-train scan therefore needs a PR mode for a
+    draft validation PR passed via ``pr_number``: the scanner CLI must receive
+    the explicit GitHub PR properties (key/branch/base, provider, repository,
+    revision) and must not be pinned to ``sonar.branch.name`` in that mode. The
+    main-ref pin and the quality gate must remain in place.
+    """
+    job = _train_sonar_job()
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    step = next((s for s in steps if s.get("name") == "SonarCloud scan"), None)
+    assert step is not None, "merge-validate.yml: sonar SonarCloud scan step missing"
+    env = step.get("env") or {}
+    run = _run_script(step)
+    violations: list[str] = []
+    expected_env = {
+        "PR_NUMBER": "${{ inputs.pr_number }}",
+        "PR_BRANCH": "${{ inputs.ref }}",
+        "BASE_BRANCH": "${{ inputs.base_ref }}",
+    }
+    for key, value in expected_env.items():
+        if env.get(key) != value:
+            violations.append(f"  sonar scan: env {key} is {env.get(key)!r}, expected {value!r}")
+    main_pin = str(env.get("MERGE_TIER_SONAR_BRANCH") or "")
+    if "inputs.ref == 'main'" not in main_pin:
+        violations.append("  sonar scan: MERGE_TIER_SONAR_BRANCH no longer detects the main ref")
+    if "refs/heads/main" not in main_pin:
+        violations.append("  sonar scan: MERGE_TIER_SONAR_BRANCH no longer detects refs/heads/main")
+    for prop in (
+        "-Dsonar.pullrequest.key=${PR_NUMBER}",
+        "-Dsonar.pullrequest.branch=${PR_BRANCH}",
+        "-Dsonar.pullrequest.base=${BASE_BRANCH}",
+        "-Dsonar.pullrequest.provider=github",
+        "-Dsonar.pullrequest.github.repository=farnalabs/farna-control",
+        "-Dsonar.scm.revision=${HEAD_SHA}",
+    ):
+        if prop not in run:
+            violations.append(f"  sonar scan: missing PR-mode property {prop!r}")
+    main_guard = 'if [ -n "${MERGE_TIER_SONAR_BRANCH:-}" ]'
+    pr_guard = 'elif [ -n "${PR_NUMBER:-}" ]'
+    if main_guard not in run:
+        violations.append("  sonar scan: main-branch pin guard missing")
+    if pr_guard not in run:
+        violations.append("  sonar scan: PR-mode guard missing")
+    if main_guard in run and pr_guard in run and run.index(main_guard) > run.index(pr_guard):
+        violations.append("  sonar scan: PR mode is checked before the main-ref pin, so main with a PR number would not pin main")
+    if "sonar.qualitygate.wait=false" in run:
+        violations.append("  sonar scan: disables the SonarCloud quality gate wait")
+    assert not violations, "merge-validate.yml sonar scan no longer supports pull-request mode for validation PRs:\n" + "\n".join(violations)
+
+
 # --- FAR-2139: the deploy escalation email edge is one shared implementation --
 
 
