@@ -207,7 +207,7 @@ test.describe('First-run onboarding modal', { tag: '@regression' }, () => {
     await expect(page.getByTestId('first-run-wizard-usage')).toContainText('150 tokens')
     await expect(page.getByTestId('first-run-wizard-receipt-run-id')).toContainText('run-1')
     await expect(page.getByTestId('first-run-wizard-audit')).toContainText('run_started')
-    await expect(page.getByTestId('first-run-wizard-eval')).toContainText('Passed')
+    await expect(page.getByTestId('first-run-wizard-check')).toContainText('Passed')
     await expect(page.getByTestId('first-run-wizard-output')).toContainText('Done: implemented greet()')
 
     await page.getByTestId('first-run-wizard-close').click()
