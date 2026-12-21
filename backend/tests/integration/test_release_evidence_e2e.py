@@ -28,6 +28,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.api.routes import audit as audit_route
@@ -37,6 +38,7 @@ from farna.core.evidence_pack.manifest import RUN_RECORD_FILE, sha256_hex
 from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.evidence_pack.signing import public_key_pem_from_private
 from farna.core.release_evidence.verify import verify_release_manifest
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 from farna.db.models.account import Account
 from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
@@ -55,6 +57,29 @@ _BASE_TIME = datetime(2026, 12, 5, 9, 0, 0, tzinfo=UTC)
 _ENFORCED = {"seam": "ingestion_edge", "state": "enforced", "provenance": "attested", "reason": "1 ingestion-edge guardrail evaluated"}
 _DEGRADED = {"seam": "node_output_edge", "state": "degraded", "provenance": "derived", "reason": "1 node-output guardrail bound but none evaluated"}
 _NOT_APPLICABLE = {"seam": "runtime_loop", "state": "not_applicable", "provenance": "derived", "reason": "runtime does not expose a tool-event contract"}
+_RAW_AUTHORIZATION = "Bearer ghp_00112233445566778899aabbccddeeff00112233"
+_RAW_API_KEY = "sk-live-raw-binding-secret"
+
+
+def _credential_snapshot_records() -> list[dict[str, object]]:
+    records: list[dict[str, object]] = []
+    for snapshot in build_slot_snapshots():
+        record = snapshot.to_record()
+        if snapshot.slot == "model_endpoint":
+            record["binding_config"] = {
+                **record["binding_config"],
+                "model_backends": [
+                    {
+                        "model_backend_id": "release-backend-1",
+                        "default_params": {
+                            "headers": {"Authorization": _RAW_AUTHORIZATION},
+                            "api_key": _RAW_API_KEY,
+                        },
+                    }
+                ],
+            }
+        records.append(record)
+    return records
 
 
 async def _seed(db_engine: AsyncEngine) -> dict[str, uuid.UUID]:
@@ -131,7 +156,7 @@ async def _seed(db_engine: AsyncEngine) -> dict[str, uuid.UUID]:
         )
         session.add(Check(id=check_id, organisation_id=org_id, pipeline_id=pipeline_id, account_id=account_id, check_type="regex", config_json={}, version=1))
         await session.flush()
-        session.add_all([RunBindingSnapshot(run_id=run_1, **slot.to_record()) for slot in build_slot_snapshots()])
+        session.add_all([RunBindingSnapshot(run_id=run_1, **record) for record in _credential_snapshot_records()])
         session.add_all(
             [
                 CheckResult(id=uuid.uuid4(), organisation_id=org_id, run_id=run_1, check_id=check_id, passed=True, outcome="pass", score=1.0),
@@ -297,11 +322,30 @@ async def test_real_release_range_produces_a_manifest_that_verifies_offline(
     with patch.object(audit_route, "_audit_session_factory", return_value=app_factory):
         extra_files = await audit_route._build_run_record_extra_files(MagicMock(), seeded["org_id"], seeded["run_1"])
     record_bytes = extra_files[RUN_RECORD_FILE]
+    assert _RAW_AUTHORIZATION.encode() not in record_bytes
+    assert _RAW_API_KEY.encode() not in record_bytes
     signed_record = json.loads(record_bytes)
     assert signed_record["binding_snapshot"]["schema_version"] == "1"
+    model_slot = next(slot for slot in signed_record["binding_snapshot"]["slots"] if slot["slot"] == "model_endpoint")
+    backend = model_slot["binding_config"]["model_backends"][0]
+    assert backend["default_params"]["headers"]["Authorization"] == f"Bearer {SENSITIVE_VALUE_MASK}"
+    assert backend["default_params"]["api_key"] == SENSITIVE_VALUE_MASK
     expected_digest = sha256_hex(record_bytes)
     run_1_ref = next(run for run in manifest["runs"] if run["run_id"] == str(seeded["run_1"]))
     assert run_1_ref["record_sha256"] == expected_digest
+    async with db_engine.connect() as conn:
+        stored_config = (
+            await conn.execute(
+                text("SELECT binding_config FROM run_binding_snapshots WHERE run_id = :rid AND slot = 'model_endpoint'"),
+                {"rid": str(seeded["run_1"])},
+            )
+        ).scalar_one()
+    stored_backend = stored_config["model_backends"][0]
+    assert stored_backend["default_params"]["headers"]["Authorization"] == _RAW_AUTHORIZATION
+    assert stored_backend["default_params"]["api_key"] == _RAW_API_KEY
+    manifest_text = json.dumps(envelope)
+    assert _RAW_AUTHORIZATION not in manifest_text
+    assert _RAW_API_KEY not in manifest_text
     run_2_ref = next(run for run in manifest["runs"] if run["run_id"] == str(seeded["run_2"]))
     assert run_2_ref["record_sha256"] == expected_run_2_digest
     # Negative evidence: real check outcomes, a skipped check and the waiver.

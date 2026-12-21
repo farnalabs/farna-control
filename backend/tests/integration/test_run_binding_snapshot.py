@@ -37,15 +37,21 @@ from farna.binding_snapshot import (
 )
 from farna.core.bundled_runner import runner_dispatch
 from farna.core.bundled_runner.runner_dispatch import SandboxDispatchUnboundError
-from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE, sha256_hex
 from farna.core.pipeline_engine import node_runner
 from farna.core.pipeline_engine.decorator import set_model_backend_hub
 from farna.core.pipeline_engine.executor import PipelineExecutor
+from farna.core.release_evidence.collect import collect_release_records
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
+from farna.db.background import apply_background_grant
 from farna.db.crud.run import create_run
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
 
 pytestmark = pytest.mark.integration
+
+_RAW_AUTHORIZATION = "Bearer ghp_00112233445566778899aabbccddeeff00112233"
+_RAW_API_KEY = "sk-live-raw-binding-secret"
 
 
 async def _seed_org_account(engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID]:
@@ -1176,7 +1182,13 @@ async def test_historical_reads_resolve_from_snapshot_after_live_config_update_a
 ) -> None:
     """SNAP-02: historical reads render snapshot values after live config change/removal."""
     org_id, account_id = await _seed_org_account(db_engine)
-    pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type="e2b")
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(
+        db_engine,
+        org_id,
+        account_id,
+        provider_type="e2b",
+        profile_config={"headers": {"Authorization": _RAW_AUTHORIZATION}, "api_key": _RAW_API_KEY},
+    )
     assert profile_id is not None
     backend_id = await _seed_model_backend(
         db_engine,
@@ -1284,6 +1296,30 @@ async def test_historical_reads_resolve_from_snapshot_after_live_config_update_a
         assert len(runner_backends) == 1
         assert runner_backends[0]["model_backend_id"] == str(backend_id)
         assert runner_backends[0]["model_id"] == "snapshot-model"
+        frozen_profile_config = execution_config["environment_profile"]["config_json"]
+        assert frozen_profile_config["headers"]["Authorization"] == f"Bearer {SENSITIVE_VALUE_MASK}"
+        assert frozen_profile_config["api_key"] == SENSITIVE_VALUE_MASK
+        for rendered in (original_payload, original_evidence_snapshot):
+            assert rendered is not None
+            rendered_text = json.dumps(rendered)
+            assert _RAW_AUTHORIZATION not in rendered_text
+            assert _RAW_API_KEY not in rendered_text
+        async with db_engine.connect() as conn:
+            stored_binding_config = (
+                await conn.execute(
+                    text("SELECT binding_config FROM run_binding_snapshots WHERE run_id = :rid AND slot = 'execution_environment'"),
+                    {"rid": str(run_id)},
+                )
+            ).scalar_one()
+        stored_profile_config = stored_binding_config["environment_profile"]["config_json"]
+        assert stored_profile_config["headers"]["Authorization"] == _RAW_AUTHORIZATION
+        assert stored_profile_config["api_key"] == _RAW_API_KEY
+        record_bytes = base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"])
+        async with app_factory() as session, session.begin():
+            await apply_background_grant(session, org_id)
+            collected = await collect_release_records(session, org_id=org_id, tickets=[], explicit_run_ids=[run_id])
+        assert len(collected.runs) == 1
+        assert collected.runs[0].record_sha256 == sha256_hex(record_bytes)
 
         # Update every live binding/config row the snapshot froze.
         async with db_engine.begin() as conn:

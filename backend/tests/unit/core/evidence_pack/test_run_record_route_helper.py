@@ -20,9 +20,12 @@ from fastapi import HTTPException
 from farna.api.routes import audit as audit_route
 from farna.binding_snapshot.build import build_slot_snapshots
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 
 ORG = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 RUN_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
+_RAW_AUTHORIZATION = "Bearer ghp_00112233445566778899aabbccddeeff00112233"
+_RAW_API_KEY = "sk-live-raw-binding-secret"
 
 
 class _FakeBegin:
@@ -105,6 +108,27 @@ async def _call(run: Any, snapshot_rows: list[Any] | None = None) -> dict[str, b
         return await audit_route._build_run_record_extra_files(MagicMock(), ORG, RUN_ID)
 
 
+def _credential_snapshot_rows() -> list[SimpleNamespace]:
+    rows: list[SimpleNamespace] = []
+    for snapshot in build_slot_snapshots():
+        record = snapshot.to_record()
+        if snapshot.slot == "model_endpoint":
+            record["binding_config"] = {
+                **record["binding_config"],
+                "model_backends": [
+                    {
+                        "model_backend_id": "backend-1",
+                        "default_params": {
+                            "headers": {"Authorization": _RAW_AUTHORIZATION},
+                            "api_key": _RAW_API_KEY,
+                        },
+                    }
+                ],
+            }
+        rows.append(SimpleNamespace(**record))
+    return rows
+
+
 class TestBuildRunRecordExtraFiles:
     async def test_returns_the_run_record_as_the_signed_extra_file(self) -> None:
         extra = await _call(_run())
@@ -142,3 +166,21 @@ class TestBuildRunRecordExtraFiles:
         assert len(record["binding_snapshot"]["slots"]) == len(snapshots)
         assert record["binding_snapshot"]["slots"][0]["slot"] == "agent_runtime"
         assert record["binding_snapshot"]["slots"][1]["slot"] == "model_endpoint"
+
+    async def test_signed_record_masks_credential_binding_config_without_mutating_rows(self) -> None:
+        snapshot_rows = _credential_snapshot_rows()
+
+        extra = await _call(_run(), snapshot_rows)
+
+        record_bytes = extra[RUN_RECORD_FILE]
+        assert _RAW_AUTHORIZATION.encode() not in record_bytes
+        assert _RAW_API_KEY.encode() not in record_bytes
+        record = json.loads(record_bytes)
+        model_slot = next(slot for slot in record["binding_snapshot"]["slots"] if slot["slot"] == "model_endpoint")
+        backend = model_slot["binding_config"]["model_backends"][0]
+        assert backend["default_params"]["headers"]["Authorization"] == f"Bearer {SENSITIVE_VALUE_MASK}"
+        assert backend["default_params"]["api_key"] == SENSITIVE_VALUE_MASK
+        stored_row = next(row for row in snapshot_rows if row.slot == "model_endpoint")
+        stored_backend = stored_row.binding_config["model_backends"][0]
+        assert stored_backend["default_params"]["headers"]["Authorization"] == _RAW_AUTHORIZATION
+        assert stored_backend["default_params"]["api_key"] == _RAW_API_KEY
