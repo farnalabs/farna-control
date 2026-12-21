@@ -300,8 +300,6 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "get_air_gap_readiness_api_v1_admin_air_gap_readiness_get",
     },
     {
-        # FAR-3384 added ``capability_deltas`` to the run detail response
-        # (``get_run_status``). A seeded run gives a real live payload.
         "path": "/api/v1/runs/{run_id}",
         "method": "get",
         "operation_id": "get_run_status_api_v1_runs__run_id__get",

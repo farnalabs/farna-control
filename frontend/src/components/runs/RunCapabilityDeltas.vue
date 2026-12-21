@@ -1,5 +1,4 @@
 <template>
-  <!-- FAR-3384: binding capability deltas recorded in the immutable run binding snapshot -->
   <BaseCard v-if="deltas.length > 0" padding="lg" class="mb-6" data-testid="run-detail-capability-deltas">
     <CardHeader heading-level="h2" :title="$t('views.RunDetailView.capability_deltas_title')" />
     <div class="space-y-3">
