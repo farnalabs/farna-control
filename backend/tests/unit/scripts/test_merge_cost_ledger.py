@@ -439,14 +439,23 @@ def test_threshold_precedence_block_outranks_warn_and_unknown_outranks_all() -> 
 # --- GitHub run observation records -----------------------------------------
 
 
-def _job(name: str, started: str, completed: str, conclusion: str = "success") -> dict[str, Any]:
-    return {
+def _job(
+    name: str,
+    started: str,
+    completed: str,
+    conclusion: str = "success",
+    workflow_name: str | None = None,
+) -> dict[str, Any]:
+    job: dict[str, Any] = {
         "name": name,
         "status": "completed",
         "conclusion": conclusion,
         "started_at": started,
         "completed_at": completed,
     }
+    if workflow_name is not None:
+        job["workflow_name"] = workflow_name
+    return job
 
 
 def test_build_run_observations_measures_validation_jobs_and_undelivered_dispatches() -> None:
@@ -504,6 +513,86 @@ def test_build_run_observations_measures_validation_jobs_and_undelivered_dispatc
     )
     assert skipped[0]["observed_state"] == "not_dispatched"
     assert skipped[0]["runner_minutes"] == 0.0
+
+
+def test_build_run_observations_matches_prefixed_reusable_workflow_validation_jobs() -> None:
+    jobs_payload = [
+        {
+            "jobs": [
+                _job("Merge train: build", "2026-12-20T12:00:00Z", "2026-12-20T12:02:00Z", workflow_name="Merge: Queue"),
+                _job(
+                    "Merge train: validate / Validation: backend non-unit suites",
+                    "2026-12-20T12:02:00Z",
+                    "2026-12-20T12:12:00Z",
+                    workflow_name="Merge: Queue",
+                ),
+                _job(
+                    "Merge train: validate / Validation: summary",
+                    "2026-12-20T12:12:00Z",
+                    "2026-12-20T12:12:00Z",
+                    conclusion="skipped",
+                    workflow_name="Merge: Queue",
+                ),
+                _job(
+                    "Merge train: targeted preflight / Validation: targeted preflight",
+                    "2026-12-20T12:02:00Z",
+                    "2026-12-20T12:05:00Z",
+                    workflow_name="Merge: Queue",
+                ),
+                _job("Merge train: merge", "2026-12-20T12:12:00Z", "2026-12-20T12:14:00Z", workflow_name="Merge: Queue"),
+            ]
+        }
+    ]
+    records = ledger.build_run_observations(
+        jobs_payload,
+        run_id="50648892987",
+        run_attempt="1",
+        validation_reserved="true",
+        validation_reservation_id="cost-validation-50648892987-1",
+        validation_result="success",
+        repair_reserved="false",
+        repair_reservation_id="",
+        repair_delivered="false",
+        diagnostic_reserved="false",
+        diagnostic_reservation_id="",
+        diagnostic_delivered="false",
+        observed_at=NOW,
+    )
+    assert len(records) == 1
+    validation = records[0]
+    assert validation["observed_state"] == "complete"
+    assert validation["runner_minutes"] == 13.0
+
+
+def test_build_run_observations_keeps_legacy_validation_workflow_name_match() -> None:
+    jobs_payload = {
+        "jobs": [
+            _job(
+                "Merge train: validate",
+                "2026-12-20T12:02:00Z",
+                "2026-12-20T12:07:00Z",
+                workflow_name="Merge train: validate",
+            ),
+            _job("Merge train: build", "2026-12-20T12:00:00Z", "2026-12-20T12:02:00Z", workflow_name="Merge: Queue"),
+        ]
+    }
+    records = ledger.build_run_observations(
+        jobs_payload,
+        run_id="123",
+        run_attempt="1",
+        validation_reserved="true",
+        validation_reservation_id="cost-validation-123-1",
+        validation_result="success",
+        repair_reserved="false",
+        repair_reservation_id="",
+        repair_delivered="false",
+        diagnostic_reserved="false",
+        diagnostic_reservation_id="",
+        diagnostic_delivered="false",
+        observed_at=NOW,
+    )
+    assert len(records) == 1
+    assert records[0]["runner_minutes"] == 5.0
 
 
 def test_build_run_observations_fails_closed_on_missing_validation_timing() -> None:

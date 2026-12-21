@@ -1181,7 +1181,10 @@ def _validation_jobs(jobs: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any
     for job in jobs:
         name = str(job.get("name") or "")
         workflow_name = str(job.get("workflow_name") or "")
-        if name.startswith("Validation:") or workflow_name == "Merge train: validate":
+        # GitHub reports reusable-workflow jobs as "<caller job> / <called job>";
+        # validation jobs are the leaf names prefixed "Validation:".
+        leaf_name = name.rsplit(" / ", 1)[-1]
+        if leaf_name.startswith("Validation:") or workflow_name == "Merge train: validate":
             selected.append(job)
     return selected
 
