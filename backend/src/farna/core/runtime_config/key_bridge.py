@@ -119,9 +119,11 @@ def public_url_is_configured(settings: Settings) -> bool:
     refuses it (``register_oauth_client``, ``_oauth_authorize_settings_error``
     and the token endpoint all answer ``500``). This is the single source of
     truth for that test, so the discovery documents can never advertise an
-    origin the flow would reject (review feedback on PR #1384).
+    origin the flow would reject (review feedback on PR #1384). A
+    whitespace-only value is stripped before the emptiness check and treated
+    as unset.
     """
-    public_url = get_public_url(settings)
+    public_url = get_public_url(settings).strip()
     return bool(public_url) and public_url != _DEFAULT_PUBLIC_URL
 
 

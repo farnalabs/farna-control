@@ -39,7 +39,6 @@ This rehearsal is truthful about substitutions:
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
 import json
 import platform
@@ -61,6 +60,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from coexistence_assertions import _generate_fernet_key
 from failure_injection_lib import (
     CASE_IDS,
     CASE_TITLES,
@@ -230,10 +230,6 @@ def _split_image(ref: str) -> tuple[str, str]:
     return repo, tag
 
 
-def _fernet_key() -> str:
-    return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
-
-
 class PortForward:
     """One kubectl port-forward process, restartable and always terminated on cleanup."""
 
@@ -308,7 +304,7 @@ class Rehearsal:
         # Generated per-run credentials, never written to the evidence directory.
         self.db_password = f"FiDb-{uuid.uuid4().hex}"
         self.secret_key = secrets.token_urlsafe(48)
-        self.fernet_key = _fernet_key()
+        self.fernet_key = _generate_fernet_key()
         self.saq_password = secrets.token_urlsafe(24)
         self.admin_password = f"FiAdmin-{uuid.uuid4().hex}"
         self.connector_token = f"FiConnector-{uuid.uuid4().hex}"

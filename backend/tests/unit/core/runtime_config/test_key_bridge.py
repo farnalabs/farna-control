@@ -129,9 +129,9 @@ class TestPublicUrlIsConfigured:
     def test_false_for_empty_public_url(self) -> None:
         assert key_bridge.public_url_is_configured(self._settings("")) is False
 
-    def test_whitespace_only_is_treated_as_configured(self) -> None:
-        """The check is a raw non-empty test; it does not strip whitespace."""
-        assert key_bridge.public_url_is_configured(self._settings("   ")) is True
+    def test_whitespace_only_is_treated_as_unset(self) -> None:
+        """Whitespace-only is stripped before the emptiness check and treated as unset."""
+        assert key_bridge.public_url_is_configured(self._settings("   ")) is False
 
     def test_runtime_override_to_real_origin_wins_over_placeholder(self) -> None:
         from farna.core.runtime_config.store import get_runtime_config_store

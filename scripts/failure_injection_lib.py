@@ -19,7 +19,12 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+
+from coexistence_assertions import CommandResult as _EvidenceCommandResult
+from coexistence_assertions import Evidence as _SharedEvidence
+from coexistence_assertions import _redact
 
 #: The failure cases the rehearsal executes, in order. Required by FAR-3140.
 CASE_IDS: tuple[str, ...] = (
@@ -379,55 +384,31 @@ def observed_rpo(intact: bool, noun: str, detail: str = "") -> str:
 
 def redact(text: str, secrets: set[str] | frozenset[str]) -> str:
     """Replace every known secret value with ``[REDACTED]`` (longest first)."""
-    redacted = text
-    for secret in sorted((value for value in secrets if value), key=len, reverse=True):
-        redacted = redacted.replace(secret, "[REDACTED]")
-    return redacted
+    return _redact(text, set(secrets))
 
 
-class Evidence:
-    """Write a redacted command transcript into the evidence directory."""
+class Evidence(_SharedEvidence):
+    """Failure-injection evidence on the shared coexistence Evidence base.
+
+    The redacted ``commands.jsonl`` transcript, ``add_secret`` scrubbing and
+    directory handling are inherited from ``coexistence_assertions.Evidence``
+    so the sibling kind rehearsals cannot drift; this subclass only adapts the
+    failure-injection ``record`` call shape and adds the JSON/text writers.
+    """
 
     def __init__(self, directory: Any, *, secrets: set[str] | None = None) -> None:
-        from pathlib import Path
-
-        self.directory = Path(directory)
-        self.directory.mkdir(parents=True, exist_ok=True)
-        self.secrets: set[str] = set(secrets or ())
-        self._counter = 0
-        self._transcript = self.directory / "commands.jsonl"
-        self._transcript.write_text("", encoding="utf-8")
-
-    def add_secret(self, value: str | None) -> None:
-        if value:
-            self.secrets.add(value)
-            self._scrub()
-
-    def _scrub(self) -> None:
-        for path in self.directory.glob("*.stdout"):
-            path.write_text(redact(path.read_text(encoding="utf-8"), self.secrets), encoding="utf-8")
-        for path in self.directory.glob("*.stderr"):
-            path.write_text(redact(path.read_text(encoding="utf-8"), self.secrets), encoding="utf-8")
-        if self._transcript.exists():
-            self._transcript.write_text(redact(self._transcript.read_text(encoding="utf-8"), self.secrets), encoding="utf-8")
+        super().__init__(Path(directory), secrets=set(secrets or ()))
 
     def record(self, name: str, argv: list[str], returncode: int, stdout: str, stderr: str, *, outcome: str) -> str:
-        self._counter += 1
         safe = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in name)[:60]
-        stem = f"{self._counter:04d}-{safe}"
-        (self.directory / f"{stem}.stdout").write_text(redact(stdout, self.secrets), encoding="utf-8")
-        (self.directory / f"{stem}.stderr").write_text(redact(stderr, self.secrets), encoding="utf-8")
-        entry = {
-            "name": name,
-            "argv": [redact(part, self.secrets) for part in argv],
-            "returncode": returncode,
-            "outcome": outcome,
-            "stdout_file": f"{stem}.stdout",
-            "stderr_file": f"{stem}.stderr",
-        }
-        with self._transcript.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, sort_keys=True) + "\n")
-        return stem
+        result = _EvidenceCommandResult(
+            name=safe,
+            argv=tuple(argv),
+            returncode=returncode,
+            stdout=stdout,
+            stderr=stderr,
+        )
+        return super().record(result, outcome=outcome)
 
     def write_json(self, name: str, payload: Any) -> None:
         rendered = redact(json.dumps(payload, indent=2, sort_keys=True, default=str), self.secrets)
