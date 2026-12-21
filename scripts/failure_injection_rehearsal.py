@@ -61,7 +61,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from failure_injection_lib import (  # noqa: E402
+from failure_injection_lib import (
     CASE_IDS,
     CASE_TITLES,
     CONTRACT_BOUNDARY,
@@ -255,7 +255,7 @@ class PortForward:
             f"service/{self.service}",
             f"{self.port}:8000",
         ]
-        self.process = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)  # noqa: S603
+        self.process = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
@@ -379,7 +379,7 @@ class Rehearsal:
         started = time.monotonic()
         try:
             # Fixed argv lists, never a shell.
-            proc = subprocess.run(  # noqa: S603
+            proc = subprocess.run(
                 argv,
                 cwd=REPO_ROOT,
                 capture_output=True,
@@ -446,7 +446,7 @@ class Rehearsal:
     # -- cluster / image plumbing ---------------------------------------
 
     def preflight_cluster_name(self) -> None:
-        proc = subprocess.run(["kind", "get", "clusters"], capture_output=True, text=True, timeout=60, check=False)  # noqa: S607
+        proc = subprocess.run(["kind", "get", "clusters"], capture_output=True, text=True, timeout=60, check=False)
         if proc.returncode != 0:
             raise RehearsalError(f"kind get clusters failed: {proc.stderr.strip() or proc.stdout.strip()}")
         existing = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
@@ -493,7 +493,7 @@ class Rehearsal:
         return sorted(item["metadata"]["name"] for item in data.get("items", []))
 
     def ensure_local_image(self, ref: str) -> None:
-        inspect = subprocess.run(["docker", "image", "inspect", ref], capture_output=True, text=True, timeout=60, check=False)  # noqa: S603, S607
+        inspect = subprocess.run(["docker", "image", "inspect", ref], capture_output=True, text=True, timeout=60, check=False)
         if inspect.returncode == 0:
             return
         print(f"image absent locally, pulling {ref}", flush=True)
@@ -551,8 +551,8 @@ class Rehearsal:
             )
             for ref in refs:
                 self.ensure_local_image(ref)
-            inspect = subprocess.run(  # noqa: S603
-                ["docker", "image", "inspect", "--format", "{{.Id}}", self.app_backend_image],  # noqa: S607
+            inspect = subprocess.run(
+                ["docker", "image", "inspect", "--format", "{{.Id}}", self.app_backend_image],
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -2485,8 +2485,8 @@ class Rehearsal:
         return old_pipeline_id, old_version
 
     def _start_first_migration_upgrade(self, values_new: Path, log_handle: Any) -> subprocess.Popen[str]:
-        return subprocess.Popen(  # noqa: S603
-            [  # noqa: S607
+        return subprocess.Popen(
+            [
                 "helm",
                 "--kube-context",
                 self.context,
@@ -2785,8 +2785,8 @@ class Rehearsal:
             )
             lock_script = "BEGIN; LOCK TABLE pipelines IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(300); COMMIT;"
             # Fixed argv, no shell.
-            lock_proc = subprocess.Popen(  # noqa: S603
-                [  # noqa: S607
+            lock_proc = subprocess.Popen(
+                [
                     "kubectl",
                     "--context",
                     self.context,
@@ -2933,7 +2933,7 @@ class Rehearsal:
         except RehearsalError as exc:
             print(f"teardown failed for kind cluster {self.cluster}: {exc}", file=sys.stderr, flush=True)
             raise
-        proc = subprocess.run(["kind", "get", "clusters"], capture_output=True, text=True, timeout=60, check=False)  # noqa: S607
+        proc = subprocess.run(["kind", "get", "clusters"], capture_output=True, text=True, timeout=60, check=False)
         remaining = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
         if self.cluster in remaining:
             raise RehearsalError(f"kind delete cluster {self.cluster} returned success but the cluster is still listed")
