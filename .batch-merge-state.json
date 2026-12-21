@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "1972e6b78a078dfa3d9b7e345c2876cd9dea60cb",
-  "batch_head_sha": "a3103b6e8a1634e91b07e09fbcd1285c667c1192",
+  "batch_head_sha": "6acc8933e5733085407db6f6d02be86577f0839d",
   "batch_id": "1797894688-588a895a",
   "branch": "batch/1797894688-588a895a",
-  "checkpointed_at": "2026-12-21T23:11:54Z",
+  "checkpointed_at": "2026-12-21T23:11:58Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -20,6 +20,13 @@
       "included_count": 2,
       "pending_count": 6,
       "pr_number": 4539
+    },
+    {
+      "checkpointed_at": "2026-12-21T23:11:58Z",
+      "head_sha": "6acc8933e5733085407db6f6d02be86577f0839d",
+      "included_count": 3,
+      "pending_count": 5,
+      "pr_number": 4541
     }
   ],
   "created_at": "2026-12-21T23:11:28Z",
@@ -235,13 +242,7 @@
       ],
       "number": 4539,
       "title": "fix(FAR-3502): count staging-E2E failures as failed deploy attempts"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/architecture-mergeability-backoff",
       "head_sha": "f5535040b7c56663bfd9e064aa9d9296ed07074c",
@@ -252,7 +253,13 @@
       ],
       "number": 4541,
       "title": "fix: accept time-capped mergeability backoff in architecture test"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3506-readiness-doc-drift",
       "head_sha": "e9e529f06e8ea1ad0091600abb69461722054b49",
@@ -311,6 +318,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-21T23:11:54Z",
+  "updated_at": "2026-12-21T23:11:58Z",
   "version": 1
 }
