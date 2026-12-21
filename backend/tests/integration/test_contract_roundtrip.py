@@ -74,6 +74,7 @@ from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token, decode_principal
 from farna.core.evidence_pack import EvidenceSigningError
+from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -222,6 +223,15 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "path": "/api/v1/admin/audit/verification-key",
         "method": "get",
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
+    },
+    {
+        # FLOOR-03: the detection-only outputs read returns reported provenance
+        # labels and detection-only wording; the seed records one hook output so
+        # the live response carries a real item.
+        "path": "/api/v1/runs/{run_id}/detection-only-outputs",
+        "method": "get",
+        "operation_id": "list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get",
+        "seed": "detection_only_run",
     },
     {
         "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
@@ -487,6 +497,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/rotation/status",
         "method": "get",
         "operation_id": "rotation_status_api_v1_admin_rotation_status_get",
+    },
+    {
+        # FAR-3028 changed ``readiness`` (first-readiness boot-timing emit). A
+        # live call needs a fully healthy stack (SAQ workers, Redis, migrations)
+        # to answer 200, so pin its ReadinessResponse wire shape deterministically.
+        "path": "/healthz/ready",
+        "method": "get",
+        "operation_id": "readiness_healthz_ready_get",
     },
     {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
@@ -1357,6 +1375,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/rotation/status": {
         "rotation_in_progress": False,
         "last_rotation_result": None,
+    },
+    "/healthz/ready": {
+        "status": "ok",
+        "version": "1.0.0",
+        "uptime_seconds": 0,
+        "checks": {},
     },
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.
@@ -2591,6 +2615,28 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/feature-flags/{flag_name}/org-override": {
         "override": True,
         "position": "available",
+    },
+    "/api/v1/runs/{run_id}/detection-only-outputs": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "detection_only": True,
+        "label": "detection-only",
+        "provenance_class": "reported",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+        "outputs": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000b1",
+                "run_id": "00000000-0000-0000-0000-0000000000a1",
+                "source_kind": "in_harness_hook",
+                "source_name": "pre-commit",
+                "output": {"violations": 1},
+                "summary": "Hook reported one finding.",
+                "author": "harness-runner",
+                "provenance_class": "reported",
+                "detection_only": True,
+                "label": "detection-only",
+                "recorded_at": "2026-12-19T12:00:00Z",
+            }
+        ],
     },
     "/api/v1/plan": {
         "license": {"tier": "community"},
@@ -4460,7 +4506,22 @@ async def _seed_run_start(
     triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
     assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
     run_id = triggered.json()["run_id"]
-    if seed == "run":
+    if seed in {"run", "detection_only_run"}:
+        if seed == "detection_only_run":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.detection_only import record_hook_output_for_run
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                record_hook_output_for_run(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    hook_name="pre-commit",
+                    output={"violations": 1},
+                    author="harness-runner",
+                    summary="Hook reported one finding.",
+                )
         return url.replace("{run_id}", run_id)
     if seed == "failed_run":
         async with db_engine.connect() as conn, conn.begin():
@@ -4658,6 +4719,21 @@ async def test_live_response_matches_openapi_and_generated_type(
         principal = decode_principal(access_token, _VALID_32)
         assert principal.account_id == account_id, f"rotated token is for {principal.account_id}, not {account_id}"
         assert principal.is_system_admin is False, "the sample account is not a system admin"
+
+    if sample["path"] == "/api/v1/runs/{run_id}/detection-only-outputs":
+        # FLOOR-03 SEMANTIC round-trip: the live response labels detection-only
+        # with reported provenance and attaches no prevention claim.
+        assert body["label"] == "detection-only"
+        assert body["provenance_class"] == "reported"
+        assert body["detection_only"] is True
+        assert body["outputs"]
+        item = body["outputs"][0]
+        assert item["label"] == "detection-only"
+        assert item["provenance_class"] == "reported"
+        assert item["detection_only"] is True
+        assert item["author"] == "harness-runner"
+        assert item["source_kind"] == "in_harness_hook"
+        assert not find_prevention_claims(json.dumps(body))
 
 
 async def test_live_valid_invite_token_reports_the_invited_identity(
