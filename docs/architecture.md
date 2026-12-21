@@ -1243,8 +1243,15 @@ providers). Slots with no bound concrete adapter (the six non-overlay slots, plu
 execution-environment or model-endpoint slot with no binding) record an explicit unbound
 adapter identity with no claimed capabilities and a named `unbound` delta for every
 contract capability. The snapshot also records the model requested classes and identities
-(separate values, never joined) with per-field provenance while served identity is
-recorded unavailable at mint until observed, and the frozen dispatch binding configuration
+(separate values, never joined) with per-field provenance, and the served model
+identity resolved at mint: a requested model class the gateway serves records
+its concrete served identity with the `gateway_served_class` origin, a class the
+gateway does not serve but with a declared fallback proceeds only through that
+fallback with a distinct `declared_fallback` origin, and an unserved class with
+no declared fallback refuses the mint with the named
+`model_endpoint.model_class_not_served` error (a run with no requested model
+class records served identity unavailable with a reason). It also records the
+frozen dispatch binding configuration
 (model backend membership/identity/config including fallback chains, eval/model-judge and
 correction backends, run-level variant overrides, and the non-secret identity/config of
 every bound runner-credential backend; frozen environment profile including its Local-tier
