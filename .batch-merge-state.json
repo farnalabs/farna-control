@@ -222,6 +222,37 @@
       "title": "chore(deps): update dependency fast-check to v5"
     }
   ],
+  "failed_at": "2026-12-21T14:46:33Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 156847576603,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 156860028909,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 156847576603,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 156860028909,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 50822157361
+  },
   "included": [
     {
       "head_ref": "slop/FAR-3183-key-bridge-test",
@@ -302,10 +333,11 @@
       "title": "fix(FAR-3482): tolerate the first-boot warm-up in the dispatcher_reconcile readiness check"
     }
   ],
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 50822157361,
-  "updated_at": "2026-12-21T14:27:40Z",
+  "updated_at": "2026-12-21T14:46:33Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4564,
   "version": 1
 }
