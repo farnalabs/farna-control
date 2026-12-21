@@ -59,20 +59,22 @@ def parse_args(argv: Sequence[str]) -> ParsedArgs:
     index = 0
     while index < len(argv):
         arg = argv[index]
-        if parsing_flags and arg == "--":
+        if not parsing_flags:
+            git_args.append(arg)
+        elif arg == "--":
             parsing_flags = False
             git_args.append(arg)
-        elif parsing_flags and arg in PREPUSH_CONFIRM_FLAGS:
+        elif arg in PREPUSH_CONFIRM_FLAGS:
             confirmed.add(PREPUSH_CONFIRM_FLAGS[arg])
-        elif parsing_flags and arg in ("--help", "-h"):
+        elif arg in ("--help", "-h"):
             help_requested = True
-        elif parsing_flags and arg == EXEMPT_FLAG:
+        elif arg == EXEMPT_FLAG:
             if index + 1 >= len(argv):
                 error = f"{EXEMPT_FLAG} requires a reason (allowed: {EXEMPTIONS_USAGE})"
             else:
                 index += 1
                 exemption = argv[index]
-        elif parsing_flags and arg.startswith(f"{EXEMPT_FLAG}="):
+        elif arg.startswith(f"{EXEMPT_FLAG}="):
             exemption = arg.split("=", 1)[1]
         else:
             git_args.append(arg)
