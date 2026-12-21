@@ -25,7 +25,7 @@ from farna.ci_cell_matrix.cell_execution import (
     validate_pipeline_definition_data,
 )
 from farna.core.capability_manifest import Port, load_capability_manifest, port_contract
-from farna.core.conformance_kit import KitComponent
+from farna.core.conformance_kit import KitComponent, contract_reference_adapter
 from farna.version_manifest import load_manifest
 
 for _parent in Path(__file__).resolve().parents:
@@ -217,6 +217,31 @@ def test_resolve_cell_binding_selects_distinct_validated_reference_and_alternate
 
     with pytest.raises(CellExecutionError, match="unknown cell binding level"):
         resolve_cell_binding(Port.TRACKER, "mystery")
+
+
+def test_alternate_binding_is_a_reference_derived_contract_reference_fixture() -> None:
+    for port in Port:
+        reference = resolve_cell_binding(port, "reference")
+        alternate = resolve_cell_binding(port, "alternate")
+        assert alternate.manifest.contract_version == reference.manifest.contract_version
+        assert alternate.manifest.required_capabilities == reference.manifest.required_capabilities
+        assert alternate.manifest.optional_capabilities == reference.manifest.optional_capabilities
+        assert alternate.manifest.observability_events == reference.manifest.observability_events
+        assert alternate.manifest.adapter.identifier == f"{ALTERNATE_BINDING_PREFIX}:{port.value}"
+        assert alternate.manifest.adapter.digest != reference.manifest.adapter.digest
+        assert len(alternate.manifest.proof_references) == 1
+        proof = alternate.manifest.proof_references[0]
+        assert proof.kind == "conformance_kit"
+        assert proof.passed
+        assert proof.adapter_digest == alternate.manifest.adapter.digest
+        assert proof.adapter_digest != reference.manifest.proof_references[0].adapter_digest
+        alternate_adapter = cell_execution_module._alternate_adapter(port, alternate.manifest)
+        reference_adapter = contract_reference_adapter(port)
+        assert alternate_adapter.wire_fixtures[0].name != reference_adapter.wire_fixtures[0].name
+        assert alternate_adapter.exercised_capabilities == reference_adapter.exercised_capabilities
+        assert alternate_adapter.provenance_table == reference_adapter.provenance_table
+        assert alternate_adapter.fault_outcomes == reference_adapter.fault_outcomes
+        assert alternate_adapter.edge_outcomes == reference_adapter.edge_outcomes
 
 
 # ---------------------------------------------------------------------------

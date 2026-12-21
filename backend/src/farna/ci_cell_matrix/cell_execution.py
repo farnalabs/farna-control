@@ -12,12 +12,17 @@ capability from that port's closed contract vocabulary, never an adapter,
 binding or configuration. Each cell selects a reference or alternate
 contract-reference binding per port from its matrix assignment. The base cell
 selects the reference binding for every port; a single-seam-swap cell selects
-the alternate binding for exactly one port. The alternate binding is validated
-by the versioned conformance kit before use. Each pipeline node is resolved
-through its selected binding's capability probe and binding decision, and the
-cell's governance-envelope digest is derived from the selected bindings'
-manifests. Contract-reference bindings are conformance fixtures and do not
-invoke a live adapter.
+the alternate binding for exactly one port. The alternate binding is a
+reference-derived contract-reference fixture: it clones the reference manifest
+payload with a distinct adapter identity, digest and conformance-kit proof
+reference, and its adapter carries a distinct captured-wire fixture while
+reusing the reference capability set, governance events, provenance table, fault
+battery and edge battery. It is validated by the versioned conformance kit
+before use. Each pipeline node is resolved through its selected binding's
+capability probe and binding decision, and the cell's governance-envelope digest
+is computed from the selected bindings' governance envelopes. Contract-reference
+bindings are conformance fixtures and do not invoke a live adapter; the proof
+does not claim an independently implemented alternate adapter.
 """
 
 from __future__ import annotations
@@ -286,6 +291,11 @@ def load_pipeline_definition(path: Path | None = None) -> PipelineDefinition:
 
 
 def _alternate_manifest_payload(port: Port, *, proof_references: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+    """Derive the alternate manifest payload from the reference manifest payload.
+
+    The alternate keeps the reference capability set and observability events and
+    replaces only the adapter identity, digest and proof references.
+    """
     payload = reference_manifest_payload(port)
     contract = port_contract(port)
     identifier = f"{ALTERNATE_BINDING_PREFIX}:{port.value}"
@@ -332,7 +342,12 @@ def _manifest_governance_envelope(manifest: CapabilityManifest) -> GovernanceEnv
 
 
 def _alternate_adapter(port: Port, manifest: CapabilityManifest) -> AdapterUnderTest:
-    """Build the alternate contract-reference adapter under test from its own manifest and fixture."""
+    """Build the reference-derived alternate adapter from its manifest and wire fixture.
+
+    The manifest and captured-wire fixture are the alternate's own; the
+    exercised capabilities, provenance table, fault and edge batteries, seeded
+    credentials and observed fields are reused from the reference adapter.
+    """
     probe_source = contract_reference_adapter(port)
     fixture = WireFixture(
         name=f"{ALTERNATE_BINDING_PREFIX}:{port.value}",
@@ -387,7 +402,7 @@ def _port_bindings(port: Port) -> tuple[CellBinding, CellBinding]:
 
 
 def resolve_cell_binding(port: Port, level: str) -> CellBinding:
-    """Resolve the validated reference or alternate binding for *port* at *level*."""
+    """Resolve the validated reference or reference-derived alternate binding for *port* at *level*."""
     reference, alternate = _port_bindings(port)
     if level == REFERENCE_LEVEL:
         return reference
@@ -667,9 +682,12 @@ def cell_execution_problems(
     The proof asserts that the base cell and each single-seam-swap cell ran the
     identical pipeline definition unchanged, produced an identical governance
     envelope, and that every closed port has a swap cell whose execution swaps
-    exactly that port's binding to its alternate while leaving the others on the
-    reference binding. Every recorded binding map, governance-envelope digest and
-    pipeline node outcome must match the definition and assignment it claims.
+    exactly that port's binding to its reference-derived alternate while leaving
+    the others on the reference binding. Every recorded binding map,
+    governance-envelope digest and pipeline node outcome must match the
+    definition and assignment it claims. This proof compares binding identity,
+    definition digest, envelope digest and node outcomes; it does not claim that
+    the alternate is an independently implemented adapter.
     """
     base_record, problems = _base_execution_problems(matrix, records, definition)
     record_by_id: dict[str, CellExecutionRecord] = {}

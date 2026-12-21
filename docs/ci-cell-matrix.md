@@ -20,10 +20,17 @@ The matrix contains:
   matches the base cell. Each cell selects validated reference or alternate
   contract-reference bindings from the versioned conformance kit, so the base
   cell uses the reference binding for every port and a swap cell uses the
-  alternate binding for exactly its one port. Each pipeline node is resolved
-  through its selected binding's capability probe and binding decision, and the
-  cell's governance envelope is derived from the selected bindings' manifests.
-  The cells use contract-reference bindings and do not invoke a live adapter;
+  alternate binding for exactly its one port. The alternate binding is a
+  reference-derived contract-reference fixture: its manifest clones the
+  reference manifest payload with a distinct adapter identity, digest and
+  conformance-kit proof reference, and its adapter carries a distinct
+  captured-wire fixture while reusing the reference capability set, governance
+  events, provenance table, fault battery and edge battery. Each pipeline node
+  is resolved through its selected binding's capability probe and binding
+  decision, and the cell's governance envelope is computed from the selected
+  bindings' governance envelopes. The cells use contract-reference fixtures and
+  do not invoke a live adapter; the proof does not claim an independently
+  implemented alternate adapter;
 - a generated pairwise covering array for the ports that share a run path,
   covering every interacting port pair without enumerating the full cross-product;
 - live parity checks for the runtime and gateway seams; low-risk ports use
@@ -38,10 +45,11 @@ digest or governance-envelope digest differs from the base cell, whose binding
 swap moves no binding or moves a non-swapped port, or whose cell is missing from
 the execution records.
 
-The base and single-seam-swap cell executions are proved against contract-reference
-bindings. The pairwise covering array cells, the live parity checks (the real
-second runtime and gateway bindings) and the negative-control execution cells
-remain separate deliveries; this page does not claim them.
+The base and single-seam-swap cell executions are proved against the reference
+and reference-derived alternate contract-reference fixtures. The pairwise
+covering array cells, the live parity checks (the real second runtime and
+gateway bindings) and the negative-control execution cells remain separate
+deliveries; this page does not claim them.
 
 ## Regenerate and check
 

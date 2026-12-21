@@ -1323,20 +1323,27 @@ binding-agnostic reference pipeline definition at
 only closed port capabilities, never a binding. The base cell and each
 single-seam-swap cell execute that same definition unchanged: the base cell
 selects the reference contract-reference binding for every port and a swap cell
-selects the independently constructed alternate contract-reference binding for
-exactly its one port, with every other port on its reference binding. The
-alternate binding is validated by the versioned conformance kit before use, and
-each node is resolved through its selected binding's capability probe and binding
-decision; the contract-reference bindings do not invoke a live adapter. The
-generated block in `docs/ci-cell-matrix.md` records both cells with their binding
+selects the reference-derived alternate contract-reference binding for exactly
+its one port, with every other port on its reference binding. The alternate
+binding is derived from the reference contract-reference fixture: its manifest
+clones the reference manifest payload with a distinct adapter identity, digest
+and conformance-kit proof reference, its adapter carries a distinct
+captured-wire fixture, and it reuses the reference capability set, governance
+events, provenance table, fault battery and edge battery. The alternate binding
+is validated by the versioned conformance kit before use, and each node is
+resolved through its selected binding's capability probe and binding decision;
+the contract-reference bindings do not invoke a live adapter. The generated
+block in `docs/ci-cell-matrix.md` records both cells with their binding
 assignment, the unchanged pipeline definition digest, the governance-envelope
-digest derived from the selected bindings' manifests and whether the definition
-matches the base cell. The execution proof rejects a swap cell whose pipeline
-definition or governance-envelope digest does not match the base cell or its
-assigned bindings, whose binding swap moves no binding or a non-swapped port,
-whose pipeline node outcomes do not match the executed definition and bindings,
-or whose cell is missing. The pairwise, live parity and negative-control cell
-executions remain separate deliveries.
+digest computed from the selected bindings' governance envelopes and whether the
+definition matches the base cell. The execution proof rejects a swap cell whose
+pipeline definition or governance-envelope digest does not match the base cell
+or its assigned bindings, whose binding swap moves no binding or a non-swapped
+port, whose pipeline node outcomes do not match the executed definition and
+bindings, or whose cell is missing. The proof covers a reference-derived
+alternate contract-reference fixture and does not claim an independently
+implemented alternate adapter. The pairwise, live parity and negative-control
+cell executions remain separate deliveries.
 
 ### Boundary exceptions
 
