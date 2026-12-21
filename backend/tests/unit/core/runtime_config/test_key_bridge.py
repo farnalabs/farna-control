@@ -107,6 +107,57 @@ class TestOverrideIntOr:
         assert override_int_or("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", 2) == 2
 
 
+class TestPublicUrlIsConfigured:
+    """Direct coverage for the shared "is FARNA_CONTROL_PUBLIC_URL a real origin" test."""
+
+    def _settings(self, public_url: str) -> Any:
+        from farna.settings import Settings
+
+        return Settings(
+            database_url="postgresql+asyncpg://localhost/test",
+            secret_key="a" * 32,
+            fernet_key="a" * 32,
+            public_url=public_url,
+        )
+
+    def test_true_for_real_public_origin(self) -> None:
+        assert key_bridge.public_url_is_configured(self._settings("https://control.example.com")) is True
+
+    def test_false_for_default_placeholder(self) -> None:
+        assert key_bridge.public_url_is_configured(self._settings("http://localhost:8000")) is False
+
+    def test_false_for_empty_public_url(self) -> None:
+        assert key_bridge.public_url_is_configured(self._settings("")) is False
+
+    def test_whitespace_only_is_treated_as_configured(self) -> None:
+        """The check is a raw non-empty test; it does not strip whitespace."""
+        assert key_bridge.public_url_is_configured(self._settings("   ")) is True
+
+    def test_runtime_override_to_real_origin_wins_over_placeholder(self) -> None:
+        from farna.core.runtime_config.store import get_runtime_config_store
+
+        settings = self._settings("http://localhost:8000")
+        store = get_runtime_config_store()
+        store.set_override("FARNA_CONTROL_PUBLIC_URL", "https://hot.example.com")
+        assert key_bridge.public_url_is_configured(settings) is True
+        store.clear_override("FARNA_CONTROL_PUBLIC_URL")
+        assert key_bridge.public_url_is_configured(settings) is False
+
+    def test_runtime_override_to_placeholder_disables_real_origin(self) -> None:
+        from farna.core.runtime_config.store import get_runtime_config_store
+
+        settings = self._settings("https://control.example.com")
+        get_runtime_config_store().set_override("FARNA_CONTROL_PUBLIC_URL", "http://localhost:8000")
+        assert key_bridge.public_url_is_configured(settings) is False
+
+    def test_empty_runtime_override_disables_configured_origin(self) -> None:
+        from farna.core.runtime_config.store import get_runtime_config_store
+
+        settings = self._settings("https://control.example.com")
+        get_runtime_config_store().set_override("FARNA_CONTROL_PUBLIC_URL", "")
+        assert key_bridge.public_url_is_configured(settings) is False
+
+
 class TestApplyLogLevel:
     def test_apply_sets_root_level_from_override(self) -> None:
         from farna.core.runtime_config.store import get_runtime_config_store
