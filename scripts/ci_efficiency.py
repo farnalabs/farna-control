@@ -529,14 +529,29 @@ _KNOWN_INTENTIONAL_REPEATS: dict[tuple[str, str], str] = {
     (TRAIN_WORKFLOW, "script:release-freeze-check.py"): "the merge job re-checks the release freeze so a freeze that starts mid-train still blocks the merge",
     (
         TRAIN_WORKFLOW,
+        "script:release_coordination.py",
+    ): "the shared durable release-coordination lock service is invoked once per distinct critical section: startup reconciliation in admit, the freeze-gate abandoned-freeze guidance, and the merge job's lock/promote-gate/complete steps - the jobs run on separate runners, so each authorised operation must call the service",
+    (
+        TRAIN_WORKFLOW,
         "script:batch_state.py",
     ): "the eligibility gate fetches the durable batch manifest; the admit job reconciles then reserves before validation; the build records the composed batch head and validation start; the merge job records the landing commit or a confirmed abort - each job runs on a separate runner, so the single-writer state client is invoked once per stage of the one locked train",
     (
         TRAIN_WORKFLOW,
+        "script:batch_reconcile.py",
+    ): "the eligibility gate reconciles any landed batch whose delivery bookkeeping was interrupted before deciding the train's eligibility; the merge job reconciles the batch it just landed in the same locked run - each runs on a separate runner, so the idempotent delivery reconciler is invoked once per stage",
+    (
+        TRAIN_WORKFLOW,
+        "script:merge_cost_ledger.py",
+    ): "the rolling single-writer cost ledger is invoked once per distinct critical section across jobs: admitting reconciles stale reservations, the build job reserves worst-case validation spend before validation, and the merge job reserves before repair/diagnostic dispatch then settles the run's reservations from GitHub records - each job runs on a separate runner, so the ledger client must be called once per stage",
+    (
+        TRAIN_WORKFLOW,
         "script:train_evidence.py",
     ): "the build job only names train_evidence.py as a fingerprint --asset for the composed-tree provenance; the merge job invokes it to record the targeted preflight outcome (preflight-record) and the durable known-failing failure record (failure-record)",
-    (VALIDATE_WORKFLOW, "frontend-build"): "the frontend job builds for coverage; the bdd job builds the app the live BDD suite serves",
-    (VALIDATE_WORKFLOW, "frontend-unit-tests"): "the frontend job runs vitest with coverage (--coverage, maxWorkers=2); the frontend-unit-parity job re-runs the exact merge-queue invocation without coverage to guard parity between PR and train runs",
+    (VALIDATE_WORKFLOW, "frontend-build"): "the frontend-checks job builds the production bundle; the bdd job builds the app the live BDD suite serves",
+    (
+        VALIDATE_WORKFLOW,
+        "frontend-unit-tests",
+    ): "the frontend job runs vitest with coverage in two deterministic file shards (--coverage, maxWorkers=2, per-shard thresholds disabled); frontend-coverage-merge runs vitest --merge-reports --coverage to merge the shard coverage maps and enforce the configured thresholds; frontend-unit-parity re-runs the exact merge-queue invocation without coverage to guard parity between PR and train runs",
     (VALIDATE_WORKFLOW, "script:train_evidence.py"): "each validation job emits its own per-job sanitized evidence artifact (distinct --shard and --out) for merge-train triage; the jobs run on independent runners, so one collector per shard is required",
     (VALIDATE_WORKFLOW, "script:train_shards.py"): "the train-shard-plan job builds one sanitized timing snapshot artifact and the unit/integration shard jobs invoke the helper to select their exact-once partition from that shared snapshot, so the repeat is required",
 }
@@ -754,7 +769,7 @@ def _classify_check(check: str, by_workflow: dict[str, list[str]]) -> dict[str, 
     elif within_workflows:
         classification = "intentional-parity"
         scope = "within-workflow-guard"
-        rationale = "; ".join(known_read[i] for i in range(len(within_workflows)) if known_read[i])
+        rationale = "; ".join(reason for reason in known_read if reason)
     elif len(by_workflow) > 1:
         # Multiple-workflow occurrences are NOT assumed intentional: only an
         # explicit rationale makes a repeat deliberate.
@@ -1632,8 +1647,10 @@ def _error_reasons(fetch_stats: _FetchStats, pr_ci: dict[str, int], train: dict[
 
 
 def _sample_counts(sample: dict[str, Any]) -> dict[str, Any]:
-    sample_ci = sample.get("ci") if isinstance(sample.get("ci"), dict) else {}
-    sample_train = sample.get("train") if isinstance(sample.get("train"), dict) else {}
+    sample_ci_raw = sample.get("ci")
+    sample_train_raw = sample.get("train")
+    sample_ci: dict[str, Any] = sample_ci_raw if isinstance(sample_ci_raw, dict) else {}
+    sample_train: dict[str, Any] = sample_train_raw if isinstance(sample_train_raw, dict) else {}
     return {
         "ci_runs_truncated": int(sample_ci.get("runs_truncated", 0) or 0),
         "train_runs_truncated": int(sample_train.get("runs_truncated", 0) or 0),

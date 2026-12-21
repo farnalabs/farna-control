@@ -177,6 +177,18 @@ data:
             return 302 https://raw.githubusercontent.com/farnalabs/farna-control/bundle-v$arg_version/scripts/install.sh;
         }
 
+        # FAR-3337: hashed Vite assets. A frontend roll keeps the previous
+        # build's hashed chunks in the new image for one release window (see
+        # frontend/Dockerfile.prod), so a tab loaded before a roll can still
+        # fetch its old chunk names. A missing hashed asset must return 404,
+        # never the SPA index.html — a 200 HTML answer to a JS import is opaque,
+        # while a 404 triggers the client's one-shot chunk recovery reload.
+        location ^~ /assets/ {
+            try_files $uri =404;
+            expires 1y;
+            add_header Cache-Control "public, immutable";
+        }
+
         # SPA fallback — never cache HTML (it changes on every deploy)
         location / {
             try_files $uri $uri/ /index.html;
