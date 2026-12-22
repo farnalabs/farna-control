@@ -25,7 +25,7 @@ The same drift check runs in CI through the backend architecture suite in `backe
 - A proof cell records its kind, stack and status. A passed proof cell must record evidence; a not-run or failed proof cell must state why no passing proof is recorded and must not record evidence.
 - A component boundary must be one of the reference stack boundaries: control plane, worker, PostgreSQL, queue, runner service, per-run job container, enforcement sidecar and the bundled Farna Router gateway. A present component must record a literal version, a version source or a digest. A recorded digest must be `sha256:` followed by 64 lowercase hexadecimal characters. A component without a recorded digest is shown as not pinned.
 - The CI cell matrix declaration must name its single base end-to-end cell with an id, a name, a packaging shape and a stack tuple id that resolves to a declared stack tuple in the manifest.
-- A Beta proof binding must name a port from the closed port set, an adapter and a contract version. The manifest must name the Beta proof tracker and source-host bindings; a duplicate port binding or an unknown port fails validation.
+- A Beta proof binding must name a port from the closed port set, an adapter and a contract version. The manifest must name the Beta proof tracker, source-host and rules-projection bindings; a duplicate port binding or an unknown port fails validation.
 - A capability delta must record its port, adapter, capability, requirement (`required` or `optional`), reason and effect. An entry missing any field fails validation.
 - An adapter capability manifest must record its port, adapter and contract version. A supported entry must record a proof reference; a pending entry must state why it is pending.
 
