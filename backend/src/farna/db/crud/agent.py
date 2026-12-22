@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any, TypedDict, Unpack
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.agent_version import (
@@ -60,6 +60,19 @@ class CreateAgentOptions(TypedDict, total=False):
     parameter_schema_id: uuid.UUID | None
 
 
+_SLUG_ALLOCATION_ATTEMPTS = 5
+
+
+def _is_agent_slug_conflict(exc: IntegrityError) -> bool:
+    """Whether an IntegrityError is the live agent slug uniqueness conflict."""
+    orig = getattr(exc, "orig", None)
+    diag = getattr(orig, "diag", None)
+    if getattr(diag, "constraint_name", None) == "uq_agents_org_slug_live":
+        return True
+    message = str(exc)
+    return "uq_agents_org_slug_live" in message or "agents.organisation_id, agents.slug" in message
+
+
 async def create_agent(
     session: AsyncSession,
     *,
@@ -93,35 +106,49 @@ async def create_agent(
     if unknown_options:
         raise TypeError(f"unexpected create_agent options: {sorted(unknown_options)}")
 
+    def _build_agent(candidate_slug: str) -> Agent:
+        return Agent(
+            organisation_id=org_id,
+            name=name,
+            slug=candidate_slug,
+            account_id=account_id,
+            is_executable=is_executable,
+            input_schema_id=input_schema_id,
+            input_schema_version=input_schema_version,
+            output_schema_id=output_schema_id,
+            output_schema_version=output_schema_version,
+            prompt_template=prompt_template,
+            model_backend_id=model_backend_id,
+            description=description,
+            connector_type_refs=connector_type_refs or [],
+            checks=checks,
+            retry_policy=retry_policy or {},
+            token_budget=token_budget,
+            max_input_length=max_input_length,
+            library_id=library_id,
+            prompt_always_visible=prompt_always_visible,
+            template_id=coerce_uuid(template_id),
+            agent_commands=agent_commands,
+            required_environment_capabilities=required_environment_capabilities or [],
+            schema_profile=schema_profile,
+            parameter_schema_id=parameter_schema_id,
+        )
+
     slug = await generate_unique_agent_slug(session, org_id=org_id, name=name)
-    agent = Agent(
-        organisation_id=org_id,
-        name=name,
-        slug=slug,
-        account_id=account_id,
-        is_executable=is_executable,
-        input_schema_id=input_schema_id,
-        input_schema_version=input_schema_version,
-        output_schema_id=output_schema_id,
-        output_schema_version=output_schema_version,
-        prompt_template=prompt_template,
-        model_backend_id=model_backend_id,
-        description=description,
-        connector_type_refs=connector_type_refs or [],
-        checks=checks,
-        retry_policy=retry_policy or {},
-        token_budget=token_budget,
-        max_input_length=max_input_length,
-        library_id=library_id,
-        prompt_always_visible=prompt_always_visible,
-        template_id=coerce_uuid(template_id),
-        agent_commands=agent_commands,
-        required_environment_capabilities=required_environment_capabilities or [],
-        schema_profile=schema_profile,
-        parameter_schema_id=parameter_schema_id,
-    )
-    session.add(agent)
-    await session.flush()
+    attempt = 0
+    while True:
+        candidate = _build_agent(slug)
+        try:
+            async with session.begin_nested():
+                session.add(candidate)
+                await session.flush()
+            agent = candidate
+            break
+        except IntegrityError as exc:
+            if not _is_agent_slug_conflict(exc) or attempt >= _SLUG_ALLOCATION_ATTEMPTS - 1:
+                raise
+            attempt += 1
+            slug = await generate_unique_agent_slug(session, org_id=org_id, name=name)
     await create_initial_published_version(session, agent, source="authored")
     return agent
 
@@ -204,7 +231,11 @@ async def update_agent(
     agent_id: uuid.UUID,
     updates: dict[str, Any],
 ) -> Agent | None:
-    agent = await get_agent(session, agent_id)
+    from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+
+    await set_mutation_row_lock_timeout(session)
+    result = await session.execute(select(Agent).where(Agent.id == agent_id, Agent.deleted_at.is_(None)).with_for_update().execution_options(populate_existing=True))
+    agent = result.scalar_one_or_none()
     if agent is None:
         return None
     previous = {field: getattr(agent, field) for field in FROZEN_CONTENT_FIELDS}

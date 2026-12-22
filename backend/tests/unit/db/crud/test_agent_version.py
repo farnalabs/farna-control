@@ -26,6 +26,7 @@ from farna.db.crud.agent_version import (
     generate_unique_agent_slug,
     purge_agent_versions,
     purge_org_agent_data,
+    purge_org_snippet_data,
     sha256_hex,
     slugify_agent_name,
 )
@@ -305,7 +306,7 @@ async def test_purge_agent_versions_targets_selected_agents_and_toggles_setting(
     session.execute = AsyncMock(return_value=MagicMock(rowcount=2))
     deleted = await purge_agent_versions(session, org_id=_ORG_ID, agent_ids=[_AGENT_ID])
     assert deleted == 2
-    assert session.execute.await_count == 5
+    assert session.execute.await_count == 6
     first_call = session.execute.await_args_list[0]
     last_call = session.execute.await_args_list[-1]
     assert first_call.args[1] == {"value": "on"}
@@ -317,17 +318,26 @@ async def test_purge_org_agent_data_purges_whole_org_and_deletes_agents() -> Non
     session.execute = AsyncMock(return_value=MagicMock(rowcount=4))
     deleted = await purge_org_agent_data(session, org_id=_ORG_ID)
     assert deleted == 4
-    assert session.execute.await_count == 6
+    assert session.execute.await_count == 7
     assert session.execute.await_args_list[-2].args[1] == {"value": "off"}
     assert session.execute.await_args_list[-1].args[0].is_delete
 
 
-async def test_purge_agent_versions_resets_setting_after_failure() -> None:
+async def test_purge_agent_versions_failure_does_not_reset_aborted_transaction() -> None:
     session = AsyncMock()
     session.execute = AsyncMock(side_effect=[MagicMock(), RuntimeError("purge failed"), MagicMock()])
     with pytest.raises(RuntimeError, match="purge failed"):
         await purge_agent_versions(session, org_id=_ORG_ID, agent_ids=[_AGENT_ID])
-    assert session.execute.await_count == 3
+    assert session.execute.await_count == 2
+
+
+async def test_purge_org_snippet_data_toggles_purge_and_deletes_in_order() -> None:
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=MagicMock(rowcount=3))
+    deleted = await purge_org_snippet_data(session, org_id=_ORG_ID)
+    assert deleted == 3
+    assert session.execute.await_count == 8
+    assert session.execute.await_args_list[0].args[1] == {"value": "on"}
     assert session.execute.await_args_list[-1].args[1] == {"value": "off"}
 
 

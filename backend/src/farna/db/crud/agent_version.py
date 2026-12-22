@@ -306,7 +306,7 @@ async def append_published_version(
 
     with session.no_autoflush:
         await set_mutation_row_lock_timeout(session)
-    locked = await session.execute(select(Agent).where(Agent.id == agent.id, Agent.organisation_id == agent.organisation_id).with_for_update())
+    locked = await session.execute(select(Agent).where(Agent.id == agent.id, Agent.organisation_id == agent.organisation_id).with_for_update().execution_options(populate_existing=True))
     current_agent = locked.scalar_one_or_none()
     if current_agent is None:
         raise ValueError(f"Agent {agent.id} not found for organisation {agent.organisation_id}")
@@ -335,19 +335,27 @@ async def purge_agent_versions(
     the DELETE. The transaction-local purge setting is always reset.
     """
     await session.execute(_PURGE_SETTING_SQL, {"value": "on"})
-    try:
-        agent_filters: list[Any] = [Agent.organisation_id == org_id]
-        version_filters: list[Any] = [AgentVersion.organisation_id == org_id]
-        if agent_ids is not None:
-            ids = list(agent_ids)
-            agent_filters.append(Agent.id.in_(ids))
-            version_filters.append(AgentVersion.agent_id.in_(ids))
-        await session.execute(update(Agent).where(*agent_filters).values(current_version_id=None))
-        await session.execute(update(AgentVersion).where(*version_filters).values(parent_version_id=None))
-        result = await session.execute(delete(AgentVersion).where(*version_filters))
-        return int(getattr(result, "rowcount", 0) or 0)
-    finally:
-        await session.execute(_PURGE_SETTING_SQL, {"value": "off"})
+    agent_filters: list[Any] = [Agent.organisation_id == org_id]
+    version_filters: list[Any] = [AgentVersion.organisation_id == org_id]
+    if agent_ids is not None:
+        ids = list(agent_ids)
+        agent_filters.append(Agent.id.in_(ids))
+        version_filters.append(AgentVersion.agent_id.in_(ids))
+    target_ids = select(AgentVersion.id).where(*version_filters)
+    await session.execute(update(Agent).where(*agent_filters).values(current_version_id=None))
+    await session.execute(
+        update(AgentVersion)
+        .where(
+            AgentVersion.organisation_id == org_id,
+            AgentVersion.parent_version_id.in_(target_ids),
+        )
+        .values(parent_version_id=None)
+    )
+    await session.execute(update(AgentVersion).where(*version_filters).values(parent_version_id=None))
+    result = await session.execute(delete(AgentVersion).where(*version_filters))
+    deleted = int(getattr(result, "rowcount", 0) or 0)
+    await session.execute(_PURGE_SETTING_SQL, {"value": "off"})
+    return deleted
 
 
 async def purge_org_agent_data(session: AsyncSession, *, org_id: uuid.UUID) -> int:
@@ -355,3 +363,19 @@ async def purge_org_agent_data(session: AsyncSession, *, org_id: uuid.UUID) -> i
     deleted_versions = await purge_agent_versions(session, org_id=org_id)
     await session.execute(delete(Agent).where(Agent.organisation_id == org_id))
     return deleted_versions
+
+
+async def purge_org_snippet_data(session: AsyncSession, *, org_id: uuid.UUID) -> int:
+    """Purge the org's snippets and immutable snippet versions before org delete."""
+    from farna.db.models.snippet import Snippet, SnippetFolder, SnippetTag, SnippetVersion, Tag
+
+    await session.execute(_PURGE_SETTING_SQL, {"value": "on"})
+    versions_result = await session.execute(delete(SnippetVersion).where(SnippetVersion.organisation_id == org_id))
+    await session.execute(delete(SnippetTag).where(SnippetTag.organisation_id == org_id))
+    await session.execute(delete(Snippet).where(Snippet.organisation_id == org_id))
+    await session.execute(update(SnippetFolder).where(SnippetFolder.organisation_id == org_id, SnippetFolder.parent_id.is_not(None)).values(parent_id=None))
+    await session.execute(delete(SnippetFolder).where(SnippetFolder.organisation_id == org_id))
+    await session.execute(delete(Tag).where(Tag.organisation_id == org_id))
+    deleted = int(getattr(versions_result, "rowcount", 0) or 0)
+    await session.execute(_PURGE_SETTING_SQL, {"value": "off"})
+    return deleted

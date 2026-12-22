@@ -40,3 +40,5 @@ def test_trigger_sql_is_purge_aware_and_preserves_immutability() -> None:
     assert "write-once once the parent version" in module._CHILD_WRITE_ONCE_V2_FUNCTION_SQL
     assert "DISABLE TRIGGER" in module._DISABLE_OLD_TRIGGER_SQL
     assert "agent_versions_immutable_purge_aware" in module._CREATE_IMMUTABLE_V2_TRIGGER_SQL
+    assert "app.agent_versions_purge" in module._SNIPPET_VERSIONS_IMMUTABLE_V2_FUNCTION_SQL
+    assert "snippet_versions_immutable_purge_aware" in module._CREATE_SNIPPET_V2_TRIGGER_SQL

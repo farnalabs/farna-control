@@ -1,7 +1,7 @@
 """FAR-3516 - purge-aware agent-version immutability triggers.
 
 ``0389_farna_agent_schema`` made published ``agent_versions`` immutable and
-write-once at the database level. That is the right default for authored
+write-once at the database level, and made ``snippet_versions`` immutable. That is the right default for authored
 history, but it also makes an organisation hard-delete (and a collection
 uninstall) impossible once any published version exists: the self-referencing
 RESTRICT FKs plus the immutable DELETE refusal block the FK cascade.
@@ -108,9 +108,26 @@ END;
 $$;
 """
 
+_SNIPPET_VERSIONS_IMMUTABLE_V2_FUNCTION_SQL = """
+CREATE FUNCTION public.snippet_versions_immutable_v2() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF current_setting('app.agent_versions_purge', true) = 'on' THEN
+        IF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+        END IF;
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'snippet_versions are immutable once created: % is not permitted', TG_OP;
+END;
+$$;
+"""
+
 _DISABLE_OLD_TRIGGER_SQL = "ALTER TABLE public.__TABLE__ DISABLE TRIGGER __TRIGGER__"
 _ENABLE_OLD_TRIGGER_SQL = "ALTER TABLE public.__TABLE__ ENABLE TRIGGER __TRIGGER__"
 _CREATE_IMMUTABLE_V2_TRIGGER_SQL = "CREATE TRIGGER agent_versions_immutable_purge_aware BEFORE UPDATE OR DELETE ON public.agent_versions FOR EACH ROW EXECUTE FUNCTION public.agent_versions_immutable_v2()"
+_CREATE_SNIPPET_V2_TRIGGER_SQL = "CREATE TRIGGER snippet_versions_immutable_purge_aware BEFORE UPDATE OR DELETE ON public.snippet_versions FOR EACH ROW EXECUTE FUNCTION public.snippet_versions_immutable_v2()"
+_DROP_SNIPPET_V2_TRIGGER_SQL = "DROP TRIGGER IF EXISTS snippet_versions_immutable_purge_aware ON public.snippet_versions"
 _CREATE_CHILD_V2_TRIGGER_SQL = "CREATE TRIGGER __TRIGGER__ BEFORE INSERT OR UPDATE OR DELETE ON public.__TABLE__ FOR EACH ROW EXECUTE FUNCTION public.agent_version_child_write_once_v2()"
 _DROP_IMMUTABLE_V2_TRIGGER_SQL = "DROP TRIGGER IF EXISTS agent_versions_immutable_purge_aware ON public.agent_versions"
 _DROP_CHILD_V2_TRIGGER_SQL = "DROP TRIGGER IF EXISTS __TRIGGER__ ON public.__TABLE__"
@@ -138,6 +155,12 @@ def upgrade() -> None:
         op.execute(_DISABLE_OLD_TRIGGER_SQL.replace("__TABLE__", table).replace("__TRIGGER__", _child_old_trigger(table)))
         # migration-gate: additive-sql
         op.execute(_CREATE_CHILD_V2_TRIGGER_SQL.replace("__TABLE__", table).replace("__TRIGGER__", _child_new_trigger(table)))
+    # migration-gate: additive-sql
+    op.execute(_SNIPPET_VERSIONS_IMMUTABLE_V2_FUNCTION_SQL)
+    # migration-gate: additive-sql
+    op.execute(_DISABLE_OLD_TRIGGER_SQL.replace("__TABLE__", "snippet_versions").replace("__TRIGGER__", "snippet_versions_immutable"))
+    # migration-gate: additive-sql
+    op.execute(_CREATE_SNIPPET_V2_TRIGGER_SQL)
 
 
 def downgrade() -> None:
@@ -148,3 +171,6 @@ def downgrade() -> None:
         op.execute(_DROP_CHILD_V2_TRIGGER_SQL.replace("__TABLE__", table).replace("__TRIGGER__", _child_new_trigger(table)))
         op.execute(_ENABLE_OLD_TRIGGER_SQL.replace("__TABLE__", table).replace("__TRIGGER__", _child_old_trigger(table)))
     op.execute("DROP FUNCTION IF EXISTS public.agent_version_child_write_once_v2()")
+    op.execute(_DROP_SNIPPET_V2_TRIGGER_SQL)
+    op.execute(_ENABLE_OLD_TRIGGER_SQL.replace("__TABLE__", "snippet_versions").replace("__TRIGGER__", "snippet_versions_immutable"))
+    op.execute("DROP FUNCTION IF EXISTS public.snippet_versions_immutable_v2()")

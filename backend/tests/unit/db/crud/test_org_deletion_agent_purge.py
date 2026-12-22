@@ -24,12 +24,14 @@ async def test_confirm_org_deletion_sets_context_and_purges_agent_data() -> None
         patch("farna.db.crud.org_deletion.batch_delete_old_terminal_runs", AsyncMock(return_value=0)),
         patch("farna.db.crud.policy_gate_decision.purge_org_decision_records", AsyncMock()) as purge_decisions,
         patch("farna.db.crud.agent_version.purge_org_agent_data", AsyncMock(return_value=3)) as purge_agent_data,
+        patch("farna.db.crud.agent_version.purge_org_snippet_data", AsyncMock(return_value=2)) as purge_snippet_data,
         patch("farna.db.rls.set_rls_org", AsyncMock()) as set_org,
     ):
         result = await org_deletion.confirm_org_deletion(session, org_id, token="ignored", immediate=True)
     set_org.assert_awaited_once_with(session, org_id)
     purge_decisions.assert_awaited_once_with(session, org_id)
     purge_agent_data.assert_awaited_once_with(session, org_id=org_id)
+    purge_snippet_data.assert_awaited_once_with(session, org_id=org_id)
     session.delete.assert_awaited_once_with(org)
     session.flush.assert_awaited_once()
     assert result["deleted_organisation_id"] == str(org_id)

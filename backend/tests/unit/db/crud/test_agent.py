@@ -161,19 +161,24 @@ class TestListAgents:
 class TestUpdateDeleteAgent:
     async def test_update_agent_applies_updates(self, mock_session: AsyncMock) -> None:
         agent = _make_agent(name="planner")
+        mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=agent))
         with (
-            patch("farna.db.crud.agent.get_agent", AsyncMock(return_value=agent)),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", AsyncMock()) as lock_bound,
             patch("farna.db.crud.agent.apply_updates") as apply_updates,
         ):
             from farna.db.crud.agent import update_agent
 
             result = await update_agent(mock_session, _AGENT_ID, {"name": "renamed"})
+        lock_bound.assert_awaited_once_with(mock_session)
         apply_updates.assert_called_once_with(agent, {"name": "renamed"})
         mock_session.flush.assert_awaited_once()
         assert result is agent
+        statement = mock_session.execute.await_args_list[0].args[0]
+        assert statement.get_execution_options().get("populate_existing") is True
 
     async def test_update_agent_returns_none_when_missing(self, mock_session: AsyncMock) -> None:
-        with patch("farna.db.crud.agent.get_agent", AsyncMock(return_value=None)):
+        mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=None))
+        with patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", AsyncMock()):
             from farna.db.crud.agent import update_agent
 
             result = await update_agent(mock_session, _AGENT_ID, {"name": "renamed"})
@@ -181,8 +186,9 @@ class TestUpdateDeleteAgent:
 
     async def test_update_agent_content_change_appends_version(self, mock_session: AsyncMock) -> None:
         agent = _make_agent(name="planner", prompt_template="old")
+        mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=agent))
         with (
-            patch("farna.db.crud.agent.get_agent", AsyncMock(return_value=agent)),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", AsyncMock()),
             patch("farna.db.crud.agent.append_published_version", AsyncMock()) as append,
         ):
             from farna.db.crud.agent import update_agent

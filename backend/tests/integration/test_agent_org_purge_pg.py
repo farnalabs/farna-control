@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -11,9 +12,11 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+import farna.db.crud.agent as agent_crud
 from farna.core.agent_command_sync import sync_agent_row_commands
 from farna.core.library_service.upgrade import _reconcile_agent_entity
 from farna.db.crud.agent import create_agent, delete_agent, get_agent, update_agent
+from farna.db.crud.agent_version import purge_agent_versions
 from farna.db.crud.model_backend import create_model_backend, delete_model_backend
 from farna.db.crud.org_deletion import confirm_org_deletion
 from farna.db.crud.organisation import delete_organisation
@@ -255,3 +258,220 @@ async def test_purge_aware_triggers_enforce_immutability_and_allow_child_purge(d
     assert files == 0
     async with db_engine.begin() as conn:
         await conn.execute(text("DELETE FROM organisations WHERE id = :oid"), {"oid": str(org_id)})
+
+
+async def test_delete_organisation_purges_snippet_versions_folders_and_snippets(db_engine: AsyncEngine) -> None:
+    org_id, _account_id = await _create_org_and_account(db_engine, "snippet-purge")
+    folder_id = uuid.uuid4()
+    child_folder_id = uuid.uuid4()
+    snippet_id = uuid.uuid4()
+    version_id = uuid.uuid4()
+    tag_id = uuid.uuid4()
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Root', NULL)"),
+            {"id": str(folder_id), "oid": str(org_id)},
+        )
+        await conn.execute(
+            text("INSERT INTO snippet_folders (id, organisation_id, name, parent_id) VALUES (:id, :oid, 'Child', :pid)"),
+            {"id": str(child_folder_id), "oid": str(org_id), "pid": str(folder_id)},
+        )
+        await conn.execute(
+            text("INSERT INTO snippets (id, organisation_id, name, slug, kind, folder_id) VALUES (:id, :oid, 'Role', 'role', 'role', :fid)"),
+            {"id": str(snippet_id), "oid": str(org_id), "fid": str(folder_id)},
+        )
+        await conn.execute(
+            text("INSERT INTO snippet_versions (id, organisation_id, snippet_id, version_no, body, body_sha256) VALUES (:id, :oid, :sid, 1, 'body', :sha)"),
+            {"id": str(version_id), "oid": str(org_id), "sid": str(snippet_id), "sha": "d" * 64},
+        )
+        await conn.execute(
+            text("INSERT INTO tags (id, organisation_id, name) VALUES (:id, :oid, 'tag')"),
+            {"id": str(tag_id), "oid": str(org_id)},
+        )
+        await conn.execute(
+            text("INSERT INTO snippet_tags (id, organisation_id, snippet_id, tag_id) VALUES (:id, :oid, :sid, :tid)"),
+            {"id": str(uuid.uuid4()), "oid": str(org_id), "sid": str(snippet_id), "tid": str(tag_id)},
+        )
+
+    with pytest.raises(DBAPIError):
+        async with db_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM snippet_versions WHERE id = :id"), {"id": str(version_id)})
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        assert await delete_organisation(session, org_id) is True
+    async with db_engine.connect() as conn:
+        counts = {
+            "snippets": (await conn.execute(text("SELECT count(*) FROM snippets WHERE organisation_id = :oid"), {"oid": str(org_id)})).scalar_one(),
+            "snippet_versions": (await conn.execute(text("SELECT count(*) FROM snippet_versions WHERE organisation_id = :oid"), {"oid": str(org_id)})).scalar_one(),
+            "snippet_folders": (await conn.execute(text("SELECT count(*) FROM snippet_folders WHERE organisation_id = :oid"), {"oid": str(org_id)})).scalar_one(),
+            "tags": (await conn.execute(text("SELECT count(*) FROM tags WHERE organisation_id = :oid"), {"oid": str(org_id)})).scalar_one(),
+            "snippet_tags": (await conn.execute(text("SELECT count(*) FROM snippet_tags WHERE organisation_id = :oid"), {"oid": str(org_id)})).scalar_one(),
+        }
+    assert counts == {"snippets": 0, "snippet_versions": 0, "snippet_folders": 0, "tags": 0, "snippet_tags": 0}
+
+
+async def test_purge_agent_versions_resets_setting_and_clears_parent_across_agents(db_engine: AsyncEngine) -> None:
+    org_id, account_id = await _create_org_and_account(db_engine, "cross-parent")
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        agent_a = await create_agent(session, org_id=org_id, name="Parent Agent", account_id=account_id, prompt_template="parent")
+        agent_b = await create_agent(session, org_id=org_id, name="Child Agent", account_id=account_id, prompt_template="child")
+    async with db_engine.begin() as conn:
+        parent_version = (await conn.execute(text("SELECT current_version_id FROM agents WHERE id = :id"), {"id": str(agent_a.id)})).scalar_one()
+        child_version = (await conn.execute(text("SELECT current_version_id FROM agents WHERE id = :id"), {"id": str(agent_b.id)})).scalar_one()
+        await conn.execute(text("SELECT set_config('app.agent_versions_purge', 'on', true)"))
+        await conn.execute(
+            text("UPDATE agent_versions SET parent_version_id = :pid WHERE id = :cid"),
+            {"pid": str(parent_version), "cid": str(child_version)},
+        )
+        await conn.execute(text("SELECT set_config('app.agent_versions_purge', 'off', true)"))
+
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        deleted = await purge_agent_versions(session, org_id=org_id, agent_ids=[agent_a.id])
+        assert deleted == 1
+        setting = (await session.execute(text("SELECT current_setting('app.agent_versions_purge', true)"))).scalar_one()
+        assert setting == "off"
+
+    async with db_engine.connect() as conn:
+        parent_versions = (await conn.execute(text("SELECT count(*) FROM agent_versions WHERE agent_id = :id"), {"id": str(agent_a.id)})).scalar_one()
+        child_parent = (await conn.execute(text("SELECT parent_version_id FROM agent_versions WHERE id = :id"), {"id": str(child_version)})).scalar_one()
+        setting_after = (await conn.execute(text("SELECT current_setting('app.agent_versions_purge', true)"))).scalar_one()
+    assert parent_versions == 0
+    assert child_parent is None
+    assert setting_after in (None, "")
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        await delete_organisation(session, org_id)
+
+
+async def test_transaction_abort_does_not_mask_original_error_and_clears_purge_setting(db_engine: AsyncEngine) -> None:
+    async with db_engine.connect() as conn:
+        transaction = await conn.begin()
+        await conn.execute(text("SELECT set_config('app.agent_versions_purge', 'on', true)"))
+        with pytest.raises(DBAPIError):
+            await conn.execute(text("SELECT 1 / 0"))
+        await transaction.rollback()
+    async with db_engine.connect() as conn:
+        value = (await conn.execute(text("SELECT current_setting('app.agent_versions_purge', true)"))).scalar_one()
+    assert value in (None, "")
+
+
+async def test_update_agent_locks_and_populates_latest_row_before_version_append(db_engine: AsyncEngine) -> None:
+    org_id, account_id = await _create_org_and_account(db_engine, "update-merge")
+    agent_id = await _seed_versioned_agent(db_engine, org_id, account_id)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    stale_session = factory()
+    try:
+        await stale_session.execute(text("SELECT 1"))
+        await set_rls_org(stale_session, org_id)
+        await set_rls_execution_context(stale_session)
+        cached = await get_agent(stale_session, agent_id)
+        assert cached is not None
+        assert cached.prompt_template == "purge prompt v2"
+
+        async with factory() as other, other.begin():
+            await set_rls_org(other, org_id)
+            await set_rls_execution_context(other)
+            await update_agent(other, agent_id, {"prompt_template": "concurrent prompt"})
+
+        updated = await update_agent(stale_session, agent_id, {"token_budget": 777})
+        await stale_session.commit()
+        assert updated is not None
+        assert updated.prompt_template == "concurrent prompt"
+        assert updated.token_budget == 777
+    finally:
+        await stale_session.close()
+
+    async with db_engine.connect() as conn:
+        version = (
+            await conn.execute(
+                text("SELECT prompt_template, token_budget FROM agent_versions WHERE id = (SELECT current_version_id FROM agents WHERE id = :id)"),
+                {"id": str(agent_id)},
+            )
+        ).one()
+    assert version.prompt_template == "concurrent prompt"
+    assert version.token_budget == 777
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        await delete_organisation(session, org_id)
+
+
+async def test_concurrent_update_agent_calls_serialize_version_allocation(db_engine: AsyncEngine) -> None:
+    org_id, account_id = await _create_org_and_account(db_engine, "concurrent-update")
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        agent = await create_agent(session, org_id=org_id, name="Concurrent Update", account_id=account_id, prompt_template="base")
+        agent_id = agent.id
+
+    async def _update(field: str, value: object) -> None:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            await set_rls_execution_context(session)
+            await update_agent(session, agent_id, {field: value})
+
+    await asyncio.gather(_update("prompt_template", "prompt-a"), _update("token_budget", 111))
+
+    async with db_engine.connect() as conn:
+        agent_row = (await conn.execute(text("SELECT prompt_template, token_budget, current_version_id FROM agents WHERE id = :id"), {"id": str(agent_id)})).one()
+        versions = (await conn.execute(text("SELECT version_no, prompt_template, token_budget, id FROM agent_versions WHERE agent_id = :id ORDER BY version_no"), {"id": str(agent_id)})).all()
+    assert agent_row.prompt_template == "prompt-a"
+    assert agent_row.token_budget == 111
+    assert [row.version_no for row in versions] == [1, 2, 3]
+    current = next(row for row in versions if row.id == agent_row.current_version_id)
+    assert current.prompt_template == "prompt-a"
+    assert current.token_budget == 111
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        await delete_organisation(session, org_id)
+
+
+async def test_concurrent_create_agent_slug_collisions_get_suffixes(db_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+    org_id, account_id = await _create_org_and_account(db_engine, "concurrent-slug")
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    real_slug = agent_crud.generate_unique_agent_slug
+    barrier = asyncio.Barrier(2)
+    gate_lock = asyncio.Lock()
+    first_calls = 0
+
+    async def synchronized_slug(session: AsyncSession, *, org_id: uuid.UUID, name: str) -> str:
+        nonlocal first_calls
+        async with gate_lock:
+            first_calls += 1
+            call_number = first_calls
+        if call_number <= 2:
+            await barrier.wait()
+            return "race-name"
+        return await real_slug(session, org_id=org_id, name=name)
+
+    monkeypatch.setattr(agent_crud, "generate_unique_agent_slug", synchronized_slug)
+
+    async def _create() -> str:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            await set_rls_execution_context(session)
+            agent = await agent_crud.create_agent(session, org_id=org_id, name="Race Name", account_id=account_id, prompt_template="prompt")
+            return str(agent.slug)
+
+    slugs = await asyncio.gather(_create(), _create())
+    assert sorted(slugs) == ["race-name", "race-name-2"]
+    async with db_engine.connect() as conn:
+        agent_count = (await conn.execute(text("SELECT count(*) FROM agents WHERE organisation_id = :oid"), {"oid": str(org_id)})).scalar_one()
+        version_count = (await conn.execute(text("SELECT count(*) FROM agent_versions WHERE organisation_id = :oid"), {"oid": str(org_id)})).scalar_one()
+    assert agent_count == 2
+    assert version_count == 2
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        await delete_organisation(session, org_id)
