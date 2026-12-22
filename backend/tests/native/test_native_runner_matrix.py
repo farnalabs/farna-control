@@ -25,8 +25,8 @@ What it proves, all from real runtime evidence:
   four complete, each runs once in its own workspace, both profiles' workspaces
   are used, and no dispatch marker leaks (after terminal or after the shipped
   reconciliation sweep);
-* **Matrix A (cap absent)**: with no org cap the gate does not hold the four
-  runs (sampled markers reach 4) and the local provider's process-wide
+* **Matrix A (cap absent)**: with no org cap the gate does not hold the five
+  runs (sampled markers reach 5) and the local provider's process-wide
   semaphore bounds real executions at ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``
   (default 2); every run is claimed exactly once (product records);
 * **Matrix B (Docker)**: a sandbox_agent node runs through the seeded Bundled
@@ -478,7 +478,7 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
     profile_id = await api.create_local_profile(f"native-matrix-local-nocap-{suffix}")
     node_id = str(uuid.uuid4())
     pipeline_id = await _create_bound_pipeline(api, name=f"native-matrix-pipe-nocap-{suffix}", profile_id=profile_id, node_id=node_id)
-    tokens = [f"mat-nocap-{index}-{uuid.uuid4().hex[:10]}" for index in range(4)]
+    tokens = [f"mat-nocap-{index}-{uuid.uuid4().hex[:10]}" for index in range(5)]
     plan = [(pipeline_id, token) for token in tokens]
 
     observer = MxcProcessObserver(matrix_config.bundled_executor)
@@ -512,21 +512,22 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
     )
 
     incomplete = {str(run_id): status for run_id, status in statuses.items() if status != "complete"}
-    assert len(statuses) == 4, f"expected 4 runs, saw {len(statuses)}\n{diagnostics}"
+    assert len(statuses) == 5, f"expected 5 runs, saw {len(statuses)}\n{diagnostics}"
     assert not incomplete, f"runs did not all complete: {incomplete}\n{diagnostics}"
 
     # No org cap: every run's dispatch marker is live at once - the gate is OFF.
-    # (Sampled population; all four holding markers at once is the observation.)
-    assert observation.peak == 4, f"with no org cap the live dispatch-marker population should reach 4, saw {observation.peak}\n{diagnostics}"
+    # Five runs exceed the absent-key default of 4, so a flag-on default cap
+    # would park one; peak 5 proves the gate is genuinely absent here.
+    assert observation.peak == 5, f"with no org cap the live dispatch-marker population should reach 5, saw {observation.peak}\n{diagnostics}"
 
     # The local provider's process-wide semaphore bounds REAL executions at the
-    # documented default (2) even though four runs hold dispatch markers.
+    # documented default (2) even though five runs hold dispatch markers.
     assert observer.samples > 0, "the MXC process observer never sampled"
     assert observer.peak_concurrent <= expected_local_concurrency, f"real MXC executions peaked at {observer.peak_concurrent}, above the documented default {expected_local_concurrency} (semaphore did not bound)"
     assert observer.peak_concurrent == expected_local_concurrency, f"real MXC executions only reached {observer.peak_concurrent} of the default {expected_local_concurrency}\n{diagnostics}"
     assert observer.executor_paths_seen == {str(matrix_config.bundled_executor.resolve())}, f"unexpected executor paths observed: {sorted(observer.executor_paths_seen)}"
-    assert len(observer.executions) == 4, f"expected 4 real MXC executions, observed {len(observer.executions)}"
-    assert len(workspaces) == 4, f"expected 4 distinct MXC workspaces, observed {len(workspaces)}"
+    assert len(observer.executions) == 5, f"expected 5 real MXC executions, observed {len(observer.executions)}"
+    assert len(workspaces) == 5, f"expected 5 distinct MXC workspaces, observed {len(workspaces)}"
     assert not [row for row in resets if row.error_code == "capacity.org"], f"an uncapped org recorded a capacity denial: {resets}"
     # Deterministic, from product records: no run was re-claimed (claim_count
     # stays 1 for every run), so no run was ever parked and re-dispatched.

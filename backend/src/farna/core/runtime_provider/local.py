@@ -141,7 +141,7 @@ def resolve_max_local_concurrency() -> int:
         return resolved
     try:
         settings_value: object = get_settings().max_local_concurrency
-    except Exception as exc:
+    except (RuntimeError, ValueError) as exc:
         _log.warning("Could not read max_local_concurrency from settings (%s); falling back to 2", exc)
         return 2
     resolved = _positive_concurrency("settings", settings_value)

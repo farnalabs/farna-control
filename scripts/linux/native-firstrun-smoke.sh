@@ -34,7 +34,7 @@
 # Cleanup always stops a started stack, bounds every wait, and removes the
 # generated workdir (it holds config.env secrets and the admin database).
 #
-# Requirements: bash, python3, openssl (>= 3.0), curl, tar, gzip, sha256sum.
+# Requirements: bash, python3, openssl (>= 3.0), curl, tar, gzip, sha256sum, timeout.
 # Environment knobs:
 #   SMOKE_WORKDIR          work dir (default: a fresh mktemp -d); a supplied
 #                          path must not already exist. The fresh HOME, install
@@ -111,7 +111,9 @@ cleanup() {
   if [[ "${SMOKE_KEEP_RUNNING:-0}" == "1" ]]; then
     printf '[smoke] SMOKE_KEEP_RUNNING=1: leaving the stack (if started) and workdir %s in place (debugging only)\n' "${WORKDIR}" >&2
   else
-    ns_cleanup_workdir "${WORKDIR}"
+    if ! ns_cleanup_workdir "${WORKDIR}"; then
+      [ "${rc}" -eq 0 ] && rc=1
+    fi
   fi
   exit "${rc}"
 }

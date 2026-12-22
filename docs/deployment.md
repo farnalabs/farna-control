@@ -472,7 +472,8 @@ rather than containers.
     invocation;
   - with the org cap absent (key removed; the default flag
     `RUNNER_CAPACITY_GATE_ENABLED=false`) the org gate is OFF - the sampled live
-    dispatch-marker population reached 4 with no capacity denial or park, and
+    dispatch-marker population reached 5 (above the absent-key default of 4,
+    proving no default gate enforced), with no capacity denial or park, and
     every run's `claim_count` stayed 1 (no re-claim) - while the local provider's
     semaphore bounded observed executions at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`
     (default 2; sampled `/proc` peak 2);

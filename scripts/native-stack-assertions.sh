@@ -41,16 +41,18 @@
 #      nil-UUID orphan org
 #   e. an authenticated GET /api/v1/pipelines answers 200
 #
-# Requires bash (3.2+ is fine), python3, curl, openssl. Exit 0 = all passed.
+# Requires bash (3.2+ is fine), python3, curl, openssl, timeout. Exit 0 = all passed.
 
 set -euo pipefail
 
 # ===========================================================================
 # Shared native-install driver (sourced by the Linux smokes; FAR-3494)
 # ===========================================================================
+# Sourcing sets shell options and the NS_* defaults and defines these helpers.
 # Callers set NS_LOG_TAG (and optionally NS_DIAG_TAIL_LINES) before using
-# these. Every wait/command here is bounded; the shared stop waits for every
-# PID the stack reported and terminates only those still alive.
+# them. Long-running commands run through ns_with_timeout (which fails closed
+# when timeout is unavailable); the shared stop waits for every PID the stack
+# reported and terminates only those still alive.
 
 NS_LOG_TAG="${NS_LOG_TAG:-native}"
 NS_DIAG_TAIL_LINES="${NS_DIAG_TAIL_LINES:-60}"
@@ -103,7 +105,7 @@ ns_scrub_install_env() {
 ns_dump_diagnostics() {
   if [[ -n "${CLI:-}" && -x "${CLI:-/nonexistent}" ]]; then
     printf '[%s] ---- diagnostics: farna-control status ----\n' "${NS_LOG_TAG}" >&2
-    "${CLI}" status 2>&1 | sed "s/^/[${NS_LOG_TAG}]   /" >&2 || true
+    ns_with_timeout 30 "${CLI}" status 2>&1 | sed "s/^/[${NS_LOG_TAG}]   /" >&2 || true
   fi
   if [[ -n "${DATA_DIR:-}" && -d "${DATA_DIR}" ]]; then
     local f
@@ -114,7 +116,7 @@ ns_dump_diagnostics() {
   fi
   if command -v docker >/dev/null 2>&1; then
     printf '[%s] ---- docker containers labelled %s ----\n' "${NS_LOG_TAG}" "${NS_RUN_LABEL_KEY}" >&2
-    docker ps -a --filter "label=${NS_RUN_LABEL_KEY}" 2>&1 | sed "s/^/[${NS_LOG_TAG}]   /" >&2 || true
+    ns_with_timeout 30 docker ps -a --filter "label=${NS_RUN_LABEL_KEY}" 2>&1 | sed "s/^/[${NS_LOG_TAG}]   /" >&2 || true
   fi
 }
 
@@ -191,7 +193,7 @@ ns_cleanup_workdir() {
   fi
   if ! ( cd / && rm -rf -- "${resolved}" ); then
     printf '[%s] WARNING: failed to remove workdir %s\n' "${NS_LOG_TAG}" "${resolved}" >&2
-    return 0
+    return 1
   fi
   NS_CLEANUP_TOKEN=""
   NS_CLEANUP_PATH=""
@@ -203,12 +205,12 @@ ns_remove_labelled_containers() {
   # a failure). Returns non-zero when any remain. Safe when docker is absent.
   command -v docker >/dev/null 2>&1 || return 0
   local ids=""
-  ids="$(docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}" 2>/dev/null || true)"
+  ids="$(ns_with_timeout 30 docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}" 2>/dev/null || true)"
   if [[ -n "${ids}" ]]; then
     # docker container ids are whitespace-separated hex ids
     # shellcheck disable=SC2086
-    docker rm -f ${ids} >/dev/null 2>&1 || true
-    ids="$(docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}" 2>/dev/null || true)"
+    ns_with_timeout 60 docker rm -f ${ids} >/dev/null 2>&1 || true
+    ids="$(ns_with_timeout 30 docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}" 2>/dev/null || true)"
   fi
   [[ -z "${ids}" ]]
 }
@@ -341,7 +343,7 @@ native_stack_assertions_main() {
   fail() {
     printf '[assert] FAIL: %s\n' "$*" >&2
     printf '[assert] ---- diagnostics: status ----\n' >&2
-    "${CLI}" status ${DATA_DIR_ARGS[@]+"${DATA_DIR_ARGS[@]}"} 2>&1 | sed 's/^/[assert]   /' >&2 || true
+    ns_with_timeout 30 "${CLI}" status ${DATA_DIR_ARGS[@]+"${DATA_DIR_ARGS[@]}"} 2>&1 | sed 's/^/[assert]   /' >&2 || true
     exit 1
   }
 
@@ -359,7 +361,7 @@ native_stack_assertions_main() {
   ready_deadline=$(( $(date +%s) + READY_TIMEOUT ))
   first_ready=""
   while (( $(date +%s) < ready_deadline )); do
-    boot_port="$("${CLI}" status ${DATA_DIR_ARGS[@]+"${DATA_DIR_ARGS[@]}"} --json 2>/dev/null \
+    boot_port="$(ns_with_timeout 30 "${CLI}" status ${DATA_DIR_ARGS[@]+"${DATA_DIR_ARGS[@]}"} --json 2>/dev/null \
       | python3 -c 'import json,sys; print((json.load(sys.stdin).get("components", {}).get("api") or {}).get("port") or "")' 2>/dev/null || true)"
     if [[ "${boot_port}" =~ ^[0-9]+$ ]] && \
       [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "http://127.0.0.1:${boot_port}/healthz/ready" 2>/dev/null || true)" == "200" ]]; then
@@ -374,7 +376,7 @@ native_stack_assertions_main() {
   # --- a. settle, then every component alive and not degraded -------------------
   log "a: settling ${SETTLE}s after first readiness before asserting component health"
   sleep "${SETTLE}"
-  "${CLI}" status ${DATA_DIR_ARGS[@]+"${DATA_DIR_ARGS[@]}"} --json > "${SCRATCH}/status.json" || fail "status --json exited non-zero"
+  ns_with_timeout 30 "${CLI}" status ${DATA_DIR_ARGS[@]+"${DATA_DIR_ARGS[@]}"} --json > "${SCRATCH}/status.json" || fail "status --json exited non-zero"
   python3 - "${SCRATCH}/status.json" <<'PY' || fail "component health assertion failed (see above)"
 import json
 import sys
@@ -453,7 +455,7 @@ PY
   log "c: users add (first admin)"
   admin_email="smoke-admin@example.com"
   admin_password="$(openssl rand -hex 24)Aa1-"
-  add_out="$("${CLI}" users add "${admin_email}" --admin --password "${admin_password}" ${DATA_DIR_ARGS[@]+"${DATA_DIR_ARGS[@]}"} 2>&1)" || \
+  add_out="$(ns_with_timeout 60 "${CLI}" users add "${admin_email}" --admin --password "${admin_password}" ${DATA_DIR_ARGS[@]+"${DATA_DIR_ARGS[@]}"} 2>&1)" || \
     fail "users add exited non-zero: ${add_out}"
   log "  ${add_out}"
   [[ "${add_out}" != *"${ORPHAN_ORG_NAME}"* ]] || fail "the first admin landed in the orphan org: ${add_out}"

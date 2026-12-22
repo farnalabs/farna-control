@@ -510,8 +510,10 @@ observations:
     to ~17 minutes). The test asserts the parked and re-claimed records and the
     completed end state; it does not observe the cron invocation.
 - **Org cap absent (key removed, flag off):** the org gate is OFF - the
-  sampled live dispatch-marker population reached 4, no capacity denial or park
-  was recorded, and no run recorded a `capacity.org` reset. Every run's
+  sampled live dispatch-marker population reached 5 (above the absent-key
+  default of 4, so a flag-on default cap would have parked one run), no
+  capacity denial or park was recorded, and no run recorded a `capacity.org`
+  reset. Every run's
   `claim_count` stayed 1 (product record: no run was re-claimed). Real execution
   was observed bounded by the local provider's semaphore at
   `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2; sampled `/proc` peak of 2).
