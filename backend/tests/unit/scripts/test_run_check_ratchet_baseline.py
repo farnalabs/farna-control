@@ -67,6 +67,25 @@ _READ_CREDENTIAL_NON_SCIM_SHARED_ADDED = "# Frozen (test):\n#   read routes tota
 _READ_CREDENTIAL_STALE_HEADER = _READ_CREDENTIAL_BASE_HEADER + ("jwt_only\tGET\t/api/v1/a\treason a\njwt_only\tGET\t/api/v1/extra\treason extra\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n")
 _READ_CREDENTIAL_BAD_ARITHMETIC = "# Frozen (test):\n#   read routes total: 9\n#   jwt_only: 1   shared_secret: 1   any_credential: 1   public/exempt: 0\njwt_only\tGET\t/api/v1/a\treason a\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
 
+# FAR-3184: the no-explicit-any bulk-suppression ratchet is a coupled pair - the
+# JS gate's ``const BASELINE = N`` and the committed per-file counts.
+ESLINT_SCRIPT = "frontend/scripts/check-eslint-suppressions.mjs"
+ESLINT_SUPPRESSIONS = "frontend/eslint-suppressions.json"
+ESLINT_SOURCE = "frontend/src/a.spec.ts"
+
+
+def _eslint_script(baseline: int) -> str:
+    return f"#!/usr/bin/env node\n\nconst BASELINE = {baseline}\n"
+
+
+def _eslint_suppressions(counts: dict[str, int]) -> str:
+    payload = {path: {"@typescript-eslint/no-explicit-any": {"count": count}} for path, count in counts.items()}
+    return json.dumps(payload, indent=2) + "\n"
+
+
+def _eslint_ratchet_texts(baseline: int, counts: dict[str, int]) -> dict[str, str]:
+    return {ESLINT_SCRIPT: _eslint_script(baseline), ESLINT_SUPPRESSIONS: _eslint_suppressions(counts)}
+
 
 def _ratchet(key: str) -> mod.Ratchet:
     return next(ratchet for ratchet in mod.RATCHETS if ratchet.key == key)
@@ -233,7 +252,10 @@ _MUTATION_EQUIVALENTS_LOOSENED = _mutation_equivalent_baseline(equivalents={"far
 _MUTATION_EQUIVALENTS_TIGHTENED = _mutation_equivalent_baseline(equivalents={})
 
 #: ``(key, base text, loosened text, tightened text)`` for every registry entry.
-_CASES: dict[str, tuple[str, str, str]] = {
+#: A coupled ratchet (one parsed from several files) supplies a ``{path: text}``
+#: mapping per side instead of one string.
+_RATCHET_CASE = str | dict[str, str]
+_CASES: dict[str, tuple[_RATCHET_CASE, _RATCHET_CASE, _RATCHET_CASE]] = {
     "brand-consistency": ("a.md\t2\n", "a.md\t3\n", "a.md\t1\n"),
     "audit-coverage": ("a.py:f\nb.py:g\n", "a.py:f\nb.py:g\nc.py:h\n", "a.py:f\n"),
     "duplicate-test-body": (
@@ -290,6 +312,11 @@ _CASES: dict[str, tuple[str, str, str]] = {
         '{"frontend/src/a.vue": {"lines": 1500}}\n',
         '{"frontend/src/a.vue": {"lines": 1300}}\n',
     ),
+    "eslint-suppression-baseline": (
+        _eslint_ratchet_texts(1, {"src/a.spec.ts": 1}),
+        _eslint_ratchet_texts(2, {"src/a.spec.ts": 2}),
+        _eslint_ratchet_texts(0, {}),
+    ),
     "read-credential-allowlist": (
         _READ_CREDENTIAL_BASE,
         _READ_CREDENTIAL_LOOSENED,
@@ -307,14 +334,22 @@ def test_every_registry_ratchet_has_a_direction_case():
     assert set(_CASES) == {ratchet.key for ratchet in mod.RATCHETS}
 
 
+def _parse_case(ratchet: mod.Ratchet, case: _RATCHET_CASE, source: str):
+    if isinstance(case, dict):
+        assert ratchet.parse_files is not None
+        return ratchet.parse_files(case, source=source)
+    assert ratchet.parse is not None
+    return ratchet.parse(case, source=source)
+
+
 @pytest.mark.parametrize("key", [ratchet.key for ratchet in mod.RATCHETS])
 def test_ratchet_loosening_fails_and_tightening_passes(key):
     base_text, loosened_text, tightened_text = _CASES[key]
     ratchet = _ratchet(key)
 
-    base = ratchet.parse(base_text, source="base")
-    loosened = ratchet.parse(loosened_text, source="loosened")
-    tightened = ratchet.parse(tightened_text, source="tightened")
+    base = _parse_case(ratchet, base_text, "base")
+    loosened = _parse_case(ratchet, loosened_text, "loosened")
+    tightened = _parse_case(ratchet, tightened_text, "tightened")
 
     assert ratchet.loosenings(base, loosened)
     assert not ratchet.loosenings(base, tightened)
@@ -809,6 +844,8 @@ _RATCHET_FIXTURES: dict[str, str] = {
     "sonar-project.properties": "sonar.coverage.exclusions=tests/**\n",
     "sonar-issue-baseline.json": '{"bug": 0, "vulnerability": 0, "code_smell": 0}\n',
     "frontend/complexity-budget.json": '{"frontend/src/a.vue": {"lines": 1400}}\n',
+    ESLINT_SCRIPT: _eslint_script(1),
+    ESLINT_SUPPRESSIONS: _eslint_suppressions({"src/a.spec.ts": 1}),
     READ_CREDENTIAL_ALLOWLIST: _READ_CREDENTIAL_BASE,
     f"{ARCH}/transport_policy_baseline.json": _TRANSPORT_BASE,
     f"{ARCH}/contract_roundtrip_baseline.json": _CONTRACT_ROUNDTRIP_BASE,
@@ -858,7 +895,7 @@ def _make_repo(tmp_path: Path, baseline_text: str | None = "a.py\t1\nb.py\t2\n")
     return repo
 
 
-def _make_all_ratchets_repo(tmp_path: Path, *, omit: str | None = None) -> Path:
+def _make_all_ratchets_repo(tmp_path: Path, *, omit: str | tuple[str, ...] | None = None) -> Path:
     """A throwaway repo carrying a minimal valid file for every ratchet."""
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -866,8 +903,9 @@ def _make_all_ratchets_repo(tmp_path: Path, *, omit: str | None = None) -> Path:
     _git(repo, "config", "user.email", "ratchet-test@example.com")
     _git(repo, "config", "user.name", "Ratchet Test")
     _git(repo, "config", "commit.gpgsign", "false")
+    omitted = {omit} if isinstance(omit, str) else set(omit or ())
     for relpath, text in _RATCHET_FIXTURES.items():
-        if relpath == omit:
+        if relpath in omitted:
             continue
         _write_file(repo, relpath, text)
     (repo / "base.txt").write_text("base\n", encoding="utf-8")
@@ -884,6 +922,11 @@ def _commit_all(repo: Path, message: str) -> str:
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", message)
     return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def _write_eslint_ratchet(repo: Path, *, baseline: int, counts: dict[str, int]) -> None:
+    _write_file(repo, ESLINT_SCRIPT, _eslint_script(baseline))
+    _write_file(repo, ESLINT_SUPPRESSIONS, _eslint_suppressions(counts))
 
 
 def _run_script(repo: Path, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -1484,7 +1527,7 @@ def test_end_to_end_malformed_working_tree_fails_closed_even_when_the_base_is_al
     reason="checked-in rename map is not present in this checkout",
 )
 def test_real_branch_guard_passes_against_origin_main():
-    """The real branch's Eval->Check renames pass the guard against origin/main."""
+    """The real branch's check rename sweep passes the guard against origin/main."""
     probe = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", "origin/main^{commit}"],  # noqa: S607
         cwd=REPO_ROOT,
@@ -1509,6 +1552,439 @@ def test_real_branch_guard_passes_against_origin_main():
 
     assert proc.returncode == 0, proc.stderr
     assert "none of the checked ratchets is loosened" in proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# ESLint no-explicit-any suppression baseline (FAR-3184)
+# ---------------------------------------------------------------------------
+def test_eslint_baseline_constant_ignores_comments_and_parses_the_value():
+    text = "// const BASELINE = 99\n/*\n * const BASELINE = 99\n */\nconst BASELINE = 7 // current\n"
+
+    assert mod._parse_eslint_baseline_constant(text, source="t") == 7
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("const OTHER = 1\n", "expected exactly one"),
+        ("const BASELINE = 1\nconst BASELINE = 2\n", "expected exactly one"),
+        ("const BASELINE = 9.5\n", "not a non-negative integer"),
+        ('const BASELINE = "905"\n', "not a non-negative integer"),
+    ],
+)
+def test_eslint_baseline_constant_rejects_missing_duplicate_or_non_integer(text, match):
+    with pytest.raises(mod.RatchetError, match=match):
+        mod._parse_eslint_baseline_constant(text, source="t")
+
+
+def test_eslint_suppression_counts_reads_files_and_treats_a_ruleless_entry_as_zero():
+    text = json.dumps(
+        {
+            "src/a.spec.ts": {"@typescript-eslint/no-explicit-any": {"count": 3}},
+            "src/empty.spec.ts": {},
+        }
+    )
+
+    assert mod._parse_eslint_suppression_counts(text, source="t") == {"src/a.spec.ts": 3, "src/empty.spec.ts": 0}
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("not json\n", "not valid JSON"),
+        ("[]\n", "expected a JSON object"),
+        ('{"": {}}\n', "non-empty file path"),
+        ('{"src/a.ts": []}\n', "must be an object keyed by rule"),
+        ('{"src/a.ts": {"no-unused-vars": {"count": 1}}}\n', "only"),
+        ('{"src/a.ts": {"@typescript-eslint/no-explicit-any": 3}}\n', "must be an object with a 'count'"),
+        ('{"src/a.ts": {"@typescript-eslint/no-explicit-any": {"count": "3"}}}\n', "non-negative integer"),
+        ('{"src/a.ts": {"@typescript-eslint/no-explicit-any": {"count": -1}}}\n', "non-negative integer"),
+        ('{"src/a.ts": {"@typescript-eslint/no-explicit-any": {"count": true}}}\n', "non-negative integer"),
+    ],
+    ids=[
+        "not-json",
+        "not-an-object",
+        "empty-file-key",
+        "rules-not-an-object",
+        "unexpected-rule",
+        "entry-not-an-object",
+        "count-not-an-int",
+        "negative-count",
+        "boolean-count",
+    ],
+)
+def test_eslint_suppression_counts_rejects_malformed_payloads(text, match):
+    with pytest.raises(mod.RatchetError, match=match):
+        mod._parse_eslint_suppression_counts(text, source="t")
+
+
+def test_parse_eslint_suppression_ratchet_requires_both_files():
+    with pytest.raises(mod.RatchetError, match="missing eslint suppression ratchet"):
+        mod._parse_eslint_suppression_ratchet({ESLINT_SCRIPT: _eslint_script(1)}, source="t")
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        ("src/a.ts", "frontend/src/a.ts"),
+        ("./src/a.ts", "frontend/src/a.ts"),
+        ("/src/a.ts", "frontend/src/a.ts"),
+        ("frontend/src/a.ts", "frontend/src/a.ts"),
+        ("src\\a.ts", "frontend/src/a.ts"),
+    ],
+)
+def test_frontend_repo_path_normalises_suppression_keys(key, expected):
+    assert mod._frontend_repo_path(key) == expected
+
+
+def test_ratchet_source_label_keeps_a_base_revision_suffix():
+    assert mod._ratchet_source_label("frontend/a@origin/main", "frontend/a") == "frontend/a@origin/main"
+    assert mod._ratchet_source_label("frontend/a", "frontend/a") == "frontend/a"
+
+
+def test_ratchet_without_a_parser_fails_closed():
+    ratchet = mod.Ratchet(
+        key="broken",
+        path="broken.txt",
+        description="test fixture with no parser",
+        parse=None,
+        loosenings=lambda base, current: [],
+    )
+
+    with pytest.raises(mod.RatchetError, match="no parser configured"):
+        mod._parse_ratchet_texts(ratchet, {"broken.txt": ""}, source="broken.txt")
+
+
+def test_attribution_git_failures_fail_closed(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+
+    with pytest.raises(mod.RatchetError, match="could not list changed files"):
+        mod._diff_name_only(repo, "does-not-exist-xyz", "HEAD")
+    with pytest.raises(mod.RatchetError, match="could not determine the merge base"):
+        mod._merge_base(repo, "does-not-exist-xyz", "HEAD")
+    with pytest.raises(mod.RatchetError, match="could not compare"):
+        mod._is_ancestor(repo, "does-not-exist-xyz", "HEAD")
+    with pytest.raises(mod.RatchetError, match="could not read the parents"):
+        mod._commit_parents(repo, "does-not-exist-xyz")
+
+
+def test_eslint_raised_baseline_without_file_growth_fails(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_file(repo, ESLINT_SCRIPT, _eslint_script(2))
+    _commit_all(repo, "raise BASELINE without growing a file's suppression count")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[eslint-suppression-baseline]" in proc.stderr
+    assert "no per-file suppression-count growth" in proc.stderr
+
+
+def test_eslint_raised_baseline_without_a_base_side_change_fails(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "re-snapshot with no base-side change to the file")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[eslint-suppression-baseline]" in proc.stderr
+    assert "frontend/src/a.spec.ts" in proc.stderr
+    assert "not changed on the base side" in proc.stderr
+
+
+def test_eslint_re_snapshot_attributable_to_a_base_side_change_passes_with_evidence(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    merge_base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "re-snapshot main's new any")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _commit_all(repo, "main gains an explicit any in a.spec.ts")
+    _git(repo, "checkout", "-q", "feature")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
+    assert "base-side change to frontend/src/a.spec.ts" in proc.stderr
+    assert f"merge base {merge_base[:12]}" in proc.stderr
+    assert "none of the checked ratchets is loosened" in proc.stderr
+
+
+def test_eslint_raised_baseline_in_a_file_the_pr_touches_fails(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "raise the baseline in a file this PR touches")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = another as any\n")
+    _commit_all(repo, "main also changes the same file")
+    _git(repo, "checkout", "-q", "feature")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[eslint-suppression-baseline]" in proc.stderr
+    assert "this change touches" in proc.stderr
+    assert "frontend/src/a.spec.ts" in proc.stderr
+
+
+def test_eslint_lowered_baseline_passes(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=0, counts={"src/a.spec.ts": 0})
+    _commit_all(repo, "lower the no-explicit-any baseline")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "none of the checked ratchets is loosened" in proc.stderr
+
+
+def test_eslint_raised_baseline_above_per_file_growth_fails_as_added_headroom(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=3, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "raise BASELINE beyond the attributable growth")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _commit_all(repo, "main gains an explicit any in a.spec.ts")
+    _git(repo, "checkout", "-q", "feature")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[eslint-suppression-baseline]" in proc.stderr
+    assert "headroom" in proc.stderr
+
+
+def test_eslint_re_snapshot_attributable_through_a_pull_request_merge_commit(tmp_path):
+    """A pull_request checkout is a merge commit: first parent base, second PR."""
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "re-snapshot main's new any")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _commit_all(repo, "main gains an explicit any in a.spec.ts")
+    _git(repo, "checkout", "-q", "-b", "merge-ref", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "GitHub pull_request merge commit", "feature")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
+
+
+def test_eslint_re_snapshot_attributable_when_the_pr_branch_merged_main(tmp_path):
+    """A branch that merged main itself has the parents reversed; ancestry decides."""
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "re-snapshot main's new any")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _commit_all(repo, "main gains an explicit any in a.spec.ts")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main into feature", "main")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
+
+
+def test_eslint_re_snapshot_attributable_when_the_pr_branch_merged_main_and_ci_uses_the_merge_ref(tmp_path):
+    """A branch that merged main, wrapped in GitHub's pull_request merge ref.
+
+    The merge ref's first parent is main and its second parent is the branch
+    tip, which is itself a merge of main. The merge base collapses onto the base
+    tip, so the fork point must be recovered past the branch-side merge.
+    """
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "re-snapshot main's new any")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _commit_all(repo, "main gains an explicit any in a.spec.ts")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main into feature", "main")
+    _git(repo, "checkout", "-q", "-b", "merge-ref", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "GitHub pull_request merge ref", "feature")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
+
+
+def test_eslint_re_snapshot_attributable_when_main_advances_after_the_pr_branch_merged_main(tmp_path):
+    """Main advancing past a branch-side merge must not flip the merge parents."""
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "re-snapshot main's new any")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _commit_all(repo, "main gains an explicit any in a.spec.ts")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main into feature", "main")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, "main.txt", "another main change\n")
+    _commit_all(repo, "main advances after the branch merged it")
+    _git(repo, "checkout", "-q", "feature")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
+
+
+def test_eslint_rise_introduced_in_a_branch_side_merge_commit_is_raised(tmp_path):
+    """A branch-side merge commit's own edits belong to the PR side."""
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_file(repo, "feature.txt", "feature work\n")
+    _commit_all(repo, "unrelated feature work")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "main gains an any and re-snapshots")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-ff", "--no-commit", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\nconst other = another as any\n")
+    _write_eslint_ratchet(repo, baseline=3, counts={"src/a.spec.ts": 3})
+    _commit_all(repo, "merge main and add another suppression")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[eslint-suppression-baseline]" in proc.stderr
+    assert "RAISED src/a.spec.ts" in proc.stderr
+    assert "this change touches" in proc.stderr
+
+
+def test_eslint_re_snapshot_attributable_when_main_advances_after_the_pull_request_merge_ref(tmp_path):
+    """Main advancing past the merge ref's first parent must not flip the parents."""
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "re-snapshot main's new any")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, ESLINT_SOURCE, "const value = something as any\n")
+    _commit_all(repo, "main gains an explicit any in a.spec.ts")
+    _git(repo, "checkout", "-q", "-b", "merge-ref", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "GitHub pull_request merge ref", "feature")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, "main.txt", "another main change\n")
+    _commit_all(repo, "main advances after the merge ref")
+    _git(repo, "checkout", "-q", "merge-ref")
+
+    proc = _run_script(repo, "--base", "main")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "ATTRIBUTED src/a.spec.ts: suppression count 1 -> 2" in proc.stderr
+
+
+def test_branch_fork_point_walks_past_a_merge_of_the_base(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    fork_point = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "-b", "feature")
+    _write_file(repo, "feature.txt", "feature\n")
+    _commit_all(repo, "feature work")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, "main.txt", "main\n")
+    _commit_all(repo, "main moves on")
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main into feature", "main")
+    feature_tip = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    assert mod._branch_fork_point(repo, feature_tip, "main") == fork_point
+
+
+def test_first_branch_parent_falls_back_to_the_first_parent_when_all_are_base_side(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    root = _git(repo, "rev-list", "--max-parents=0", "HEAD").stdout.strip()
+    head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+    assert mod._first_branch_parent(repo, (root, head), "main") == root
+
+
+def test_branch_fork_point_fails_closed_at_a_root_commit_without_an_ancestor(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    root = _git(repo, "rev-list", "--max-parents=0", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "--orphan", "unrelated")
+    _git(repo, "commit", "-q", "-m", "unrelated root")
+
+    with pytest.raises(mod.RatchetError, match="root commit"):
+        mod._branch_fork_point(repo, root, "HEAD")
+
+
+def test_merge_parent_sides_falls_back_to_github_parent_order_when_the_base_is_unrelated(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "checkout", "-q", "-b", "side-a")
+    _write_file(repo, "side-a.txt", "a\n")
+    _commit_all(repo, "side a")
+    side_a = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "checkout", "-q", "-b", "side-b")
+    _write_file(repo, "side-b.txt", "b\n")
+    _commit_all(repo, "side b")
+    side_b = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "side-a")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge side-b", "side-b")
+    _git(repo, "checkout", "-q", "main")
+    _write_file(repo, "later.txt", "later\n")
+    _commit_all(repo, "advance main on an unrelated line")
+    _git(repo, "checkout", "-q", "side-a")
+
+    assert mod._merge_parent_sides(repo, "main") == (side_b, side_a)
+
+
+def test_eslint_base_missing_companion_file_is_skipped_with_a_warning(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _git(repo, "rm", "-q", ESLINT_SUPPRESSIONS)
+    base_sha = _commit_all(repo, "base revision missing the suppressions snapshot")
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "add the suppressions snapshot back")
+
+    proc = _run_script(repo, "--base", base_sha)
+
+    assert proc.returncode == 0, proc.stderr
+    assert "WARNING" in proc.stderr
+    assert "[eslint-suppression-baseline]" in proc.stderr
+    assert "SKIPPED" in proc.stderr
+
+
+def test_eslint_ratchet_introduced_here_passes_with_notice(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path, omit=(ESLINT_SCRIPT, ESLINT_SUPPRESSIONS))
+    _write_eslint_ratchet(repo, baseline=2, counts={"src/a.spec.ts": 2})
+    _commit_all(repo, "introduce the eslint suppression ratchet")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "introduces the ratchet" in proc.stderr
+    assert "[eslint-suppression-baseline]" in proc.stderr
+
+
+def test_eslint_malformed_working_tree_fails_closed(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, ESLINT_SUPPRESSIONS, "not json\n")
+    _commit_all(repo, "break the suppressions snapshot")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "FAILED CLOSED" in proc.stderr
+    assert "[eslint-suppression-baseline]" in proc.stderr
+    assert "not valid JSON" in proc.stderr
 
 
 # ---------------------------------------------------------------------------

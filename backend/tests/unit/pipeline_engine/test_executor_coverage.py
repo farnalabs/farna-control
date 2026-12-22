@@ -1575,10 +1575,13 @@ def test_can_fenced_requeue_grants_exactly_one_retry_for_no_output():
 
 def test_can_fenced_requeue_cap_does_not_read_the_provider_code():
     """The cap is keyed on the failure's OWN class code, never on the
-    provider-classified ``error_code`` slot — a no-output death carries no
-    provider classification, so keying it there would have been a no-op."""
-    assert _can_fenced_requeue(1, 5, False, False, True, True, error_code=None) is True
-    assert _can_fenced_requeue(2, 5, False, False, True, True, error_code=None) is True
+    provider-classified ``error_code`` slot: a capped code in the provider slot
+    with no class code never triggers the cap, and the class slot binds at the
+    boundary with the provider slot empty."""
+    assert _can_fenced_requeue(1, 5, False, False, True, True, error_code="sandbox.no_output_json") is True
+    assert _can_fenced_requeue(2, 5, False, False, True, True, error_code="sandbox.no_output_json") is True
+    assert _can_fenced_requeue(1, 5, False, False, True, True, failure_class_code="sandbox.no_output_json") is True
+    assert _can_fenced_requeue(2, 5, False, False, True, True, failure_class_code="sandbox.no_output_json") is False
 
 
 def test_can_fenced_requeue_uncapped_class_still_reaches_its_budget():
@@ -2409,7 +2412,23 @@ def test_sandbox_capacity_exceeded_error():
     org_id = uuid.uuid4()
     exc = SandboxCapacityExceededError(org_id)
     assert exc.org_id == org_id
-    assert str(org_id) in str(exc)
+    assert str(exc) == f"Sandbox concurrency limit reached for org {org_id}; gate left undecided. Retry when capacity frees up."
+    assert exc.node_id is None
+
+
+def test_sandbox_capacity_exceeded_error_string_message_shape():
+    """The dispatch seam constructs the same class from the runner refusal message."""
+    from farna.core.pipeline_engine.sandbox_errors import SandboxNodeFailedError
+
+    message = "Runner dispatch denied: org at capacity"
+    exc = SandboxCapacityExceededError(message)
+    assert str(exc) == message
+    assert exc.org_id is None
+    assert exc.node_id is None
+    assert isinstance(exc, SandboxNodeFailedError)
+
+    with_node = SandboxCapacityExceededError(message, node_id="node-7")
+    assert with_node.node_id == "node-7"
 
 
 # ---------------------------------------------------------------------------

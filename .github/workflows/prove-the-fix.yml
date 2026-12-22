@@ -22,18 +22,40 @@
 #     every typo in a description.
 #   * It is stdlib-only Python reading the PR body and a git diff, so it needs
 #     no checkout of dependencies and no uv sync: it runs in seconds.
+#
+# A PR created with the repository GITHUB_TOKEN does not emit a `pull_request`
+# event, so this workflow never starts on its own for it. An external
+# orchestrator can dispatch it explicitly against the PR branch
+# (`workflow_dispatch` below, `pr_number` + the exact `head_sha`). The run's
+# head commit is the PR branch head, so the `Prove the fix marker` check run
+# produced here binds the exact head being validated. The dispatched PR body
+# carries its own `Proves:` lines, so this workflow runs the same real checker
+# as any PR.
 on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'PR number to check (explicit dispatch)'
+        required: true
+        type: string
+      head_sha:
+        description: 'Expected PR head SHA (must match the checked-out commit)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
+  pull-requests: read
 
 # A newer event for the same PR supersedes an in-flight check (a second body
-# edit must not queue behind the first run).
+# edit must not queue behind the first run). An explicit dispatch and a
+# pull_request event for one PR share the group.
 concurrency:
-  group: prove-the-fix-${{ github.event.pull_request.number }}
+  group: prove-the-fix-${{ github.event.pull_request.number || github.event.inputs.pr_number }}
   cancel-in-progress: true
 
 jobs:
@@ -49,19 +71,65 @@ jobs:
           # `git diff base...head` - so pin the head ref and fetch full history.
           # (The default pull_request checkout is the merge ref, which does not
           # exist for a conflicted PR and would fail the check for the wrong
-          # reason.)
-          ref: ${{ github.event.pull_request.head.sha }}
+          # reason.) On an explicit `workflow_dispatch` the input head SHA is the
+          # expected PR head and the run's ref is the PR branch; fall back to the
+          # dispatched ref's SHA when no explicit head is supplied.
+          ref: ${{ github.event.pull_request.head.sha || github.event.inputs.head_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Resolve the PR body and diff base/head
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER_INPUT: ${{ github.event.inputs.pr_number }}
+          HEAD_SHA_INPUT: ${{ github.event.inputs.head_sha }}
+          EVENT_PR_BODY: ${{ github.event.pull_request.body }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            printf '%s' "$EVENT_PR_BODY" > /tmp/pr-body.md
+            BASE_SHA="$EVENT_BASE_SHA"
+            HEAD_SHA="$EVENT_HEAD_SHA"
+          else
+            # Explicit dispatch: resolve the PR through the API and require the
+            # checked-out commit to be that PR's exact head (the workflow run's
+            # head commit, which the check run attaches to).
+            PR_NUMBER="$PR_NUMBER_INPUT"
+            gh api "repos/${REPO}/pulls/${PR_NUMBER}" > /tmp/pull.json
+            jq -r '(.body // "")' /tmp/pull.json > /tmp/pr-body.md
+            BASE_SHA=$(jq -r '.base.sha // empty' /tmp/pull.json)
+            HEAD_SHA=$(jq -r '.head.sha // empty' /tmp/pull.json)
+            STATE=$(jq -r '.state // empty' /tmp/pull.json)
+            if [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ] || [ "$STATE" != "open" ]; then
+              echo "::error::PR #${PR_NUMBER} is not an open pull request with readable base/head SHAs (state=${STATE:-unknown})."
+              exit 1
+            fi
+            if [ -n "$HEAD_SHA_INPUT" ] && [ "$HEAD_SHA_INPUT" != "$HEAD_SHA" ]; then
+              echo "::error::Dispatched head_sha ${HEAD_SHA_INPUT} does not match PR #${PR_NUMBER} current head ${HEAD_SHA}."
+              exit 1
+            fi
+            CHECKOUT_HEAD=$(git rev-parse HEAD)
+            if [ "$CHECKOUT_HEAD" != "$HEAD_SHA" ]; then
+              echo "::error::Checked-out commit ${CHECKOUT_HEAD} is not PR #${PR_NUMBER} head ${HEAD_SHA} - dispatch this workflow on the PR branch at its head."
+              exit 1
+            fi
+          fi
+          {
+            echo "base_sha=${BASE_SHA}"
+            echo "head_sha=${HEAD_SHA}"
+          } >> "$GITHUB_OUTPUT"
       - name: "Check the Proves: marker"
         shell: bash
         env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
         run: |
           set -euo pipefail
-          printf '%s' "$PR_BODY" > /tmp/pr-body.md
           git diff --name-only "$BASE_SHA...$HEAD_SHA" > /tmp/changed-files.txt
           python3 scripts/run_check_prove_the_fix.py \
             --pr-body /tmp/pr-body.md --changed-files /tmp/changed-files.txt

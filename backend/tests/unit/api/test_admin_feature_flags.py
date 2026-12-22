@@ -125,13 +125,20 @@ def _sign_license_payload(payload: dict[str, Any], private_key: str = _TEST_PRIV
     return f"{payload_b64}.{sig_b64}"
 
 
-def _valid_license_key(tier: str = "team") -> str:
+def _valid_license_key(
+    tier: str = "team",
+    *,
+    org_id: str = "test-org",
+    starts_at: str | None = None,
+) -> str:
     payload: dict[str, Any] = {
         "tier": tier,
         "features": ["sso", "team_rbac", "audit_viewer"],
         "expires_at": (datetime.now(UTC) + timedelta(days=365)).isoformat(),
-        "org_id": "test-org",
+        "org_id": org_id,
     }
+    if starts_at is not None:
+        payload["starts_at"] = starts_at
     return _sign_license_payload(payload)
 
 
@@ -404,9 +411,12 @@ class TestListFeatureFlags:
         assert body["flags"]
         for flag in body["flags"]:
             assert "name" in flag
+            assert "display_name" in flag
             assert "description" in flag
             assert "tier" in flag
             assert "currently_active" in flag
+            assert flag["category"] in {"optional", "core", "not_configurable"}
+            assert "non_configurable_reason" in flag
 
     def test_returns_would_activate(self, client: TestClient) -> None:
         with patch(
@@ -416,6 +426,11 @@ class TestListFeatureFlags:
             resp = client.get("/api/v1/admin/feature-flags")
         body = resp.json()
         assert "would_activate" in body
+        assert body["would_activate"]
+        for flag in body["would_activate"]:
+            assert "display_name" in flag
+            assert flag["category"] in {"optional", "core", "not_configurable"}
+            assert "non_configurable_reason" in flag
 
     def test_community_tier_has_team_flags_in_would_activate(self, client: TestClient) -> None:
         with patch(
@@ -595,6 +610,9 @@ class TestGetFeatureFlag:
         body = resp.json()
         assert body["name"] == "sso"
         assert body["tier"] == "team"
+        assert body["display_name"] == "Single sign-on (SSO)"
+        assert body["category"] == "not_configurable"
+        assert body["non_configurable_reason"] == "team_entitlement"
 
     def test_returns_404_for_unknown_flag(self, client: TestClient) -> None:
         with patch(
@@ -856,6 +874,9 @@ class TestToggleFeatureFlag:
         assert resp.status_code == 200
         body = resp.json()
         assert body["name"] == "webhook_trigger"
+        assert body["display_name"] == "Webhook trigger"
+        assert body["category"] == "not_configurable"
+        assert body["non_configurable_reason"] == "system_admin_only"
         assert "overridden" in body
 
     def test_toggle_reports_inactive_when_catalog_instance_kills_flag(self, client: TestClient) -> None:
@@ -1961,6 +1982,25 @@ class TestBuildRegistryEnvKeyVerification:
         registry = await _build_registry_with(_settings_with_key(""), org=org)
         assert registry.has_license_key is False
 
+    async def test_foreign_org_key_is_not_counted(self) -> None:
+        """FAR-3538: a valid key claiming a different org must not count."""
+        key = _valid_license_key(org_id="some-other-org")
+        org = _org("community", settings_json={"license_key": key})
+        registry = await _build_registry_with(_settings_with_key(""), org=org)
+        assert registry.has_license_key is False
+
+    async def test_future_dated_org_key_is_not_counted(self) -> None:
+        """FAR-3538: a parked key (starts_at in the future) is not active yet."""
+        key = _valid_license_key(starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat())
+        org = _org("community", settings_json={"license_key": key})
+        registry = await _build_registry_with(_settings_with_key(""), org=org)
+        assert registry.has_license_key is False
+
+    async def test_future_dated_env_key_is_not_counted(self) -> None:
+        key = _valid_license_key(starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat())
+        registry = await _build_registry_with(_settings_with_key(key))
+        assert registry.has_license_key is False
+
 
 class TestLicenseIsValid:
     """FAR-1733: the licence block's is_valid reflects a REAL resolution."""
@@ -2028,6 +2068,27 @@ class TestLicenseIsValid:
         org_id = uuid.uuid4()
         with patch("farna.api.routes.admin_feature_flags.get_organisation", new_callable=AsyncMock, return_value=org):
             assert await _license_is_valid(_settings_with_key(""), session, org_id) is False
+
+    async def test_foreign_org_key_reports_invalid(self) -> None:
+        """FAR-3538: a key whose org_id claim names another org is not valid here."""
+        org = _org("community", settings_json={"license_key": _valid_license_key(org_id="some-other-org")})
+        session = _session()
+        org_id = uuid.uuid4()
+        with patch("farna.api.routes.admin_feature_flags.get_organisation", new_callable=AsyncMock, return_value=org):
+            assert await _license_is_valid(_settings_with_key(""), session, org_id) is False
+
+    async def test_future_dated_org_key_reports_invalid(self) -> None:
+        """FAR-3538: a parked org key is not active yet and reports invalid."""
+        key = _valid_license_key(starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat())
+        org = _org("community", settings_json={"license_key": key})
+        session = _session()
+        org_id = uuid.uuid4()
+        with patch("farna.api.routes.admin_feature_flags.get_organisation", new_callable=AsyncMock, return_value=org):
+            assert await _license_is_valid(_settings_with_key(""), session, org_id) is False
+
+    async def test_future_dated_env_key_reports_invalid(self) -> None:
+        key = _valid_license_key(starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat())
+        assert await _license_is_valid(_settings_with_key(key), _session(), None) is False
 
 
 # ---------------------------------------------------------------------------

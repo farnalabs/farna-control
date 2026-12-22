@@ -7,6 +7,7 @@ code:
   - backend/src/farna/api/scim/
   - backend/src/farna/auth/scim_auth.py
   - backend/src/farna/db/crud/scim.py
+  - backend/src/farna/db/migrations/versions/0387_scim_user_attributes.py
   - backend/src/farna/scim/schema.py
   - backend/src/farna/core/feature_flags.py
 unit-tests:
@@ -26,6 +27,7 @@ unit-tests:
   - backend/tests/unit/api/test_scim_route_branch.py
   - backend/tests/unit/auth/test_scim_auth.py
   - backend/tests/unit/db/crud/test_scim.py
+  - backend/tests/architecture/test_scim_schema_single_source.py
   - backend/tests/unit/api/test_rate_limiter_scim.py
   - backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py
   - backend/tests/integration/scim/test_scim_postgres_conformance.py
@@ -44,12 +46,15 @@ status: partial
 **Status: disabled by default, planned for Beta.** The built surface is kept and
 tested, but it is not offered: `FARNA_CONTROL_SCIM_ENABLED` defaults off, so the
 `/scim/v2/*` router is not mounted, the routes do not exist and the paths are
-absent from `/openapi.json`. Every shipped front door carries a dedicated SCIM
-route (nginx `location ^~ /scim/` plus an exact `location = /scim` redirect, Caddy
-`@scim` matching both the bare path and the subtree) that proxies to the backend
-instead of the SPA, so the front door is ready for the switch-on and an IdP SCIM
-request can never be answered 200 HTML; the backend router itself stays off until
-`FARNA_CONTROL_SCIM_ENABLED=true`. `docs/scim/conformance-matrix.yaml` (with its
+absent from `/openapi.json`. Every shipped reverse-proxy front door carries a
+dedicated SCIM route (nginx `location ^~ /scim/` plus an exact `location = /scim`
+redirect, Caddy `@scim` matching both the bare path and the subtree) that proxies
+to the backend instead of the SPA, so the front door is ready for the switch-on
+and an IdP SCIM request to those front doors is never answered 200 HTML; the
+backend router itself stays off until
+`FARNA_CONTROL_SCIM_ENABLED=true` (the native single-port installer's SPA
+fallback for an unmatched `/scim` path when SCIM is disabled is a known gap
+below). `docs/scim/conformance-matrix.yaml` (with its
 readable companion `docs/scim/conformance-matrix.md`) is the source of truth for
 what this build implements, partially implements or deliberately does not support
 against RFC 7643 and RFC 7644, and the tests that prove each row. The `status:
@@ -68,7 +73,11 @@ environment plus a restart (there is no runtime-config override). The target org
 must be named explicitly by `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`, and an enabled
 request without it fails closed (there is no first-created-org fallback). Every
 mutation runs under org RLS and is audited fail-closed by a machine-attributed
-`scim`-channel event (ADR 047).
+`scim`-channel event (ADR 047). The built surface implements the RFC 7643 User,
+Group and enterprise User extension schemas from one immutable registry, serves
+`/Schemas` and `/ResourceTypes` discovery, persists the supported User
+attributes on the org membership, and keeps lifecycle and group member
+resolution strictly org-scoped and truthful.
 
 ## Behaviors
 
@@ -170,18 +179,26 @@ mutation runs under org RLS and is audited fail-closed by a machine-attributed
       routes propagate it to the route taxonomy (501 missing migration, 503
       other database failure) rather than returning an empty 200 collection
       <!-- behaviour: scim-provisioning-09 | tests: backend/tests/unit/scim/test_scim_provisioning_programming_error.py::test_error_returns_expected_status, backend/tests/unit/scim/test_scim_provisioning_programming_error.py::test_list_users_returns_500, backend/tests/unit/scim/test_scim_provisioning_programming_error.py::test_get_user_returns_500, backend/tests/unit/auth/test_scim_auth.py::test_programming_error_returns_501, backend/tests/unit/scim/test_scim_media_and_errors.py::test_database_failure_is_503_scim, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unexpected_error_is_500_scim, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_list_users_programming_error_maps_to_501, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_list_users_sqlalchemy_error_maps_to_503 -->
-- [x] Discovery follows RFC 7643 §6-§7 from the shared registry:
-      `GET /scim/v2/Schemas` returns a SCIM `ListResponse` of the registry's
-      schema documents (User, Group and the EnterpriseUser extension), each
-      schema document is an RFC 7643 schema resource publishing the implemented
-      attributes and omitting unimplemented ones, `GET /scim/v2/Schemas/{schema_id}`
-      resolves case-insensitively by URN and 404 `noTarget` otherwise,
-      `GET /scim/v2/ResourceTypes` lists User and Group ResourceTypes with
-      relative endpoints, schemas and `meta`, and
+- [x] One immutable schema registry (`farna/scim/schema.py`) is the single source
+      of every SCIM URN, attribute and RFC 7643 flag: User, Group and enterprise
+      User extension schemas are published with their mutability/returned/
+      uniqueness flags, common attributes are omitted except `externalId`,
+      every resource payload renders only registry attributes (removing a
+      registry attribute removes it from the payload), every declared attribute
+      this install does not implement is marked `implemented: False` with a
+      truthful note and never emitted, and `ServiceProviderConfig` and error
+      bodies read their URNs from the same registry. Discovery follows RFC 7643
+      §6-§7 from that registry: `GET /scim/v2/Schemas` returns a SCIM
+      `ListResponse` of the schema documents (User, Group and the EnterpriseUser
+      extension), each schema document is an RFC 7643 schema resource publishing
+      the implemented attributes and omitting unimplemented ones,
+      `GET /scim/v2/Schemas/{schema_id}` resolves case-insensitively by URN and
+      404 `noTarget` otherwise, `GET /scim/v2/ResourceTypes` lists User and
+      Group ResourceTypes with relative endpoints, schemas and `meta`, and
       `GET /scim/v2/ResourceTypes/{resource_type_id}` resolves case-insensitively
-      and 404 `noTarget` otherwise (`test_scim_discovery.py`,
-      `test_scim_schema_registry.py`)
-      <!-- behaviour: scim-provisioning-10 | tests: backend/tests/unit/scim/test_scim_discovery.py::test_returns_scim_list_response_with_all_registry_schemas, backend/tests/unit/scim/test_scim_discovery.py::test_each_schema_document_is_an_rfc_7643_schema_resource, backend/tests/unit/scim/test_scim_discovery.py::test_publishes_registry_attributes_and_omits_unimplemented_ones, backend/tests/unit/scim/test_scim_discovery.py::test_get_schema_by_urn, backend/tests/unit/scim/test_scim_discovery.py::test_get_schema_is_case_insensitive, backend/tests/unit/scim/test_scim_discovery.py::test_unknown_schema_is_404_no_target_in_the_scim_envelope, backend/tests/unit/scim/test_scim_discovery.py::test_list_returns_user_and_group_with_endpoints_schemas_and_meta, backend/tests/unit/scim/test_scim_discovery.py::test_get_resource_type_by_id, backend/tests/unit/scim/test_scim_discovery.py::test_unknown_resource_type_is_404_no_target_in_the_scim_envelope, backend/tests/unit/scim/test_scim_schema_registry.py::test_registry_lists_every_schema -->
+      and 404 `noTarget` otherwise (`test_scim_schema_single_source.py`,
+      `test_scim_discovery.py`, `test_scim_schema_registry.py`)
+      <!-- behaviour: scim-provisioning-10 | tests: backend/tests/architecture/test_scim_schema_single_source.py::test_the_registry_module_exists, backend/tests/architecture/test_scim_schema_single_source.py::test_only_the_registry_module_declares_a_scim_urn, backend/tests/unit/scim/test_scim_schema_registry.py::test_unimplemented_attributes_carry_a_truthful_note, backend/tests/unit/scim/test_scim_schema_registry.py::test_user_payload_uses_only_registry_attributes, backend/tests/unit/scim/test_scim_schema_registry.py::test_removing_a_registry_attribute_removes_it_from_the_payload, backend/tests/unit/scim/test_scim_schema_registry.py::test_group_payload_keeps_the_wire_shape, backend/tests/unit/scim/test_scim_schema_registry.py::test_service_provider_config_uses_the_registry_urn, backend/tests/unit/scim/test_scim_schema_registry.py::test_registry_lists_every_schema, backend/tests/unit/scim/test_scim_discovery.py::test_returns_scim_list_response_with_all_registry_schemas, backend/tests/unit/scim/test_scim_discovery.py::test_each_schema_document_is_an_rfc_7643_schema_resource, backend/tests/unit/scim/test_scim_discovery.py::test_publishes_registry_attributes_and_omits_unimplemented_ones, backend/tests/unit/scim/test_scim_discovery.py::test_get_schema_by_urn, backend/tests/unit/scim/test_scim_discovery.py::test_get_schema_is_case_insensitive, backend/tests/unit/scim/test_scim_discovery.py::test_unknown_schema_is_404_no_target_in_the_scim_envelope, backend/tests/unit/scim/test_scim_discovery.py::test_list_returns_user_and_group_with_endpoints_schemas_and_meta, backend/tests/unit/scim/test_scim_discovery.py::test_get_resource_type_by_id, backend/tests/unit/scim/test_scim_discovery.py::test_unknown_resource_type_is_404_no_target_in_the_scim_envelope -->
 - [x] The RFC 7644 filter parser evaluates the supported User and Group
       attributes: `eq`, `ne`, `co`, `sw`, `ew` and `pr` combined with `and`,
       `or`, `not` and parentheses, case-insensitive keywords/operators, boolean
@@ -305,9 +322,8 @@ mutation runs under org RLS and is audited fail-closed by a machine-attributed
   filtering (only the primary account email is filtered), `manager.$ref` is
   not echoed, mixed-case attribute write keys are not remapped to canonical
   case, and the native single-port SPA fallback for an unmatched `/scim` path
-  when SCIM is disabled. The compose-backed front-door e2e (FAR-3237) is not
-  present on this stacked branch; the routing claim is pinned by the parity
-  gate and router tests.
+  when SCIM is disabled. The routing claim is pinned by the parity gate and
+  router tests.
 - **A per-tenant token model is a prerequisite for any shared deployment.** Auth
   is one shared secret, so anyone holding it can provision into the configured
   organisation; per-tenant tokens (hashed at rest, with create/rotate/revoke and
@@ -319,9 +335,39 @@ mutation runs under org RLS and is audited fail-closed by a machine-attributed
   ADR 047 follow-up.
 - **Group membership is org-scoped, not team-scoped** - a SCIM group syncs to
   the caller's org team; there is no per-IdP-group → multiple-team fan-out.
+- **Unimplemented RFC 7643 User attributes stay unsupported** - the
+  registry-declared attributes outside the persisted subset (`nickName`,
+  `profileUrl`, `title`, `userType`, `preferredLanguage`, `locale`,
+  `timezone`, `phoneNumbers`, `name.honorificPrefix`,
+  `name.honorificSuffix`, `emails.display`, `meta.version`) are marked
+  `implemented: False` with a truthful note and omitted from discovery, and
+  RFC 7643 attributes the registry does not declare at all (`ims`, `photos`,
+  `addresses`, `entitlements`, `roles`, `x509Certificates`, `password`) are
+  neither advertised nor accepted; supporting them needs membership columns
+  and a migration.
 
 ## QA History
 
+- 2026-12-22: **FAR-3241 merge reconciliation** - merged the FAR-3241 SCIM
+  product-map rewrite with the Improve Architecture walk (#4625). Kept #4625's
+  schema-registry single-source, discovery, user-attribute, lifecycle and
+  group-member-resolution tracking (folded into the rewritten behaviours and
+  test bindings: schema registry into behaviour 10, attributes into 15,
+  lifecycle into 05 and member resolution into 07, so the behaviour ids quoted
+  in the walk entry below are historical; the unimplemented-attribute gap is
+  recorded above) and kept FAR-3241's corrections and derived `status: partial`
+  from the unchecked known-gap behaviours; SCIM stays disabled by default and
+  planned for Beta.
+- 2026-12-22: **Improve Architecture product-map walk** - closed the SCIM
+  feature-graph gap for the RFC 7643 surface shipped after the 2026-12-15 walk
+  (`FAR-3220` schema registry, `FAR-3221` discovery, `FAR-3227` persisted User
+  attributes/groups/enterprise extension, `FAR-3228` lifecycle truth and
+  pagination, `FAR-3230` strict group member resolution). Added five checked
+  behaviours (`scim-provisioning-10` .. `-14`) bound to the schema-registry,
+  discovery, user-attribute, lifecycle and group-resolution unit/integration
+  tests, cited the new `api/scim/` modules, schema registry and migration 0387,
+  recorded the unimplemented-attribute gap, and corrected the stale status
+  sentence that still said `partial`.
 - 2026-12-21: **FAR-3241 product-map correction** - rewrote the SCIM behaviour
   entries and conformance coverage against the code and
   `docs/scim/conformance-matrix.yaml`, replacing stale claims (the old

@@ -67,12 +67,19 @@ limitRange:
 # backend:
 #   env:
 #     FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+#     FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
 # saqRunner:
 #   env:
 #     FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+#     FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
 # saqSystem:
 #   env:
 #     FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+#     FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
+#
+# After the rollout the boot seed creates the "Kubernetes Runner" environment
+# profile; bind it to a pipeline before creating a run. See the chart README,
+# "First Run: Configure an Execution Engine".
 
 # -- External Postgres (Amazon RDS) -----------------------------------------
 postgres:
@@ -151,9 +158,14 @@ saqRunner:
     SAQ_WORKER_CONCURRENCY: "20"
     SAQ_REDIS_POOL_SIZE: "50"
 
-# -- SAQ System (single replica — single scheduler) -------------------------
+# -- SAQ System (2 replicas — hot-standby scheduler / system crons) ---------
+# FAR-3338: every system cron is unique=True (fleet-wide SAQ key dedupe), the
+# dispatcher lease serialises reconcile, and boot reconcile preserves
+# active/queued/due jobs and pending retries while atomically replacing a
+# stale future schedule, so two replicas roll with maxSurge 1 /
+# maxUnavailable 0 and the chart renders a PDB at two replicas.
 saqSystem:
-  replicaCount: 1
+  replicaCount: 2
   image:
     repository: ghcr.io/farnalabs/farna-control/backend
     digest: ""

@@ -399,8 +399,9 @@ def test_workflow_wires_measured_shards_and_preserves_marker_fixture_rules() -> 
     assert jobs["train-shard-plan"]["permissions"] == {"contents": "read", "actions": "read"}
     assert jobs["backend-unit"]["permissions"] == {"contents": "read", "actions": "read"}
     assert jobs["integration"]["permissions"] == {"contents": "read", "actions": "read"}
-    assert jobs["backend-unit"]["strategy"]["matrix"]["shard"] == [1, 2, 3, 4]
+    assert jobs["backend-unit"]["strategy"]["matrix"]["shard"] == [1, 2, 3, 4, 5, 6]
     assert jobs["integration"]["strategy"]["matrix"]["shard"] == [1, 2, 3, 4]
+    assert jobs["frontend"]["strategy"]["matrix"]["shard"] == [1, 2]
     plan_run = _load_job_run("train-shard-plan")
     unit_run = _load_job_run("backend-unit")
     integration_run = _load_job_run("integration")
@@ -495,6 +496,31 @@ def test_workflow_wires_measured_shards_and_preserves_marker_fixture_rules() -> 
         violation_reasons.append("unit selection lost its on-disk fixture-file count check")
     if "conftest.py" in unit_run:
         violation_reasons.append("unit selection should not enumerate conftest.py fixture files")
+    frontend_run = _load_job_run("frontend")
+    frontend_merge_run = _load_job_run("frontend-coverage-merge")
+    frontend_checks_run = _load_job_run("frontend-checks")
+    for needle in (
+        '--shard="${{ matrix.shard }}/2"',
+        "--reporter=blob",
+        "--coverage.provider=v8",
+        "--coverage.thresholds.lines=0",
+        "--coverage.thresholds.statements=0",
+        'train_evidence.py collect --suite vitest --shard "frontend-shard-${{ matrix.shard }}"',
+    ):
+        if needle not in frontend_run:
+            violation_reasons.append(f"frontend unit shard missing {needle!r}")
+    for needle in ("--merge-reports", "--coverage", "--coverage.reporter=lcov"):
+        if needle not in frontend_merge_run:
+            violation_reasons.append(f"frontend coverage merge missing {needle!r}")
+    if "--coverage.thresholds.lines=0" in frontend_merge_run:
+        violation_reasons.append("frontend coverage merge disables coverage thresholds; thresholds must be enforced on the merged map")
+    if "frontend" not in _needs(jobs["frontend-coverage-merge"]):
+        violation_reasons.append("frontend-coverage-merge does not depend on the frontend unit matrix")
+    if "frontend-coverage-merge" not in _needs(jobs["coverage"]):
+        violation_reasons.append("coverage does not depend on frontend-coverage-merge")
+    for needle in ("route_coverage_rc", "pnpm run lint", "pnpm run type-check", "pnpm run build"):
+        if needle not in frontend_checks_run:
+            violation_reasons.append(f"frontend-checks no longer runs {needle!r}")
     assert not violation_reasons, "merge-validate shard wiring drifted:\n" + "\n".join(violation_reasons)
 
 

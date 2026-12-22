@@ -779,6 +779,7 @@ async def _run_single_retry_attempt(
     node_attempt_count: int,
     retry_policy: dict[str, Any],
     compiled: MagicMock | None = None,
+    saq_run_retries: int = 5,
 ) -> tuple[str, Any, list[str], AsyncMock]:
     """Run ONE execute() against a streaming _GenericFailureError with a FRESH
     mock session.
@@ -800,7 +801,7 @@ async def _run_single_retry_attempt(
     session = _make_session(snapshot, statements=statements, retry_policy=retry_policy)
     factory = _make_session_factory(session)
     registry = _mock_registry()
-    settings = MagicMock(saq_run_retries=5)
+    settings = MagicMock(saq_run_retries=saq_run_retries)
     if compiled is None:
         compiled = _make_failure_compiled()
 
@@ -923,6 +924,52 @@ async def test_execute_retry_policy_refuses_past_a_class_attempt_cap():
     detail = mock_finalize.await_args.kwargs["error_detail"]
     assert "capped at 2 attempt(s)" in detail
     assert "retries exhausted" not in detail
+    assert result is not None
+
+
+async def test_execute_retry_policy_cap_refusal_names_the_cap_when_transport_budget_is_lower():
+    """FAR-2565: with SAQ_RUN_RETRIES below the policy ceiling the transient
+    path exhausts the transport budget first, then the run-level policy refuses
+    on the class cap while its own budget still has room. The persisted detail
+    must name the cap, not claim the retries were exhausted."""
+    from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
+
+    compiled = _mock_compiled_raising(SandboxNodeFailedError("agent produced no output for 600s", node_id="node-a"))
+    kind, result, statements, mock_finalize = await _run_single_retry_attempt(
+        node_attempt_count=2,
+        retry_policy={"on": ["failure"], "max_retries": 5},
+        compiled=compiled,
+        saq_run_retries=2,
+    )
+    assert kind == "terminal"
+    assert not any("status='pending'" in s for s in statements)
+    mock_finalize.assert_awaited_once()
+    assert mock_finalize.await_args.kwargs["error_code"] == "sandbox.no_output_json"
+    detail = mock_finalize.await_args.kwargs["error_detail"]
+    assert "capped at 2 attempt(s)" in detail
+    assert "retries exhausted" not in detail
+    assert result is not None
+
+
+async def test_execute_retry_policy_cap_binds_when_terminal_code_is_provider_upgraded():
+    """FAR-2565: a provider signature upgrades the terminal code to
+    model.rate_limited, but the originating class cap still binds the
+    run-level retry_policy path — no re-dispatch past the cap."""
+    from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
+
+    diagnostic = 'agent produced no output for 600s. Retained stdout tail: {"type":"error","error":{"name":"RateLimitError","data":{"statusCode":429}}}'
+    compiled = _mock_compiled_raising(SandboxNodeFailedError(diagnostic, node_id="node-a"))
+    kind, result, statements, mock_finalize = await _run_single_retry_attempt(
+        node_attempt_count=2,
+        retry_policy={"on": ["failure"], "max_retries": 5},
+        compiled=compiled,
+    )
+    assert kind == "terminal"
+    assert not any("status='pending'" in s for s in statements)
+    mock_finalize.assert_awaited_once()
+    assert mock_finalize.await_args.kwargs["error_code"] == "model.rate_limited"
+    detail = mock_finalize.await_args.kwargs["error_detail"]
+    assert "capped at 2 attempt(s)" in detail
     assert result is not None
 
 

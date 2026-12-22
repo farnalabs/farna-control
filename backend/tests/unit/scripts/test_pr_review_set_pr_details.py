@@ -60,6 +60,9 @@ _DEFAULT_EXPRESSIONS = {
     "inputs.pr_number": "",
     "inputs.head_sha": "",
     "inputs.head_branch": "",
+    "github.event.client_payload.pr_number": "",
+    "github.event.client_payload.head_sha": "",
+    "github.event.client_payload.head_branch": "",
     "github.event.workflow_run.head_sha": "",
     "github.event.workflow_run.head_branch": "",
 }
@@ -392,3 +395,31 @@ def test_manual_dispatch_bypasses_the_manual_delivery_gate(tmp_path: Path) -> No
     assert run.outputs["ready"] == "true"
     assert run.outputs["pr_number"] == "104"
     assert "labels[].name" not in run.gh_calls
+
+
+# --- The merge-train batch review dispatch (repository_dispatch) --------------
+
+
+def test_repository_dispatch_resolves_the_batch_pr_from_the_client_payload(tmp_path: Path) -> None:
+    """The merge train's explicit batch-review dispatch resolves the batch PR.
+
+    A reserved batch PR is created with GITHUB_TOKEN, so no automatic event
+    fires for it; the merge train sends a repository_dispatch (event type
+    batch-review) carrying the PR number and exact head. This path must resolve
+    the PR from the client payload and be ready to dispatch its review.
+    """
+    run = _run_step(
+        tmp_path,
+        **{
+            "github.event_name": "repository_dispatch",
+            "github.event.client_payload.pr_number": "900",
+            "github.event.client_payload.head_sha": "4" * 40,
+            "github.event.client_payload.head_branch": "merge-train-123",
+            "gh_labels": "merge-train-artefact",
+        },
+    )
+    assert run.exit_code == 0, run.stderr
+    assert run.outputs["ready"] == "true"
+    assert run.outputs["pr_number"] == "900"
+    assert run.outputs["head_sha"] == "4" * 40
+    assert run.outputs["head_branch"] == "merge-train-123"

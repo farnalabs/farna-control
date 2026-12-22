@@ -17,11 +17,12 @@ What it measures
 * ``ci.yml`` (``CI: Fast Validation``) -- one entry per pull request. The
   genuine first-attempt outcome is attempt 1's run conclusion, fetched from
   ``/actions/runs/{id}/attempts/1`` when the run has been re-run.
-* ``merge-queue.yml`` (``Merge: Queue``) -- the merge train. A train is
-  *active* when its ``Merge train: build`` job ran (a candidate was admitted).
-  The genuine first-attempt outcome is attempt 1's run conclusion, reported
-  separately from the merge-job-success *proxy* and from unknown/unavailable
-  evidence; the proxy is never presented as genuine validation success.
+* ``merge-validate.yml`` (``Validation: validate composed branch``) -- the
+  composed-branch validation. A run is *active* when its unit-validation job
+  ran (a candidate was admitted). The genuine first-attempt outcome is attempt
+  1's run conclusion, reported separately from the summary-job-success *proxy*
+  and from unknown/unavailable evidence; the proxy is never presented as
+  genuine validation success.
 
 It reports runner minutes per merged PR, throughput (merged PRs per day),
 repeated spend (re-run + cancelled minutes), and an explicit uncategorised
@@ -125,11 +126,11 @@ MAX_MAX_ATTEMPT_FETCHES = 400
 PER_PAGE = 100
 
 CI_WORKFLOW = "ci.yml"
-TRAIN_WORKFLOW = "merge-queue.yml"
 VALIDATE_WORKFLOW = "merge-validate.yml"
-AUDITED_WORKFLOWS = (CI_WORKFLOW, VALIDATE_WORKFLOW, TRAIN_WORKFLOW)
-TRAIN_BUILD_JOB = "Merge train: build"
-TRAIN_MERGE_JOB = "Merge train: merge"
+TRAIN_WORKFLOW = VALIDATE_WORKFLOW
+AUDITED_WORKFLOWS = (CI_WORKFLOW, VALIDATE_WORKFLOW)
+TRAIN_BUILD_JOB = "Validation: backend unit (shard 1/6)"
+TRAIN_MERGE_JOB = "Validation: summary"
 
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 #: A Windows drive/UNC absolute path on a POSIX host resolves as a relative name.
@@ -522,19 +523,12 @@ _INSTALL_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 #: is grounded in the workflow comments and the distinct flags of the second
 #: invocation; a repeat not listed here stays ``duplicate-within-workflow``.
 _KNOWN_INTENTIONAL_REPEATS: dict[tuple[str, str], str] = {
-    (TRAIN_WORKFLOW, "script:merge_train_build.py"): "the build job composes the train; the merge job re-verifies the composed tree (--verify-composed-tree) before merging",
-    (TRAIN_WORKFLOW, "script:merge_train_admit.py"): "the admit job selects the batch onto the train manifest (--out /tmp/train_manifest.json); the build job only names the helper as a fingerprint --asset for the composed-tree provenance, it does not run admission again",
-    (TRAIN_WORKFLOW, "script:merge_train_eligibility.py"): "the eligibility-gate job runs the cheap pre-check to decide whether the train should run; the build job only names the helper as a fingerprint --asset for the composed-tree provenance",
-    (TRAIN_WORKFLOW, "script:merge_train_triage.py"): "the build job only names the triage helper as a fingerprint --asset; the merge job invokes it to attribute failed validation jobs to admitted PRs",
-    (TRAIN_WORKFLOW, "script:release-freeze-check.py"): "the merge job re-checks the release freeze so a freeze that starts mid-train still blocks the merge",
+    (VALIDATE_WORKFLOW, "frontend-build"): "the frontend-checks job builds the production bundle; the bdd job builds the app the live BDD suite serves",
     (
-        TRAIN_WORKFLOW,
-        "script:batch_state.py",
-    ): "the eligibility gate fetches the durable batch manifest; the admit job reconciles then reserves before validation; the build records the composed batch head and validation start; the merge job records the landing commit or a confirmed abort - each job runs on a separate runner, so the single-writer state client is invoked once per stage of the one locked train",
-    (TRAIN_WORKFLOW, "script:train_evidence.py"): "the build job only names train_evidence.py as a fingerprint --asset for the composed-tree provenance; the merge job invokes it to record the targeted preflight outcome (preflight-record) and the durable known-failing failure record (failure-record)",
-    (VALIDATE_WORKFLOW, "frontend-build"): "the frontend job builds for coverage; the bdd job builds the app the live BDD suite serves",
-    (VALIDATE_WORKFLOW, "frontend-unit-tests"): "the frontend job runs vitest with coverage (--coverage, maxWorkers=2); the frontend-unit-parity job re-runs the exact merge-queue invocation without coverage to guard parity between PR and train runs",
-    (VALIDATE_WORKFLOW, "script:train_evidence.py"): "each validation job emits its own per-job sanitized evidence artifact (distinct --shard and --out) for merge-train triage; the jobs run on independent runners, so one collector per shard is required",
+        VALIDATE_WORKFLOW,
+        "frontend-unit-tests",
+    ): "the frontend job runs vitest with coverage in two deterministic file shards (--coverage, maxWorkers=2, per-shard thresholds disabled); frontend-coverage-merge runs vitest --merge-reports --coverage to merge the shard coverage maps and enforce the configured thresholds; frontend-unit-parity re-runs the exact PR-tier invocation without coverage to guard parity between PR and composed-branch validation runs",
+    (VALIDATE_WORKFLOW, "script:train_evidence.py"): "each validation job emits its own per-job sanitized evidence artifact (distinct --shard and --out) for batch-merge triage; the jobs run on independent runners, so one collector per shard is required",
     (VALIDATE_WORKFLOW, "script:train_shards.py"): "the train-shard-plan job builds one sanitized timing snapshot artifact and the unit/integration shard jobs invoke the helper to select their exact-once partition from that shared snapshot, so the repeat is required",
 }
 
@@ -751,7 +745,7 @@ def _classify_check(check: str, by_workflow: dict[str, list[str]]) -> dict[str, 
     elif within_workflows:
         classification = "intentional-parity"
         scope = "within-workflow-guard"
-        rationale = "; ".join(known_read[i] for i in range(len(within_workflows)) if known_read[i])
+        rationale = "; ".join(reason for reason in known_read if reason)
     elif len(by_workflow) > 1:
         # Multiple-workflow occurrences are NOT assumed intentional: only an
         # explicit rationale makes a repeat deliberate.
@@ -825,7 +819,7 @@ def audit_workflows(workflows_dir: Path) -> dict[str, Any]:
     """Audit duplicate checks and dependency installs in the CI workflows.
 
     The classification is deliberately explicit so an intentional repeat (the
-    merge train re-validating the composed tree, or every job installing its
+    composed-branch validation re-running the whole suite, or every job installing its
     own dependencies on a fresh runner) is never reported as accidental waste,
     and a genuine within-workflow duplicate is never hidden.
     """
@@ -1592,11 +1586,11 @@ def _capped_reasons(
     if ci_listing_truncated:
         reasons.append("ci.yml listing capped at max pages")
     if train_listing_truncated:
-        reasons.append("merge-queue.yml listing capped at max pages")
+        reasons.append("merge-validate.yml listing capped at max pages")
     if ci_runs_truncated:
         reasons.append(f"ci.yml run cap skipped {ci_runs_truncated} in-window run(s)")
     if train_runs_truncated:
-        reasons.append(f"merge-queue.yml run cap skipped {train_runs_truncated} in-window run(s)")
+        reasons.append(f"merge-validate.yml run cap skipped {train_runs_truncated} in-window run(s)")
     if merged_search_capped:
         reasons.append("merged-PR search total capped at 1000")
     return reasons
@@ -1629,8 +1623,10 @@ def _error_reasons(fetch_stats: _FetchStats, pr_ci: dict[str, int], train: dict[
 
 
 def _sample_counts(sample: dict[str, Any]) -> dict[str, Any]:
-    sample_ci = sample.get("ci") if isinstance(sample.get("ci"), dict) else {}
-    sample_train = sample.get("train") if isinstance(sample.get("train"), dict) else {}
+    sample_ci_raw = sample.get("ci")
+    sample_train_raw = sample.get("train")
+    sample_ci: dict[str, Any] = sample_ci_raw if isinstance(sample_ci_raw, dict) else {}
+    sample_train: dict[str, Any] = sample_train_raw if isinstance(sample_train_raw, dict) else {}
     return {
         "ci_runs_truncated": int(sample_ci.get("runs_truncated", 0) or 0),
         "train_runs_truncated": int(sample_train.get("runs_truncated", 0) or 0),
@@ -1724,14 +1720,14 @@ def _build_ratios(
         "train_first_attempt_genuine_success": _ratio(
             train["genuine_success"],
             train_decided,
-            denominator_label="active trains with a decided attempt-1 run conclusion (success + failure)",
+            denominator_label="active validations with a decided attempt-1 run conclusion (success + failure)",
             suppressed=rate_suppressed,
             sample_flags=flags,
         ),
         "train_first_attempt_merge_proxy_success": _ratio(
             train["proxy_merged"],
             train["active_trains"],
-            denominator_label="active trains (proxy: Merge train: merge job success; not validation proof)",
+            denominator_label="active validations (proxy: Validation: summary job success; not validation proof)",
             suppressed=rate_suppressed,
             sample_flags=flags,
         ),
@@ -1759,7 +1755,7 @@ def _build_ratios(
         "active_trains_per_day": _ratio(
             train["active_trains"],
             days,
-            denominator_label="window days (sampled active trains)",
+            denominator_label="window days (sampled active validations)",
             suppressed=unmatched_suppressed,
             sample_flags=flags,
         ),
@@ -2095,21 +2091,21 @@ def render_report(report: dict[str, Any]) -> str:
         f"noop {pr_ci.get('noop_runs', 0)}, retried {pr_ci.get('retried_runs', 0)})"
     )
     train_line = (
-        f"- Merge train first attempt (genuine run conclusion): {train_genuine.get('decided', 0)} decided "
+        f"- Composed-branch validation first attempt (genuine run conclusion): {train_genuine.get('decided', 0)} decided "
         f"({train_genuine.get('success', 0)} success, {train_genuine.get('failure', 0)} failure); "
         f"rate {_ratio_text(ratios, 'train_first_attempt_genuine_success', percent=True)}; other {train_genuine.get('other', 0)}; "
-        f"active trains {train.get('active_trains', 0)}; unknown attempt-1 {train_unknown.get('attempt1_unavailable', 0)}"
+        f"active validations {train.get('active_trains', 0)}; unknown attempt-1 {train_unknown.get('attempt1_unavailable', 0)}"
     )
-    proxy_line = f"- Merge train merge-job proxy (NOT genuine validation success): {train_proxy.get('merged', 0)}/{train_proxy.get('active', 0)} merge jobs succeeded; rate {_ratio_text(ratios, 'train_first_attempt_merge_proxy_success', percent=True)}"
+    proxy_line = f"- Composed-branch validation summary-job proxy (NOT genuine validation success): {train_proxy.get('merged', 0)}/{train_proxy.get('active', 0)} merge jobs succeeded; rate {_ratio_text(ratios, 'train_first_attempt_merge_proxy_success', percent=True)}"
     minutes_line = (
         f"- Total: {minutes.get('total', 0)} min; per day {_ratio_text(ratios, 'runner_minutes_per_day')} min/day; "
         f"first-attempt {minutes.get('first_attempt', 0)} (PR CI {minutes.get('pr_ci_first_attempt', 0)}, "
         f"train {minutes.get('train_first_attempt', 0)}); rerun {minutes.get('rerun', 0)}; "
-        f"cancelled {minutes.get('cancelled', 0)}; train no-op overhead {minutes.get('train_noop_overhead', 0)}; "
+        f"cancelled {minutes.get('cancelled', 0)}; validation no-op overhead {minutes.get('train_noop_overhead', 0)}; "
         f"uncategorised {minutes.get('uncategorised', 0)}"
     )
     per_pr_line = f"- Per merged PR: {_ratio_text(ratios, 'runner_minutes_per_merged_pr')} min ({report.get('merged_prs', 0)} merged PRs in window; date-granular search count)"
-    throughput_line = f"- Throughput: merged PRs/day {_ratio_text(ratios, 'merged_prs_per_day')}; active trains/day {_ratio_text(ratios, 'active_trains_per_day')}"
+    throughput_line = f"- Throughput: merged PRs/day {_ratio_text(ratios, 'merged_prs_per_day')}; active validations/day {_ratio_text(ratios, 'active_trains_per_day')}"
     repeated_line = (
         f"- Repeated spend: {repeated.get('minutes', 0)} min; share of total {_ratio_text(ratios, 'repeated_spend_share_of_total', percent=True)}; "
         f"rerun {repeated.get('rerun_minutes', 0)} min across {repeated.get('retried_runs', 0)} retried runs; "

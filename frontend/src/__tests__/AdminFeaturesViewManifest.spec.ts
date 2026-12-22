@@ -13,11 +13,13 @@ const mockManifest = vi.hoisted(() => ({
     '/f': { name: 'Name Only', feature_flag: 'flag_name_fallback', type: 'list_page' },
     '/g': { breadcrumb: 'No Flag' },
     '/h': null,
+    '/i': { breadcrumb: 'MCP Settings', feature_flag: 'flag_acronym', sidebar_group: 'g_acronym', type: 'list_page' },
   },
   sidebar_groups: {
     g_upper: { labelKey: 'components.SidebarNav.group_runs' },
     g_mixed: { label: 'Mixed Case' },
     g_blank: { label: '   ' },
+    g_acronym: { label: 'MCP' },
   },
 }))
 
@@ -32,6 +34,7 @@ const flagNames = [
   'flag_detail_only',
   'flag_name_only',
   'flag_name_fallback',
+  'flag_acronym',
 ]
 
 const planPayload = {
@@ -40,9 +43,12 @@ const planPayload = {
   entitlements: [],
   flags: flagNames.map((name) => ({
     name,
+    display_name: `Display ${name}`,
     description: `Description for ${name}`,
     tier: 'community',
     currently_active: true,
+    category: 'optional',
+    non_configurable_reason: null,
     source: 'default',
     organisation_position: null,
   })),
@@ -72,6 +78,7 @@ describe('AdminFeaturesView manifest reveals', () => {
     expect(metas[3]).toContain('Reveals Runs > Detail Page')
     expect(metas[4]).toContain('Reveals g_missing > Fallback Group')
     expect(metas[5]).toContain('Reveals Name Only')
+    expect(metas[6]).toContain('Reveals MCP > MCP Settings')
     expect(metas[0]).toContain('Everyone is using the default')
   })
 })

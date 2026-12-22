@@ -21,18 +21,18 @@ code:
   - frontend/src/views/CheckEditorView.vue
   - frontend/src/views/CheckProposalsQueueView.vue
 unit-tests:
-  - backend/tests/unit/api/test_evals_endpoint.py
-  - backend/tests/unit/api/test_evals_compare.py
-  - backend/tests/unit/api/test_evals_coverage_gap.py
-  - backend/tests/unit/api/test_eval_regression_alert.py
-  - backend/tests/unit/api/test_eval_leaderboards.py
+  - backend/tests/unit/api/test_checks_endpoint.py
+  - backend/tests/unit/api/test_checks_compare.py
+  - backend/tests/unit/api/test_checks_coverage_gap.py
+  - backend/tests/unit/api/test_check_regression_alert.py
+  - backend/tests/unit/api/test_check_leaderboards.py
   - backend/tests/unit/api/test_policy_gate_routes_coverage.py
-  - backend/tests/unit/core/test_eval_engine.py
-  - backend/tests/unit/core/test_eval_suite.py
-  - backend/tests/unit/core/test_eval_persist_order_failopen.py
+  - backend/tests/unit/core/test_check_engine.py
+  - backend/tests/unit/core/test_check_suite.py
+  - backend/tests/unit/core/test_check_persist_order_failopen.py
   - backend/tests/unit/core/test_policy_gate_pin.py
-  - backend/tests/unit/core/pipeline_engine/test_policy_gate_eval_wiring.py
-  - backend/tests/unit/core/eval_engine/test_policy_gate_decision_row.py
+  - backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py
+  - backend/tests/unit/core/check_engine/test_policy_gate_decision_row.py
   - backend/tests/unit/core/evidence/test_author_warnings.py
   - backend/tests/unit/db/crud/test_policy_gate_decision_purge.py
   - backend/tests/integration/api/test_policy_gate_acceptance.py
@@ -47,79 +47,79 @@ bdd:
   - backend/tests/bdd/features/checks/check_block.feature
   - backend/tests/bdd/features/checks/check_model_judge.feature
   - backend/tests/bdd/features/checks/check_regex.feature
-  - backend/tests/bdd/steps/test_eval.py
-  - backend/tests/bdd/steps/test_eval_block_steps.py
-  - backend/tests/bdd/steps/test_eval_scorer_gates.py
+  - backend/tests/bdd/steps/test_check.py
+  - backend/tests/bdd/steps/test_check_block_steps.py
+  - backend/tests/bdd/steps/test_check_scorer_gates.py
 depends-on: []
 status: partial
 ---
 
-# Evals
+# Checks
 
-Evaluation definitions, the eval engine that scores node outputs, eval suites
+Check definitions, the check engine that scores node outputs, check suites
 with regression alerting, pipeline coverage gap analysis, leaderboards, and the
-eval-proposals queue. An eval is a typed definition (`model_judge`, `regex`,
+check-proposals queue. A check is a typed definition (`model_judge`, `regex`,
 `json_schema`, `custom_function`, or `human_set`) carrying an engine-internal
 `failure_behaviour` of `warn` or `block` (retired from the public REST/MCP
 surface + generated types on 2026-09-26 – FAR-1103 chunk 5a; it is no longer
 writable/readable through the API or the generated frontend types); blocked
-evals raise `EvalBlockedError` and are the mechanism engine-side guardrails
+checks raise `CheckBlockedError` and are the mechanism engine-side guardrails
 build on (`feat-guardrails` depends on this engine).
-Surfaces: `/evals` (the all-evals list), `/evals/editor` and
-`/evals/proposals`, joined by a costs-style route-per-tab strip.
+Surfaces: `/checks` (the all-checks list), `/checks/editor` and
+`/checks/proposals`, joined by a costs-style route-per-tab strip.
 
 ## Behaviors
 
-- [x] Five eval types: `model_judge` (LLM-as-judge via ModelBackendHub),
+- [x] Five check types: `model_judge` (LLM-as-judge via ModelBackendHub),
       `regex` (pattern match against an output field), `json_schema` (validate
       output against JSON Schema), `custom_function` (user-defined function),
-      and `human_set` (registered, versioned, human-authored eval sets – the
+      and `human_set` (registered, versioned, human-authored check sets – the
       deterministic trustworthy path)
       <!-- behaviour: evals-01 | tests: none -->
-- [x] Eval outputs are evaluated against delimited `---BEGIN/END EVALUATED
+- [x] Check outputs are evaluated against delimited `---BEGIN/END EVALUATED
       CONTENT---` framing with a data-not-instructions guard instruction, a
       content-length cap, and an embedded-judge-injection + ReDoS guard on
       regex patterns
       <!-- behaviour: evals-02 | tests: none -->
-- [x] Each eval carries an internal-only `failure_behaviour` (`warn` | `block`);
-      a blocked eval raises `EvalBlockedError` which terminalizes the run as
-      `eval_failed`, and eval-generated guardrail blocks surface in the run
+- [x] Each check carries an internal-only `failure_behaviour` (`warn` | `block`);
+      a blocked check raises `CheckBlockedError` which terminalizes the run as
+      `check_failed`, and check-generated guardrail blocks surface in the run
       detail UI
       <!-- behaviour: evals-03 | tests: none -->
 - [x] Policy-gate decision records (`PolicyGateDecision`, FAR-1060 / FAR-1102):
-      the eval loop persists one decision-record row per policy-gate evaluation,
+      the check loop persists one decision-record row per policy-gate evaluation,
       built by `build_decision_row` (`core/check_engine/policy_gate.py`) with the
       six payload columns `resolved_action` (`continue`|`warn`|`block`) /
-      `error_detail` / `node_id` / `eval_result_id` / `run_id` /
+      `error_detail` / `node_id` / `check_result_id` / `run_id` /
       `policy_gate_version`; writes go fail-open through
-      `eval_persist_order.py` (transient vs referential failure classified,
-      the run continues when persistence fails) and a purged guardrail eval whose
+      `check_persist_order.py` (transient vs referential failure classified,
+      the run continues when persistence fails) and a purged guardrail check whose
       decision rows still reference it hard-deletes to 409 (RESTRICT FK mapped
       to 409); org-deletion purges decision rows child-most
       (`db/models/policy_gate_decision.py`, `test_policy_gate_decision_row.py`,
-      `test_eval_persist_order_failopen.py`,
+      `test_check_persist_order_failopen.py`,
       `test_policy_gate_decision_purge.py` for the purge-first ordering,
       `test_policy_gate_acceptance.py` for the FK RESTRICT guard, and
       `test_admin_housekeeping_decision_block.py` for the housekeeping
       `blocked_by` surfacing)
-      <!-- behaviour: evals-04 | tests: backend/tests/unit/core/eval_engine/test_policy_gate_decision_row.py, backend/tests/unit/core/test_eval_persist_order_failopen.py, backend/tests/unit/db/crud/test_policy_gate_decision_purge.py, backend/tests/integration/api/test_policy_gate_acceptance.py, backend/tests/unit/api/test_admin_housekeeping_decision_block.py -->
-- [x] The `/evals` list shows every eval in the organisation in one table
+      <!-- behaviour: evals-04 | tests: backend/tests/unit/core/check_engine/test_policy_gate_decision_row.py, backend/tests/unit/core/test_check_persist_order_failopen.py, backend/tests/unit/db/crud/test_policy_gate_decision_purge.py, backend/tests/integration/api/test_policy_gate_acceptance.py, backend/tests/unit/api/test_admin_housekeeping_decision_block.py -->
+- [x] The `/checks` list shows every check in the organisation in one table
       (name, pipeline, node, type, judging, pass threshold, version) without
-      picking a pipeline first, filterable by pipeline and eval type and
-      page-number paginated over `GET /api/v1/evals`; the pipeline name is
+      picking a pipeline first, filterable by pipeline and check type and
+      page-number paginated over `GET /api/v1/checks`; the pipeline name is
       joined client-side because the API row carries no `pipeline_name`
       (`frontend/src/views/ChecksListView.vue`,
       `frontend/src/__tests__/ChecksListView.spec.ts`)
       <!-- behaviour: evals-05 | tests: none -->
-- [x] The eval surface is three route-per-tab destinations rendered by the
-      shared `PageHeader` tabs - `/evals` (All evals), `/evals/editor`
-      (Editor) and `/evals/proposals` (Proposals) - and `/evals` is a real
-      page, not a redirect to the editor. `/evals/editor` is a WRITE surface,
-      so it is gated on the eval-definition writer permissions
-      (`eval.definition.create` / `eval.definition.update`, operator) rather
-      than on the viewer read `eval.list`; the `/evals` tab strip drops the
-      Editor tab and the page's New-eval / row-edit affordances for a caller
-      who cannot save, so a viewer reads the all-evals list without being
+- [x] The check surface is three route-per-tab destinations rendered by the
+      shared `PageHeader` tabs - `/checks` (All checks), `/checks/editor`
+      (Editor) and `/checks/proposals` (Proposals) - and `/checks` is a real
+      page, not a redirect to the editor. `/checks/editor` is a WRITE surface,
+      so it is gated on the check-definition writer permissions
+      (`check.definition.create` / `check.definition.update`, operator) rather
+      than on the viewer read `check.list`; the `/checks` tab strip drops the
+      Editor tab and the page's New-check / row-edit affordances for a caller
+      who cannot save, so a viewer reads the all-checks list without being
       routed into a form that would 403 on save (FAR-2609). The editor accepts a
       `?pipeline_id=` deep link from the list, validates it against the
       fetched pipeline list, keeps the URL in sync with the pipeline selector,
@@ -127,24 +127,24 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
       unknown id instead of a blank page (`frontend/src/views/CheckEditorView.vue`,
       `frontend/src/views/CheckProposalsQueueView.vue`)
       <!-- behaviour: evals-06 | tests: none -->
-- [x] Eval definitions are org-scoped CRUD whose permissions come from the
+- [x] Check definitions are org-scoped CRUD whose permissions come from the
       ADR 047 registry and the route dependencies, not from prose:
-      `POST /api/v1/evals` requires `eval.definition.create` and
-      `PUT /api/v1/evals/{eval_id}` requires `eval.definition.update` (both
+      `POST /api/v1/checks` requires `check.definition.create` and
+      `PUT /api/v1/checks/{check_id}` requires `check.definition.update` (both
       operator, with an in-body operator floor that fails closed for a
-      below-operator role); `DELETE /api/v1/evals/{eval_id}` carries the
-      operator-scoped `eval.definition.delete` dependency and additionally
-      refuses any non-admin caller in-body; reads (`GET /api/v1/evals`,
-      `GET /api/v1/evals/{eval_id}`) require `eval.list` (viewer). Pagination
-      and pipeline / eval_type filters are supported, plus
-      `POST /api/v1/evals/from-run` to author a definition from run data
+      below-operator role); `DELETE /api/v1/checks/{check_id}` carries the
+      operator-scoped `check.definition.delete` dependency and additionally
+      refuses any non-admin caller in-body; reads (`GET /api/v1/checks`,
+      `GET /api/v1/checks/{check_id}`) require `check.list` (viewer). Pagination
+      and pipeline / check_type filters are supported, plus
+      `POST /api/v1/checks/from-run` to author a definition from run data
       (`backend/src/farna/api/routes/checks.py`,
       `backend/src/farna/auth/permissions.py`)
       <!-- behaviour: evals-07 | tests: none -->
-- [x] Policy-gate permissions are separate from eval-definition permissions: `gate.create` and `gate.edit` are operator-or-admin, `gate.enforcement.raise` explicitly authorizes warn→block, and `gate.enforcement.weaken` is admin-only for block→warn with a mandatory non-blank reason. The transition is checked under the existing per-eval advisory lock and audited with previous/new action, actor, and reason; the shared REST/MCP eval writers fail closed before creating or updating a PolicyGate without its gate permission.
+- [x] Policy-gate permissions are separate from check-definition permissions: `gate.create` and `gate.edit` are operator-or-admin, `gate.enforcement.raise` explicitly authorizes warn→block, and `gate.enforcement.weaken` is admin-only for block→warn with a mandatory non-blank reason. The transition is checked under the existing per-check advisory lock and audited with previous/new action, actor, and reason; the shared REST/MCP check writers fail closed before creating or updating a PolicyGate without its gate permission.
       <!-- behaviour: evals-08 | tests: none -->
-- [x] Policy-gate binding (`POST`/`PUT /api/v1/evals/{eval_id}/policy-gate`)
-      runs the FAR-957 advisory author-warning checks for the eval's
+- [x] Policy-gate binding (`POST`/`PUT /api/v1/checks/{check_id}/policy-gate`)
+      runs the FAR-957 advisory author-warning checks for the check's
       `evidence_key` (`no_producer` / `temporal_ordering` / `recent_undefined` –
       the evidence store substrate tracked under `feat-core-evidence-store`) and
       the `PolicyGateResponse` carries the non-blocking `warnings` list
@@ -152,13 +152,13 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
       `tests/unit/core/evidence/test_author_warnings.py`)
       <!-- behaviour: evals-09 | tests: backend/tests/unit/core/evidence/test_author_warnings.py -->
 - [x] Policy-gate operator control and pin-set integrity (FAR-967 chunk 10):
-      `PATCH /api/v1/evals/{eval_id}/policy-gate/toggle` (admin-only
-      `eval.definition.update`, break-glass mint denied) flips the gate's
+      `PATCH /api/v1/checks/{check_id}/policy-gate/toggle` (admin-only
+      `check.definition.update`, break-glass mint denied) flips the gate's
       `enabled` flag and atomically stamps `enabled_at`/`disabled_at` so the
       symmetric `ck_policy_gates_enabled_timestamps` CHECK always holds; it
       emits a `policy_gate.toggled` audit event (best-effort) under the same
       transaction-scoped advisory lock as create/replace (a lock timeout is
-      503), and the `/evals/editor` policy-gate panel exposes it as a
+      503), and the `/checks/editor` policy-gate panel exposes it as a
       `role=switch` `policy-gate-toggle` with a disable-confirmation dialog.
       At run start the executor re-verifies the snapshot's
       `policy_gate_pins_fingerprint` - a mismatch means the pin set was
@@ -178,50 +178,50 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
       `core/pipeline_engine/executor.py`, `api/routes/checks.py`,
       `db/models/policy_gate.py`,
       `db/migrations/versions/0350_baseline_schema.py`,
-      `test_policy_gate_pin.py`, `test_policy_gate_eval_wiring.py`,
+      `test_policy_gate_pin.py`, `test_policy_gate_check_wiring.py`,
       `test_policy_gate_routes_coverage.py`,
-      `EvalEditorViewPolicyGate.spec.ts`)
-      <!-- behaviour: evals-10 | tests: backend/tests/unit/core/test_policy_gate_pin.py, backend/tests/unit/core/pipeline_engine/test_policy_gate_eval_wiring.py, backend/tests/unit/api/test_policy_gate_routes_coverage.py -->
-- [x] Results are queryable per run (`GET /api/v1/runs/{run_id}/evals`) and
-      comparable side-by-side between two runs (`POST /api/v1/evals/compare`)
+      `CheckEditorViewPolicyGate.spec.ts`)
+      <!-- behaviour: evals-10 | tests: backend/tests/unit/core/test_policy_gate_pin.py, backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py, backend/tests/unit/api/test_policy_gate_routes_coverage.py -->
+- [x] Results are queryable per run (`GET /api/v1/runs/{run_id}/checks`) and
+      comparable side-by-side between two runs (`POST /api/v1/checks/compare`)
       <!-- behaviour: evals-11 | tests: none -->
 - [x] Leaderboards aggregate pass/fail over a window grouped by pipeline, node,
-      or agent (`GET /api/v1/evals/leaderboard`)
+      or agent (`GET /api/v1/checks/leaderboard`)
       <!-- behaviour: evals-12 | tests: none -->
-- [x] Coverage surfaces: an eval coverage map for a pipeline
-      (`GET /api/v1/evals/coverage`, eval definitions counted per graph node) and
-      the eval-suite insufficiency signal (`GET /api/v1/eval-coverage-gap`, scoped
+- [x] Coverage surfaces: a check coverage map for a pipeline
+      (`GET /api/v1/checks/coverage`, check definitions counted per graph node) and
+      the check-suite insufficiency signal (`GET /api/v1/check-coverage-gap`, scoped
       to a variant group / batch, using a `min_runs` minimum and a variant
       divergence `threshold` parameter; `coverage_gap.py`)
       <!-- behaviour: evals-13 | tests: none -->
 - [x] Suite orchestration resolves an immutable baseline snapshot and a
       deterministic "latest completed same-tuple prior run" baseline, persists
-      per-case outcomes into `eval_results` with a `suite_run_id` FK, and
-      aggregates pass-rate per `eval_type` – never cross-combining raw scores
-      across differing eval types (type-incorrect refusal)
+      per-case outcomes into `check_results` with a `suite_run_id` FK, and
+      aggregates pass-rate per `check_type` – never cross-combining raw scores
+      across differing check types (type-incorrect refusal)
       <!-- behaviour: evals-14 | tests: none -->
 - [x] Suite regression detection delegates to `detect_regressions` and routes
       comparison postings through the existing Notifier
-      (`EVENT_EVAL_REGRESSION`); suite alerting is configurable
-      (`PUT /api/v1/evals/suites/{suite_id}/alerting`, admin-only)
+      (`EVENT_CHECK_REGRESSION`); suite alerting is configurable
+      (`PUT /api/v1/checks/suites/{suite_id}/alerting`, admin-only)
       <!-- behaviour: evals-15 | tests: none -->
-- [x] Proposal queue: eval-gap feedback records are listed as eval proposals
+- [x] Proposal queue: check-gap feedback records are listed as check proposals
       (`GET /api/v1/feedback/proposals`) and a proposal can be published into a
-      real eval definition (`POST /api/v1/feedback/proposals/{record_id}/
-      publish`, 201; a non-eval-gap record is refused 422 and a record not in
-      `pending`/`routing` is 409). The `/evals/proposals` view lists the queue and
+      real check definition (`POST /api/v1/feedback/proposals/{record_id}/
+      publish`, 201; a non-check-gap record is refused 422 and a record not in
+      `pending`/`routing` is 409). The `/checks/proposals` view lists the queue and
       offers publish / dismiss actions, but its publish only marks the proposal
-      `resolved` – creating the eval definition is the API/BDD path, not yet wired
+      `resolved` – creating the check definition is the API/BDD path, not yet wired
       from the view
       <!-- behaviour: evals-16 | tests: none -->
 - [x] The proposal queue's audience is permissions, not a role check (FAR-2621):
-      the `/evals/proposals` route declares `required_permissions:
+      the `/checks/proposals` route declares `required_permissions:
       [feedback.list]` – exactly the read `GET /api/v1/feedback/proposals`
       enforces (viewer floor) – so a read-only caller keeps the useful view of
-      which eval gaps were detected. Each action renders only for a caller
+      which check gaps were detected. Each action renders only for a caller
       holding the permission its own endpoint enforces: publish requires
       `feedback.review` AND `gate.create` (the route dependency plus the
-      in-handler gate check in `publish_eval_proposal`) and dismiss requires
+      in-handler gate check in `publish_check_proposal`) and dismiss requires
       `feedback.update` (`PATCH /api/v1/feedback/{record_id}/status`). The names
       resolve from the server permission registry (the same one
       `require_permission` compares against), so the view cannot drift into a
@@ -229,7 +229,7 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
       read-only notice (`proposal-readonly-notice`) instead of buttons the API
       would 403
       <!-- behaviour: evals-17 | tests: none -->
-- [x] The `/evals/editor` view authors evals against a pipeline + node with a
+- [x] The `/checks/editor` view authors checks against a pipeline + node with a
       type selector, JSON config editor, and pass threshold, save / edit /
       delete
       <!-- behaviour: evals-18 | tests: none -->
@@ -239,11 +239,11 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
 - **`model_judge` is a soft signal, injection-prone by design** – the guarded
   delimiters reduce prompt-injection risk but the trustworthy path for
   deterministic gating is `human_set` / regex / json_schema.
-- **No long-horizon eval-run scheduler in this surface** – suite execution is
-  triggered/run via the suite machinery, not a standalone cron in the eval API.
+- **No long-horizon check-run scheduler in this surface** – suite execution is
+  triggered/run via the suite machinery, not a standalone cron in the check API.
 
 ## QA History
-- 2026-11-21: **product-map review pass** – closed the `/evals/proposals`
+- 2026-11-21: **product-map review pass** – closed the `/checks/proposals`
       permission gap (FAR-2621): the route declared no `required_permissions`
       while its publish/dismiss buttons were rendered for every reader, so a
       caller who could read the queue could press an action the API refuses.
@@ -256,25 +256,25 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
       neither; the new static `proposal-readonly-notice` testid is registered in
       the manifest `elements:` inventory so the reverse testid-coverage guard
       still holds.
-- 2026-11-21: **FAR-2609 permission-gate fix** – `/evals/editor` was gated on
-  `[eval.list, gate.create, gate.edit]`, and the router admits on ANY of those,
-  so `eval.list` (viewer) let a viewer open the editor and 403 on save. The
+- 2026-11-21: **FAR-2609 permission-gate fix** – `/checks/editor` was gated on
+  `[check.list, gate.create, gate.edit]`, and the router admits on ANY of those,
+  so `check.list` (viewer) let a viewer open the editor and 403 on save. The
   route's gate is now the write permissions its save path actually enforces
-  (`eval.definition.create` / `eval.definition.update`, operator; the delete
-  permission is excluded because DELETE eval definitions additionally requires
-  admin in-body). `/evals` stays readable at `eval.list`, and its New-eval /
+  (`check.definition.create` / `check.definition.update`, operator; the delete
+  permission is excluded because DELETE check definitions additionally requires
+  admin in-body). `/checks` stays readable at `check.list`, and its New-check /
   empty-state CTA / row-edit affordances plus the Editor tab are withheld from
   a caller without a writer permission, so no viewer is routed into the form.
   Also corrected this file's stale "admin-gated while reads are runner-readable"
   claim to the registry + route-dependency truth.
 - 2026-10-10: **product-map review pass** – reconciled the tracker with the
-  shipped code: split the conflated coverage surface (`GET /api/v1/evals/coverage`
-  vs the `GET /api/v1/eval-coverage-gap` insufficiency signal that owns
+  shipped code: split the conflated coverage surface (`GET /api/v1/checks/coverage`
+  vs the `GET /api/v1/check-coverage-gap` insufficiency signal that owns
   `min_runs`/`threshold`), corrected the "admin CRUD" permission claim (reads are
   runner-readable), cited the `PolicyGateDecision` model file + the purge-first
   test that actually covers org-deletion ordering, and corrected the proposal-queue
-  behavior so the `/evals/proposals` view's publish is not conflated with the API
-  publish that creates an eval definition.
+  behavior so the `/checks/proposals` view's publish is not conflated with the API
+  publish that creates a check definition.
 - 2026-10-05: **Improve Architecture product-map walk** – tracked the
   FAR-967 chunk 10 policy-gate operator-control + pin-integrity surface that
   shipped without a product-map home: the admin `PATCH .../policy-gate/toggle`
@@ -282,18 +282,18 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
   replace advisory lock, `policy_gate.toggled` audit, break-glass deny), the
   run-start `policy_gate_pins_fingerprint` re-verification, and the pin-governed
   evaluation universe (`_resolve_governed_gate`). Registered the newly visible
-  `/evals/editor` policy-gate testids in the manifest `elements:` inventory and
+  `/checks/editor` policy-gate testids in the manifest `elements:` inventory and
   added the checked behavior line + code/unit-test citations (the baseline
-  schema migration, `test_policy_gate_pin.py`, `test_policy_gate_eval_wiring.py`,
+  schema migration, `test_policy_gate_pin.py`, `test_policy_gate_check_wiring.py`,
   `test_policy_gate_routes_coverage.py`,
-  `EvalEditorViewPolicyGate.spec.ts`). The policy-gate UI controls were written
+  `CheckEditorViewPolicyGate.spec.ts`). The policy-gate UI controls were written
   with a `data-test-id` typo that hid them from the product-map element guard and
   from Playwright's `getByTestId`; this walk normalized them to `data-testid`
   (with a regression guard in `test_product_map_consistency.py`).
 - 2026-09-30: **Improve Architecture product-map walk** – ticked the FAR-957
   advisory author-warning surface: policy-gate binding
-  (`POST`/`PUT /api/v1/evals/{eval_id}/policy-gate`) runs
-  `check_author_warnings` for the eval's `evidence_key` and the
+  (`POST`/`PUT /api/v1/checks/{check_id}/policy-gate`) runs
+  `check_author_warnings` for the check's `evidence_key` and the
   `PolicyGateResponse` carries non-blocking `warnings` (`no_producer` /
   `temporal_ordering` / `recent_undefined`, warn on the safe direction). Added
   `core/check_engine/author_warnings.py` to `code:`,
@@ -319,21 +319,21 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
   removed from the public surface (REST payloads + MCP params + generated
   frontend types) and is now engine-internal only (verified against
   `api/routes/checks.py` "public fields only, failure_behaviour excluded" and
-  the absence of the field in `frontend/src/types/`); the `/evals/editor`
+  the absence of the field in `frontend/src/types/`); the `/checks/editor`
   behavior dropped the "failure-warn / failure-block thresholds" the retired
-  UI had removed along with the `eval-editor-failure-*` elements. Tracked the
+  UI had removed along with the `check-editor-failure-*` elements. Tracked the
   FAR-1102/1060 `PolicyGateDecision` surface (write + purge + delete-block)
   that shipped without a product-map home.
 - 2026-09-25: **Improve Architecture product-map walk** – closed the stale
   `feat-checks` registry gap: manifest now `status: covered` and ticks the
-  comparison surface that #972 had left unchecked – `GET /api/v1/runs/{run_id}/evals`
-  + `POST /api/v1/evals/compare` (verified against `test_evals_compare.py`) and the
-  variant eval-score/prompt-diff/coverage comparison surfaces owned by
+  comparison surface that #972 had left unchecked – `GET /api/v1/runs/{run_id}/checks`
+  + `POST /api/v1/checks/compare` (verified against `test_checks_compare.py`) and the
+  variant check-score/prompt-diff/coverage comparison surfaces owned by
   `feat-variants`. The genuinely missing per-token breakdown sub-surface stays
   tracked under `feat-variants`.
 - 2026-09-12: **product-map review pass** – registered the shared
   plan-entitlement gate surface (`components/FeatureGate.vue` + `LockIcon.vue` static
-  testids `feature-gate*` / `lock-icon`) in the manifest `elements:` inventory for `/evals/editor`, `/evals/proposals`
+  testids `feature-gate*` / `lock-icon`) in the manifest `elements:` inventory for `/checks/editor`, `/checks/proposals`
   and wired the two components into the reverse testid-coverage guard
   (`test_mapped_route_elements_cover_owning_view_testids`), so the entitlement-card
   surface on those pages stays visible to Assistant's docs indexer / `/api/v1/manifest` and
@@ -341,7 +341,7 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
 
 - 2026-09-11: **product-map review pass** – extended the reverse
   testid-coverage guard (`test_mapped_route_elements_cover_owning_view_testids`) to
-  `/evals/proposals`: the whole-page view(s) `EvalProposalsQueueView.vue` render static `data-testid`s that the
+  `/checks/proposals`: the whole-page view(s) `CheckProposalsQueueView.vue` render static `data-testid`s that the
   product map `elements:` inventory already documents, but the surface was not yet
   guarded against drift. The route now maps to its owning view so a newly shipped
   testid can no longer silently stay invisible to Assistant's docs indexer /
@@ -349,7 +349,7 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
 
 - 2026-09-11: **product-map review pass** – extended the reverse
   testid-coverage guard (`test_mapped_route_elements_cover_owning_view_testids`) to
-  `/evals/editor`: the whole-page view(s) `EvalEditorView.vue` render static `data-testid`s that the
+  `/checks/editor`: the whole-page view(s) `CheckEditorView.vue` render static `data-testid`s that the
   product map `elements:` inventory already documents, but the surface was not yet
   guarded against drift. The route now maps to its owning view so a newly shipped
   testid can no longer silently stay invisible to Assistant's docs indexer /
@@ -357,21 +357,21 @@ Surfaces: `/evals` (the all-evals list), `/evals/editor` and
 
 - 2026-08-30: **product-map review pass** – closed the
   "no executing BDD surface for the `llm_judge` / `regex` scorer types" gap:
-  `evals/eval_model_judge.feature` and `evals/eval_regex.feature` now execute
-  through the new step module `tests/bdd/steps/test_eval_scorer_gates.py`
+  `checks/check_model_judge.feature` and `checks/check_regex.feature` now execute
+  through the new step module `tests/bdd/steps/test_check_scorer_gates.py`
   (14 scenarios, registered in CI alongside the repaired step-rot modules).
-  The steps drive the real `EvalEngine` so they lock the scorer contracts:
+  The steps drive the real `CheckEngine` so they lock the scorer contracts:
   regex scoring against an output field (incl. numeric coercion and nested
   patterns), `warn` vs `block` internal `failure_behaviour`
-  (`EvalBlockedError` + `eval_failed` run transition), the llm_judge callable
+  (`CheckBlockedError` + `check_failed` run transition), the llm_judge callable
   wiring (pass-below-threshold verdicts, no-callable fail path), a dedicated
   judge `model_backend_id`, and the guarded rubric prompt with the
   data-not-instructions delimiter wrapping.
 
 - 2026-08-30: **product-map review pass** – new behavior
-  tracker for the registered `feat-checks` manifest feature (routes `/evals/editor`,
-  `/evals/proposals`, previously absent from the feature graph). Behaviors
+  tracker for the registered `feat-checks` manifest feature (routes `/checks/editor`,
+  `/checks/proposals`, previously absent from the feature graph). Behaviors
   verified against `api/routes/checks.py` + `feedback.py`, `core/check_engine/*`
-  (engine, suite-run, coverage gap, regression), the admin/eval/suite
-  unit + integration suites, and the `eval/` + `evals/` BDD features. Status:
+  (engine, suite-run, coverage gap, regression), the admin/check/suite
+  unit + integration suites, and the `check/` + `checks/` BDD features. Status:
   covered.

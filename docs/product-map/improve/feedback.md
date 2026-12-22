@@ -23,8 +23,8 @@ status: covered
 Human feedback on pipeline output - the Feedback System (§8.20). Feedback records are
 created per run, transition through a validated state machine
 (`pending → routing → correcting → resolved`, with `escalated` and `dismissed`
-also reachable), feed a review inbox and an eval
-**proposals queue**, and drive correction runs / eval-gap detection. Surfaces:
+also reachable), feed a review inbox and a check
+**proposals queue**, and drive correction runs / check-gap detection. Surfaces:
 `/feedback/inbox` and the `/api/v1/feedback*` API; orchestration lives in
 `core/feedback_manager/*` (state-machine guards, org RLS, correction dispatch).
 
@@ -51,12 +51,12 @@ also reachable), feed a review inbox and an eval
       status, with date-range filtering; `GET /feedback/inbox/{record_id}` and
       `POST /feedback/inbox/{record_id}/review` expose and advance the review workflow
       <!-- behaviour: feedback-04 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_returns_paginated_inbox, backend/tests/unit/api/test_feedback_endpoint.py::test_filters_by_type_and_status, backend/tests/unit/api/test_feedback_endpoint.py::test_filters_by_date_range, backend/tests/unit/api/test_feedback_endpoint.py::test_marks_as_reviewed, backend/tests/unit/api/test_feedback_endpoint.py::test_dismisses_feedback, backend/tests/unit/api/test_feedback_endpoint.py::test_review_with_annotation -->
-- [x] `POST /feedback/{record_id}/detect-gap` runs eval-gap detection over the feedback
-      record, producing an eval proposal (`FeedbackManager.detect_eval_gap`), and
-      round-trips ORM eval definitions through the endpoint
+- [x] `POST /feedback/{record_id}/detect-gap` runs check-gap detection over the feedback
+      record, producing a check proposal (`FeedbackManager.detect_check_gap`), and
+      round-trips ORM check definitions through the endpoint
       <!-- behaviour: feedback-05 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_detects_check_gap, backend/tests/unit/api/test_feedback_endpoint.py::test_round_trips_orm_check_definitions_through_endpoint, backend/tests/unit/api/test_feedback_endpoint.py::test_returns_empty_when_no_run_id -->
-- [x] Proposals: `GET /feedback/proposals` lists the eval proposals queue and
-      `POST /feedback/proposals/{record_id}/publish` promotes a proposal to a live eval
+- [x] Proposals: `GET /feedback/proposals` lists the check proposals queue and
+      `POST /feedback/proposals/{record_id}/publish` promotes a proposal to a live check
       definition (PRD §8.20 "Eval suite growth #3")
       <!-- behaviour: feedback-06 | tests: backend/tests/unit/api/test_feedback_endpoint.py::test_returns_proposals, backend/tests/unit/api/test_feedback_endpoint.py::test_returns_empty_when_no_proposals, backend/tests/unit/api/test_feedback_endpoint.py::test_publishes_proposal_with_explicit_node_id, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_transitions_record_to_resolved, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_requires_check_gap_record, backend/tests/unit/api/test_feedback_endpoint.py::test_publish_rejects_non_pending_status -->
 - [x] Feedback records are org-scoped (every route sets the RLS context and the
@@ -67,9 +67,9 @@ also reachable), feed a review inbox and an eval
 
 ## Known Gaps
 
-- **Gap detection is deterministic; correction runs are model-assisted** - eval-gap
-  detection replays the pipeline's existing eval suite (a record whose output no
-  existing eval catches is flagged `eval_gap`, and a record whose pipeline has an
+- **Gap detection is deterministic; correction runs are model-assisted** - check-gap
+  detection replays the pipeline's existing check suite (a record whose output no
+  existing check catches is flagged `check_gap`, and a record whose pipeline has an
   empty suite is flagged unconditionally), so it needs no model backend; it is the
   correction-run path that resolves a configured model backend.
 
@@ -79,15 +79,15 @@ also reachable), feed a review inbox and an eval
   behaviours (`feedback-02` to `feedback-06`) that were ticked with `tests: none`
   to their existing proving tests in `test_feedback_endpoint.py` (list/get
   pagination and filtering, the status-transition machine and its audit events,
-  the inbox review workflow with type/status/date filters, eval-gap detection,
+  the inbox review workflow with type/status/date filters, check-gap detection,
   and the proposals list/publish flow). The entry's derived status is now
   `covered`; no product behaviour changed.
 - 2026-10-10: **product-map review pass** - reconciled the tracker with the
   shipped code: corrected the status-machine description (added `escalated`),
   fixed the audit-event name (`feedback.status_changed`, not the nonexistent
-  `feedback_status_changed`), replaced the phantom `DetectEvalGap` identifier with
-  `FeedbackManager.detect_eval_gap`, corrected the "model-assisted detection" Known
-  Gap (detection replays the existing eval suite deterministically - the model
+  `feedback_status_changed`), replaced the phantom `DetectCheckGap` identifier with
+  `FeedbackManager.detect_check_gap`, corrected the "model-assisted detection" Known
+  Gap (detection replays the existing check suite deterministically - the model
   backend belongs to the correction path), and softened the manager-RLS claim to
   the route+query org-scoping that actually holds.
 - 2026-09-25: **Improve Architecture product-map walk** - reconciled the
@@ -99,14 +99,14 @@ also reachable), feed a review inbox and an eval
   The model-assisted detection limitation stays as a Known Gap.
 - 2026-09-18: **product-map review pass** - closed the "No standalone
   BDD step file for the inbox/proposals endpoints" gap. Registered
-  `eval/feedback_inbox.feature` into the executing BDD suite from the new
+  `check/feedback_inbox.feature` into the executing BDD suite from the new
   `steps/test_feedback_inbox.py`, driving the real `/api/v1/feedback/inbox`
   (pipeline-name enrichment + type/status filter passthrough), inbox-item detail,
   `/inbox/{id}/review` (`mark_reviewed` → resolved, `dismiss` → dismissed,
   `create_correction_run` → spawned correction run, invalid action → 422, missing
-  record → 404), `/{id}/detect-gap` (eval_gap=true via the real route + manager seam),
-  `/feedback/proposals` (eval-gap queue), and `/proposals/{id}/publish`
-  (201 pipeline/node-scoped EvalDefinition + resolved transition, 422 non-gap,
+  record → 404), `/{id}/detect-gap` (check_gap=true via the real route + manager seam),
+  `/feedback/proposals` (check-gap queue), and `/proposals/{id}/publish`
+  (201 pipeline/node-scoped CheckDefinition + resolved transition, 422 non-gap,
   409 non-pending, 404 missing). `_ORPHANED_BDD_FEATURES` stays empty.
 
 - 2026-09-12: **product-map review pass** - registered the shared

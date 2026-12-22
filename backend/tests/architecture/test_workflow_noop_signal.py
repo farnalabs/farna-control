@@ -6,8 +6,8 @@ green run as "the action happened" (four "successful" deploy runs shipped
 nothing on 2026-10-25; FAR-528 was the same shape over two days).
 
 Every workflow was inventoried (``docs/operations/workflow-noop-inventory.md``)
-and classified legitimate no-op / masking. This module pins the three
-`masking` cases the sweep fixed, plus the signalling convention they share:
+and classified legitimate no-op / masking. This module pins the masking cases
+the sweep fixed, plus the signalling convention they share:
 
 **The durable machine-readable outcome is a named STEP, not a job output.**
 The Actions jobs API exposes each job's ``steps`` (name + conclusion) but NOT
@@ -24,8 +24,6 @@ signal.
 
 Fixes:
 
-* ``merge-queue.yml`` - a pass that admitted no PR writes a ``NO MERGE``
-  summary; the step itself runs only on that path.
 * ``audit-chain-monitor.yml`` - a cycle with no credentials runs no check at
   all; it now records a ``NOT RUN`` marker in addition to its warning.
 * ``deploy-staleness-check.yml`` / ``deploy-watchdog.yml`` - a tick that could
@@ -65,7 +63,6 @@ BACKEND = Path(__file__).resolve().parent.parent.parent
 REPO = BACKEND.parent
 WORKFLOWS = REPO / ".github" / "workflows"
 
-MERGE_QUEUE_YML = WORKFLOWS / "merge-queue.yml"
 AUDIT_CHAIN_YML = WORKFLOWS / "audit-chain-monitor.yml"
 DEPLOY_STALENESS_YML = WORKFLOWS / "deploy-staleness-check.yml"
 DEPLOY_WATCHDOG_YML = WORKFLOWS / "deploy-watchdog.yml"
@@ -109,35 +106,6 @@ def _step_named(path: Path, name: str) -> dict:
         if step.get("name") == name:
             return step
     raise AssertionError(f"{path.name}: no step named {name!r}")
-
-
-# --- merge-queue: a pass that merged nothing says so ------------------------
-
-
-def test_merge_train_empty_admission_pass_is_marked() -> None:
-    """A pass that admitted no PR must write a NO MERGE summary, not exit silently.
-
-    An empty admission is a legitimate no-op: nothing approved, or every
-    approved PR still waiting on its fast-tier CI gate. What would be wrong is
-    a green run indistinguishable from a train that merged twelve PRs - build,
-    validate and merge are all skipped, so nothing in the run would say
-    "nothing was merged". The step runs only when admission found nothing, so
-    its presence is also the machine-readable outcome.
-    """
-    step = _step_named(MERGE_QUEUE_YML, "Record the no-op pass (no admitted PRs)")
-    run = str(step.get("run") or "")
-    violations: list[str] = []
-    if "NO MERGE" not in run:
-        violations.append("  the empty-admission pass no longer writes a NO MERGE marker")
-    if "GITHUB_STEP_SUMMARY" not in run:
-        violations.append("  the NO MERGE marker is not written to the run summary")
-    if "exit 0" not in run:
-        violations.append("  the no-op pass must still exit 0 (an empty train is legitimate)")
-    if "::error::" in run:
-        violations.append("  a legitimate empty train must not be reported as an error")
-    if "steps.collect.outputs.admitted == '0'" not in str(step.get("if") or ""):
-        violations.append("  the marker step no longer runs only on the no-op path")
-    assert not violations, "the empty-admission pass is not legible:\n" + "\n".join(violations)
 
 
 # --- audit-chain-monitor: a blind cycle says NOT RUN ------------------------

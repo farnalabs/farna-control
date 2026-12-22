@@ -8,6 +8,8 @@ SLOT_EXECUTION_ENVIRONMENT = "execution_environment"
 
 UNBOUND_SLOT_ERROR_CODE = "binding.unbound_slot"
 
+UNBOUND_SLOT_REMEDIATION = "Configure an execution engine and restart: set FARNA_CONTROL_E2B_API_KEY for E2B, FARNA_CONTROL_DOCKER_HOST (or DOCKER_HOST) for the Bundled Runner, or FARNA_CONTROL_KUBERNETES_ENABLED=1 for the Kubernetes runtime provider; or bind an environment profile to the pipeline."
+
 
 @dataclass(frozen=True)
 class SlotRequirement:
@@ -29,5 +31,5 @@ class UnboundSlotError(RuntimeError):
         self.cause = cause
         reason = f" Cause: {cause}" if cause else ""
         super().__init__(
-            f"Binding refused ({self.code}) at mint: required slot '{self.slot}' is unbound; requirement: {self.requirement}.{reason}",
+            f"Execution environment binding refused at run creation: required slot '{self.slot}' is unbound; requirement: {self.requirement}. {UNBOUND_SLOT_REMEDIATION}{reason}",
         )

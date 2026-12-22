@@ -6,11 +6,11 @@ collection as ``PytestUnraisableExceptionWarning``. At the ``default`` action
 the resulting multi-line warnings summary can grow large enough to wedge
 pytest's terminal writer (``BlockingIOError: [Errno 11] write could not
 complete without blocking``) and fail a CI step with no test named - the
-2026-10-21 merge-queue outage. The audited suites now escalate the class to an
+2026-10-21 CI outage. The audited suites now escalate the class to an
 ERROR from ``tests/conftest.py::pytest_runtest_setup``, and every workflow
 command that NAMES a gated-suite path carries the matching ``-W`` flag for
 defence in depth. The one command that runs gated tests without naming them -
-the merge-train validation's integration shard, which expands a computed
+the composed-branch validation's integration shard, which expands a computed
 ``--ignore`` list - is pinned explicitly by the selection it runs
 (``pytest tests/integration/ -m integration``); a command that names no gated
 path cannot be identified statically and inherits the in-process hook only.
@@ -40,9 +40,9 @@ A gate that can be deleted silently is not a gate. These tests pin:
 - every workflow command that names a gated-suite path still carries the
   byte-identical escalation and no longer disables the warnings plugin (BDD
   workflow, main-integration workflow, deploy pre-deploy unit and integration
-  steps, the merge-train validation's unit / architecture / connector-contract /
+  steps, the composed-branch validation's unit / architecture / connector-contract /
   BDD-module / Tier-1b-light / integration runs, CI's break-glass and
-  product-map steps, the merge train's delegated unit run in merge-validate.yml,
+  product-map steps, the composed-branch validation in merge-validate.yml,
   schemathesis and Tier 1b nightly runs, both conformance-suite commands
   in the k8s-conformance workflow, and the runner-ci docker harness suite);
 - every module in ``tests/docker`` is run by some job of the runner-ci harness
@@ -96,7 +96,7 @@ BACKEND = Path(__file__).resolve().parent.parent.parent
 REPO = BACKEND.parent
 TESTS = BACKEND / "tests"
 CI_WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
-#: The merge-train validation workflow. Since 2026-11-27 the whole-repo suites
+#: The composed-branch validation workflow. Since 2026-11-27 the whole-repo suites
 #: (unsharded unit, architecture, connectors, the self-contained BDD modules,
 #: integration shards, Tier 1b light) run there once per train instead of on
 #: every PR, so the per-command pins below follow the commands to it. ci.yml
@@ -105,7 +105,6 @@ VALIDATE_WORKFLOW = REPO / ".github" / "workflows" / "merge-validate.yml"
 BDD_WORKFLOW = REPO / ".github" / "workflows" / "bdd.yml"
 MAIN_INTEGRATION_WORKFLOW = REPO / ".github" / "workflows" / "main-integration.yml"
 DEPLOY_WORKFLOW = REPO / ".github" / "workflows" / "deploy.yml"
-MERGE_QUEUE_WORKFLOW = REPO / ".github" / "workflows" / "merge-queue.yml"
 K8S_CONFORMANCE_WORKFLOW = REPO / ".github" / "workflows" / "k8s-conformance.yml"
 SCHEMATHESIS_WORKFLOW = REPO / ".github" / "workflows" / "schemathesis-nightly.yml"
 TIER1B_NIGHTLY_WORKFLOW = REPO / ".github" / "workflows" / "tier1b-nightly.yml"
@@ -312,20 +311,6 @@ def test_ci_command_for_a_gated_suite_carries_the_escalation(workflow: Path, nee
         assert _ESCALATION in command, f"{workflow.name} command lost the escalation: {command}"
         assert "-p no:warnings" not in command, f"{workflow.name} command disables the warnings plugin: {command}"
         assert "--disable-warnings" in command, f"{workflow.name} command lacks --disable-warnings: {command}"
-
-
-def test_merge_train_delegates_unit_validation_to_the_gated_workflow() -> None:
-    """The merge train's unit run lives in merge-validate.yml, delegated by validate.
-
-    The legacy merge-queue ``queue`` job ran ``pytest tests/unit/`` directly; that
-    job was deleted and the train's ``validate`` job now calls the reusable
-    ``merge-validate.yml``, which owns the gated unit command (pinned by the
-    ``validate-unit`` case above). This fails if the train stops delegating to
-    that workflow - a computed or inline unit run would then escape the gate.
-    """
-    workflow = yaml.safe_load(MERGE_QUEUE_WORKFLOW.read_text(encoding="utf-8"))
-    validate = workflow["jobs"]["validate"]
-    assert validate.get("uses") == "./.github/workflows/merge-validate.yml"
 
 
 #: An ``inputs.<name>`` reference in a job-level ``if:`` of a reusable workflow.
@@ -587,7 +572,7 @@ def test_merge_validate_coverage_job_runs_the_pinned_threshold_script() -> None:
     ``.github/scripts/coverage-thresholds.sh`` is the single definition of the
     per-module and whole-suite floors. Before 2026-11-27 the PR-tier
     ``backend-test`` job delegated its unit run to it; that job is gone (the
-    whole-repo suites run once per merge train), so the pin follows the script
+    whole-repo suites run once per composed-branch validation), so the pin follows the script
     to the job that now enforces the floors: an inline re-implementation of the
     thresholds would silently diverge from every local and pre-push run.
     """

@@ -10,8 +10,8 @@ Enforced against REPO_ROOT/.github/workflows, with NO allowlist:
   the script invocation (`DISPATCH_BODY=... bash scripts/dispatch_with_retry.sh`),
   exactly once per dispatch site.
 
-The former allowlist (`ci.yml`, `merge-queue.yml`) is gone: both were migrated
-to the shared script. `runner-ci-harness.yml` and other non-webhook retry loops
+The former allowlist (`ci.yml` and the retired merge workflow) is gone: every
+webhook dispatch uses the shared script. `runner-ci-harness.yml` and other non-webhook retry loops
 (compose boot, readiness polls, Playwright installs) remain out of scope by
 design — the rules here are scoped to files that reference a webhook secret, so
 plain retry loops elsewhere are not this test's business.
@@ -33,9 +33,6 @@ EXPECTED_SCRIPT_CALLS = {
     "branch-fixer.yml": 1,
     "ci.yml": 2,
     "deploy.yml": 5,
-    # The legacy `queue` job is gone, so merge-queue.yml now carries only the
-    # merge train's two dispatch sites (both in the `merge` job's triage steps).
-    "merge-queue.yml": 2,
     "pr-review.yml": 1,
     "fast-lane-suspension.yml": 1,
     "fast-lane-post-merge.yml": 1,
