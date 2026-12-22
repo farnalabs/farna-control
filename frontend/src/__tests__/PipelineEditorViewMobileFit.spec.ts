@@ -27,26 +27,7 @@ import PipelineEditorView from '../views/PipelineEditorView.vue'
 import { usePlanStore } from '../stores/planStore'
 import { FOCUSABLE_SELECTOR } from '../composables/useFocusTrap'
 import type Button from '../components/ui/Button.vue'
-import type { EditorEdge, EditorNode } from '../views/pipelineEditorTypes'
-
-// ---------------------------------------------------------------------------
-// The view's setup bindings, declared for this spec.
-//
-// `PipelineEditorView` is a `<script setup>` component whose `defineExpose`
-// carries only the conversion helpers, while `wrapper.vm` really is the whole
-// setup proxy. This spec drives that proxy directly (viewport fit, sheets,
-// popover anchoring), so the bindings it touches are declared here and
-// `editorVm` checks the instance carries them before handing it back.
-// ---------------------------------------------------------------------------
-
-/**
- * A raw graph edge as a spec seeds it: `source_port`/`target_port` are
- * required by the generated wire schema but never read by the edge sheet.
- */
-type EditorEdgeFixture = Omit<EditorEdge, 'source_port' | 'target_port'> & {
-  source_port?: string
-  target_port?: string
-}
+import { isPlainRecord, type EditorEdge, type EditorNode } from '../views/pipelineEditorTypes'
 
 type ButtonInstance = InstanceType<typeof Button>
 
@@ -56,7 +37,7 @@ interface PipelineEditorMobileFitVm {
   retryPolicyToggleRef: ButtonInstance | null
   retryPolicyPanelStyle: Record<string, string>
   selectedNodeData: EditorNode | null
-  selectedEdgeData: EditorEdgeFixture | null
+  selectedEdgeData: EditorEdge | null
   refitEditorFit: () => void
   scheduleEditorRefit: () => void
   setupEditorFitObserver: (root: HTMLElement | null) => void
@@ -69,18 +50,9 @@ interface PipelineEditorMobileFitVm {
   positionRetryPolicyPanel: () => void
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
-/**
- * Runtime check that the mounted instance carries the setup bindings this
- * spec drives. It asserts presence, not a shape: the binding types above are
- * the view's own, and the compiler governs their use.
- */
 function isPipelineEditorMobileFitVm(value: unknown): value is PipelineEditorMobileFitVm {
   return (
-    isRecord(value) &&
+    isPlainRecord(value) &&
     'editorRootRef' in value &&
     'editorFitHeightPx' in value &&
     'retryPolicyToggleRef' in value &&
@@ -96,7 +68,6 @@ function isPipelineEditorMobileFitVm(value: unknown): value is PipelineEditorMob
   )
 }
 
-/** The mounted component instance, typed as the bindings this spec drives. */
 function editorVm(wrapper: { vm: unknown }): PipelineEditorMobileFitVm {
   const vm = wrapper.vm
   if (!isPipelineEditorMobileFitVm(vm)) {
@@ -387,6 +358,8 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
       edge_type: 'normal',
       hitl_review_config: null,
       condition_expression: null,
+      source_port: 'out',
+      target_port: 'in',
     }
     await nextTick()
 
@@ -424,6 +397,8 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
       edge_type: 'normal',
       hitl_review_config: null,
       condition_expression: null,
+      source_port: 'out',
+      target_port: 'in',
     }
     await nextTick()
 
