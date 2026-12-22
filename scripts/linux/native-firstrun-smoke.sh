@@ -112,7 +112,7 @@ cleanup() {
     printf '[smoke] SMOKE_KEEP_RUNNING=1: leaving the stack (if started) and workdir %s in place (debugging only)\n' "${WORKDIR}" >&2
   else
     if ! ns_cleanup_workdir "${WORKDIR}"; then
-      [ "${rc}" -eq 0 ] && rc=1
+      if [ "${rc}" -eq 0 ]; then rc=1; fi
     fi
   fi
   exit "${rc}"

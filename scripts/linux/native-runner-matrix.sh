@@ -124,7 +124,7 @@ cleanup() {
     # The generated workdir holds config.env (SECRET_KEY/FERNET_KEY/
     # DATABASE_ADMIN_URL) and the admin database, so it must not be left behind.
     if ! ns_cleanup_workdir "${WORKDIR}"; then
-      [ "${rc}" -eq 0 ] && rc=1
+      if [ "${rc}" -eq 0 ]; then rc=1; fi
     fi
   fi
   unset ADMIN_PASSWORD FARNA_NATIVE_MATRIX_ADMIN_PASSWORD 2>/dev/null || true
