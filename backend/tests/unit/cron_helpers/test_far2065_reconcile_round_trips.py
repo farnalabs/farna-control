@@ -209,17 +209,24 @@ async def test_count_active_runs_by_pipeline_empty_input_skips_query() -> None:
 
 async def test_count_active_runs_by_pipeline_groups_by_pipeline_with_capacity_scope() -> None:
     from farna.db.crud.run import count_active_runs_by_pipeline
+    from farna.lifecycle import PIPELINE_CAPACITY_STATUSES
 
     pipeline_id = uuid.uuid4()
+    second_pipeline = uuid.uuid4()
     result = MagicMock()
     result.all.return_value = [(pipeline_id, 2)]
     session = MagicMock()
     session.execute = AsyncMock(return_value=result)
 
-    counts = await count_active_runs_by_pipeline(session, [pipeline_id])
+    counts = await count_active_runs_by_pipeline(session, [pipeline_id, second_pipeline, pipeline_id])
 
     assert counts == {pipeline_id: 2}
     statement = session.execute.await_args.args[0]
+    bound = statement.compile().params
+    status_values = next(value for key, value in bound.items() if key.startswith("status_") and isinstance(value, (list, tuple, set, frozenset)))
+    pipeline_values = next(value for key, value in bound.items() if key.startswith("pipeline_id_") and isinstance(value, (list, tuple, set, frozenset)))
+    assert set(status_values) == set(PIPELINE_CAPACITY_STATUSES)
+    assert set(pipeline_values) == {pipeline_id, second_pipeline}
     rendered = str(statement)
     assert "GROUP BY runs.pipeline_id" in rendered
     assert "runs.cancellation_requested IS false" in rendered
