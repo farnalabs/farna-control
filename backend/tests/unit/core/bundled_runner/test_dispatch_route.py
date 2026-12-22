@@ -376,7 +376,6 @@ async def test_unknown_provider_type_is_dispatch_unbound() -> None:
 async def test_build_dispatch_hub_provider_splits_local_concurrency_across_runs_workers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """FAR-3543: the dispatch-time hub splits the total local budget per runs worker."""
     import farna.core.runtime_config.key_bridge as key_bridge
     import farna.settings as settings_module
     from farna.composition_root import selection

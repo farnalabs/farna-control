@@ -331,9 +331,10 @@ breaking change pre-alpha), as does a missing `backend.admin` or a
 - The Helm chart's install/upgrade lifecycle is linted, not exercised by the
   conformance gate, and the workspace egress NetworkPolicy is only a declared
   posture: actual enforcement depends on the customer's CNI.
-- The all-in-one image runs the API, nginx, and both workers in one container.
-  Independent scaling of the API and the two worker queues is a Kubernetes
-  concern; the single-container Compose artifact does not offer it.
+- The all-in-one image runs the API, nginx, and all three SAQ worker programs
+  (two runs workers plus the system worker) in one container. Independent
+  scaling of the API and the two worker queues is a Kubernetes concern; the
+  single-container Compose artifact does not offer it.
 
 ## QA History
 

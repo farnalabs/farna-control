@@ -191,7 +191,6 @@ def test_collect_status_with_runtime_pids(tmp_path: Path):
 
 
 def test_collect_status_aggregates_multiple_runs_workers(tmp_path: Path):
-    """FAR-3543: every runs worker feeds the single logical saq-runs component."""
     _write_state_secrets(tmp_path)
     pid = os.getpid()
     write_runtime_manifest(
@@ -301,6 +300,7 @@ def test_collect_status_saq_runs_aggregates_observed_extra_and_primary_fallback(
 
 
 def test_read_saq_runs_workers_expected_handles_missing_and_malformed(tmp_path: Path):
+    assert "read_saq_runs_workers_expected" in supervisor_module.__all__
     path = tmp_path / RUNTIME_FILENAME
     assert supervisor_module.read_saq_runs_workers_expected(path) is None
 

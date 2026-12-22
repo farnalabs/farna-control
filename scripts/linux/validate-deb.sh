@@ -228,7 +228,7 @@ print("DOWN " + " ".join(down) if down else "ALL_ALIVE")
   done
 }
 
-step "farna-control status: both SAQ workers alive ($((SECONDS - START_SECONDS))s after start)"
+step "farna-control status: SAQ worker components alive ($((SECONDS - START_SECONDS))s after start)"
 assert_all_components_alive
 
 step "first-run setup is advertised on a fresh install"

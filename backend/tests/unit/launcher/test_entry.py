@@ -1150,15 +1150,13 @@ def test_saq_children_gated_on_migration_head(monkeypatch: pytest.MonkeyPatch, t
 
     _install_boot_mocks(monkeypatch, [], mock_saq=False)
     run_start(tmp_path / "data", serve=lambda host, port, ev: None)
-    for name in ("saq-runs", "saq-system"):
+    for name in ("saq-runs", "saq-runs-2", "saq-system"):
         spec = registered[name]
         condition = spec.start_condition
         assert condition() is True
         child_env = spec.env_builder({})
         assert child_env["SECRET_KEY"] == "a" * 32
         assert child_env["FERNET_KEY"] == FERNET_KEY
-        # FAR-3021: both workers are Python children of the launcher; -B must be
-        # on the argv because a child does not inherit the parent's flag.
         argv = spec.argv_builder()
         assert argv[0] == sys.executable
         assert argv[1] == "-B"
@@ -1220,13 +1218,11 @@ def test_saq_gate_reopens_when_the_first_tick_sees_false(monkeypatch: pytest.Mon
     migrated["value"] = True
     clock.advance(0.02)
     supervisor.tick()  # the gate was RE-ASKED (False not memoized) → now True → spawn
-    # FAR-3543: two runs workers by default plus the system worker.
     assert len(spawned) == 3
     assert len(calls) >= 3  # a False answer is re-evaluated, never cached
 
 
 def test_saq_children_receive_saq_web_auth_and_resolved_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    """FAR-2581: both SAQ children get SAQ_AUTH_* (saq-system fail-closes without them)."""
     import farna.db.health_checks as health_module
     from farna.launcher.supervisor import Supervisor, SupervisorKnobs
 
@@ -1235,10 +1231,10 @@ def test_saq_children_receive_saq_web_auth_and_resolved_keys(monkeypatch: pytest
 
     monkeypatch.setattr(health_module, "db_is_at_migration_head", fake_head)
     monkeypatch.setattr(entry_module, "_head_check_engine", lambda settings: object())
-    envs: dict[str, dict[str, str]] = {}
+    captured: list[tuple[list[str], dict[str, str]]] = []
 
     def spawn(argv: list[str], env: dict[str, str] | None) -> object:
-        envs[" ".join(argv)] = dict(env or {})
+        captured.append((list(argv), dict(env or {})))
         return FakeProc()
 
     supervisor = Supervisor(
@@ -1251,11 +1247,28 @@ def test_saq_children_receive_saq_web_auth_and_resolved_keys(monkeypatch: pytest
     entry_module._add_saq_children(supervisor, settings=object(), composed=composed)
     supervisor.tick()
 
-    assert len(envs) == 2
-    for env in envs.values():
+    assert len(captured) == 3
+    by_index: dict[str, dict[str, str]] = {}
+    system_envs: list[dict[str, str]] = []
+    for argv, env in captured:
+        if argv[-1] == "farna.core.saq_worker":
+            system_envs.append(env)
+        else:
+            by_index[env["SAQ_RUNS_WORKER_INDEX"]] = env
+    assert set(by_index) == {"0", "1"}
+    assert len(system_envs) == 1
+    system_env = system_envs[0]
+    for env in (by_index["0"], by_index["1"], system_env):
         assert env["SAQ_AUTH_USERNAME"] == "admin"
         assert env["SAQ_AUTH_PASSWORD"] == "saq-secret"
         assert env["SECRET_KEY"] == "persisted-secret"
+        assert env["SAQ_WORKER_DB_POOL_SIZE"] == "20"
+    for env in (by_index["0"], by_index["1"]):
+        assert env["SAQ_RUNS_WORKER_COUNT"] == "2"
+    assert by_index["0"]["SAQ_RUNS_WORKER_INDEX"] == "0"
+    assert by_index["1"]["SAQ_RUNS_WORKER_INDEX"] == "1"
+    assert "SAQ_RUNS_WORKER_COUNT" not in system_env
+    assert "SAQ_RUNS_WORKER_INDEX" not in system_env
 
 
 def test_run_probe_command_maps_missing_binary_to_unavailable(tmp_path: Path) -> None:
@@ -3017,7 +3030,6 @@ def test_head_gate_uses_a_fresh_disposed_engine_per_check(monkeypatch: pytest.Mo
     clock.advance(0.02)
     supervisor.tick()
 
-    # FAR-3543: two runs workers by default plus the system worker.
     assert len(spawned) == 3
     assert len(engines) == 2  # one private engine per check, never a shared pool
     assert all(engine.disposed for engine in engines)
@@ -3392,7 +3404,6 @@ def test_saq_children_receive_the_licence_pair() -> None:
     entry_module._add_saq_children(supervisor, settings=object(), composed=pair)
 
     specs = [call.args[0] for call in supervisor.add.call_args_list]
-    # FAR-3543: two runs workers plus the system worker — every child gets the pair.
     assert len(specs) == 3
     for spec in specs:
         env = spec.env_builder({})
@@ -3424,7 +3435,6 @@ def test_saq_runs_worker_launches_through_the_supervised_wrapper() -> None:
 
 
 def test_saq_default_registers_two_runs_workers_and_system() -> None:
-    """FAR-3543: the native launcher defaults to TWO runs workers (not four)."""
     supervisor = MagicMock()
 
     entry_module._add_saq_children(supervisor, settings=object(), composed={})
@@ -3442,8 +3452,46 @@ def test_saq_runs_worker_count_one_registers_single_runs_worker() -> None:
     assert names == ["saq-runs", "saq-system"]
 
 
+@pytest.mark.parametrize(
+    ("configured", "expected_names"),
+    [
+        (9, ["saq-runs", "saq-runs-2", "saq-runs-3", "saq-runs-4", "saq-system"]),
+        (0, ["saq-runs", "saq-system"]),
+        (-3, ["saq-runs", "saq-system"]),
+    ],
+)
+def test_saq_runs_worker_count_is_clamped(configured: int, expected_names: list[str]) -> None:
+    supervisor = MagicMock()
+
+    entry_module._add_saq_children(
+        supervisor,
+        settings=SimpleNamespace(saq_runs_worker_count=configured),
+        composed={},
+    )
+
+    names = [call.args[0].name for call in supervisor.add.call_args_list]
+    assert names == expected_names
+
+
+def test_saq_system_child_does_not_inherit_runs_worker_topology() -> None:
+    supervisor = MagicMock()
+    entry_module._add_saq_children(supervisor, settings=SimpleNamespace(saq_runs_worker_count=2), composed={})
+    specs = {call.args[0].name: call.args[0] for call in supervisor.add.call_args_list}
+    base = {"SAQ_RUNS_WORKER_COUNT": "9", "SAQ_RUNS_WORKER_INDEX": "7"}
+
+    first_env = specs["saq-runs"].env_builder(dict(base))
+    second_env = specs["saq-runs-2"].env_builder(dict(base))
+    system_env = specs["saq-system"].env_builder(dict(base))
+
+    assert first_env["SAQ_RUNS_WORKER_COUNT"] == "2"
+    assert first_env["SAQ_RUNS_WORKER_INDEX"] == "0"
+    assert second_env["SAQ_RUNS_WORKER_COUNT"] == "2"
+    assert second_env["SAQ_RUNS_WORKER_INDEX"] == "1"
+    assert "SAQ_RUNS_WORKER_COUNT" not in system_env
+    assert "SAQ_RUNS_WORKER_INDEX" not in system_env
+
+
 def test_saq_three_runs_workers_share_argv_and_gate_with_unique_names() -> None:
-    """Each runs child gets its own name, index env, and the same argv/gate."""
     from farna.core.saq_supervised import RUNS_SETTINGS_MODULE
 
     supervisor = MagicMock()
@@ -3469,7 +3517,6 @@ def test_saq_three_runs_workers_share_argv_and_gate_with_unique_names() -> None:
 
 
 def test_saq_runs_worker_pool_default_and_operator_override() -> None:
-    """Pool defaults to 20 for every SAQ child when neither env nor composed supplies one."""
     supervisor = MagicMock()
     entry_module._add_saq_children(supervisor, settings=object(), composed={})
     specs = {call.args[0].name: call.args[0] for call in supervisor.add.call_args_list}

@@ -19,11 +19,7 @@ MXC's process backends share the host kernel: this is an OS *process* sandbox,
 untrusted agent code.
 
 Concurrency is capped by a module-level ``asyncio.Semaphore`` (default 2)
-configurable via ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``. That setting is the
-deployment-wide TOTAL budget: on a native install with multiple SAQ ``runs``
-workers, :func:`effective_local_concurrency` splits it across
-``SAQ_RUNS_WORKER_COUNT`` workers using this worker's
-``SAQ_RUNS_WORKER_INDEX`` so the total does not silently multiply.
+configurable via ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``.
 
 File-I/O primitives are overridden to operate on the workspace directory
 **directly** (the trusted backend writes the prompt before the grant and reads

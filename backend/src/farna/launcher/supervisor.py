@@ -265,6 +265,7 @@ __all__ = [
     "read_non_transient_child_failures",
     "read_proc_starttime",
     "read_runtime_manifest",
+    "read_saq_runs_workers_expected",
     "read_upgrade_marker",
     "reconcile_orphans",
     "request_stop",
@@ -3227,8 +3228,6 @@ class Supervisor:
             extra["installed_bundle_pg_version"] = self._installed_bundle_pg_version
         if self._non_transient_failures:
             extra["non_transient_child_failures"] = dict(self._non_transient_failures)
-        # FAR-3543: persist how many native runs workers this launcher expects
-        # so `status` can tell a missing worker from a fully healthy set.
         expected_runs_workers = sum(1 for name in self._children if _is_saq_runs_child(name))
         if expected_runs_workers:
             extra["saq_runs_workers_expected"] = expected_runs_workers
@@ -3832,12 +3831,7 @@ def read_non_transient_child_failures(path: Path) -> dict[str, dict[str, Any]]:
 
 
 def read_saq_runs_workers_expected(path: Path) -> int | None:
-    """Read the expected native runs worker count from the runtime manifest.
-
-    Read-only diagnostic bookkeeping persisted by the supervisor
-    so ``status`` can tell a missing worker from a fully healthy set. None
-    when absent or malformed.
-    """
+    """Return the expected native runs worker count from the runtime manifest, or None when absent or malformed."""
     extra = _read_manifest_fields(path).get("extra")
     if not isinstance(extra, dict):
         return None
@@ -4042,9 +4036,7 @@ def _apply_component_status(
     A child that stopped on a NON-transient fault (FAR-3069) is reported with
     its own remediation text instead of the generic "restart start" hint,
     because restarting is exactly what will NOT fix it while the port holder
-    is alive. The multiple native runs workers are aggregated into
-    the single ``saq-runs`` component, which is alive only when every expected
-    worker is running.
+    is alive.
     """
     for name, port in (
         ("postgres", state.postgres_port),
@@ -4066,19 +4058,16 @@ def _apply_component_status(
 
 
 def _is_saq_runs_child(name: str) -> bool:
-    """True for one of the native runs worker children (saq-runs, saq-runs-2, ...)."""
     return name == "saq-runs" or name.startswith("saq-runs-")
 
 
 def _saq_runs_worker_names(expected: int) -> list[str]:
-    """Expected runs worker child names for *expected* workers (>= 1)."""
     if expected <= 1:
         return ["saq-runs"]
     return ["saq-runs", *(f"saq-runs-{number}" for number in range(2, expected + 1))]
 
 
 def _saq_runs_remediation(missing: list[str], dead: list[str]) -> str:
-    """Operator hint when one or more runs workers are missing or not alive."""
     if missing:
         return f"saq-runs worker is not running (missing: {', '.join(missing)}) — restart `farna-control start`"
     return f"saq-runs worker is not running (not alive: {', '.join(dead)}) — restart `farna-control start`"
@@ -4089,13 +4078,6 @@ def _saq_runs_component_status(
     failures: dict[str, dict[str, Any]] | None,
     expected: int | None,
 ) -> dict[str, Any]:
-    """Aggregate every runs worker into the single ``saq-runs`` component.
-
-    FAR-3543: the runtime manifest carries one child per runs worker
-    (``saq-runs``, ``saq-runs-2``, ...). ``alive`` is true only when EVERY
-    expected worker is running, and any matching non-transient failure is
-    surfaced on this component's remediation.
-    """
     observed = {name: pid for name, pid in sorted(pids.items()) if _is_saq_runs_child(name)}
     expected_count = expected if expected is not None and expected >= 1 else max(1, len(observed))
     names = _saq_runs_worker_names(expected_count)

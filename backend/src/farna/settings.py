@@ -25,7 +25,6 @@ _SAQ_RUNS_WORKER_INDEX_ENV = "SAQ_RUNS_WORKER_INDEX"
 
 
 def _env_int(name: str, default: int) -> int:
-    """Read an int env value, falling back safely on absent/invalid input."""
     raw = os.environ.get(name)
     if raw is None or not raw.strip():
         return default
@@ -42,30 +41,25 @@ def effective_local_concurrency(
     worker_count: int | None = None,
     worker_index: int | None = None,
 ) -> int:
-    """Split the total local-agent concurrency budget across runs workers.
+    """Return the local-agent concurrency share for one SAQ ``runs`` worker.
 
-    ``total`` is the deployment-wide ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``
-    budget. When multiple native SAQ ``runs`` workers share it
-    (``SAQ_RUNS_WORKER_COUNT`` > 1, default 1), each worker gets its share by
-    ``SAQ_RUNS_WORKER_INDEX`` (default 0): ``total // count`` plus one for the
-    first ``total % count`` workers. Each worker is clamped to at least 1 so it
-    can always run one local agent; a total smaller than the worker count
-    therefore rounds up to one per worker (count). With count <= 1, or when the
-    env vars are absent, the total is returned unchanged.
-
-    Lives in this shared module because both the local provider and the
-    dispatch-time hub builder apply it, and the import-linter boundary forbids
-    importing a concrete runtime-provider module from outside
-    ``core/runtime_provider``.
+    ``total`` is the deployment-wide budget. Without a worker index the share
+    is the floor ``total // count``; with an explicit index the remainder goes
+    to the first ``total % count`` workers. The result is at least 1.
     """
     count = worker_count if worker_count is not None else _env_int(_SAQ_RUNS_WORKER_COUNT_ENV, 1)
-    index = worker_index if worker_index is not None else _env_int(_SAQ_RUNS_WORKER_INDEX_ENV, 0)
     if count <= 1:
         return total
+    index = worker_index
+    if index is None:
+        raw_index = os.environ.get(_SAQ_RUNS_WORKER_INDEX_ENV)
+        if raw_index is not None and raw_index.strip():
+            index = _env_int(_SAQ_RUNS_WORKER_INDEX_ENV, 0)
+    if index is None:
+        return max(1, total // count)
     if index < 0 or index >= count:
         index = 0
-    share = total // count + (1 if index < total % count else 0)
-    return max(1, share)
+    return max(1, total // count + (1 if index < total % count else 0))
 
 
 def _dsn_backend(url: str, *, setting: str) -> str:
@@ -540,11 +534,6 @@ class Settings(BaseSettings):
 
     ratelimit_bypass_token: str = Field("", validation_alias="FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN")
 
-    # TOTAL local-agent concurrency budget across the native runs workers.
-    # The local provider helper splits this total across SAQ_RUNS_WORKER_COUNT
-    # workers (SAQ_RUNS_WORKER_INDEX picks this worker's per-process share) so
-    # a default native install with two runs workers stays at the configured
-    # deployment total instead of silently doubling it.
     max_local_concurrency: int = Field(2, validation_alias="FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
 
     # ------------------------------------------------------------------
@@ -1076,12 +1065,6 @@ class Settings(BaseSettings):
     # configured value; the runtime effective pool may exceed it (it is a
     # runtime override), matching the Redis guard's behaviour.
     saq_worker_db_pool_size: int = Field(default=65, alias="SAQ_WORKER_DB_POOL_SIZE", ge=1, le=200)
-    # Number of SAQ ``runs`` worker processes the native launcher starts.
-    # Default 2 (not 4); the bundled Postgres max_connections=100 cannot hold
-    # four workers at the default 65-connection pool, so the launcher also
-    # defaults each native runs worker's SAQ_WORKER_DB_POOL_SIZE to 20.
-    # Raising this to 4 requires a higher Postgres max_connections / pool
-    # sizing (the launcher's composed config or operator overrides).
     saq_runs_worker_count: int = Field(default=2, alias="SAQ_RUNS_WORKER_COUNT", ge=1, le=4)
     # SAQ Redis client pool size (Upstash connection budget — F2).
     # Default 20 satisfies the invariant for the default concurrency of 5

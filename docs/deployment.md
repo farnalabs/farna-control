@@ -438,7 +438,13 @@ per organisation (`sandbox_concurrency_limit`) and counts live dispatch markers
 rather than containers. The deployment-wide local-agent concurrency total
 (`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`) is split across the runs workers by
 `SAQ_RUNS_WORKER_COUNT` and `SAQ_RUNS_WORKER_INDEX`, so adding a worker does not
-multiply that total.
+multiply that total. With `SAQ_RUNS_WORKER_INDEX` set, each worker gets
+`total // count` plus one for the first `total % count` workers. Identical
+Compose replicas share one environment and carry no index, so each replica gets
+the floor `total // count` instead; the replicas then never exceed the total
+while the total is at least the worker count. Every worker is clamped to at
+least 1, so a total below the worker count yields one per worker — lower
+`SAQ_RUNS_WORKER_COUNT` to reduce it.
 
 **What is proved today.**
 

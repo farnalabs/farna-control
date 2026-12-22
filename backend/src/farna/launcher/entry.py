@@ -1211,8 +1211,6 @@ _SAQ_CHILD_ENV_KEYS: tuple[str, ...] = (
     # A worker that lacks these resolves Community while the API reports Team.
     "FARNA_CONTROL_LICENSE_KEY",
     "FARNA_CONTROL_LICENSE_PUBLIC_KEY",
-    # Persisted/operator pool override reaches the children; when absent every
-    # native SAQ child defaults to 20 (see _add_saq_children).
     "SAQ_WORKER_DB_POOL_SIZE",
 )
 
@@ -1272,9 +1270,6 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
             head_cache[0] = asyncio.run(_check_head())
         return head_cache[0]
 
-    # FAR-3543: default TWO SAQ runs workers on a native install, not four.
-    # The Settings field is validated 1..4; tests pass ``settings=object()``,
-    # so absent means the default 2 and any out-of-range value is clamped.
     raw_worker_count = getattr(settings, "saq_runs_worker_count", 2)
     try:
         runs_worker_count = int(raw_worker_count)
@@ -1287,11 +1282,6 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
         for key in _SAQ_CHILD_ENV_KEYS:
             if composed.get(key):
                 env[key] = composed[key]
-        # The Settings default (65) is sized for Fly's 300-connection Postgres;
-        # the native bundled Postgres has max_connections=100, so EVERY native
-        # SAQ child (both runs workers plus saq-system) defaults to 20:
-        # 2x20 + 20 + API pool 30 = 90 <= 100. Only default when neither the
-        # inherited env nor composed supplies a non-empty operator value.
         if not env.get("SAQ_WORKER_DB_POOL_SIZE"):
             env["SAQ_WORKER_DB_POOL_SIZE"] = "20"
         return env
@@ -1304,6 +1294,12 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
             return env
 
         return _build
+
+    def _system_child_env(base: dict[str, str]) -> dict[str, str]:
+        env = _child_env(base)
+        env.pop("SAQ_RUNS_WORKER_COUNT", None)
+        env.pop("SAQ_RUNS_WORKER_INDEX", None)
+        return env
 
     # The runs worker is launched through saq_supervised: `python -m saq` owns
     # its own __main__, so it is the only worker that cannot arm the kernel
@@ -1318,7 +1314,7 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
     for index in range(runs_worker_count):
         name = "saq-runs" if index == 0 else f"saq-runs-{index + 1}"
         child_defs.append((name, runs_argv, _runs_child_env(index)))
-    child_defs.append(("saq-system", system_argv, _child_env))
+    child_defs.append(("saq-system", system_argv, _system_child_env))
 
     for name, module_argv, env_builder in child_defs:
 

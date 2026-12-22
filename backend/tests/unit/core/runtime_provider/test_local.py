@@ -867,6 +867,42 @@ class TestEffectiveLocalConcurrency:
         monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
         assert effective_local_concurrency(5) == 5
 
+    def test_count_env_without_index_uses_floor_share(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
+        monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
+        assert effective_local_concurrency(2) == 1
+        assert effective_local_concurrency(3) == 1
+        assert effective_local_concurrency(4) == 2
+
+    def test_explicit_worker_count_without_index_uses_floor_share(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
+        assert effective_local_concurrency(2, worker_count=2) == 1
+        assert effective_local_concurrency(3, worker_count=2) == 1
+        assert effective_local_concurrency(4, worker_count=2) == 2
+
+    def test_blank_index_env_uses_floor_share(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
+        monkeypatch.setenv("SAQ_RUNS_WORKER_INDEX", "   ")
+        assert effective_local_concurrency(3) == 1
+
+    def test_settings_saq_runs_worker_count_bounds(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pydantic import ValidationError
+
+        from farna.settings import Settings
+
+        monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
+        base = {
+            "database_url": "postgresql+asyncpg://localhost/test",
+            "secret_key": "a" * 32,
+            "fernet_key": "x" * 32,
+        }
+        assert Settings(**{**base, "SAQ_RUNS_WORKER_COUNT": "1"}).saq_runs_worker_count == 1
+        assert Settings(**{**base, "SAQ_RUNS_WORKER_COUNT": "4"}).saq_runs_worker_count == 4
+        with pytest.raises(ValidationError):
+            Settings(**{**base, "SAQ_RUNS_WORKER_COUNT": "0"})
+        with pytest.raises(ValidationError):
+            Settings(**{**base, "SAQ_RUNS_WORKER_COUNT": "5"})
+
     def test_total_two_split_across_two_workers(self) -> None:
         assert effective_local_concurrency(2, worker_count=2, worker_index=0) == 1
         assert effective_local_concurrency(2, worker_count=2, worker_index=1) == 1
