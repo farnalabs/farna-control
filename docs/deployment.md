@@ -651,16 +651,23 @@ no admin account unless you create one.
 docker compose -f deploy/compose/docker-compose.prod.yml up -d
 ```
 
-**3. Verify it can actually execute work.** The readiness probe reports one
-check per queue; both must be `ok`:
+**3. Verify it can actually execute work.** The readiness probe's `saq_workers`
+check reports live workers per queue. Both queues must be `ok` to run work, but
+only the `runs` queue gates API traffic (503 and Service-endpoint removal): a
+missing `system` queue worker or a stale `fire_due_triggers` heartbeat
+(`system_crons`) reports `degraded` (HTTP 200, advisory) so a routine system
+worker rollout never takes the API out of rotation (FAR-3507):
 
 ```bash
 curl -s http://localhost/healthz/ready | python -m json.tool
 # look for "saq_workers": { "status": "ok", ... }
 ```
 
-If `saq_workers` is not `ok`, no pipeline run, cron trigger or polling trigger
-will execute - see *What the single container runs* below.
+If the `runs` queue has no live worker, no pipeline run will execute and
+readiness turns 503 after the probe grace; if only the `system` queue is missing,
+the detail names the missing queue, readiness stays HTTP 200 `degraded`, and
+cron triggers and polling triggers wait for the system worker - see *What the
+single container runs* below.
 
 **3b. Verify a login actually works.** Readiness says nothing about accounts;
 a user-less stack is ready and still answers `401`.
