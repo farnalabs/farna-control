@@ -64,6 +64,7 @@ on:
       - "backend/src/farna/core/runtime_provider/process_sandbox.py"
       - "backend/src/farna/core/runtime_provider/docker.py"
       - "backend/src/farna/core/runtime_provider/docker_endpoint.py"
+      - "backend/src/farna/core/runtime_provider/mxc_request.py"
       - "backend/src/farna/core/runtime_config/store.py"
       - "backend/src/farna/core/runtime_config/key_bridge.py"
       - "backend/src/farna/settings.py"
@@ -71,6 +72,10 @@ on:
       - "backend/src/farna/core/bundled_runner/runner_dispatch.py"
       - "backend/src/farna/core/workspace_labels.py"
       - "backend/src/farna/core/runner_capacity.py"
+      - "backend/src/farna/db/crud/run.py"
+      - "backend/src/farna/core/pipeline_engine/executor_parts/admission.py"
+      - "backend/src/farna/core/pipeline_engine/executor.py"
+      - "backend/src/farna/core/dispatch.py"
       - "backend/src/farna/launcher/entry.py"
       - "deploy/mxc/PIN.json"
       - "deploy/docker/runner-opencode.Dockerfile"
@@ -105,6 +110,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: refs/heads/main
 
       - name: Require the dispatch ref to be refs/heads/main
         env:
@@ -151,11 +157,11 @@ jobs:
     name: Build the bundle to prove
     needs: [runner-image]
     # The bundle build runs scripts from `ref` and receives
-    # BUNDLE_MANIFEST_SIGNING_KEY; restrict it to main-controlled refs so a
-    # branch-controlled ref can never run branch code with the signing key.
-    # A non-main workflow_dispatch is rejected loudly by the dispatch-guard job
-    # (so it concludes failed, never a green run that skipped this job and the
-    # matrix job that needs it).
+    # BUNDLE_MANIFEST_SIGNING_KEY; its `if:` restricts this job to
+    # refs/heads/main. A non-main workflow_dispatch is rejected loudly by the
+    # dispatch-guard job (which checks out main's guard script), so it
+    # concludes failed instead of green with this job and the matrix job queued
+    # behind it skipped.
     if: github.ref == 'refs/heads/main'
     # bundle-release.yml declares contents: write, actions: read,
     # attestations: write and id-token: write on its publish/verify jobs.

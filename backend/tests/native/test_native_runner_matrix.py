@@ -62,20 +62,19 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from farna.db.crud.run import ERROR_CODE_ORG_CAPACITY_LIMITED
+from tests.docker._two_worker_harness import claim_counts, wait_for_completed_attempts
 from tests.native._native_matrix import (
     DockerEngineObserver,
     MxcProcessObserver,
     NativeMatrixApi,
     NativeMatrixConfig,
     NativeMatrixError,
-    claim_counts,
     container_absent,
     marker_bearing_run_ids,
     run_diagnostics,
     sample_markers_until_terminal,
     script_node,
     seed_stale_terminal_marker,
-    wait_for_completed_attempts,
     wait_until_live_markers_reach,
     wait_until_markers_cleared,
     wait_until_runs_parked,

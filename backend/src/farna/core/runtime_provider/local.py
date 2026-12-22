@@ -207,9 +207,11 @@ async def _acquire_semaphore_or_abort(
         abort_task.cancel()
         if not acquire_task.done():
             acquire_task.cancel()
-        await asyncio.gather(acquire_task, abort_task, return_exceptions=True)
-        if held and not keep:
-            semaphore.release()
+        try:
+            await asyncio.gather(acquire_task, abort_task, return_exceptions=True)
+        finally:
+            if held and not keep:
+                semaphore.release()
     return keep
 
 

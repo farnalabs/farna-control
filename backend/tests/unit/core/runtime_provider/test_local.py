@@ -1147,6 +1147,7 @@ class TestSupportsAndEnv:
         import farna.core.runtime_provider.local as local_mod
         from farna.api.routes.environment_profiles import _get_hub
         from farna.core.bundled_runner.runner_dispatch import _build_dispatch_hub_provider
+        from farna.core.runtime_config.store import get_runtime_config_store
         from farna.core.runtime_provider import build_hub
         from farna.core.runtime_provider.hub import RuntimeProviderHub
 
@@ -1157,8 +1158,11 @@ class TestSupportsAndEnv:
             "FARNA_CONTROL_KUBERNETES_ENABLED",
         ):
             monkeypatch.delenv(env_name, raising=False)
+        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
         monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=2))
         monkeypatch.setattr(local_mod, "resolve_max_local_concurrency", lambda: 9)
+        store = get_runtime_config_store()
+        store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
         hubs: list[RuntimeProviderHub] = []
         try:
             hub = build_hub()
@@ -1175,6 +1179,7 @@ class TestSupportsAndEnv:
             ]
             assert [provider._max_concurrency for provider in providers] == [9, 9, 9, 9]
         finally:
+            store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
             for created_hub in hubs:
                 await created_hub.aclose()
 
@@ -1219,6 +1224,7 @@ class TestSupportsAndEnv:
             assert [provider._max_concurrency for provider in providers] == [7, 7, 7, 7]
             semaphores = {id(_process_concurrency_semaphore(provider._max_concurrency)) for provider in providers}
             assert len(semaphores) == 1
+            assert _process_concurrency_semaphore(7) is not _process_concurrency_semaphore(8)
         finally:
             store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
             for created_hub in hubs:

@@ -466,9 +466,10 @@ rather than containers.
     path is the shipped `dispatcher_reconcile` cron, whose per-row job gate
     waits for the denied attempt's finished SAQ job record to expire
     (`SAQ_RUN_TTL` 300s, finish-origin) plus the 60s tick
-    (`stale_run_recovery_sweep` is a slower 12-minute backstop). The test
-    asserts the parked and re-claimed records and the completed end state, not
-    the cron invocation;
+    (`stale_run_recovery_sweep` is a slower backstop: 5-minute sweep with a
+    12-minute stranded-redispatch TTL, up to ~17 minutes). The test asserts the
+    parked and re-claimed records and the completed end state, not the cron
+    invocation;
   - with the org cap absent (explicit `null`; the default flag
     `RUNNER_CAPACITY_GATE_ENABLED=false`) the org gate is OFF - the sampled live
     dispatch-marker population reached 4 with no capacity denial or park, and
@@ -491,12 +492,9 @@ rather than containers.
     over-cap `local` dispatch denial that commits no marker.
 
   It runs in `.github/workflows/native-runner-matrix.yml` **post-merge only**:
-  on push to `main` touching the workflow, proof scripts/tests or product inputs
-  (local provider and its concurrency resolver, runtime config store and key
-  bridge, settings, environment-profile route, runner dispatch, Docker
-  provider/endpoint, workspace labels, capacity gate, process sandbox,
-  launcher, installer, MXC pin, runner Dockerfile, bundle-release, dispatch
-  guard), on the weekly schedule, and on manual `workflow_dispatch` on
+  on push to `main` touching the workflow, proof scripts/tests, the dispatch
+  guard, or the product inputs named in the workflow's `push.paths` filter; on
+  the weekly schedule; and on manual `workflow_dispatch` on
   `main`. It never runs on `pull_request`; the bundle job receiving the signing
   secret is gated to `refs/heads/main`, and a standalone `dispatch-guard` job
   fails any manual dispatch from another ref instead of letting it conclude

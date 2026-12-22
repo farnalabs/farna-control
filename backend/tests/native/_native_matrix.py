@@ -13,7 +13,8 @@ inside the product:
   org sandbox concurrency, environment profiles, pipelines, graph, manual
   runs, node output, runners status);
 * read-back helpers against the installed Postgres (the dispatch-marker
-  population and run/attempt state) using the SHIPPED marker predicates;
+  population using the SHIPPED marker predicates; run/attempt helpers reused
+  from the shared two-worker harness);
 * :class:`MxcProcessObserver` - real executor process evidence from ``/proc``:
   the bundled ``<install_root>/mxc/lxc-exec`` processes actually running, the
   workspace each was granted, and how many overlapped;
@@ -489,7 +490,8 @@ async def sample_markers_until_terminal(
     transaction per sample) instead of opening new connections on each poll.
     Every field on the returned observation is a SAMPLE (peak marker count and
     providers); parked/re-claimed facts are asserted deterministically from
-    product records by :func:`wait_until_runs_parked` and :func:`claim_counts`.
+    product records by :func:`wait_until_runs_parked` and the shared
+    ``claim_counts`` helper.
     """
     deadline = time.monotonic() + deadline_seconds
     peak = 0
@@ -761,9 +763,6 @@ class DockerEngineObserver:
 
     def container_ids_for_run(self, run_id: uuid.UUID) -> frozenset[str]:
         return frozenset(event.container_id for event in self.events if event.run_id == str(run_id) and event.action == "create" and event.container_id)
-
-    def count_actions(self, run_id: uuid.UUID, prefix: str) -> int:
-        return sum(1 for event in self.events_for_run(run_id) if event.action.startswith(prefix))
 
     def peak_concurrent_for(self, run_ids: tuple[uuid.UUID, ...]) -> int:
         targets = frozenset(str(run_id) for run_id in run_ids)
