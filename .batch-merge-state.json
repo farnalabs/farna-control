@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "f8d412fd23d8261726242aa243ab694fc2721e37",
-  "batch_head_sha": "900c92cd8d1582c114f39e48abcea6e113e80b06",
+  "batch_head_sha": "90175312e8046de73945783bdaf95c0a1961465d",
   "batch_id": "1797913347-0c198298",
   "branch": "batch/1797913347-0c198298",
   "checkpointed_at": "2026-12-22T04:22:42Z",
@@ -157,13 +157,7 @@
       ],
       "number": 4563,
       "title": "improve: bind library collections product-map behaviours"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3414-model-class-mint",
       "head_sha": "0091b5473b645897fc9b711badcaf76ea3acede6",
@@ -176,7 +170,13 @@
       ],
       "number": 4566,
       "title": "feat(FAR-3414): resolve model class at mint with fail-closed and declared fallback"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3360-reference-stack",
       "head_sha": "da87f78f81b1c7e73a3d08d4bf02cb242366116c",
@@ -254,6 +254,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T04:27:23Z",
+  "updated_at": "2026-12-22T04:31:22Z",
   "version": 1
 }
