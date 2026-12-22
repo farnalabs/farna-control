@@ -18,16 +18,16 @@
   "conflict_retries": {
     "1797962845-3095df1b::4629": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1797962845-3095df1b",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "f946a8001F5uEjON1qxs2dJ\",\"sessionID\":\"ses_d61081a70ffe5cIgaBfLmOKlQo\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797963469745,\"sessionID\":\"ses_d61081a70ffe5cIgaBfLmOKlQo\",\"part\":{\"id\":\"prt_29ef95100001HpBWB83ayS6jw9\",\"messageID\":\"msg_29ef946a8001F5uEjON1qxs2dJ\",\"sessionID\":\"ses_d61081a70ffe5cIgaBfLmOKlQo\",\"type\":\"text\",\"text\":\"Resolved both conflicts, preserving both intents:\\n\\n- Kept batch branch `run-binding-snapshot-05` (snapshot identity/provenance).\\n- Renumbered incoming PR's key-lifecycle behaviour to `run-binding-snapshot-06`, updated its marker and baseline fingerprint.\\n- Kept both QA History entries.\\n- Verified no conflict markers remain, JSON parses, baseline is canonical, fingerprints match, and behaviour ids are globally unique.\",\"time\":{\"start\":1797963469056,\"end\":1797963469695}}}\n{\"type\":\"step_finish\",\"timestamp\":1797963469745,\"sessionID\":\"ses_d61081a70ffe5cIgaBfLmOKlQo\",\"part\":{\"id\":\"prt_29ef95382001z72VhotzswuXKA\",\"reason\":\"stop\",\"messageID\":\"msg_29ef946a8001F5uEjON1qxs2dJ\",\"sessionID\":\"ses_d61081a70ffe5cIgaBfLmOKlQo\",\"type\":\"step-finish\",\"tokens\":{\"total\":56147,\"input\":195,\"output\":94,\"reasoning\":50,\"cache\":{\"write\":0,\"read\":55808}},\"cost\":0.000283074}}\n"
+        "agent_stdout": "0.001632966}}\n{\"type\":\"step_start\",\"timestamp\":1797963756780,\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"part\":{\"id\":\"prt_29efdb4e6001IMglhOCqpSiV2G\",\"messageID\":\"msg_29efdaa92001l2CprehZKOMZlE\",\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797963765478,\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"part\":{\"id\":\"prt_29efdd58600164Q1NI8Yyp81SF\",\"messageID\":\"msg_29efdaa92001l2CprehZKOMZlE\",\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"type\":\"text\",\"text\":\"Blocked safely: preserving both intents requires editing forbidden `backend/tests/architecture/behaviour_bindings_baseline.json` to add a renumbered behaviour fingerprint. Conflict markers were left untouched for the orchestrator to abort this merge.\",\"time\":{\"start\":1797963765126,\"end\":1797963765429}}}\n{\"type\":\"step_finish\",\"timestamp\":1797963765478,\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"part\":{\"id\":\"prt_29efdd6ba001s6MgYM9Ifs817V\",\"reason\":\"stop\",\"messageID\":\"msg_29efdaa92001l2CprehZKOMZlE\",\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"type\":\"step-finish\",\"tokens\":{\"total\":49398,\"input\":3026,\"output\":51,\"reasoning\":1009,\"cache\":{\"write\":0,\"read\":45312}},\"cost\":0.001225836}}\n"
       },
       "forbidden_paths": [
         "backend/tests/architecture/behaviour_bindings_baseline.json"
       ],
-      "last_failure_at": "2026-12-22T18:17:49Z",
+      "last_failure_at": "2026-12-22T18:22:45Z",
       "last_reason": "conflict_forbidden_paths",
       "pr_number": 4629,
       "timed_out": false,
@@ -188,6 +188,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T18:18:33Z",
+  "updated_at": "2026-12-22T18:22:45Z",
   "version": 1
 }
