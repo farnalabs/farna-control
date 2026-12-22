@@ -1,4 +1,4 @@
-# Runner workspace folder allowlist (FAR-3546)
+# Runner workspace folder allowlist
 
 The built-in runner works inside host folders that an administrator has
 explicitly allowlisted for the organisation. A run can only see and modify the
@@ -15,7 +15,8 @@ something the runner can use before any manual configuration:
 | Linux native installer | `~/.farna-control/workspace` |
 | macOS native installer | `~/.farna-control/workspace` |
 | Windows native installer | `%USERPROFILE%\.farna-control\workspace` |
-| Docker Compose | `./workspace` on the host, mounted at `/var/lib/farna/workspace` |
+| Docker Compose (dev stack) | `./local/workspace` on the host, mounted at `/var/lib/farna/workspace` |
+| Docker Compose (all-in-one bundle) | `./local/workspace` beside the compose file, mounted at `/var/lib/farna/workspace` |
 
 Override the path with `FARNA_CONTROL_LOCAL_WORKSPACE_DIR` (an absolute path;
 also accepted as `Settings.local_workspace_dir`). The installers and Compose
@@ -31,15 +32,28 @@ with an empty object), so an explicit removal is not silently undone.
 
 ### Compose permission note
 
-The Compose application image runs as `appuser` (uid 10001). A host bind folder
-Docker creates on demand is root-owned and not writable by that user. Before
-`docker compose up`, create the folder and grant the container user write
-access, for example:
+The dev-stack app services run as `appuser` (uid 10001); the all-in-one
+production image runs as `www-data`. A host bind folder Docker creates on
+demand is root-owned and not writable by either. Before `docker compose up`,
+create the folder (`local/` is gitignored) and grant the relevant runtime user
+write access, for example:
 
 ```bash
-mkdir -p workspace
-chmod 0777 workspace   # dev stack; or chown 10001:10001 workspace
+mkdir -p local/workspace
+chown 10001:10001 local/workspace   # dev stack (backend image appuser)
+# or: chown 33:33 local/workspace   # all-in-one bundle (www-data)
 ```
+
+Docker Runner workspace containers run as uid `1001:1001`, so a selected host
+folder bind-mounted into one of them must also be readable/writable by that uid
+on a Linux engine (or the container user adjusted via the profile's
+`allow_root_user` only when the image genuinely requires it).
+
+Within Compose, `/var/lib/farna/workspace` is a path INSIDE the app container.
+For the in-container `local` provider it is the host folder directly. For the
+`runner_docker` provider the bind source is interpreted by the Docker daemon on
+the host, so allowlist and select a host-visible path (the resolved host path
+of that bind mount), not the container path.
 
 ## Selecting a folder for a run
 
@@ -62,10 +76,12 @@ config_json:
 ### Mount model
 
 - **Local (OS-sandboxed) runner**: the selected host folder itself is the run
-  workspace. Writes are live on the host folder (no copy-back; nothing is lost).
-  Teardown detaches the workspace and **never deletes** the host folder.
-  Read-only selection is refused on this tier (the OS sandbox grants the
-  workspace read-write).
+  workspace. The dispatch route resolver (`resolve_sandbox_dispatch_route`)
+  validates the profile selection and attaches it to the dispatch provider;
+  `LocalRuntimeProvider.create_workspace` consumes it. Writes are live on the
+  host folder (no copy-back; nothing is lost). Teardown detaches the workspace
+  and **never deletes** the host folder. Read-only selection is refused on this
+  tier (the OS sandbox grants the workspace read-write).
 - **Docker runner**: only the selected folder is bind-mounted at `/workspace`
   inside the workspace container (`rw`, or `ro` when the folder is marked
   read-only). `/home/user` remains a writable tmpfs for runner control files, so
@@ -77,7 +93,9 @@ config_json:
 
 - **Docker Desktop (macOS/Windows)**: the selected folder must be inside the
   Docker Desktop file-sharing allowlist. The provider normalises host paths to
-  forward-slash form for the bind spec.
+  forward-slash form for the bind spec. The bind source is the host path the
+  Docker daemon sees; inside Compose, allowlist the host path rather than the
+  container mount path.
 - **WSL2 engine**: use the Linux-visible path (`/mnt/c/...`), which is the
   path the Docker daemon sees.
 - **SELinux hosts**: bind mounts use plain `rw`/`ro`; on an enforcing SELinux
@@ -98,8 +116,11 @@ Every addition and every dispatch re-validates the path:
   retargeted symlink) is refused at dispatch;
 - allowlist entries are roots: selecting an entry mounts exactly that directory.
   A subfolder is not implicitly selectable through an allowed root — add it as
-  its own entry. A symlink inside a root that resolves outside the root is
-  refused (`validate_path_within_root`).
+  its own entry. A symlink inside an allowlisted folder that points outside it
+  is not mounted by the bind itself; the sandbox file-I/O path resolver
+  (`_resolve_workspace_path` for the local runner) rejects an escaping symlink
+  when it resolves a workspace path. `validate_path_within_root` is the shared
+  containment predicate for callers that expose a subpath.
 
 ## API and UI
 

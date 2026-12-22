@@ -278,9 +278,10 @@ services:
       # blocks a run by accident.
       - postgres_data:/var/lib/farna/db-volume:ro
       # FAR-3546: empty host workspace folder for the built-in runner's
-      # allowlisted workspace. Create it writable by the container user (uid
-      # 10001) before `up`; see docs/operations/runner-workspace-allowlist.md.
-      - ./workspace:/var/lib/farna/workspace
+      # allowlisted workspace (local/ is gitignored). Create it writable by
+      # the all-in-one image's runtime user (www-data) before `up`; see
+      # docs/operations/runner-workspace-allowlist.md.
+      - ./local/workspace:/var/lib/farna/workspace
       # Pre-upgrade snapshots (FAR-2667). Deliberately OUTSIDE postgres_data:
       # the snapshot must outlive the database it protects, and it must be
       # readable with Postgres stopped.

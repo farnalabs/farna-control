@@ -145,4 +145,23 @@ describe('WorkspaceFoldersPanel', () => {
     expect(api.POST).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="runner-workspace-error"]').attributes('role')).toBe('alert')
   })
+
+  it('shows a retryable error alert when loading fails and retries on click', async () => {
+    api.GET.mockResolvedValueOnce({ data: undefined, error: problem('Database temporarily unavailable.') })
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+
+    const alert = wrapper.find('[data-testid="runner-workspace-error"]')
+    expect(alert.exists()).toBe(true)
+    expect(alert.text()).toContain('Database temporarily unavailable.')
+    const retry = wrapper.find('[data-testid="error-alert-retry"]')
+    expect(retry.exists()).toBe(true)
+
+    api.GET.mockResolvedValueOnce(payload())
+    await retry.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="runner-workspace-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="runner-workspace-row"]')).toHaveLength(1)
+  })
 })

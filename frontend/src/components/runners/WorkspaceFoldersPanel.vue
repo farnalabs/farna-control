@@ -77,9 +77,13 @@
     </p>
 
     <p v-if="loading" class="mt-4 text-xs text-muted-foreground">{{ $t('views.WorkspaceFoldersPanel.loading') }}</p>
-    <p v-else-if="loadError" class="mt-4 text-xs text-destructive-text" role="alert" aria-live="assertive">
-      {{ loadError }}
-    </p>
+    <ErrorAlert
+      v-else-if="loadError"
+      class="mt-4"
+      :message="loadError"
+      :on-retry="loadFolders"
+      data-testid="runner-workspace-error"
+    />
     <ul v-else-if="folders.length" class="mt-4 space-y-2">
       <li
         v-for="folder in folders"
@@ -112,9 +116,13 @@
         </Button>
       </li>
     </ul>
-    <p v-else class="mt-4 text-xs text-muted-foreground" data-testid="runner-workspace-empty">
-      {{ $t('views.WorkspaceFoldersPanel.empty') }}
-    </p>
+    <div v-else data-testid="runner-workspace-empty">
+      <EmptyState
+        variant="bare"
+        :title="$t('views.WorkspaceFoldersPanel.empty')"
+        :description="$t('views.WorkspaceFoldersPanel.empty_hint')"
+      />
+    </div>
   </DataCard>
 </template>
 
@@ -122,6 +130,8 @@
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DataCard from '../ui/DataCard.vue'
+import EmptyState from '../shared/EmptyState.vue'
+import ErrorAlert from '../shared/ErrorAlert.vue'
 import Input from '../ui/Input.vue'
 import Button from '../ui/Button.vue'
 import { api } from '../../lib/api/client'

@@ -397,3 +397,20 @@ async def test_valid_folder_id_without_org_context_is_refused(monkeypatch: pytes
     with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
         await _resolve_workspace_folder_for_dispatch(_profile({"workspace_folder_id": str(_ALLOWED_ID)}), org_id=None, session_factory=None, run_id="run-1", node_id="node-1")
     assert excinfo.value.code == "workspace_allowlist_unavailable"
+
+
+async def test_local_route_resolution_attaches_selected_folder_to_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = _profile({"workspace_folder_id": str(_ALLOWED_ID)})
+    profile.provider_type = "local"
+    provider = SimpleNamespace()
+    route = runner_dispatch.RunnerDispatchRoute(provider_type="local", profile=profile, provider=provider)
+    selected = SelectedWorkspaceFolder(id=_ALLOWED_ID, name="Allowed project", path="/srv/workspace", read_only=False)
+    monkeypatch.setattr(runner_dispatch, "load_environment_profile", AsyncMock(return_value=profile))
+    monkeypatch.setattr(runner_dispatch, "_assert_team_scope_backstop", AsyncMock(return_value=None))
+    monkeypatch.setattr(runner_dispatch, "_resolve_local_dispatch_route", AsyncMock(return_value=route))
+    monkeypatch.setattr(runner_dispatch, "_resolve_workspace_folder_for_dispatch", AsyncMock(return_value=selected))
+
+    resolved = await runner_dispatch.resolve_sandbox_dispatch_route(None, str(_ORG), str(profile.id))
+
+    assert resolved is route
+    assert resolved.provider.selected_workspace_folder is selected
