@@ -15,25 +15,6 @@
       "pr_number": 4626
     }
   ],
-  "conflict_retries": {
-    "1797962845-3095df1b::4629": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1797962845-3095df1b",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "0.001632966}}\n{\"type\":\"step_start\",\"timestamp\":1797963756780,\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"part\":{\"id\":\"prt_29efdb4e6001IMglhOCqpSiV2G\",\"messageID\":\"msg_29efdaa92001l2CprehZKOMZlE\",\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797963765478,\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"part\":{\"id\":\"prt_29efdd58600164Q1NI8Yyp81SF\",\"messageID\":\"msg_29efdaa92001l2CprehZKOMZlE\",\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"type\":\"text\",\"text\":\"Blocked safely: preserving both intents requires editing forbidden `backend/tests/architecture/behaviour_bindings_baseline.json` to add a renumbered behaviour fingerprint. Conflict markers were left untouched for the orchestrator to abort this merge.\",\"time\":{\"start\":1797963765126,\"end\":1797963765429}}}\n{\"type\":\"step_finish\",\"timestamp\":1797963765478,\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"part\":{\"id\":\"prt_29efdd6ba001s6MgYM9Ifs817V\",\"reason\":\"stop\",\"messageID\":\"msg_29efdaa92001l2CprehZKOMZlE\",\"sessionID\":\"ses_d610327bcffejnl4jZK9hBQOfC\",\"type\":\"step-finish\",\"tokens\":{\"total\":49398,\"input\":3026,\"output\":51,\"reasoning\":1009,\"cache\":{\"write\":0,\"read\":45312}},\"cost\":0.001225836}}\n"
-      },
-      "forbidden_paths": [
-        "backend/tests/architecture/behaviour_bindings_baseline.json"
-      ],
-      "last_failure_at": "2026-12-22T18:22:45Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4629,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "5f4c093e-f89b-4896-8981-324ca278ec1c",
   "created_at": "2026-12-22T18:07:26Z",
   "dispatched_at": null,
@@ -121,6 +102,21 @@
       "number": 4633,
       "reason": "not approved",
       "title": "fix(FAR-3492): warm the API contract before readiness and keep a worker heartbeat continuous across a replacement"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "igger_firing_model.py\\ntest_typed_judge_no_sync_sdk.py\\ntest_unit_audit_double_gate.py\\ntest_unit_auth_patch_gate.py\\ntest_unit_e2b_bridge_gate.py\\ntest_unit_unraisable_warning_gate.py\\ntest_validation_evidence.py\\ntest_verify_identity_guard.py\\ntest_version_manifest_tables.py\\ntest_workflow_noop_signal.py\\ntest_workflow_python_version.py\\ntest_workflow_structure.py\\nticket_id_comment_baseline.txt\\ntransport_policy_baseline.json\\n\",\"exit\":0,\"truncated\":false},\"title\":\"grep -rn \\\"behaviour_bindings_baseline\\\\|behaviour:\\\" backend/tests/architecture backend/scripts 2>/dev/null | head -50; ls backend/tests/architecture\",\"time\":{\"start\":1797964068623,\"end\":1797964068711}},\"id\":\"prt_29f027680001m2Es5JBoVh4pih\",\"sessionID\":\"ses_d60fde1b2ffeaeUplbD5R1AMgx\",\"messageID\":\"msg_29f026431001qWFaPKUELxYQk1\"}}\n{\"type\":\"step_finish\",\"timestamp\":1797964068726,\"sessionID\":\"ses_d60fde1b2ffeaeUplbD5R1AMgx\",\"part\":{\"id\":\"prt_29f027769001pvoQOfQTNzj0h4\",\"reason\":\"tool-calls\",\"messageID\":\"msg_29f026431001qWFaPKUELxYQk1\",\"sessionID\":\"ses_d60fde1b2ffeaeUplbD5R1AMgx\",\"type\":\"step-finish\",\"tokens\":{\"total\":36112,\"input\":5084,\"output\":109,\"reasoning\":437,\"cache\":{\"write\":0,\"read\":30482}},\"cost\":0.001181646}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "head_sha": "dcb580a2290a4f827e712867cde461f36ea0b61a",
+      "number": 4629,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
     }
   ],
   "included": [
@@ -158,21 +154,6 @@
   },
   "pending_prs": [
     {
-      "head_ref": "dist/far-3420-key-rotation-revocation",
-      "head_sha": "dcb580a2290a4f827e712867cde461f36ea0b61a",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: none",
-        "db: migrations",
-        "risk: high",
-        "area: backend",
-        "area: docs"
-      ],
-      "number": 4629,
-      "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
-    },
-    {
       "head_ref": "deliver/far-3547-macos-runner",
       "head_sha": "8dce95172c068ab4a25fa3cebe26e0e20602b699",
       "labels": [
@@ -188,6 +169,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T18:24:24Z",
+  "updated_at": "2026-12-22T18:27:50Z",
   "version": 1
 }
