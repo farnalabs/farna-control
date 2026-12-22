@@ -142,6 +142,7 @@ _consecutive_cron_stale_probes: int = 0
 _FLEET_BOOT_GRACE_SECONDS = 120
 _UNDETERMINABLE_STORE_OUTAGE_SECONDS = 300
 _undeterminable_store_since: float | None = None
+_QUEUE_CONFIG_SENTINEL = "<queue-config>"
 
 # ADR 072 / ADR 043 Decision 3: schema/release skew is reported degraded and
 # never gates readiness. An UNREADABLE database release identity is a distinct
@@ -1357,7 +1358,7 @@ async def _collect_fleet_queues(settings: Settings) -> tuple[dict[str, set[str]]
     except Exception as exc:
         _log.warning("health._check_fleet_saq_workers queue config failed: %s", exc)
         queues = []
-        failed_queues.append("<queue-config>")
+        failed_queues.append(_QUEUE_CONFIG_SENTINEL)
 
     async def _read_queue(qname: str) -> tuple[str, set[str], bool]:
         try:
@@ -1418,6 +1419,48 @@ def _stale_probe_result(
     return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
 
 
+def _saq_relaxed_result(problem: str) -> CheckResult:
+    """Alert-only SAQ fleet outcome under ``SAQ_HARD_GATE=false``."""
+    _log.warning("health.saq_workers_fleet_relaxed %s", problem)
+    return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
+
+
+def _undeterminable_store_result(problem: str, *, saq_hard_gate: bool) -> CheckResult:
+    """Resolve the undeterminable store-read outcome (ADR 043 Decision 3).
+
+    Degraded until the shared-store outage has been sustained for
+    ``_UNDETERMINABLE_STORE_OUTAGE_SECONDS``, then unavailable.
+    """
+    global _undeterminable_store_since
+    if _in_fleet_boot_grace():
+        return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
+    if not saq_hard_gate:
+        return _saq_relaxed_result(problem)
+    now = time.monotonic()
+    if _undeterminable_store_since is None:
+        _undeterminable_store_since = now
+    elapsed = now - _undeterminable_store_since
+    if elapsed >= _UNDETERMINABLE_STORE_OUTAGE_SECONDS:
+        return CheckResult(
+            status="unavailable",
+            detail=f"{problem} (undeterminable for {elapsed:.0f}s; a sustained shared-store outage gates readiness)",
+        )
+    return CheckResult(
+        status="degraded",
+        detail=(f"{problem} (advisory: an undeterminable store read does not gate API readiness for the first {_UNDETERMINABLE_STORE_OUTAGE_SECONDS}s; {elapsed:.0f}s elapsed)"),
+    )
+
+
+def _redis_restart_grace_result(problem: str, *, saq_hard_gate: bool) -> CheckResult:
+    """Resolve the Redis store-restart grace outcome (ADR 043 / FAR-3491)."""
+    if not saq_hard_gate:
+        return _saq_relaxed_result(problem)
+    return CheckResult(
+        status="degraded",
+        detail=(f"{problem} (advisory: Redis restarted within the last {_REDIS_RESTART_GRACE_SECONDS}s; worker heartbeats may not have re-registered yet — not gating API readiness)"),
+    )
+
+
 async def _check_fleet_saq_workers() -> CheckResult:
     """Fleet-wide SAQ worker gate — the sole readiness path (ADR 043 / FAR-1158).
 
@@ -1468,39 +1511,16 @@ async def _check_fleet_saq_workers() -> CheckResult:
 
     problem = _saq_fleet_problem(empty_queues, failed_queues, live_by_queue)
 
-    if not gating_empty and gating_failed and "<queue-config>" not in gating_failed:
-        if _in_fleet_boot_grace():
-            return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
-        if not settings.saq_hard_gate:
-            _log.warning("health.saq_workers_fleet_relaxed %s", problem)
-            return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
-        now = time.monotonic()
-        if _undeterminable_store_since is None:
-            _undeterminable_store_since = now
-        elapsed = now - _undeterminable_store_since
-        if elapsed >= _UNDETERMINABLE_STORE_OUTAGE_SECONDS:
-            return CheckResult(
-                status="unavailable",
-                detail=(f"{problem} (undeterminable for {elapsed:.0f}s; a sustained shared-store outage gates readiness)"),
-            )
-        return CheckResult(
-            status="degraded",
-            detail=(f"{problem} (advisory: an undeterminable store read does not gate API readiness for the first {_UNDETERMINABLE_STORE_OUTAGE_SECONDS}s; {elapsed:.0f}s elapsed)"),
-        )
+    if not gating_empty and gating_failed and _QUEUE_CONFIG_SENTINEL not in gating_failed:
+        return _undeterminable_store_result(problem, saq_hard_gate=settings.saq_hard_gate)
 
     _undeterminable_store_since = None
 
     if _in_fleet_boot_grace():
         return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
 
-    if "<queue-config>" not in gating_failed and await _redis_within_restart_grace(settings):
-        if not settings.saq_hard_gate:
-            _log.warning("health.saq_workers_fleet_relaxed %s", problem)
-            return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
-        return CheckResult(
-            status="degraded",
-            detail=(f"{problem} (advisory: Redis restarted within the last {_REDIS_RESTART_GRACE_SECONDS}s; worker heartbeats may not have re-registered yet — not gating API readiness)"),
-        )
+    if _QUEUE_CONFIG_SENTINEL not in gating_failed and await _redis_within_restart_grace(settings):
+        return _redis_restart_grace_result(problem, saq_hard_gate=settings.saq_hard_gate)
 
     _consecutive_stale_probes += 1
     probes = _consecutive_stale_probes

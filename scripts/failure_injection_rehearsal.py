@@ -296,6 +296,16 @@ class PortForward:
                 proc.wait(timeout=3)
 
 
+def _service_endpoint_name(endpoint: dict[str, Any]) -> str:
+    """Name of a ready Service endpoint (targetRef name, else first address)."""
+    conditions = endpoint.get("conditions") or {}
+    if conditions.get("ready") is False:
+        return ""
+    target = (endpoint.get("targetRef") or {}).get("name")
+    address = (endpoint.get("addresses") or [None])[0]
+    return str(target or address or "")
+
+
 class _RedisTimelineSampler(threading.Thread):
     """Sample Redis, Service endpoints, worker keys and per-replica readiness.
 
@@ -2107,17 +2117,7 @@ class Rehearsal:
             data = json.loads(proc.stdout)
         except json.JSONDecodeError:
             return None
-        names: set[str] = set()
-        for item in data.get("items") or []:
-            for endpoint in item.get("endpoints") or []:
-                conditions = endpoint.get("conditions") or {}
-                if conditions.get("ready") is False:
-                    continue
-                target = (endpoint.get("targetRef") or {}).get("name")
-                address = (endpoint.get("addresses") or [None])[0]
-                name = str(target or address or "")
-                if name:
-                    names.add(name)
+        names = {name for item in data.get("items") or [] for endpoint in item.get("endpoints") or [] if (name := _service_endpoint_name(endpoint))}
         return sorted(names)
 
     def _redis_worker_counts(self, redis_pod: str) -> dict[str, int] | None:
