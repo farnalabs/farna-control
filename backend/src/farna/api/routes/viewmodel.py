@@ -783,8 +783,9 @@ async def _fetch_pending_hitl_reviews(
     # bound rejects the concrete ``Select[HitlClaim, str]`` the
     # entity-plus-column select infers (SQLAlchemy's type parameters
     # are invariant) — same pattern as lifecycle_maps/pipelines
-    # scope reads.
-    pending_hitl_result = await session.execute(include_soft_deleted(cast(Select[Any], hitl_query)))
+    # scope reads. Cast the helper's result back to the concrete
+    # two-column shape so row unpacking keeps its element types.
+    pending_hitl_result = await session.execute(cast("Select[HitlClaim, str]", include_soft_deleted(cast(Select[Any], hitl_query))))
     return [
         PendingHitlReview(
             id=h.id,
