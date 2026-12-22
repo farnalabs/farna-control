@@ -4,6 +4,7 @@
       to="/agents"
       :label="$t('views.AgentDetailView.back_to_agents')"
       class="mb-2"
+      data-testid="agent-detail-back-link"
     />
     <PageHeader
       :title="$t('views.AgentDetailView.title')"

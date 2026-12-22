@@ -160,12 +160,6 @@ const paletteExtras: SearchItem[] = [
   { label: t('components.SidebarNav.item_snippets'), path: '/agents/snippets', icon: 'FileText', section: t('components.SidebarNav.group_configuration'), requiredPermissions: ['snippet.list'] },
 ]
 
-// FAR-2901 (NAV-3): /agents/:id/edit is per-entity, so a static extra cannot
-// point at it. The editable agents are refetched on every palette open and
-// surfaced as one entry per agent, giving every existing agent a Cmd+K route
-// to its editor and reflecting agents created or updated in the same session.
-// Best-effort: a failed or forbidden read simply contributes no entries rather
-// than blocking the palette.
 const agentEditItems = ref<SearchItem[]>([])
 let agentsRequestId = 0
 

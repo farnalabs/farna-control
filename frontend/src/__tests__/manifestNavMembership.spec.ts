@@ -13,12 +13,8 @@
  *
  * The arithmetic the ratified shape rests on:
  *
- * - 43 rendered grouped rows (FAR-2605's 51, minus the 9 rows FAR-3300
- *   removed from the sidebar while keeping their routes: System Maps,
- *   Determination, Runs diff, Plugins, Node Categories, both Assistant rows,
- *   Feedback Inbox and the Notification delivery log; FAR-3346's Features
- *   page takes the old /admin/feature-flags row; FAR-3488 moved Features from
- *   ADMINISTRATION to CONFIGURATION),
+ * - 43 rendered grouped rows: the 42-row sidebar shape plus the Agents row in
+ *   CONFIGURATION,
  * - + 3 detail routes that must keep a `sidebar_group` so the manifest
  *   validators resolve (`/runs/:id`, `/admin/errors/:id`,
  *   `/variants/compare/:batchId`) — they are skipped from rendering by
@@ -230,10 +226,7 @@ describe('manifest nav membership (FAR-2605)', () => {
     const detailGroupRoutes = Object.values(EXPECTED_DETAIL_GROUP_ROUTES).reduce((sum, rows) => sum + rows.length, 0)
     const pinnedRows = Object.entries(routes).filter(([, route]) => route.sidebar_pinned === true).length
 
-    // FAR-2605's 51 rows, minus FAR-3300's 9 removed nav rows (FAR-3346 added
-    // the feature-flags row as Features; FAR-3488 moved it to CONFIGURATION).
     expect(renderedGroupedRows + pinnedRows).toBe(44)
-    // 43 rendered + 3 detail references = the 46 routes carrying a group.
     expect(renderedGroupedRows + detailGroupRoutes).toBe(46)
   })
 })
