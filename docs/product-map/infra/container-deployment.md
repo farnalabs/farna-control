@@ -78,9 +78,8 @@ route and no in-product UI, so it is tracked here rather than in the manifest
 ## Behaviors
 
 - [x] The source-build Compose stack (`docker-compose.yml`) runs PostgreSQL 16,
-      Redis 8, the backend, the SAQ workers (`saq-runner` for the runs queue,
-      default two replicas, and `saq-system` for the scheduler/cron/polling
-      queue), the frontend, and the
+      Redis 8, the backend, both SAQ workers (`saq-runner` for the runs queue and
+      `saq-system` for the scheduler/cron/polling queue), the frontend, and the
       Gatus watchdog. Every host-published port binds `127.0.0.1`, so a default
       stack is not reachable from a non-loopback interface.
       (`docker-compose.yml`; `test_compose_loopback_ports.py::test_default_compose_ports_are_loopback_only`).
@@ -157,8 +156,7 @@ route and no in-product UI, so it is tracked here rather than in the manifest
       `test_alignment_entrypoints.py::test_entrypoint_guards_before_running_migrations`).
       <!-- behaviour: container-deployment-08 | tests: backend/tests/architecture/test_dockerfile_docker_extra.py::test_saq_worker_images_install_docker_extra, backend/tests/unit/db/test_alignment_entrypoints.py::test_entrypoint_guards_before_running_migrations -->
 - [x] The all-in-one image's supervisord runs the API (`uvicorn` on loopback),
-      nginx, and all three SAQ worker programs (two runs workers plus the system
-      worker) in the one container. The worker commands
+      nginx, and BOTH SAQ workers in the one container. The worker commands
       match the root Compose services verbatim, autostart, run in `/app`, and
       log under `/var/log/supervisor`. The production Compose deliberately
       defines no worker service, so nothing is double-run.
@@ -242,8 +240,7 @@ route and no in-product UI, so it is tracked here rather than in the manifest
       `test_release_workflow_contract.py::test_rc_validation_runs_the_docker_acceptance_matrix_before_the_fuzz_leg`,
       `::test_rc_validation_renders_matrix_compose_without_a_concrete_tag`).
       <!-- behaviour: container-deployment-15 | tests: backend/tests/unit/test_release_workflow_contract.py::test_rc_validation_runs_the_docker_acceptance_matrix_before_the_fuzz_leg -->
-- [x] The Helm chart deploys the backend API, the SAQ worker deployments (a
-      runs worker and the system worker), the frontend
+- [x] The Helm chart deploys the backend API, both SAQ workers, the frontend
       SPA, and (optionally) an in-cluster Redis. PostgreSQL is always external.
       It refuses to render without `SECRET_KEY` and `FERNET_KEY`, and the
       `SAQ_AUTH_USERNAME`/`SAQ_AUTH_PASSWORD` pair is referenced non-optionally
@@ -331,10 +328,9 @@ breaking change pre-alpha), as does a missing `backend.admin` or a
 - The Helm chart's install/upgrade lifecycle is linted, not exercised by the
   conformance gate, and the workspace egress NetworkPolicy is only a declared
   posture: actual enforcement depends on the customer's CNI.
-- The all-in-one image runs the API, nginx, and all three SAQ worker programs
-  (two runs workers plus the system worker) in one container. Independent
-  scaling of the API and the two worker queues is a Kubernetes concern; the
-  single-container Compose artifact does not offer it.
+- The all-in-one image runs the API, nginx, and both workers in one container.
+  Independent scaling of the API and the two worker queues is a Kubernetes
+  concern; the single-container Compose artifact does not offer it.
 
 ## QA History
 
