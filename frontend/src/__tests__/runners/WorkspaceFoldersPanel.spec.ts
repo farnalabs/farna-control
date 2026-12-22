@@ -56,7 +56,7 @@ function payload(folders = [FOLDER]) {
 
 function problem(detail: string) {
   return {
-    type: 'urn:problem:modulo:bad_request',
+    type: 'urn:problem:farna:bad_request',
     title: 'Bad Request',
     status: 422,
     detail,

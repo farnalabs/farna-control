@@ -15,7 +15,7 @@ def _base_config(**kwargs: object) -> dict[str, object]:
         "runner:latest",
         1024,
         ["A=1"],
-        "modulo-runner-workspace",
+        "workspace-net",
         {"label": "value"},
         **kwargs,  # type: ignore[arg-type]
     )

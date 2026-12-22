@@ -13,7 +13,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[4]
 _COMPOSE = _REPO_ROOT / "docker-compose.yml"
 _COMPOSE_LOCAL = _REPO_ROOT / "docker-compose.local.yml"
 _COMPOSE_PROD = _REPO_ROOT / "deploy" / "compose" / "docker-compose.prod.yml"
-_WINDOWS_ISS = _REPO_ROOT / "deploy" / "windows" / "modulo.iss"
+_WINDOWS_ISS = next((_REPO_ROOT / "deploy" / "windows").glob("*.iss"))
 _LINUX_INSTALLER = _REPO_ROOT / "scripts" / "install.sh"
 _MACOS_INSTALLER = _REPO_ROOT / "scripts" / "macos" / "install.sh"
 

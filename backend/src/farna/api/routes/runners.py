@@ -656,7 +656,20 @@ async def get_runner_workspace_capability(
     return await _runner_workspace_capability()
 
 
-@router.post("/workspaces", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/workspaces",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[
+        Depends(
+            audited(
+                "api_access_post",
+                "runner_workspace_folder",
+                principal_dep=get_current_tenant_user,
+                success_event_inline=True,
+            )
+        )
+    ],
+)
 @handle_db_errors(_CODE_RUNNERS_WORKSPACES)
 async def add_runner_workspace_folder_route(
     req: WorkspaceFolderCreateRequest,
@@ -698,7 +711,19 @@ async def add_runner_workspace_folder_route(
     return _workspace_folder_response(folder)
 
 
-@router.delete("/workspaces/{folder_id}")
+@router.delete(
+    "/workspaces/{folder_id}",
+    dependencies=[
+        Depends(
+            audited(
+                "api_access_delete",
+                "runner_workspace_folder",
+                principal_dep=get_current_tenant_user,
+                success_event_inline=True,
+            )
+        )
+    ],
+)
 @handle_db_errors(_CODE_RUNNERS_WORKSPACES)
 async def remove_runner_workspace_folder_route(
     folder_id: uuid.UUID,
