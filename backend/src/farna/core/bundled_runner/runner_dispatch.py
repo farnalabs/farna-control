@@ -84,7 +84,8 @@ from farna.core.runtime_provider import (
     egress_tier_for_provider_type,
 )
 from farna.core.runtime_provider.hub import RuntimeProviderHub
-from farna.core.workspace_errors import SandboxDispatchUnboundError, WorkspaceFolderRefusedError
+from farna.core.workspace_errors import SandboxDispatchUnboundError as SandboxDispatchUnboundError  # noqa: PLC0414 - explicit re-export
+from farna.core.workspace_errors import WorkspaceFolderRefusedError as WorkspaceFolderRefusedError  # noqa: PLC0414 - explicit re-export
 from farna.core.workspace_labels import EGRESS_POSTURE, NODE_ID, ORG_ID, RUN_ID, stamp
 from farna.core.workspace_selection import (
     PendingWorkspaceSelection,
