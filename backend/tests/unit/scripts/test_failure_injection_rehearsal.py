@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -28,6 +29,7 @@ from failure_injection_lib import (  # noqa: E402
     VERDICT_OUTSIDE,
     CaseResult,
     Evidence,
+    RequestMeasurement,
     derive_stub_executions,
     evaluate_case,
     observed_rpo,
@@ -253,6 +255,49 @@ def test_client_diagnostics_splits_error_slow_and_body_lines(tmp_path: Path) -> 
     assert diagnostics["slow_lines"] == ["SLOW 102.0 http://x/healthz/ready 200 1.079"]
     assert diagnostics["body_lines"] == ['BODY 103.0 http://x/healthz/ready 503 {"status":"unavailable"}']
     assert not rehearsal.client_diagnostics("missing")["error_lines"]
+
+
+def test_worker_graceful_case_reads_diagnostics_from_the_client_log_it_wrote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: the case must pass the same client-log key finish_client used."""
+    import failure_injection_rehearsal as rehearsal_mod
+
+    monkeypatch.setattr(rehearsal_mod.time, "sleep", lambda _seconds: None)
+    rehearsal = Rehearsal(parse_args(["--evidence-dir", str(tmp_path)]))
+    rehearsal.pipeline_runs["graceful"] = "pipeline-1"
+    baseline = "START /slow/graceful 1.0\nDONE /slow/graceful 2.0"
+    combined = "\n".join(
+        [
+            baseline,
+            "START /slow/graceful 100.0",
+            "DONE /slow/graceful 4000000000.0",
+            "START /slow/graceful 4000000000.0",
+            "DONE /slow/graceful 4100000000.0",
+        ]
+    )
+    error_line = "ERR 101.0 http://x/api/v1/deployment phase=response elapsed=5.0 TimeoutError: timed out"
+    rehearsal.slow_stub_logs = MagicMock(side_effect=[baseline, combined])
+    rehearsal._runs_worker_pod = MagicMock(return_value="worker-pod")
+    rehearsal.start_timeline_sampler = MagicMock(return_value={"path": tmp_path / "timeline.jsonl"})
+    rehearsal.stop_timeline_sampler = MagicMock()
+    rehearsal.timeline_summary = MagicMock(return_value={"available": True})
+    rehearsal.start_client = MagicMock(return_value="client-pod")
+    rehearsal.trigger_run = MagicMock(return_value="run-1")
+    rehearsal.wait_run_status = MagicMock()
+    rehearsal.wait_inflight_start = MagicMock()
+    rehearsal.kube = MagicMock()
+    rehearsal._poll_run_until_terminal = MagicMock(return_value=({"status": "complete", "error_code": None, "error_detail": ""}, [], 31.0))
+    rehearsal.wait_for = MagicMock()
+    rehearsal.seeded_state_intact = MagicMock(return_value=(True, "seeded pipeline and completed run intact"))
+
+    def _finish_client(name: str, _pod: str, *, wait_timeout: float) -> RequestMeasurement:
+        rehearsal.client_logs[name] = f"REQ 100.0 200 200\n{error_line}"
+        return RequestMeasurement()
+
+    rehearsal.finish_client = _finish_client  # type: ignore[method-assign]
+
+    result = rehearsal.case_worker_graceful_stop()
+
+    assert result.extra["client_diagnostics"]["error_lines"] == [error_line]
 
 
 def test_parse_request_log_extracts_samples_and_derived_timings() -> None:
