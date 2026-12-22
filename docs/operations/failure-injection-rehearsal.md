@@ -262,12 +262,12 @@ before and after the fix on the same two-replica topology, waiting past the
 
 | Metric | Before (`origin/main`) | After (FAR-3491) |
 |---|---|---|
-| Redis restored | 3.862s | 4.476s |
+| Redis restored | 3.862s | 3.935s |
 | Readiness HTTP 503 samples | 201 (request loop) | 0 |
 | Service endpoints | 2 -> 0 at 27.2s -> 2 at 52.7s | 2 throughout |
 | Client connection errors | 13 | 0 |
 | HTTP 5xx | 0 | 0 |
-| Readiness 200 restored | 52.0s | n/a — never left 200 (first 200 after injection 0.1s) |
+| Readiness 200 restored | 52.0s | n/a — never left 200 (first 200 after injection 0.03s) |
 | Checks `unavailable` | `saq_workers` (0.5-39.3s), `dispatcher_reconcile` (0.5-47.3s) | none |
 
 Sampler caveat: the timeline sampler polls each backend pod's `/healthz/ready`

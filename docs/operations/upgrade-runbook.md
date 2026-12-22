@@ -741,12 +741,12 @@ Redis):
 
 | Metric | Before FAR-3491 | After FAR-3491 |
 |---|---|---|
-| Redis restored | 3.862s | 4.476s |
+| Redis restored | 3.862s | 3.935s |
 | Readiness HTTP 503 samples | 201 (request loop) | 0 |
 | Service endpoints | 2 -> 0 at 27.2s -> 2 at ~52.7s | 2 throughout |
 | Client connection errors | 13 | 0 |
 | HTTP 5xx | 0 | 0 |
-| Readiness 200 restored | 52.0s | n/a — never left 200 (first 200 after injection 0.1s) |
+| Readiness 200 restored | 52.0s | n/a — never left 200 (first 200 after injection 0.03s) |
 
 Volatile Redis keys still reset (45 -> 30) and committed Postgres state was
 intact in both runs. Queue durability and availability across a Redis failure
