@@ -1,5 +1,3 @@
-"""Helm saqRunner replicaCount defaults and render checks."""
-
 from __future__ import annotations
 
 import shutil
@@ -31,8 +29,13 @@ def test_chart_default_keeps_one_saq_runner_replica() -> None:
     runner = values["saqRunner"]
     assert runner["replicaCount"] == 1
     assert not runner["env"]
-    backend_env = values["backend"]["env"]
-    assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in backend_env
+    assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in values["backend"]["env"]
+    assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in values["saqSystem"]["env"]
+
+
+def test_runner_template_renders_the_saq_runner_replica_count_value() -> None:
+    template = (_CHART / "templates" / "saq-runner-deployment.yaml").read_text(encoding="utf-8")
+    assert "replicas: {{ .Values.saqRunner.replicaCount }}" in template
 
 
 def _render(*extra: str) -> list[dict[str, Any]]:
@@ -42,10 +45,7 @@ def _render(*extra: str) -> list[dict[str, Any]]:
     command = [helm, "template", "runner-replica-test", str(_CHART)]
     command.extend(f"--set-string={entry}" for entry in _REQUIRED)
     command.extend(extra)
-    try:
-        result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=120)  # noqa: S603
-    except (OSError, subprocess.CalledProcessError) as exc:
-        pytest.skip(f"helm is present but cannot render this chart here: {exc}")
+    result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=120)  # noqa: S603 - fixed helm command list, no shell
     return [doc for doc in yaml.safe_load_all(result.stdout) if isinstance(doc, dict)]
 
 
@@ -84,3 +84,14 @@ def test_render_propagates_two_replicas_and_supported_runner_environment() -> No
     assert env["FARNA_CONTROL_DOCKER_HOST"] == "tcp://docker-engine.dind.svc.cluster.local:2375"
     assert env["FARNA_CONTROL_RUNNER_MACHINE_ID"] == "helm-replica-proof"
     assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in env
+
+
+def test_default_render_has_no_insecure_docker_endpoint_env() -> None:
+    docs = _render()
+    for doc in docs:
+        if doc.get("kind") != "Deployment":
+            continue
+        containers = doc["spec"]["template"]["spec"]["containers"]
+        for container in containers:
+            names = {entry["name"] for entry in container.get("env", [])}
+            assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in names

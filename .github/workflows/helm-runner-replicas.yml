@@ -10,6 +10,11 @@ on:
       - "deploy/helm/**"
       - "scripts/**"
       - "deploy/kind/**"
+      - "backend/Dockerfile"
+      - "backend/pyproject.toml"
+      - "backend/uv.lock"
+      - "backend/src/farna/core/saq_worker.py"
+      - "frontend/Dockerfile.prod"
       - ".github/workflows/helm-runner-replicas.yml"
   push:
     branches: [main]
@@ -17,6 +22,11 @@ on:
       - "deploy/helm/**"
       - "scripts/**"
       - "deploy/kind/**"
+      - "backend/Dockerfile"
+      - "backend/pyproject.toml"
+      - "backend/uv.lock"
+      - "backend/src/farna/core/saq_worker.py"
+      - "frontend/Dockerfile.prod"
       - ".github/workflows/helm-runner-replicas.yml"
 
 permissions:
@@ -68,6 +78,23 @@ jobs:
         shell: bash
         timeout-minutes: 3
         run: helm lint deploy/helm/farna-control
+
+      - name: Verify two-replica chart render
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          RENDER="$(helm template farna-control deploy/helm/farna-control \
+            --set saqRunner.replicaCount=2 \
+            --set saqRunner.env.FARNA_CONTROL_DOCKER_HOST=tcp://docker-engine.dind.svc.cluster.local:2375 \
+            --set saqRunner.env.FARNA_CONTROL_RUNNER_MACHINE_ID=helm-replica-proof \
+            --set backend.env.SECRET_KEY=test-secret-key-012345678901234567890123 \
+            --set backend.env.FERNET_KEY=test-fernet-key-012345678901234567890123 \
+            --set backend.admin.users=admin@example.com:test-password \
+            --show-only templates/saq-runner-deployment.yaml)"
+          grep -q '^  replicas: 2$' <<<"$RENDER"
+          grep -q 'FARNA_CONTROL_DOCKER_HOST' <<<"$RENDER"
+          grep -q 'FARNA_CONTROL_RUNNER_MACHINE_ID' <<<"$RENDER"
 
       - name: Run the Helm runner replica proof
         shell: bash

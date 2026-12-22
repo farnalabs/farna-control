@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Live kind proof for two Helm saq-runner replicas on one shared runs queue."""
 
 from __future__ import annotations
 
@@ -46,7 +45,7 @@ _PLATFORM = "linux/amd64"
 
 
 class HarnessError(RuntimeError):
-    """A mandatory harness step failed."""
+    pass
 
 
 def render_dind_manifest(namespace: str, image: str = DIND_LOCAL_REF) -> str:
@@ -203,7 +202,6 @@ def _secret_env_block(docker_host: str) -> list[str]:
         '    FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT: "1"',
         f"    FARNA_CONTROL_RUNNER_MACHINE_ID: {json.dumps(MACHINE_ID)}",
         '    RUNNER_CAPACITY_GATE_ENABLED: "true"',
-        '    SAQ_WORKER_CONCURRENCY: "3"',
         '    SAQ_RUN_RETRIES: "20"',
         '    SAQ_REENQUEUE_WINDOW: "2"',
         '    SAQ_RUN_TIMEOUT: "600"',
@@ -224,6 +222,8 @@ def render_chart_values(
     fernet_key: str,
     saq_password: str,
     admin_users: str,
+    postgres_port: int = 5432,
+    redis_port: int = 6379,
 ) -> str:
     docker_host = f"tcp://docker-engine.{dind_namespace}.svc.cluster.local:2375"
     lines = [
@@ -239,7 +239,7 @@ def render_chart_values(
         "  warn: privileged",
         "postgres:",
         f"  host: {json.dumps(f'postgres.{namespace}.svc.cluster.local')}",
-        "  port: 5432",
+        f"  port: {postgres_port}",
         f"  database: {json.dumps(DB_NAME)}",
         "  username: farna_control_app",
         f"  adminUsername: {json.dumps(DB_USER)}",
@@ -247,7 +247,7 @@ def render_chart_values(
         f"  password: {json.dumps(db_password)}",
         "redis:",
         f"  host: {json.dumps(f'redis.{namespace}.svc.cluster.local')}",
-        "  port: 6379",
+        f"  port: {redis_port}",
         "  db: 0",
         "backend:",
         "  replicaCount: 1",
@@ -271,6 +271,7 @@ def render_chart_values(
         "    pullPolicy: Never",
         "  env:",
         *_secret_env_block(docker_host),
+        '    SAQ_WORKER_CONCURRENCY: "3"',
         "saqSystem:",
         "  replicaCount: 1",
         "  image:",
@@ -329,21 +330,12 @@ def require_tools() -> None:
 
 
 @dataclass
-class Step:
-    name: str
-    argv: list[str]
-    elapsed_seconds: float
-    exit_code: int
-
-
-@dataclass
 class RunnerReplicaHarness:
     cluster: str
     context: str
-    evidence_dir: Path
     timeout: int = 300
     keep: bool = False
-    cluster_created: bool = False
+    cluster_owned: bool = False
     phases: list[dict[str, Any]] = field(default_factory=list)
     steps: list[dict[str, Any]] = field(default_factory=list)
     _redactions: set[str] = field(default_factory=set)
@@ -407,9 +399,9 @@ class RunnerReplicaHarness:
             print(f"phase: {name} ({elapsed:.1f}s)", flush=True)
 
     def create_cluster(self) -> None:
+        self.cluster_owned = True
         with self.phase("cluster-create"):
             self.command("kind-create-cluster", ["kind", "create", "cluster", "--name", self.cluster, "--wait", "180s"], timeout=300)
-            self.cluster_created = True
             for namespace in (APP_NAMESPACE, DIND_NAMESPACE):
                 self.kube(f"create-namespace-{namespace}", "create", "namespace", namespace, timeout=60)
             self.kube("wait-coredns", "-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=120s", timeout=180)
@@ -601,6 +593,9 @@ class RunnerReplicaHarness:
             ("pods", ["-n", APP_NAMESPACE, "get", "pods", "-o", "wide"]),
             ("pods-dind", ["-n", DIND_NAMESPACE, "get", "pods", "-o", "wide"]),
             ("events", ["get", "events", "-A", "--sort-by=.lastTimestamp"]),
+            ("saq-runner-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=saq-runner", "--tail=200", "--prefix"]),
+            ("saq-system-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=saq-system", "--tail=100", "--prefix"]),
+            ("backend-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=backend", "--tail=100", "--prefix"]),
         ]
         parts: list[str] = []
         for name, args in commands:
@@ -608,23 +603,27 @@ class RunnerReplicaHarness:
                 output = self.kube_text(f"diagnostic-{name}", *args, timeout=30).strip()
             except Exception as exc:
                 output = f"<diagnostic {name} failed: {exc}>"
+                print(output, file=sys.stderr)
             parts.append(f"=== {name} ===\n{output}")
         return self._redact("\n\n".join(parts))
 
     def teardown(self) -> str:
         if self.keep:
             return "kept"
-        if not self.cluster_created:
+        if not self.cluster_owned:
             return "not-created"
         with self.phase("teardown"):
-            self.command("kind-delete-cluster", ["kind", "delete", "cluster", "--name", self.cluster], timeout=240)
+            result = self.command("kind-delete-cluster", ["kind", "delete", "cluster", "--name", self.cluster], timeout=240, expected=(0, 1))
             if self.cluster in _list_kind_clusters():
-                raise HarnessError(f"kind cluster {self.cluster} is still listed after deletion")
+                stderr = result.stderr.decode("utf-8", errors="replace").strip()
+                raise HarnessError(f"kind cluster {self.cluster} still exists after deletion (exit {result.returncode}): {stderr}")
         return "deleted"
 
 
 def _write_evidence(evidence_dir: Path, matrix: dict[str, Any], harness: RunnerReplicaHarness) -> None:
     evidence_dir.mkdir(parents=True, exist_ok=True)
+    if matrix.get("error"):
+        matrix = {**matrix, "error": harness._redact(str(matrix["error"]))}
     (evidence_dir / "matrix.json").write_text(json.dumps(matrix, indent=2, sort_keys=True), encoding="utf-8")
     (evidence_dir / "commands.jsonl").write_text("\n".join(json.dumps(step, sort_keys=True) for step in harness.steps) + "\n", encoding="utf-8")
     lines = [
@@ -644,11 +643,13 @@ def _write_evidence(evidence_dir: Path, matrix: dict[str, Any], harness: RunnerR
         "terminal_markers_final",
         "remaining_workspace_containers",
         "workspace_networks_by_run",
+        "expected_machine_id",
+        "workspace_machine_ids_by_run",
     )
     lines.extend(f"{key}: {json.dumps(evidence[key], sort_keys=True)}" for key in keys if key in evidence)
     if matrix.get("error"):
         lines.append(f"error: {matrix['error']}")
-    (evidence_dir / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (evidence_dir / "report.txt").write_text(harness._redact("\n".join(lines)) + "\n", encoding="utf-8")
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -656,10 +657,9 @@ def _run(args: argparse.Namespace) -> int:
     preflight_cluster_name(cluster)
     evidence_dir = args.evidence_dir.resolve()
     evidence_dir.mkdir(parents=True, exist_ok=True)
-    harness = RunnerReplicaHarness(cluster=cluster, context=f"kind-{cluster}", evidence_dir=evidence_dir, timeout=args.timeout, keep=args.keep)
+    harness = RunnerReplicaHarness(cluster=cluster, context=f"kind-{cluster}", timeout=args.timeout, keep=args.keep)
     started = time.monotonic()
     matrix: dict[str, Any] = {"shape": "helm-runner-replicas", "cluster": cluster, "chart": str(CHART_DIR)}
-    error: Exception | None = None
     temp_dir = Path(tempfile.mkdtemp(prefix="helm-runner-replicas-values-"))
     try:
         image_tag = f"proof-{os.getpid()}-{uuid.uuid4().hex[:6]}"
@@ -707,20 +707,22 @@ def _run(args: argparse.Namespace) -> int:
             }
         )
     except (HarnessError, EvidenceError, subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
-        error = exc
         matrix["passed"] = False
-        matrix["error"] = f"{type(exc).__name__}: {exc}"
-        if harness.cluster_created:
-            with contextlib.suppress(Exception):
+        matrix["error"] = harness._redact(f"{type(exc).__name__}: {exc}")
+        if harness.cluster_owned:
+            try:
                 (evidence_dir / "diagnostics.txt").write_text(harness.collect_diagnostics(), encoding="utf-8")
+            except OSError as diag_exc:
+                print(f"could not write diagnostics: {diag_exc}", file=sys.stderr)
     finally:
         teardown_status = "not-created"
         try:
             teardown_status = harness.teardown()
         except Exception as exc:
-            error = exc
             matrix["passed"] = False
-            matrix["error"] = f"teardown failed: {type(exc).__name__}: {exc}"
+            teardown_error = harness._redact(f"teardown failed: {type(exc).__name__}: {exc}")
+            existing_error = matrix.get("error")
+            matrix["error"] = f"{existing_error}; {teardown_error}" if existing_error else teardown_error
             teardown_status = "failed"
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
@@ -730,13 +732,13 @@ def _run(args: argparse.Namespace) -> int:
         matrix["host"] = f"{platform.node()} ({platform.platform()})"
         _write_evidence(evidence_dir, matrix, harness)
         print((evidence_dir / "report.txt").read_text(encoding="utf-8"), flush=True)
-        if error is not None:
-            print(f"helm runner replica proof failed: {error}", file=sys.stderr)
+        if matrix.get("error"):
+            print(f"helm runner replica proof failed: {harness._redact(str(matrix['error']))}", file=sys.stderr)
     return 0 if matrix.get("passed") else 1
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Live kind proof for two Helm saq-runner replicas on one shared runs queue.")
     parser.add_argument("--cluster-name", default="", help="kind cluster name (blank = unique generated name)")
     parser.add_argument("--evidence-dir", type=Path, default=Path(tempfile.gettempdir()) / "helm-runner-replicas-evidence")
     parser.add_argument("--timeout", type=int, default=300, help="default per-command timeout in seconds")

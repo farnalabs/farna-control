@@ -722,8 +722,9 @@ The proof asserts from observed state:
   `capacity.org` reset and the parked rows are reclaimed;
 - every run receives exactly one workspace container create, has one completed
   attempt, and reaches `complete`, so no run is double-executed;
-- every workspace container attaches only to the dedicated workspace bridge and
-  carries the shared deployment identity label, and none remain after completion;
+- every workspace container attaches only to the dedicated workspace bridge,
+  every recorded container-create label equals the expected deployment identity
+  `helm-replica-proof`, and none remain after completion;
 - no dispatch marker remains once the runs are terminal.
 
 The test-only engine is reachable over plain HTTP inside the cluster and the
@@ -933,7 +934,8 @@ kubectl delete namespace farna-control  # If namespace.create=true
   container create and one completed attempt and reached `complete`; one
   attempt was durably recorded as `capacity.org` reset and parked rows were
   reclaimed; every workspace attached only to the dedicated workspace bridge
-  with the shared machine identity; no dispatch marker and no workspace container
+  and every container create carried machine-id label `helm-replica-proof`;
+  no dispatch marker and no workspace container
   remained after completion. The chart default stays `saqRunner.replicaCount: 1`
   (see "Running multiple `saq-runner` replicas"). Not covered by this proof:
   replicas on separate nodes or machines, a TLS remote engine or filtered socket

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Entrypoint for the Helm two-runner replica rehearsal."""
 
 from pathlib import Path
 from runpy import run_path

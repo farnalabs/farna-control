@@ -497,7 +497,8 @@ least 1, so a total below the worker count yields one per worker — lower
   above the cap); one attempt durably recorded as `capacity.org` reset with
   parked rows reclaimed; every run had exactly one workspace-container create
   and one completed attempt and reached `complete`; every workspace attached only
-  to the dedicated workspace bridge with the shared deployment identity label;
+  to the dedicated workspace bridge and every container create carried the
+  expected `FARNA_CONTROL_RUNNER_MACHINE_ID` label value `helm-replica-proof`;
   zero dispatch markers and zero workspace containers remained after completion.
   The chart default remains `saqRunner.replicaCount: 1`; an operator opting into
   two replicas must give `backend`, `saqRunner` and `saqSystem` one shared
@@ -519,7 +520,8 @@ least 1, so a total below the worker count yields one per worker — lower
   two-replica kind topology; the proof uses a test-only cleartext DinD endpoint.
 - The `saq-system` orphan reconciler reclaiming an abandoned workspace created
   by a different Helm runner pod. The proof observes normal workspace cleanup
-  and the shared identity label, but injects no leaked workspace.
+  and the expected machine-id label on every container create, but injects no
+  leaked workspace.
 
 Two runner processes against one Docker endpoint are therefore *observed correct
 end to end*, not merely correct by construction. A replica count spanning

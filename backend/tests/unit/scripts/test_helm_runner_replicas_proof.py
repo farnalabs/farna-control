@@ -1,18 +1,23 @@
-"""Contracts for the Helm two-runner replica proof scripts and workflow."""
-
 from __future__ import annotations
 
+import argparse
+import asyncio
+import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
+import verify_helm_runner_replicas as proof
 import yaml
-from helm_runner_replicas_driver import EvidenceError, validate_evidence
+from helm_runner_replicas_driver import EvidenceError, validate_evidence, wait_for_workspace_cleanup
 from verify_helm_runner_replicas import (
     APP_NAMESPACE,
     DIND_NAMESPACE,
     WORKSPACE_NETWORK,
     HarnessError,
+    RunnerReplicaHarness,
+    preflight_cluster_name,
     render_chart_values,
     render_dependencies_manifest,
     render_dind_manifest,
@@ -21,7 +26,13 @@ from verify_helm_runner_replicas import (
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "helm-runner-replicas.yml"
-RUN_IDS = ("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "33333333-3333-3333-3333-333333333333", "44444444-4444-4444-4444-444444444444")
+RUN_IDS = (
+    "11111111-1111-1111-1111-111111111111",
+    "22222222-2222-2222-2222-222222222222",
+    "33333333-3333-3333-3333-333333333333",
+    "44444444-4444-4444-4444-444444444444",
+)
+EXPECTED_MACHINE_ID = "helm-replica-proof"
 
 
 def _valid_evidence() -> dict[str, Any]:
@@ -48,7 +59,9 @@ def _valid_evidence() -> dict[str, Any]:
         "remaining_workspace_containers": 0,
         "workspace_network": WORKSPACE_NETWORK,
         "workspace_networks_by_run": {run_id: [WORKSPACE_NETWORK] for run_id in RUN_IDS},
-        "workspace_machine_ids": ["helm-replica-proof"],
+        "expected_machine_id": EXPECTED_MACHINE_ID,
+        "workspace_machine_ids_by_run": {run_id: [EXPECTED_MACHINE_ID] for run_id in RUN_IDS},
+        "workspace_machine_ids": [EXPECTED_MACHINE_ID],
         "workspace_images": ["bash:5.2"],
         "initial_worker_ids": ["worker-a", "worker-b"],
         "initial_worker_stats_members": ["runs:a:worker-a", "runs:b:worker-b"],
@@ -74,6 +87,7 @@ def test_valid_two_runner_evidence_passes() -> None:
     ("key", "value"),
     [
         ("statuses", {RUN_IDS[0]: "failed", RUN_IDS[1]: "complete", RUN_IDS[2]: "complete", RUN_IDS[3]: "complete"}),
+        ("run_ids", list(RUN_IDS[:3])),
         ("peak_live_markers", 3),
         ("peak_live_markers", 1),
         ("creates_per_run", {RUN_IDS[0]: 2, RUN_IDS[1]: 1, RUN_IDS[2]: 1, RUN_IDS[3]: 1}),
@@ -90,13 +104,16 @@ def test_valid_two_runner_evidence_passes() -> None:
         ("job_worker_ids", ["worker-a"]),
         ("job_attributed_runs", list(RUN_IDS[:3])),
         ("registered_worker_ids", ["worker-a", "worker-c"]),
+        ("workspace_network", "other-network"),
         ("workspace_networks_by_run", {run_id: ["bridge"] for run_id in RUN_IDS}),
         ("workspace_networks_by_run", {RUN_IDS[0]: [WORKSPACE_NETWORK]}),
-        ("workspace_machine_ids", ["helm-replica-proof", "other-pod"]),
+        ("expected_machine_id", ""),
+        ("workspace_machine_ids", [EXPECTED_MACHINE_ID, "other-pod"]),
         ("remaining_workspace_containers", 1),
     ],
     ids=(
         "statuses-not-complete",
+        "run-ids-wrong-length",
         "peak-markers-above-cap",
         "peak-markers-never-reached-cap",
         "workspace-created-twice",
@@ -113,8 +130,10 @@ def test_valid_two_runner_evidence_passes() -> None:
         "single-job-worker-identity",
         "job-attribution-missing-run",
         "registered-worker-set-mismatch",
+        "workspace-network-field-mismatch",
         "workspace-default-network",
         "workspace-network-unobserved-for-run",
+        "empty-expected-machine-id",
         "workspace-machine-ids-multiple",
         "workspace-containers-remain",
     ),
@@ -123,6 +142,58 @@ def test_broken_contract_dimension_is_rejected(key: str, value: Any) -> None:
     broken = _mutate(_valid_evidence(), key, value)
     with pytest.raises(EvidenceError):
         validate_evidence(broken)
+
+
+def test_evidence_cap_must_match_the_proof_cap() -> None:
+    evidence = _valid_evidence()
+    evidence["cap"] = 3
+    evidence["peak_live_markers"] = 3
+    evidence["peak_concurrent_workspace_containers"] = 3
+    with pytest.raises(EvidenceError, match="proof cap"):
+        validate_evidence(evidence)
+
+
+def test_missing_workspace_machine_id_label_is_rejected() -> None:
+    evidence = _valid_evidence()
+    evidence["workspace_machine_ids_by_run"][RUN_IDS[0]] = [None]
+    with pytest.raises(EvidenceError, match="workspace label"):
+        validate_evidence(evidence)
+
+
+def test_wrong_workspace_machine_id_label_is_rejected() -> None:
+    evidence = _valid_evidence()
+    evidence["workspace_machine_ids_by_run"][RUN_IDS[0]] = ["other-pod"]
+    with pytest.raises(EvidenceError, match="workspace label"):
+        validate_evidence(evidence)
+
+
+def test_mixed_workspace_machine_id_labels_are_rejected() -> None:
+    evidence = _valid_evidence()
+    evidence["workspace_machine_ids_by_run"][RUN_IDS[0]] = [EXPECTED_MACHINE_ID, "other-pod"]
+    with pytest.raises(EvidenceError, match="machine-id labels"):
+        validate_evidence(evidence)
+
+
+def test_missing_workspace_machine_id_label_run_entry_is_rejected() -> None:
+    evidence = _valid_evidence()
+    del evidence["workspace_machine_ids_by_run"][RUN_IDS[0]]
+    with pytest.raises(EvidenceError, match="machine-id labels"):
+        validate_evidence(evidence)
+
+
+class _FailingContainers:
+    async def list(self, filters: str) -> list[Any]:
+        raise RuntimeError("docker API unavailable")
+
+
+class _FailingDocker:
+    def __init__(self) -> None:
+        self.containers = _FailingContainers()
+
+
+def test_wait_for_workspace_cleanup_api_error_raises_instead_of_passing() -> None:
+    with pytest.raises(EvidenceError, match="Docker container list failed"):
+        asyncio.run(wait_for_workspace_cleanup(_FailingDocker(), (RUN_IDS[0],), deadline_seconds=0.0))
 
 
 def test_chart_values_request_two_runners_and_only_the_test_fixture_allows_cleartext() -> None:
@@ -149,13 +220,15 @@ def test_chart_values_request_two_runners_and_only_the_test_fixture_allows_clear
         env = values[section]["env"]
         assert env["FARNA_CONTROL_DOCKER_HOST"] == expected_host
         assert env["FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT"] == "1"
-        assert env["FARNA_CONTROL_RUNNER_MACHINE_ID"] == "helm-replica-proof"
+        assert env["FARNA_CONTROL_RUNNER_MACHINE_ID"] == EXPECTED_MACHINE_ID
         assert env["RUNNER_CAPACITY_GATE_ENABLED"] == "true"
+    assert values["saqRunner"]["env"]["SAQ_WORKER_CONCURRENCY"] == "3"
+    assert "SAQ_WORKER_CONCURRENCY" not in values["backend"]["env"]
     assert values["saqRunner"]["image"]["pullPolicy"] == "Never"
     assert values["migration"]["image"]["repository"] == "farna-helm-runner-proof/backend"
 
 
-def test_chart_values_are_valid_yaml_for_defaults_and_non_default_port() -> None:
+def test_chart_values_support_non_default_ports() -> None:
     rendered = render_chart_values(
         namespace="alpha",
         dind_namespace="beta",
@@ -168,11 +241,14 @@ def test_chart_values_are_valid_yaml_for_defaults_and_non_default_port() -> None
         fernet_key="f",
         saq_password="q",
         admin_users="a@example.com:p",
+        postgres_port=5544,
+        redis_port=6380,
     )
     values = yaml.safe_load(rendered)
     assert values["postgres"]["host"] == "postgres.alpha.svc.cluster.local"
+    assert values["postgres"]["port"] == 5544
     assert values["redis"]["host"] == "redis.alpha.svc.cluster.local"
-    assert values["redis"]["port"] == 6379
+    assert values["redis"]["port"] == 6380
 
 
 def test_dind_manifest_is_a_privileged_kind_only_engine_with_a_service() -> None:
@@ -212,6 +288,108 @@ def test_cluster_name_defaults_are_valid_and_explicit_invalid_names_are_refused(
         resolve_cluster_name("Invalid_Name")
 
 
+def test_preflight_refuses_existing_cluster_and_allows_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: {"existing-cluster"})
+    with pytest.raises(HarnessError, match="already exists"):
+        preflight_cluster_name("existing-cluster")
+    assert preflight_cluster_name("new-cluster") is None
+
+
+def test_failed_create_still_owns_cluster_and_teardown_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="owned-cluster", context="kind-owned-cluster")
+    calls: list[tuple[str, list[str]]] = []
+
+    def fake_command(name: str, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append((name, argv))
+        if name == "kind-create-cluster":
+            raise HarnessError("kind create timed out")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(harness, "command", fake_command)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: set())
+    with pytest.raises(HarnessError, match="kind create timed out"):
+        harness.create_cluster()
+    assert harness.cluster_owned is True
+    assert harness.teardown() == "deleted"
+    assert calls[-1][0] == "kind-delete-cluster"
+    assert "owned-cluster" in calls[-1][1]
+
+
+def test_timed_out_create_still_attempts_delete_and_raises_on_survivor(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="owned-survivor", context="kind-owned-survivor")
+    calls: list[tuple[str, list[str]]] = []
+
+    def fake_command(name: str, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append((name, argv))
+        if name == "kind-create-cluster":
+            raise HarnessError("kind create timed out")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(harness, "command", fake_command)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: {"owned-survivor"})
+    with pytest.raises(HarnessError, match="kind create timed out"):
+        harness.create_cluster()
+    with pytest.raises(HarnessError, match="still exists"):
+        harness.teardown()
+    assert calls[-1][0] == "kind-delete-cluster"
+
+
+def test_teardown_raises_loudly_when_cluster_survives(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="survivor", context="kind-survivor")
+    harness.cluster_owned = True
+    calls: list[tuple[str, list[str]]] = []
+
+    def fake_command(name: str, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append((name, argv))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(harness, "command", fake_command)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: {"survivor"})
+    with pytest.raises(HarnessError, match="still exists"):
+        harness.teardown()
+    assert calls[0][0] == "kind-delete-cluster"
+
+
+def test_teardown_does_not_delete_unowned_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="foreign", context="kind-foreign")
+    calls: list[str] = []
+    monkeypatch.setattr(harness, "command", lambda name, argv, **_: calls.append(name))
+    assert harness.teardown() == "not-created"
+    assert not calls
+
+
+def test_run_preserves_create_error_when_teardown_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def fail_create(self: RunnerReplicaHarness) -> None:
+        self.cluster_owned = True
+        raise HarnessError("create failed")
+
+    def fail_teardown(self: RunnerReplicaHarness) -> str:
+        raise HarnessError("cluster survivor")
+
+    monkeypatch.setattr(proof.RunnerReplicaHarness, "create_cluster", fail_create)
+    monkeypatch.setattr(proof.RunnerReplicaHarness, "teardown", fail_teardown)
+    monkeypatch.setattr(proof.RunnerReplicaHarness, "collect_diagnostics", lambda self: "diagnostics")
+    monkeypatch.setattr(proof, "preflight_cluster_name", lambda cluster: None)
+    args = argparse.Namespace(cluster_name="owned", evidence_dir=tmp_path, timeout=5, keep=False)
+    assert proof._run(args) == 1
+    matrix = json.loads((tmp_path / "matrix.json").read_text(encoding="utf-8"))
+    assert "create failed" in matrix["error"]
+    assert "cluster survivor" in matrix["error"]
+    assert matrix["teardown"] == "failed"
+
+
+def test_write_evidence_redacts_error_secrets(tmp_path: Path) -> None:
+    harness = RunnerReplicaHarness(cluster="redact-cluster", context="kind-redact-cluster")
+    harness._redactions.add("top-secret")
+    matrix = {"passed": False, "error": "failed with top-secret", "teardown": "failed", "elapsed_seconds": 1.0}
+    proof._write_evidence(tmp_path, matrix, harness)
+    written = json.loads((tmp_path / "matrix.json").read_text(encoding="utf-8"))
+    assert "top-secret" not in written["error"]
+    assert "***" in written["error"]
+    report = (tmp_path / "report.txt").read_text(encoding="utf-8")
+    assert "top-secret" not in report
+
+
 def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() -> None:
     raw = WORKFLOW.read_text(encoding="utf-8")
     workflow = yaml.safe_load(raw)
@@ -223,6 +401,11 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
         assert "deploy/helm/**" in paths
         assert "scripts/**" in paths
         assert "deploy/kind/**" in paths
+        assert "backend/Dockerfile" in paths
+        assert "backend/pyproject.toml" in paths
+        assert "backend/uv.lock" in paths
+        assert "backend/src/farna/core/saq_worker.py" in paths
+        assert "frontend/Dockerfile.prod" in paths
         assert ".github/workflows/helm-runner-replicas.yml" in paths
     assert workflow["env"]["KIND_VERSION"] == "v0.33.0"
     assert workflow["env"]["KUBECTL_VERSION"] == "v1.36.0"
@@ -232,13 +415,15 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
     steps = job["steps"]
     names = [step.get("name", "") for step in steps]
     assert "Run the Helm runner replica proof" in names
-    proof = next(step for step in steps if step.get("name") == "Run the Helm runner replica proof")
-    assert "deploy/kind/verify_helm_runner_replicas.py --evidence-dir evidence" in proof["run"]
-    assert proof["timeout-minutes"] == 65
+    render = next(step for step in steps if step.get("name") == "Verify two-replica chart render")
+    assert "saqRunner.replicaCount=2" in render["run"]
+    assert "grep -q '^  replicas: 2$'" in render["run"]
+    proof_step = next(step for step in steps if step.get("name") == "Run the Helm runner replica proof")
+    assert "deploy/kind/verify_helm_runner_replicas.py --evidence-dir evidence" in proof_step["run"]
+    assert proof_step["timeout-minutes"] == 65
     upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert upload.get("if") == "always()"
-    workflow_text = raw
-    assert "continue-on-error" not in workflow_text
+    assert "continue-on-error" not in raw
     for step in steps:
         uses = step.get("uses")
         if uses is not None:

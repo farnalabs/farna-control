@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""In-cluster evidence driver for the Helm two-runner proof."""
 
 from __future__ import annotations
 
@@ -14,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 RUNS_QUEUE = "runs"
+PROOF_WORKSPACE_NETWORK = "farna-runner-proof-workspace"
 RUN_LABEL = "farna-control.run.id"
 MACHINE_LABEL = "farna-control.machine.id"
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "rejected", "superseded"})
@@ -26,7 +26,7 @@ EVIDENCE_PREFIX = "HELM_RUNNER_REPLICA_EVIDENCE "
 
 
 class EvidenceError(AssertionError):
-    """The observed evidence does not satisfy the two-runner contract."""
+    pass
 
 
 def _require(condition: bool, message: str) -> None:
@@ -35,8 +35,8 @@ def _require(condition: bool, message: str) -> None:
 
 
 def validate_evidence(evidence: dict[str, Any]) -> None:
-    """Validate the observed evidence for the two-replica runner proof."""
     cap = int(evidence["cap"])
+    _require(cap == ORG_CAP, f"evidence cap {cap} does not match the proof cap {ORG_CAP}")
     run_ids = list(evidence["run_ids"])
     expected = set(run_ids)
     _require(len(run_ids) == RUN_COUNT, f"expected {RUN_COUNT} run ids, got {len(run_ids)}")
@@ -61,9 +61,19 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     _require(set(evidence["job_attributed_runs"]) == expected, f"job attribution was missing for some runs: {sorted(evidence['job_attributed_runs'])}")
     networks = evidence["workspace_networks_by_run"]
     _require(set(networks) == expected, f"workspace networks were not observed for every run: {sorted(networks)}")
-    expected_network = evidence["workspace_network"]
+    _require(evidence["workspace_network"] == PROOF_WORKSPACE_NETWORK, f"evidence workspace network is {evidence['workspace_network']!r}, expected {PROOF_WORKSPACE_NETWORK!r}")
+    expected_network = PROOF_WORKSPACE_NETWORK
     _require(all(set(value) == {expected_network} for value in networks.values()), f"a workspace attached outside {expected_network}: {networks}")
-    _require(len(evidence["workspace_machine_ids"]) == 1, f"workspaces carried multiple deployment identities: {evidence['workspace_machine_ids']}")
+    expected_machine_id = str(evidence["expected_machine_id"])
+    _require(bool(expected_machine_id), "evidence expected_machine_id is empty")
+    labels_by_run = evidence["workspace_machine_ids_by_run"]
+    _require(set(labels_by_run) == expected, f"workspace machine-id labels were not recorded for every run: {sorted(labels_by_run)}")
+    for run_id in run_ids:
+        labels = labels_by_run[run_id]
+        _require(isinstance(labels, list), f"machine-id labels for run {run_id} are not a list: {labels!r}")
+        _require(len(labels) == int(creates[run_id]), f"run {run_id} recorded {len(labels)} machine-id labels for {creates[run_id]} container creates")
+        _require(all(label == expected_machine_id for label in labels), f"run {run_id} workspace label was not {expected_machine_id!r}: {labels!r}")
+    _require(evidence["workspace_machine_ids"] == [expected_machine_id], f"workspace machine identities were {evidence['workspace_machine_ids']!r}, expected [{expected_machine_id!r}]")
     _require(int(evidence["remaining_workspace_containers"]) == 0, f"workspace containers remained after completion: {evidence['remaining_workspace_containers']}")
 
 
@@ -102,7 +112,14 @@ def _docker_host() -> str:
 
 
 def _workspace_network() -> str:
-    return os.environ.get("HELM_RUNNER_WORKSPACE_NETWORK") or "farna-runner-proof-workspace"
+    return os.environ.get("HELM_RUNNER_WORKSPACE_NETWORK") or PROOF_WORKSPACE_NETWORK
+
+
+def _expected_machine_id() -> str:
+    value = (os.environ.get("FARNA_CONTROL_RUNNER_MACHINE_ID") or "").strip()
+    if not value:
+        raise EvidenceError("FARNA_CONTROL_RUNNER_MACHINE_ID is not present in the pod environment")
+    return value
 
 
 @dataclass(frozen=True)
@@ -332,7 +349,6 @@ class AttributionObservation:
     job_worker_ids: set[str] = field(default_factory=set)
     runs_attributed: set[str] = field(default_factory=set)
     samples: int = 0
-    last_attempts: dict[str, int | None] = field(default_factory=dict)
 
 
 async def capture_job_attribution(client: Any, run_ids: tuple[uuid.UUID, ...], stop_event: asyncio.Event) -> AttributionObservation:
@@ -350,8 +366,7 @@ async def capture_job_attribution(client: Any, run_ids: tuple[uuid.UUID, ...], s
             if worker_id:
                 observation.job_worker_ids.add(str(worker_id))
                 observation.runs_attributed.add(str(run_id))
-                observation.last_attempts[str(run_id)] = getattr(job, "attempts", None)
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.05)
     return observation
 
 
@@ -404,12 +419,15 @@ class WorkspaceObserver:
         self._stopped = False
         self._inspected: set[str] = set()
         self.creates: dict[str, int] = {}
+        self.machine_ids_by_run: dict[str, list[str | None]] = {}
         self.peak_concurrent = 0
         self.peak_run_ids: list[str] = []
         self.samples = 0
         self.networks_by_run: dict[str, set[str]] = {}
         self.machine_ids: set[str] = set()
         self.images: set[str] = set()
+        self.list_errors: list[str] = []
+        self.inspect_errors: list[str] = []
 
     async def start(self) -> None:
         filters = json.dumps({"type": ["container"], "event": ["create"]})
@@ -448,6 +466,9 @@ class WorkspaceObserver:
             run_id = attributes.get(RUN_LABEL)
             if run_id in self._run_ids:
                 self.creates[run_id] = self.creates.get(run_id, 0) + 1
+                machine_id = attributes.get(MACHINE_LABEL)
+                label_value = str(machine_id) if machine_id is not None else None
+                self.machine_ids_by_run.setdefault(run_id, []).append(label_value)
 
     @staticmethod
     def _container_run_id(container: Any) -> tuple[str | None, str, dict[str, str]]:
@@ -472,7 +493,10 @@ class WorkspaceObserver:
         self._inspected.add(container_id)
         try:
             details = await container.show()
-        except Exception:
+        except Exception as exc:
+            message = f"container inspect failed for {container_id}: {type(exc).__name__}: {exc}"
+            self.inspect_errors.append(message)
+            print(message, file=sys.stderr)
             return
         networks = (details.get("NetworkSettings") or {}).get("Networks") or {}
         self.networks_by_run.setdefault(run_id, set()).update(str(name) for name in networks)
@@ -489,7 +513,10 @@ class WorkspaceObserver:
         while not self._stopped:
             try:
                 containers = await self._docker.containers.list(filters=filters)
-            except Exception:
+            except Exception as exc:
+                message = f"container list failed: {type(exc).__name__}: {exc}"
+                self.list_errors.append(message)
+                print(message, file=sys.stderr)
                 containers = []
             live: set[str] = set()
             for container in containers:
@@ -509,21 +536,28 @@ async def wait_for_workspace_cleanup(docker: Any, run_ids: tuple[uuid.UUID, ...]
     filters = json.dumps({"label": [RUN_LABEL]})
     run_id_set = {str(run_id) for run_id in run_ids}
     remaining = 0
+    last_error: Exception | None = None
     deadline = time.monotonic() + deadline_seconds
-    while time.monotonic() < deadline:
+    while True:
         try:
             containers = await docker.containers.list(filters=filters)
-        except Exception:
-            containers = []
-        remaining = 0
-        for container in containers:
-            run_id = WorkspaceObserver._container_run_id(container)[0]
-            if run_id in run_id_set:
-                remaining += 1
-        if remaining == 0:
-            return 0
-        await asyncio.sleep(0.5)
-    return remaining
+        except Exception as exc:
+            last_error = exc
+        else:
+            last_error = None
+            remaining = 0
+            for container in containers:
+                run_id = WorkspaceObserver._container_run_id(container)[0]
+                if run_id in run_id_set:
+                    remaining += 1
+            if remaining == 0:
+                return 0
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(0.25)
+    if last_error is not None:
+        raise EvidenceError(f"Docker container list failed while waiting for workspace cleanup: {type(last_error).__name__}: {last_error}")
+    raise EvidenceError(f"{remaining} workspace containers remained after {deadline_seconds:.1f}s")
 
 
 async def run_proof() -> dict[str, Any]:
@@ -533,6 +567,7 @@ async def run_proof() -> dict[str, Any]:
     redis_url = _redis_url()
     docker_host = _docker_host()
     workspace_network = _workspace_network()
+    expected_machine_id = _expected_machine_id()
 
     redis_client = await open_redis(redis_url)
     initial_ids, initial_raw = await worker_ids_from_stats(redis_client)
@@ -605,8 +640,12 @@ async def run_proof() -> dict[str, Any]:
         "remaining_workspace_containers": remaining_containers,
         "workspace_network": workspace_network,
         "workspace_networks_by_run": networks,
+        "expected_machine_id": expected_machine_id,
+        "workspace_machine_ids_by_run": {run_id: list(labels) for run_id, labels in sorted(observer.machine_ids_by_run.items())},
         "workspace_machine_ids": sorted(observer.machine_ids),
         "workspace_images": sorted(observer.images),
+        "workspace_sampling_list_errors": observer.list_errors,
+        "workspace_inspection_errors": observer.inspect_errors,
         "initial_worker_ids": sorted(initial_ids),
         "initial_worker_stats_members": initial_raw,
         "registered_worker_ids": sorted(registered_ids),
@@ -615,7 +654,28 @@ async def run_proof() -> dict[str, Any]:
         "job_attributed_runs": sorted(attribution.runs_attributed),
         "attribution_samples": attribution.samples,
     }
-    validate_evidence(evidence)
+    try:
+        validate_evidence(evidence)
+    except EvidenceError:
+        summary = {
+            key: evidence.get(key)
+            for key in (
+                "initial_worker_ids",
+                "registered_worker_ids",
+                "initial_worker_stats_members",
+                "registered_worker_stats_members",
+                "job_worker_ids",
+                "job_attributed_runs",
+                "claim_counts",
+                "attempt_rows",
+                "peak_live_markers",
+                "peak_concurrent_workspace_containers",
+                "reset_capacity_attempts",
+                "reset_error_codes",
+            )
+        }
+        print(f"evidence summary: {json.dumps(summary, sort_keys=True, default=list)}", file=sys.stderr)
+        raise
     return evidence
 
 
@@ -626,7 +686,7 @@ def main() -> int:
     os.environ.setdefault("SAQ_RUN_RETRIES", "20")
     os.environ.setdefault("SAQ_RETRY_DELAY", "2")
     os.environ.setdefault("SAQ_RUN_TIMEOUT", "600")
-    os.environ.setdefault("SAQ_WORKER_CONCURRENCY", "3")
+    os.environ.setdefault("SAQ_WORKER_CONCURRENCY", "2")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     try:
