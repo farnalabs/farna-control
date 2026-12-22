@@ -45,10 +45,10 @@ supported_stacks:
       test: "9.1.1"
       lint: "0.17.8"
     support_window: "Python 3.12 through 3.14 (backend/pyproject.toml requires-python >=3.12,<3.15)"
-    repository_probe: null
-    declined_outcome: null
+    repository_probe: "Pass: the uv toolchain, pytest test command and ruff lint command are discovered from repository files with provenance"
+    declined_outcome: "Decline with a named reason shown in the wizard; setup stops and no run is created"
     proof_cell: beta-reference-stack-base
-    pending_reason: "Exact versions and the Python 3.12-3.14 support window are recorded from the repository pins; the repository probe outcome, declined outcome and a passing base end-to-end proof cell are not recorded yet, so the tuple is not listed as supported."
+    pending_reason: "Exact versions and the Python 3.12-3.14 support window are recorded from the repository pins; the repository probe outcome and declined outcome are recorded from the repository probe; a passing base end-to-end proof cell is not recorded yet, so the tuple is not listed as supported."
   - id: typescript-pnpm-vitest
     name: TypeScript with pnpm and vitest
     milestone: v1
@@ -127,5 +127,43 @@ farna_router:
   wrapped_gateway_licence: MIT
   wrapper_licence: BUSL-1.1
   pending_reason: "Not yet bundled in this repository; the router packaging work pins the wrapped MIT gateway by digest and records that digest here."
-capabilities: []
-capability_deltas: []
+bindings:
+  - port: tracker
+    adapter: linear
+    role: beta_proof
+    contract_version: "1.0"
+  - port: source_host
+    adapter: github
+    role: beta_proof
+    contract_version: "1.0"
+capabilities:
+  - port: tracker
+    adapter: linear
+    contract_version: "1.0"
+    required:
+      - ticket.link
+      - ticket.read
+      - ticket.write
+    optional: []
+    status: supported
+    proof: "conformance-kit:tracker:sha256:8f9b1b34b70c0661f0e754b09ddf8363f0c1be34f7418646776ad74970271a8c:1.0"
+  - port: source_host
+    adapter: github
+    contract_version: "1.0"
+    required:
+      - branch.create
+      - commit.create
+      - pull_request.create
+      - pull_request.read
+      - repo.read
+    optional:
+      - repo.write
+    status: supported
+    proof: "conformance-kit:source_host:sha256:1140c2079c225733fb25491975e82efe5b29315860bd34f311b315be198417d5:1.0"
+capability_deltas:
+  - port: tracker
+    adapter: linear
+    capability: work_item.list
+    requirement: optional
+    reason: "The Linear tracker binding is bound by issue reference and does not list work items."
+    effect: "The run proceeds without work-item listing; ticket read, link and write remain available."

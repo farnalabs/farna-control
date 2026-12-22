@@ -30,13 +30,9 @@ from farna.api.dependencies import (
     require_entitlement,
     require_permission,
 )
-from farna.api.middleware.sensitive_mask import mask_binding_snapshot_payload
 from farna.api.pagination_params import validate_page
 from farna.auth.jwt import TenantPrincipal
-from farna.binding_snapshot.historical import (
-    binding_snapshot_payload,
-    load_run_binding_snapshot_in_session,
-)
+from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
 from farna.core.audit_logger import (
     SCAN_CSV_COLUMNS,
     SCAN_KEYSET_PAGE_SIZE,
@@ -46,6 +42,7 @@ from farna.core.audit_logger import (
     stream_export_chain,
     verify_chain,
 )
+from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.evidence_pack import (
     EvidenceSigningError,
     build_evidence_pack,
@@ -496,7 +493,7 @@ async def _load_run_record_source(settings: Settings, org_id: _UUID, run_id: _UU
                 detail=f"Run {run_id} was not found in this organisation.",
             )
         snapshots = await load_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
-        return run, mask_binding_snapshot_payload(binding_snapshot_payload(snapshots))
+        return run, render_binding_snapshot_payload(snapshots)
 
 
 async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID) -> dict[str, bytes]:

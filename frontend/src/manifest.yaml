@@ -494,7 +494,7 @@ routes:
         name: settings-sso
         breadcrumb: SSO
         parent: /
-        product_map: [feat-sso]
+        product_map: [feat-sso, feat-scim]
         sidebar_group: administration
         sidebar_order: 60
         type: form_page
@@ -564,7 +564,6 @@ routes:
         sidebar_group: system
         sidebar_order: 10
         type: form_page
-        visibility: unreleased
         deprecated: false
 
         <<: *admin
@@ -1536,6 +1535,30 @@ elements:
       - testid: first-run-wizard-receipt-run-id
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-repository-check
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-commands
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-decline
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-decline-reason
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-pass
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-path
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-probe
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-receipt-provenance
         type: element
         dynamic_testid: false
@@ -1555,6 +1578,18 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-binding-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-identity
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-digest
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-minted-at
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-provenance
         type: element
         dynamic_testid: false
       - testid: run-binding-snapshot-slot
@@ -6367,6 +6402,12 @@ elements:
       - testid: run-detail-evidence-export-error
         type: element
         dynamic_testid: false
+      - testid: run-detail-capability-deltas
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-capability-delta-row
+        type: element
+        dynamic_testid: false
       - testid: run-detail-queue-banner
         type: element
         dynamic_testid: false
@@ -6608,6 +6649,18 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-binding-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-identity
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-digest
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-minted-at
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-provenance
         type: element
         dynamic_testid: false
       - testid: run-binding-snapshot-slot
@@ -8495,10 +8548,10 @@ features:
         description: Environment profiles
         status: covered
         behaviours:
-            # Bundled Runner (Docker) — seeded profile (FAR-590 D4)
-            - "[x] Every organisation is seeded a 'Bundled Runner (Docker)' environment profile at org-creation (owned by the org's admin account, idempotent — an existing live runner_docker row is kept and any operator-pinned image survives); an install that predates the hook gains it from the idempotent re-seed of the first tenant org at API boot, which never rewrites an existing row"
-            - "[x] The seeded profile pins provider runner_docker, the release-advanced image digest constant (farna/db/bundled_runner_template.py; the committed default on main is the all-zero placeholder and the release job bakes the release's runner-opencode digest into the constant in the CI checkout, gated by scripts/check_released_runner_image_ref.py), the hardening preset (read-only rootfs + tmpfs workdir/tmp, dropped caps + no-new-privileges, 1.0 CPU / 1 GiB, non-root uid 1001), the dedicated modulo-runner-workspace bridge network, and persistence LOCKED to 'ephemeral' — the CRUD validator rejects retained/cache for runner_docker on create AND update, and dispatch re-checks (typed SandboxDispatchUnboundError)"
-            - "[x] Template drift is computed LIVE against the shipped constants (no fingerprint lifecycle): a divergent seeded row (edited template-owned config) reports drifted with the exact drifted fields so the Runners page (D5) can surface 'shipped template updated - apply'; apply refreshes template-owned fields while preserving operator-owned ones, and the image reference is template-owned while it is empty, the release placeholder digest, or a first-party runner reference at any digest (the canonical ghcr.io/farnalabs/farna-control/runner-opencode repository or the legacy pre-rename image name) — so an advanced release constant advances the digest on EVERY release, not only the first advance off the placeholder — while an operator-set image reference in another repository neither reports drift nor is ever reset by an apply"
+            # Seeded runner profiles — provider-conditional (FAR-590 D4 + FAR-3490)
+            - "[x] Runner environment profiles are seeded at org-creation (owned by the org's admin account) ONLY for execution providers the runtime-provider hub actually registers, via the shared configured_runner_providers() gate (which also requires each provider's module to import): 'Bundled Runner (Docker)' (provider_type runner_docker) when an explicit Docker endpoint (FARNA_CONTROL_DOCKER_HOST or DOCKER_HOST) is configured and passes the FAR-1038 TLS gate, and 'Kubernetes Runner' (provider_type kubernetes) when FARNA_CONTROL_KUBERNETES_ENABLED is enabling and the kubernetes-asyncio SDK imports; an install with no registered runner provider — including a default fresh install and an E2B-only install — seeds no profile (the skip warning names the missing configuration, Docker TLS remediation or missing SDK). Seeding is idempotent per provider: an existing live row of that provider is kept and any operator-pinned image survives, and the first tenant org is also re-seeded idempotently at API boot, which never rewrites an existing row"
+            - "[x] Each seeded profile pins its own provider type (runner_docker for 'Bundled Runner (Docker)', kubernetes for 'Kubernetes Runner'), the release-advanced image digest constant (farna/db/bundled_runner_template.py; the committed default on main is the all-zero placeholder and the release job bakes the release's runner-opencode digest into the constant in the CI checkout, gated by scripts/check_released_runner_image_ref.py), the shared hardening preset (read-only rootfs + tmpfs workdir/tmp, dropped caps + no-new-privileges, 1.0 CPU / 1 GiB, non-root uid 1001), and its provider's shipped config_json (template identifier bundled-runner-docker for Docker and kubernetes-runner for Kubernetes, so an existing seeded Docker row does not drift on upgrade; the Docker config carries the dedicated modulo-runner-workspace bridge network and the Kubernetes config omits it — Kubernetes pods run in the cluster namespace, not a Docker bridge). The Docker profile's persistence is LOCKED to 'ephemeral' — the CRUD validator rejects retained/cache for runner_docker on create AND update, and dispatch re-checks (typed SandboxDispatchUnboundError); the Kubernetes Runner template also ships persistence_policy 'ephemeral'"
+            - "[x] Template drift is computed LIVE against each seeded provider's own shipped constants (no fingerprint lifecycle): only the seeded runner rows participate — every runner_docker row and a kubernetes row carrying the seeded 'Kubernetes Runner' name; an operator-created Kubernetes profile with another name reports not-seeded/no drift and an apply is inert — a divergent seeded row ('Bundled Runner (Docker)' or 'Kubernetes Runner', each checked against its own template-owned fields and config_json) reports drifted with the exact drifted fields so the Runners page (D5) can surface 'shipped template updated - apply'; apply resolves the row's own provider template and refreshes THAT provider's template-owned fields (network_policy/persistence_policy and its own config_json keys) while preserving operator-owned ones, and the image reference is template-owned while it is empty, the release placeholder digest, or a first-party runner reference at any digest (the canonical ghcr.io/farnalabs/farna-control/runner-opencode repository or the legacy pre-rename image name) — so an advanced release constant advances the digest on EVERY release, not only the first advance off the placeholder — while an operator-set image reference in another repository neither reports drift nor is ever reset by an apply"
             - "[x] The sandbox_agent dispatch branches on the PIPELINE-LEVEL bound profile's provider (the same-org-enforced PipelineSnapshot.environment_profile_id): runner_docker routes through the hub-resolved Docker provider with both sandbox_mode values; e2b keeps its path and gains a LOUD dispatch-time timeout validation at <=3300 (GraphValidator parity, no silent clamp); a local binding resolves the OS-sandboxed local route (FAR-3279) only when the profile declares config_json.sandbox.engine and a usable MXC executor is discovered, else it fails closed with the typed SandboxDispatchUnboundError naming the missing executor and remediation; a legacy-inert local_docker binding still raises the typed SandboxDispatchUnboundError at dispatch instead of silently activating (the D4 upgrade rule); an unregistered runner_docker (no FARNA_CONTROL_DOCKER_HOST / DOCKER_HOST env) fails with remediation copy naming FARNA_CONTROL_DOCKER_HOST (FAR-996: unrelated FARNA_CONTROL_RUNNER_* variables do not register Docker)"
             - "[x] The pipeline -> profile binding is settable per-pipeline (FAR-1558 slice 1): PATCH /api/v1/pipelines/{pipeline_id} accepts environment_profile_id (omit to leave unchanged, null clears and restores the default route), validated in the route against the EFFECTIVE post-update owner team - the profile must exist in the caller's organisation and be either org-visible or a team profile owned by that team; a foreign or cross-team id is 422 (never 404, which would confirm it exists) and a team/visibility change re-validates a STORED binding so a move can never strand an ineligible profile. The binding is frozen onto every snapshot created afterwards (db/crud/pipeline_snapshot.create_snapshot_from_live_graph), which is the value dispatch reads; NULL keeps the historical default behaviour. The team rule is enforced at ALL THREE writers of the invariant (FAR-1558 F2): bind time, a pipeline scope change (stored-binding re-validation), and a PROFILE scope change - PUT /api/v1/environment-profiles/{profile_id} refuses a visibility/owner_team_id change that would strand an existing binding with 422 environment_profile_binding_team_mismatch BEFORE any write (org-visible changes are never checked, since they cannot strand anything), so a team-private profile can never be used by a mismatched pipeline. The team rule itself is ONE shared predicate + shared wire-code constants in core/team_visibility.py (FAR-1558 minor: the three writers cannot drift), and the profile-side bound-pipelines scan runs team-blind through db.crud.team_scope.team_blind_org_scope - the FAR-1515 CRITICAL-1 mechanism - because a non-admin operator caller cannot see another team's team-private pipeline in their own RLS context, so a caller-context scan would return nothing and pass vacuously (proved against real Postgres RLS in backend/tests/integration/test_environment_profile_scope_rls_guard.py). The bind-time 422 detail is deliberately generic (FAR-1558 F3): it carries the typed code only and never the profile's name, id or owner team, because a pipeline-PATCH caller need not be a member of the profile's team. Column + FK + index + same-org tenant trigger: migration 0289 (backend/src/farna/api/routes/pipelines.py _assert_environment_profile_bindable, backend/src/farna/api/routes/environment_profiles.py _assert_scope_change_keeps_bindings_eligible, backend/tests/unit/api/test_pipeline_environment_profile_binding.py, backend/tests/unit/api/test_environment_profiles_routes.py)"
             - "[x] The pipeline editor binds or clears the profile from a labelled Environment profile select in the toolbar settings group (FAR-1558 slice 2, PipelineEditorViewEnvironmentProfile.spec.ts): options are the org's environment profiles each labelled with its provider tier (components.RunnerTier), an untouched select sends nothing so the stored binding stays omitted and unchanged, the None (default route) option sends an explicit environment_profile_id null that clears the binding and restores the default route, and a chosen profile id sends the bind; the control renders only while the environment_profiles plan feature is on (the list endpoint is feature-gated), a bound profile missing from the team-scoped list still renders as an unresolvable option so the select never misrepresents the binding, a refused or failed write reverts the control to the stored value and surfaces an alert region with the API error, and a successful write announces the outcome through a status region"
@@ -8873,10 +8926,11 @@ features:
             - "[x] Capability tiers gate behaviour server-side: the assistant router and every feature-gated /me/assistant route require the chat capability (denials keep the 402 feature_required problem shape with instance assistant; higher capability denials answer 403 naming the capability and tier); below ui_read the model system prompt ignores page_context and navigation tools are excluded from the tools parameter and refused if emitted; below edit MCP tool definitions are omitted and emitted MCP tool calls are refused with a denied tool_call event; GET /api/v1/me/assistant/capabilities is authenticated-only (not feature-gated) and returns tier, enabled, capabilities, ui_read and edits, consumed by the useAssistantCapabilities() composable (canReadUi/canEdit)"
             - "[x] System-wide model backend configuration: the admin assistant config carries an optional model_backend_id (validated as a UUID belonging to the caller's organisation on PUT, empty string clears it), the admin assistant view offers a System model backend select populated from the model-backends list, and session provider/model resolution prefers the configured backend before falling back to the first configured backend"
     feat-core-run-binding-snapshot:
-        description: Immutable per-run binding snapshot rendered on the run record, first-run receipt and signed evidence record
+        description: Immutable per-run binding snapshot with its identity and provenance rendered on the run record, first-run receipt and signed evidence record
         status: covered
         behaviours:
             - "[x] Each run records an immutable per-slot binding snapshot at mint (adapter identity, capabilities and deltas, model identity with per-field provenance, frozen binding configuration) and historical reads — the run record API and page, the first-run receipt and the signed evidence-pack run record — render those frozen snapshot values from the immutable rows only, never a live adapter, binding or configuration row (backend/src/farna/binding_snapshot/, backend/src/farna/api/routes/runs.py, backend/src/farna/core/evidence_pack/run_record.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
+            - "[x] The rendered binding snapshot carries its snapshot-level identity (owning run id, mint timestamp and derived canonical snapshot digest) and per-field provenance alongside each slot's model identity provenance; the digest is sealed over the masked rendered bytes and resealed after evidence redaction, the run record and first-run receipt display the identity and provenance, and the signed evidence-pack run record verifies offline with the same snapshot identity and provenance as the run record (backend/src/farna/binding_snapshot_identity.py, backend/src/farna/canonical_json.py, backend/src/farna/core/binding_snapshot_render.py, backend/src/farna/binding_snapshot/historical.py, backend/src/farna/core/evidence_pack/redaction.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
     feat-runs:
         description: Run execution, history, detail, and output diffs
         status: covered
@@ -8936,11 +8990,11 @@ features:
             # FAR-591 D5: Runners page + health-probe cache
             - "[x] A per-machine health-probe system cron (runner_health_probe, every 60s, retries=2, unique=True) probes the deployment's Docker engine THROUGH the socket-proxy and upserts one runner_probe_cache row per (organisation, machine): engine reachability, pinned-image presence, and the engine's /info CPU/memory for the concurrency preflight — the Runners page and node editor read ONLY this cache, never a synchronous engine probe on the request path"
             - "[x] The probe tick is three-phase (engine probe + image inspects run BEFORE any DB transaction opens; the write tx is scoped to the upserts), prunes (org, machine) rows not refreshed within a 24h retention window, and upserts per org inside a SAVEPOINT so one poisoned org rolls back only itself; a per-org infrastructure error (SQLAlchemyError) marks the org failed and re-raises at the end of the tick so SAQ's retries engage, while the wrapper persists the saq:cron:stats:runner_health_probe liveness key on success AND failure (failure records zero counts + error=probe_failed; the last_run_at refresh keeps the /healthz/ready staleness check honest; the FAR-538 per-machine cron heartbeat is refreshed per successful tick)"
-            - "[x] A deployment with no Docker engine is not an error (FAR-2239): GET /api/v1/runners/status carries engine_configured (false when neither FARNA_CONTROL_DOCKER_HOST/DOCKER_HOST nor a local Docker socket exists), and the Runners status strip then reads a neutral 'Docker runner not available on this deployment' and the Bundled Runner profile badge reads 'not available' instead of a red 'engine unreachable'; a configured-but-failing engine keeps the red engine-unreachable state. A profile still carrying the release placeholder digest shows neutral 'Bundled runner image not yet pinned' guidance (badge 'image not yet pinned'), while real digests that fail to resolve (image not pulled) keep their warning (frontend/src/components/runners/RunnerStatusStrip.vue, frontend/src/views/runners/RunnersProfilesTab.vue, frontend/src/__tests__/runners/RunnerStatusStrip.spec.ts, frontend/src/__tests__/runners/RunnersProfilesTab.spec.ts)"
+            - "[x] A deployment with no configured execution engine is not an error (FAR-2239): GET /api/v1/runners/status carries the Docker-specific engine_configured flag (false when no explicit Docker endpoint (FARNA_CONTROL_DOCKER_HOST or DOCKER_HOST) passes the FAR-1038 TLS gate — a local Docker socket registers nothing unless the native launcher exported that env), so on any install without a Docker engine (including a Kubernetes- or E2B-configured install carrying a leftover Docker profile) the Runners status strip reads a neutral 'Docker runner not available on this deployment' and the Docker profile badge reads 'not available' instead of a red 'engine unreachable'; a configured-but-failing Docker engine keeps the red engine-unreachable state. The separate execution_engine_configured flag is false only when no execution engine at all is configured (no Docker endpoint that registers, no registered Kubernetes runtime provider (enable flag + SDK), and no E2B API key (environment variable or runtime-config override)), and drives execution_path. A Kubernetes Runner profile is available only when the Kubernetes runtime provider is registered (never Docker-probed), an E2B profile is always available, and a Docker profile resolves health/availability from the cached probe rows (not engine_configured). A profile still carrying the release placeholder digest shows neutral 'Bundled runner image not yet pinned' guidance (badge 'image not yet pinned'), while real digests that fail to resolve (image not pulled) keep their warning (frontend/src/components/runners/RunnerStatusStrip.vue, frontend/src/views/runners/RunnersProfilesTab.vue, frontend/src/__tests__/runners/RunnerStatusStrip.spec.ts, frontend/src/__tests__/runners/RunnersProfilesTab.spec.ts)"
             - "[x] Pinned-image presence aggregates over NON-placeholder refs only — a placeholder-digest org reads unknown (None), never a permanent false 'image not pulled'; a non-404 inspect failure records unknown (a transient error must not read as absent); the worst-of strip state is stale > engine_unreachable > image_not_pulled > healthy, and a stale cache can never read green — a dead probe renders 'status unknown (last checked Xs ago)'"
             - "[x] A healthy→unreachable transition emits BOTH an error-dashboard entry (signal runner_unavailable) and an in-app notification (category runner, action URL /admin/runners/concurrency) — detected against the previous cached row so a dead probe never loops alerts, the FIRST down probe also alerts (no previous row defaults to was-reachable), and re-alerting requires a recovery in between"
             - "[x] GET /api/v1/runners/status (runners.status, environment_profiles feature) returns the per-machine strip states with server-side staleness, the worst-of aggregate, per-profile health + live template drift, and the org's sandbox-concurrency contract with the engine-resource preflight; multi-machine preflight sizes against WORST-OF (min reported CPU, min reported memory) because dispatches can land on any machine; corpse rows beyond the 24h retention window are invisible to both the tick and the read; the profile read paginates instead of silently capping at 100"
-            - "[x] POST /api/v1/runners/profiles/{profile_id}/apply-template (environment_profile.update) refreshes the template-owned fields of a drifted seeded Bundled Runner row (network_policy/persistence_policy + drifted config_json keys), preserving operator-owned ones — `image_ref` ownership is FIRST-PARTY-REPOSITORY-SCOPED: an operator-set ref in another repository is operator-owned and is preserved and never reported as drift, while an empty ref, the release-placeholder ref, or a ref under the first-party runner repository (ghcr.io/farnalabs/farna-control/runner-opencode, or the legacy pre-rename image name) at any digest is template-owned and is refreshed by apply to the release-advanced BUNDLED_RUNNER_IMAGE_REF — so the digest advances on every release, not only the first advance off the placeholder, and an apply never resets a BYO image back to the bundled reference; a non-template or cross-org row 404s (404 must not leak other orgs' rows — pinned by the two-org RLS integration tests)"
+            - "[x] POST /api/v1/runners/profiles/{profile_id}/apply-template (environment_profile.update) resolves the row's own seeded runner template ('Bundled Runner (Docker)' or 'Kubernetes Runner') and refreshes THAT provider's template-owned fields (network_policy/persistence_policy + that provider's config_json keys), preserving operator-owned ones — `image_ref` ownership is FIRST-PARTY-REPOSITORY-SCOPED: an operator-set ref in another repository is operator-owned and is preserved and never reported as drift, while an empty ref, the release-placeholder ref, or a ref under the first-party runner repository (ghcr.io/farnalabs/farna-control/runner-opencode, or the legacy pre-rename image name) at any digest is template-owned and is refreshed by apply to the release-advanced BUNDLED_RUNNER_IMAGE_REF — so the digest advances on every release, not only the first advance off the placeholder, and an apply never resets a BYO image back to the bundled reference; a non-template or cross-org row 404s (404 must not leak other orgs' rows — pinned by the two-org RLS integration tests)"
             - "[x] The Runners page (route-per-tab under /admin/runners/profiles + /admin/runners/concurrency) renders a persistent status strip (60s auto-refetch, worst-of across machines, loading/unknown/unavailable states never render confident green, probe error surfaced with remediation copy pointing at docs/security/bundled-runner-operator-guide.md), the Profiles tab (health badges, per-row template-apply, sandbox-agent style test-connection events), and the Concurrency tab (the D3b org sandbox-concurrency cap with the ge=0 le=100 clamp, effective-cap display refetched after a successful save, preflight warnings); every legacy route (/environment-profiles, /environment-profiles/new, /environment-profiles/:id, /admin/sandbox-concurrency) redirects"
             - "[x] A hung socket-proxy cannot stall the probe: the aiodocker client carries a bounded timeout (total 10s, connect 5s), so the hang becomes a recorded unreachable with a real transition alert well under the 120s job timeout, and any Docker URL userinfo in engine error strings is scrubbed to ***@ before persisting or logging (credential-bearing FARNA_CONTROL_DOCKER_HOST)"
         deferrals:
@@ -9035,7 +9089,20 @@ features:
             - "[x] A browser-facing SSO callback failure (OIDC callback / SAML ACS) redirects with HTTP 303 to the login page carrying a whitelisted error code (`not_invited` / `auth_failed` / `provider_unavailable`) instead of rendering a raw JSON error page (FAR-1791): a denied join carries its org so the user lands on `/login/{slug}`, any other handled callback failure — including an unknown, disabled or non-SAML provider slug on the ACS — falls back to `/login`; the ACS attempt is still audited with an honest `outcome=error` (the failure RAISES, so the `saml_acs_attempted` audit dependency sees it), the real error is still logged server-side, exception text never reaches the URL (the code is a fixed whitelist), and the success path keeps its 307. `LoginView.vue` / `OrgLoginView.vue` read `?sso_error` synchronously — via the shared `lib/ssoError.ts` normaliser — and render it in the shared ErrorAlert (unknown codes fall back to the `auth_failed` copy; the raw value is never rendered)"
         deferrals:
             - IdP-initiated SSO and ACS paths are exercised with the XML-signature step mocked (xmlsec cannot sign/verify round-trip on this Windows host); a Linux CI job with a real signed response would close the gap
-            - SAML single logout (SLO) is not implemented yet. SCIM user/group provisioning is implemented in code but DISABLED by default under FAR-2956, and it is not offered - the router mounts only when FARNA_CONTROL_SCIM_ENABLED=true, so the /scim/v2 paths are absent from the API. It is planned for Beta and tracked under feat-scim.
+            - SAML single logout (SLO) is not implemented yet.
+    feat-scim:
+        description: "SCIM 2.0 provisioning (API-only; disabled by default, planned for Beta)"
+        status: partial
+        behaviours:
+            - "[x] Auth + gating: shared-secret boot-configured bearer token (FARNA_CONTROL_SCIM_TOKEN) with missing/invalid token 401, unconfigured 501, explicit FARNA_CONTROL_SCIM_DEFAULT_ORG_ID (no first-org fallback), token strength checked at boot, and the scim plan feature gate (402 rendered as the SCIM error envelope); every shipped front door routes /scim and /scim/ to the backend"
+            - "[x] User and Group provisioning (/scim/v2/Users and /Groups): POST/GET/PUT/PATCH/DELETE, RFC 7644 discovery (/ServiceProviderConfig, /Schemas, /ResourceTypes), list pagination/filtering, externalId persistence and idempotent create, strict group member resolution, schema/PATCH validation, and User attributes/EnterpriseUser extension/read-only groups"
+            - "[x] Lifecycle and audit: DELETE and active=false tombstone the org membership (no accounts.active write), GET is 404 noTarget and LIST excludes, repeat DELETE is an idempotent 204, active=true revives without lifting an operator ban, break-glass accounts are 404 across lifecycle operations, and every mutation writes one machine-attributed scim-channel audit event atomically inside its transaction (fail-closed)"
+            - "[x] Conformance is tracked against docs/scim/conformance-matrix.yaml: the implemented RFC 7643 schema/discovery/meta and RFC 7644 auth/pagination/create/read/replace/patch/delete/errors/media-type rows, plus front-door routing and the native single-port behaviour, are exercised by named tests"
+            - "[ ] Live Okta and Microsoft Entra conformance runs are pending (FAR-3239); the conformance matrix's remaining gaps are secondary-email filtering (emails.value matches only the primary account email), manager.$ref not echoed, mixed-case write keys not remapped to canonical case, and the native single-port SPA fallback for an unmatched /scim path"
+        deferrals:
+            - "Disabled by default and not offered: the /scim/v2 router mounts only when FARNA_CONTROL_SCIM_ENABLED=true; re-enabling is planned for Beta, scoped to a self-hosted single-organisation install, and needs the pending Okta/Entra conformance runs"
+            - "Conformance gaps recorded in docs/scim/conformance-matrix.yaml: secondary-email filtering, manager.$ref echoing, canonical-case remapping of mixed-case write keys, and the native single-port SPA fallback"
+            - "Shared-secret single-organisation auth only: per-tenant tokens are not built; there is no PATCH role-update path (ADR 047 leaves SCIM role updates unwired)"
     feat-support:
         description: Canonical support references and redacted, bounded support bundles
         status: covered

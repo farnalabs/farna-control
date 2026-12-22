@@ -24,6 +24,7 @@ from typing import Any, Self, cast
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
+from farna._types import _DICT_STR_ANY
 from farna.connectors._rate_bucket import SharedBudgetUnavailableError
 from farna.connectors.asana import AsanaConnector
 from farna.connectors.azure_key_vault import AzureKeyVaultConnector
@@ -860,7 +861,7 @@ class _TracedConnector(ConnectorBase):
 
         filter_payload_for_injection(payload)
         return cast(
-            "dict[str, Any]",
+            _DICT_STR_ANY,
             await self._run_with_tracing(
                 f"connector.{self._inner.connector_type}.write",
                 "write",
@@ -955,6 +956,114 @@ class _TracedConnector(ConnectorBase):
                 limit=limit,
                 extra_attrs=extra_attrs,
                 acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["list_runs"],
+            ),
+        )
+
+    async def resolve(self, issue_ref: str) -> dict[str, Any]:
+        """Traced + ACL-gated tracker issue resolution."""
+        inner = cast("Any", self._inner)
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.resolve",
+                "resolve",
+                inner.resolve,
+                issue_ref,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["resolve"],
+            ),
+        )
+
+    async def get_ticket(self, ticket_id: str) -> Any:
+        """Traced + ACL-gated tracker ticket read."""
+        inner = cast("Any", self._inner)
+        return await self._run_with_tracing(
+            f"connector.{self._inner.connector_type}.get_ticket",
+            "get_ticket",
+            inner.get_ticket,
+            ticket_id,
+            acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["get_ticket"],
+        )
+
+    async def list_tickets(self, filter: Any = None) -> list[Any]:
+        """Traced + ACL-gated tracker ticket listing."""
+        inner = cast("Any", self._inner)
+        return cast(
+            "list[Any]",
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.list_tickets",
+                "list_tickets",
+                inner.list_tickets,
+                filter,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["list_tickets"],
+            ),
+        )
+
+    async def update_status(self, issue_ref: str, status: str) -> dict[str, Any]:
+        """Traced + ACL-gated tracker status update."""
+        from farna.core.pipeline_engine.output_filter import filter_payload_for_injection
+
+        filter_payload_for_injection(ConnectorPayload(resource="tracker.update_status", data={"issue_ref": issue_ref, "status": status}))
+        inner = cast("Any", self._inner)
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.update_status",
+                "update_status",
+                inner.update_status,
+                issue_ref,
+                status,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["update_status"],
+            ),
+        )
+
+    async def comment(self, issue_ref: str, body: str) -> dict[str, Any]:
+        """Traced + ACL-gated tracker comment write."""
+        from farna.core.pipeline_engine.output_filter import filter_payload_for_injection
+
+        filter_payload_for_injection(ConnectorPayload(resource="tracker.comment", data={"issue_ref": issue_ref, "body": body}))
+        inner = cast("Any", self._inner)
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.comment",
+                "comment",
+                inner.comment,
+                issue_ref,
+                body,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["comment"],
+            ),
+        )
+
+    async def create_branch(self, owner_repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
+        """Traced + ACL-gated source-host branch creation."""
+        from farna.core.pipeline_engine.output_filter import filter_payload_for_injection
+
+        filter_payload_for_injection(ConnectorPayload(resource="source_host.create_branch", data={"owner_repo": owner_repo, "branch": branch, "from_ref": from_ref}))
+        inner = cast("Any", self._inner)
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.create_branch",
+                "create_branch",
+                inner.create_branch,
+                owner_repo,
+                branch,
+                from_ref=from_ref,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["create_branch"],
+            ),
+        )
+
+    async def get_repository(self, owner_repo: str) -> dict[str, Any]:
+        """Traced + ACL-gated source-host repository read."""
+        inner = cast("Any", self._inner)
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.get_repository",
+                "get_repository",
+                inner.get_repository,
+                owner_repo,
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["get_repository"],
             ),
         )
 

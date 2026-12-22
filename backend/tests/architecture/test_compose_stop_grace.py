@@ -11,8 +11,9 @@ handing it back.
 release image it is not sufficient on its own: supervisord also caps each
 child at its own ``stopwaitsecs`` (default 10s) and stops the programs
 SEQUENTIALLY, so the container window must exceed the SUM of the programs'
-windows. These tests pin both halves, plus the packaged release bundle (which
-is generated from ``docker-compose.prod.yml`` by
+windows (three SAQ worker programs: ``saq-runs``, ``saq-runs-2``,
+``saq-system``). These tests pin both halves, plus the packaged
+release bundle (which is generated from ``docker-compose.prod.yml`` by
 ``scripts/package_compose_release.py`` and must carry the window through).
 """
 
@@ -66,6 +67,12 @@ _WORKER_SERVICES: list[tuple[Path, str]] = [
     (_ROOT_COMPOSE, "saq-system"),
     (_LOCAL_COMPOSE, "saq-runner"),
     (_LOCAL_COMPOSE, "saq-system"),
+    (_PROD_COMPOSE, "farna-control"),
+    (_COEXISTENCE_COMPOSE, "from-app"),
+    (_COEXISTENCE_COMPOSE, "to-app"),
+]
+
+_ALL_IN_ONE_SERVICES: list[tuple[Path, str]] = [
     (_PROD_COMPOSE, "farna-control"),
     (_COEXISTENCE_COMPOSE, "from-app"),
     (_COEXISTENCE_COMPOSE, "to-app"),
@@ -142,7 +149,7 @@ def _supervisord_stop_budget_seconds() -> float:
     return total
 
 
-@pytest.mark.parametrize("program", ["program:saq-runs", "program:saq-system"])
+@pytest.mark.parametrize("program", ["program:saq-runs", "program:saq-runs-2", "program:saq-system"])
 def test_supervisord_worker_stop_window_outlasts_the_drain(program: str) -> None:
     """supervisord's own per-program cap must not cut the SAQ drain short.
 
@@ -156,17 +163,23 @@ def test_supervisord_worker_stop_window_outlasts_the_drain(program: str) -> None
     assert window >= WORKER_STOP_WINDOW_MIN_S, f"{_SUPERVISORD_CONF.name}: [{program}] stopwaitsecs={window:g}s is shorter than SAQ's {SAQ_DRAIN_CEILING_S}s drain ceiling + {HANDBACK_HEADROOM_S}s handback headroom."
 
 
-def test_all_in_one_container_window_exceeds_supervisords_sequential_budget() -> None:
+@pytest.mark.parametrize(
+    ("compose_path", "service"),
+    _ALL_IN_ONE_SERVICES,
+    ids=[f"{p.name}:{s}" for p, s in _ALL_IN_ONE_SERVICES],
+)
+def test_all_in_one_container_window_exceeds_supervisords_sequential_budget(compose_path: Path, service: str) -> None:
     """The container grace must exceed the SUM of the programs' stop windows.
 
     supervisord stops its programs one after another, so the container-level
-    window has to cover two worker windows plus the API and nginx windows, or
-    Docker SIGKILLs supervisord (and the workers) mid-handback.
+    window has to cover three SAQ worker windows (two runs workers and the
+    system worker) plus the API and nginx windows, or Docker SIGKILLs
+    supervisord (and the workers) mid-handback.
     """
     budget = _supervisord_stop_budget_seconds()
-    config = _services(_PROD_COMPOSE)["farna-control"]
+    config = _services(compose_path)[service]
     window = _grace_seconds(config["stop_grace_period"])
-    assert window >= budget, f"{_PROD_COMPOSE.name}: farna-control stop_grace_period={config['stop_grace_period']} is shorter than supervisord's sequential stop budget ({budget:g}s summed over every program's stopwaitsecs)."
+    assert window >= budget, f"{compose_path.name}: {service} stop_grace_period={config['stop_grace_period']} is shorter than supervisord's sequential stop budget ({budget:g}s summed over every program's stopwaitsecs)."
 
 
 def test_release_bundle_keeps_the_stop_window() -> None:

@@ -3,10 +3,10 @@
 
 The manifest lives at ``backend/src/farna/version_manifest/manifest.yaml``. This
 script renders the reference-stack, supported-stack, supported-stack tuple,
-component, capability, proof-cell and CI cell matrix base-cell tables into the
-generated block in ``docs/version-manifest.md``. The reference-stack rows join
-the version manifest's declared per-port bindings with each port's adapter
-capability manifest.
+component, Beta proof binding, capability, proof-cell and CI cell matrix
+base-cell tables into the generated block in ``docs/version-manifest.md``. The
+reference-stack rows join the version manifest's declared per-port bindings
+with each port's adapter capability manifest.
 
 Usage::
 
@@ -48,6 +48,7 @@ GENERATED_END = "<!-- version-manifest:end -->"
 NOT_RECORDED = "not recorded"
 SUPPORT_WINDOW_HEADER = "Support window"
 PROOF_CELL_HEADER = "Proof cell"
+CONTRACT_VERSION_HEADER = "Contract version"
 
 
 def _cell(value: str | None, fallback: str) -> str:
@@ -117,7 +118,7 @@ def _render_reference_stack(manifest: VersionManifest) -> list[str]:
             "Port",
             "Adapter",
             "Adapter version",
-            "Contract version",
+            CONTRACT_VERSION_HEADER,
             "Manifest digest",
             "Required capabilities",
             "Optional capabilities",
@@ -271,6 +272,23 @@ def _render_components(manifest: VersionManifest) -> list[str]:
     return lines + _render_table(["Component", "ID", "Version", "Digest", "Licence", "Status", "Pin source / pending reason"], rows)
 
 
+def _render_bindings(manifest: VersionManifest) -> list[str]:
+    lines = ["### Beta proof bindings", ""]
+    if not manifest.bindings:
+        lines.append("No Beta proof bindings are declared yet.")
+        return lines
+    rows = [
+        [
+            _cell(binding.role, "-"),
+            _cell(binding.port, "-"),
+            _cell(binding.adapter, "-"),
+            _cell(binding.contract_version, "-"),
+        ]
+        for binding in manifest.bindings
+    ]
+    return lines + _render_table(["Role", "Port", "Named binding", CONTRACT_VERSION_HEADER], rows)
+
+
 def _render_capabilities(manifest: VersionManifest) -> list[str]:
     lines = ["### Adapter capability manifests", ""]
     if not manifest.capabilities:
@@ -288,7 +306,7 @@ def _render_capabilities(manifest: VersionManifest) -> list[str]:
             ]
             for entry in manifest.capabilities
         ]
-        lines.extend(_render_table(["Port", "Adapter", "Contract version", "Required capabilities", "Optional capabilities", "Status", "Proof / pending reason"], rows))
+        lines.extend(_render_table(["Port", "Adapter", CONTRACT_VERSION_HEADER, "Required capabilities", "Optional capabilities", "Status", "Proof / pending reason"], rows))
     lines.extend(["", "### Capability deltas", ""])
     if not manifest.capability_deltas:
         lines.append("No capability deltas are recorded yet.")
@@ -336,6 +354,8 @@ def render_generated_block(manifest: VersionManifest) -> str:
     lines.extend(_render_proof_cells(manifest))
     lines.append("")
     lines.extend(_render_components(manifest))
+    lines.append("")
+    lines.extend(_render_bindings(manifest))
     lines.append("")
     lines.extend(_render_capabilities(manifest))
     lines.append("")

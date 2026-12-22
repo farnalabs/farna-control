@@ -79,3 +79,41 @@ Redis is running inside the chart.
 Redis is EXTERNAL. Ensure REDIS_URL is set in backend.env or
 the redis.existingSecret secret contains a valid connection string.
 {{- end }}
+
+{{- $engineEnvMaps := list (.Values.backend.env | default dict) (.Values.saqRunner.env | default dict) (.Values.saqSystem.env | default dict) -}}
+{{- $e2bKey := "" -}}
+{{- $dockerHost := "" -}}
+{{- $k8sEnabled := false -}}
+{{- range $engineEnv := $engineEnvMaps -}}
+  {{- $e2bKey = or $e2bKey (($engineEnv.FARNA_CONTROL_E2B_API_KEY | default "") | toString) -}}
+  {{- $dockerHost = or $dockerHost (($engineEnv.FARNA_CONTROL_DOCKER_HOST | default "") | toString) (($engineEnv.DOCKER_HOST | default "") | toString) -}}
+  {{- $k8sFlag := ($engineEnv.FARNA_CONTROL_KUBERNETES_ENABLED | default "" | toString | lower) -}}
+  {{- if and $k8sFlag (not (has $k8sFlag (list "0" "false" "no" "off"))) -}}
+    {{- $k8sEnabled = true -}}
+  {{- end -}}
+{{- end -}}
+{{- if and (not $e2bKey) (not $dockerHost) (not $k8sEnabled) }}
+
+=== Execution engine ===
+
+No execution engine is configured on this install, so runs that need one are
+refused with 409. Configure one before creating a run (set the same variables on
+backend, saqRunner and saqSystem env maps):
+
+  - Kubernetes runtime provider (recommended on Kubernetes):
+      serviceAccount.automountServiceAccountToken=true
+      FARNA_CONTROL_KUBERNETES_ENABLED=1
+      FARNA_CONTROL_KUBERNETES_NAMESPACE={{ include "farna-control.namespace" . }}
+    plus the namespaced Role/RoleBinding in that namespace from the Kubernetes
+    guide. The boot seed then creates the "Kubernetes Runner" environment profile.
+  - Bundled Runner (Docker):
+      FARNA_CONTROL_DOCKER_HOST=<docker endpoint> (remote endpoints require TLS)
+    The boot seed then creates the "Bundled Runner (Docker)" environment profile
+    once the endpoint passes the TLS gate.
+  - E2B:
+      FARNA_CONTROL_E2B_API_KEY=<key>
+
+Bind the seeded environment profile to the pipeline (or use a profile-less
+pipeline once the default E2B route is configured), then trigger the run.
+See the chart README, "First Run: Configure an Execution Engine".
+{{- end }}

@@ -20,6 +20,46 @@ _log = logging.getLogger(__name__)
 _MIN_KEY_LEN = 32
 _POSTGRES_ASYNC_PREFIX = "postgresql+asyncpg://"
 _SQLITE_SCHEME_PREFIX = "sqlite"
+_SAQ_RUNS_WORKER_COUNT_ENV = "SAQ_RUNS_WORKER_COUNT"
+_SAQ_RUNS_WORKER_INDEX_ENV = "SAQ_RUNS_WORKER_INDEX"
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        _log.warning("Invalid %s value %r, falling back to %s", name, raw, default)
+        return default
+
+
+def effective_local_concurrency(
+    total: int,
+    *,
+    worker_count: int | None = None,
+    worker_index: int | None = None,
+) -> int:
+    """Return the local-agent concurrency share for one SAQ ``runs`` worker.
+
+    ``total`` is the deployment-wide budget. Without a worker index the share
+    is the floor ``total // count``; with an explicit index the remainder goes
+    to the first ``total % count`` workers. The result is at least 1.
+    """
+    count = worker_count if worker_count is not None else _env_int(_SAQ_RUNS_WORKER_COUNT_ENV, 1)
+    if count <= 1:
+        return total
+    index = worker_index
+    if index is None:
+        raw_index = os.environ.get(_SAQ_RUNS_WORKER_INDEX_ENV)
+        if raw_index is not None and raw_index.strip():
+            index = _env_int(_SAQ_RUNS_WORKER_INDEX_ENV, 0)
+    if index is None:
+        return max(1, total // count)
+    if index < 0 or index >= count:
+        index = 0
+    return max(1, total // count + (1 if index < total % count else 0))
 
 
 def _dsn_backend(url: str, *, setting: str) -> str:
@@ -615,6 +655,7 @@ class Settings(BaseSettings):
     # is ready for production use.  Consumed in node_runner before host-side
     # ref resolution.
     workspace_inputs_enabled: bool = Field(False, validation_alias="FARNA_CONTROL_WORKSPACE_INPUTS_ENABLED")
+    repository_probe_root: str | None = Field(None, validation_alias="FARNA_CONTROL_REPOSITORY_PROBE_ROOT")
     # FAR-1743 / ADR 037 rev 2 (EXPERIMENTAL): path to the devtools-owned
     # model-management.json registry the sandbox_agent ``model_class`` seam
     # resolves through at snapshot mint. None (default) = no registry: nodes
@@ -1025,6 +1066,7 @@ class Settings(BaseSettings):
     # configured value; the runtime effective pool may exceed it (it is a
     # runtime override), matching the Redis guard's behaviour.
     saq_worker_db_pool_size: int = Field(default=65, alias="SAQ_WORKER_DB_POOL_SIZE", ge=1, le=200)
+    saq_runs_worker_count: int = Field(default=2, alias="SAQ_RUNS_WORKER_COUNT", ge=1, le=4)
     # SAQ Redis client pool size (Upstash connection budget — F2).
     # Default 20 satisfies the invariant for the default concurrency of 5
     # (20 >= 5 + 5 reserve). NOTE the real invariant: SAQ's dequeue() uses a

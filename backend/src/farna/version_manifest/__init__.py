@@ -2,7 +2,8 @@
 
 The manifest (``manifest.yaml`` in this package) is the single source of truth
 for the named reference-stack bindings (one default adapter per closed port),
-the supported-stack tuples and proof cells, the component inventory and digests,
+the named Beta proof bindings for the tracker and source-host ports, the
+supported-stack tuples and proof cells, the component inventory and digests,
 the bundled Farna Router digest, the CI cell matrix base cell and the capability
 declarations. The committed
 tables in ``docs/version-manifest.md`` are generated from it by
@@ -26,7 +27,7 @@ from typing import Any, Final, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from farna.port_contracts import registered_ports
+from farna.port_contracts import Port, registered_ports
 
 SCHEMA_VERSION: Final[int] = 1
 MANIFEST_FILE: Final[str] = "manifest.yaml"
@@ -45,6 +46,7 @@ REQUIRED_COMPONENT_IDS: Final[frozenset[str]] = frozenset(
     }
 )
 REQUIRED_DELTA_FIELDS: Final[tuple[str, ...]] = ("port", "adapter", "capability", "requirement", "reason", "effect")
+REQUIRED_BETA_PROOF_PORTS: Final[frozenset[str]] = frozenset({Port.TRACKER.value, Port.SOURCE_HOST.value})
 
 _EXACT_VERSION_RE: Final[re.Pattern[str]] = re.compile(r"^\d+(?:\.\d+)+(?:[-+][0-9A-Za-z][0-9A-Za-z.-]*)?$")
 _DIGEST_RE: Final[re.Pattern[str]] = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -167,6 +169,17 @@ class ProofCell(BaseModel):
     note: str | None = None
 
 
+class BetaProofBinding(BaseModel):
+    """One named binding the Beta proof path uses for a closed port."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    port: str
+    adapter: str
+    role: Literal["beta_proof"] = "beta_proof"
+    contract_version: str = "1.0"
+
+
 class CiBaseCell(BaseModel):
     """The single base end-to-end cell named in the version manifest."""
 
@@ -198,6 +211,7 @@ class VersionManifest(BaseModel):
     components: tuple[Component, ...]
     farna_router: FarnaRouterComponent
     ci_matrix: CiMatrixDeclaration
+    bindings: tuple[BetaProofBinding, ...] = ()
     capabilities: tuple[CapabilityManifest, ...] = ()
     capability_deltas: tuple[CapabilityDelta, ...] = ()
 
@@ -350,6 +364,24 @@ def _validate_capability_delta(delta: CapabilityDelta, index: int) -> None:
         raise VersionManifestError(f"capability delta #{index + 1} requirement {delta.requirement!r} must be 'required' or 'optional'")
 
 
+def _validate_bindings(bindings: tuple[BetaProofBinding, ...]) -> None:
+    closed_ports = {port.value for port in Port}
+    seen_ports: set[str] = set()
+    for index, binding in enumerate(bindings):
+        label = f"beta proof binding #{index + 1}"
+        _require_text(binding.port, f"{label} must record a port")
+        _require_text(binding.adapter, f"{label} must record an adapter")
+        _require_text(binding.contract_version, f"{label} must record a contract version")
+        if binding.port not in closed_ports:
+            raise VersionManifestError(f"{label} names unknown port {binding.port!r}")
+        if binding.port in seen_ports:
+            raise VersionManifestError(f"{label} duplicates a binding for port {binding.port!r}")
+        seen_ports.add(binding.port)
+    missing = sorted(REQUIRED_BETA_PROOF_PORTS - seen_ports)
+    if missing:
+        raise VersionManifestError(f"version manifest must name the Beta proof binding(s) for port(s): {', '.join(missing)}")
+
+
 def _validate_ci_matrix(declaration: CiMatrixDeclaration, stack_ids: set[str]) -> None:
     cell = declaration.base_cell
     _require_text(cell.id, "CI base cell must record an id")
@@ -399,6 +431,7 @@ def _validate_manifest(manifest: VersionManifest) -> None:
 
     for index, entry in enumerate(manifest.capabilities):
         _validate_capability_manifest(entry, index)
+    _validate_bindings(manifest.bindings)
     for index, delta in enumerate(manifest.capability_deltas):
         _validate_capability_delta(delta, index)
 

@@ -15,8 +15,9 @@ Traffic-gating split (applying the ADR 072 principle — a normal
 rolling-upgrade state reports ``degraded`` and stays ready; removing traffic
 endpoints is the orchestrator's job, not this check's):
 
-- The ``runs`` queue (pipeline execution) and an undeterminable queue read
-  for it GATE API traffic via the determination contract below.
+- The ``runs`` queue (pipeline execution) gates API traffic while confirmed
+  empty; an undeterminable read for it degrades and gates only once the store
+  outage has been sustained (the determination contract below).
 - The ``system`` queue and the ``fire_due_triggers`` system-cron heartbeat
   are background-plane liveness. A missing system worker reports
   ``degraded`` (HTTP 200 — visible in the body and alerted) and NEVER
@@ -37,12 +38,27 @@ traffic-gating checks:
   ``SAQ_HARD_GATE=true``. A confirmed-empty queue forces this path
   regardless of sibling read failures — it is never masked into
   "undeterminable".
-- undeterminable (a store read failed) → ``degraded`` (non-gating) but it
-  advances the SAME consecutive-probe counter, escalating to ``unavailable``
-  after the grace tier — a transient blip never gates, a sustained outage
-  does. This makes the fail-open claim true and BOUNDED.
+- undeterminable (a store read failed) → the signal store is a single shared
+  dependency (Redis), so every replica reports undeterminable at the same
+  moment: escalating on a short blip would remove every API endpoint from the
+  Service and turn a brief Redis outage into an app outage that outlasts it.
+  It reports ``degraded`` (non-gating, visible in the body, the ``redis``
+  check and the readiness alert) and never advances the confirmed-empty probe
+  counter; a SUSTAINED store outage
+  (``_UNDETERMINABLE_STORE_OUTAGE_SECONDS``) still escalates to
+  ``unavailable``, keeping the ADR 043 Decision 3 bounded fail-open. Confirmed
+  empty stays gating — the store answered.
+- Redis store-restart grace: a volatile Redis restart wipes the
+  liveness keys these checks read (SAQ ``worker_info`` heartbeat,
+  dispatcher_reconcile stats), so a read can succeed and be empty/missing
+  merely because the keys have not been re-registered/rewritten yet. While
+  the Redis server's own uptime is inside ``_REDIS_RESTART_GRACE_SECONDS``, a
+  confirmed-empty queue or a missing dispatcher_reconcile stats key reports
+  ``degraded`` (non-gating, no counter advance); past the window it gates as
+  confirmed-empty / never-run exactly as before. A present-but-stale
+  dispatcher_reconcile reading is never graced (it is content).
 - ``SAQ_HARD_GATE=false`` keeps the operator's explicit alert-only
-  relaxation (``ok`` + warning) for both outcomes.
+  relaxation (``ok`` + warning).
 
 Scope (ADR 043 Decision 4): these checks are READINESS-ONLY. Liveness
 (``GET /healthz`` — process-local, always ``ok``) and any restart evaluator
@@ -54,6 +70,7 @@ import contextlib
 import json
 import logging
 import os
+import threading
 import time
 from collections.abc import AsyncIterator, Iterable
 from contextvars import ContextVar
@@ -66,7 +83,7 @@ from weakref import WeakKeyDictionary
 import redis.asyncio as aioredis
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy import text
@@ -75,6 +92,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import get_or_create_engine
+from farna.api.middleware.query_param_strictness import _contracts_for
 from farna.api.models.problem import ProblemException, ProblemType
 from farna.core import boot_timing
 from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_reason
@@ -82,7 +100,7 @@ from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_disp
 from farna.core.health_alerts import report_event_loop_stall_attribution
 from farna.core.ssrf import pinned_async_client
 from farna.core.takeover_redispatch import system_queue_name
-from farna.db.migration_guard import DivergenceCheckResult, check_migration_divergence
+from farna.db.migration_guard import MIGRATION_TREE_PARSE_LOCK, DivergenceCheckResult, check_migration_divergence
 from farna.migration_gate import CHECKPOINTER_MIGRATION_VERSION
 from farna.schema_release.db_reader import SchemaReadError, resolve_release_identity_async
 from farna.schema_release.distance import (
@@ -111,8 +129,7 @@ _START_TIME: datetime = datetime.now(UTC)
 # (plan F7 grace tier, ADR 043): 4 x ~15-30s probe interval leaves margin
 # over the 90s worker_info TTL (3 strikes = exactly the TTL was fragile).
 # Counter is per-process (each web instance tracks its own probe streak) and
-# is shared by BOTH outcomes of the SAQ fleet gate — confirmed-empty and
-# undeterminable advance the same counter (ADR 043 Decision 3).
+# applies to the confirmed-empty outcome of the SAQ fleet gate.
 _STALE_PROBE_LIMIT = 4
 _consecutive_stale_probes: int = 0
 # System-cron fleet gate has its OWN probe-grace counter (the machine-scoped
@@ -125,6 +142,9 @@ _consecutive_cron_stale_probes: int = 0
 # shared by the dispatcher_reconcile first-boot never-run tolerance — only
 # the never-run tier, never a present-but-stale reading.
 _FLEET_BOOT_GRACE_SECONDS = 120
+_UNDETERMINABLE_STORE_OUTAGE_SECONDS = 300
+_undeterminable_store_since: float | None = None
+_QUEUE_CONFIG_SENTINEL = "<queue-config>"
 
 # ADR 072 / ADR 043 Decision 3: schema/release skew is reported degraded and
 # never gates readiness. An UNREADABLE database release identity is a distinct
@@ -159,6 +179,7 @@ _consecutive_schema_alignment_unreadable_probes: int = 0
 # stalled/never-dispatched runs), which MUST block readiness.
 _RECONCILE_STALE_SECONDS = 3 * DISPATCHER_RECONCILE_TICK_SECONDS  # 180s (3x cadence, same as runner_health_probe)
 _RECONCILE_UNAVAILABLE_SECONDS = 300
+_REDIS_RESTART_GRACE_SECONDS = max(_FLEET_BOOT_GRACE_SECONDS, _RECONCILE_STALE_SECONDS + DISPATCHER_RECONCILE_TICK_SECONDS)
 
 # stale_run_recovery (D1): the legacy sweep runs every 5 min on the system
 # worker and persists its outcome to this Redis key (saq_worker wraps the sweep
@@ -391,6 +412,64 @@ _READINESS_EVALUATION_BUDGET_SECONDS = 10.0
 _readiness_inflight: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Task[ReadinessResponse]] = WeakKeyDictionary()
 
 
+#: FAR-3492: the API's closed-query-parameter contract index is built from
+#: ``app.openapi()`` on the FIRST ``/api/v1/...`` request. Building the full
+#: OpenAPI document is synchronous CPU work (measured 8-18s on a cold API
+#: process) and the middleware ran it on the event loop, stalling every request
+#: for seconds — the first API request to a freshly Ready pod timed out the 5s
+#: client in the node-drain rehearsal. Warm the index once in a worker thread
+#: before readiness reports Ready, so traffic never hits the cold build.
+class _ApiContractWarmState:
+    """Per-app background warm-up state for the API contract index."""
+
+    __slots__ = ("done",)
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+
+
+_api_contract_warm_lock = threading.Lock()
+_api_contract_warm_states: WeakKeyDictionary[Any, _ApiContractWarmState] = WeakKeyDictionary()
+
+
+def _build_api_contract_index(app: Any) -> None:
+    """Populate the OpenAPI document and query-contract index (BLOCKING)."""
+    with _api_contract_warm_lock:
+        _contracts_for(app)
+
+
+def _start_api_contract_warm_thread(app: Any, state: _ApiContractWarmState) -> threading.Thread:
+    def _run() -> None:
+        try:
+            _build_api_contract_index(app)
+        except Exception:
+            _log.warning("health.api_contract_warm_failed", exc_info=True)
+        finally:
+            state.done.set()
+
+    thread = threading.Thread(target=_run, name="api-contract-warm", daemon=True)
+    thread.start()
+    return thread
+
+
+def _api_contract_warm_ready(app: Any) -> bool:
+    """Whether *app*'s API contract index is built; starts one background build.
+
+    Returns immediately (never blocks the event loop or the readiness request):
+    the first readiness probe starts the build in a daemon thread and answers
+    503 until the thread completes, so the pod is not Ready until its first
+    ``/api/v1/...`` request can run without the synchronous schema build.
+    """
+    if app is None:
+        return True
+    state = _api_contract_warm_states.get(app)
+    if state is None:
+        state = _ApiContractWarmState()
+        _api_contract_warm_states[app] = state
+        _start_api_contract_warm_thread(app, state)
+    return state.done.is_set()
+
+
 def _check_break_glass() -> CheckResult:
     """ADVISORY break-glass watchdog exposure — never contributes to readiness.
 
@@ -432,6 +511,24 @@ def _timeout_result(
     )
 
 
+async def _get_engine(settings: Settings) -> Any:
+    """Acquire the shared async engine in a worker thread.
+
+    ``get_or_create_engine`` is synchronous, and its first call in a process
+    does real blocking work: it lazily imports ``farna.db.session`` (which
+    builds a module-level engine of its own at import) and runs
+    ``create_async_engine`` — importing the DBAPI driver, building the
+    SQLAlchemy async dialect/pool and registering the RLS/pool hooks.  On a
+    cold first boot (slow disk, AV scanning, native-extension load) that can
+    freeze the API event loop for seconds inside a readiness probe, blowing
+    the sibling checks' timeout budgets and stalling every other coroutine on
+    the loop.  Every DB sub-check therefore acquires the engine through here
+    so the construction never runs on the loop thread; the process-wide
+    engine cache makes the call cheap after the first one.
+    """
+    return await asyncio.to_thread(get_or_create_engine, settings)
+
+
 class _ReadinessRedisHolder:
     """Per-evaluation slot for the lazily created shared Redis client."""
 
@@ -458,6 +555,44 @@ async def _close_health_redis(client: aioredis.Redis | None) -> None:
         return
     with contextlib.suppress(Exception):
         await client.aclose()
+
+
+async def _redis_uptime_seconds(settings: Settings) -> float | None:
+    """Read the Redis server's uptime in seconds, or None when unreadable.
+
+    A freshly-restarted shared store may have lost the volatile liveness keys
+    the Redis-backed readiness checks read; its own uptime distinguishes that
+    window from a stable store that genuinely reports no workers. Failures are
+    logged and return None (callers keep their normal classification) — a
+    store that cannot report its age is never assumed freshly restarted.
+    """
+    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
+    try:
+        async with _health_redis(settings) as r:
+            info = await asyncio.wait_for(r.info("server"), timeout=timeout)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log.warning("health._redis_uptime_seconds read failed: %s", exc)
+        return None
+    if not isinstance(info, dict):
+        _log.warning("health._redis_uptime_seconds unusable INFO payload")
+        return None
+    raw = info.get("uptime_in_seconds")
+    if not isinstance(raw, (int, float, str)):
+        _log.warning("health._redis_uptime_seconds missing uptime_in_seconds")
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        _log.warning("health._redis_uptime_seconds non-numeric uptime_in_seconds")
+        return None
+
+
+async def _redis_within_restart_grace(settings: Settings) -> bool:
+    """True when Redis itself restarted inside the store-restart grace window."""
+    uptime = await _redis_uptime_seconds(settings)
+    return uptime is not None and uptime < _REDIS_RESTART_GRACE_SECONDS
 
 
 @contextlib.asynccontextmanager
@@ -488,7 +623,7 @@ async def _check_database() -> CheckResult:
     start = time.monotonic()
 
     async def _probe() -> None:
-        engine = get_or_create_engine(settings)
+        engine = await _get_engine(settings)
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
 
@@ -710,7 +845,7 @@ async def _check_db_hygiene() -> CheckResult:
     start = time.monotonic()
 
     async def _probe() -> DbHygieneReading:
-        engine = get_or_create_engine(settings)
+        engine = await _get_engine(settings)
         async with engine.connect() as conn:
             result = await conn.execute(
                 _DB_HYGIENE_SQL,
@@ -856,7 +991,7 @@ async def _check_checkpointer() -> CheckResult:
         return f"{detail}; boot-time checkpointer initialisation did not run in this process"
 
     async def _probe() -> tuple[int | None, int]:
-        engine = get_or_create_engine(settings)
+        engine = await _get_engine(settings)
         async with engine.connect() as conn:
             result = await conn.execute(text("SELECT MAX(v) FROM checkpoint_migrations"))
             row = result.first()
@@ -907,6 +1042,14 @@ def _resolve_alembic_ini() -> Path:
 #: transient parse failure is retried on the next probe.
 _REPO_HEADS_CACHE: set[str] | None = None
 
+#: FAR-3536: single-flight lock around the cold head parse.  It is the SAME
+#: process-wide lock ``migration_guard`` uses for its revision-set parse, so
+#: the two readiness parsers (``_check_migrations`` /
+#: ``_check_schema_alignment`` via ``_load_repo_heads`` and
+#: ``check_migration_divergence`` via ``migration_guard``) can never run
+#: concurrently and starve the event loop with competing GIL/disk work.
+_REPO_HEADS_LOCK = MIGRATION_TREE_PARSE_LOCK
+
 
 def _load_repo_heads(settings: Settings) -> set[str]:
     """Parse the migration tree for its head revisions (BLOCKING).
@@ -920,6 +1063,15 @@ def _load_repo_heads(settings: Settings) -> set[str]:
     this via ``asyncio.to_thread``; the process-wide cache makes every probe
     after the first a plain in-memory set read.
 
+    FAR-3536: the cold parse is single-flight under :data:`_REPO_HEADS_LOCK`
+    (shared with ``migration_guard``).  ``_check_migrations`` and
+    ``_check_schema_alignment`` both need the heads on the SAME first
+    readiness evaluation; without the lock both parsed the tree concurrently,
+    and overlapping cold probes each launched another full parse, saturating
+    the GIL and filesystem while the API event loop needed to run.  A second
+    caller now waits on the lock in its worker thread and then reads the
+    cache instead of re-parsing.
+
     The cache deliberately short-circuits BEFORE ``_resolve_alembic_ini``:
     a warm process must not touch the filesystem at all.
 
@@ -928,7 +1080,11 @@ def _load_repo_heads(settings: Settings) -> set[str]:
     uncached and is retried on the next probe.
     """
     global _REPO_HEADS_CACHE
-    if _REPO_HEADS_CACHE is None:
+    if _REPO_HEADS_CACHE is not None:
+        return set(_REPO_HEADS_CACHE)
+    with _REPO_HEADS_LOCK:
+        if _REPO_HEADS_CACHE is not None:
+            return set(_REPO_HEADS_CACHE)
         alembic_ini = _resolve_alembic_ini()
         alembic_cfg = Config(str(alembic_ini))
         alembic_cfg.set_main_option("sqlalchemy.url", settings.database_url)
@@ -941,7 +1097,6 @@ def _load_repo_heads(settings: Settings) -> set[str]:
         if heads:
             _REPO_HEADS_CACHE = heads
         return heads
-    return set(_REPO_HEADS_CACHE)
 
 
 async def _migration_detail_parts(
@@ -984,7 +1139,7 @@ async def _check_migrations() -> CheckResult:
         # process-wide cache inside the thread for a few microseconds.
         heads = set(await asyncio.to_thread(_load_repo_heads, settings))
 
-        engine = get_or_create_engine(settings)
+        engine = await _get_engine(settings)
         async with engine.connect() as conn:
             result = await conn.execute(text("SELECT version_num FROM alembic_version"))
             applied = {row[0] for row in result.fetchall()}
@@ -1134,7 +1289,8 @@ async def _check_schema_alignment() -> CheckResult:
 
     async def _probe() -> tuple[str | None, str]:
         image_head = await asyncio.to_thread(_image_head_revision, settings)
-        return await _read_runtime_release_identity(get_or_create_engine(settings), image_release, image_head)
+        engine = await _get_engine(settings)
+        return await _read_runtime_release_identity(engine, image_release, image_head)
 
     try:
         database_release, source = await asyncio.wait_for(_probe(), timeout=timeout)
@@ -1212,8 +1368,8 @@ async def _live_worker_hostnames(queue_name: str, settings: Settings | None = No
     distinguishing "read successfully, no live workers" (confirmed-empty)
     from "could not read" (undeterminable) is the caller's job — the
     determination contract in ``_check_fleet_saq_workers`` classifies a
-    raised error as undeterminable (bounded fail-open) instead of letting it
-    masquerade as a dead queue (ADR 043 Decision 3).
+    raised error as undeterminable instead of letting it masquerade as a dead
+    queue (ADR 043 Decision 3).
     """
     resolved = settings if settings is not None else get_settings()
     timeout = _per_check_timeout(resolved, "health_redis_timeout_seconds")
@@ -1262,7 +1418,7 @@ async def _collect_fleet_queues(settings: Settings) -> tuple[dict[str, set[str]]
     except Exception as exc:
         _log.warning("health._check_fleet_saq_workers queue config failed: %s", exc)
         queues = []
-        failed_queues.append("<queue-config>")
+        failed_queues.append(_QUEUE_CONFIG_SENTINEL)
 
     async def _read_queue(qname: str) -> tuple[str, set[str], bool]:
         try:
@@ -1323,6 +1479,48 @@ def _stale_probe_result(
     return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
 
 
+def _saq_relaxed_result(problem: str) -> CheckResult:
+    """Alert-only SAQ fleet outcome under ``SAQ_HARD_GATE=false``."""
+    _log.warning("health.saq_workers_fleet_relaxed %s", problem)
+    return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
+
+
+def _undeterminable_store_result(problem: str, *, saq_hard_gate: bool) -> CheckResult:
+    """Resolve the undeterminable store-read outcome (ADR 043 Decision 3).
+
+    Degraded until the shared-store outage has been sustained for
+    ``_UNDETERMINABLE_STORE_OUTAGE_SECONDS``, then unavailable.
+    """
+    global _undeterminable_store_since
+    if _in_fleet_boot_grace():
+        return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
+    if not saq_hard_gate:
+        return _saq_relaxed_result(problem)
+    now = time.monotonic()
+    if _undeterminable_store_since is None:
+        _undeterminable_store_since = now
+    elapsed = now - _undeterminable_store_since
+    if elapsed >= _UNDETERMINABLE_STORE_OUTAGE_SECONDS:
+        return CheckResult(
+            status="unavailable",
+            detail=f"{problem} (undeterminable for {elapsed:.0f}s; a sustained shared-store outage gates readiness)",
+        )
+    return CheckResult(
+        status="degraded",
+        detail=(f"{problem} (advisory: an undeterminable store read does not gate API readiness for the first {_UNDETERMINABLE_STORE_OUTAGE_SECONDS}s; {elapsed:.0f}s elapsed)"),
+    )
+
+
+def _redis_restart_grace_result(problem: str, *, saq_hard_gate: bool) -> CheckResult:
+    """Resolve the Redis store-restart grace outcome (ADR 043 / FAR-3491)."""
+    if not saq_hard_gate:
+        return _saq_relaxed_result(problem)
+    return CheckResult(
+        status="degraded",
+        detail=(f"{problem} (advisory: Redis restarted within the last {_REDIS_RESTART_GRACE_SECONDS}s; worker heartbeats may not have re-registered yet — not gating API readiness)"),
+    )
+
+
 async def _check_fleet_saq_workers() -> CheckResult:
     """Fleet-wide SAQ worker gate — the sole readiness path (ADR 043 / FAR-1158).
 
@@ -1332,9 +1530,11 @@ async def _check_fleet_saq_workers() -> CheckResult:
     an undeterminable read for it follow the determination contract (module
     docstring): confirmed non-empty resets the probe counter; a confirmed-
     empty gating queue forces the failed-closed path even when a sibling
-    queue's read failed; undeterminable shares the same counter (bounded
-    fail-open); boot grace reports ok without advancing the counter; and
-    ``SAQ_HARD_GATE=false`` is the operator's alert-only relaxation.
+    queue's read failed; an undeterminable store read is degraded until the
+    store outage has been sustained for
+    ``_UNDETERMINABLE_STORE_OUTAGE_SECONDS``, then unavailable; boot grace
+    reports ok without advancing the counter; and ``SAQ_HARD_GATE=false`` is
+    the operator's alert-only relaxation.
 
     The ``system`` queue is background-plane liveness: a missing
     or unreadable system queue reports ``degraded`` (HTTP 200) and never
@@ -1343,7 +1543,7 @@ async def _check_fleet_saq_workers() -> CheckResult:
     minutes, and gating API endpoints on it turned every roll into a 503
     and endpoint-removal outage.
     """
-    global _consecutive_stale_probes
+    global _consecutive_stale_probes, _undeterminable_store_since
     settings = get_settings()
 
     live_by_queue, failed_queues = await _collect_fleet_queues(settings)
@@ -1355,6 +1555,7 @@ async def _check_fleet_saq_workers() -> CheckResult:
     advisory_queues = sorted([qname for qname in empty_queues if qname == system_queue] + [qname for qname in failed_queues if qname == system_queue])
 
     if not gating_empty and not gating_failed:
+        _undeterminable_store_since = None
         if not advisory_queues:
             _consecutive_stale_probes = 0
             return CheckResult(status="ok", detail=f"saq workers live on all queues (fleet: {live_by_queue})")
@@ -1370,13 +1571,19 @@ async def _check_fleet_saq_workers() -> CheckResult:
 
     problem = _saq_fleet_problem(empty_queues, failed_queues, live_by_queue)
 
+    if not gating_empty and gating_failed and _QUEUE_CONFIG_SENTINEL not in gating_failed:
+        return _undeterminable_store_result(problem, saq_hard_gate=settings.saq_hard_gate)
+
+    _undeterminable_store_since = None
+
     if _in_fleet_boot_grace():
         return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
 
+    if _QUEUE_CONFIG_SENTINEL not in gating_failed and await _redis_within_restart_grace(settings):
+        return _redis_restart_grace_result(problem, saq_hard_gate=settings.saq_hard_gate)
+
     _consecutive_stale_probes += 1
     probes = _consecutive_stale_probes
-    # SAQ_HARD_GATE=false (post-hold): alert-only — never 503s; alerting
-    # continues permanently (plan F7).
     return _stale_probe_result(
         problem,
         probes,
@@ -1456,6 +1663,11 @@ async def _check_dispatcher_reconcile() -> CheckResult:
     if not stats or stats.get("last_run_at") is None:
         if _in_fleet_boot_grace():
             return CheckResult(status="ok", detail=f"dispatcher_reconcile has not run yet (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
+        if await _redis_within_restart_grace(settings):
+            return CheckResult(
+                status="degraded",
+                detail=(f"dispatcher_reconcile stats absent, but Redis restarted within the last {_REDIS_RESTART_GRACE_SECONDS}s; the key may not have been rewritten yet (advisory: not gating API readiness)"),
+            )
         return CheckResult(
             status="unavailable",
             detail="dispatcher_reconcile has never run (system worker cron dead or stats persistence failing)",
@@ -2342,7 +2554,7 @@ async def _coalesced_readiness() -> ReadinessResponse:
 
 @router.get("/healthz/ready")
 @handle_db_errors("health.readiness")
-async def readiness(response: Response) -> ReadinessResponse:
+async def readiness(response: Response, request: Request) -> ReadinessResponse:
     # Thin HTTP wrapper over evaluate_readiness (FAR-1446): the degradation
     # semantics live in the shared implementation (also called by the
     # health_readiness_alert system cron); this wrapper only maps the
@@ -2361,10 +2573,22 @@ async def readiness(response: Response) -> ReadinessResponse:
             ProblemType.GATEWAY_TIMEOUT,
             detail=f"Readiness evaluation exceeded {_READINESS_EVALUATION_BUDGET_SECONDS:g}s budget",
         ) from None
+    if result.status != "unavailable":
+        # FAR-3492: the first /api/v1/... request on a fresh process builds
+        # the OpenAPI query-contract index; keep the pod not-Ready (503) until
+        # that one-time background build has completed, so traffic never
+        # hits the synchronous build on the event loop.
+        if not _api_contract_warm_ready(getattr(request, "app", None)):
+            checks = dict(result.checks)
+            checks["api_contract_warm"] = CheckResult(
+                status="unavailable",
+                detail="API contract index is still building; this pod is not ready for its first API request",
+            )
+            result = result.model_copy(update={"status": "unavailable", "checks": checks})
+        else:
+            # FAR-3028: record the boot-to-first-ready span once the process
+            # first answers readiness 200 (idempotent per process).
+            boot_timing.emit_total(trigger="first_readiness")
     if result.status == "unavailable":
         response.status_code = 503
-    else:
-        # FAR-3028: record the boot-to-first-ready span once the process first
-        # answers readiness 200 (idempotent per process).
-        boot_timing.emit_total(trigger="first_readiness")
     return result

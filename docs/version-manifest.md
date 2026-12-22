@@ -1,6 +1,6 @@
 # Version Manifest
 
-The pinned version manifest at `backend/src/farna/version_manifest/manifest.yaml` is the single source of truth for the reference-stack declarations: the named reference stack and its binding for every closed port, supported stack tuples and their proof cells, the component inventory and digests, the bundled Farna Router digest, the CI cell matrix base cell and the capability declarations. The control plane and worker components reference the product version from `backend/pyproject.toml` through `version_source` rather than duplicating it. The tables under [Generated tables](#generated-tables) are generated from the manifest and the adapter capability manifests and must not be edited by hand.
+The pinned version manifest at `backend/src/farna/version_manifest/manifest.yaml` is the single source of truth for the reference-stack declarations: the named reference stack and its binding for every closed port, the named Beta proof bindings, supported stack tuples and their proof cells, the component inventory and digests, the bundled Farna Router digest, the CI cell matrix base cell and the capability declarations. The control plane and worker components reference the product version from `backend/pyproject.toml` through `version_source` rather than duplicating it. The tables under [Generated tables](#generated-tables) are generated from the manifest and the adapter capability manifests and must not be edited by hand.
 
 ## Regenerate and check
 
@@ -25,6 +25,7 @@ The same drift check runs in CI through the backend architecture suite in `backe
 - A proof cell records its kind, stack and status. A passed proof cell must record evidence; a not-run or failed proof cell must state why no passing proof is recorded and must not record evidence.
 - A component boundary must be one of the reference stack boundaries: control plane, worker, PostgreSQL, queue, runner service, per-run job container, enforcement sidecar and the bundled Farna Router gateway. A present component must record a literal version, a version source or a digest. A recorded digest must be `sha256:` followed by 64 lowercase hexadecimal characters. A component without a recorded digest is shown as not pinned.
 - The CI cell matrix declaration must name its single base end-to-end cell with an id, a name, a packaging shape and a stack tuple id that resolves to a declared stack tuple in the manifest.
+- A Beta proof binding must name a port from the closed port set, an adapter and a contract version. The manifest must name the Beta proof tracker and source-host bindings; a duplicate port binding or an unknown port fails validation.
 - A capability delta must record its port, adapter, capability, requirement (`required` or `optional`), reason and effect. An entry missing any field fails validation.
 - An adapter capability manifest must record its port, adapter and contract version. A supported entry must record a proof reference; a pending entry must state why it is pending.
 
@@ -42,7 +43,7 @@ The package smoke test in `backend/tests/unit/test_reference_stack_package_smoke
 
 The manifest records these gaps explicitly rather than inventing values or claiming unsupported capability:
 
-- The Python with uv and pytest stack tuple is the Beta proof tuple. Its exact versions come from repository pins (`.python-version` 3.12.4, `uv==0.11.13` in `backend/Dockerfile`, and pytest 9.1.1 and ruff 0.17.8 in `backend/uv.lock`) and its support window is the `requires-python = ">=3.12,<3.15"` range. The repository probe outcome, declined outcome and the passing base end-to-end proof cell are not recorded yet; the proof cell is declared `not_run`. Until it passes the tuple stays under declared stack tuples not yet supported, never as supported.
+- The Python with uv and pytest stack tuple is the Beta proof tuple. Its exact versions come from repository pins (`.python-version` 3.12.4, `uv==0.11.13` in `backend/Dockerfile`, and pytest 9.1.1 and ruff 0.17.8 in `backend/uv.lock`) and its support window is the `requires-python = ">=3.12,<3.15"` range. Its repository probe outcome and declined outcome are recorded from the repository probe (`backend/src/farna/core/repository_probe/`), but the passing base end-to-end proof cell is not recorded yet; the proof cell is declared `not_run`. Until it passes the tuple stays under declared stack tuples not yet supported, never as supported.
 - The TypeScript with pnpm and vitest stack is deferred to v1 and is not supported.
 - Component image digests are not pinned by the current repository configuration. They are shown as not pinned and recorded when the packaging pins them.
 - The bundled Farna Router gateway is declared as a pending component with a null digest. Its digest is recorded here when the router packaging work pins the wrapped MIT gateway.
@@ -79,7 +80,7 @@ No supported-stack tuple versions are recorded yet. A tuple is listed here only 
 
 | Stack | ID | Milestone | Status | Language | Toolchain | Package manager | Test | Lint | Support window | Repository probe | Declined outcome | Proof cell | Reason not supported |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Python with uv and pytest | python-uv-pytest | Beta | not_yet_supported | 3.12.4 | 0.11.13 | 0.11.13 | 9.1.1 | 0.17.8 | Python 3.12 through 3.14 (backend/pyproject.toml requires-python >=3.12,<3.15) | pending | pending | beta-reference-stack-base | Exact versions and the Python 3.12-3.14 support window are recorded from the repository pins; the repository probe outcome, declined outcome and a passing base end-to-end proof cell are not recorded yet, so the tuple is not listed as supported. |
+| Python with uv and pytest | python-uv-pytest | Beta | not_yet_supported | 3.12.4 | 0.11.13 | 0.11.13 | 9.1.1 | 0.17.8 | Python 3.12 through 3.14 (backend/pyproject.toml requires-python >=3.12,<3.15) | Pass: the uv toolchain, pytest test command and ruff lint command are discovered from repository files with provenance | Decline with a named reason shown in the wizard; setup stops and no run is created | beta-reference-stack-base | Exact versions and the Python 3.12-3.14 support window are recorded from the repository pins; the repository probe outcome and declined outcome are recorded from the repository probe; a passing base end-to-end proof cell is not recorded yet, so the tuple is not listed as supported. |
 | TypeScript with pnpm and vitest | typescript-pnpm-vitest | v1 | planned | pending | pending | pending | pending | pending | pending | pending | pending | pending | Deferred to v1; exact tuple versions, support window and proof cell are recorded when the TypeScript stack ships. |
 
 ### Proof cells
@@ -101,13 +102,25 @@ No supported-stack tuple versions are recorded yet. A tuple is listed here only 
 | Enforcement sidecar | enforcement_sidecar | not recorded | not pinned | BUSL-1.1 | pending | Not yet delivered in the reference stack; it carries the enforcement point and policy bundle for each job container. |
 | Farna Router gateway | farna_router | not recorded | not pinned | MIT (wrapped gateway); BUSL-1.1 (wrapper) | pending | Not yet bundled in this repository; the router packaging work pins the wrapped MIT gateway by digest and records that digest here. |
 
+### Beta proof bindings
+
+| Role | Port | Named binding | Contract version |
+| --- | --- | --- | --- |
+| beta_proof | tracker | linear | 1.0 |
+| beta_proof | source_host | github | 1.0 |
+
 ### Adapter capability manifests
 
-No adapter capability manifests are declared yet.
+| Port | Adapter | Contract version | Required capabilities | Optional capabilities | Status | Proof / pending reason |
+| --- | --- | --- | --- | --- | --- | --- |
+| tracker | linear | 1.0 | ticket.link, ticket.read, ticket.write | - | supported | conformance-kit:tracker:sha256:8f9b1b34b70c0661f0e754b09ddf8363f0c1be34f7418646776ad74970271a8c:1.0 |
+| source_host | github | 1.0 | branch.create, commit.create, pull_request.create, pull_request.read, repo.read | repo.write | supported | conformance-kit:source_host:sha256:1140c2079c225733fb25491975e82efe5b29315860bd34f311b315be198417d5:1.0 |
 
 ### Capability deltas
 
-No capability deltas are recorded yet.
+| Port | Adapter | Capability | Requirement | Reason | Effect |
+| --- | --- | --- | --- | --- | --- |
+| tracker | linear | work_item.list | optional | The Linear tracker binding is bound by issue reference and does not list work items. | The run proceeds without work-item listing; ticket read, link and write remain available. |
 
 ### CI cell matrix base cell
 

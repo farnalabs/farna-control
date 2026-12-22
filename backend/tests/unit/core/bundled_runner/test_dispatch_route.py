@@ -373,6 +373,43 @@ async def test_unknown_provider_type_is_dispatch_unbound() -> None:
         await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("warp_drive")), _ORG, _PROFILE_ID)
 
 
+async def test_build_dispatch_hub_provider_splits_local_concurrency_across_runs_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import farna.core.runtime_config.key_bridge as key_bridge
+    import farna.settings as settings_module
+    from farna.composition_root import selection
+    from farna.core.bundled_runner import runner_dispatch
+
+    captured: list[int] = []
+    real_build_hub = runner_dispatch.build_hub
+
+    def fake_build_hub(max_local_concurrency: int | None = None) -> Any:
+        hub = real_build_hub(max_local_concurrency=max_local_concurrency)
+        captured.append(hub.get("local")._max_concurrency)
+        return hub
+
+    monkeypatch.setattr(runner_dispatch, "build_hub", fake_build_hub)
+    monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+    monkeypatch.setattr(key_bridge, "get_override", lambda key: None)
+    monkeypatch.setattr(settings_module, "get_settings", lambda: SimpleNamespace(max_local_concurrency=4))
+    monkeypatch.setattr(
+        selection,
+        "select_execution_environment_provider",
+        lambda profile, *, hub, unbound_error_types: SimpleNamespace(provider_type="local"),
+    )
+    monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
+    monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
+
+    await runner_dispatch._build_dispatch_hub_provider(SimpleNamespace())
+
+    monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
+    monkeypatch.setenv("SAQ_RUNS_WORKER_INDEX", "1")
+    await runner_dispatch._build_dispatch_hub_provider(SimpleNamespace())
+
+    assert captured == [4, 2]
+
+
 # ---------------------------------------------------------------------------
 # Kubernetes route (FAR-1051)
 # ---------------------------------------------------------------------------

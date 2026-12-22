@@ -96,7 +96,6 @@ def _get_hub() -> RuntimeProviderHub:
     Runner/Docker endpoint variable is set — adding the key post-deployment
     (or setting its runtime override) and rebuilding the hub is enough to
     switch from local to sandboxed execution.
-
     FAR-1135: ``build_hub`` resolves ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``
     through the ONE resolver (``resolve_max_local_concurrency``) on every fresh
     hub, so this route cannot disagree with any other production builder about

@@ -79,6 +79,7 @@ from farna.core.runtime_provider.process_sandbox import (
     SandboxPolicy,
     unsupported_local_control,
 )
+from farna.settings import effective_local_concurrency
 
 _log = logging.getLogger(__name__)
 
@@ -128,24 +129,26 @@ def resolve_max_local_concurrency() -> int:
     then ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``, then the Settings value. An
     unparseable or non-positive value at any rung is logged and ignored so
     resolution falls through to the next rung; when no rung yields a positive
-    integer the default 2 applies.
+    integer the default 2 applies. The resolved deployment-wide total is then
+    split into this SAQ ``runs`` worker's share by
+    :func:`farna.settings.effective_local_concurrency`.
     """
     from farna.core.runtime_config.key_bridge import get_override
     from farna.settings import get_settings
 
     resolved = _positive_concurrency("runtime override", get_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY"))
     if resolved is not None:
-        return resolved
+        return effective_local_concurrency(resolved)
     resolved = _positive_concurrency("environment", os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY"))
     if resolved is not None:
-        return resolved
+        return effective_local_concurrency(resolved)
     try:
         settings_value: object = get_settings().max_local_concurrency
     except (RuntimeError, ValueError) as exc:
         _log.warning("Could not read max_local_concurrency from settings (%s); falling back to 2", exc)
-        return 2
+        return effective_local_concurrency(2)
     resolved = _positive_concurrency("settings", settings_value)
-    return resolved if resolved is not None else 2
+    return effective_local_concurrency(resolved if resolved is not None else 2)
 
 
 def _process_concurrency_semaphore(max_concurrency: int) -> asyncio.Semaphore:
