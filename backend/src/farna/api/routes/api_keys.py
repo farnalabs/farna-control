@@ -244,11 +244,6 @@ async def _enforce_mint_cap(session: AsyncSession, principal: TenantPrincipal, r
         )
     live_level = org_role_level(live_role)
     caller_level = org_role_level(caller_role)
-    if caller_level < 0:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=_MSG_ACTIVE_MEMBERSHIP_REQUIRED,
-        )
     effective_level = min(live_level, caller_level)
     effective_role = caller_role if caller_level < live_level else live_role
     if org_role_level(requested_role) > effective_level:
@@ -330,11 +325,6 @@ async def enforce_grants_mint_cap_for(
     effective_role = live_role
     if caller_role is not None:
         caller_level = org_role_level(caller_role)
-        if caller_level < 0:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=_MSG_ACTIVE_MEMBERSHIP_REQUIRED,
-            )
         if caller_level < live_level:
             effective_level = caller_level
             effective_role = caller_role

@@ -590,6 +590,7 @@ def _seed_parameter_schema_db(engine: Any, rows: list[Any]) -> None:
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
     from farna.db.models.agent import Agent
+    from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.parameter_schema import ParameterSchema
     from farna.db.models.pipeline import Pipeline
 
@@ -598,6 +599,7 @@ def _seed_parameter_schema_db(engine: Any, rows: list[Any]) -> None:
             await conn.run_sync(Agent.__table__.create, checkfirst=True)
             await conn.run_sync(ParameterSchema.__table__.create, checkfirst=True)
             await conn.run_sync(Pipeline.__table__.create, checkfirst=True)
+            await conn.run_sync(CompositeTemplate.__table__.create, checkfirst=True)
         factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
         async with factory() as session, session.begin():
             for row in rows:

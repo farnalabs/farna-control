@@ -280,8 +280,6 @@ async def _enforce_api_key_mint_cap(
     effective_role = live_role
     if caller_role is not None:
         caller_level = org_role_level(caller_role)
-        if caller_level < 0:
-            raise MCPAuthorizationError("Active organisation membership required to manage API keys")
         if caller_level < effective_level:
             effective_level = caller_level
             effective_role = caller_role

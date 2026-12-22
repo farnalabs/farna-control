@@ -1159,3 +1159,10 @@ async def test_restore_endpoints_require_secret_use_even_without_secret_referenc
     async with maker() as session:
         stamps = (await session.execute(select(SecretRefGrandfather))).scalars().all()
         assert not stamps
+
+
+@pytest.mark.asyncio
+async def test_restore_missing_environment_profile_returns_404(client: AsyncClient) -> None:
+    _use_admin()
+    missing = await client.post(f"/api/v1/environment-profiles/{uuid.uuid4()}/restore")
+    assert missing.status_code == 404, missing.text

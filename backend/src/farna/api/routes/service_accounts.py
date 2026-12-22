@@ -646,13 +646,8 @@ async def create_service_account_key_endpoint(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=_MSG_ACTIVE_MEMBERSHIP_REQUIRED,
                 )
-            caller_role = principal.org_role
-            caller_level = org_role_level(caller_role) if caller_role else -1
-            if caller_level < 0:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=_MSG_ACTIVE_MEMBERSHIP_REQUIRED,
-                )
+            caller_role = principal.org_role or ""
+            caller_level = org_role_level(caller_role)
             effective_level = min(org_role_level(live_role), caller_level)
             effective_role = caller_role if caller_level < org_role_level(live_role) else live_role
             if org_role_level(req.role) > effective_level:

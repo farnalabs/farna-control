@@ -1650,3 +1650,67 @@ async def test_agent_row_every_delivery_field_change_requires_secret_use(
             updates={"token_budget": 100},
         )
     assert outcome is None
+
+
+@pytest.mark.asyncio
+async def test_agent_version_ancestor_stamp_reader_fails_closed_on_error() -> None:
+    failing_session = AsyncMock()
+    failing_session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+    stamps = await secret_use._load_agent_version_ancestor_stamps(
+        failing_session,
+        org_id=_ORG_ID,
+        version_id=uuid.uuid4(),
+    )
+    assert not stamps
+
+
+@pytest.mark.asyncio
+async def test_agent_row_enforcement_handles_malformed_and_unmatched_composite_templates(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from farna.db.models.composite_template import CompositeTemplate
+
+    agent_id = uuid.uuid4()
+    async with factory() as session, session.begin():
+        session.add(
+            CompositeTemplate(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="malformed-template",
+                sub_pipeline_graph_json="not-a-mapping",
+                parameter_ports_json=[],
+                version="1.0.0",
+            )
+        )
+        session.add(
+            CompositeTemplate(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="bad-nodes-template",
+                sub_pipeline_graph_json={"nodes": "not-a-list"},
+                parameter_ports_json=[],
+                version="1.0.0",
+            )
+        )
+        session.add(
+            CompositeTemplate(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="unmatched-template",
+                sub_pipeline_graph_json={"nodes": [{"id": "n", "agent_id": str(uuid.uuid4()), "env_vars": {}}]},
+                parameter_ports_json=[],
+                version="1.0.0",
+            )
+        )
+    async with factory() as session, session.begin():
+        outcome = await secret_use.enforce_agent_row_secret_use(
+            session,
+            actor=_actor(grants=frozenset({"agent.update"})),
+            org_id=_ORG_ID,
+            agent_id=agent_id,
+            updates={"agent_commands": ["echo changed"]},
+        )
+    assert outcome is None

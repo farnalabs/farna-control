@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from sqlalchemy.exc import InvalidRequestError, SQLAlchemyError
 
 from farna.api.db_error_handling import MSG_SESSION_CONTRACT
@@ -796,3 +797,22 @@ class TestCreateApiKeyCallerRoleClamp(AuthContext):
             result = await create_api_key(name="Escalate", role="operator")
         assert result["error"] == "insufficient_scope"
         assert "runner" in result["detail"]
+
+
+class TestMcpApiKeyMintCapBranches:
+    async def test_mint_cap_rejects_invalid_caller_role(self) -> None:
+        from farna.api.mcp_tools.secrets_api_keys import _enforce_api_key_mint_cap
+        from farna.core.mcp.scope_validator import MCPAuthorizationError
+
+        with (
+            patch("farna.api.mcp_tools.secrets_api_keys.resolve_role_from_membership", new=AsyncMock(return_value="admin")),
+            pytest.raises(MCPAuthorizationError),
+        ):
+            await _enforce_api_key_mint_cap(AsyncMock(), USER_ID, ORG_ID, "operator", caller_role="not-a-role")
+
+    async def test_mint_cap_without_caller_role_uses_live_role(self) -> None:
+        from farna.api.mcp_tools.secrets_api_keys import _enforce_api_key_mint_cap
+
+        with patch("farna.api.mcp_tools.secrets_api_keys.resolve_role_from_membership", new=AsyncMock(return_value="admin")):
+            outcome = await _enforce_api_key_mint_cap(AsyncMock(), USER_ID, ORG_ID, "operator")
+        assert outcome is None

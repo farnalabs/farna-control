@@ -1402,3 +1402,79 @@ async def test_grants_mint_cap_clamps_caller_role_below_live_membership() -> Non
         )
     assert exc.value.status_code == 403
     assert "runner" in str(exc.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_enforce_mint_cap_invalid_caller_role_is_denied() -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes.api_keys import _enforce_mint_cap
+    from farna.auth.jwt import TenantPrincipal
+
+    principal = TenantPrincipal(
+        username="bad-role",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="not-a-role",
+        via_api_key=True,
+        key_grants=None,
+    )
+    with patch("farna.api.routes.api_keys.resolve_role_from_membership", new=AsyncMock(return_value="admin")), pytest.raises(HTTPException) as exc:
+        await _enforce_mint_cap(AsyncMock(), principal, "operator")
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_grants_mint_cap_invalid_caller_role_and_rest_wrapper() -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes.api_keys import _enforce_grants_mint_cap, enforce_grants_mint_cap_for
+    from farna.auth.jwt import TenantPrincipal
+
+    with patch("farna.api.routes.api_keys.resolve_role_from_membership", new=AsyncMock(return_value="admin")), pytest.raises(HTTPException) as exc:
+        await enforce_grants_mint_cap_for(
+            AsyncMock(),
+            _USER_ID,
+            _ORG_ID,
+            ["secret.use"],
+            caller_grants=None,
+            caller_role="not-a-role",
+        )
+    assert exc.value.status_code == 403
+
+    principal = TenantPrincipal(
+        username="operator",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+        via_api_key=True,
+        key_grants=None,
+    )
+    with (
+        patch("farna.api.routes.api_keys.resolve_role_from_membership", new=AsyncMock(return_value="admin")),
+        patch("farna.api.routes.api_keys.enforce_grants_mint_cap_for", new=AsyncMock()) as cap,
+    ):
+        await _enforce_grants_mint_cap(AsyncMock(), principal, ["secret.use"])
+    assert cap.await_args.kwargs["caller_role"] == "admin"
+    with patch("farna.api.routes.api_keys.resolve_role_from_membership", new=AsyncMock(return_value="admin")):
+        await enforce_grants_mint_cap_for(AsyncMock(), _USER_ID, _ORG_ID, ["secret.use"])
+
+
+@pytest.mark.asyncio
+async def test_enforce_mint_cap_missing_live_role_is_denied() -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes.api_keys import _enforce_mint_cap
+    from farna.auth.jwt import TenantPrincipal
+
+    principal = TenantPrincipal(
+        username="removed-member",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="operator",
+        via_api_key=True,
+        key_grants=None,
+    )
+    with patch("farna.api.routes.api_keys.resolve_role_from_membership", new=AsyncMock(return_value=None)), pytest.raises(HTTPException) as exc:
+        await _enforce_mint_cap(AsyncMock(), principal, "runner")
+    assert exc.value.status_code == 403

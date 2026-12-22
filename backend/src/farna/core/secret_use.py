@@ -1159,21 +1159,13 @@ async def enforce_agent_row_secret_use(
     if new_fields == old_fields:
         return
     agent_text = str(agent_id)
-    from sqlalchemy.exc import OperationalError, ProgrammingError
-
-    try:
-        rows = (
-            await session.execute(
-                select(Pipeline.id, Pipeline.graph_nodes_json, Pipeline.environment_profile_id).where(
-                    Pipeline.organisation_id == org_id,
-                )
+    rows = (
+        await session.execute(
+            select(Pipeline.id, Pipeline.graph_nodes_json, Pipeline.environment_profile_id).where(
+                Pipeline.organisation_id == org_id,
             )
-        ).all()
-    except (OperationalError, ProgrammingError) as exc:
-        if "no such table" not in str(exc).lower() and "does not exist" not in str(exc).lower():
-            raise
-        _log.warning("secret_use.agent_scan_pipelines_table_missing", extra={"agent_id": agent_text})
-        rows = []
+        )
+    ).all()
     for pipeline_id, nodes, default_profile_id in rows:
         if not isinstance(nodes, list):
             continue
@@ -1200,19 +1192,13 @@ async def enforce_agent_row_secret_use(
             audit_context={"agent_id": agent_text, "pipeline_id": str(pipeline_id)},
         )
 
-    try:
-        templates = (
-            await session.execute(
-                select(CompositeTemplate.id, CompositeTemplate.sub_pipeline_graph_json).where(
-                    CompositeTemplate.organisation_id == org_id,
-                )
+    templates = (
+        await session.execute(
+            select(CompositeTemplate.id, CompositeTemplate.sub_pipeline_graph_json).where(
+                CompositeTemplate.organisation_id == org_id,
             )
-        ).all()
-    except (OperationalError, ProgrammingError) as exc:
-        if "no such table" not in str(exc).lower() and "does not exist" not in str(exc).lower():
-            raise
-        _log.warning("secret_use.agent_scan_templates_table_missing", extra={"agent_id": agent_text})
-        templates = []
+        )
+    ).all()
     for template_id, graph in templates:
         if not isinstance(graph, Mapping):
             continue
