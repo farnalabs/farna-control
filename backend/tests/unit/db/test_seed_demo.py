@@ -1693,6 +1693,24 @@ async def test_seed_preserves_governance_surface_provenance_on_refresh(session: 
     assert refreshed_notification.title == "Run completed"
 
 
+async def test_seed_converges_agent_prompt_with_autoflush_disabled(engine, session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _run_seed(session, monkeypatch, _demo_settings())
+    agent = (await session.execute(select(Agent).where(Agent.name == "AI Code Reviewer"))).scalar_one()
+    agent.prompt_template = "stale prompt"
+    await session.commit()
+
+    maker = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    async with maker() as autoflush_session:
+        await _run_seed(autoflush_session, monkeypatch, _demo_settings())
+
+    async with maker() as verify_session:
+        converged = (await verify_session.execute(select(Agent).where(Agent.name == "AI Code Reviewer"))).scalar_one()
+        versions = list((await verify_session.execute(select(AgentVersion).where(AgentVersion.agent_id == converged.id).order_by(AgentVersion.version_no))).scalars())
+    assert "code reviewer" in converged.prompt_template
+    assert versions[-1].id == converged.current_version_id
+    assert "code reviewer" in versions[-1].prompt_template
+
+
 async def test_seed_repairs_agent_missing_current_version(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     await _run_seed(session, monkeypatch, _demo_settings())
     agent = (await session.execute(select(Agent).where(Agent.name == "AI Code Reviewer"))).scalar_one()

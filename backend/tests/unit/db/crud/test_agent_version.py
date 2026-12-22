@@ -351,3 +351,23 @@ async def test_append_published_version_rejects_missing_agent(session: AsyncSess
     )
     with pytest.raises(ValueError, match="not found for organisation"):
         await append_published_version(session, ghost, source="authored")
+
+
+async def test_append_published_version_flushes_pending_changes_with_autoflush_disabled() -> None:
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(lambda sync_connection: Base.metadata.create_all(sync_connection, tables=_TABLES))
+        factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+        async with factory() as session:
+            agent = await _seed_agent(session, prompt_template="old prompt")
+            await create_initial_published_version(session, agent, source="authored")
+            agent.prompt_template = "pending prompt"
+            version = await append_published_version(session, agent, source="authored")
+            await session.commit()
+            assert version.version_no == 2
+            assert version.prompt_template == "pending prompt"
+            stored_agent = (await session.execute(select(Agent).where(Agent.id == agent.id))).scalar_one()
+            assert stored_agent.prompt_template == "pending prompt"
+    finally:
+        await engine.dispose()

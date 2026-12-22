@@ -306,6 +306,7 @@ async def append_published_version(
 
     with session.no_autoflush:
         await set_mutation_row_lock_timeout(session)
+    await session.flush()
     locked = await session.execute(select(Agent).where(Agent.id == agent.id, Agent.organisation_id == agent.organisation_id).with_for_update().execution_options(populate_existing=True))
     current_agent = locked.scalar_one_or_none()
     if current_agent is None:

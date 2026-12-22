@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from typing import Any
 
@@ -17,7 +18,7 @@ from farna.core.agent_command_sync import sync_agent_row_commands
 from farna.core.library_service.upgrade import _reconcile_agent_entity
 from farna.db.crud.agent import create_agent, delete_agent, get_agent, update_agent
 from farna.db.crud.agent_version import purge_agent_versions
-from farna.db.crud.model_backend import create_model_backend, delete_model_backend
+from farna.db.crud.model_backend import create_model_backend, delete_model_backend, list_pipeline_references_for_backend
 from farna.db.crud.org_deletion import confirm_org_deletion
 from farna.db.crud.organisation import delete_organisation
 from farna.db.crud.parameter_schema import create_schema as create_parameter_schema
@@ -474,4 +475,61 @@ async def test_concurrent_create_agent_slug_collisions_get_suffixes(db_engine: A
     async with factory() as session, session.begin():
         await set_rls_org(session, org_id)
         await set_rls_execution_context(session)
+        await delete_organisation(session, org_id)
+
+
+async def test_soft_deleted_agent_backend_reference_parity_between_guard_and_references(db_engine: AsyncEngine) -> None:
+    org_id, account_id = await _create_org_and_account(db_engine, "backend-ref-parity")
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        backend = await create_model_backend(
+            session,
+            org_id=org_id,
+            name=f"Parity Backend {uuid.uuid4().hex[:6]}",
+            display_name="Parity",
+            provider="anthropic",
+            model_id="stub-model",
+            credentials_ciphertext=b"cipher",
+            account_id=account_id,
+        )
+        agent = await create_agent(
+            session,
+            org_id=org_id,
+            name="Parity Agent",
+            account_id=account_id,
+            prompt_template="prompt",
+            model_backend_id=backend.id,
+        )
+        assert await delete_agent(session, agent.id) is True
+        backend_id = backend.id
+        agent_id = agent.id
+    pipeline_id = uuid.uuid4()
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, max_concurrent_runs, lock_wait_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :aid, 'org', 1, 30, '{}'::json, CAST(:nodes AS json))"),
+            {
+                "id": str(pipeline_id),
+                "oid": str(org_id),
+                "name": "Parity Pipeline",
+                "aid": str(account_id),
+                "nodes": json.dumps([{"id": "n1", "agent_id": str(agent_id)}]),
+            },
+        )
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        references = await list_pipeline_references_for_backend(session, org_id=org_id, backend_id=backend_id)
+    assert references.total == 1
+    assert references.items[0]["reference_type"] == "agent"
+    assert references.items[0]["agent_id"] == agent_id
+    assert references.items[0]["agent_name"] == "Parity Agent"
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        with pytest.raises(HTTPException) as exc_info:
+            await delete_model_backend(session, backend_id)
+        assert exc_info.value.status_code == 409
+        assert "still in use" in str(exc_info.value.detail)
         await delete_organisation(session, org_id)

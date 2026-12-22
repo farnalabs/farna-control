@@ -8,7 +8,7 @@ import uuid
 from typing import Any, TypedDict, Unpack
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -288,13 +288,24 @@ async def _lookup_agent_names_for_backend(
     backend_id: uuid.UUID,
     org_id: uuid.UUID,
 ) -> dict[uuid.UUID, str]:
-    """Batch-resolve which of ``agent_ids`` bind ``backend_id`` (org-scoped)."""
+    """Batch-resolve which of ``agent_ids`` block deletion of ``backend_id`` (org-scoped).
+
+    Includes soft-deleted agents (delete_model_backend counts them) and agents
+    whose immutable AgentVersion rows still reference the backend, so the
+    references endpoint reports the same blocking agents the delete guard sees.
+    """
     if not agent_ids:
         return {}
-    agents_stmt = select(Agent).where(
-        Agent.id.in_(agent_ids),
-        Agent.model_backend_id == backend_id,
-        Agent.organisation_id == org_id,
+    version_agent_ids = select(AgentVersion.agent_id).where(
+        AgentVersion.organisation_id == org_id,
+        AgentVersion.model_backend_id == backend_id,
+    )
+    agents_stmt = include_soft_deleted(
+        select(Agent).where(
+            Agent.id.in_(agent_ids),
+            Agent.organisation_id == org_id,
+            or_(Agent.model_backend_id == backend_id, Agent.id.in_(version_agent_ids)),
+        )
     )
     return {agent.id: agent.name for agent in (await session.execute(agents_stmt)).scalars()}
 

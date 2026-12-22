@@ -233,7 +233,7 @@ class TestAddPromptVersion:
         assert latest["notes"] == "tuned"
         assert isinstance(latest["created_at"], str)
         assert result.prompt_template == "new prompt"
-        assert mock_session.flush.await_count == 2
+        assert mock_session.flush.await_count == 3
         assert datetime.fromisoformat(latest["created_at"]) >= before
 
     async def test_appends_with_version_label_and_check_refs(self, mock_session: AsyncMock) -> None:
@@ -319,7 +319,7 @@ class TestRollbackPromptVersion:
         assert latest["version"] == "v3"
         assert latest["template"] == "new prompt"
         assert "Rolled back from v2 to v1" in latest["notes"]
-        assert mock_session.flush.await_count == 2
+        assert mock_session.flush.await_count == 3
 
     async def test_rolls_back_from_current_when_no_history(self, mock_session: AsyncMock) -> None:
         agent = _make_agent(history=[{"version": "v1", "template": "old prompt"}])
@@ -381,7 +381,7 @@ class TestRollbackPromptVersion:
         result = await rollback_prompt_version(mock_session, _AGENT_ID, "v1")
         assert result is agent
         assert result.prompt_template == _PINNED_REF
-        assert mock_session.flush.await_count == 2
+        assert mock_session.flush.await_count == 3
 
 
 class TestGetCheckResultsWithDefs:
