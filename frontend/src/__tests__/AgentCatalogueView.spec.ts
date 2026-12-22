@@ -6,11 +6,18 @@ import { useRouter } from 'vue-router'
 const getMock = vi.fn()
 const postMock = vi.fn()
 
+function asApiResponse(result: unknown): { data?: unknown; error?: unknown } {
+  if (result && typeof result === 'object' && 'error' in result) {
+    return result as { data?: unknown; error?: unknown }
+  }
+  return { data: result, error: undefined }
+}
+
 vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
   api: {
-    GET: vi.fn(async (...args: unknown[]) => ({ data: await getMock(...args), error: undefined })),
-    POST: vi.fn(async (...args: unknown[]) => ({ data: await postMock(...args), error: undefined })),
+    GET: vi.fn(async (...args: unknown[]) => asApiResponse(await getMock(...args))),
+    POST: vi.fn(async (...args: unknown[]) => asApiResponse(await postMock(...args))),
   },
 }))
 
@@ -225,5 +232,166 @@ describe('AgentCatalogueView', () => {
 
     expect(wrapper.find('[data-testid="agent-catalogue-copy-error"]').exists()).toBe(true)
     expect(routerMock.push).not.toHaveBeenCalled()
+  })
+
+  it('shows the catalogue error state and retries the load', async () => {
+    let catalogueAttempts = 0
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/catalogue') {
+        catalogueAttempts += 1
+        if (catalogueAttempts === 1) return Promise.resolve({ error: { detail: 'catalogue down' } })
+        return Promise.resolve({ items: [RUNTIME_BUNDLE], total: 1 })
+      }
+      if (url === '/api/v1/agents') return Promise.resolve({ items: [], total: 0, page: 1, page_size: 100 })
+      return Promise.resolve({ items: [], total: 0 })
+    })
+    const wrapper = mountView()
+    await settle()
+
+    const error = wrapper.find('[data-testid="agent-catalogue-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('catalogue down')
+    await error.find('[data-testid="error-alert-retry"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="agent-catalogue-error"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Repository Runtime')
+  })
+
+  it('shows the empty catalogue state when no bundles are shipped', async () => {
+    seedApi()
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/catalogue') return Promise.resolve({ items: [], total: 0 })
+      if (url === '/api/v1/agents') return Promise.resolve({ items: [], total: 0, page: 1, page_size: 100 })
+      return Promise.resolve({ items: [], total: 0 })
+    })
+    const wrapper = mountView()
+    await settle()
+    expect(wrapper.find('[data-testid="agent-catalogue-empty"]').exists()).toBe(true)
+  })
+
+  it('shows copies errors and retries through rejected and empty-payload responses', async () => {
+    seedApi()
+    let agentsCalls = 0
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/catalogue') return Promise.resolve({ items: [RUNTIME_BUNDLE, PERSONA_BUNDLE], total: 2 })
+      if (url === '/api/v1/agents') {
+        agentsCalls += 1
+        if (agentsCalls === 1) return Promise.reject(new Error('copies rejected'))
+        if (agentsCalls === 2) return Promise.resolve({ error: { detail: 'copies down' } })
+        if (agentsCalls === 3) return Promise.resolve(undefined)
+        return Promise.resolve({ items: [COPY_AGENT], total: 1, page: 1, page_size: 100 })
+      }
+      return Promise.resolve({ items: [], total: 0 })
+    })
+    const wrapper = mountView()
+    await settle()
+
+    expect(wrapper.find('[data-testid="agent-catalogue-copies-error"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="agent-catalogue-copies-error"] [data-testid="error-alert-retry"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="agent-catalogue-copies-error"]').text()).toContain('copies down')
+    await wrapper.find('[data-testid="agent-catalogue-copies-error"] [data-testid="error-alert-retry"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="agent-catalogue-copies-empty"]').exists()).toBe(true)
+  })
+
+  it('shows both matching and edited source status on copies', async () => {
+    seedApi({
+      copies: [
+        COPY_AGENT,
+        { ...COPY_AGENT, id: 'copy-2', diverged_from_source: false },
+      ],
+    })
+    const wrapper = mountView()
+    await settle()
+
+    const statuses = wrapper.findAll('[data-testid="agent-catalogue-copy-status"]').map((el) => el.text())
+    expect(statuses).toEqual(['Edited from source', 'Matches source'])
+  })
+
+  it('reports a copy failure with no response payload', async () => {
+    postMock.mockResolvedValue(undefined)
+    const wrapper = mountView()
+    await settle()
+
+    await wrapper.findAll('[data-testid="agent-catalogue-copy-button"]')[0].trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-testid="agent-catalogue-copy-error"]').text()).toContain('Could not copy this bundle.')
+  })
+
+  it('reports a copy failure returned as an API error response', async () => {
+    postMock.mockResolvedValue({ error: { detail: 'copy refused' } })
+    const wrapper = mountView()
+    await settle()
+
+    await wrapper.findAll('[data-testid="agent-catalogue-copy-button"]')[0].trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-testid="agent-catalogue-copy-error"]').text()).toContain('copy refused')
+  })
+
+  it('shows a pipelines error and retries through rejection and a missing payload', async () => {
+    seedApi()
+    let pipelineCalls = 0
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/catalogue') return Promise.resolve({ items: [RUNTIME_BUNDLE, PERSONA_BUNDLE], total: 2 })
+      if (url === '/api/v1/agents') return Promise.resolve({ items: [], total: 0, page: 1, page_size: 100 })
+      if (url === '/api/v1/pipelines') {
+        pipelineCalls += 1
+        if (pipelineCalls === 1) return Promise.resolve({ error: { detail: 'pipelines down' } })
+        if (pipelineCalls === 2) return Promise.reject(new Error('pipelines rejected'))
+        return Promise.resolve(undefined)
+      }
+      return Promise.resolve({ items: [], total: 0 })
+    })
+    const wrapper = mountView()
+    await settle()
+    await wrapper.findAll('[data-testid="agent-catalogue-add-button"]')[0].trigger('click')
+    await settle()
+
+    const error = wrapper.find('[data-testid="agent-catalogue-add-pipelines-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('pipelines down')
+    await error.find('[data-testid="error-alert-retry"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="agent-catalogue-add-pipelines-error"]').text()).toContain('pipelines rejected')
+    await wrapper.find('[data-testid="agent-catalogue-add-pipelines-error"] [data-testid="error-alert-retry"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="agent-catalogue-add-pipelines-empty"]').exists()).toBe(true)
+  })
+
+  it('ignores a confirm when no pipeline is selected', async () => {
+    const wrapper = mountView()
+    await settle()
+    await wrapper.findAll('[data-testid="agent-catalogue-add-button"]')[0].trigger('click')
+    await settle()
+    ;(wrapper.findComponent(FormDialogStub).vm as unknown as { $emit: (event: string) => void }).$emit('confirm')
+    await settle()
+    expect(postMock).not.toHaveBeenCalled()
+  })
+
+  it('reports add-to-pipeline failures from a response error, a rejected request and a missing payload', async () => {
+    const wrapper = mountView()
+    await settle()
+    await wrapper.findAll('[data-testid="agent-catalogue-add-button"]')[1].trigger('click')
+    await settle()
+    await wrapper.find('[data-testid="agent-catalogue-pipeline-picker"] input[type="radio"]').setValue(true)
+    await settle()
+
+    postMock.mockRejectedValueOnce(new Error('add rejected'))
+    await wrapper.find('[data-testid="agent-catalogue-add-confirm"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="agent-catalogue-add-error"]').text()).toContain('add rejected')
+
+    postMock.mockResolvedValueOnce({ error: { detail: 'add refused' } })
+    await wrapper.find('[data-testid="agent-catalogue-add-confirm"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="agent-catalogue-add-error"]').text()).toContain('add refused')
+
+    postMock.mockResolvedValueOnce(undefined)
+    await wrapper.find('[data-testid="agent-catalogue-add-confirm"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="agent-catalogue-add-error"]').text()).toContain('Could not add this bundle to the pipeline.')
   })
 })

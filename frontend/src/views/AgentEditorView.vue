@@ -48,7 +48,7 @@
             class="mt-1 break-all text-xs text-muted-foreground"
             data-testid="agent-editor-catalogue-source-provenance"
           >
-            {{ basedOnText }}
+            {{ provenanceText(catalogueSource) }}
           </p>
           <p class="mt-1 text-xs text-muted-foreground">
             {{ $t('views.AgentEditorView.catalogue_provenance_note') }}
@@ -361,15 +361,13 @@ const submitError = ref<string | null>(null)
 const catalogueSource = ref<AgentResponse['catalogue_source']>(null)
 const divergedFromSource = ref(false)
 
-const basedOnText = computed(() => {
-  const source = catalogueSource.value
-  if (!source) return ''
+function provenanceText(source: NonNullable<AgentResponse['catalogue_source']>): string {
   return t('views.AgentEditorView.catalogue_provenance', {
     identifier: source.identifier,
     version: source.version,
     digest: source.digest,
   })
-})
+}
 
 const modelBackendOptions = computed<SelectOption[]>(() =>
   modelBackends.value.map((backend) => ({ value: backend.id, label: backend.display_name || backend.name })),

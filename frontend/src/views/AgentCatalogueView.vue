@@ -270,7 +270,7 @@ const {
   { initialValue: { items: [] as AgentCatalogueBundle[], total: 0 } },
 )
 
-const bundles = computed<AgentCatalogueBundle[]>(() => catalogueData.value?.items ?? [])
+const bundles = computed<AgentCatalogueBundle[]>(() => catalogueData.value.items)
 
 const copyingIdentifier = ref<string | null>(null)
 const copyError = ref<string | null>(null)

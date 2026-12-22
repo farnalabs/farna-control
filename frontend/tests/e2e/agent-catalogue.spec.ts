@@ -118,7 +118,7 @@ function baseHandler(overrides: Partial<Record<string, () => { status: number; b
   }
 }
 
-test.describe('Agents catalogue', { tag: '@regression' }, () => {
+test.describe('Agents catalogue', () => {
   test.setTimeout(90_000)
 
   test.beforeEach(async ({ page }) => {
