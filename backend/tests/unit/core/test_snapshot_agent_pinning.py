@@ -597,6 +597,8 @@ def test_agent_pins_summary_helpers() -> None:
     assert parse_agent_pins(summary) is summary
     assert agent_pin_for_node(summary, NODE_ID) == entry
     assert agent_pin_for_node(summary, "missing") is None
+    assert agent_pin_for_node(None, NODE_ID) is None
+    assert agent_pin_for_node({"schemaVersion": 1, "nodes": {NODE_ID: "bad"}}, NODE_ID) is None
     assert parse_agent_pins(None) is None
     assert parse_agent_pins({"nodes": []}) is None
 
