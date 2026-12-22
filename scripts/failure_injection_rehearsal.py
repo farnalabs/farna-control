@@ -1646,6 +1646,171 @@ class Rehearsal:
         except ValueError:
             return None
 
+    @staticmethod
+    def _timeline_snapshots(path: Path) -> list[dict[str, Any]]:
+        snapshots: list[dict[str, Any]] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                snapshots.append(parsed)
+        return snapshots
+
+    @staticmethod
+    def _timeline_mark(first_hits: dict[str, float], key: str, snapshot_t: float, injection_ts: float) -> None:
+        if key not in first_hits:
+            first_hits[key] = round(snapshot_t - injection_ts, 3)
+
+    def _timeline_target_events(
+        self,
+        target: dict[str, Any] | None,
+        snapshot_t: float,
+        injection_ts: float,
+        first_hits: dict[str, float],
+    ) -> str | None:
+        if target is None:
+            return None
+        target_ip = str(target["ip"]) if target.get("ip") else None
+        if not target.get("deletion_timestamp"):
+            return target_ip
+        deletion_epoch = self._iso_epoch(str(target["deletion_timestamp"]))
+        if deletion_epoch is not None and "pod_deletion_deadline_seconds" not in first_hits:
+            first_hits["pod_deletion_deadline_seconds"] = round(deletion_epoch - injection_ts, 3)
+        self._timeline_mark(first_hits, "pod_deletion_observed_seconds", snapshot_t, injection_ts)
+        if target.get("ready") == "False":
+            self._timeline_mark(first_hits, "target_pod_not_ready_seconds", snapshot_t, injection_ts)
+        self._timeline_terminated_container_events(target, snapshot_t, injection_ts, first_hits)
+        return target_ip
+
+    def _timeline_terminated_container_events(
+        self,
+        target: dict[str, Any],
+        snapshot_t: float,
+        injection_ts: float,
+        first_hits: dict[str, float],
+    ) -> None:
+        for container in target.get("containers") or []:
+            state = container.get("state") or {}
+            if "terminated" not in state:
+                continue
+            self._timeline_mark(first_hits, "container_terminated_observed_seconds", snapshot_t, injection_ts)
+            finished = self._iso_epoch((state.get("terminated") or {}).get("finishedAt"))
+            if finished is not None and "container_finished_at_seconds" not in first_hits:
+                first_hits["container_finished_at_seconds"] = round(finished - injection_ts, 3)
+
+    def _timeline_backend_events(self, pods: list[dict[str, Any]], snapshot_t: float, injection_ts: float, first_hits: dict[str, float]) -> None:
+        for pod in pods:
+            if pod.get("component") != "backend":
+                continue
+            if pod.get("ready") == "False":
+                self._timeline_mark(first_hits, "any_backend_pod_not_ready_seconds", snapshot_t, injection_ts)
+            container_state = (pod.get("containers") or [{}])[0].get("state") or {}
+            if "terminated" in container_state:
+                self._timeline_mark(first_hits, "any_backend_container_terminated_observed_seconds", snapshot_t, injection_ts)
+
+    def _timeline_endpoint_events(
+        self,
+        snapshot: dict[str, Any],
+        target_ip: str | None,
+        endpoint_state: dict[str, bool | None],
+        snapshot_t: float,
+        injection_ts: float,
+        first_hits: dict[str, float],
+    ) -> None:
+        endpoints = snapshot.get("endpoints") or {}
+        addresses = endpoints.get("addresses")
+        if not target_ip or addresses is None:
+            return
+        self._timeline_ready_endpoint_events(target_ip, addresses, endpoint_state, snapshot_t, injection_ts, first_hits)
+        if target_ip in (endpoints.get("not_ready") or []):
+            self._timeline_mark(first_hits, "target_ip_in_not_ready_addresses_seconds", snapshot_t, injection_ts)
+
+    def _timeline_ready_endpoint_events(
+        self,
+        target_ip: str,
+        addresses: list[str],
+        endpoint_state: dict[str, bool | None],
+        snapshot_t: float,
+        injection_ts: float,
+        first_hits: dict[str, float],
+    ) -> None:
+        present = target_ip in addresses
+        previous = endpoint_state["has_target"]
+        if previous is None:
+            endpoint_state["has_target"] = present
+            return
+        if previous == present:
+            return
+        key = "target_ip_ready_again_seconds" if present else "target_ip_removed_from_ready_endpoints_seconds"
+        self._timeline_mark(first_hits, key, snapshot_t, injection_ts)
+        endpoint_state["has_target"] = present
+
+    def _timeline_slice_events(
+        self,
+        snapshot: dict[str, Any],
+        target_ip: str | None,
+        snapshot_t: float,
+        injection_ts: float,
+        first_hits: dict[str, float],
+    ) -> None:
+        for service_slice in snapshot.get("endpoint_slices") or []:
+            for endpoint in service_slice.get("endpoints") or []:
+                self._timeline_slice_endpoint_events(endpoint, target_ip, snapshot_t, injection_ts, first_hits)
+
+    def _timeline_slice_endpoint_events(
+        self,
+        endpoint: dict[str, Any],
+        target_ip: str | None,
+        snapshot_t: float,
+        injection_ts: float,
+        first_hits: dict[str, float],
+    ) -> None:
+        if not target_ip or target_ip not in (endpoint.get("addresses") or []):
+            return
+        conditions = endpoint.get("conditions") or {}
+        if conditions.get("ready") is False:
+            self._timeline_mark(first_hits, "target_slice_ready_false_seconds", snapshot_t, injection_ts)
+        if conditions.get("terminating") is True:
+            self._timeline_mark(first_hits, "target_slice_terminating_true_seconds", snapshot_t, injection_ts)
+        if conditions.get("serving") is False:
+            self._timeline_mark(first_hits, "target_slice_serving_false_seconds", snapshot_t, injection_ts)
+
+    def _timeline_replacement_events(self, pods: list[dict[str, Any]], initial_names: set[Any], target_pod: str, snapshot_t: float, injection_ts: float, first_hits: dict[str, float]) -> None:
+        for pod in pods:
+            if pod.get("name") in initial_names or pod.get("name") == target_pod or pod.get("ready") != "True":
+                continue
+            component = pod.get("component")
+            if component == "backend":
+                self._timeline_mark(first_hits, "replacement_backend_ready_seconds", snapshot_t, injection_ts)
+            elif component == "saq-runner":
+                self._timeline_mark(first_hits, "replacement_saq_runner_ready_seconds", snapshot_t, injection_ts)
+
+    def _timeline_snapshot_events(
+        self,
+        snapshot: dict[str, Any],
+        target_pod: str,
+        initial_names: set[Any],
+        injection_ts: float,
+        first_hits: dict[str, float],
+        state: dict[str, Any],
+    ) -> None:
+        snapshot_t = float(snapshot.get("t") or 0.0)
+        pods = snapshot.get("pods") or []
+        target = {pod.get("name"): pod for pod in pods}.get(target_pod)
+        target_ip = self._timeline_target_events(target, snapshot_t, injection_ts, first_hits)
+        if target_ip and not state["target_ip"]:
+            state["target_ip"] = target_ip
+        if target is not None:
+            state["seen_target"] = True
+        elif state["seen_target"]:
+            self._timeline_mark(first_hits, "pod_gone_observed_seconds", snapshot_t, injection_ts)
+        self._timeline_backend_events(pods, snapshot_t, injection_ts, first_hits)
+        self._timeline_endpoint_events(snapshot, state["target_ip"], state["endpoint_state"], snapshot_t, injection_ts, first_hits)
+        self._timeline_slice_events(snapshot, state["target_ip"], snapshot_t, injection_ts, first_hits)
+        self._timeline_replacement_events(pods, initial_names, target_pod, snapshot_t, injection_ts, first_hits)
+
     def timeline_summary(
         self,
         sampler: dict[str, Any],
@@ -1658,103 +1823,19 @@ class Rehearsal:
         path: Path = sampler["path"]
         if not path.exists():
             return {"available": False}
-        snapshots: list[dict[str, Any]] = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            try:
-                parsed = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(parsed, dict):
-                snapshots.append(parsed)
-        summary: dict[str, Any] = {
+        snapshots = self._timeline_snapshots(path)
+        first_hits: dict[str, float] = {}
+        initial_names = {pod.get("name") for pod in (snapshots[0].get("pods") or []) if pod.get("name")} if snapshots else set()
+        state: dict[str, Any] = {"target_ip": None, "seen_target": False, "endpoint_state": {"has_target": None}}
+        for snapshot in snapshots:
+            self._timeline_snapshot_events(snapshot, target_pod, initial_names, injection_ts, first_hits, state)
+        return {
             "available": True,
             "snapshots": len(snapshots),
             "target_pod": target_pod,
+            "target_ip": state["target_ip"],
+            "first_observed_seconds": dict(sorted(first_hits.items())),
         }
-        target_ip: str | None = None
-        endpoints_have_target: bool | None = None
-        seen_target = False
-        first_hits: dict[str, float] = {}
-        initial_names = {pod.get("name") for pod in (snapshots[0].get("pods") or []) if pod.get("name")} if snapshots else set()
-
-        def mark(key: str, snapshot_t: float) -> None:
-            if key not in first_hits:
-                first_hits[key] = round(snapshot_t - injection_ts, 3)
-
-        for snapshot in snapshots:
-            snapshot_t = float(snapshot.get("t") or 0.0)
-            pods = snapshot.get("pods") or []
-            by_name = {pod.get("name"): pod for pod in pods}
-            target = by_name.get(target_pod)
-            if target is not None:
-                seen_target = True
-                if target.get("ip") and target_ip is None:
-                    target_ip = str(target["ip"])
-                if target.get("deletion_timestamp"):
-                    # Kubernetes deletionTimestamp on a pod is the deletion
-                    # DEADLINE (request time + grace period), not the request
-                    # start — keep it labelled as the deadline.
-                    deletion_epoch = self._iso_epoch(str(target["deletion_timestamp"]))
-                    if deletion_epoch is not None and "pod_deletion_deadline_seconds" not in first_hits:
-                        first_hits["pod_deletion_deadline_seconds"] = round(deletion_epoch - injection_ts, 3)
-                    mark("pod_deletion_observed_seconds", snapshot_t)
-                    if target.get("ready") == "False":
-                        mark("target_pod_not_ready_seconds", snapshot_t)
-                    for container in target.get("containers") or []:
-                        state = container.get("state") or {}
-                        if "terminated" in state:
-                            mark("container_terminated_observed_seconds", snapshot_t)
-                            finished = self._iso_epoch((state.get("terminated") or {}).get("finishedAt"))
-                            if finished is not None and "container_finished_at_seconds" not in first_hits:
-                                first_hits["container_finished_at_seconds"] = round(finished - injection_ts, 3)
-                    if target.get("node") and target_node is None:
-                        target_node = str(target["node"])
-            elif seen_target:
-                mark("pod_gone_observed_seconds", snapshot_t)
-            # Backend pod broken-readiness observation (kubelet removed it).
-            for pod in pods:
-                if pod.get("component") != "backend":
-                    continue
-                if pod.get("ready") == "False":
-                    mark("any_backend_pod_not_ready_seconds", snapshot_t)
-                container_state = (pod.get("containers") or [{}])[0].get("state") or {}
-                if "terminated" in container_state:
-                    mark("any_backend_container_terminated_observed_seconds", snapshot_t)
-            endpoints = snapshot.get("endpoints") or {}
-            if target_ip and endpoints.get("addresses") is not None:
-                present = target_ip in endpoints["addresses"]
-                if endpoints_have_target is None:
-                    endpoints_have_target = present
-                if endpoints_have_target and not present:
-                    mark("target_ip_removed_from_ready_endpoints_seconds", snapshot_t)
-                    endpoints_have_target = False
-                elif not endpoints_have_target and present:
-                    mark("target_ip_ready_again_seconds", snapshot_t)
-                    endpoints_have_target = True
-                if target_ip in (endpoints.get("not_ready") or []):
-                    mark("target_ip_in_not_ready_addresses_seconds", snapshot_t)
-            for service_slice in snapshot.get("endpoint_slices") or []:
-                for endpoint in service_slice.get("endpoints") or []:
-                    conditions = endpoint.get("conditions") or {}
-                    if target_ip and target_ip in (endpoint.get("addresses") or []):
-                        if conditions.get("ready") is False:
-                            mark("target_slice_ready_false_seconds", snapshot_t)
-                        if conditions.get("terminating") is True:
-                            mark("target_slice_terminating_true_seconds", snapshot_t)
-                        if conditions.get("serving") is False:
-                            mark("target_slice_serving_false_seconds", snapshot_t)
-            # Replacement pods becoming Ready (a NEW backend replica / saq-runner
-            # pod that did not exist in the first snapshot).
-            for pod in pods:
-                if pod.get("name") in initial_names or pod.get("name") == target_pod:
-                    continue
-                if pod.get("component") == "backend" and pod.get("ready") == "True":
-                    mark("replacement_backend_ready_seconds", snapshot_t)
-                if pod.get("component") == "saq-runner" and pod.get("ready") == "True":
-                    mark("replacement_saq_runner_ready_seconds", snapshot_t)
-        summary["target_ip"] = target_ip
-        summary["first_observed_seconds"] = dict(sorted(first_hits.items()))
-        return summary
 
     def client_diagnostics(self, name: str) -> dict[str, Any]:
         logs = self.client_logs.get(name, "")
