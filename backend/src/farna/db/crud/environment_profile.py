@@ -327,11 +327,6 @@ async def apply_bundled_runner_template(session: AsyncSession, profile_id: uuid.
     return profile
 
 
-def _canonical_reference_id(value: Any) -> str:
-    """Canonical UUID spelling for reference keys; preserve unparseable text."""
-    return canonical_uuid_text(value) or ""
-
-
 def _node_environment_profile_ids(node: Any) -> set[str]:
     if not isinstance(node, dict):
         return set()
@@ -339,7 +334,7 @@ def _node_environment_profile_ids(node: Any) -> set[str]:
     for key in ("environment_profile_id", "_resolved_environment_profile_id"):
         value = node.get(key)
         if value is not None:
-            canonical = _canonical_reference_id(value)
+            canonical = canonical_uuid_text(value) or ""
             if canonical:
                 refs.add(canonical)
     return refs
@@ -355,7 +350,7 @@ async def collect_environment_profile_references(  # NOSONAR S3776 - one documen
     def _add(profile_id: Any, label: str) -> None:
         if profile_id is None:
             return
-        key = _canonical_reference_id(profile_id)
+        key = canonical_uuid_text(profile_id) or ""
         if not key:
             return
         refs.setdefault(key, []).append(label)
