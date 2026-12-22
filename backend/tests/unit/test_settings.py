@@ -3,6 +3,7 @@
 import base64
 import logging
 import socket
+from collections.abc import Iterator
 
 import pytest
 from pydantic import ValidationError
@@ -18,6 +19,16 @@ _BASE_ENV: dict[str, str] = {
     "secret_key": _VALID_32,
     "fernet_key": _VALID_KEY,
 }
+
+
+@pytest.fixture(autouse=True)
+def _clear_cached_socket_hostname() -> Iterator[None]:
+    """Keep the cached socket hostname isolated per test (FAR-3509)."""
+    import farna.settings as settings_mod
+
+    settings_mod._cached_socket_hostname.cache_clear()
+    yield
+    settings_mod._cached_socket_hostname.cache_clear()
 
 
 def _make(**overrides: str) -> Settings:
@@ -353,6 +364,23 @@ def test_instance_identity_reads_env_at_call_time(monkeypatch: pytest.MonkeyPatc
     assert settings_mod.resolve_instance_identity() == "first-host"
     monkeypatch.setenv("HOSTNAME", "second-host")
     assert settings_mod.resolve_instance_identity() == "second-host"
+
+
+def test_instance_identity_caches_socket_hostname(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3509: the socket.gethostname() syscall is cached across calls."""
+    import farna.settings as settings_mod
+
+    calls: list[str] = []
+
+    def _hostname() -> str:
+        calls.append("called")
+        return "cached-box"
+
+    monkeypatch.delenv("HOSTNAME", raising=False)
+    monkeypatch.setattr(settings_mod.socket, "gethostname", _hostname)
+    assert settings_mod.resolve_instance_identity() == "cached-box"
+    assert settings_mod.resolve_instance_identity() == "cached-box"
+    assert len(calls) == 1
 
 
 # ---------------------------------------------------------------------------

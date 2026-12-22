@@ -219,6 +219,13 @@ def problem_from_http_exception(
         detail = raw_detail if isinstance(raw_detail, str) else (code or str(raw))
     else:
         detail = str(raw)
+    if code is None:
+        # HTTPException subclasses that carry a named machine-readable refusal
+        # code (e.g. ModelClassNotServedError.error_code) must surface it on
+        # the problem ``code`` extension even when their detail is plain prose.
+        attribute_code = getattr(exc, "error_code", None)
+        if isinstance(attribute_code, str) and attribute_code.strip():
+            code = attribute_code.strip()
 
     lookup = {
         400: ProblemType.BAD_REQUEST,

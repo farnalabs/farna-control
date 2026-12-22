@@ -19,7 +19,7 @@ status: partial
 Variant groups – batch comparison on `/variants/compare`. A variant group bundles
 weighted variants (optional `run_context_overrides`) and fires one run per
 variant; the page hosts an inline variant-group builder (create + batch-fire),
-and comparison surfaces eval scores per node, prompt diffs and eval
+and comparison surfaces check scores per node, prompt diffs and check
 coverage gaps. A batch-compare flow (`/variants/compare/:batchId`) serves the
 batch-compare view directly; it is a community-tier page with no feature flag
 (the phantom `variant_batch_compare` flag was removed in FAR-926).
@@ -45,9 +45,9 @@ batch-compare view directly; it is a community-tier page with no feature flag
 - [x] Comparison surfaces include coverage gaps, prompt diffs and the batch-compare
       summary (`prompt_diffs`, `coverage_gaps`, `batch_compare` endpoints)
       <!-- behaviour: variants-05 | tests: backend/tests/unit/api/test_variants.py::test_returns_gaps, backend/tests/unit/api/test_variants.py::test_returns_diffs, backend/tests/unit/api/test_variants.py::test_returns_exactly_batch_runs -->
-- [x] Eval coverage gaps report the pipeline eval definitions each variant is
+- [x] Check coverage gaps report the pipeline check definitions each variant is
       missing, driving the real `get_coverage_gaps` seam (a variant claiming the
-      eval is not flagged)
+      check is not flagged)
       (`tests/bdd/features/variants/variant_groups.feature`)
       <!-- behaviour: variants-06 | tests: backend/tests/bdd/features/variants/variant_groups.feature -->
 - [x] Per-token breakdown comparison across variants ships: each variant's
@@ -61,7 +61,7 @@ batch-compare view directly; it is a community-tier page with no feature flag
       page renders a per-node token table per expanded variant run
       (`VariantBatchCompareView.vue`, `VariantBatchCompareView.spec.ts`,
       `test_variant_batches.py`, `test_variants.py`)
-      <!-- behaviour: variants-07 | tests: backend/tests/unit/api/test_variant_batches.py, backend/tests/unit/api/test_variants.py -->
+      <!-- behaviour: variants-07 | tests: backend/tests/unit/api/test_variant_batches.py::test_maps_node_token_usage_breakdown, backend/tests/unit/api/test_variant_batches.py::test_maps_node_token_usage_none_when_not_available, backend/tests/unit/api/test_variants.py::test_surfaces_per_node_token_breakdown, backend/tests/unit/api/test_variants.py::test_node_token_usage_none_when_no_breakdown, frontend/src/__tests__/VariantBatchCompareView.spec.ts::renders the per-node token breakdown when a variant run has one, frontend/src/__tests__/VariantBatchCompareView.spec.ts::hides the token breakdown for runs without per-node usage -->
 - [x] The variant batch-compare UI at `/variants/compare/:batchId` is ungated
       (community tier, no feature flag): the phantom `variant_batch_compare`
       flag was removed in FAR-926 and the route serves `VariantBatchCompareView`
@@ -78,10 +78,10 @@ batch-compare view directly; it is a community-tier page with no feature flag
       reports `partial` (`test_variant_batches.py` `TestComputeBatchStatus`) –
       a HITL rejection lowers a batch's completion ratio rather than raising a
       batch-level `failed`
-      <!-- behaviour: variants-10 | tests: backend/tests/unit/api/test_variant_batches.py -->
+      <!-- behaviour: variants-10 | tests: backend/tests/unit/api/test_variant_batches.py::test_rejected_counts_as_cancelled, backend/tests/unit/api/test_variant_batches.py::test_rejected_and_cancelled_together, backend/tests/unit/api/test_variant_batches.py::test_rejected_with_complete_is_partial -->
 - [x] `/variants/compare` lists comparison groups in the shared `DataTable`
-      (name, pipeline, variants, declared evals, selection strategy, runs,
-      degraded evals, actions) with a pipeline select and a name search. It
+      (name, pipeline, variants, declared checks, selection strategy, runs,
+      degraded checks, actions) with a pipeline select and a name search. It
       requests the endpoint's 100-row page ceiling and prints "Showing N
       comparisons" (plus a capped-list notice at 100) because the endpoint
       returns a bare array with no total; a pipeline-name read failure is
@@ -94,23 +94,23 @@ batch-compare view directly; it is a community-tier page with no feature flag
       `variant-compare-groups.spec.ts`)
       <!-- behaviour: variants-11 | tests: frontend/src/__tests__/VariantCompareView.spec.ts::selects a comparison in place from its row action without navigating, frontend/src/__tests__/VariantCompareView.spec.ts::asks for the 100-row page ceiling and reports the loaded count truthfully, frontend/src/__tests__/VariantCompareView.spec.ts::warns that the list may be capped when a full page comes back, frontend/src/__tests__/VariantCompareView.spec.ts::surfaces a pipeline-name read failure instead of silently showing ids, frontend/tests/e2e/variant-compare-groups.spec.ts::a search filters the rows and a row selects the comparison in place -->
 - [x] User-visible copy on the variants surface standardises on "comparison"
-      (table columns, empty state, the inline explainer linking to `/evals`, the
+      (table columns, empty state, the inline explainer linking to `/checks`, the
       builder title/subtitle) while "variant group" stays the code and route
-      vocabulary. The declared-eval column is labelled "Declared evals" with a
-      tooltip: `variants[].eval_definition_ids` are declarations (the UI builder
+      vocabulary. The declared-check column is labelled "Declared checks" with a
+      tooltip: `variants[].check_definition_ids` are declarations (the UI builder
       writes them empty and nothing scores with them), not the scores a run
       received (`VariantCompareView.vue`, `VariantGroupBuilder.vue`,
       `locales/en-US.js`)
       <!-- behaviour: variants-12 | tests: none -->
-- [x] The comparison builder exposes the group-level `degraded_evals` flag
+- [x] The comparison builder exposes the group-level `degraded_checks` flag
       (default off, operator-controlled) and sends it in
       `CreateVariantGroupRequest`; the backend persists it
-      (`variant_groups.degraded_evals`) and, when on, adds
-      `_degraded_evals: true` to every run's input payload
+      (`variant_groups.degraded_checks`) and, when on, adds
+      `_degraded_checks: true` to every run's input payload
       (`_merge_variant_payload`, `db/crud/variant_group.py`). It does NOT skip
-      or weaken eval execution – the builder help line and the table badge
+      or weaken check execution – the builder help line and the table badge
       tooltip say so, so a pipeline only reacts to the marker if its templates
-      read `input._degraded_evals`. The comparisons table shows the "degraded"
+      read `input._degraded_checks`. The comparisons table shows the "degraded"
       badge from the group response, so the flag round-trips
       builder → `POST /api/v1/variant-groups` → group response → table
       (`VariantGroupBuilder.vue`, `VariantCompareView.vue`,
@@ -127,6 +127,12 @@ the per-token breakdown comparison the manifest previously parked as the lone
 
 ## QA History
 
+- 2026-12-20: **Improve Architecture product-map walk**: tightened two weak
+  module-only bindings to named proving tests and cleared them from the
+  shrink-only weak-binding ratchet: `variants-07` (per-node token breakdown) now
+  names the backend mapper/compare tests and the `VariantBatchCompareView` token
+  table specs, and `variants-10` (terminal `rejected` mirrors `cancelled`) names
+  the three `TestComputeBatchStatus` cases. No product behaviour changed.
 - 2026-12-01: **Improve Architecture product-map walk** - bound the five
   behaviours that were ticked with `tests: none` to their existing proving
   tests: the group list/get/update/delete/restore routes (`variants-04`), the

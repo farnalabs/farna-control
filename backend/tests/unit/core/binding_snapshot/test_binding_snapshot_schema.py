@@ -94,6 +94,9 @@ def _mint_inputs() -> dict[str, Any]:
                 "model_backend_id": backend_id,
                 "_model_origin": "node_model_class",
                 "_resolved_model": "planner-model",
+                "_model_requested_class": "builder",
+                "_model_served_identity": "planner-model",
+                "_model_served_origin": "gateway_served_class",
             }
         ],
         "edges": [],
@@ -214,17 +217,21 @@ def test_base_cell_run_populates_every_slot_field() -> None:
     model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
     assert model_slot.model_requested_classes == ("builder",)
     assert model_slot.model_requested_identities == ("planner-model",)
-    assert not model_slot.model_served_identities
-    assert model_slot.model_identity_origins == ("node_model_class",)
+    assert model_slot.model_served_identities == ("planner-model",)
+    assert model_slot.model_identity_origins == (
+        "gateway_served_class",
+        "graph_resolved_model",
+        "model_backend_pin",
+        "node_model_class",
+    )
     assert model_slot.model_identity_provenance["model_requested_classes"].provenance_class == "derived"
     assert model_slot.model_identity_provenance["model_requested_classes"].method
     assert model_slot.model_identity_provenance["model_requested_identities"].provenance_class == "derived"
     assert model_slot.model_identity_provenance["model_requested_identities"].method != "binding_snapshot.mint_model_endpoint"
     assert model_slot.model_identity_provenance["model_identity_origins"].provenance_class == "derived"
     served_provenance = model_slot.model_identity_provenance["model_served_identities"]
-    assert served_provenance.provenance_class == "unavailable"
-    assert served_provenance.reason
-    assert "observed" in served_provenance.reason
+    assert served_provenance.provenance_class == "derived"
+    assert served_provenance.method == "run_snapshot.node_model_served_identity_resolution"
     backend_id = str(inputs["model_backend_pins_json"][0]["model_backend_id"])
     assert frozen_model_backends(model_slot)[backend_id]["model_id"] == "planner-model"
     assert model_slot.resolved_capabilities == ("completion.invoke", "completion.stream", "health.probe")
@@ -385,8 +392,22 @@ def test_multiple_model_classes_and_identities_are_not_collapsed() -> None:
     backend_b = str(uuid.uuid4())
     graph_json = {
         "nodes": [
-            {"id": "n1", "model_class": "builder", "model_backend_id": backend_a, "_model_origin": "node_model_class"},
-            {"id": "n2", "model_class": "reviewer", "model_backend_id": backend_b, "_model_origin": "model_backend_pin"},
+            {
+                "id": "n1",
+                "model_class": "builder",
+                "model_backend_id": backend_a,
+                "_model_origin": "node_model_class",
+                "_model_served_identity": "model-a",
+                "_model_served_origin": "gateway_served_class",
+            },
+            {
+                "id": "n2",
+                "model_class": "reviewer",
+                "model_backend_id": backend_b,
+                "_model_origin": "model_backend_pin",
+                "_model_served_identity": "model-b",
+                "_model_served_origin": "gateway_served_class",
+            },
         ],
         "edges": [],
     }
@@ -406,8 +427,13 @@ def test_multiple_model_classes_and_identities_are_not_collapsed() -> None:
     model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
     assert model_slot.model_requested_classes == ("builder", "reviewer")
     assert model_slot.model_requested_identities == ("model-a", "model-b")
-    assert model_slot.model_identity_origins == ("model_backend_pin", "node_model_class")
-    assert not model_slot.model_served_identities
+    assert model_slot.model_served_identities == ("model-a", "model-b")
+    assert model_slot.model_identity_origins == (
+        "gateway_served_class",
+        "graph_resolved_model",
+        "model_backend_pin",
+        "node_model_class",
+    )
 
 
 def test_snapshot_rejects_unknown_slot_and_bad_digests() -> None:
@@ -439,8 +465,15 @@ def test_identity_provenance_must_be_per_field() -> None:
 
 
 def test_unavailable_served_identity_cannot_carry_a_served_value() -> None:
-    snapshots = build_slot_snapshots(**_mint_inputs())
+    inputs = _mint_inputs()
+    node = inputs["graph_json"]["nodes"][0]
+    node.pop("model_class")
+    node.pop("_model_requested_class")
+    node.pop("_model_served_identity")
+    node.pop("_model_served_origin")
+    snapshots = build_slot_snapshots(**inputs)
     model_slot = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint")
+    assert model_slot.model_identity_provenance["model_served_identities"].provenance_class == "unavailable"
     with pytest.raises(BindingSnapshotValidationError):
         SlotBindingSnapshot(**_snapshot_kwargs(model_slot, model_served_identities=("claimed-model",)))
 

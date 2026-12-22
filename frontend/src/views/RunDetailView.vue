@@ -63,7 +63,6 @@
         </div>
         </template>
       </PageHeader>
-
       <!-- Run-level warnings summary strip: surfaces run-level issues at the
            top of the page so they are visible without scrolling to the
            dedicated detail sections below. -->
@@ -99,7 +98,6 @@
       </Notice>
 
       <ForgeEnforcementNotice :display="forgeEnforcement" />
-
       <!-- Queue position banner (pending + waiting on sandbox capacity) -->
       <Notice
         v-if="run.status === 'pending' && run.capacity?.waiting"
@@ -160,32 +158,22 @@
         {{ hitlMessage.text }}
       </div>
 
-      <!-- Timestamps (FAR-1839). Aligned label column instead of a wrapping
-           inline list: every label starts at the same x and every value
-           starts at the same x, on desktop and on narrow viewports alike.
-           Each row is a real layout box (never display:contents) so the
-           warnings strip's #run-detail-heartbeat-anchor target still has a
-           box to scrollIntoView(). The explicit {{ ' ' }} between label and
-           value keeps the two readable as "Label value" in copied/screen-read
-           text (FAR-624: Vue condenses newline-only separation away). -->
-      <dl v-if="runTimestamps" class="space-y-1 text-xs text-muted-foreground">
-        <div class="flex gap-3 sm:gap-4">
-          <dt class="w-28 shrink-0 font-medium text-foreground">{{ $t('views.RunDetailView.created') }}</dt>{{ ' ' }}<dd class="min-w-0 break-words">{{ runTimestamps.created }}</dd>
-        </div>
-        <div class="flex gap-3 sm:gap-4">
-          <dt class="w-28 shrink-0 font-medium text-foreground">{{ $t('views.RunDetailView.started') }}</dt>{{ ' ' }}<dd class="min-w-0 break-words">{{ runTimestamps.started }}</dd>
-        </div>
-        <div class="flex gap-3 sm:gap-4">
-          <dt class="w-28 shrink-0 font-medium text-foreground">{{ $t('views.RunDetailView.completed') }}</dt>{{ ' ' }}<dd class="min-w-0 break-words">{{ runTimestamps.completed }}</dd>
-        </div>
-        <div data-testid="run-detail-trigger-actor" class="flex gap-3 sm:gap-4">
-          <dt class="w-28 shrink-0 font-medium text-foreground">{{ $t('views.RunDetailView.triggered_by') }}</dt>{{ ' ' }}<dd class="min-w-0 break-words">{{ run.trigger_actor || triggerTypeLabel(run.trigger_type, t) }}</dd>
-        </div>
-        <div data-testid="run-detail-heartbeat" id="run-detail-heartbeat-anchor" class="flex gap-3 sm:gap-4">
-          <dt class="w-28 shrink-0 font-medium text-foreground">{{ $t('views.RunDetailView.last_heartbeat') }}</dt>{{ ' ' }}<dd class="min-w-0 break-words" :class="isHeartbeatStale(heartbeatAge) ? 'font-medium text-warning-text' : ''">{{ heartbeatText }}<span v-if="isHeartbeatStale(heartbeatAge)"> ({{ $t('views.RunDetailView.stale') }})</span></dd>
-        </div>
-      </dl>
+      <!-- Timestamps: aligned metadata rows (FAR-1839); the child owns the layout. -->
+      <RunTimestamps
+        v-if="runTimestamps"
+        :timestamps="runTimestamps"
+        :trigger-actor-text="run.trigger_actor || triggerTypeLabel(run.trigger_type, t)"
+        :heartbeat-text="heartbeatText"
+        :stale="isHeartbeatStale(heartbeatAge)"
+      />
 
+      <RunBindingSnapshotCard v-if="run.binding_snapshot" :snapshot="run.binding_snapshot" class="mb-6 mt-4" data-testid="run-detail-binding-snapshot" />
+
+      <!-- FAR-3410: per-field provenance classes for the run record. -->
+      <BaseCard v-if="fieldProvenance.length > 0" padding="lg" class="mb-6" data-testid="run-detail-field-provenance">
+        <CardHeader heading-level="h2" :title="$t('components.RunFieldProvenance.title')" />
+        <RunFieldProvenance :records="fieldProvenance" />
+      </BaseCard>
       <!-- Live cost + tokens so far (non-terminal runs only) -->
       <div v-if="liveCostPresent" data-testid="run-detail-live-cost" class="mt-2 mb-4 text-xs text-muted-foreground">
         <span class="font-medium text-foreground">{{ $t('views.RunDetailView.cost_so_far') }}:</span>
@@ -577,6 +565,7 @@
 
       <!-- FAR-2078: durable per-attempt history (self-contained child). -->
       <RunAttemptHistory :run-id="run.run_id" />
+      <RunDetectionOnlyOutputs :run-id="run.run_id" />
 
       <!-- Per-Node Execution Trace -->
       <BaseCard padding="lg">
@@ -1086,6 +1075,10 @@ import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
+import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
+import RunFieldProvenance from '../components/runs/RunFieldProvenance.vue'
+import RunTimestamps from '../components/runs/RunTimestamps.vue'
+import RunBindingSnapshotCard from '../components/runs/RunBindingSnapshotCard.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
@@ -1123,7 +1116,6 @@ type RunResponse = components['schemas']['RunResponse'] & {
   deadline_triage?: DeadlineTriageEntry[] | null
 }
 type RunIOResponse = components['schemas']['RunIOResponse']
-
 interface ChildRunRef {
   run_id: string
   run_number?: number | null
@@ -1255,6 +1247,8 @@ const guardrailBuckets = computed(() => {
 })
 
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
+
+const fieldProvenance = computed(() => run.value?.field_provenance ?? [])
 
 function stateClass(state: string): string {
   const classes: Record<string, string> = {

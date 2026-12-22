@@ -2137,10 +2137,10 @@ async def _load_review_label_map(session: AsyncSession, gates: list[HitlClaim]) 
 
     review_label_map: dict[tuple[uuid.UUID, str], str] = {}
     for g in gates:
-        snap_id = run_to_snapshot.get(g.run_id)
-        if snap_id is None:
+        review_snap_id = run_to_snapshot.get(g.run_id)
+        if review_snap_id is None:
             continue
-        label = labels_by_snapshot.get(snap_id, {}).get(g.review_id)
+        label = labels_by_snapshot.get(review_snap_id, {}).get(g.review_id)
         if label:
             review_label_map[(g.run_id, g.review_id)] = label
     return review_label_map

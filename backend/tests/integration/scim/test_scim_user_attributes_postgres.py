@@ -204,12 +204,12 @@ async def test_patch_advances_last_modified_and_matches_follow_up_get(
     user_id = created.json()["id"]
     previous = datetime.fromisoformat(created.json()["meta"]["lastModified"])
     mutations = [
-        [{"op": "replace", "path": "userName", "value": _unique_email("meta-renamed")}],
-        [{"op": "replace", "path": "externalId", "value": f"ext-{uuid.uuid4().hex[:8]}"}],
-        [{"op": "replace", "path": "active", "value": False}],
-        [{"op": "replace", "path": "active", "value": True}],
+        ([{"op": "replace", "path": "userName", "value": _unique_email("meta-renamed")}], True),
+        ([{"op": "replace", "path": "externalId", "value": f"ext-{uuid.uuid4().hex[:8]}"}], True),
+        ([{"op": "replace", "path": "active", "value": False}], False),
+        ([{"op": "replace", "path": "active", "value": True}], True),
     ]
-    for operations in mutations:
+    for operations, live_after in mutations:
         patched = await scim_client.patch(
             f"/scim/v2/Users/{user_id}",
             json={"schemas": [_PATCH_SCHEMA], "Operations": operations},
@@ -219,8 +219,11 @@ async def test_patch_advances_last_modified_and_matches_follow_up_get(
         updated = datetime.fromisoformat(patched.json()["meta"]["lastModified"])
         assert updated > previous
         fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
-        assert fetched.status_code == 200, fetched.text
-        assert datetime.fromisoformat(fetched.json()["meta"]["lastModified"]) == updated
+        if live_after:
+            assert fetched.status_code == 200, fetched.text
+            assert datetime.fromisoformat(fetched.json()["meta"]["lastModified"]) == updated
+        else:
+            assert fetched.status_code == 404, fetched.text
         previous = updated
 
 

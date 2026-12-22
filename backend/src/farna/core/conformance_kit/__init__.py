@@ -37,6 +37,7 @@ from farna.core.conformance_kit.contracts import (
     ProvenanceClass,
     WireFixture,
     WireReplayResult,
+    build_governance_envelope,
     contract_reference_adapter,
     contract_reference_envelope,
 )
@@ -92,6 +93,7 @@ __all__ = [
     "ProvenanceClass",
     "WireFixture",
     "WireReplayResult",
+    "build_governance_envelope",
     "canonical_diff",
     "check_capability_probe",
     "check_captured_wire_fixtures",

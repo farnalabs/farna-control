@@ -379,17 +379,29 @@ saqRunner:
 
 # -- SAQ System (scheduler + reconcile + system crons) ----------------------
 saqSystem:
-  replicaCount: 1
+  # FAR-3338: two replicas give the scheduler/reconciler a hot standby — during
+  # a rollout and after a crash a surviving system worker keeps firing crons
+  # and running dispatcher_reconcile. Safe because every system cron is
+  # unique=True (SAQ dedupes on the fleet-wide cron:<qualname> key; all system
+  # crons are pinned unique by the unit suite), the alternate
+  # dispatcher_reconcile invoker takes the FAR-3149 Redis lease, and startup
+  # cron reconciliation preserves active/queued/due/retry registrations and
+  # atomically replaces stale future schedules (FAR-3338).
+  # Never add a non-unique system cron or raise this count without those
+  # guarantees — see docs/operations/topology.md.
+  replicaCount: 2
 
-  # FAR-3132: the system worker owns the scheduler (fire_due_triggers), the
-  # reconciler and every system cron. Two of them running at once means two
-  # schedulers and double crons, so a rollout must never overlap old and new
-  # pods. `Recreate` terminates the old pod before starting the new one - an
-  # explicit single-writer guarantee. Never raise replicaCount above 1 without
-  # a leader-election guarantee; this strategy protects the replacement
-  # ordering, not concurrency.
+  # FAR-3338 / FAR-3132: maxSurge 1 / maxUnavailable 0 keeps a system worker
+  # serving through a roll — the new pod must be Ready before the old one is
+  # removed, so there is never a scheduler gap. The PDB template renders a
+  # saq-system budget at two replicas (minAvailable 1 permits one voluntary
+  # disruption while keeping one replica serving); at one replica the PDB is
+  # omitted so a node drain is never blocked.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
 
   # FAR-3132: same SAQ shutdown ceiling as the runner (90 s) plus handback, so
   # the scheduler is never SIGKILLed mid-handback on a rollout.

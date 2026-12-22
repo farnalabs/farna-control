@@ -8,6 +8,7 @@ worker-local and invisible to the health check) â€” these tests lock that i
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Generator
 from contextlib import asynccontextmanager
@@ -17,9 +18,12 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from fastapi import Response
 
 import farna.api.routes.health as health_mod
+from farna.api.models.problem import ProblemDetail, ProblemException, ProblemType
 from farna.api.routes.health import (
+    ReadinessResponse,
     _check_decision_record_reconcile,
     _check_dispatcher_reconcile,
     _check_migrations,
@@ -546,6 +550,98 @@ class TestCheckDispatcherReconcile:
         ):
             result = await _check_dispatcher_reconcile()
         assert result.status == "ok"
+
+
+class TestDispatcherReconcileBootGrace:
+    """FAR-3482: ONLY the missing-stats / never-run tier reports ok within the
+    120s fleet boot grace, so a fresh first boot does not serve a non-ready
+    /healthz/ready while the system worker's first 60s reconcile tick has yet
+    to run. Outside the grace it gates as unavailable. The present-but-stale
+    >300s tier is NEVER graced (a content reading always gates), and the
+    degraded, fresh-failure and fresh-ok tiers are unaffected."""
+
+    async def _run_check(self, *, blob: bytes | None, started: datetime) -> Any:
+        fake = _FakeStatsRedis(blob=blob)
+        with (
+            patch.object(health_mod, "_START_TIME", started),
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+        ):
+            return await _check_dispatcher_reconcile()
+
+    @pytest.mark.asyncio
+    async def test_missing_stats_inside_boot_grace_ok(self) -> None:
+        result = await self._run_check(blob=None, started=datetime.now(UTC))
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "has not run yet" in result.detail
+        assert "within 120s boot grace" in result.detail
+        assert "never run" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_missing_stats_outside_boot_grace_unavailable(self) -> None:
+        result = await self._run_check(blob=None, started=datetime.now(UTC) - timedelta(hours=1))
+        assert result.status == "unavailable"
+        assert result.detail is not None
+        assert "has never run" in result.detail
+        assert "boot grace" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_stale_beyond_unavailable_inside_boot_grace_still_unavailable(self) -> None:
+        """Regression: the boot grace covers never-run ABSENCE only — a
+        present-but-stale key (>300s) is a content reading and always gates,
+        even inside the 120s grace, so a genuinely dead reconcile cannot pass
+        readiness after every API start/deploy."""
+        stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=360)).isoformat())
+        result = await self._run_check(blob=stale.encode(), started=datetime.now(UTC))
+        assert result.status == "unavailable"
+        assert result.detail is not None
+        assert "stale" in result.detail
+        assert "boot grace" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_stale_beyond_unavailable_outside_boot_grace_unavailable(self) -> None:
+        stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=360)).isoformat())
+        result = await self._run_check(blob=stale.encode(), started=datetime.now(UTC) - timedelta(hours=1))
+        assert result.status == "unavailable"
+        assert result.detail is not None
+        assert "stale" in result.detail
+        assert "boot grace" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_stale_degraded_tier_unaffected_inside_boot_grace(self) -> None:
+        stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=200)).isoformat())
+        result = await self._run_check(blob=stale.encode(), started=datetime.now(UTC))
+        assert result.status == "degraded"
+        assert result.detail is not None
+        assert "stale" in result.detail
+        assert "boot grace" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_fresh_timeout_status_unaffected_inside_boot_grace(self) -> None:
+        fresh = _fresh_payload(status="timeout", last_error="TimeoutError: ...")
+        result = await self._run_check(blob=fresh.encode(), started=datetime.now(UTC))
+        assert result.status == "degraded"
+        assert result.detail is not None
+        assert "status=timeout" in result.detail
+        assert "boot grace" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_fresh_failed_status_unaffected_inside_boot_grace(self) -> None:
+        fresh = _fresh_payload(status="failed", last_error="RuntimeError: boom")
+        result = await self._run_check(blob=fresh.encode(), started=datetime.now(UTC))
+        assert result.status == "degraded"
+        assert result.detail is not None
+        assert "status=failed" in result.detail
+        assert "boot grace" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_fresh_ok_unaffected_inside_boot_grace(self) -> None:
+        result = await self._run_check(blob=_fresh_payload().encode(), started=datetime.now(UTC))
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "scanned=3" in result.detail
+        assert "boot grace" not in result.detail
 
 
 def _srr_payload(**overrides: Any) -> str:
@@ -1240,3 +1336,197 @@ class TestSweepStatsWarmupGrace:
         assert result.status == "ok"
         assert result.detail is not None
         assert "warm-up grace" in result.detail
+
+
+class TestReadinessCoalescing:
+    """FAR-3483: /healthz/ready coalesces concurrent evaluations."""
+
+    @staticmethod
+    def _readiness(status: str = "ok") -> ReadinessResponse:
+        return ReadinessResponse(status=status, version="test", uptime_seconds=1.0, checks={})
+
+    @staticmethod
+    def _inflight_for_current_loop() -> asyncio.Task[ReadinessResponse] | None:
+        return health_mod._readiness_inflight.get(asyncio.get_running_loop())
+
+    @pytest.mark.asyncio
+    async def test_concurrent_callers_share_one_evaluation(self) -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+        expected = self._readiness()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return expected
+
+        with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
+            first = asyncio.create_task(health_mod._coalesced_readiness())
+            await started.wait()
+            second = asyncio.create_task(health_mod._coalesced_readiness())
+            await asyncio.sleep(0)
+            release.set()
+            first_result, second_result = await asyncio.gather(first, second)
+            await asyncio.sleep(0)
+
+        assert calls == 1
+        assert first_result is expected
+        assert second_result is expected
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_sequential_call_after_completion_runs_a_fresh_evaluation(self) -> None:
+        calls = 0
+        results = [self._readiness(), self._readiness()]
+
+        async def fake_evaluate() -> ReadinessResponse:
+            nonlocal calls
+            calls += 1
+            return results[calls - 1]
+
+        with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
+            first = await health_mod._coalesced_readiness()
+            second = await health_mod._coalesced_readiness()
+            await asyncio.sleep(0)
+
+        assert calls == 2
+        assert first is results[0]
+        assert second is results[1]
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_cancelling_one_waiter_does_not_cancel_the_shared_evaluation(self) -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+        expected = self._readiness()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return expected
+
+        with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
+            first = asyncio.create_task(health_mod._coalesced_readiness())
+            await started.wait()
+            second = asyncio.create_task(health_mod._coalesced_readiness())
+            await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            release.set()
+            result = await second
+            await asyncio.sleep(0)
+
+        assert calls == 1
+        assert result is expected
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_exception_clears_inflight_state_so_next_call_retries(self) -> None:
+        calls = 0
+        expected = self._readiness()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("evaluation failed")
+            return expected
+
+        with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
+            with pytest.raises(RuntimeError, match="evaluation failed"):
+                await health_mod._coalesced_readiness()
+            await asyncio.sleep(0)
+            assert self._inflight_for_current_loop() is None
+            result = await health_mod._coalesced_readiness()
+            await asyncio.sleep(0)
+
+        assert calls == 2
+        assert result is expected
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_stale_done_callback_does_not_clear_a_newer_inflight_task(self) -> None:
+        loop = asyncio.get_running_loop()
+        expected = self._readiness()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            return expected
+
+        stale = asyncio.create_task(fake_evaluate())
+        current = asyncio.create_task(fake_evaluate())
+        health_mod._readiness_inflight[loop] = current
+        try:
+            health_mod._clear_readiness_inflight(loop, stale)
+            assert health_mod._readiness_inflight.get(loop) is current
+        finally:
+            health_mod._readiness_inflight.pop(loop, None)
+            await asyncio.gather(stale, current)
+
+    @pytest.mark.asyncio
+    async def test_budget_timeout_clears_inflight_state(self) -> None:
+        never = asyncio.Event()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            await never.wait()
+            return self._readiness()
+
+        with (
+            patch.object(health_mod, "evaluate_readiness", fake_evaluate),
+            patch.object(health_mod, "_READINESS_EVALUATION_BUDGET_SECONDS", 0.05),
+        ):
+            with pytest.raises(TimeoutError):
+                await health_mod._coalesced_readiness()
+            await asyncio.sleep(0)
+
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_route_maps_budget_timeout_to_504(self) -> None:
+        never = asyncio.Event()
+
+        async def fake_evaluate() -> ReadinessResponse:
+            await never.wait()
+            return self._readiness()
+
+        with (
+            patch.object(health_mod, "evaluate_readiness", fake_evaluate),
+            patch.object(health_mod, "_READINESS_EVALUATION_BUDGET_SECONDS", 0.05),
+        ):
+            with pytest.raises(ProblemException) as excinfo:
+                await health_mod.readiness(Response())
+            await asyncio.sleep(0)
+
+        assert excinfo.value.status_code == 504
+        assert excinfo.value.problem.type == ProblemDetail.from_type(ProblemType.GATEWAY_TIMEOUT, "detail").type
+        assert self._inflight_for_current_loop() is None
+
+    @pytest.mark.asyncio
+    async def test_route_maps_unavailable_to_503(self) -> None:
+        calls = 0
+        unavailable = self._readiness(status="unavailable")
+
+        async def fake_evaluate() -> ReadinessResponse:
+            nonlocal calls
+            calls += 1
+            return unavailable
+
+        with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
+            first_response = Response()
+            first_result = await health_mod.readiness(first_response)
+            await asyncio.sleep(0)
+            second_response = Response()
+            second_result = await health_mod.readiness(second_response)
+            await asyncio.sleep(0)
+
+        assert calls == 2
+        assert first_response.status_code == 503
+        assert second_response.status_code == 503
+        assert first_result.status == "unavailable"
+        assert second_result.status == "unavailable"

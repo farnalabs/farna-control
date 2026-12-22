@@ -7,16 +7,19 @@ from collections.abc import AsyncGenerator
 from typing import cast
 
 import pytest
-from sqlalchemy import Table, select
+from sqlalchemy import Table, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 import farna.binding_snapshot.mint as binding_mint
 from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
 from farna.binding_snapshot import (
+    BindingSnapshotIncompleteError,
     BindingSnapshotMintRefusedError,
     ensure_run_binding_snapshot,
     ensure_run_binding_snapshot_in_session,
+    load_run_binding_snapshot_in_session,
+    load_run_binding_snapshots_in_session,
     mint_run_binding_snapshot_in_session,
     validate_complete_slot_set,
 )
@@ -133,6 +136,9 @@ async def _seed(session: AsyncSession, *, environment_profile_id: uuid.UUID | No
                 "model_backend_id": str(_BACKEND),
                 "_model_origin": "node_model_class",
                 "_resolved_model": "planner-model",
+                "_model_requested_class": "builder",
+                "_model_served_identity": "planner-model",
+                "_model_served_origin": "gateway_served_class",
             }
         ],
         "edges": [],
@@ -199,11 +205,16 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
     model_row = next(row for row in rows if row.slot == "model_endpoint")
     assert model_row.model_requested_classes == ["builder"]
     assert model_row.model_requested_identities == ["planner-model"]
-    assert not model_row.model_served_identities
-    assert model_row.model_identity_origins == ["node_model_class"]
+    assert model_row.model_served_identities == ["planner-model"]
+    assert model_row.model_identity_origins == [
+        "gateway_served_class",
+        "graph_resolved_model",
+        "model_backend_pin",
+        "node_model_class",
+    ]
     assert model_row.model_identity_provenance["model_requested_classes"]["provenance_class"] == "derived"
-    assert model_row.model_identity_provenance["model_served_identities"]["provenance_class"] == "unavailable"
-    assert model_row.model_identity_provenance["model_served_identities"]["reason"]
+    assert model_row.model_identity_provenance["model_served_identities"]["provenance_class"] == "derived"
+    assert model_row.model_identity_provenance["model_served_identities"]["method"] == "run_snapshot.node_model_served_identity_resolution"
     assert model_row.resolved_capabilities == ["completion.invoke", "completion.stream", "health.probe"]
     assert {delta["capability"] for delta in model_row.capability_deltas} == {
         "completion.structured",
@@ -358,7 +369,7 @@ async def test_mint_freezes_run_variant_model_backend_override(session: AsyncSes
     assert set(model_row.model_requested_identities) == {"planner-model", "override-model"}
 
 
-async def test_mint_freezes_model_judge_eval_backend(session: AsyncSession) -> None:
+async def test_mint_freezes_model_judge_check_backend(session: AsyncSession) -> None:
     await _seed(session)
     judge_id = await _seed_extra_backend(session, model_id="judge-model", provider="openai")
     session.add(
@@ -444,6 +455,9 @@ async def test_mint_freezes_runner_binding_definitions_and_backend_facts(session
                 "model_backend_id": str(_BACKEND),
                 "_model_origin": "node_model_class",
                 "_resolved_model": "planner-model",
+                "_model_requested_class": "builder",
+                "_model_served_identity": "planner-model",
+                "_model_served_origin": "gateway_served_class",
             }
         ],
         "edges": [],
@@ -651,3 +665,97 @@ async def test_ensure_run_binding_snapshot_uses_background_transaction(
     async with maker() as verify_session:
         rows = await _snapshot_rows(verify_session, legacy_run.id)
     assert len(rows) == len(BINDING_SNAPSHOT_SLOT_VALUES)
+
+
+async def test_historical_loader_reads_only_the_minted_snapshot_rows(session: AsyncSession) -> None:
+    """SNAP-02: the historical loader returns the minted rows, never a live lookup or a mint."""
+    await _seed(session)
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+
+    snapshots = await load_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=run.id)
+
+    assert snapshots is not None
+    assert {snapshot.slot for snapshot in snapshots} == set(BINDING_SNAPSHOT_SLOT_VALUES)
+    assert await load_run_binding_snapshot_in_session(session, org_id=uuid.uuid4(), run_id=run.id) is None
+
+    await session.execute(delete(RunBindingSnapshot).where(RunBindingSnapshot.run_id == run.id))
+    await session.flush()
+
+    assert await load_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=run.id) is None
+
+
+async def test_historical_batch_loader_groups_runs_and_skips_legacy(session: AsyncSession) -> None:
+    await _seed(session)
+    minted_run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=2,
+        input_hash="f" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.flush()
+
+    assert not await load_run_binding_snapshots_in_session(session, org_id=_ORG, run_ids=[])
+
+    snapshots_by_run = await load_run_binding_snapshots_in_session(
+        session,
+        org_id=_ORG,
+        run_ids=[minted_run.id, legacy_run.id],
+    )
+
+    assert set(snapshots_by_run) == {minted_run.id, legacy_run.id}
+    minted_snapshots = snapshots_by_run[minted_run.id]
+    assert minted_snapshots is not None
+    assert {snapshot.slot for snapshot in minted_snapshots} == set(BINDING_SNAPSHOT_SLOT_VALUES)
+    assert snapshots_by_run[legacy_run.id] is None
+
+    foreign_org = await load_run_binding_snapshots_in_session(
+        session,
+        org_id=uuid.uuid4(),
+        run_ids=[minted_run.id, legacy_run.id],
+    )
+    assert foreign_org == {minted_run.id: None, legacy_run.id: None}
+
+
+async def test_historical_batch_loader_fails_closed_on_an_incomplete_snapshot(session: AsyncSession) -> None:
+    await _seed(session)
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    await session.execute(
+        delete(RunBindingSnapshot).where(
+            RunBindingSnapshot.run_id == run.id,
+            RunBindingSnapshot.slot == "agent_runtime",
+        )
+    )
+    await session.flush()
+
+    with pytest.raises(BindingSnapshotIncompleteError):
+        await load_run_binding_snapshots_in_session(session, org_id=_ORG, run_ids=[run.id])

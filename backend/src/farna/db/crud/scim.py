@@ -30,6 +30,26 @@ membership is revived in place through :func:`scim_revive_user` (the partial
 unique index includes deactivated rows, so a second insert would collide). The
 helpers here expose lookup by externalId, bulk read for response projection,
 update, revival and create persistence.
+
+FAR-3228 (lifecycle truth and pagination)
+-----------------------------------------
+A SCIM User resource exists for an organisation only while its ``OrgMembership``
+is live (``deactivated_at IS NULL``). A tombstoned membership (from DELETE or
+``active=false``) is not a SCIM resource:
+
+* the external lookup :func:`scim_get_user` (``include_deactivated=False``, the
+  default) treats a tombstoned membership as absent, so GET answers 404
+  ``noTarget``;
+* :func:`scim_list_users` excludes tombstoned memberships, service principals
+  (``accounts.kind != 'human'``) and break-glass accounts in the SAME SQL
+  predicate used by the count and the page query - before ORDER/OFFSET/LIMIT -
+  so ``totalResults`` is exact and a page is never underfilled by post-paging
+  filtering, and any ``filter`` applies to that same live set only;
+* internal mutation lookups (PUT/PATCH/DELETE, :func:`scim_deactivate_user`,
+  :func:`scim_delete_user_by_id`) pass ``include_deactivated=True`` so the
+  tombstoned membership is still found and ``PUT``/``PATCH active=true`` can
+  revive it via :func:`reactivate_membership`; this never writes the
+  operator-only ``accounts.active`` ban and never addresses a break-glass row.
 """
 
 import logging
@@ -53,7 +73,7 @@ from farna.db.crud.team_membership import (
     get_membership_by_team_and_account,
     remove_team_member,
 )
-from farna.db.models.account import Account
+from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
@@ -167,12 +187,18 @@ def _membership_last_modified(membership: Any) -> datetime | None:
 
 
 def _stamp_membership_profile(account: Any, membership: OrgMembership) -> None:
-    """Copy the membership's SCIM columns onto *account* as transient attributes."""
+    """Copy the membership's SCIM columns onto *account* as transient attributes.
+
+    ``scim_membership_deactivated`` records whether the membership was already
+    tombstoned at load time, so the DELETE route can answer an already-deprovisioned
+    user idempotently without a second lookup.
+    """
     for column, _field in _ATTRIBUTE_COLUMNS:
         _set_transient(account, column, getattr(membership, column, None))
     _set_transient(account, "scim_external_id", membership.scim_external_id)
     _set_transient(account, "scim_created_at", membership.created_at)
     _set_transient(account, "scim_updated_at", _membership_last_modified(membership))
+    _set_transient(account, "scim_membership_deactivated", membership.deactivated_at is not None)
 
 
 def scim_stamp_user_timestamps(account: Any, membership: Any) -> None:
@@ -480,12 +506,29 @@ async def scim_set_user_external_id(
     await session.flush()
 
 
-async def scim_get_user(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> Account | None:
+async def scim_get_user(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    include_deactivated: bool = False,
+) -> Account | None:
+    """Resolve a SCIM User in *org_id*; default is the LIVE-resource lookup.
+
+    FAR-3228: a tombstoned membership (``deactivated_at`` set) is not a SCIM
+    resource, so the default lookup returns ``None`` for it (external GET then
+    answers 404 ``noTarget``). Internal mutation paths (PUT/PATCH/DELETE and the
+    deactivate/delete CRUD helpers) pass ``include_deactivated=True`` so they can
+    still find the membership to revive it or treat a repeat DELETE as an
+    idempotent no-op.
+    """
     account = await get_account_by_id(session, user_id)
     if account is None:
         return None
     membership = await get_membership_by_account_and_org(session, user_id, org_id)
     if membership is None:
+        return None
+    if not include_deactivated and membership.deactivated_at is not None:
         return None
     # Carry the membership-scoped SCIM attributes (externalId, displayName,
     # name parts, emails, enterprise extension, timestamps) on the returned
@@ -641,7 +684,7 @@ async def scim_deactivate_user(
     break-glass targets. Atomic single statement; raises M2010/M2020/M2040 via
     custom ERRCODE that the route maps to SCIM status codes.
     """
-    account = await scim_get_user(session, org_id, user_id)
+    account = await scim_get_user(session, org_id, user_id, include_deactivated=True)
     if account is None:
         return None
     _refuse_if_break_glass(account, "deactivate")
@@ -666,7 +709,7 @@ async def scim_delete_user_by_id(
     delete-then-recreate is reversible (see scim_create_user). Returns False
     when the user does not exist in the org.
     """
-    account = await scim_get_user(session, org_id, user_id)
+    account = await scim_get_user(session, org_id, user_id, include_deactivated=True)
     if account is None:
         return False
     _refuse_if_break_glass(account, "delete")
@@ -685,15 +728,23 @@ async def scim_list_users(
     start_index: int = 1,
     count: int = 20,
 ) -> tuple[list[Account], int]:
-    """List the org's SCIM users, optionally narrowed by a parsed filter.
+    """List the org's live SCIM users, optionally narrowed by a parsed filter.
 
     ``filter_expression`` is a SQLAlchemy predicate produced by the RFC 7644
     filter parser (``farna.api.scim.filter``) against the fixed attribute
-    allowlist — never a raw string or interpolated SQL. It is applied to BOTH
-    the count and the page so ``totalResults`` and the page agree. ``None``
+    allowlist — never a raw string or interpolated SQL. FAR-3228: tombstoned
+    memberships, service principals and break-glass accounts are excluded in the
+    SAME predicate for the count and the page, BEFORE OFFSET/LIMIT, so
+    ``totalResults`` is exact, the page is never underfilled by post-paging
+    filtering, and the filter applies only to the live resource set. ``None``
     means no filter.
     """
-    conditions = [OrgMembership.organisation_id == org_id]
+    conditions = [
+        OrgMembership.organisation_id == org_id,
+        OrgMembership.deactivated_at.is_(None),
+        Account.kind == KIND_HUMAN,
+        Account.is_break_glass.is_(False),
+    ]
     if filter_expression is not None:
         conditions.append(filter_expression)
 
@@ -701,7 +752,7 @@ async def scim_list_users(
         count_q = select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions)
         total = (await session.execute(count_q)).scalar() or 0
 
-        query = select(Account, OrgMembership).join(OrgMembership, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at).offset(max(0, start_index - 1)).limit(count)
+        query = select(Account, OrgMembership).join(OrgMembership, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at, Account.id).offset(max(0, start_index - 1)).limit(count)
         rows = (await session.execute(query)).all()
         items = []
         for account, membership in rows:
@@ -813,7 +864,7 @@ async def scim_list_groups(
         count_q = select(func.count()).select_from(Team).where(*conditions)
         total = (await session.execute(count_q)).scalar() or 0
 
-        query = select(Team).where(*conditions).order_by(Team.created_at).offset(max(0, start_index - 1)).limit(count)
+        query = select(Team).where(*conditions).order_by(Team.created_at, Team.id).offset(max(0, start_index - 1)).limit(count)
         result = await session.execute(query)
         items = list(result.scalars().all())
     except ProgrammingError:

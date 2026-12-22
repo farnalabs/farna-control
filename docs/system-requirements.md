@@ -269,6 +269,10 @@ grows with run history.
 | Disk | 20 GB SSD | 50 GB SSD | Database grows with run history |
 | Network | 100 Mbps | 1 Gbps | Webhook delivery, connector calls |
 
+For measured read throughput per backend replica and the recommended minimum
+replica count (two), see
+[Capacity with one replica down](./operations/capacity.md).
+
 ---
 
 ## Supported Databases

@@ -27,14 +27,18 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from farna.api.dependencies import _get_session_factory
+from farna.api.main import app
 from farna.api.routes import audit as audit_route
-from farna.auth.jwt import TenantPrincipal
+from farna.auth.jwt import TenantPrincipal, create_access_token
 from farna.core.evidence_pack import configured_public_key_pem
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditEvent
+from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -61,6 +65,7 @@ async def _seed(db_engine: AsyncEngine) -> dict[str, uuid.UUID]:
         session.add(Organisation(id=org_id, name="Evidence Run Record Org", slug=f"evrec-{org_id.hex[:8]}"))
         session.add(Account(id=account_id, email=f"evrec-{account_id.hex[:8]}@example.com", display_name="Evidence Run User"))
         await session.flush()
+        session.add(OrgMembership(organisation_id=org_id, account_id=account_id, role="admin"))
         session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Evidence Run Pipeline", account_id=account_id))
         await session.flush()
         session.add(
@@ -173,6 +178,7 @@ async def test_real_run_record_verifies_offline_and_tampering_fails(
     db_url: str,
     db_engine: AsyncEngine,
     app_engine: AsyncEngine,
+    integration_client: AsyncClient,
     tmp_path: Path,
 ) -> None:
     seeded = await _seed(db_engine)
@@ -206,6 +212,43 @@ async def test_real_run_record_verifies_offline_and_tampering_fails(
     assert record["run_number"] == 3
     assert record["run_classification"]["value"] == "delivered"
     assert record["run_classification"]["delivered_pr_urls"] == [_DELIVERED_PR]
+
+    # FAR-3410 / PROV-04: the exported record preserves every provenance class
+    # and its qualifier.
+    provenance = {entry["field"]: entry for entry in record["field_provenance"]}
+    assert provenance["status"]["provenance_class"] == "observed"
+    assert provenance["status"]["value"] == "complete"
+    assert provenance["run_classification.value"]["provenance_class"] == "derived"
+    assert provenance["run_classification.value"]["method"] == "pipeline_engine.classify_run"
+    assert provenance["run_classification.delivered_pr_urls"]["provenance_class"] == "reported"
+    assert provenance["run_classification.delivered_pr_urls"]["author"] == "agent"
+    assert provenance["run_classification.delivered_pr_urls"]["value"] == [_DELIVERED_PR]
+    assert provenance["total_cost_usd"]["provenance_class"] == "unavailable"
+    assert provenance["total_cost_usd"]["reason"] == "Total cost has not been reported for this run."
+
+    # Contract round-trip: the API run detail carries the SAME table as the
+    # signed evidence record.
+    token = create_access_token(
+        subject=f"user-{seeded['account_id'].hex[:8]}",
+        secret_key=_VALID_32,
+        organisation_id=str(seeded["org_id"]),
+        account_id=str(seeded["account_id"]),
+        org_role="admin",
+        client_kind="browser",
+    )
+    app.dependency_overrides[_get_session_factory] = lambda: async_sessionmaker(app_engine, expire_on_commit=False)
+    try:
+        detail_response = await integration_client.get(
+            f"/api/v1/runs/{seeded['run_id']}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    finally:
+        app.dependency_overrides.pop(_get_session_factory, None)
+    assert detail_response.status_code == 200, detail_response.text
+    detail = detail_response.json()
+    assert detail["field_provenance"] == record["field_provenance"]
+    assert detail["status"] == record["status"]
+    assert detail["run_classification"] == record["run_classification"]
 
     # 2. Verify it offline: pack + published key only, no Farna service running.
     pack_path = tmp_path / "pack.json"

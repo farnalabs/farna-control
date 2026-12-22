@@ -1,18 +1,20 @@
 """Pinned version manifest for the reference stack and its generated tables.
 
 The manifest (``manifest.yaml`` in this package) is the single source of truth
-for the supported-stack tuples, the component inventory and digests, the
-bundled Farna Router digest, the CI cell matrix base cell and the capability
+for the named reference-stack bindings (one default adapter per closed port),
+the supported-stack tuples and proof cells, the component inventory and digests,
+the bundled Farna Router digest, the CI cell matrix base cell and the capability
 declarations. The committed
 tables in ``docs/version-manifest.md`` are generated from it by
 ``scripts/generate_version_manifest_tables.py`` and drift-checked.
 
 Validation is honest by construction: a tuple is only rendered in the
 supported-stack table when it records exact versions for every tuple tool, a
-support window, the repository probe and declined outcomes, and a passing proof
-cell. A tuple that lacks any of those stays out of the supported table and must
-state why it is not supported. A capability delta must carry every field that
-gives it meaning, and a component digest must be a well-formed sha256 digest.
+support window, the repository probe and declined outcomes, and a referenced
+proof cell whose status is ``passed``. A tuple that lacks any of those stays out
+of the supported table and must state why it is not supported. A capability
+delta must carry every field that gives it meaning, and a component digest must
+be a well-formed sha256 digest.
 """
 
 from __future__ import annotations
@@ -23,6 +25,8 @@ from typing import Any, Final, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from farna.port_contracts import registered_ports
 
 SCHEMA_VERSION: Final[int] = 1
 MANIFEST_FILE: Final[str] = "manifest.yaml"
@@ -129,6 +133,40 @@ class CapabilityDelta(BaseModel):
     effect: str | None = None
 
 
+class ReferenceStackBinding(BaseModel):
+    """One default binding of the Beta reference stack for a closed port."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    port: str
+    adapter: str
+
+
+class ReferenceStack(BaseModel):
+    """The named default set of bindings for every closed port."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    name: str
+    version: str
+    stack_tuple: str
+    bindings: tuple[ReferenceStackBinding, ...]
+
+
+class ProofCell(BaseModel):
+    """A named end-to-end proof cell and the honest status of its proof."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    kind: Literal["base_end_to_end"]
+    stack: str
+    status: Literal["passed", "not_run", "failed"]
+    evidence: str | None = None
+    note: str | None = None
+
+
 class CiBaseCell(BaseModel):
     """The single base end-to-end cell named in the version manifest."""
 
@@ -155,6 +193,8 @@ class VersionManifest(BaseModel):
 
     schema_version: int
     supported_stacks: tuple[StackTuple, ...]
+    reference_stack: ReferenceStack
+    proof_cells: tuple[ProofCell, ...] = ()
     components: tuple[Component, ...]
     farna_router: FarnaRouterComponent
     ci_matrix: CiMatrixDeclaration
@@ -168,11 +208,40 @@ def _require_text(value: str | None, message: str) -> None:
 
 
 def _validate_version_value(label: str, key: str, value: str) -> None:
-    if not _EXACT_VERSION_RE.fullmatch(value.strip()):
+    if value != value.strip() or not _EXACT_VERSION_RE.fullmatch(value):
         raise VersionManifestError(f"{label} {key} version {value!r} is not an exact numeric version")
 
 
-def _validate_stack_tuple(stack: StackTuple) -> None:
+def _validate_supported_stack_tuple(stack: StackTuple, proof_cells: dict[str, ProofCell]) -> None:
+    for key in TUPLE_VERSION_KEYS:
+        if stack.versions.get(key) is None:
+            raise VersionManifestError(f"supported stack {stack.id!r} must record an exact {key} version")
+    prefix = f"supported stack {stack.id!r}"
+    _require_text(stack.support_window, f"{prefix} must record a support window")
+    _require_text(stack.repository_probe, f"{prefix} must record the repository probe outcome")
+    _require_text(stack.declined_outcome, f"{prefix} must record the declined outcome")
+    _require_text(stack.proof_cell, f"{prefix} must record a passing proof cell")
+    proof_cell_id = stack.proof_cell or ""
+    proof = proof_cells.get(proof_cell_id)
+    if proof is None:
+        raise VersionManifestError(f"{prefix} proof cell {proof_cell_id!r} is not a declared passing proof cell")
+    if proof.stack != stack.id:
+        raise VersionManifestError(f"{prefix} proof cell {proof.id!r} belongs to stack {proof.stack!r}")
+    if proof.status != "passed":
+        raise VersionManifestError(f"{prefix} proof cell {proof.id!r} has status {proof.status!r}, not a passing proof cell")
+
+
+def _validate_declared_stack_proof(stack: StackTuple, proof_cells: dict[str, ProofCell]) -> None:
+    if stack.proof_cell is not None:
+        proof = proof_cells.get(stack.proof_cell)
+        if proof is None:
+            raise VersionManifestError(f"stack {stack.id!r} references unknown proof cell {stack.proof_cell!r}")
+        if proof.stack != stack.id:
+            raise VersionManifestError(f"stack {stack.id!r} proof cell {proof.id!r} belongs to stack {proof.stack!r}")
+    _require_text(stack.pending_reason, f"stack {stack.id!r} with status {stack.status!r} must state why it is not supported")
+
+
+def _validate_stack_tuple(stack: StackTuple, proof_cells: dict[str, ProofCell]) -> None:
     unknown = sorted(set(stack.versions) - set(TUPLE_VERSION_KEYS))
     if unknown:
         raise VersionManifestError(f"stack {stack.id!r} declares unknown version key(s): {', '.join(unknown)}")
@@ -180,15 +249,47 @@ def _validate_stack_tuple(stack: StackTuple) -> None:
         if raw is not None:
             _validate_version_value(f"stack {stack.id!r}", key, raw)
     if stack.status == "supported":
-        for key in TUPLE_VERSION_KEYS:
-            if stack.versions.get(key) is None:
-                raise VersionManifestError(f"supported stack {stack.id!r} must record an exact {key} version")
-        _require_text(stack.support_window, f"supported stack {stack.id!r} must record a support window")
-        _require_text(stack.repository_probe, f"supported stack {stack.id!r} must record the repository probe outcome")
-        _require_text(stack.declined_outcome, f"supported stack {stack.id!r} must record the declined outcome")
-        _require_text(stack.proof_cell, f"supported stack {stack.id!r} must record a passing proof cell")
+        _validate_supported_stack_tuple(stack, proof_cells)
         return
-    _require_text(stack.pending_reason, f"stack {stack.id!r} with status {stack.status!r} must state why it is not supported")
+    _validate_declared_stack_proof(stack, proof_cells)
+
+
+def _validate_reference_stack(reference: ReferenceStack, stack_ids: set[str]) -> None:
+    _require_text(reference.id, "reference stack must record an id")
+    _require_text(reference.name, "reference stack must record a name")
+    _require_text(reference.version, "reference stack must record a version")
+    _validate_version_value("reference stack", "tuple", reference.version)
+    _require_text(reference.stack_tuple, "reference stack must record a stack tuple id")
+    if reference.stack_tuple not in stack_ids:
+        raise VersionManifestError(f"reference stack stack tuple {reference.stack_tuple!r} is not a declared stack tuple id")
+    if not reference.bindings:
+        raise VersionManifestError("reference stack must bind every closed port")
+    known_ports = [port.value for port in registered_ports()]
+    seen: set[str] = set()
+    for binding in reference.bindings:
+        _require_text(binding.port, "reference stack binding must record a port")
+        _require_text(binding.adapter, f"reference stack binding for port {binding.port!r} must record an adapter")
+        if binding.port not in known_ports:
+            raise VersionManifestError(f"reference stack binding port {binding.port!r} is not a closed port")
+        if binding.port in seen:
+            raise VersionManifestError(f"reference stack binds port {binding.port!r} more than once")
+        seen.add(binding.port)
+    missing = [port for port in known_ports if port not in seen]
+    if missing:
+        raise VersionManifestError(f"reference stack is missing binding(s) for closed port(s): {', '.join(missing)}")
+
+
+def _validate_proof_cell(cell: ProofCell, stack_ids: set[str], index: int) -> None:
+    _require_text(cell.id, f"proof cell #{index + 1} must record an id")
+    _require_text(cell.stack, f"proof cell {cell.id!r} must record a stack tuple id")
+    if cell.stack not in stack_ids:
+        raise VersionManifestError(f"proof cell {cell.id!r} stack {cell.stack!r} is not a declared stack tuple id")
+    if cell.status == "passed":
+        _require_text(cell.evidence, f"passed proof cell {cell.id!r} must record evidence")
+        return
+    _require_text(cell.note, f"proof cell {cell.id!r} with status {cell.status!r} must state why no passing proof is recorded")
+    if cell.evidence is not None:
+        raise VersionManifestError(f"proof cell {cell.id!r} is not passed and must not record evidence")
 
 
 def _validate_digest(label: str, digest: str | None) -> None:
@@ -269,7 +370,15 @@ def _validate_manifest(manifest: VersionManifest) -> None:
     for stack in manifest.supported_stacks:
         _require_text(stack.id, "stack id must not be blank")
         _require_text(stack.name, f"stack {stack.id!r} must record a name")
-        _validate_stack_tuple(stack)
+    proof_cells: dict[str, ProofCell] = {}
+    for index, cell in enumerate(manifest.proof_cells):
+        _validate_proof_cell(cell, set(stack_ids), index)
+        if cell.id in proof_cells:
+            raise VersionManifestError(f"proof cell ids must be unique; {cell.id!r} is repeated")
+        proof_cells[cell.id] = cell
+    for stack in manifest.supported_stacks:
+        _validate_stack_tuple(stack, proof_cells)
+    _validate_reference_stack(manifest.reference_stack, set(stack_ids))
     _validate_ci_matrix(manifest.ci_matrix, set(stack_ids))
 
     component_ids = [component.id for component in manifest.components]

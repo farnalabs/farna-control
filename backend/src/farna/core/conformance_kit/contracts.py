@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -110,10 +110,9 @@ class GovernanceEnvelope:
         }
 
 
-def contract_reference_envelope(port: Port) -> GovernanceEnvelope:
-    """Build the canonical governance envelope for a registered port contract."""
-    contract = port_contract(port)
-    names = sorted(contract.governance_events)
+def build_governance_envelope(port: Port, event_names: Iterable[str]) -> GovernanceEnvelope:
+    """Build the canonical governance envelope for *port* from governance event names."""
+    names = tuple(sorted(event_names))
     identifiers = tuple(f"{port.value}:event:{index:02d}" for index in range(len(names)))
     events = tuple(
         GovernanceEnvelopeEvent(
@@ -134,6 +133,11 @@ def contract_reference_envelope(port: Port) -> GovernanceEnvelope:
         causal_order=identifiers,
         redaction_markers=GOVERNANCE_REDACTION_MARKERS,
     )
+
+
+def contract_reference_envelope(port: Port) -> GovernanceEnvelope:
+    """Build the canonical governance envelope for a registered port contract."""
+    return build_governance_envelope(port, port_contract(port).governance_events)
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,6 +324,7 @@ __all__ = [
     "ProvenanceClass",
     "WireFixture",
     "WireReplayResult",
+    "build_governance_envelope",
     "contract_reference_adapter",
     "contract_reference_envelope",
 ]
