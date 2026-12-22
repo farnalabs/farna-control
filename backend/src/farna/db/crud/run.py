@@ -4384,11 +4384,13 @@ async def update_run_status(
     _reject_unknown_options(options, _RUN_STATUS_UPDATE_OPTION_DEFAULTS, "update_run_status")
     resolved_options: dict[str, Any] = {name: options.get(name, default) for name, default in _RUN_STATUS_UPDATE_OPTION_DEFAULTS.items()}
     update = _RunStatusUpdate(**resolved_options)
-    # FAR-3057 write boundary: every failure code is stored as its canonical
-    # dotted code (a raw exception class name resolves through the shared
-    # fallback and is retained in error_detail). The capacity markers are
-    # scheduling state consumed verbatim by the reconciliation predicates, so
-    # they are stored as-is.
+    # FAR-3057 write boundary: every taxonomy failure code is stored as its
+    # canonical dotted code (a raw exception class name resolves through the
+    # shared fallback and is retained in error_detail). Status-named terminal
+    # markers without a dotted taxonomy entry (budget_exceeded, cost/spend
+    # ceiling reasons, dual_write_failed) pass through unchanged, and the
+    # capacity markers are scheduling state consumed verbatim by the
+    # reconciliation predicates.
     if update.error_code is not None and update.error_code not in CAPACITY_MARKERS:
         update.error_code, update.error_detail = _canonicalize_error_for_write(update.error_code, update.error_detail)
     if status not in RUN_STATUS_WHITELIST:

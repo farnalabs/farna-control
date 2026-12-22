@@ -286,3 +286,10 @@ async def test_resume_stream_handle_errors_uses_binding_resolution_code() -> Non
 def test_matches_benign_signature_falls_back_for_unaliased_raw_exception_class() -> None:
     signatures = [{"error_code": "harness.executor_failed", "error_detail_contains": ""}]
     assert matches_benign_signature(signatures, error_code="SomeMysteryError", error_detail="boom")
+
+
+def test_status_named_markers_without_a_dotted_entry_pass_through() -> None:
+    from farna.core.pipeline_engine.error_codes import canonicalize_error_code_for_write
+
+    for marker in ("budget_exceeded", "run_cost_ceiling_exceeded", "org_spend_ceiling_exceeded", "dual_write_failed"):
+        assert canonicalize_error_code_for_write(marker) == marker

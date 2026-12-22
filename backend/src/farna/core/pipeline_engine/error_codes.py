@@ -521,7 +521,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         error_class="sandbox",
         retryable=True,
         alert_severity="warning",
-        guidance="Sandbox could not be provisioned.",
+        guidance="Sandbox could not be provisioned or a runtime-provider operation failed (workspace/ref/artefact/SDK/stream capability).",
     ),
     _CODE_SANDBOX_NETWORK: ErrorCodeSpec(
         error_class="sandbox",
@@ -1137,6 +1137,14 @@ LEGACY_ALIASES: dict[str, str] = {
     "RuntimeProviderError": _CODE_SANDBOX_SPAWN,
     "LocalWorkspaceProvisioningError": _CODE_SANDBOX_SPAWN,
     "SandboxExecutorUnavailableError": _CODE_SANDBOX_SPAWN,
+    # The remaining RuntimeProviderError subclasses deliberately resolve to
+    # the same registered runtime-provider code via MRO/alias as the base (one
+    # canonical code rather than collapsing to harness.unknown).
+    "WorkspaceGoneError": _CODE_SANDBOX_SPAWN,
+    "StreamingUnsupportedError": _CODE_SANDBOX_SPAWN,
+    "ArtifactTooLargeError": _CODE_SANDBOX_SPAWN,
+    "SdkMissingError": _CODE_SANDBOX_SPAWN,
+    "UnknownRefError": _CODE_SANDBOX_SPAWN,
     "RateLimitedError": _CODE_SANDBOX_RATE_LIMITED,
     "ProvisionTimeoutError": _CODE_SANDBOX_QUEUE_TIMEOUT,
     "BackendUnreachableError": _CODE_SANDBOX_NETWORK,
@@ -1383,11 +1391,12 @@ def map_legacy_code(code: str | None) -> str:
     """Map a (legacy or already-dotted) error code to its canonical dotted code.
 
     Legacy codes are resolved through :data:`LEGACY_ALIASES`; already-dotted
-    registry codes pass through unchanged. Unmapped codes fall back to
-    ``harness.unknown`` (§3.2) so presentation always has a resolvable code —
-    and each FIRST unmapped code per process emits the distinct
-    ``harness.unknown.fallback`` signal carrying the raw name (usually the
-    exception class name analytics canonicalizes away).
+    registry codes pass through unchanged. An unmapped code falls back to
+    ``harness.executor_failed`` when it is shaped like a raw Python exception
+    class name (the same fallback the write boundary uses), or to
+    ``harness.unknown`` otherwise (§3.2) so presentation always has a
+    resolvable code — and each FIRST unmapped code per process emits the
+    distinct ``harness.unknown.fallback`` signal carrying the raw name.
     """
     if not code:
         return _CODE_HARNESS_UNKNOWN
@@ -1397,6 +1406,8 @@ def map_legacy_code(code: str | None) -> str:
     if code in ERROR_CODE_REGISTRY:
         return code
     _emit_unmapped_code_signal(code)
+    if _looks_like_exception_class(code):
+        return _CODE_HARNESS_EXECUTOR_FAILED
     return _CODE_HARNESS_UNKNOWN
 
 
@@ -1480,7 +1491,10 @@ def canonicalize_error_code_for_write(
     Known aliases canonicalize to their dotted registry key; raw exception
     class names never land as the stored code — an unrecognised class-shaped
     value becomes *fallback* (raw class retained by the caller in detail).
-    Ordinary lowercase legacy/unknown code literals pass through untouched.
+    Ordinary lowercase legacy/unknown code literals pass through untouched;
+    this includes status-named terminal markers without a dotted taxonomy
+    entry (``budget_exceeded``, ``run_cost_ceiling_exceeded``,
+    ``org_spend_ceiling_exceeded``, ``dual_write_failed``).
     """
     if code is None:
         return None

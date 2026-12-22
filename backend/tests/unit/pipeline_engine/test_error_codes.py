@@ -321,14 +321,17 @@ def test_known_error_codes_complement_is_the_unknown_fallback_set():
     # The analytics "Unknown error" slice shows every raw code whose
     # map_legacy_code falls back to harness.unknown — precisely the codes NOT
     # in known_error_codes(). Known spellings (dotted, legacy, raw class names)
-    # resolve to a known canonical; unmapped spellings resolve to harness.unknown.
+    # resolve to a known canonical; unmapped lowercase spellings resolve to
+    # harness.unknown and unmapped raw exception class shapes resolve to the
+    # same harness.executor_failed fallback the write boundary uses.
     known = known_error_codes()
     for code in ("task_failure", "executor_stalled", "agent.failed", "RateLimitError", "harness.unknown"):
         assert code in known
         assert map_legacy_code(code) != "harness.unknown" or code == "harness.unknown"
     for code in ("ValueError", "ConnectionRefusedError", "SomeMysteryError"):
         assert code not in known
-        assert map_legacy_code(code) == "harness.unknown"
+        assert map_legacy_code(code) == "harness.executor_failed"
+    assert map_legacy_code("some_mystery_code") == "harness.unknown"
 
 
 def test_known_error_codes_unknown_slice_excludes_harness_unknown_literal():
@@ -892,12 +895,12 @@ def _clean_unmapped_signal():
 
 @pytest.mark.usefixtures("_clean_unmapped_signal")
 def test_unmapped_fallback_signal_carries_the_class_name(caplog):
-    """The harness.unknown fallback choke point emits the distinct, queryable
-    ``harness.unknown.fallback`` event carrying the unmapped code � analytics
+    """The fallback choke point emits the distinct, queryable
+    ``harness.unknown.fallback`` event carrying the unmapped code — analytics
     canonicalizes unknown classes away, so the log event is the only place the
     raw name survives."""
     with caplog.at_level("WARNING"):
-        assert map_legacy_code("SomeUnmappedCapacityError") == "harness.unknown"
+        assert map_legacy_code("SomeUnmappedCapacityError") == "harness.executor_failed"
     records = [r for r in caplog.records if r.getMessage() == "harness.unknown.fallback"]
     assert len(records) == 1
     assert getattr(records[0], "unmapped_code", None) == "SomeUnmappedCapacityError"
@@ -909,11 +912,11 @@ def test_unmapped_fallback_signal_emits_once_per_distinct_code(caplog):
     FIRST occurrence of each distinct unmapped code per process and never
     floods on repeats."""
     with caplog.at_level("WARNING"):
-        assert map_legacy_code("RepeatUnmappedError") == "harness.unknown"
+        assert map_legacy_code("RepeatUnmappedError") == "harness.executor_failed"
         first_events = [r for r in caplog.records if r.getMessage().startswith("harness.unknown.fallback")]
         assert len(first_events) == 1
-        assert map_legacy_code("RepeatUnmappedError") == "harness.unknown"
-        assert map_legacy_code("RepeatUnmappedError") == "harness.unknown"
+        assert map_legacy_code("RepeatUnmappedError") == "harness.executor_failed"
+        assert map_legacy_code("RepeatUnmappedError") == "harness.executor_failed"
         assert len([r for r in caplog.records if r.getMessage().startswith("harness.unknown.fallback")]) == 1
 
 

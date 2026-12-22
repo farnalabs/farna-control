@@ -2111,7 +2111,7 @@ async def test_gate_expiry_terminalizer_is_org_scoped(
 
     status_b, code_b = await _run_state(db_engine, org_b, run_b)
     assert status_b == "cancelled"
-    assert code_b == "hitl_review_expired"
+    assert code_b == "hitl.review_expired"
 
     status_a, code_a = await _run_state(db_engine, org_a, run_a)
     assert status_a == "awaiting_human"
@@ -2302,7 +2302,7 @@ async def test_zero_claim_terminalizer_is_org_scoped(
 
     status_b, code_b = await _run_state(db_engine, org_b, run_b)
     assert status_b == "cancelled"
-    assert code_b == "hitl_review_missing"
+    assert code_b == "hitl.review_missing"
 
     status_a, code_a = await _run_state(db_engine, org_a, run_a)
     assert status_a == "awaiting_human"

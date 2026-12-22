@@ -500,7 +500,7 @@ class TestHumanModeGateCoverage:
 
         status, code = await _run_state(db_engine, org_id, run_id)
         assert status == "awaiting_human"
-        assert code != "hitl_review_expired"
+        assert code != "hitl.review_expired"
 
 
 async def _pipeline_id_for_run(db_engine: AsyncEngine, run_id: uuid.UUID) -> uuid.UUID:

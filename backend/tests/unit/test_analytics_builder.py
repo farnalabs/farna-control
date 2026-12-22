@@ -323,12 +323,12 @@ class TestFAR102Filters:
         # unknown slice.
         stmt, params = build_facts_query(_query(error_code="SomeMysteryError"))
         sql = str(stmt.compile(dialect=postgresql.dialect()))
-        assert set(params["error_codes"]) == {"SomeMysteryError", "harness.unknown"}
+        assert set(params["error_codes"]) == {"SomeMysteryError", "harness.executor_failed", "executor_failed", "executor_setup_failed"}
         assert "IN" in sql.upper()
         assert "NOT IN" not in sql.upper()
 
         _cstmt, cparams = build_concurrency_query(_query(error_code="SomeMysteryError"))
-        assert set(cparams["error_codes"]) == {"SomeMysteryError", "harness.unknown"}
+        assert set(cparams["error_codes"]) == {"SomeMysteryError", "harness.executor_failed", "executor_failed", "executor_setup_failed"}
 
     def test_error_code_dimension_selects_raw_key(self) -> None:
         stmt, _ = build_facts_query(_query(dimension=AnalyticsDimension.ERROR_CODE))
