@@ -1456,6 +1456,8 @@ async def _resolve_sandbox_envs_with_script_setup(
             key,
             session_factory=session_factory,
             org_id=org_id,
+            run_id=run_id,
+            node_id=node_def.get("node_id", ""),
         ),
     )
     node_scope = node_def.get("capability_scope") or {}

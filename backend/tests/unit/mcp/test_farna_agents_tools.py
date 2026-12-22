@@ -59,6 +59,7 @@ def mcp_env(engine: AsyncEngine) -> Any:
         patch("farna.api.mcp_server._session", new=fake_session),
         patch("farna.api.mcp_server._ctx_org_id_val", return_value=ORG_ID),
         patch("farna.api.mcp_server._ctx_user_id_val", return_value=ACCOUNT_ID),
+        patch("farna.api.mcp_server._ctx_role_val", return_value="admin"),
         patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True)),
         patch("farna.api.mcp_server._check_agent_tool_scope", new=lambda *_a, **_k: None),
     ]

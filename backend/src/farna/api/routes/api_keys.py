@@ -36,7 +36,7 @@ from farna.auth.api_key import (
 )
 from farna.auth.dependencies import get_current_tenant_user, resolve_role_from_membership
 from farna.auth.jwt import TenantPrincipal
-from farna.auth.permissions import PERMISSIONS, is_delegable
+from farna.auth.permissions import PERMISSIONS, SECRET_USE_PERMISSION, is_delegable
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY, org_role_level
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
@@ -258,7 +258,13 @@ async def _enforce_grants_mint_cap(
     requested_grants: list[str],
 ) -> None:
     """REST wrapper over :func:`enforce_grants_mint_cap_for` (principal -> ids)."""
-    await enforce_grants_mint_cap_for(session, principal.account_id, principal.organisation_id, requested_grants)
+    await enforce_grants_mint_cap_for(
+        session,
+        principal.account_id,
+        principal.organisation_id,
+        requested_grants,
+        caller_grants=principal.key_grants,
+    )
 
 
 async def enforce_grants_mint_cap_for(
@@ -266,6 +272,8 @@ async def enforce_grants_mint_cap_for(
     account_id: uuid.UUID,
     org_id: uuid.UUID,
     requested_grants: list[str],
+    *,
+    caller_grants: frozenset[str] | None = None,
 ) -> None:
     """FAR-1477 mint cap: requested grants must be a subset of the caller's LIVE capability.
 
@@ -294,6 +302,17 @@ async def enforce_grants_mint_cap_for(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=_MSG_ACTIVE_MEMBERSHIP_REQUIRED,
         )
+    if caller_grants is not None:
+        beyond_caller = sorted(g for g in requested_grants if g not in caller_grants)
+        if beyond_caller:
+            logger.warning(
+                "permission.api_key_grant_beyond_caller",
+                extra={"grants": beyond_caller},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Cannot grant {', '.join(beyond_caller)}: the minting key does not hold those permissions",
+            )
     live_level = org_role_level(live_role)
     above = sorted(g for g in requested_grants if org_role_level(PERMISSIONS[g]) > live_level)
     if above:
@@ -602,6 +621,7 @@ async def create_api_key_endpoint(
             "key_scope": key.scope if isinstance(key.scope, str) else requested_scope,
             "lookup_prefix": f"mk_{key.lookup_prefix}****",
             **({"grants": sorted(req.grants)} if req.grants is not None else {}),
+            **({"secret_use_granted": True} if org_role_level(req.role) >= org_role_level("operator") and (req.grants is None or SECRET_USE_PERMISSION in req.grants) else {}),
         },
         log_key="api_keys.create_audit_failed",
     )

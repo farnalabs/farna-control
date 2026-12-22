@@ -59,6 +59,7 @@ from farna.core.pipeline_engine.sandbox_agent.execution import (
 from farna.core.pipeline_engine.sandbox_errors import SandboxNodeFailedError
 from farna.core.schema_registry.contract import write_schema_contract
 from farna.core.schema_registry.rendering import SchemaProfile
+from farna.core.secret_use import audit_secret_resolution
 
 # FAR-296 Phase 4a: E2B concurrent-sandbox rate-limit (429 / resource exhausted)
 # retry. ``AsyncSandbox.create`` can be rate-limited by the E2B provisioner; a
@@ -299,12 +300,16 @@ async def _read_org_vault_secret(
     session_factory: Callable[..., Any],
     org_uuid: uuid.UUID,
     secret_key: str,
+    *,
+    run_id: str | None = None,
+    node_id: str | None = None,
 ) -> str | None:
     """Read one secret from the org vault under the org's RLS context.
 
     Returns ``None`` when the key is not in the vault or the read fails (the
     failure is logged, never raised) — the ref is then omitted from the
-    sandbox env rather than failing the node.
+    sandbox env rather than failing the node. Every resolution attempt emits a
+    value-free ``secret_resolved`` audit event carrying run/node/secret key name.
     """
     from farna.core.secrets_backend import create_secrets_backend
     from farna.db.rls import set_rls_execution_context, set_rls_org
@@ -315,11 +320,34 @@ async def _read_org_vault_secret(
             await set_rls_org(session, org_uuid)
             await set_rls_execution_context(session)
             backend = create_secrets_backend(fernet_key=get_settings().fernet_key, session=session)
-            return await backend.get_secret(secret_key)
+            value = await backend.get_secret(secret_key)
+            await audit_secret_resolution(
+                session,
+                org_id=org_uuid,
+                run_id=run_id,
+                node_id=node_id,
+                secret_key=secret_key,
+                outcome="resolved",
+            )
+            return value
     except KeyError:
+        try:
+            async with session_factory() as session, session.begin():
+                await set_rls_org(session, org_uuid)
+                await set_rls_execution_context(session)
+                await audit_secret_resolution(
+                    session,
+                    org_id=org_uuid,
+                    run_id=run_id,
+                    node_id=node_id,
+                    secret_key=secret_key,
+                    outcome="missing",
+                )
+        except Exception:
+            _log.warning("env_var.secret_resolve_missing_audit_failed", extra={"secret_key": secret_key, "run_id": run_id, "node_id": node_id}, exc_info=True)
         return None  # not in vault -> return None
     except Exception:
-        _log.exception("env_var.secret_resolve_error", extra={"secret_key": secret_key})
+        _log.exception("env_var.secret_resolve_error", extra={"secret_key": secret_key, "run_id": run_id, "node_id": node_id})
         return None
 
 
@@ -328,6 +356,8 @@ async def _sandbox_resolve_secret_ref(
     *,
     session_factory: Callable[..., Any] | None,
     org_id: str,
+    run_id: str | None = None,
+    node_id: str | None = None,
 ) -> str | None:
     """Resolve a ``{{ secrets.KEY }}`` reference to a string value.
 
@@ -355,7 +385,7 @@ async def _sandbox_resolve_secret_ref(
             secret_key,
         )
         return None
-    return await _read_org_vault_secret(session_factory, org_uuid, secret_key)
+    return await _read_org_vault_secret(session_factory, org_uuid, secret_key, run_id=run_id, node_id=node_id)
 
 
 @dataclass(frozen=True)
@@ -820,6 +850,8 @@ async def _sandbox_build_env_vars_extra(
     *,
     session_factory: Callable[..., Any] | None,
     org_id: str,
+    run_id: str | None = None,
+    node_id: str | None = None,
 ) -> dict[str, str]:
     """Phase J: resolve the node's env vars and its tool-scope header value.
 
@@ -837,6 +869,8 @@ async def _sandbox_build_env_vars_extra(
             k,
             session_factory=session_factory,
             org_id=org_id,
+            run_id=run_id,
+            node_id=node_id or str(node_def.get("node_id") or "") or None,
         ),
     )
     _node_scope = node_def.get("capability_scope") or {}
@@ -1014,6 +1048,8 @@ async def _sandbox_provision_and_materialise(
             node_def,
             session_factory=session_factory,
             org_id=org_id,
+            run_id=run_id,
+            node_id=node_id,
         )
     finally:
         _state.sandbox = sandbox

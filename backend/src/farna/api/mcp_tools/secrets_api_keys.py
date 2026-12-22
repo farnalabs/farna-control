@@ -493,7 +493,9 @@ async def _mint_api_key_txn(
         await _enforce_api_key_mint_cap(s, account_id, org_id, role)
         if grants is not None:
             try:
-                await enforce_grants_mint_cap_for(s, account_id, org_id, grants)
+                from farna.api.mcp_tools._patch_surface import _ctx_key_grants_val
+
+                await enforce_grants_mint_cap_for(s, account_id, org_id, grants, caller_grants=_ctx_key_grants_val())
             except FastAPIHTTPException as exc:
                 if exc.status_code == 422:
                     return {"error": "validation_error", "status": 422, "detail": str(exc.detail)}
@@ -537,6 +539,7 @@ def _api_key_created_audit_payload(
         "key_scope": "org",
         "lookup_prefix": f"mk_{key.lookup_prefix}****",
         **({"grants": sorted(grants)} if grants is not None else {}),
+        **({"secret_use_granted": True} if org_role_level(role) >= org_role_level("operator") and (grants is None or "secret.use" in grants) else {}),
     }
 
 

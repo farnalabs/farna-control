@@ -108,6 +108,12 @@ from farna.core.lifecycle_map.import_export import (
 )
 from farna.core.lifecycle_map.validation import LifecycleMapContentError, LifecycleMapPipelineConflictError
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
+from farna.core.secret_use import (
+    SURFACE_PIPELINE_NODE_ENV_VAR,
+    actor_from_principal,
+    enforce_graph_secret_use,
+    record_graph_secret_ref_stamps,
+)
 from farna.core.team_visibility import extract_connector_bindings, install_visible_to_viewer
 from farna.core.workflow_import_export import (
     export_pipeline_bundle,
@@ -1919,6 +1925,7 @@ async def confirm_import_endpoint(
                 schema_id_overrides=req.schema_overrides,
                 schema_version_overrides=req.schema_version_overrides,
                 connector_instance_overrides=req.connector_overrides,
+                secret_use_actor=actor_from_principal(principal),
             )
             # FAR-1515 MAJOR 4: the import rewires and writes the graph with
             # the import's owner team — gate the REWIRED bindings materialize
@@ -2994,6 +3001,20 @@ async def create_pipeline_from_template_endpoint(
                 principal.organisation_id,
                 None,
             )
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=None,
+                incoming_nodes=graph_nodes,
+                stored_nodes=None,
+                operation="library.create_pipeline_from_template",
+                resource_type="pipeline",
+                is_new_resource=True,
+                copy_or_import=True,
+                audit_context={"primitive_id": str(primitive_id)},
+            )
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,
@@ -3035,6 +3056,14 @@ async def create_pipeline_from_template_endpoint(
                 org_id=principal.organisation_id,
                 owner_team_id=pipeline.owner_team_id,
                 bindings=extract_connector_bindings(graph_nodes),
+            )
+            await record_graph_secret_ref_stamps(
+                session,
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline.id,
+                nodes=graph_nodes,
+                pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
             )
             await session.flush()
             # FAR-2819: assigning ``graph_nodes_json`` above dirties the row, so
@@ -3683,6 +3712,7 @@ async def _install_collection_in_transaction(
             tier_backend_mapping=tier_backend_mapping,
             licence_gate_baseline=licence_gate_baseline,
             viewer_team_id=getattr(principal, "team_id", None),
+            secret_use_actor=actor_from_principal(principal),
         )
         install = result.install
         # FAR-1515 MAJOR 4: a collection install materialises the same
@@ -3901,6 +3931,7 @@ async def install_collection_batch_endpoint(
             req.collection_ids,
             owner_team_id=req.owner_team_id,
             viewer_team_id=getattr(principal, "team_id", None),
+            secret_use_actor=actor_from_principal(principal),
         )
 
     return CollectionInstallBatchResponse(
@@ -4022,6 +4053,7 @@ async def _install_onboarding_pipeline_in_transaction(
             pipeline_description=req.description,
             tier_backend_mapping=req.tier_backend_mapping,
             viewer_team_id=getattr(principal, "team_id", None),
+            secret_use_actor=actor_from_principal(principal),
         )
         install = result.install
         installed_entities = await _load_installed_entities(session, install.install_id)

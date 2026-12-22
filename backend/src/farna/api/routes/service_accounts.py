@@ -652,6 +652,7 @@ async def create_service_account_key_endpoint(
                     account.id,
                     principal.organisation_id,
                     req.grants,
+                    caller_grants=principal.key_grants,
                 )
             key, full_key = await create_api_key(
                 session,
@@ -687,6 +688,7 @@ async def create_service_account_key_endpoint(
             "lookup_prefix": f"mk_{key.lookup_prefix}****",
             "owner_account_id": str(account.id),
             **({"grants": sorted(req.grants)} if req.grants is not None else {}),
+            **({"secret_use_granted": True} if org_role_level(req.role) >= org_role_level("operator") and (req.grants is None or "secret.use" in req.grants) else {}),
         },
         log_key=_MSG_AUDIT_KEY_FAILED,
     )

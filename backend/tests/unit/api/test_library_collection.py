@@ -1207,6 +1207,23 @@ class TestInstallCollectionEndpoint:
         assert data["runnable"] is True
         assert data["install_id"] == str(mock_install.install_id)
 
+    def test_install_passes_the_secret_use_actor(self, client: TestClient) -> None:
+        from farna.core.secret_use import SecretUseActor
+
+        mock_install = _make_install_record()
+        install_mock = AsyncMock(return_value=_install_result(mock_install))
+        with (
+            patch("farna.api.routes.library.install_collection", new=install_mock),
+            _patch_readiness(),
+            _patch_no_newer_version(),
+        ):
+            resp = client.post(f"/api/v1/libraries/collections/{mock_install.collection_id}/install")
+        assert resp.status_code == 201, resp.text
+        actor = install_mock.await_args.kwargs["secret_use_actor"]
+        assert isinstance(actor, SecretUseActor)
+        assert actor.organisation_id == _ORG_ID
+        assert actor.org_role == "admin"
+
     def test_install_runs_the_connector_team_gate(self, client: TestClient) -> None:
         """FAR-1515 MAJOR 4: an installed collection's pipeline is read back and
         its rewired bindings run through the connector-team gate.

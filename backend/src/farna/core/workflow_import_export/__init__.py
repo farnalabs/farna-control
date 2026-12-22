@@ -39,6 +39,13 @@ from farna.core.pipeline_engine.git_content import GitContentRefError, validate_
 from farna.core.pipeline_engine.graph_node_fields import _GRAPH_NODE_FIELDS
 from farna.core.runner_bindings import BindingValidationError, validate_binding_pair
 from farna.core.secret_patterns import is_sensitive_env_key, is_sensitive_key, mask_secret_values_in_text
+from farna.core.secret_use import (
+    SURFACE_PIPELINE_NODE_ENV_VAR,
+    SecretUseActor,
+    enforce_graph_secret_use,
+    extract_secret_reference_key,
+    record_graph_secret_ref_stamps,
+)
 from farna.core.team_visibility import extract_connector_bindings
 from farna.db.crud.account import get_account_by_email
 from farna.db.crud.agent import create_agent
@@ -384,6 +391,9 @@ def _strip_env_vars(node_id: str, env: dict[str, Any]) -> tuple[dict[str, Any], 
             continue
         if _has_secret_value(value):
             redactions.append(_redaction(node_id, "env_vars", name, "secret_value"))
+            continue
+        if extract_secret_reference_key(value) is not None:
+            redactions.append(_redaction(node_id, "env_vars", name, "secret_reference"))
             continue
         kept[key] = value
     return kept, redactions
@@ -1413,6 +1423,7 @@ async def materialize_import(
     schema_version_overrides: dict[str, str] | None = None,
     connector_instance_overrides: dict[str, str] | None = None,
     warnings: list[str] | None = None,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> dict[str, Any]:
     """Create pipeline, agents, schemas, and edges from an import bundle.
 
@@ -1465,6 +1476,20 @@ async def materialize_import(
     # same-org existence and team visibility against the import's owner team —
     # BEFORE any schema/agent/pipeline row is written.
     await validate_node_environment_profile_bindings(session, graph_nodes, org_id, owner_team_id)
+    await enforce_graph_secret_use(
+        session,
+        actor=secret_use_actor,
+        org_id=org_id,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        resource_id=None,
+        incoming_nodes=graph_nodes,
+        stored_nodes=None,
+        operation="workflow_import",
+        resource_type="pipeline",
+        is_new_resource=True,
+        copy_or_import=True,
+        audit_context={"source": "workflow_import"},
+    )
 
     existing_agent_names = await get_existing_agent_names(session, org_id)
     existing_pipeline_names = await get_existing_pipeline_names(session, org_id)
@@ -1688,6 +1713,14 @@ async def _materialize_pipeline_and_edges(
         first_error = next(issue for issue in sandbox_overlay.issues if issue.severity == "error")
         raise ValueError(first_error.message)
     pipeline.graph_nodes_json = list(graph_nodes)
+    await record_graph_secret_ref_stamps(
+        ctx.session,
+        org_id=ctx.org_id,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        resource_id=pipeline.id,
+        nodes=graph_nodes,
+        pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+    )
     # FAR-889: detect imports that recreate schema-less manual nodes.  Unlike
     # the REST write path, import tolerates legacy bundles (FAR-874) and keeps
     # the node, surfacing a warning instead of rejecting the whole import; the

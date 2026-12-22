@@ -1,0 +1,918 @@
+"""Systemic ``secret.use`` enforcement and grandfather stamping for org-vault secret references.
+
+Every persisted org-vault secret-reference write compares the effective binding
+delta after mask resolution against the stored binding, the caller's effective
+permissions and the migration-issued grandfather stamp. A caller without
+``secret.use`` may only retain an exact, stamped, unchanged binding (including
+an unchanged masked echo) with no delivery-context change; any new binding,
+changed key or target, copy/fork/import, publish/rollback introduction, new
+version/node/resource or delivery-context change is refused and audited.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import uuid
+from collections.abc import Mapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
+
+from fastapi import HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from farna.auth.permissions import (
+    SECRET_USE_PERMISSION,
+    PermissionDenied,
+    assert_org_role,
+    grants_permit,
+)
+from farna.core.audit_logger import append_audit_event
+from farna.db.models.secret_ref_grandfather import SecretRefGrandfather
+
+_log = logging.getLogger(__name__)
+
+SURFACE_AGENT_VERSION_SECRET_REF = "agent_version_secret_ref"
+SURFACE_PIPELINE_NODE_ENV_VAR = "pipeline_node_env_var"
+SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR = "composite_template_node_env_var"
+SURFACE_ENVIRONMENT_PROFILE_SECRET_REF = "environment_profile_secret_ref"
+SURFACE_SNIPPET_VERSION_BODY = "snippet_version_body"
+
+SECRET_USE_DENIED_EVENT = "secret_use_denied"
+SECRET_RESOLVED_EVENT = "secret_resolved"
+
+_SECRET_TEMPLATE_RE = re.compile(r"^\{\{\s*secrets\.([A-Za-z0-9_.:-]+)\s*\}\}$")
+_SECRET_TEMPLATE_ANY_RE = re.compile(r"\{\{\s*secrets\.([A-Za-z0-9_.:-]+)\s*\}\}")
+_SECRETREF_PREFIX = "secretref://"
+
+
+@dataclass(frozen=True)
+class SecretUseActor:
+    """The acting credential's permission facts for a secret-use decision."""
+
+    organisation_id: uuid.UUID
+    account_id: uuid.UUID | None
+    org_role: str | None
+    key_grants: frozenset[str] | None = None
+    username: str | None = None
+    surface: str = "rest"
+    credential: str = "jwt"
+    team_id: uuid.UUID | None = None
+
+
+@dataclass(frozen=True)
+class SecretBinding:
+    """One exact org-vault secret-reference binding."""
+
+    surface: str
+    target: str
+    secret_key: str
+    node_id: str | None
+    delivery_digest: str
+
+    @property
+    def identity(self) -> tuple[str, str]:
+        return (self.target, self.secret_key)
+
+
+def actor_from_principal(principal: Any, *, surface: str = "rest") -> SecretUseActor:
+    """Build a :class:`SecretUseActor` from a REST/MCP principal-like object."""
+    via_api_key = bool(getattr(principal, "via_api_key", False))
+    return SecretUseActor(
+        organisation_id=principal.organisation_id,
+        account_id=getattr(principal, "account_id", None),
+        org_role=getattr(principal, "org_role", None),
+        key_grants=getattr(principal, "key_grants", None),
+        username=getattr(principal, "username", None),
+        surface=surface,
+        credential="api_key" if via_api_key else str(getattr(principal, "client_kind", None) or "jwt"),
+        team_id=getattr(principal, "team_id", None),
+    )
+
+
+def actor_has_secret_use(actor: SecretUseActor | None) -> bool:
+    """Return True only when the actor effectively holds ``secret.use``."""
+    if actor is None:
+        return False
+    try:
+        assert_org_role(actor.org_role, "operator", SECRET_USE_PERMISSION, kill_switch_eligible=False)
+    except PermissionDenied:
+        return False
+    return grants_permit(actor.key_grants, SECRET_USE_PERMISSION)
+
+
+class SecretUseDenied(HTTPException):
+    """A 403 refusal raised when a write needs ``secret.use`` and lacks it."""
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        surface: str,
+        operation: str,
+        resource_type: str,
+        resource_id: uuid.UUID | None,
+        reason: str,
+        bindings: Sequence[SecretBinding],
+    ) -> None:
+        super().__init__(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+        self.surface = surface
+        self.operation = operation
+        self.resource_type = resource_type
+        self.resource_id = resource_id
+        self.reason = reason
+        self.bindings = tuple(bindings)
+
+
+def extract_secret_reference_key(value: Any) -> str | None:
+    """Return the bare vault key when *value* is an exact secret reference."""
+    if not isinstance(value, str):
+        return None
+    trimmed = value.strip()
+    if trimmed.startswith(_SECRETREF_PREFIX):
+        key = trimmed[len(_SECRETREF_PREFIX) :].strip()
+        if key and not any(ch.isspace() for ch in key):
+            return key
+        return None
+    match = _SECRET_TEMPLATE_RE.fullmatch(trimmed)
+    if match is not None:
+        return match.group(1)
+    return None
+
+
+def secret_reference_keys_in_text(value: Any) -> set[str]:
+    """Return every ``{{ secrets.KEY }}`` reference key in *value*."""
+    if not isinstance(value, str):
+        return set()
+    return set(_SECRET_TEMPLATE_ANY_RE.findall(value))
+
+
+def _canonical_digest(payload: Any) -> str:
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _row_get(row: Any, name: str, default: Any = None) -> Any:
+    if isinstance(row, Mapping):
+        return row.get(name, default)
+    return getattr(row, name, default)
+
+
+def resolve_effective_agent_secret_refs(chain_children: Sequence[Sequence[Any]]) -> dict[str, str]:
+    """Resolve effective ``env_var -> vault key`` across an oldest-to-newest chain."""
+    effective: dict[str, str] = {}
+    for rows in chain_children:
+        for row in rows:
+            env_var = str(_row_get(row, "env_var", "") or "")
+            if not env_var:
+                continue
+            mode = _row_get(row, "mode", None) or "include"
+            if mode == "remove":
+                effective.pop(env_var, None)
+                continue
+            key = extract_secret_reference_key(_row_get(row, "secret_key", None))
+            if key is not None:
+                effective[env_var] = key
+    return effective
+
+
+def agent_secret_bindings(effective: Mapping[str, str], *, delivery_digest: str) -> set[SecretBinding]:
+    """Build bindings for an effective agent-version secret-ref mapping."""
+    return {
+        SecretBinding(
+            surface=SURFACE_AGENT_VERSION_SECRET_REF,
+            target=env_var,
+            secret_key=key,
+            node_id=None,
+            delivery_digest=delivery_digest,
+        )
+        for env_var, key in effective.items()
+    }
+
+
+def agent_delivery_digest(chain_versions: Sequence[Any], children_by_version: Mapping[uuid.UUID, Any]) -> str:
+    """Hash the delivery-relevant fields of an agent version chain (root to leaf)."""
+    items: list[dict[str, Any]] = []
+    for version in chain_versions:
+        version_id = getattr(version, "id", None)
+        children = children_by_version.get(version_id) if isinstance(version_id, uuid.UUID) else None
+        mcp_rows = getattr(children, "mcp_servers", None) or []
+        mcp_ids = sorted(str(_row_get(row, "mcp_server_id", "")) for row in mcp_rows if (_row_get(row, "mode", None) or "include") != "remove")
+        items.append(
+            {
+                "id": str(getattr(version, "id", "")),
+                "parent_version_id": str(getattr(version, "parent_version_id", None) or ""),
+                "kind": getattr(version, "kind", None),
+                "harness": getattr(version, "harness", None),
+                "model_class": getattr(version, "model_class", None),
+                "model_backend_id": str(getattr(version, "model_backend_id", None) or ""),
+                "agent_commands": getattr(version, "agent_commands", None),
+                "permissions_json": getattr(version, "permissions_json", None) or {},
+                "required_environment_capabilities": list(getattr(version, "required_environment_capabilities", None) or []),
+                "mcp_server_ids": mcp_ids,
+            }
+        )
+    return _canonical_digest({"surface": SURFACE_AGENT_VERSION_SECRET_REF, "chain": items})
+
+
+def profile_delivery_payload(profile: Any) -> dict[str, Any] | None:
+    """The delivery-relevant fields of an environment profile."""
+    if profile is None:
+        return None
+
+    def field(name: str, default: Any = None) -> Any:
+        if isinstance(profile, Mapping):
+            return profile.get(name, default)
+        return getattr(profile, name, default)
+
+    return {
+        "id": str(field("id", "") or ""),
+        "provider_type": field("provider_type"),
+        "image_ref": field("image_ref"),
+        "config_json": field("config_json", {}) or {},
+        "network_policy": field("network_policy"),
+        "initialisation_strategy": field("initialisation_strategy"),
+    }
+
+
+def profile_delivery_digest(profile: Any) -> str:
+    """Hash an environment profile's delivery context."""
+    return _canonical_digest({"surface": SURFACE_ENVIRONMENT_PROFILE_SECRET_REF, "profile": profile_delivery_payload(profile)})
+
+
+def graph_node_delivery_digest(node: Mapping[str, Any], *, effective_profile: Any, effective_profile_id: Any) -> str:
+    """Hash the delivery context of one pipeline/composite graph node."""
+    return _canonical_digest(
+        {
+            "node_type": node.get("node_type"),
+            "agent_id": str(node.get("agent_id") or ""),
+            "agent_commands": node.get("agent_commands"),
+            "script_command": node.get("script_command"),
+            "model_class": node.get("model_class"),
+            "environment_profile_id": str(effective_profile_id or ""),
+            "environment_profile": profile_delivery_payload(effective_profile),
+            "egress_policy": node.get("egress_policy"),
+            "egress_allowlist": node.get("egress_allowlist"),
+            "read_only": node.get("read_only"),
+            "git_credentials": node.get("git_credentials"),
+        }
+    )
+
+
+def _normalise_profile_id(value: Any) -> uuid.UUID | None:
+    if value is None:
+        return None
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _load_profiles(session: AsyncSession, org_id: uuid.UUID, ids: set[uuid.UUID]) -> dict[uuid.UUID, Any]:
+    if not ids:
+        return {}
+    from farna.db.models.environment_profile import EnvironmentProfile
+
+    rows = (await session.execute(select(EnvironmentProfile).where(EnvironmentProfile.organisation_id == org_id, EnvironmentProfile.id.in_(list(ids))))).scalars().all()
+    return {row.id: row for row in rows}
+
+
+async def graph_secret_bindings(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    nodes: Sequence[Any],
+    surface: str,
+    default_profile_id: Any = None,
+) -> set[SecretBinding]:
+    """Collect the exact ``{{ secrets.KEY }}`` bindings carried by graph nodes."""
+    has_any_reference = any(isinstance(node, Mapping) and isinstance(node.get("env_vars"), Mapping) and any(extract_secret_reference_key(value) is not None for value in node["env_vars"].values()) for node in nodes)
+    if not has_any_reference:
+        return set()
+    profile_ids: set[uuid.UUID] = set()
+    default_pid = _normalise_profile_id(default_profile_id)
+    if default_pid is not None:
+        profile_ids.add(default_pid)
+    for node in nodes:
+        if not isinstance(node, Mapping):
+            continue
+        node_pid = _normalise_profile_id(node.get("environment_profile_id"))
+        if node_pid is not None:
+            profile_ids.add(node_pid)
+    profiles = await _load_profiles(session, org_id, profile_ids)
+    bindings: set[SecretBinding] = set()
+    for node in nodes:
+        if not isinstance(node, Mapping):
+            continue
+        env = node.get("env_vars")
+        if not isinstance(env, Mapping):
+            continue
+        node_id = str(node.get("id") or "")
+        raw_profile = node.get("environment_profile_id")
+        effective_id = _normalise_profile_id(raw_profile) or default_pid
+        digest = graph_node_delivery_digest(
+            node,
+            effective_profile=profiles.get(effective_id) if effective_id is not None else None,
+            effective_profile_id=effective_id,
+        )
+        for env_key, value in env.items():
+            key = extract_secret_reference_key(value)
+            if key is None:
+                continue
+            bindings.add(
+                SecretBinding(
+                    surface=surface,
+                    target=f"{node_id}:{env_key}",
+                    secret_key=key,
+                    node_id=node_id or None,
+                    delivery_digest=digest,
+                )
+            )
+    return bindings
+
+
+def environment_profile_secret_bindings(secret_refs: Sequence[Any], *, delivery_digest: str) -> set[SecretBinding]:
+    """Build bindings for an environment profile's ``secret_refs_json`` entries."""
+    bindings: set[SecretBinding] = set()
+    for entry in secret_refs or []:
+        if not isinstance(entry, str):
+            continue
+        key = extract_secret_reference_key(entry) or entry.strip()
+        if not key:
+            continue
+        bindings.add(
+            SecretBinding(
+                surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+                target=key,
+                secret_key=key,
+                node_id=None,
+                delivery_digest=delivery_digest,
+            )
+        )
+    return bindings
+
+
+def snippet_secret_bindings(body: Any) -> set[SecretBinding]:
+    """Build bindings for ``{{ secrets.KEY }}`` references inside a snippet body."""
+    keys = secret_reference_keys_in_text(body)
+    return {
+        SecretBinding(
+            surface=SURFACE_SNIPPET_VERSION_BODY,
+            target=f"body:{key}",
+            secret_key=key,
+            node_id=None,
+            delivery_digest="",
+        )
+        for key in keys
+    }
+
+
+def _sorted_bindings(bindings: Sequence[SecretBinding]) -> list[dict[str, Any]]:
+    ordered = sorted(bindings, key=lambda b: (b.target, b.secret_key))
+    return [{"target": b.target, "node_id": b.node_id, "secret_key": b.secret_key} for b in ordered[:50]]
+
+
+async def _append_secret_use_denied(
+    actor: SecretUseActor | None,
+    *,
+    surface: str,
+    operation: str,
+    resource_type: str,
+    resource_id: uuid.UUID | None,
+    reason: str,
+    bindings: Sequence[SecretBinding],
+    audit_context: Mapping[str, Any] | None,
+) -> None:
+    payload: dict[str, Any] = {
+        "permission": SECRET_USE_PERMISSION,
+        "required_role": "operator",
+        "actual_role": actor.org_role if actor is not None else None,
+        "surface": actor.surface if actor is not None else surface,
+        "operation": operation,
+        "resource_type": resource_type,
+        "resource_id": str(resource_id) if resource_id is not None else None,
+        "credential_type": actor.credential if actor is not None else None,
+        "credential_identity": actor.username if actor is not None else None,
+        "secret_key_names": sorted({b.secret_key for b in bindings}),
+        "bindings": _sorted_bindings(bindings),
+        "reason": reason,
+    }
+    if audit_context:
+        payload.update({str(k): v for k, v in audit_context.items()})
+    _log.warning(
+        "secret_use.denied",
+        extra={
+            "surface": surface,
+            "operation": operation,
+            "resource_type": resource_type,
+            "resource_id": str(resource_id) if resource_id is not None else None,
+            "reason": reason,
+            "secret_key_names": payload["secret_key_names"],
+        },
+    )
+    if actor is None:
+        return
+    try:
+        from farna.core.audit_coverage import audit_session
+
+        async with asynccontextmanager(audit_session)() as session, session.begin():
+            from farna.db.rls import set_rls_org, set_rls_user_context
+
+            await set_rls_org(session, actor.organisation_id)
+            if actor.account_id is not None:
+                await set_rls_user_context(session, actor.account_id, actor.org_role or "")
+            await append_audit_event(
+                session,
+                org_id=actor.organisation_id,
+                event_type=SECRET_USE_DENIED_EVENT,
+                actor_user_id=actor.account_id,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                payload_json=payload,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "secret_use.denied_audit_failed",
+            extra={"surface": surface, "operation": operation, "resource_id": str(resource_id) if resource_id is not None else None},
+            exc_info=True,
+        )
+
+
+async def _load_stamps(session: AsyncSession, *, org_id: uuid.UUID, surface: str, resource_id: uuid.UUID) -> set[tuple[str, str]]:
+    try:
+        rows = (
+            await session.execute(
+                select(SecretRefGrandfather.target, SecretRefGrandfather.secret_key).where(
+                    SecretRefGrandfather.organisation_id == org_id,
+                    SecretRefGrandfather.surface == surface,
+                    SecretRefGrandfather.resource_id == resource_id,
+                )
+            )
+        ).all()
+    except Exception:
+        _log.exception("secret_use.stamp_read_failed", extra={"surface": surface, "resource_id": str(resource_id)})
+        return set()
+    return {(str(row[0]), str(row[1])) for row in rows}
+
+
+def _denial_reason(
+    *,
+    incoming: Sequence[SecretBinding],
+    stored: Sequence[SecretBinding],
+    stamps: set[tuple[str, str]],
+    resource_id: uuid.UUID | None,
+    is_new_resource: bool,
+    copy_or_import: bool,
+    never_grandfather: bool,
+) -> str | None:
+    if never_grandfather:
+        return "cli_apply_never_grandfathered"
+    if is_new_resource:
+        return "new_resource_requires_secret_use"
+    if copy_or_import:
+        return "copy_or_import_requires_secret_use"
+    stored_by_target: dict[str, SecretBinding] = {}
+    for binding in stored:
+        stored_by_target.setdefault(binding.target, binding)
+    for binding in incoming:
+        stored_binding = stored_by_target.get(binding.target)
+        if stored_binding is None:
+            if any(candidate.secret_key == binding.secret_key for candidate in stored):
+                return "secret_target_changed"
+            return "new_secret_binding"
+        if stored_binding.secret_key != binding.secret_key:
+            return "secret_key_changed"
+        if resource_id is None or (binding.target, binding.secret_key) not in stamps:
+            return "binding_not_grandfathered"
+        if binding.delivery_digest != stored_binding.delivery_digest:
+            return "delivery_context_changed"
+    return None
+
+
+async def enforce_secret_use(
+    session: AsyncSession,
+    *,
+    actor: SecretUseActor | None,
+    surface: str,
+    operation: str,
+    resource_type: str,
+    resource_id: uuid.UUID | None,
+    incoming: set[SecretBinding],
+    stored: set[SecretBinding],
+    is_new_resource: bool = False,
+    copy_or_import: bool = False,
+    never_grandfather: bool = False,
+    always_required_reason: str | None = None,
+    audit_context: Mapping[str, Any] | None = None,
+) -> None:
+    """Refuse a secret-reference write when the actor lacks ``secret.use`` and the delta is not a grandfathered echo."""
+    if not incoming:
+        return
+    if actor_has_secret_use(actor):
+        return
+    stamps: set[tuple[str, str]] = set()
+    if resource_id is not None and not (is_new_resource or copy_or_import or never_grandfather):
+        assert actor is not None
+        stamps = await _load_stamps(session, org_id=actor.organisation_id, surface=surface, resource_id=resource_id)
+    if always_required_reason is not None:
+        reason: str | None = always_required_reason
+    else:
+        reason = _denial_reason(
+            incoming=sorted(incoming, key=lambda b: b.identity),
+            stored=sorted(stored, key=lambda b: b.identity),
+            stamps=stamps,
+            resource_id=resource_id,
+            is_new_resource=is_new_resource,
+            copy_or_import=copy_or_import,
+            never_grandfather=never_grandfather,
+        )
+    if reason is None:
+        return
+    if actor is None:
+        # A context-free internal caller is denied fail-closed; audit cannot attribute it.
+        raise SecretUseDenied(
+            f"secret_use_required: {operation} requires the 'secret.use' permission ({reason})",
+            surface=surface,
+            operation=operation,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            reason=reason,
+            bindings=sorted(incoming, key=lambda b: b.identity),
+        )
+    await _append_secret_use_denied(
+        actor,
+        surface=surface,
+        operation=operation,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        reason=reason,
+        bindings=sorted(incoming, key=lambda b: b.identity),
+        audit_context=audit_context,
+    )
+    keys = ", ".join(sorted({b.secret_key for b in incoming}))
+    raise SecretUseDenied(
+        f"secret_use_required: {operation} requires the 'secret.use' permission ({reason}); secret keys: {keys}",
+        surface=surface,
+        operation=operation,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        reason=reason,
+        bindings=sorted(incoming, key=lambda b: b.identity),
+    )
+
+
+async def record_secret_ref_stamps(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    surface: str,
+    resource_id: uuid.UUID | None,
+    bindings: set[SecretBinding],
+) -> None:
+    """Synchronise grandfather/approval stamps for a resource's effective bindings."""
+    if resource_id is None:
+        return
+    desired = {(binding.target, binding.secret_key) for binding in bindings}
+    try:
+        rows = (
+            (
+                await session.execute(
+                    select(SecretRefGrandfather).where(
+                        SecretRefGrandfather.organisation_id == org_id,
+                        SecretRefGrandfather.surface == surface,
+                        SecretRefGrandfather.resource_id == resource_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    except Exception:
+        _log.exception("secret_use.stamp_sync_read_failed", extra={"surface": surface, "resource_id": str(resource_id)})
+        return
+    existing: dict[tuple[str, str], SecretRefGrandfather] = {}
+    for row in rows:
+        identity = (row.target, row.secret_key)
+        existing[identity] = row
+        if identity not in desired:
+            await session.delete(row)
+    for target, secret_key in sorted(desired):
+        if (target, secret_key) in existing:
+            continue
+        session.add(
+            SecretRefGrandfather(
+                organisation_id=org_id,
+                surface=surface,
+                resource_id=resource_id,
+                target=target,
+                secret_key=secret_key,
+            )
+        )
+    await session.flush()
+
+
+async def enforce_graph_secret_use(
+    session: AsyncSession,
+    *,
+    actor: SecretUseActor | None,
+    org_id: uuid.UUID,
+    surface: str,
+    resource_id: uuid.UUID | None,
+    incoming_nodes: Sequence[Any],
+    stored_nodes: Sequence[Any] | None,
+    pipeline_default_profile_id: Any = None,
+    stored_pipeline_default_profile_id: Any = None,
+    operation: str,
+    resource_type: str,
+    is_new_resource: bool = False,
+    copy_or_import: bool = False,
+    never_grandfather: bool = False,
+    always_required_reason: str | None = None,
+    audit_context: Mapping[str, Any] | None = None,
+) -> set[SecretBinding]:
+    """Enforce ``secret.use`` for a graph-node env_vars write and stamp allowed bindings."""
+    incoming = await graph_secret_bindings(
+        session,
+        org_id=org_id,
+        nodes=incoming_nodes,
+        surface=surface,
+        default_profile_id=pipeline_default_profile_id,
+    )
+    stored = (
+        set()
+        if is_new_resource or stored_nodes is None
+        else await graph_secret_bindings(
+            session,
+            org_id=org_id,
+            nodes=stored_nodes,
+            surface=surface,
+            default_profile_id=stored_pipeline_default_profile_id if stored_pipeline_default_profile_id is not None else pipeline_default_profile_id,
+        )
+    )
+    await enforce_secret_use(
+        session,
+        actor=actor,
+        surface=surface,
+        operation=operation,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        incoming=incoming,
+        stored=stored,
+        is_new_resource=is_new_resource,
+        copy_or_import=copy_or_import,
+        never_grandfather=never_grandfather,
+        always_required_reason=always_required_reason,
+        audit_context=audit_context,
+    )
+    if resource_id is not None and (incoming or stored):
+        await record_secret_ref_stamps(
+            session,
+            org_id=org_id,
+            surface=surface,
+            resource_id=resource_id,
+            bindings=incoming,
+        )
+    return incoming
+
+
+async def record_graph_secret_ref_stamps(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    surface: str,
+    resource_id: uuid.UUID | None,
+    nodes: Sequence[Any],
+    pipeline_default_profile_id: Any = None,
+) -> None:
+    """Record stamps for a newly created graph resource after its id exists."""
+    if resource_id is None:
+        return
+    bindings = await graph_secret_bindings(
+        session,
+        org_id=org_id,
+        nodes=nodes,
+        surface=surface,
+        default_profile_id=pipeline_default_profile_id,
+    )
+    if not bindings:
+        return
+    await record_secret_ref_stamps(
+        session,
+        org_id=org_id,
+        surface=surface,
+        resource_id=resource_id,
+        bindings=bindings,
+    )
+
+
+async def _dependent_graph_secret_keys(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    profile_id: uuid.UUID,
+) -> set[str]:
+    """Collect env_vars secret keys on graph nodes that inherit *profile_id*."""
+    from farna.db.models.composite_template import CompositeTemplate
+    from farna.db.models.pipeline import Pipeline
+
+    keys: set[str] = set()
+    pipelines = (await session.execute(select(Pipeline.id, Pipeline.graph_nodes_json, Pipeline.environment_profile_id).where(Pipeline.organisation_id == org_id))).all()
+    for _pipeline_id, nodes, default_profile_id in pipelines:
+        if not isinstance(nodes, list):
+            continue
+        pid_text = str(profile_id)
+        for node in nodes:
+            if not isinstance(node, Mapping):
+                continue
+            env = node.get("env_vars")
+            if not isinstance(env, Mapping):
+                continue
+            node_profile = _normalise_profile_id(node.get("environment_profile_id"))
+            effective = node_profile if node_profile is not None else _normalise_profile_id(default_profile_id)
+            if effective is None or str(effective) != pid_text:
+                continue
+            for value in env.values():
+                key = extract_secret_reference_key(value)
+                if key is not None:
+                    keys.add(key)
+    templates = (await session.execute(select(CompositeTemplate.sub_pipeline_graph_json).where(CompositeTemplate.organisation_id == org_id))).scalars().all()
+    for graph in templates:
+        if not isinstance(graph, Mapping):
+            continue
+        nodes = graph.get("nodes")
+        if not isinstance(nodes, list):
+            continue
+        for node in nodes:
+            if not isinstance(node, Mapping):
+                continue
+            if str(_normalise_profile_id(node.get("environment_profile_id"))) != str(profile_id):
+                continue
+            env = node.get("env_vars")
+            if not isinstance(env, Mapping):
+                continue
+            for value in env.values():
+                key = extract_secret_reference_key(value)
+                if key is not None:
+                    keys.add(key)
+    return keys
+
+
+async def enforce_environment_profile_secret_use(
+    session: AsyncSession,
+    *,
+    actor: SecretUseActor | None,
+    org_id: uuid.UUID,
+    profile_id: uuid.UUID,
+    stored_profile: Any,
+    incoming_profile: Mapping[str, Any],
+    operation: str,
+    never_grandfather: bool = False,
+    always_required_reason: str | None = None,
+) -> set[SecretBinding]:
+    """Enforce ``secret.use`` for an environment profile write (own refs + delivery changes)."""
+    stored_refs = list(getattr(stored_profile, "secret_refs_json", None) or [])
+    incoming_refs = list(incoming_profile.get("secret_refs_json") or [])
+    stored_digest = profile_delivery_digest(stored_profile)
+    incoming_digest = profile_delivery_digest(incoming_profile)
+    incoming = environment_profile_secret_bindings(incoming_refs, delivery_digest=incoming_digest)
+    stored = environment_profile_secret_bindings(stored_refs, delivery_digest=stored_digest)
+    if not incoming and not stored and incoming_digest == stored_digest and always_required_reason is None:
+        return incoming
+    await enforce_secret_use(
+        session,
+        actor=actor,
+        surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+        operation=operation,
+        resource_type="environment_profile",
+        resource_id=profile_id,
+        incoming=incoming,
+        stored=stored,
+        never_grandfather=never_grandfather,
+        always_required_reason=always_required_reason,
+        audit_context={"profile_id": str(profile_id)},
+    )
+    if incoming_digest != stored_digest and not actor_has_secret_use(actor):
+        dependent_keys = await _dependent_graph_secret_keys(session, org_id=org_id, profile_id=profile_id)
+        if dependent_keys:
+            synthetic = [
+                SecretBinding(
+                    surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+                    target=f"profile:{profile_id}:dependent",
+                    secret_key=key,
+                    node_id=None,
+                    delivery_digest=incoming_digest,
+                )
+                for key in sorted(dependent_keys)
+            ]
+            if actor is None:
+                raise SecretUseDenied(
+                    "secret_use_required: environment profile delivery-context change requires the 'secret.use' permission",
+                    surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+                    operation=operation,
+                    resource_type="environment_profile",
+                    resource_id=profile_id,
+                    reason="profile_delivery_context_changed",
+                    bindings=synthetic,
+                )
+            await _append_secret_use_denied(
+                actor,
+                surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+                operation=operation,
+                resource_type="environment_profile",
+                resource_id=profile_id,
+                reason="profile_delivery_context_changed",
+                bindings=synthetic,
+                audit_context={"profile_id": str(profile_id)},
+            )
+            keys = ", ".join(sorted(dependent_keys))
+            raise SecretUseDenied(
+                f"secret_use_required: environment profile delivery-context change requires the 'secret.use' permission; dependent secret keys: {keys}",
+                surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+                operation=operation,
+                resource_type="environment_profile",
+                resource_id=profile_id,
+                reason="profile_delivery_context_changed",
+                bindings=synthetic,
+            )
+    await record_secret_ref_stamps(
+        session,
+        org_id=org_id,
+        surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+        resource_id=profile_id,
+        bindings=incoming,
+    )
+    return incoming
+
+
+async def enforce_snippet_secret_use(
+    session: AsyncSession,
+    *,
+    actor: SecretUseActor | None,
+    body: Any,
+    operation: str,
+    resource_type: str = "snippet_version",
+    resource_id: uuid.UUID | None = None,
+    never_grandfather: bool = False,
+) -> set[SecretBinding]:
+    """Refuse a new snippet version body carrying a secret reference without ``secret.use``."""
+    incoming = snippet_secret_bindings(body)
+    if not incoming:
+        return incoming
+    await enforce_secret_use(
+        session,
+        actor=actor,
+        surface=SURFACE_SNIPPET_VERSION_BODY,
+        operation=operation,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        incoming=incoming,
+        stored=set(),
+        is_new_resource=resource_id is None,
+        never_grandfather=never_grandfather,
+    )
+    return incoming
+
+
+async def audit_secret_resolution(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_id: str | None,
+    node_id: str | None,
+    secret_key: str,
+    outcome: str,
+) -> None:
+    """Append a value-free ``secret_resolved`` audit event (best-effort, logged)."""
+    run_uuid = _normalise_profile_id(run_id)
+    try:
+        await append_audit_event(
+            session,
+            org_id=org_id,
+            event_type=SECRET_RESOLVED_EVENT,
+            actor_user_id=None,
+            resource_type="run" if run_uuid is not None else "secret",
+            resource_id=run_uuid,
+            payload_json={
+                "run_id": str(run_id) if run_id is not None else None,
+                "node_id": node_id,
+                "secret_key_name": secret_key,
+                "outcome": outcome,
+            },
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "secret_use.secret_resolved_audit_failed",
+            extra={"run_id": run_id, "node_id": node_id, "secret_key_name": secret_key},
+            exc_info=True,
+        )

@@ -93,6 +93,7 @@ from farna.core.library_service.preflight import (
 from farna.core.library_service.primitive_types import PRIMITIVE_TYPES
 from farna.core.library_service.runnability import Readiness, compute_readiness
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.secret_use import SecretUseActor, SecretUseDenied
 from farna.core.team_visibility import extract_connector_bindings, install_visible_to_viewer
 from farna.db.models.team import Team
 
@@ -620,6 +621,7 @@ async def _run_bundle_install(
     viewer_team_id: uuid.UUID | None,
     create_triggers: bool,
     trigger_presets: dict[str, dict[str, Any]] | None,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> tuple[Any, dict[str, Any] | None]:
     """Run the install, mapping each domain refusal to its MCP error envelope."""
     try:
@@ -632,6 +634,7 @@ async def _run_bundle_install(
             viewer_team_id=viewer_team_id,
             create_triggers=create_triggers,
             trigger_presets=trigger_presets,
+            secret_use_actor=secret_use_actor,
         )
     except CollectionNotPublishedError as exc:
         return None, {"error": "bundle_not_published", "detail": str(exc)}
@@ -682,6 +685,7 @@ async def _run_bundle_install_core(
     create_triggers: bool,
     trigger_presets: dict[str, dict[str, Any]] | None,
     team_id: str | None,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> dict[str, Any]:
     """Run the install inside its org-scoped transaction, then emit the audit event.
 
@@ -706,7 +710,17 @@ async def _run_bundle_install_core(
 
         bundle_id, bundle_slug, _bundle_name, bundle_version = _capture_bundle_identity(primitive)
 
-        result, install_error = await _run_bundle_install(s, org_id, user_id, primitive, explicit_team_id, viewer_team_id, create_triggers, trigger_presets)
+        result, install_error = await _run_bundle_install(
+            s,
+            org_id,
+            user_id,
+            primitive,
+            explicit_team_id,
+            viewer_team_id,
+            create_triggers,
+            trigger_presets,
+            secret_use_actor=secret_use_actor,
+        )
         if install_error is not None:
             return install_error
 
@@ -785,6 +799,8 @@ async def install_bundle(
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("install_bundle")
+        from farna.api.mcp_tools._farna_agents import secret_use_actor_from_mcp
+
         return await _run_bundle_install_core(
             org_id=_ctx_org_id_val(),
             user_id=_ctx_user_id_val(),
@@ -796,6 +812,7 @@ async def install_bundle(
             create_triggers=create_triggers,
             trigger_presets=trigger_presets,
             team_id=team_id,
+            secret_use_actor=secret_use_actor_from_mcp(),
         )
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
@@ -804,6 +821,8 @@ async def install_bundle(
         # back any flushed CollectionInstall/primitive rows before returning the
         # typed validation envelope (retry then creates a clean install).
         return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
+    except SecretUseDenied as exc:
+        return {"error": "secret_use_required", "detail": exc.detail}
     except HTTPException as exc:
         # The connector-team gate raises the named 409 from inside the install
         # transaction (already rolled back by the time it reaches here).

@@ -214,6 +214,7 @@ def test_create_api_key_emits_api_key_created_audit(client: TestClient) -> None:
         "auth_type": "jwt",
         "key_scope": "org",
         "lookup_prefix": "mk_abcd1234****",
+        "secret_use_granted": True,
     }
 
 
