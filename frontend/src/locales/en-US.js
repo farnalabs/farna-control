@@ -1248,7 +1248,10 @@ export default {
       "create": "Create",
       "no_backends_description": "Add a model backend to connect to an LLM provider.",
       "credentials": "Credentials",
+      "pipelines": "Pipelines",
+      "view_pipelines_for": "View pipelines using {name}",
       "actions": "Actions",
+      "actions_for": "Actions for {name}",
       "configured": "Configured",
       "missing": "Missing",
       "tier": "Tier",
@@ -1258,6 +1261,7 @@ export default {
       "delete": "Delete",
       "cancel": "Cancel",
       "pipeline_references": "Pipeline References",
+      "pipeline_references_for": "Pipeline references for {name}",
       "no_pipeline_refs": "No pipeline graph references found. Snapshot pins and fallback chains are checked during deletion protection.",
       "pipeline_name": "Pipeline Name",
       "agent_name": "Agent Name",
@@ -2725,6 +2729,23 @@ export default {
       "state_not_available": "Not on this instance",
       "filter_state_not_available": "Not available",
       "state_not_licensed": "Not licensed",
+      "group_optional": "Optional",
+      "group_core": "Core",
+      "group_not_configurable": "Not configurable",
+      "group_count": "{count} feature | {count} features",
+      "core_warning": "These functions support standard product behaviour. Disabling them can remove related capabilities or change how existing access works.",
+      "user_scoped_mcp_keys_warning": "Disabling this stops existing user-scoped MCP keys from authenticating.",
+      "non_configurable_team_entitlement": "Included with a Team licence. It cannot be changed for your organisation here.",
+      "non_configurable_hard_disabled": "Unavailable in this release.",
+      "non_configurable_controlled_elsewhere": "Set on its own dedicated configuration page.",
+      "non_configurable_system_admin_only": "Only a system administrator can change this for the whole instance.",
+      "non_configurable_non_overridable": "This feature cannot be overridden for your organisation.",
+      "non_configurable_unclassified": "This feature is not classified for organisation-level control.",
+      "non_configurable_unknown": "This feature cannot be configured for your organisation here.",
+      "uncategorised_title": "Features with an unrecognised category",
+      "uncategorised_description": "The server did not return a recognised category for these features, so they are not grouped below.",
+      "category_missing": "no category",
+      "unnamed_feature": "Unnamed feature",
       "reveals": "Reveals {item}",
       "everyone_using_default": "Everyone is using the default",
       "adoption_overridden": "Overridden for your organisation: {position}",
@@ -4554,6 +4575,7 @@ export default {
       "add_user_mode": "Add user mode",
       "active": "Active",
       "inactive": "Inactive",
+      "show_deactivated": "Show Deactivated",
       "previous": "Previous",
       "next": "Next",
       "page_of": "Page {page} of {pages}",
@@ -5484,6 +5506,27 @@ export default {
       "current_title": "Open the pipeline (this run has no recorded version)",
       "version_chip": "v{version}"
     },
+    "RunDetectionOnlyOutputs": {
+      "title": "Detection-only outputs",
+      "help": "Outputs reported by in-harness hooks and projected rule files. They are detection-only reported data, not prevention.",
+      "loading": "Loading detection-only outputs...",
+      "unavailable": "Detection-only outputs are unavailable for this run. The rest of the run is unaffected.",
+      "retry": "Retry",
+      "empty": "No hook or projected rule outputs were recorded for this run.",
+      "detection_only_label": "Detection only",
+      "provenance_reported": "Reported",
+      "disclosure": "Reported by the runtime or rule projector. Detection-only data, not prevention.",
+      "table_caption": "Detection-only hook and projected rule outputs recorded for this run",
+      "column_source": "Source",
+      "column_name": "Name",
+      "column_label": "Label",
+      "column_provenance": "Provenance",
+      "column_author": "Author",
+      "column_summary": "Summary",
+      "source_in_harness_hook": "In-harness hook",
+      "source_projected_rule_file": "Projected rule file",
+      "source_unknown": "Unknown source"
+    },
     "RunAttemptHistory": {
       "title": "Attempt history",
       "help": "Every execution attempt recorded for this run, in the order they happened.",
@@ -5510,6 +5553,18 @@ export default {
         "reset": "Reset",
         "unknown": "Unknown"
       }
+    },
+    "RunFieldProvenance": {
+      "title": "Field provenance",
+      "hint": "How each field in this run record was established. Every class keeps its method, author or reason.",
+      "class_observed": "Observed",
+      "class_derived": "Derived",
+      "class_reported": "Reported",
+      "class_unavailable": "Unavailable",
+      "class_unknown": "Unknown provenance class",
+      "qualifier_method": "Method",
+      "qualifier_author": "Author",
+      "qualifier_reason": "Reason"
     },
     "DbCapacityBanner": {
       "warn_message": "Database is {percent}% full - clear down old runs to avoid hitting limits.",
@@ -6114,7 +6169,8 @@ export default {
       "locked_aria": "{label} (Available on the {plan} plan)"
     },
     "Router": {
-      "chunk_recovery_failed": "Farna Control could not load that page after a new version was deployed. Returning you to the dashboard. Please try again."
+      "chunk_recovery_failed": "Farna Control could not load that page after a new version was deployed. Returning you to the dashboard. Please try again.",
+      "chunk_recovery_reload_spent": "Farna Control could not load this page after a reload. Please try again later or return to the dashboard."
     },
     "FeatureGate": {
       "team_feature": "Team Feature",

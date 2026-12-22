@@ -52,20 +52,6 @@ class TestReviewerIdentitySeparation:
         workflow = _read(".github/workflows/fast-lane-suspension.yml")
         assert 'if [ "$ACTOR" != "farna-reviewbot" ]' in workflow
 
-    def test_merge_queue_accepts_only_author_and_reviewer_identities(self) -> None:
-        """The merge train recognises farnalabs and farna-reviewbot as approvers.
-
-        ``farna-reviewbot`` is the reviewer identity; the pre-rebrand
-        ``modulo-reviewbot`` is not accepted (hard cutover).
-
-        The approver set moved out of ``merge-queue.yml`` into the merge train's
-        admission script (the legacy ``queue`` job that carried the workflow-side
-        regex was deleted).
-        """
-        source = _read(".github/scripts/merge_train_admit.py")
-        assert 'APPROVER_LOGINS = {"farnalabs", "farna-reviewbot"}' in source
-        assert "modulo-reviewbot" not in source
-
 
 class TestHitlHumanOnlyEnforcement:
     """HITL gates default to human-only and deny non-browser credentials."""

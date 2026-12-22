@@ -96,6 +96,9 @@ backend:
     users: "admin@example.com:lifecycle-test-password"
 
 frontend:
+  # One replica for the base lifecycle assertions (the FAR-3132 PDB-absent-at-
+  # one-replica check); the chart default is two (FAR-3337), matching backend.
+  replicaCount: 1
   image:
     repository: farna-lifecycle/stub
     tag: "v1"
@@ -110,6 +113,9 @@ saqRunner:
   command: ["python", "/stub/serve.py", "9000"]
 
 saqSystem:
+  # Base lifecycle steps run one system worker so the one-replica PDB-absent
+  # assertion holds; step 7 raises this to 2 for the two-replica roll.
+  replicaCount: 1
   image:
     repository: farna-lifecycle/stub
     tag: "v1"

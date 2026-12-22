@@ -9,8 +9,7 @@ Two defects shipped in untested branches of this script, which is why this file
 pins every branch rather than only the happy path:
 
 * ``_skip_reason`` only looked at the function's OWN decorators, so a module
-  that skips everything with a module-level ``pytestmark`` (the real instance was
-  ``tests/unit/test_merge_queue_fixer_dedupe_harness.py``) and a class-level
+  that skips everything with a module-level ``pytestmark`` and a class-level
   ``@pytest.mark.skip`` both passed the gate as "proving" tests;
 * nothing exercised the marker parser's fenced/HTML-comment stripping, the path
   confinement, or the frontend spec resolution.

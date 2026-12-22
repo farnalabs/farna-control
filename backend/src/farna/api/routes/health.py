@@ -59,6 +59,7 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import get_or_create_engine
 from farna.api.models.problem import ProblemException, ProblemType
+from farna.core import boot_timing
 from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_reason
 from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_dispatcher_reconcile_stats
 from farna.core.health_alerts import report_event_loop_stall_attribution
@@ -102,7 +103,9 @@ _consecutive_stale_probes: int = 0
 _consecutive_cron_stale_probes: int = 0
 # Boot grace for BOTH fleet gates: right after process start the workers /
 # heartbeats of the wider deployment may not have been observed yet, so a
-# failure inside this window reports ok without advancing any counter.
+# failure inside this window reports ok without advancing any counter. Also
+# shared by the dispatcher_reconcile first-boot never-run tolerance — only
+# the never-run tier, never a present-but-stale reading.
 _FLEET_BOOT_GRACE_SECONDS = 120
 
 # ADR 072 / ADR 043 Decision 3: schema/release skew is reported degraded and
@@ -1173,7 +1176,11 @@ def _uptime_seconds() -> float:
 
 
 def _in_fleet_boot_grace() -> bool:
-    """True within the fleet gates' post-boot grace window (ADR 043 Decision 3)."""
+    """True within the fleet gates' post-boot grace window (ADR 043 Decision 3).
+
+    Shared by the two fleet gates (SAQ workers, fleet system-crons) and the
+    dispatcher_reconcile first-boot never-run tolerance.
+    """
     return _uptime_seconds() < _FLEET_BOOT_GRACE_SECONDS
 
 
@@ -1331,6 +1338,17 @@ async def _check_dispatcher_reconcile() -> CheckResult:
     sweep must degrade the health REPORT, not take down prod routing (that
     was the outage mechanism). Only "never ran" / truly stale (>300s) stays
     "unavailable" (gating).
+
+    FAR-3482 first-boot tolerance: within ``_FLEET_BOOT_GRACE_SECONDS`` (120s)
+    of process start only the missing-stats / never-run tier reports "ok"
+    with a boot-grace detail instead of "unavailable". The system worker's
+    reconcile ticks every 60s, so on a fresh install the first tick may not
+    have run when the API starts serving — a 503 during that warm-up makes a
+    fixed-time readiness consumer see a non-ready API on first boot. After the
+    grace a key that has never appeared returns "unavailable" (the reconcile is
+    genuinely dead). The stale >300s tier is NEVER graced: a present-but-stale
+    key is a content reading and always gates, even inside the grace window.
+    The degraded tiers, fresh-ok path and Redis fail-open are unchanged.
     """
     settings = get_settings()
     r: aioredis.Redis | None = None
@@ -1348,6 +1366,8 @@ async def _check_dispatcher_reconcile() -> CheckResult:
                 await r.aclose()
 
     if not stats or stats.get("last_run_at") is None:
+        if _in_fleet_boot_grace():
+            return CheckResult(status="ok", detail=f"dispatcher_reconcile has not run yet (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
         return CheckResult(
             status="unavailable",
             detail="dispatcher_reconcile has never run (system worker cron dead or stats persistence failing)",
@@ -1500,7 +1520,9 @@ def _sweep_missing_key_result(stale_seconds: int, not_applicable: str | None) ->
     dead-sweep signal is unchanged. (Note: _check_dispatcher_reconcile
     deliberately does NOT share this reader — its missing-key tier is the
     readiness-GATING "unavailable" designed in FAR-199, not this advisory
-    degraded.)
+    degraded; its missing-key / never-run tier gets its own FAR-3482 first-boot
+    tolerance via ``_in_fleet_boot_grace``, and only that tier — a present-but-
+    stale key is never graced.)
     """
     if not_applicable is not None:
         return CheckResult(status="ok", detail=f"not applicable on this deployment: {not_applicable}")
@@ -2250,4 +2272,8 @@ async def readiness(response: Response) -> ReadinessResponse:
         ) from None
     if result.status == "unavailable":
         response.status_code = 503
+    else:
+        # FAR-3028: record the boot-to-first-ready span once the process first
+        # answers readiness 200 (idempotent per process).
+        boot_timing.emit_total(trigger="first_readiness")
     return result

@@ -42,16 +42,16 @@
       "reason": "measured 0.685 on the first full weekly run (FAR-2706); floor set just under it so any real regression alerts immediately - raise-only from here"
     },
     "farna.core.runtime_config.key_bridge": {
-      "min_rate": 0.71,
-      "ticket": "FAR-3172",
-      "reviewed": "2026-12-12",
-      "reason": "measured 0.732 on the first FAR-3172 widening slice; floor set just under it so a regression alerts immediately"
+      "min_rate": 0.73,
+      "ticket": "FAR-3183",
+      "reviewed": "2026-12-19",
+      "reason": "measured 0.75 on the FAR-3183 key_bridge test slice (57/76 killed, 0 no_tests); floor set just under it so a regression alerts immediately"
     },
     "farna.auth.jwt": {
-      "min_rate": 0.74,
-      "ticket": "FAR-3172",
-      "reviewed": "2026-12-12",
-      "reason": "measured 0.767 on the FAR-3172 jwt widening slice; floor set just under it so a regression alerts immediately"
+      "min_rate": 0.79,
+      "ticket": "FAR-3196",
+      "reviewed": "2026-12-19",
+      "reason": "measured 0.813 (304/374 killed) on the FAR-3196 jwt survivor sweep; raised from 0.74 and set just under the measured rate so a regression alerts immediately"
     },
     "farna.core.ssrf": {
       "min_rate": 0.49,

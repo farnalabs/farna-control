@@ -18,6 +18,7 @@ hand-built fixture.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import os
 import re
@@ -45,6 +46,19 @@ _MIGRATION_STEM = "0350_baseline_schema"
 _PG_URL_ENV = "MINT_BUDGET_TEST_PG_URL"
 _ORG_ID = uuid.uuid4()
 _OTHER_ORG_ID = uuid.uuid4()
+
+
+def _docker_endpoint_skip_reason() -> str | None:
+    """Skip before constructing a Docker client when no endpoint is configured.
+
+    ``PostgresContainer(...)`` builds a Docker client in its constructor, which
+    opens (and, when no daemon is reachable, leaks) an AF_UNIX socket before
+    ``start()`` can fail — the warning gate turns that ResourceWarning into a
+    test error. Mirror the production capability check instead.
+    """
+    from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_reason
+
+    return docker_endpoint_skip_reason()
 
 
 def _load_migration() -> ModuleType:
@@ -266,7 +280,7 @@ async def pg_url() -> AsyncIterator[str]:
     Supplied two ways, in order of preference:
 
     * an externally-provisioned throwaway DB named by ``MINT_BUDGET_TEST_PG_URL``
-      (e.g. a testcontainers container the merge-queue/deploy integration leg
+      (e.g. a testcontainers container the composed-branch validation/deploy integration leg
       sets for this file), or
     * a testcontainers ``PostgresContainer`` spun up on demand (CI/DEV), so the
       row-lock guarantee is exercised by the pipeline itself rather than only by
@@ -287,15 +301,26 @@ async def pg_url() -> AsyncIterator[str]:
     # itself can raise ModuleNotFoundError. When neither a throwaway DB nor a
     # Docker-capable runtime is available (e.g. the unit CI runner), skip rather
     # than error — the row-lock proof is capability-gated, not coverage-gated.
+    static_skip = _docker_endpoint_skip_reason()
+    if static_skip is not None:
+        pytest.skip(f"testcontainers Postgres unavailable (no Docker): {static_skip}")
+
     try:
         from testcontainers.community.postgres import PostgresContainer
     except Exception as exc:
         pytest.skip(f"testcontainers Postgres unavailable (driver missing): {exc}")
 
+    container: PostgresContainer | None = None
     try:
         container = PostgresContainer("postgres:16-alpine")
         container.start()
     except Exception as exc:
+        # A failed start still created the Docker client; close it so its
+        # AF_UNIX socket is not leaked (the warning gate fails on the
+        # ResourceWarning when it is later garbage-collected).
+        if container is not None:
+            with contextlib.suppress(Exception):
+                container.stop()
         # Genuinely no Docker in this environment (e.g. local dev without the
         # daemon). CI provisions a Docker-capable runner, so the row-lock
         # proof still runs in the pipeline — this skip is capability-gated,

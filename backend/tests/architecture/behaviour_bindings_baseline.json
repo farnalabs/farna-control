@@ -77,10 +77,6 @@
       "entry": "docs/product-map/infra/container-deployment.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "deployment-drain-11": {
-      "entry": "docs/product-map/infra/deployment-drain.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "determination-01": {
       "entry": "docs/product-map/build/determination.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -457,10 +453,6 @@
       "entry": "docs/product-map/library/library-collections.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
     },
-    "license-18": {
-      "entry": "docs/product-map/licensing/license.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "lifecycle-maps-09": {
       "entry": "docs/product-map/pipelines/lifecycle-maps.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
@@ -575,14 +567,6 @@
     },
     "pipelines-03": {
       "entry": "docs/product-map/pipelines/pipelines.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "product-analytics-06": {
-      "entry": "docs/product-map/admin/product-analytics.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "product-analytics-09": {
-      "entry": "docs/product-map/admin/product-analytics.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
     "product-analytics-14": {
@@ -745,10 +729,6 @@
       "entry": "docs/product-map/core/runtime-provider-core.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "saml-integration-05": {
-      "entry": "docs/product-map/auth/saml-integration.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "snapshot-versioning-01": {
       "entry": "docs/product-map/pipelines/snapshot-versioning.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -788,10 +768,6 @@
     "snapshot-versioning-10": {
       "entry": "docs/product-map/pipelines/snapshot-versioning.md",
       "reason": "behaviour text cites a test artefact that does not resolve to a proving test"
-    },
-    "sso-provider-ui-08": {
-      "entry": "docs/product-map/auth/sso-provider-ui.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
     "support-diagnostics-10": {
       "entry": "docs/product-map/infra/support-diagnostics.md",
@@ -1102,9 +1078,7 @@
     "trigger-engine-20",
     "trigger-engine-21",
     "trigger-engine-22",
-    "trigger-engine-25",
-    "variants-07",
-    "variants-10"
+    "trigger-engine-25"
   ],
   "id_fingerprints": {
     "air-gap-ui-01": "0a05b103e3e44c96",
@@ -1286,11 +1260,13 @@
     "connectors-26": "712273f93a600176",
     "connectors-27": "c86ae78d43651c4c",
     "connectors-28": "04e8604a2dc46dd9",
+    "connectors-29": "2804640ecf199b0d",
+    "connectors-30": "d7505bb398723a55",
     "container-deployment-01": "fc18b094b391806d",
     "container-deployment-02": "3837bf7570f22c69",
     "container-deployment-03": "55316547861b5ebb",
     "container-deployment-04": "21741f9daf2feed2",
-    "container-deployment-05": "acf5f1e125010658",
+    "container-deployment-05": "c7712d7efabb2b84",
     "container-deployment-06": "dc90691f83fa953d",
     "container-deployment-07": "8e37e7693bca8786",
     "container-deployment-08": "4f40abc66d662866",
@@ -1349,6 +1325,14 @@
     "deployment-drain-15": "c704b0308ce6d4b7",
     "deployment-drain-16": "65af561da4420584",
     "deployment-drain-17": "abe6851a8e3edc52",
+    "detection-only-01": "011380aed04fbdf1",
+    "detection-only-02": "05d38d9e1c0c95b1",
+    "detection-only-03": "78018e2c939e6e83",
+    "detection-only-04": "048344c44bf5c2ab",
+    "detection-only-05": "a0b700d2dc12f464",
+    "detection-only-06": "93070937ed07a487",
+    "detection-only-07": "1e23046dd6d785da",
+    "detection-only-08": "b300677587b3c425",
     "determination-01": "9a0bef87f79bfa01",
     "determination-02": "6489a8a6414ee0d5",
     "determination-03": "ef4d9b93a07a4a56",
@@ -1477,7 +1461,7 @@
     "health-checks-08": "6e136a989a157fe4",
     "health-checks-09": "d97c1d8f061b7276",
     "health-checks-10": "a7932b7a3f786ef2",
-    "health-checks-11": "b0aefea96340f8ea",
+    "health-checks-11": "7f201187cbc09c4e",
     "health-checks-12": "f02062a2aecbd982",
     "health-checks-13": "bdb36d9b62ed9fe2",
     "health-checks-14": "b661e0dfbdd2d1d4",
@@ -1645,6 +1629,7 @@
     "model-backends-09": "dceb920a93dd2cc6",
     "model-backends-10": "0db94562b121637c",
     "model-backends-11": "e803970e001b5d49",
+    "model-backends-12": "6519fccd98e1faa1",
     "native-single-install-01": "9f23517307a0da7e",
     "native-single-install-02": "04842ec5e2b92295",
     "native-single-install-03": "8eaf96cab463bcc4",
@@ -1673,6 +1658,9 @@
     "native-single-install-26": "408b659fe9c4aadf",
     "native-single-install-27": "f695c720aae94822",
     "native-single-install-28": "329b5da7f388a1c3",
+    "no-relay-phone-home-01": "54d2274802be0120",
+    "no-relay-phone-home-02": "e7ee2f8406b77306",
+    "no-relay-phone-home-03": "acf7cbec818a47f2",
     "notifications-01": "d6557b790634b424",
     "notifications-02": "848d95b532a684ef",
     "notifications-03": "712d90edaf14c038",
@@ -1824,6 +1812,8 @@
     "provenance-03": "1a69cadaad0fa2ed",
     "provenance-04": "942553fdcca175dd",
     "provenance-05": "4f9424fb09180883",
+    "provenance-06": "d68da22d8bf5d1cc",
+    "provenance-07": "0eedb81c6e5b8ca3",
     "reference-stack-boundary-01": "cae89179781dd625",
     "reference-stack-boundary-02": "3d095b0575ecaf29",
     "reference-stack-boundary-03": "96894f6c49957b14",

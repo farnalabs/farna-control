@@ -514,6 +514,13 @@ class TestUserFilterSemantics:
         deactivated = await _matched_emails(session, "active eq false")
         assert "banned@example.com" not in deactivated
 
+    async def test_display_name_filter_matches_the_rendered_stored_override(self, session: AsyncSession) -> None:
+        async with session.begin():
+            membership = (await session.execute(select(OrgMembership).where(OrgMembership.account_id == _ALICE))).scalar_one()
+            membership.scim_display_name = "Stored Alice"
+        assert await _matched_emails(session, 'displayName eq "Stored Alice"') == {"alice@example.com"}
+        assert not await _matched_emails(session, 'displayName eq "Alice Smith"')
+
     async def test_ne_excludes_null_rows(self, session: AsyncSession) -> None:
         # accounts.email is nullable at the DB level (a service principal has no
         # email). SQL ``<>`` yields UNKNOWN against NULL, so a NULL row is
@@ -592,18 +599,39 @@ class TestCrudFilterWiring:
         assert [account.email for account in items] == ["alice@example.com"]
         assert total == 1
 
-    async def test_list_users_without_filter_returns_all(self, session: AsyncSession) -> None:
+    async def test_list_users_without_filter_returns_live_set(self, session: AsyncSession) -> None:
+        """FAR-3228: a tombstoned membership is not a listed SCIM resource."""
         async with session.begin():
             items, total = await scim_list_users(session, _ORG_ID)
-        assert len(items) == 5
-        assert total == 5
+        assert {account.email for account in items} == _ACTIVE_MEMBERS
+        assert total == 4
+        assert "carol@example.com" not in {account.email for account in items}
 
     async def test_list_users_active_filter_is_membership_scoped(self, session: AsyncSession) -> None:
-        expression = parse_user_filter("active eq false")
+        """FAR-3228: the filter applies to the live set only, never a tombstone.
+
+        ``active eq false`` still compiles to a membership-tombstone predicate
+        (see ``TestUserFilterSemantics``), but the list's live-set exclusion
+        intersects it away, so a deprovisioned user cannot be resurrected by a
+        filter. ``active eq true`` returns the live members, including the
+        globally banned account whose membership is live.
+        """
+        tombstoned = parse_user_filter("active eq false")
+        live = parse_user_filter("active eq true")
+        async with session.begin():
+            dead_items, dead_total = await scim_list_users(session, _ORG_ID, filter_expression=tombstoned)
+            live_items, live_total = await scim_list_users(session, _ORG_ID, filter_expression=live)
+        assert not dead_items
+        assert dead_total == 0
+        assert {account.email for account in live_items} == _ACTIVE_MEMBERS
+        assert live_total == 4
+
+    async def test_list_users_filter_does_not_resurrect_a_tombstoned_user(self, session: AsyncSession) -> None:
+        expression = parse_user_filter('userName eq "carol@example.com"')
         async with session.begin():
             items, total = await scim_list_users(session, _ORG_ID, filter_expression=expression)
-        assert [account.email for account in items] == ["carol@example.com"]
-        assert total == 1
+        assert not items
+        assert total == 0
 
     async def test_list_groups_applies_the_filter(self, session: AsyncSession) -> None:
         expression = parse_group_filter('displayName co "Eng"')

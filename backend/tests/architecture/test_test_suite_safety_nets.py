@@ -258,10 +258,9 @@ def test_no_workflow_self_reports_to_the_retired_lifecycle_map_endpoint():
     """No GitHub Actions workflow may POST a ``workflow_self_report`` payload to
     ``.../journeys/self-report``. That endpoint is gated behind developer mode
     and the lifecycle-map surface retires at GA, so the POST cannot succeed
-    against a default deployment; the dead plumbing was deleted from
-    ``merge-queue.yml`` (FAR-2691) after ``ci.yml`` and ``deploy.yml``. This
-    guard keeps it from drifting back — reintroducing the step would restore a
-    call that fails against any normal deployment."""
+    against a default deployment; the dead plumbing was deleted from every
+    workflow (FAR-2691). This guard keeps it from drifting back — reintroducing
+    the step would restore a call that fails against any normal deployment."""
     violations = []
     workflows = REPO / ".github" / "workflows"
     for path in sorted((*workflows.glob("*.yml"), *workflows.glob("*.yaml"))):

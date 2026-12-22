@@ -333,6 +333,34 @@ class TestCreateModelBackendErrors(AuthContext):
         assert result["error"] == "insufficient_scope"
 
 
+@patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+@patch("farna.api.mcp_server._session")
+@patch("farna.api.mcp_server.db_create_model_backend")
+async def test_create_model_backend_duplicate_name_returns_conflict(
+    mock_create: AsyncMock,
+    mock_session: AsyncMock,
+    mock_validate_auth: AsyncMock,
+) -> None:
+    auth = AuthContext()
+    auth.setup_method()
+    try:
+        scope = make_session_scope()
+        scope.execute.return_value.scalar_one_or_none.return_value = MagicMock()
+        mock_session.return_value = make_session_context(scope)
+
+        result = await create_model_backend(name="openai-prod", display_name="OpenAI Prod", provider="openai", model_id="gpt-4o")
+
+        assert result == {
+            "error": "conflict",
+            "field": "name",
+            "detail": "A model backend with name 'openai-prod' already exists in this organisation",
+        }
+        mock_create.assert_not_awaited()
+        scope.execute.assert_awaited_once()
+    finally:
+        auth.teardown_method()
+
+
 class TestCreateModelBackendSuccess(AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server._session")
@@ -359,7 +387,9 @@ class TestCreateModelBackendSuccess(AuthContext):
             "expires_at": "2026-01-01T12:15:00+00:00",
             "expires_in_minutes": 15,
         }
-        mock_session.return_value = make_session_context(make_session_scope())
+        scope = make_session_scope()
+        scope.execute.return_value.scalar_one_or_none.return_value = None
+        mock_session.return_value = make_session_context(scope)
 
         result = await create_model_backend(
             name="openai-prod",
