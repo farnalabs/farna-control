@@ -1464,9 +1464,10 @@ missing tool is a decline rather than an empty command. No generic fallback
 probe exists, so a repository outside the named tuple is declined rather than
 claimed as supported. `POST /api/v1/onboarding/repository-probe` (operator-level
 `pipeline.create`) exposes the probe to the first-run wizard, which shows the
-named decline reason and stops without creating a run; an optional
+named decline reason and stops without creating a run; the required
 `FARNA_CONTROL_REPOSITORY_PROBE_ROOT` confines probed paths to a configured
-root. An architecture copy check
+root and the probe fails closed with `repository_path_not_allowed` when it is
+unset. An architecture copy check
 (`backend/tests/architecture/test_repository_probe_copy.py`) rejects arbitrary
 repository support wording in buyer-facing copy and templates.
 

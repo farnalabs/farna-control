@@ -25,13 +25,14 @@ import re
 import tomllib
 from collections.abc import Callable, Mapping
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from farna.core.capability_manifest.provenance import ProvenanceClass, ProvenanceRecord
-from farna.version_manifest import StackTuple, load_manifest
+from farna.version_manifest import StackTuple, VersionManifest, load_manifest
 
 PYTHON_UV_PYTEST_STACK_ID: Final[str] = "python-uv-pytest"
 PYTHON_UV_PYTEST_PROBE_METHOD: Final[str] = "repository_probe.python-uv-pytest.v1"
@@ -362,8 +363,13 @@ def probe_repository(stack_id: str, files: Mapping[str, str]) -> RepositoryProbe
     return implementation(stack, files)
 
 
+@lru_cache(maxsize=1)
+def _manifest() -> VersionManifest:
+    return load_manifest()
+
+
 def _resolve_stack(stack_id: str) -> tuple[StackTuple, ProbeImplementation] | RepositoryProbeResult:
-    manifest = load_manifest()
+    manifest = _manifest()
     stack = next((candidate for candidate in manifest.supported_stacks if candidate.id == stack_id), None)
     if stack is None:
         declared = ", ".join(candidate.id for candidate in manifest.supported_stacks)
@@ -421,9 +427,11 @@ def probe_repository_path(
 ) -> RepositoryProbeResult:
     """Probe a repository directory for the named stack tuple.
 
-    Only the fixed root-level probe files are read. When ``base_root`` is set
-    the resolved repository path must stay inside it, and a symlinked probe file
-    that resolves outside the repository is ignored.
+    Only the fixed root-level probe files are read. ``base_root`` is required:
+    when it is not configured the probe fails closed with
+    ``repository_path_not_allowed``, and the resolved repository path must stay
+    inside the configured root. A symlinked probe file that resolves outside
+    the repository is ignored.
     """
     resolved = _resolve_stack(stack_id)
     if isinstance(resolved, RepositoryProbeResult):
@@ -436,6 +444,13 @@ def probe_repository_path(
             stack.name,
             DeclineReason.REPOSITORY_NOT_FOUND,
             "The repository path is empty; provide the path to a repository directory.",
+        )
+    if base_root is None or not str(base_root).strip():
+        return _decline(
+            stack.id,
+            stack.name,
+            DeclineReason.REPOSITORY_PATH_NOT_ALLOWED,
+            "No repository probe root is configured; set FARNA_CONTROL_REPOSITORY_PROBE_ROOT to a directory before probing a repository path.",
         )
     try:
         candidate = Path(raw_path).expanduser().resolve()

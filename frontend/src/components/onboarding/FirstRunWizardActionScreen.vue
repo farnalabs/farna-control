@@ -103,7 +103,7 @@
         class="space-y-1"
         data-testid="first-run-wizard-repository-decline"
       >
-        <p class="text-sm font-medium">{{ $t('components.onboarding.FirstRunWizard.repository_declined_title') }}</p>
+        <p class="text-sm font-medium">{{ $t(declineTitleKey) }}</p>
         <p class="text-sm" data-testid="first-run-wizard-repository-decline-reason">{{ probeResult.reason }}</p>
         <p class="text-xs">{{ $t('components.onboarding.FirstRunWizard.repository_declined_stop') }}</p>
       </Notice>
@@ -263,6 +263,14 @@ const probeError = ref<string | null>(null)
 const probeResult = ref<components['schemas']['RepositoryProbeResult'] | null>(null)
 const probeDeclined = computed(() => probeResult.value?.outcome === 'decline')
 const REPOSITORY_PROBE_STACK_ID = 'python-uv-pytest'
+const DECLINE_TITLE_KEYS: Partial<Record<components['schemas']['DeclineReason'], string>> = {
+  repository_path_not_allowed: 'components.onboarding.FirstRunWizard.repository_declined_path_not_allowed_title',
+  repository_not_found: 'components.onboarding.FirstRunWizard.repository_declined_not_found_title',
+}
+const declineTitleKey = computed(() => {
+  const reasonCode = probeResult.value?.reason_code
+  return (reasonCode && DECLINE_TITLE_KEYS[reasonCode]) || 'components.onboarding.FirstRunWizard.repository_declined_title'
+})
 
 watch(repositoryPath, () => {
   probeResult.value = null

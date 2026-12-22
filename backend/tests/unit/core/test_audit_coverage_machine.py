@@ -207,6 +207,29 @@ class TestAuditBindingHelpers:
             assert audit_coverage._resolve_audit_resource(request) is None
         assert "not a UUID" in caplog.text
 
+    def test_bind_audit_outcome_ignores_none_and_invalid(self) -> None:
+        request = _bare_request()
+        audit_coverage.bind_audit_outcome(request, None)
+        audit_coverage.bind_audit_outcome(request, "bogus")  # type: ignore[arg-type]
+        assert not hasattr(request.state, "audit_outcome")
+
+    def test_bind_audit_outcome_keeps_a_valid_outcome(self) -> None:
+        request = _bare_request()
+        audit_coverage.bind_audit_outcome(request, "denied")
+        assert request.state.audit_outcome == "denied"
+
+    def test_resolve_audit_outcome_covers_every_shape(self) -> None:
+        request = _bare_request()
+        assert audit_coverage._resolve_audit_outcome(request, "success") == "success"
+        request.state.audit_outcome = "denied"
+        assert audit_coverage._resolve_audit_outcome(request, "success") == "denied"
+        request.state.audit_outcome = "error"
+        assert audit_coverage._resolve_audit_outcome(request, "success") == "error"
+        request.state.audit_outcome = "success"
+        assert audit_coverage._resolve_audit_outcome(request, "denied") == "success"
+        request.state.audit_outcome = "bogus"
+        assert audit_coverage._resolve_audit_outcome(request, "denied") == "denied"
+
     def test_resolve_audit_reason_covers_every_shape(self) -> None:
         request = _bare_request()
         assert audit_coverage._resolve_audit_reason(request) is None

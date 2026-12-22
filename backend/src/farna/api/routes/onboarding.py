@@ -4,7 +4,7 @@ import asyncio
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -14,10 +14,10 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission, require_permission_any_credential
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
-from farna.core.audit_coverage import audited
+from farna.core.audit_coverage import audited, bind_audit_outcome, bind_audit_reason
 from farna.core.bundled_runner.health_probe import docker_engine_configured
 from farna.core.first_run import FirstRunReadiness, build_first_run_readiness, read_onboarding_dismissed
-from farna.core.repository_probe import RepositoryProbeResult, probe_repository_path
+from farna.core.repository_probe import ProbeOutcome, RepositoryProbeResult, probe_repository_path
 from farna.db.crud.agent import create_agent
 from farna.db.crud.pipeline import GraphWriteActor, create_pipeline, replace_pipeline_graph
 from farna.db.crud.schema import create_schema, create_schema_version
@@ -111,6 +111,7 @@ async def get_first_run_readiness(
 )
 async def probe_repository_endpoint(
     request: RepositoryProbeRequest,
+    http_request: Request,
     principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
     settings: Settings = Depends(get_settings),
 ) -> RepositoryProbeResult:
@@ -120,16 +121,24 @@ async def probe_repository_endpoint(
     recorded with provenance, or a decline result with a named reason the
     wizard shows before stopping. The probe never guesses and never claims
     support for a repository outside the named stack tuple. Requires the
-    operator-level ``pipeline.create`` permission because it reads fixed
-    configuration file names from an operator-supplied path.
+    operator-level ``pipeline.create`` permission and fails closed when
+    ``FARNA_CONTROL_REPOSITORY_PROBE_ROOT`` is not configured, declining with
+    ``repository_path_not_allowed`` instead of reading an operator-supplied
+    path outside a containment root. A decline is audited as ``denied`` with
+    its reason code so a refusal is never recorded as a success.
     """
     del principal
-    return await asyncio.to_thread(
+    result = await asyncio.to_thread(
         probe_repository_path,
         request.stack_id,
         request.repository_path,
         base_root=(settings.repository_probe_root or "").strip() or None,
     )
+    if result.outcome is ProbeOutcome.DECLINE:
+        assert result.reason_code is not None
+        bind_audit_outcome(http_request, "denied")
+        bind_audit_reason(http_request, result.reason_code.value)
+    return result
 
 
 @router.post(

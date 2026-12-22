@@ -6,7 +6,8 @@ import uuid
 from collections.abc import AsyncGenerator, Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -83,8 +84,8 @@ def _client(principal: TenantPrincipal, settings: Settings | None = None) -> Ite
 
 
 @pytest.fixture
-def client() -> Generator[TestClient, None, None]:
-    with _client(_principal("admin")) as test_client:
+def client(tmp_path: Path) -> Generator[TestClient, None, None]:
+    with _client(_principal("admin"), _settings(repository_probe_root=str(tmp_path))) as test_client:
         yield test_client
 
 
@@ -195,3 +196,84 @@ def test_repository_probe_validates_the_request_body(client: TestClient, payload
     response = client.post(_PATH, json=payload)
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("probe_root", [None, "   "])
+def test_repository_probe_fails_closed_when_no_probe_root_is_configured(probe_root: str | None, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write_passing_repository(repo)
+
+    with _client(_principal("operator"), _settings(repository_probe_root=probe_root)) as test_client:
+        response = test_client.post(_PATH, json={"stack_id": _STACK, "repository_path": str(repo)})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["outcome"] == "decline"
+    assert body["reason_code"] == "repository_path_not_allowed"
+    assert "FARNA_CONTROL_REPOSITORY_PROBE_ROOT" in body["reason"]
+    assert not body["commands"]
+
+
+def _captured_audit_payload(captured: AsyncMock) -> dict[str, Any]:
+    captured.assert_awaited_once()
+    return captured.call_args.kwargs["payload"]
+
+
+def test_repository_probe_records_a_success_audit_outcome_for_a_passing_probe(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write_passing_repository(repo)
+    captured = AsyncMock()
+
+    with (
+        patch("farna.core.audit_coverage.append_audit_event_isolated", new=captured),
+        _client(_principal("operator"), _settings(repository_probe_root=str(tmp_path))) as test_client,
+    ):
+        response = test_client.post(_PATH, json={"stack_id": _STACK, "repository_path": str(repo)})
+
+    assert response.status_code == 200
+    assert response.json()["outcome"] == "pass"
+    payload = _captured_audit_payload(captured)
+    assert payload["outcome"] == "success"
+    assert "reason" not in payload
+
+
+def test_repository_probe_records_a_denied_audit_outcome_for_a_containment_refusal(tmp_path: Path) -> None:
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    repo = tmp_path / "outside"
+    repo.mkdir()
+    _write_passing_repository(repo)
+    captured = AsyncMock()
+
+    with (
+        patch("farna.core.audit_coverage.append_audit_event_isolated", new=captured),
+        _client(_principal("operator"), _settings(repository_probe_root=str(allowed))) as test_client,
+    ):
+        response = test_client.post(_PATH, json={"stack_id": _STACK, "repository_path": str(repo)})
+
+    assert response.status_code == 200
+    assert response.json()["reason_code"] == "repository_path_not_allowed"
+    payload = _captured_audit_payload(captured)
+    assert payload["outcome"] == "denied"
+    assert payload["reason"] == "repository_path_not_allowed"
+
+
+def test_repository_probe_records_a_denied_audit_outcome_for_a_declined_repository(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("# demo", encoding="utf-8")
+    captured = AsyncMock()
+
+    with (
+        patch("farna.core.audit_coverage.append_audit_event_isolated", new=captured),
+        _client(_principal("operator"), _settings(repository_probe_root=str(tmp_path))) as test_client,
+    ):
+        response = test_client.post(_PATH, json={"stack_id": _STACK, "repository_path": str(repo)})
+
+    assert response.status_code == 200
+    assert response.json()["reason_code"] == "repository_unrecognised"
+    payload = _captured_audit_payload(captured)
+    assert payload["outcome"] == "denied"
+    assert payload["reason"] == "repository_unrecognised"

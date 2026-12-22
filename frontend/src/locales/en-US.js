@@ -5692,6 +5692,8 @@ export default {
         "repository_checking": "Checking...",
         "repository_error": "The repository could not be checked. Try again.",
         "repository_declined_title": "Setup stopped: this repository is not supported",
+        "repository_declined_path_not_allowed_title": "Setup stopped: this repository path is outside the allowed probe root",
+        "repository_declined_not_found_title": "Setup stopped: the repository path was not found",
         "repository_declined_stop": "The run cannot start until a supported repository passes the check.",
         "repository_passed_title": "Repository matches the {stack} stack",
         "repository_commands_label": "Commands discovered from repository files",

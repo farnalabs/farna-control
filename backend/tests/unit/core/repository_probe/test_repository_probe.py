@@ -282,22 +282,55 @@ def test_probe_repository_path_probes_a_real_directory(tmp_path: Path) -> None:
     _write_passing_repository(tmp_path)
     (tmp_path / "notes.txt").write_text("ignored", encoding="utf-8")
 
-    result = probe_repository_path(_STACK, tmp_path)
+    result = probe_repository_path(_STACK, tmp_path, base_root=tmp_path)
 
     assert result.outcome is ProbeOutcome.PASS
     assert result.stack_id == _STACK
 
 
+@pytest.mark.parametrize("base_root", [None, "   "])
+def test_probe_repository_path_declines_when_no_base_root_is_configured(base_root: str | None, tmp_path: Path) -> None:
+    _write_passing_repository(tmp_path)
+
+    result = probe_repository_path(_STACK, tmp_path, base_root=base_root)
+
+    assert result.outcome is ProbeOutcome.DECLINE
+    assert result.reason_code is DeclineReason.REPOSITORY_PATH_NOT_ALLOWED
+    assert result.reason
+    assert "FARNA_CONTROL_REPOSITORY_PROBE_ROOT" in result.reason
+    assert not result.commands
+
+
+def test_resolve_stack_reuses_the_cached_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    probe_module._manifest.cache_clear()
+    calls = 0
+    real_load_manifest = probe_module.load_manifest
+
+    def counting_load_manifest():
+        nonlocal calls
+        calls += 1
+        return real_load_manifest()
+
+    monkeypatch.setattr(probe_module, "load_manifest", counting_load_manifest)
+    try:
+        probe_repository(_STACK, {"pyproject.toml": _PYPROJECT_FULL, "uv.lock": ""})
+        probe_repository(_STACK, {"pyproject.toml": _PYPROJECT_FULL, "uv.lock": ""})
+
+        assert calls == 1
+    finally:
+        probe_module._manifest.cache_clear()
+
+
 def test_probe_repository_path_declines_missing_directory(tmp_path: Path) -> None:
-    result = probe_repository_path(_STACK, tmp_path / "absent")
+    result = probe_repository_path(_STACK, tmp_path / "absent", base_root=tmp_path)
 
     assert result.outcome is ProbeOutcome.DECLINE
     assert result.reason_code is DeclineReason.REPOSITORY_NOT_FOUND
     assert result.reason
 
 
-def test_probe_repository_path_declines_empty_path() -> None:
-    result = probe_repository_path(_STACK, "   ")
+def test_probe_repository_path_declines_empty_path(tmp_path: Path) -> None:
+    result = probe_repository_path(_STACK, "   ", base_root=tmp_path)
 
     assert result.outcome is ProbeOutcome.DECLINE
     assert result.reason_code is DeclineReason.REPOSITORY_NOT_FOUND
@@ -315,6 +348,7 @@ def test_probe_repository_path_declines_empty_path() -> None:
 def test_probe_repository_path_declines_a_path_that_cannot_be_resolved(
     monkeypatch: pytest.MonkeyPatch,
     error: Exception,
+    tmp_path: Path,
 ) -> None:
     original_resolve = Path.resolve
 
@@ -325,7 +359,7 @@ def test_probe_repository_path_declines_a_path_that_cannot_be_resolved(
 
     monkeypatch.setattr(Path, "resolve", failing_resolve)
 
-    result = probe_repository_path(_STACK, "bad-repository-path")
+    result = probe_repository_path(_STACK, "bad-repository-path", base_root=tmp_path)
 
     assert result.outcome is ProbeOutcome.DECLINE
     assert result.reason_code is DeclineReason.REPOSITORY_NOT_FOUND
@@ -368,7 +402,7 @@ def test_probe_repository_path_enforces_configured_base_root(tmp_path: Path) -> 
 def test_probe_repository_path_declines_unreadable_pyproject(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_bytes(b"\xff\xfe")
 
-    result = probe_repository_path(_STACK, tmp_path)
+    result = probe_repository_path(_STACK, tmp_path, base_root=tmp_path)
 
     assert result.outcome is ProbeOutcome.DECLINE
     assert result.reason_code is DeclineReason.PYPROJECT_INVALID
@@ -379,7 +413,7 @@ def test_probe_repository_path_declines_oversized_pyproject(tmp_path: Path, monk
     (tmp_path / "pyproject.toml").write_text(_PYPROJECT_FULL, encoding="utf-8")
     monkeypatch.setattr(probe_module, "MAX_CONFIG_FILE_BYTES", 4)
 
-    result = probe_repository_path(_STACK, tmp_path)
+    result = probe_repository_path(_STACK, tmp_path, base_root=tmp_path)
 
     assert result.outcome is ProbeOutcome.DECLINE
     assert result.reason_code is DeclineReason.PYPROJECT_INVALID
@@ -397,7 +431,7 @@ def test_probe_repository_path_ignores_a_probe_file_whose_resolve_fails(tmp_path
 
     monkeypatch.setattr(Path, "resolve", flaky_resolve)
 
-    result = probe_repository_path(_STACK, tmp_path)
+    result = probe_repository_path(_STACK, tmp_path, base_root=tmp_path)
 
     assert result.outcome is ProbeOutcome.DECLINE
     assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
@@ -418,7 +452,7 @@ def test_probe_repository_path_ignores_a_probe_file_resolving_outside_the_reposi
 
     monkeypatch.setattr(Path, "resolve", escaping_resolve)
 
-    result = probe_repository_path(_STACK, tmp_path)
+    result = probe_repository_path(_STACK, tmp_path, base_root=tmp_path)
 
     assert result.outcome is ProbeOutcome.DECLINE
     assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED
@@ -436,7 +470,7 @@ def test_probe_repository_path_ignores_a_symlinked_probe_file_pointing_outside_t
     except (OSError, NotImplementedError):
         pytest.skip("this host cannot create file symlinks")
 
-    result = probe_repository_path(_STACK, repo)
+    result = probe_repository_path(_STACK, repo, base_root=repo)
 
     assert result.outcome is ProbeOutcome.DECLINE
     assert result.reason_code is DeclineReason.REPOSITORY_UNRECOGNISED

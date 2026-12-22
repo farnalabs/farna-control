@@ -183,14 +183,17 @@ __all__ = [
     "audited_system",
     "bind_audit_actor_source",
     "bind_audit_org",
+    "bind_audit_outcome",
     "bind_audit_reason",
     "bind_audit_resource",
     "bind_principal_kind",
 ]
 
 #: How the request finished, as recorded in the coarse default payload:
-#: ``"success"`` when the handler returned, ``"error"`` when it raised.
-AuditOutcome = Literal["success", "error"]
+#: ``"success"`` when the handler returned, ``"error"`` when it raised, or
+#: ``"denied"`` when the handler published a refusal outcome.
+AuditOutcome = Literal["success", "error", "denied"]
+_AUDIT_OUTCOMES: tuple[AuditOutcome, ...] = ("success", "error", "denied")
 
 #: A FastAPI dependency that resolves the acting principal for a request.
 #: Either a sync or an async resolver -- ``Depends`` accepts both, and FastAPI
@@ -414,6 +417,35 @@ def bind_audit_reason(request: Request, reason: str | None) -> None:
     if not isinstance(reason, str) or not reason.strip():
         return
     request.state.audit_reason = reason
+
+
+def bind_audit_outcome(request: Request, outcome: AuditOutcome | None) -> None:
+    """Publish a refusal outcome for a handler that returns it as a response.
+
+    ``audited()`` derives ``"error"`` when the handler raises and ``"success"``
+    when it returns. A route that answers a refusal as a normal response (for
+    example a declined repository probe) publishes ``"denied"`` here so the
+    audit event does not mislabel the refusal as a success. ``None`` leaves any
+    earlier value untouched.
+    """
+    if outcome is None:
+        return
+    if outcome not in _AUDIT_OUTCOMES:
+        _log.warning("audit_coverage.invalid_audit_outcome", extra={"outcome": outcome})
+        return
+    request.state.audit_outcome = outcome
+
+
+def _resolve_audit_outcome(request: Request, default: AuditOutcome) -> AuditOutcome:
+    """The outcome the handler published, or *default* when none is valid."""
+    raw = getattr(request.state, "audit_outcome", None)
+    if raw == "denied":
+        return "denied"
+    if raw == "error":
+        return "error"
+    if raw == "success":
+        return "success"
+    return default
 
 
 def _resolve_audit_resource(request: Request) -> uuid.UUID | None:
@@ -664,7 +696,7 @@ def audited(
                     event_type=event_type,
                     resource_type=resource_type,
                     resource_id=_resolve_audit_resource(request),
-                    payload=_coarse_payload(request, "success", principal),
+                    payload=_coarse_payload(request, _resolve_audit_outcome(request, "success"), principal),
                     fail_closed=fail_closed,
                 )
 

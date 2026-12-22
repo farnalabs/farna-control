@@ -487,6 +487,27 @@ describe('FirstRunWizardActionScreen', () => {
   })
 
   it('runs the first run after the repository probe passes when Run it is clicked', async () => {
+    const probeObserved = (field: string, value: string) => ({
+      field,
+      provenance_class: 'observed',
+      value,
+      method: null,
+      author: null,
+      reason: null,
+    })
+    const probeCommand = (role: string, text: string, evidenceField: string, evidenceValue: string) => ({
+      role,
+      command: text,
+      provenance: {
+        field: `${role}_command`,
+        provenance_class: 'derived',
+        value: text,
+        method: 'repository_probe.python-uv-pytest.v1',
+        author: null,
+        reason: null,
+      },
+      evidence: [probeObserved(evidenceField, evidenceValue)],
+    })
     postMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/onboarding/repository-probe') {
         return {
@@ -497,21 +518,11 @@ describe('FirstRunWizardActionScreen', () => {
             reason_code: null,
             reason: null,
             commands: [
-              {
-                role: 'test',
-                command: 'uv run pytest',
-                provenance: {
-                  field: 'test_command',
-                  provenance_class: 'derived',
-                  value: 'uv run pytest',
-                  method: 'repository_probe.python-uv-pytest.v1',
-                  author: null,
-                  reason: null,
-                },
-                evidence: [],
-              },
+              probeCommand('toolchain', 'uv sync --frozen', 'toolchain.uv.lock', 'uv.lock present'),
+              probeCommand('test', 'uv run pytest', 'test.pytest.dependency', 'pyproject.toml declares the pytest dependency'),
+              probeCommand('lint', 'uv run ruff check .', 'lint.ruff.pyproject', 'pyproject.toml declares [tool.ruff]'),
             ],
-            evidence: [],
+            evidence: [probeObserved('toolchain.uv.lock', 'uv.lock present')],
           },
           error: undefined,
         }
@@ -575,5 +586,38 @@ describe('FirstRunWizardActionScreen', () => {
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-repository-decline"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="first-run-wizard-run"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it.each([
+    ['repository_path_not_allowed', 'outside the allowed probe root'],
+    ['repository_not_found', 'repository path was not found'],
+  ])('shows reason-specific decline copy for %s', async (reasonCode, expectedTitle) => {
+    postMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/onboarding/repository-probe') {
+        return {
+          data: {
+            outcome: 'decline',
+            stack_id: 'python-uv-pytest',
+            stack_name: 'Python with uv and pytest',
+            reason_code: reasonCode,
+            reason: 'Named decline reason.',
+            commands: [],
+            evidence: [],
+          },
+          error: undefined,
+        }
+      }
+      return { data: null, error: undefined }
+    })
+    const wrapper = mountScreen({ modelBackendConfigured: true })
+    await settle()
+
+    await wrapper.find('[data-testid="first-run-wizard-repository-path"]').setValue('/srv/unknown')
+    await wrapper.find('[data-testid="first-run-wizard-repository-check"]').trigger('click')
+    await settle()
+
+    const decline = wrapper.find('[data-testid="first-run-wizard-repository-decline"]')
+    expect(decline.exists()).toBe(true)
+    expect(decline.text()).toContain(expectedTitle)
   })
 })
