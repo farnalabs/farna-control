@@ -62,6 +62,9 @@ _TABLES = (
     "pipelines",
     "composite_templates",
     "secrets",
+    "agents",
+    "agent_versions",
+    "agent_version_secret_refs",
 )
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -1235,3 +1238,214 @@ def test_grant_restricted_key_cannot_mint_role_bundle_key() -> None:
         )
     assert svc_exc.value.status_code == 403
     assert "grant-restricted" in str(svc_exc.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_dependent_profile_scan_covers_agent_versions_and_composite_templates(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from farna.db.models.agent import Agent
+    from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
+    from farna.db.models.composite_template import CompositeTemplate
+    from farna.db.models.pipeline import Pipeline
+
+    profile_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    parent_version_id = uuid.uuid4()
+    child_version_id = uuid.uuid4()
+    template_id = uuid.uuid4()
+    async with factory() as session, session.begin():
+        session.add(
+            Agent(
+                id=agent_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="Versioned Agent",
+                prompt_template="",
+                kind="harness",
+                slug="versioned-agent",
+                required_environment_capabilities=[],
+                connector_type_refs=[],
+                retry_policy={},
+                prompt_version_history=[],
+            )
+        )
+        session.add(
+            AgentVersion(
+                id=parent_version_id,
+                organisation_id=_ORG_ID,
+                agent_id=agent_id,
+                version_no=1,
+                status="draft",
+                kind="harness",
+            )
+        )
+        session.add(
+            AgentVersion(
+                id=child_version_id,
+                organisation_id=_ORG_ID,
+                agent_id=agent_id,
+                version_no=2,
+                status="draft",
+                kind="harness",
+                parent_version_id=parent_version_id,
+            )
+        )
+        session.add(
+            AgentVersionSecretRef(
+                organisation_id=_ORG_ID,
+                agent_version_id=parent_version_id,
+                env_var="PARENT_KEY",
+                secret_key="secretref://PARENT_SECRET",
+            )
+        )
+        session.add(
+            AgentVersionSecretRef(
+                organisation_id=_ORG_ID,
+                agent_version_id=child_version_id,
+                env_var="CHILD_KEY",
+                secret_key="secretref://CHILD_SECRET",
+            )
+        )
+        session.add(
+            AgentVersionSecretRef(
+                organisation_id=_ORG_ID,
+                agent_version_id=child_version_id,
+                env_var="REMOVED_KEY",
+                mode="remove",
+                secret_key=None,
+            )
+        )
+        session.add(
+            CompositeTemplate(
+                id=template_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="profile-template",
+                sub_pipeline_graph_json={"nodes": [{"id": "tnode", "env_vars": {"T": "{{ secrets.TEMPLATE_PROFILE_KEY }}"}}]},
+                parameter_ports_json=[],
+                version="1.0.0",
+            )
+        )
+        session.add(
+            Pipeline(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="versioned-pipeline",
+                visibility="org",
+                environment_profile_id=profile_id,
+                graph_nodes_json=[
+                    {"id": "agent-version-node", "agent_version_id": str(child_version_id), "env_vars": {}},
+                    {"id": "composite-node", "node_type": "composite", "composite_ref": str(template_id), "env_vars": {}},
+                    {"id": "missing-version", "agent_version_id": str(uuid.uuid4()), "env_vars": {}},
+                ],
+            )
+        )
+    async with factory() as session:
+        keys = await secret_use._dependent_graph_secret_keys(session, org_id=_ORG_ID, profile_id=profile_id)
+    assert keys == {"PARENT_SECRET", "CHILD_SECRET", "TEMPLATE_PROFILE_KEY"}
+
+
+@pytest.mark.asyncio
+async def test_library_primitive_binding_helper_branches(factory: async_sessionmaker[AsyncSession]) -> None:
+    assert secret_use._iter_content_node_lists("not-a-mapping") == []
+    content = {
+        "nodes": [{"id": "n", "env_vars": {"A": "{{ secrets.KEY_A }}"}}],
+        "graph_nodes": ["not-a-node", {"id": "g", "env_vars": "bad"}, {"id": "g2", "env_vars": {"B": "{{ secrets.KEY_B }}"}}],
+        "graph_nodes_json": [{"id": "j", "env_vars": {"PLAIN": "value", "C": "{{ secrets.KEY_C }}"}}],
+        "pipeline": {"graph_nodes_json": [{"id": "p", "env_vars": {"D": "{{ secrets.KEY_D }}"}}]},
+        "bundle": {"pipeline": {"graph_nodes_json": [{"id": "b", "env_vars": {"E": "{{ secrets.KEY_E }}"}}]}},
+    }
+    bindings = secret_use.library_primitive_secret_bindings(content)
+    assert {b.target for b in bindings} == {
+        "nodes:n:A",
+        "graph_nodes:g2:B",
+        "graph_nodes_json:j:C",
+        "pipeline.graph_nodes_json:p:D",
+        "bundle.pipeline.graph_nodes_json:b:E",
+    }
+    await secret_use.record_library_primitive_stamps(AsyncMock(), org_id=_ORG_ID, resource_id=None, content=content)
+    async with factory() as session:
+        holder = _actor(grants=None)
+        assert (
+            await enforce_secret_use(
+                session,
+                actor=holder,
+                surface="library_primitive_content",
+                operation="test",
+                resource_type="library_primitive",
+                resource_id=None,
+                incoming=bindings,
+                stored=set(),
+                is_new_resource=True,
+            )
+            is None
+        )
+        await secret_use.record_library_primitive_stamps(
+            session,
+            org_id=_ORG_ID,
+            resource_id=uuid.uuid4(),
+            content={"nodes": []},
+        )
+        await secret_use.enforce_library_primitive_secret_use(
+            session,
+            actor=holder,
+            org_id=_ORG_ID,
+            resource_id=uuid.uuid4(),
+            incoming_content=content,
+            stored_content=content,
+            operation="library.update_primitive",
+        )
+
+
+@pytest.mark.asyncio
+async def test_agent_row_enforcement_branches(factory: async_sessionmaker[AsyncSession]) -> None:
+    from farna.db.models.pipeline import Pipeline
+
+    async with factory() as session:
+        await secret_use.enforce_agent_row_secret_use(
+            session,
+            actor=None,
+            org_id=_ORG_ID,
+            agent_id=uuid.uuid4(),
+            updates={"name": "unchanged-delivery"},
+        )
+    agent_id = uuid.uuid4()
+    async with factory() as session, session.begin():
+        session.add(
+            Pipeline(
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="malformed-agent-pipeline",
+                graph_nodes_json="not-a-list",
+            )
+        )
+        session.add(
+            Pipeline(
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="unmatched-agent-pipeline",
+                graph_nodes_json=["not-a-node", {"id": "n", "agent_id": str(uuid.uuid4()), "env_vars": {}}],
+            )
+        )
+        session.add(
+            Pipeline(
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="matched-agent-pipeline",
+                graph_nodes_json=[
+                    "not-a-node",
+                    {"id": "n", "agent_id": str(agent_id), "env_vars": {}},
+                    {"id": "other", "agent_id": str(uuid.uuid4()), "env_vars": {}},
+                ],
+            )
+        )
+    async with factory() as session:
+        await secret_use.enforce_agent_row_secret_use(
+            session,
+            actor=_actor(grants=None),
+            org_id=_ORG_ID,
+            agent_id=agent_id,
+            updates={"agent_commands": ["echo hi"], "schema_profile": "verbatim"},
+        )

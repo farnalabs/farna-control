@@ -719,7 +719,6 @@ async def _agent_version_secret_keys(session: AsyncSession, *, org_id: uuid.UUID
 
     seen: set[uuid.UUID] = set()
     cursor: uuid.UUID | None = version_id
-    keys: set[str] = set()
     versions: list[AgentVersion] = []
     while cursor is not None and cursor not in seen:
         seen.add(cursor)
@@ -730,7 +729,7 @@ async def _agent_version_secret_keys(session: AsyncSession, *, org_id: uuid.UUID
         parent = row.parent_version_id
         cursor = parent if isinstance(parent, uuid.UUID) else None
     if not versions:
-        return keys
+        return set()
     refs = (
         (
             await session.execute(
@@ -743,13 +742,11 @@ async def _agent_version_secret_keys(session: AsyncSession, *, org_id: uuid.UUID
         .scalars()
         .all()
     )
+    by_version: dict[uuid.UUID, list[Any]] = {}
     for ref_row in refs:
-        if (ref_row.mode or "include") == "remove" or ref_row.secret_key is None:
-            continue
-        key = extract_secret_reference_key(ref_row.secret_key)
-        if key is not None:
-            keys.add(key)
-    return keys
+        by_version.setdefault(ref_row.agent_version_id, []).append(ref_row)
+    chain_refs = [by_version.get(v.id, []) for v in reversed(versions)]
+    return set(resolve_effective_agent_secret_refs(chain_refs).values())
 
 
 async def _dependent_graph_secret_keys(
