@@ -250,3 +250,41 @@ class TestPackCarriesSignedRunRecord:
         assert result.authorship_ok is True
         assert result.manifest_ok is False
         assert any("must be a string" in error for error in result.errors)
+
+
+class TestRunRecordFieldProvenance:
+    def test_signed_record_carries_every_provenance_class_and_qualifier(self) -> None:
+        run = _fake_run()
+        run.total_cost_usd = None
+
+        record = build_run_record(run)
+        by_field = {entry["field"]: entry for entry in record["field_provenance"]}
+
+        assert by_field["status"]["provenance_class"] == "observed"
+        assert by_field["status"]["value"] == "complete"
+        assert by_field["run_classification.value"]["provenance_class"] == "derived"
+        assert by_field["run_classification.value"]["method"] == "pipeline_engine.classify_run"
+        assert by_field["run_classification.delivered_pr_urls"]["provenance_class"] == "reported"
+        assert by_field["run_classification.delivered_pr_urls"]["author"] == "agent"
+        assert by_field["total_cost_usd"]["provenance_class"] == "unavailable"
+        assert by_field["total_cost_usd"]["reason"] == "Total cost has not been reported for this run."
+
+    def test_record_carries_derived_total_cost_when_present(self) -> None:
+        record = build_run_record(_fake_run())
+        by_field = {entry["field"]: entry for entry in record["field_provenance"]}
+
+        assert by_field["total_cost_usd"]["provenance_class"] == "derived"
+        assert by_field["total_cost_usd"]["value"] == "0.012345"
+        assert by_field["total_cost_usd"]["method"] == "cost_components_sum"
+
+    def test_record_field_provenance_is_json_encoded_without_collapse(self) -> None:
+        run = _fake_run()
+        run.total_cost_usd = None
+
+        decoded = json.loads(encode_run_record(run).decode("utf-8"))
+        entry = next(item for item in decoded["field_provenance"] if item["field"] == "run_classification.delivered_pr_urls")
+
+        assert entry["provenance_class"] == "reported"
+        assert entry["author"] == "agent"
+        assert entry["method"] is None
+        assert entry["reason"] is None

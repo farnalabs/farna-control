@@ -61,6 +61,7 @@ from farna.binding_snapshot.historical import (
     load_run_binding_snapshot_in_session,
 )
 from farna.core.audit_coverage import audited
+from farna.core.capability_manifest.provenance import ProvenanceRecord
 from farna.core.cost_controller.breakdown.params import compute_run_warnings, compute_run_warnings_count
 from farna.core.dispatch import dispatch_run
 from farna.core.exceptions import (
@@ -98,6 +99,7 @@ from farna.core.pipeline_engine.recovery import (
 )
 from farna.core.pipeline_engine.workspace_input_audit import AUDIT_NODE_ID
 from farna.core.rate_limiter import TokenBucketRegistry
+from farna.core.run_field_provenance import build_run_field_provenance
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
 from farna.core.run_provenance import run_provenance_fields
 from farna.core.secret_patterns import mask_secret_values_in_text
@@ -1370,6 +1372,10 @@ class RunResponse(BaseModel):
     # configuration row. NULL for a legacy run with no minted snapshot (and on
     # creation responses, which are not historical reads).
     binding_snapshot: BindingSnapshotResponse | None = None
+    # FAR-3410 / PROV-04: per-field provenance table for the run record —
+    # observed, derived with method, reported with author or unavailable with
+    # reason, one record per field. Additive/nullable.
+    field_provenance: list[ProvenanceRecord] | None = None
     trigger_actor: str | None = None
     trigger_id: uuid.UUID | None = None
     heartbeat_at: datetime | None = None
@@ -1674,6 +1680,9 @@ def _build_run_response(
         # own copy or drift from the others.
         **run_provenance_fields(run),
         binding_snapshot=binding_snapshot,
+        # FAR-3410 / PROV-04: the per-field provenance table, built from the
+        # stored run row so the API and signed evidence carry the same records.
+        field_provenance=build_run_field_provenance(run),
         trigger_id=ctx.trigger_id if ctx.trigger_id is not None else getattr(run, "trigger_id", None),
         heartbeat_at=ctx.heartbeat_at if ctx.heartbeat_at is not None else getattr(run, "heartbeat_at", None),
         # FAR-1862: the reconciler's dispatch-state inputs, additive/nullable.

@@ -15,10 +15,11 @@
 #      pre-upgrade hook (weight -10, before-hook-creation); its real default
 #      command runs the product migration runner with lock_timeout /
 #      statement_timeout; every workload sets FARNA_CONTROL_SKIP_BOOT_MIGRATION;
-#      a PDB is ABSENT at one replica and PRESENT at two; saq-system uses
-#      Recreate; the evidence signing key is a real Ed25519 Secret
-#      (resource-policy keep, read-only mount, existingSecret / mint:false arms);
-#      the backend rolls with maxSurge 1 / maxUnavailable 0.
+#      a PDB is ABSENT at one replica and PRESENT at two; both the backend and
+#      saq-system roll with maxSurge 1 / maxUnavailable 0 (FAR-3338: saq-system
+#      is no longer a Recreate singleton; the default chart runs two system
+#      workers); the evidence signing key is a real Ed25519 Secret
+#      (resource-policy keep, read-only mount, existingSecret / mint:false arms).
 #   2. Fresh install in kind: the pre-install migration Job completes BEFORE the
 #      backend pod is created; the backend reads the shared evidence Secret
 #      read-only with a restrictive mode and the same key bytes.
@@ -30,9 +31,11 @@
 #      workloads recover.
 #   6. The evidence Secret mounts and reads identically on BOTH nodes - the
 #      property the ReadWriteOnce PVC could not provide.
-#   7. A two-replica roll (1 -> 2 replicas, v1 -> v2) with a live request loop
-#      against the Service: zero connection errors, zero 5xx, one migration, a
-#      PDB that permits a drain, and the key unchanged throughout.
+#   7. A two-replica roll (backend AND saq-system 1 -> 2 replicas, v1 -> v2)
+#      with a live request loop against the backend Service: zero connection
+#      errors, zero 5xx, one migration, a PDB for each workload that permits a
+#      drain, two ready saq-system pods (stub images — chart mechanics only,
+#      not SAQ cron concurrency), and the key unchanged throughout.
 #   8. A missing key on upgrade FAILS rather than minting a new identity.
 #
 # Images: the lifecycle test is hermetic and never pulls the real product
@@ -111,6 +114,26 @@ render_real_runner() {
     --set postgres.password=test
 }
 
+# Replicas for one Deployment component in a rendered chart.
+component_replicas() {
+  local comp="$1" doc="$2"
+  awk -v comp="app.kubernetes.io/component: $comp" '
+    /^kind: / {in_dep = ($0 == "kind: Deployment"); matched = 0}
+    in_dep && index($0, comp) {matched = 1}
+    in_dep && matched && /^  replicas: / {print $2; exit}
+  ' <<<"$doc"
+}
+
+# Whether a rendered chart contains a PodDisruptionBudget for one component.
+has_pdb_for() {
+  local comp="$1" doc="$2"
+  awk -v comp="app.kubernetes.io/component: $comp" '
+    /^kind: / {in_pdb = ($0 == "kind: PodDisruptionBudget")}
+    in_pdb && index($0, comp) {found = 1}
+    END {exit (found ? 0 : 1)}
+  ' <<<"$doc"
+}
+
 OVERLAY_RENDER="$(render_overlay)"
 
 # 1a. The Job is a pre-install + pre-upgrade hook with the right lifecycle.
@@ -153,16 +176,25 @@ SKIP_COUNT="$(grep -c 'FARNA_CONTROL_SKIP_BOOT_MIGRATION' <<<"$OVERLAY_RENDER")"
 [[ "$SKIP_COUNT" -ge 3 ]] \
   || fail "expected the skip env on the backend + both workers, found ${SKIP_COUNT} occurrences"
 
-# 1d. PDB is absent at one replica, present at two.
+# 1d. PDB is absent at one replica, present at two. The overlay pins every
+#     workload to one replica for this base render; TWO_RENDER raises both the
+#     backend and saq-system to two (FAR-3338), so each gets a PDB.
 PDB_ONE="$(grep -c 'kind: PodDisruptionBudget' <<<"$OVERLAY_RENDER" || true)"
 [[ "${PDB_ONE:-0}" -eq 0 ]] || fail "a PodDisruptionBudget must NOT render at one replica (it would block every node drain); found ${PDB_ONE}"
-TWO_RENDER="$(helm template "$RELEASE" "$CHART" -f "$OVERLAY" --set backend.replicaCount=2)"
+TWO_RENDER="$(helm template "$RELEASE" "$CHART" -f "$OVERLAY" --set backend.replicaCount=2 --set saqSystem.replicaCount=2)"
 PDB_TWO="$(grep -c 'kind: PodDisruptionBudget' <<<"$TWO_RENDER" || true)"
-[[ "${PDB_TWO:-0}" -ge 1 ]] || fail "a PodDisruptionBudget must render at two replicas; found ${PDB_TWO}"
+[[ "${PDB_TWO:-0}" -ge 2 ]] || fail "a PodDisruptionBudget must render for backend and saq-system at two replicas; found ${PDB_TWO}"
+has_pdb_for backend "$TWO_RENDER" || fail "no backend PodDisruptionBudget rendered at two replicas"
+has_pdb_for saq-system "$TWO_RENDER" || fail "no saq-system PodDisruptionBudget rendered at two replicas"
 
-# 1e. saq-system uses Recreate (single-writer).
-grep -q 'type: Recreate' <<<"$OVERLAY_RENDER" \
-  || fail "saq-system must use the Recreate strategy (single-writer guarantee)"
+# 1e. FAR-3338: saq-system is no longer a Recreate singleton. It runs with a
+#     hot standby (replicaCount 2 default) and rolls maxSurge 1 / maxUnavailable 0
+#     so a system worker is always serving; the Recreate strategy must be gone.
+if grep -q 'type: Recreate' <<<"$OVERLAY_RENDER"; then
+  fail "saq-system must not use the Recreate strategy (FAR-3338 two-replica HA shape)"
+fi
+[[ "$(component_replicas saq-system "$REAL_RENDER")" == "2" ]] \
+  || fail "the default chart values must run two saq-system replicas (got $(component_replicas saq-system "$REAL_RENDER"))"
 
 # 1f. Per-workload drain settings: backend 60s, frontend 30s, both workers 180s
 #     (above the 90s SAQ shutdown ceiling + handback). preStop on backend +
@@ -213,16 +245,21 @@ OFF_RENDER="$(helm template "$RELEASE" "$CHART" -f "$OVERLAY" --set evidenceSign
 [[ "$(grep -c 'name: evidence-key' <<<"$OFF_RENDER" || true)" -eq 0 ]] \
   || fail "with evidenceSigningKey.mint=false no evidence-key volume must be rendered"
 
-# 1h. FAR-3133: two replicas roll with maxSurge 1 / maxUnavailable 0 (always a
-#     ready pod) and a PDB that keeps one replica serving (minAvailable 1, so a
-#     drain may evict one). The default values are two replicas.
-grep -q 'maxSurge: 1' <<<"$TWO_RENDER" || fail "the backend must roll with maxSurge 1"
-grep -q 'maxUnavailable: 0' <<<"$TWO_RENDER" || fail "the backend must roll with maxUnavailable 0"
-grep -q 'minAvailable: 1' <<<"$TWO_RENDER" || fail "the two-replica PDB must keep one replica available (minAvailable 1)"
-[[ "$(grep -c 'replicas: 2' <<<"$REAL_RENDER" || true)" -ge 1 ]] \
+# 1h. FAR-3133 / FAR-3338: both backend and saq-system roll with maxSurge 1 /
+#     maxUnavailable 0 (always a ready pod), and the PDB keeps one replica
+#     serving (minAvailable 1, so a drain may evict one). The default values run
+#     two replicas of each.
+[[ "$(component_replicas backend "$REAL_RENDER")" == "2" ]] \
   || fail "the default values must run two backend replicas"
+[[ "$(component_replicas saq-system "$REAL_RENDER")" == "2" ]] \
+  || fail "the default values must run two saq-system replicas"
+[[ "$(grep -c 'maxSurge: 1' <<<"$TWO_RENDER" || true)" -ge 2 ]] \
+  || fail "backend and saq-system must both roll with maxSurge 1"
+[[ "$(grep -c 'maxUnavailable: 0' <<<"$TWO_RENDER" || true)" -ge 2 ]] \
+  || fail "backend and saq-system must both roll with maxUnavailable 0"
+grep -q 'minAvailable: 1' <<<"$TWO_RENDER" || fail "the two-replica PDB must keep one replica available (minAvailable 1)"
 
-log "Step 1 passed: Job hooks, real runner, skip env, conditional PDB, Recreate, drain settings, shared evidence Secret, maxSurge 1"
+log "Step 1 passed: Job hooks, real runner, skip env, conditional PDB, saq-system HA rolling strategy, drain settings, shared evidence Secret, maxSurge 1"
 
 # ============================================================================
 # Step 2: fresh install.
@@ -523,15 +560,19 @@ TWO_TS=$SECONDS
 UPGRADE_LOG="$(mktemp)"
 helm upgrade "$RELEASE" "$CHART" -f "$OVERLAY" -n "$NAMESPACE" \
   --set backend.replicaCount=2 \
+  --set saqSystem.replicaCount=2 \
   --set backend.image.tag=v2 \
   --set saqRunner.image.tag=v2 \
   --set saqSystem.image.tag=v2 \
   --wait --timeout 6m >"$UPGRADE_LOG" 2>&1 &
 HELM_PID=$!
 MAX_BACKEND_PODS=0
+MAX_SAQ_SYSTEM_PODS=0
 while kill -0 "$HELM_PID" 2>/dev/null; do
   pods_now="$(kubectl -n "$NAMESPACE" get pod -l app.kubernetes.io/component=backend --no-headers 2>/dev/null | wc -l)"
   [[ "$pods_now" -gt "$MAX_BACKEND_PODS" ]] && MAX_BACKEND_PODS="$pods_now"
+  saq_pods_now="$(kubectl -n "$NAMESPACE" get pod -l app.kubernetes.io/component=saq-system --no-headers 2>/dev/null | wc -l)"
+  [[ "$saq_pods_now" -gt "$MAX_SAQ_SYSTEM_PODS" ]] && MAX_SAQ_SYSTEM_PODS="$saq_pods_now"
   sleep 1
 done
 if ! wait "$HELM_PID"; then
@@ -540,9 +581,11 @@ if ! wait "$HELM_PID"; then
   fail "the two-replica upgrade failed"
 fi
 rm -f "$UPGRADE_LOG"
-log "two-replica upgrade completed in $((SECONDS - TWO_TS))s; peak backend pods during roll: ${MAX_BACKEND_PODS}"
+log "two-replica upgrade completed in $((SECONDS - TWO_TS))s; peak backend pods: ${MAX_BACKEND_PODS}; peak saq-system pods: ${MAX_SAQ_SYSTEM_PODS}"
 [[ "$MAX_BACKEND_PODS" -ge 3 ]] \
   || fail "maxSurge 1 did not create a surge pod during the two-replica roll (peak backend pods: ${MAX_BACKEND_PODS})"
+[[ "$MAX_SAQ_SYSTEM_PODS" -ge 3 ]] \
+  || fail "maxSurge 1 did not create a surge pod during the two-replica saq-system roll (peak saq-system pods: ${MAX_SAQ_SYSTEM_PODS})"
 kubectl -n "$NAMESPACE" wait --for=jsonpath='{.status.phase}'=Succeeded pod/evidence-roll-client --timeout=180s \
   || { kubectl -n "$NAMESPACE" logs evidence-roll-client || true; fail "the request loop did not finish"; }
 ROLL_RESULT="$(kubectl -n "$NAMESPACE" logs evidence-roll-client)"
@@ -555,6 +598,12 @@ ROLL_REQUESTS="$(sed -n 's/.*REQUESTS=\([0-9]*\).*/\1/p' <<<"$ROLL_RESULT")"
 kubectl -n "$NAMESPACE" wait --for=condition=available deploy -l app.kubernetes.io/component=backend --timeout=180s
 READY_REPLICAS="$(kubectl -n "$NAMESPACE" get deploy -l app.kubernetes.io/component=backend -o jsonpath='{.items[0].status.readyReplicas}')"
 [[ "${READY_REPLICAS:-0}" -eq 2 ]] || fail "expected 2 ready backend replicas after the roll, got ${READY_REPLICAS}"
+# FAR-3338: the chart rolled saq-system 1 -> 2 replicas alongside the v1 -> v2
+# image bump. Both system-worker pods must be Ready (stub images — this proves
+# the chart/rollout mechanics, not SAQ cron concurrency).
+kubectl -n "$NAMESPACE" wait --for=condition=available deploy -l app.kubernetes.io/component=saq-system --timeout=180s
+SAQ_SYSTEM_READY="$(kubectl -n "$NAMESPACE" get deploy -l app.kubernetes.io/component=saq-system -o jsonpath='{.items[0].status.readyReplicas}')"
+[[ "${SAQ_SYSTEM_READY:-0}" -eq 2 ]] || fail "expected 2 ready saq-system replicas after the roll, got ${SAQ_SYSTEM_READY}"
 for pod in $(kubectl -n "$NAMESPACE" get pod -l app.kubernetes.io/component=backend -o jsonpath='{.items[*].metadata.name}'); do
   phash="$(kubectl -n "$NAMESPACE" exec "$pod" -- python -c 'import hashlib; print(hashlib.sha256(open("/var/lib/farna/evidence/evidence-signing-key.pem","rb").read()).hexdigest())')"
   [[ "$phash" == "$EVIDENCE_HASH_0" ]] || fail "backend pod ${pod} mounted a different key during the two-replica roll"
@@ -570,9 +619,13 @@ PDB_NAME="$(kubectl -n "$NAMESPACE" get pdb -o name | grep -- '-backend' | head 
 [[ -n "$PDB_NAME" ]] || fail "no backend PodDisruptionBudget exists at two replicas"
 DISRUPTIONS="$(kubectl -n "$NAMESPACE" get pdb "$PDB_NAME" -o jsonpath='{.status.disruptionsAllowed}')"
 [[ "${DISRUPTIONS:-0}" -ge 1 ]] || fail "the two-replica backend PDB does not permit a drain (disruptionsAllowed ${DISRUPTIONS})"
+SAQ_SYSTEM_PDB_NAME="$(kubectl -n "$NAMESPACE" get pdb -o name | grep -- '-saq-system' | head -1 | sed 's#.*/##')"
+[[ -n "$SAQ_SYSTEM_PDB_NAME" ]] || fail "no saq-system PodDisruptionBudget exists at two replicas (FAR-3338)"
+SAQ_SYSTEM_DISRUPTIONS="$(kubectl -n "$NAMESPACE" get pdb "$SAQ_SYSTEM_PDB_NAME" -o jsonpath='{.status.disruptionsAllowed}')"
+[[ "${SAQ_SYSTEM_DISRUPTIONS:-0}" -ge 1 ]] || fail "the two-replica saq-system PDB does not permit a drain (disruptionsAllowed ${SAQ_SYSTEM_DISRUPTIONS})"
 EVIDENCE_HASH_3="$(evidence_key_hash)"
 [[ "$EVIDENCE_HASH_3" == "$EVIDENCE_HASH_0" ]] || fail "the evidence signing key changed across the two-replica roll"
-log "Step 7 passed: ${ROLL_REQUESTS} requests, 0 errors, 0 5xx, 2 ready replicas, one migration, PDB allows a drain, key unchanged"
+log "Step 7 passed: ${ROLL_REQUESTS} requests, 0 errors, 0 5xx, 2 ready backend + 2 ready saq-system replicas, one migration, both PDBs allow a drain, key unchanged"
 
 # ============================================================================
 # Step 8: a missing key on upgrade fails closed (no silent regeneration).

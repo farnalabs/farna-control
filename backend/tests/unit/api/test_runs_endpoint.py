@@ -3889,3 +3889,88 @@ def test_get_run_status_surfaces_the_node_deadline_known_fix(client: TestClient)
     assert body["error_code"] == "node.deadline_exceeded"
     assert [fix["fix_id"] for fix in body["known_fixes"]] == ["node_deadline_exceeded"]
     assert body["known_fixes"][0]["body"]
+
+
+# FAR-3410 / PROV-04: per-field provenance classes on the run-record API
+
+
+def test_run_detail_carries_every_field_provenance_class_with_qualifier(client: TestClient) -> None:
+    """The API run record preserves observed, derived, reported and unavailable."""
+    run = _make_run(status="complete", total_cost_usd=None)
+    run.run_classification = {
+        "value": "delivered",
+        "delivered_pr_urls": ["https://github.com/farnalabs/farna-control/pull/4029"],
+    }
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    records = {entry["field"]: entry for entry in body["field_provenance"]}
+
+    assert records["status"]["provenance_class"] == "observed"
+    assert records["status"]["value"] == "complete"
+    assert records["status"]["method"] is None
+    assert records["status"]["author"] is None
+    assert records["status"]["reason"] is None
+
+    classification = records["run_classification.value"]
+    assert classification["provenance_class"] == "derived"
+    assert classification["value"] == "delivered"
+    assert classification["method"] == "pipeline_engine.classify_run"
+    assert classification["author"] is None
+
+    delivered = records["run_classification.delivered_pr_urls"]
+    assert delivered["provenance_class"] == "reported"
+    assert delivered["author"] == "agent"
+    assert delivered["value"] == ["https://github.com/farnalabs/farna-control/pull/4029"]
+
+    cost = records["total_cost_usd"]
+    assert cost["provenance_class"] == "unavailable"
+    assert cost["reason"] == "Total cost has not been reported for this run."
+    assert cost["value"] is None
+
+
+def test_run_detail_field_provenance_round_trips_through_the_response_model(client: TestClient) -> None:
+    """The contract response model keeps every field and class unchanged."""
+    run = _make_run(status="complete", total_cost_usd=Decimal("1.25"))
+    run.run_classification = {"value": "no_delivery", "delivered_pr_urls": []}
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    model = runs_module.RunResponse.model_validate(payload)
+    assert model.field_provenance is not None
+    assert [record.model_dump(mode="json") for record in model.field_provenance] == payload["field_provenance"]
+    by_field = {record.field: record for record in model.field_provenance}
+    assert by_field["total_cost_usd"].provenance_class == "derived"
+    assert by_field["total_cost_usd"].method == "cost_components_sum"
+    assert by_field["total_cost_usd"].value == "1.25"
+    assert by_field["run_classification.delivered_pr_urls"].provenance_class == "reported"
+    assert by_field["run_classification.delivered_pr_urls"].author == "agent"
+
+
+def test_run_detail_field_provenance_unavailable_when_classification_absent(client: TestClient) -> None:
+    """Absent classification fields are unavailable with a reason, never observed."""
+    run = _make_run(status="complete", total_cost_usd=Decimal("0.5"))
+    run.run_classification = None
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    records = {entry["field"]: entry for entry in resp.json()["field_provenance"]}
+    assert records["run_classification.value"]["provenance_class"] == "unavailable"
+    assert records["run_classification.value"]["reason"] == "Run classification has not been recorded."
+    assert records["run_classification.delivered_pr_urls"]["provenance_class"] == "unavailable"
+    assert records["total_cost_usd"]["provenance_class"] == "derived"
+    assert records["total_cost_usd"]["method"] == "cost_components_sum"
