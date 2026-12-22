@@ -249,7 +249,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 
 ### Build
 - **feat-dashboard** - Home dashboard and metrics overview - routes: `/`
-- **feat-pipelines** - Visual pipeline editor and composite editor (Node Categories deferred from the MVP nav – hidden via unreleased; see FAR-545) - routes: `/library/:id/create-pipeline`, `/pipelines`, `/pipelines/copy`, `/pipelines/:id/editor`, `/composites/:id/editor`, `/agents/new`, `/agents/:id/edit`
+- **feat-pipelines** - Visual pipeline editor and composite editor (Node Categories deferred from the MVP nav – hidden via unreleased; see FAR-545) - routes: `/library/:id/create-pipeline`, `/pipelines`, `/pipelines/copy`, `/pipelines/:id/editor`, `/composites/:id/editor`
 - **feat-router** - Router decision nodes and branching in the execution graph (FAR-402 P1 / F2-A) - routes: `/pipelines`
 - **feat-library** - Reusable pipeline templates and library collections (collection authoring/publishing is flag-gated behind `library_collection`; see FAR-760) - routes: `/library/:id/create-pipeline`, `/library`, `/library/collections/new`, `/library/collections/:id`
 - **feat-library-collections** - Install, uninstall, and manage library collection installs into runnable org entities; install, uninstall, the install reads and the update preview/upgrade are ungated (a default organisation can consume a shipped collection), while collection authoring is gated behind `library_collection` (see FAR-760 / FAR-762 / FAR-764 / FAR-2839) - routes: `/library/collections/new`, `/library/collections/:id`
@@ -273,6 +273,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-variants** - Variant comparison and batch runs - routes: `/variants/compare`, `/variants/compare/:batchId`
 
 ### Configure
+- **feat-agents** - Farna Agents management, versioned agent definitions and the reusable guidance snippet library - routes: `/agents`, `/agents/snippets`, `/agents/new`, `/agents/:id`, `/agents/:id/edit`, `/agents/:id/versions`
 - **feat-schemas** - Typed JSON schemas, schema editor, inference, and parameter schemas - routes: `/schemas`, `/schemas/editor/:id`, `/schemas/infer`, `/admin/parameter-schemas`
 - **feat-model-backends** - Model backend management and setup - routes: `/admin/model-backends`, `/setup/model-backend/:id`
 - **feat-assistant** - Farna Control assistant configuration and skills - routes: `/admin/assistant`, `/settings/assistant`, `/assistant`
@@ -1514,6 +1515,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-determination](build/determination.md) => PRD N/A
 
 ### Configure
+- [feat-agents](configure/agents.md) => PRD N/A
 - [feat-apply](configure/apply.md) => PRD N/A
 - [feat-connectors](configure/connectors.md) => PRD N/A
 - [feat-external-agent-registry](configure/external-agent-registry.md) => PRD N/A

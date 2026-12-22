@@ -279,11 +279,35 @@ routes:
         <<: *community
         deprecated: false
 
+    /agents:
+        name: agent-list
+        breadcrumb: Agents
+        parent: /
+        product_map: [feat-agents]
+        sidebar_group: configuration
+        sidebar_order: 35
+        type: list_page
+        <<: *admin_viewer
+        required_permissions: [agent.list]
+        deprecated: false
+
+    /agents/snippets:
+        name: agent-snippets
+        breadcrumb: Snippets
+        parent: /agents
+        product_map: [feat-agents]
+        sidebar_group:
+        sidebar_order:
+        type: list_page
+        <<: *admin_viewer
+        required_permissions: [snippet.list]
+        deprecated: false
+
     /agents/new:
         name: agent-create
         breadcrumb: New Agent
-        parent: /pipelines
-        product_map: [feat-pipelines]
+        parent: /agents
+        product_map: [feat-agents]
         sidebar_group:
         sidebar_order:
         type: form_page
@@ -291,11 +315,26 @@ routes:
         required_permissions: [agent.create]
         deprecated: false
 
+    /agents/:id:
+        name: agent-detail
+        breadcrumb: Agent
+        parent: /agents
+        product_map: [feat-agents]
+        sidebar_group:
+        sidebar_order:
+        type: detail_page
+        pattern: /agents/:id
+        dynamic_params:
+          - id
+        <<: *admin_viewer
+        required_permissions: [agent.list]
+        deprecated: false
+
     /agents/:id/edit:
         name: agent-edit
         breadcrumb: Edit Agent
-        parent: /pipelines
-        product_map: [feat-pipelines]
+        parent: /agents
+        product_map: [feat-agents]
         sidebar_group:
         sidebar_order:
         type: form_page
@@ -304,6 +343,21 @@ routes:
           - id
         <<: *community
         required_permissions: [agent.update]
+        deprecated: false
+
+    /agents/:id/versions:
+        name: agent-versions
+        breadcrumb: Agent Versions
+        parent: /agents
+        product_map: [feat-agents]
+        sidebar_group:
+        sidebar_order:
+        type: page
+        pattern: /agents/:id/versions
+        dynamic_params:
+          - id
+        <<: *admin_viewer
+        required_permissions: [agent.list]
         deprecated: false
 
     /runs/:id:
@@ -7955,6 +8009,34 @@ elements:
       - testid: variant-batch-new-comparison
         type: element
         dynamic_testid: false
+    /agents:
+      - testid: agents-tab-agents
+        type: button
+        dynamic_testid: false
+      - testid: agents-tab-snippets
+        type: button
+        dynamic_testid: false
+      - testid: agents-list-placeholder
+        type: element
+        dynamic_testid: false
+    /agents/snippets:
+      - testid: agents-tab-agents
+        type: button
+        dynamic_testid: false
+      - testid: agents-tab-snippets
+        type: button
+        dynamic_testid: false
+      - testid: agent-snippets-placeholder
+        type: element
+        dynamic_testid: false
+    /agents/:id:
+      - testid: agent-detail-placeholder
+        type: element
+        dynamic_testid: false
+    /agents/:id/versions:
+      - testid: agent-versions-placeholder
+        type: element
+        dynamic_testid: false
     /agents/new:
       - testid: agent-editor-name
         type: input
@@ -8683,12 +8765,24 @@ features:
         behaviours:
             - "[x] The /admin/update-check page reports the running version, whether the check is enabled, the configured feed URL and interval, the last check time and result, the latest known version, and the security advisories with an affected or not-affected badge for the running version sorted by severity; the state headline is the server's own message rendered verbatim, so a disabled or never-run (unknown) check reads exactly as the server intends and never as up to date (GET /api/v1/admin/update-check, org.config viewer read; frontend/src/views/AdminUpdateCheckView.vue)"
             - "[x] The controls enable or disable the check, set the feed URL and interval, run a check now, and import a signed manifest from a file for an air-gapped instance (PUT /api/v1/admin/update-check/config, POST .../run, POST .../import multipart); they are gated on the system.config.manage permission the routes enforce, and a 403 renders a clear permission state rather than an error toast; every action reports its result through a persistent polite (success) or assertive (failure) live region, and a failed check surfaces the server error (frontend/src/views/AdminUpdateCheckView.vue, frontend/src/__tests__/AdminUpdateCheckView.spec.ts)"
+    feat-agents:
+        description: Farna Agents management, versioned agent definitions and the reusable guidance snippet library
+        status: partial
+        behaviours:
+            - "[x] Agents and Snippets are reachable at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes and the existing agent create and edit routes re-parented under /agents"
+            - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
+            - "[ ] Agent list, detail, create, edit, publish and version history management UI"
+            - "[ ] Snippet library list, search, folder navigation, editor and delete flows"
+            - "[ ] Pipeline node picker selects an exact published agent version and runner profile"
+            - "[ ] Run detail shows dispatched agent version, resolved digest and runner provenance"
+        deferrals:
+            - "Agent management UI is delivered by FAR-3527"
+            - "Snippet library UI is delivered by FAR-3526"
     feat-pipelines:
         description: Visual pipeline editor, composite editor, and node categories
         status: covered
         behaviours:
             - "[x] The pipeline editor creates, edits, and saves pipeline graphs with nodes and edges"
-            - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
             - "[x] Composite editor supports expand-only composite nodes"
             - "[x] Node categories are configurable for pipeline organization"
             - "[x] The pipeline editor exposes the per-pipeline capacity-queue timeout (far-1883): create/update carry `queue_timeout_seconds` (1..604800, null/empty = never) and the editor renders an editable field next to the HITL review window; on expiry a capacity-queued run ends as the `queue.expired` supersession (status `rejected`, not a failure), anchored on the run's created_at"

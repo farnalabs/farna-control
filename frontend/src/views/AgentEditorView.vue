@@ -245,9 +245,9 @@
             type="button"
             variant="secondary"
             data-testid="agent-editor-cancel"
-            @click="backToPipelines"
+            @click="backToAgents"
           >
-            {{ $t('views.AgentEditorView.back_to_pipelines') }}
+            {{ $t('views.AgentEditorView.back_to_agents') }}
           </Button>
           <Button
             type="submit"
@@ -462,8 +462,8 @@ function normalizeTemplateId(raw: string): string | null {
   return value.length > 0 ? value : null
 }
 
-function backToPipelines(): void {
-  void router.push({ name: 'pipelines' })
+function backToAgents(): void {
+  void router.push({ name: 'agent-list' })
 }
 
 async function createAgent(): Promise<void> {
