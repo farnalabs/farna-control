@@ -59,12 +59,15 @@ async def test_delete_parameter_schema_deletes_when_unreferenced() -> None:
     session.flush.assert_awaited_once()
 
 
-async def test_get_schema_references_includes_soft_deleted_agents() -> None:
+async def test_get_schema_references_includes_soft_deleted_agents_and_versions() -> None:
     agent_id = uuid.uuid4()
+    version_agent_id = uuid.uuid4()
     set_id = uuid.uuid4()
     session = AsyncMock()
-    session.execute = AsyncMock(side_effect=[_result(scalars=[agent_id]), _result(scalars=[set_id])])
+    session.execute = AsyncMock(side_effect=[_result(scalars=[agent_id]), _result(scalars=[version_agent_id]), _result(scalars=[set_id])])
     refs = await get_schema_references(session, uuid.uuid4())
-    assert refs == {"agents": [agent_id], "sets": [set_id]}
+    assert refs == {"agents": sorted([agent_id, version_agent_id], key=str), "sets": [set_id]}
     agents_statement = session.execute.await_args_list[0].args[0]
     assert agents_statement.get_execution_options().get("include_deleted") is True
+    version_statement = session.execute.await_args_list[1].args[0]
+    assert "agent_versions" in str(version_statement)

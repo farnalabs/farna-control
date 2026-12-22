@@ -320,3 +320,24 @@ async def test_purge_org_agent_data_purges_whole_org_and_deletes_agents() -> Non
     assert session.execute.await_count == 6
     assert session.execute.await_args_list[-2].args[1] == {"value": "off"}
     assert session.execute.await_args_list[-1].args[0].is_delete
+
+
+async def test_purge_agent_versions_resets_setting_after_failure() -> None:
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=[MagicMock(), RuntimeError("purge failed"), MagicMock()])
+    with pytest.raises(RuntimeError, match="purge failed"):
+        await purge_agent_versions(session, org_id=_ORG_ID, agent_ids=[_AGENT_ID])
+    assert session.execute.await_count == 3
+    assert session.execute.await_args_list[-1].args[1] == {"value": "off"}
+
+
+async def test_append_published_version_rejects_missing_agent(session: AsyncSession) -> None:
+    ghost = Agent(
+        id=uuid.uuid4(),
+        organisation_id=_ORG_ID,
+        account_id=uuid.uuid4(),
+        name="ghost",
+        prompt_template="ghost prompt",
+    )
+    with pytest.raises(ValueError, match="not found for organisation"):
+        await append_published_version(session, ghost, source="authored")

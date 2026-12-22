@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.core.agent_command_sync import sync_agent_row_commands
@@ -199,3 +200,58 @@ async def test_direct_agent_writes_append_published_versions(
     assert v3.token_budget == 1234
     count = (await rls_session.execute(select(func.count()).select_from(AgentVersion).where(AgentVersion.agent_id == agent.id))).scalar_one()
     assert count == 3
+
+
+async def test_purge_aware_triggers_enforce_immutability_and_allow_child_purge(db_engine: AsyncEngine) -> None:
+    org_id, account_id = await _create_org_and_account(db_engine, "trigger-purge")
+    agent_id = await _seed_versioned_agent(db_engine, org_id, account_id)
+    async with db_engine.connect() as conn:
+        row = (await conn.execute(text("SELECT current_version_id FROM agents WHERE id = :id"), {"id": str(agent_id)})).one()
+        v1_id = uuid.UUID(str(row[0]))
+        max_no = (await conn.execute(text("SELECT max(version_no) FROM agent_versions WHERE agent_id = :id"), {"id": str(agent_id)})).scalar_one()
+
+    with pytest.raises(DBAPIError):
+        async with db_engine.begin() as conn:
+            await conn.execute(text("UPDATE agent_versions SET prompt_template = 'tampered' WHERE id = :id"), {"id": str(v1_id)})
+    with pytest.raises(DBAPIError):
+        async with db_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM agent_versions WHERE id = :id"), {"id": str(v1_id)})
+
+    draft_id = uuid.uuid4()
+    file_id = uuid.uuid4()
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO agent_versions (id, organisation_id, agent_id, version_no, status, kind, source) VALUES (:id, :oid, :aid, :version_no, 'draft', 'inline_llm', 'authored')"),
+            {"id": str(draft_id), "oid": str(org_id), "aid": str(agent_id), "version_no": int(max_no) + 1},
+        )
+        await conn.execute(
+            text("INSERT INTO agent_version_files (id, organisation_id, agent_version_id, path, content, sha256) VALUES (:id, :oid, :vid, 'skill/demo/SKILL.md', 'body', :sha)"),
+            {"id": str(file_id), "oid": str(org_id), "vid": str(draft_id), "sha": "c" * 64},
+        )
+        await conn.execute(
+            text("UPDATE agent_versions SET status = 'published', resolved_json = '{}'::jsonb, resolved_digest = :rd, bundle_text = '{}', bundle_digest = :bd, published_at = CURRENT_TIMESTAMP WHERE id = :id"),
+            {"id": str(draft_id), "rd": "a" * 64, "bd": "b" * 64},
+        )
+
+    with pytest.raises(DBAPIError):
+        async with db_engine.begin() as conn:
+            await conn.execute(text("UPDATE agent_version_files SET content = 'tampered' WHERE id = :id"), {"id": str(file_id)})
+    with pytest.raises(DBAPIError):
+        async with db_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM agent_versions WHERE id = :id"), {"id": str(draft_id)})
+
+    async with db_engine.begin() as conn:
+        await conn.execute(text("SELECT set_config('app.agent_versions_purge', 'on', true)"))
+        await conn.execute(text("UPDATE agents SET current_version_id = NULL WHERE id = :id"), {"id": str(agent_id)})
+        await conn.execute(text("DELETE FROM agent_versions WHERE agent_id = :aid"), {"aid": str(agent_id)})
+        await conn.execute(text("SELECT set_config('app.agent_versions_purge', 'off', true)"))
+        setting = (await conn.execute(text("SELECT current_setting('app.agent_versions_purge', true)"))).scalar_one()
+        assert setting == "off"
+
+    async with db_engine.connect() as conn:
+        versions = (await conn.execute(text("SELECT count(*) FROM agent_versions WHERE agent_id = :aid"), {"aid": str(agent_id)})).scalar_one()
+        files = (await conn.execute(text("SELECT count(*) FROM agent_version_files WHERE id = :id"), {"id": str(file_id)})).scalar_one()
+    assert versions == 0
+    assert files == 0
+    async with db_engine.begin() as conn:
+        await conn.execute(text("DELETE FROM organisations WHERE id = :oid"), {"oid": str(org_id)})

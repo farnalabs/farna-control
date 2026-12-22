@@ -88,7 +88,8 @@ _C_SITE_LOCK_COUNTS: dict[str, int] = {
     "db/crud/node_composite.py": 2,  # C10/C11 set_parent_node (no production caller)
     "db/crud/sso_provider.py": 2,  # C12 create_provider + C13 update_provider
     "db/crud/parameter_schema.py": 1,  # C14 update_schema
-    "db/crud/agent.py": 3,  # C15 add_prompt_version + C16 rollback_prompt_version + C17 update_agent
+    "db/crud/agent.py": 2,  # C15 add_prompt_version + C16 rollback_prompt_version
+    "db/crud/agent_version.py": 1,  # C24 append_published_version (dual-write version allocation)
     "db/crud/invitations.py": 2,  # C17 get_live_for_email + C18 get_valid_by_token_hash
     "db/crud/agent_runner_binding.py": 1,  # C19 replace_agent_bindings
     "core/lifecycle_map/service.py": 1,  # C20 get_lifecycle_map_for_update
@@ -128,6 +129,7 @@ _ROW_LOCK_FILES: frozenset[str] = frozenset(
         "core/workflow_import_export/__init__.py",
         "db/crud/account.py",
         "db/crud/agent.py",
+        "db/crud/agent_version.py",
         "db/crud/agent_runner_binding.py",
         "db/crud/daily_run_count.py",
         "db/crud/error_tracking.py",
@@ -164,7 +166,7 @@ _BOUND_SITES: tuple[tuple[str, str], ...] = (
     ("db/crud/parameter_schema.py", "update_schema"),
     ("db/crud/agent.py", "add_prompt_version"),
     ("db/crud/agent.py", "rollback_prompt_version"),
-    ("db/crud/agent.py", "update_agent"),
+    ("db/crud/agent_version.py", "append_published_version"),
     ("db/crud/invitations.py", "get_live_for_email"),
     ("db/crud/invitations.py", "get_valid_by_token_hash"),
     ("db/crud/agent_runner_binding.py", "replace_agent_bindings"),
@@ -238,7 +240,7 @@ _SWEPT_HELPER_MODULES: dict[str, frozenset[str]] = {
     # ``set_hitl_email_preference`` are what ``api/routes/me.py`` and
     # ``api/routes/in_app_notifications.py`` actually call.
     "farna.db.crud.account": frozenset({"update_account_preferences", "set_hitl_email_preference"}),
-    "farna.db.crud.agent": frozenset({"add_prompt_version", "rollback_prompt_version", "update_agent"}),
+    "farna.db.crud.agent": frozenset({"add_prompt_version", "rollback_prompt_version"}),
     "farna.db.crud.agent_runner_binding": frozenset({"replace_agent_bindings"}),
     "farna.db.crud.invitations": frozenset({"get_live_for_email", "get_valid_by_token_hash"}),
     "farna.db.crud.node_observation": frozenset({"observe_node"}),
@@ -703,7 +705,7 @@ def _mapping_failure(
 
 
 def test_category_c_site_counts_match_the_inventory() -> None:
-    """The §3 category-C row-lock set is exactly 20 SQLAlchemy sites."""
+    """The §3 category-C row-lock set is exactly 21 SQLAlchemy sites."""
     measured: dict[str, int] = {}
     for rel in _C_SITE_LOCK_COUNTS:
         count = len(_row_lock_calls(_parse(rel)))

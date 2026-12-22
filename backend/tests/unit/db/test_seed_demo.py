@@ -1693,6 +1693,20 @@ async def test_seed_preserves_governance_surface_provenance_on_refresh(session: 
     assert refreshed_notification.title == "Run completed"
 
 
+async def test_seed_repairs_agent_missing_current_version(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    await _run_seed(session, monkeypatch, _demo_settings())
+    agent = (await session.execute(select(Agent).where(Agent.name == "AI Code Reviewer"))).scalar_one()
+    agent.current_version_id = None
+    await session.commit()
+
+    await _run_seed(session, monkeypatch, _demo_settings())
+
+    repaired = (await session.execute(select(Agent).where(Agent.name == "AI Code Reviewer"))).scalar_one()
+    assert repaired.current_version_id is not None
+    versions = list((await session.execute(select(AgentVersion).where(AgentVersion.agent_id == repaired.id))).scalars())
+    assert any(version.id == repaired.current_version_id for version in versions)
+
+
 async def test_seed_converges_agent_description_and_prompt(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """Agent description and prompt_template are converged to spec."""
     await _run_seed(session, monkeypatch, _demo_settings())

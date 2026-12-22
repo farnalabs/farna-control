@@ -19,7 +19,7 @@
 > **FAR-1825 re-derivation (this branch).** §1's commands were re-run against the
 > branch tip, not trusted from the previous snapshot: **60**
 > `.with_for_update(` + **4** `with_for_update=` = **64** SQLAlchemy call sites
-> (+2 raw SQL = **66** row-lock sites; FAR-3516 added C24 `update_agent`). The kwarg grep returns **5** lines, but one
+> (+2 raw SQL = **66** row-lock sites; FAR-3516 added C24 `append_published_version`). The kwarg grep returns **5** lines, but one
 > (`cron_helpers.py:6884`) is the FAR-1914 docstring mention, not a call site, so 4
 > kwarg code sites are counted (`api_keys.py:308`, `account.py:137`,
 > `cron_helpers.py:5849`, `cron_helpers.py:7021`). The +5 since the FAR-1833
@@ -45,7 +45,7 @@
 > so the `.with_for_update()` call site is gone. The counts below reflect this
 > removal (D4 is now "none" in §3).
 >
-> Category C is **21** sites (FAR-3516 added C24 `update_agent`).
+> Category C is **21** sites (FAR-3516 added C24 `append_published_version`).
 
 Counts below are **measured**, not estimated. The two enumeration commands are:
 
@@ -219,7 +219,7 @@ unrelated writer or is held across non-lock work.
 | C21 | `core/workflow_import_export/__init__.py:160` | `_get_existing_names` | FOR UPDATE (opt-in) | caller txn, **deliberately unbounded** | Locks existing entity names during import for deterministic name reconciliation. The lock is behind `for_update=True`, and **no production caller passes it** (both public wrappers default to `False`; verified by the FAR-1825 guard), so no lock is taken today. Enabling it means sweeping it. | watch – scanning a name set under lock; hold grows with import size. |
 | C22 | `core/assistant/context_source_service.py:138` | `_upsert_context_source` | FOR UPDATE | caller txn, **bounded** (FAR-1825, in the helper before the branch) | Org-scoped assistant-context-source upsert. | no. |
 | C23 | `core/assistant/context_source_service.py:148` | `_upsert_context_source` | FOR UPDATE | caller txn, **bounded** (same FAR-1825 bound as C22 – one statement precedes both branches) | User-scoped assistant-context-source upsert (per-user variant of C22). | no. |
-| C24 | `db/crud/agent.py:210` | `update_agent` | FOR UPDATE | caller txn, **bounded** (FAR-1825, in the helper before the lock; added by FAR-3516) | Agent edit RMW before allocating the next published Agent version. | no. |
+| C24 | `db/crud/agent_version.py` | `append_published_version` | FOR UPDATE | caller txn, **bounded** (FAR-1825, in the helper before the lock; added by FAR-3516) | Agent version allocation RMW for legacy/direct Agent writes. | no. |
 
 ### D – operational / other (14 lock sites; D4 retained as a none-row)
 
@@ -718,10 +718,10 @@ pinned tests fail otherwise.
 
 ---
 
-### FAR-3516 addition – C24 `update_agent`
+### FAR-3516 addition – C24 `append_published_version`
 
-FAR-3516 adds one category-C row lock: `db/crud/agent.py::update_agent` now takes
-`SELECT … FOR UPDATE` on the Agent row before computing `max(version_no) + 1` for the
+FAR-3516 adds one category-C row lock: `db/crud/agent_version.py::append_published_version`
+takes `SELECT … FOR UPDATE` on the Agent row before computing `max(version_no) + 1` for every
 dual-written `agent_versions` row. It is bounded with
 `set_mutation_row_lock_timeout(session)` before the lock (FAR-1825 pattern), and the
 update route classifies SQLSTATE 55P03 through `raise_lock_timeout_conflict_if`. Current

@@ -204,11 +204,7 @@ async def update_agent(
     agent_id: uuid.UUID,
     updates: dict[str, Any],
 ) -> Agent | None:
-    from farna.db.crud.row_lock import set_mutation_row_lock_timeout
-
-    await set_mutation_row_lock_timeout(session)
-    result = await session.execute(select(Agent).where(Agent.id == agent_id, Agent.deleted_at.is_(None)).with_for_update())
-    agent = result.scalar_one_or_none()
+    agent = await get_agent(session, agent_id)
     if agent is None:
         return None
     previous = {field: getattr(agent, field) for field in FROZEN_CONTENT_FIELDS}

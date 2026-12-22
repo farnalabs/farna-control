@@ -43,7 +43,7 @@ from farna.core.housekeeping import (
 from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
-from farna.db.models.agent_version import AgentVersion
+from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.base import Base
 from farna.db.models.composite_template import CompositeTemplate
@@ -72,6 +72,7 @@ _TABLE_NAMES = {
     "accounts",
     "agents",
     "agent_versions",
+    "agent_version_secret_refs",
     "composite_templates",
     "connector_instances",
     "environment_profiles",
@@ -1027,6 +1028,20 @@ class TestOrphanSecrets:
         candidates = await _scan_orphan_secrets(session, _ORG_A)
 
         assert _candidate_names(candidates) == ["orphan"]
+
+    async def test_agent_version_secret_ref_still_shields_secret(self, session: AsyncSession) -> None:
+        session.add(Secret(id=uuid.uuid4(), organisation_id=_ORG_A, key="version_secret", encrypted_value=b"x"))
+        session.add(
+            AgentVersionSecretRef(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_A,
+                agent_version_id=uuid.uuid4(),
+                env_var="VERSION_SECRET",
+                secret_key="secretref://version_secret",
+            )
+        )
+        await session.commit()
+        assert not await _scan_orphan_secrets(session, _ORG_A)
 
     async def test_soft_deleted_agent_still_shields_secret(self, session: AsyncSession) -> None:
         register_soft_delete_filter()

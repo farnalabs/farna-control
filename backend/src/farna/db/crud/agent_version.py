@@ -302,14 +302,23 @@ async def append_published_version(
     source: str = "authored",
 ) -> AgentVersion:
     """Append the next published version for ``agent`` and move ``current_version_id``."""
-    version_no = await _next_version_no(session, agent_id=agent.id, org_id=agent.organisation_id)
+    from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+
+    with session.no_autoflush:
+        await set_mutation_row_lock_timeout(session)
+    locked = await session.execute(select(Agent).where(Agent.id == agent.id, Agent.organisation_id == agent.organisation_id).with_for_update())
+    current_agent = locked.scalar_one_or_none()
+    if current_agent is None:
+        raise ValueError(f"Agent {agent.id} not found for organisation {agent.organisation_id}")
+    version_no = await _next_version_no(session, agent_id=current_agent.id, org_id=current_agent.organisation_id)
     version_id = uuid.uuid4()
-    version = _construct_published_version(agent, version_id=version_id, version_no=version_no, source=source)
+    version = _construct_published_version(current_agent, version_id=version_id, version_no=version_no, source=source)
     session.add(version)
     await session.flush()
-    agent.current_version_id = version_id
+    current_agent.current_version_id = version_id
     await session.flush()
-    await session.refresh(agent)
+    await session.refresh(current_agent)
+    agent.current_version_id = version_id
     return version
 
 

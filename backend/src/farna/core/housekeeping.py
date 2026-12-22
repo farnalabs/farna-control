@@ -17,7 +17,7 @@ from farna.db.crud.run_node_outputs import resolve_dialect
 from farna.db.crud.run_retention import CHECKPOINT_RETENTION_DAYS, _checkpoint_detail
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
-from farna.db.models.agent_version import AgentVersion
+from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.connector_instance import ConnectorInstance
@@ -42,6 +42,8 @@ from farna.db.models.webhook import WebhookDedupHash
 from farna.db.soft_delete import include_soft_deleted
 
 _log = logging.getLogger(__name__)
+
+_SECRET_REF_PREFIX = "secretref://"
 
 # Registry of every ORM model that carries an ``organisation_id`` column
 # (the tenant-scoped tables). Populated lazily from the mapper registry so it
@@ -266,8 +268,10 @@ async def _scan_orphan_secrets(session: AsyncSession, org_id: uuid.UUID) -> list
 
     connectors = (await session.execute(select(ConnectorInstance).where(ConnectorInstance.organisation_id == org_id))).scalars().all()
     agents = (await session.execute(include_soft_deleted(select(Agent).where(Agent.organisation_id == org_id)))).scalars().all()
+    version_secret_keys = (await session.execute(select(AgentVersionSecretRef.secret_key).where(AgentVersionSecretRef.organisation_id == org_id))).scalars().all()
 
     referenced_keys = _connector_secret_keys(connectors) | _agent_secret_keys(agents)
+    referenced_keys.update(stored.removeprefix(_SECRET_REF_PREFIX) for stored in version_secret_keys)
 
     return [
         Candidate(
