@@ -18,6 +18,7 @@ from farna.adapters.rules_projection import (
     RulesProjectionInputError,
     RulesProjectionIntegrityError,
     RulesProjectionUnsupportedStackError,
+    compiled_artefact_digest,
     compiled_artefact_from_dict,
     compiled_artefact_to_dict,
     drift_report_to_dict,
@@ -209,7 +210,7 @@ def test_compile_pin_and_project_python_stack_rules_are_deterministic() -> None:
     second = adapter.compile_rules(RuleSource.from_mapping(source))
     assert first == second
     assert first.stack_tuple == "python-uv-pytest"
-    assert first.recomputed_digest == first.digest
+    assert compiled_artefact_digest(first) == first.digest
     assert [document.target_path for document in first.documents] == [
         ".farna-guidance/architecture.md",
         ".farna-rules/fixer.md",
@@ -253,7 +254,7 @@ def test_detect_drift_names_all_four_states() -> None:
     assert "does not match its content digest" in content_drift.detail
     stale_content_digest_document = replace(compiled.documents[0], content="tampered content\n")
     stale_content_digest = replace(compiled, documents=(stale_content_digest_document, *compiled.documents[1:]))
-    stale_content_digest = replace(stale_content_digest, digest=stale_content_digest.recomputed_digest)
+    stale_content_digest = replace(stale_content_digest, digest=compiled_artefact_digest(stale_content_digest))
     stale_content_drift = adapter.detect_drift(source, stale_content_digest, pinned_digest=stale_content_digest.digest)
     assert stale_content_drift.state is DriftState.COMPILED_STALE
     assert "content digest does not match" in stale_content_drift.detail
@@ -263,7 +264,7 @@ def test_detect_drift_names_all_four_states() -> None:
         content_digest=_content_digest("altered compiled content\n"),
     )
     altered = replace(compiled, documents=(altered_document, *compiled.documents[1:]))
-    altered = replace(altered, digest=altered.recomputed_digest)
+    altered = replace(altered, digest=compiled_artefact_digest(altered))
     altered_drift = adapter.detect_drift(source, altered, pinned_digest=altered.digest)
     assert altered_drift.state is DriftState.COMPILED_STALE
     assert "stale relative to its source" in altered_drift.detail
@@ -358,7 +359,7 @@ def _credential_carrying_artefact(adapter: RulesProjectionAdapter, credential: s
     leaked_content = f"Leaked {credential}\n"
     leaked_document = replace(clean.documents[0], content=leaked_content, content_digest=_content_digest(leaked_content))
     tampered = replace(clean, documents=(leaked_document, *clean.documents[1:]))
-    return replace(tampered, digest=tampered.recomputed_digest)
+    return replace(tampered, digest=compiled_artefact_digest(tampered))
 
 
 def test_credential_carrying_compiled_artefact_is_refused_by_projection_pin_and_drift() -> None:
@@ -383,20 +384,20 @@ def test_credential_in_compiled_artefact_metadata_is_refused_by_projection() -> 
     credential = _CREDENTIAL_SHAPES[0]
     leaked_document = replace(clean.documents[0], display_name=credential)
     tampered = replace(clean, documents=(leaked_document, *clean.documents[1:]))
-    tampered = replace(tampered, digest=tampered.recomputed_digest)
+    tampered = replace(tampered, digest=compiled_artefact_digest(tampered))
     with pytest.raises(RulesProjectionCredentialError) as exc_info:
         adapter.project_rules(tampered)
     assert credential not in str(exc_info.value)
     leaked_source_digests = ((credential, clean.source_digests[0][1]), *clean.source_digests[1:])
     leaked_source = replace(clean, source_digests=leaked_source_digests)
     with pytest.raises(RulesProjectionCredentialError):
-        adapter.project_rules(replace(leaked_source, digest=leaked_source.recomputed_digest))
+        adapter.project_rules(replace(leaked_source, digest=compiled_artefact_digest(leaked_source)))
     leaked_source_digest_value = ((clean.source_digests[0][0], credential), *clean.source_digests[1:])
     leaked_value = replace(clean, source_digests=leaked_source_digest_value)
     with pytest.raises(RulesProjectionCredentialError):
-        adapter.project_rules(replace(leaked_value, digest=leaked_value.recomputed_digest))
+        adapter.project_rules(replace(leaked_value, digest=compiled_artefact_digest(leaked_value)))
     leaked_top_level = replace(clean, source_digest=credential)
-    leaked_top_level = replace(leaked_top_level, digest=leaked_top_level.recomputed_digest)
+    leaked_top_level = replace(leaked_top_level, digest=compiled_artefact_digest(leaked_top_level))
     with pytest.raises(RulesProjectionCredentialError) as top_level_info:
         adapter.project_rules(leaked_top_level)
     assert "compiled-rule-artefact:source_digest" in top_level_info.value.paths
@@ -427,7 +428,7 @@ def test_credential_in_compiled_artefact_metadata_is_refused_by_projection() -> 
     assert credential not in str(stack_override_info.value)
     leaked_target_document = replace(clean.documents[0], target_path=f"../{credential}.md")
     leaked_target = replace(clean, documents=(leaked_target_document, *clean.documents[1:]))
-    leaked_target = replace(leaked_target, digest=leaked_target.recomputed_digest)
+    leaked_target = replace(leaked_target, digest=compiled_artefact_digest(leaked_target))
     with pytest.raises(RulesProjectionCredentialError) as target_info:
         adapter.project_rules(leaked_target)
     assert credential not in str(target_info.value)
@@ -440,7 +441,7 @@ def test_credential_in_compiled_artefact_metadata_is_refused_by_projection() -> 
         with pytest.raises(RulesProjectionCredentialError):
             adapter.detect_drift(missing_source, leaked_stack)
     duplicate = replace(clean, documents=(clean.documents[0], clean.documents[0], *clean.documents[1:]))
-    duplicate = replace(duplicate, digest=duplicate.recomputed_digest)
+    duplicate = replace(duplicate, digest=compiled_artefact_digest(duplicate))
     with pytest.raises(RulesProjectionInputError, match="duplicate projected target paths"):
         adapter.project_rules(duplicate)
 
@@ -517,12 +518,12 @@ def test_unsafe_document_id_and_compiled_target_path_are_refused() -> None:
     compiled = adapter.compile_rules(clean_reference_source())
     escaped_document = replace(compiled.documents[0], target_path="../evil.md")
     escaped = replace(compiled, documents=(escaped_document, *compiled.documents[1:]))
-    escaped = replace(escaped, digest=escaped.recomputed_digest)
+    escaped = replace(escaped, digest=compiled_artefact_digest(escaped))
     with pytest.raises(RulesProjectionInputError, match="outside the projected workspace rule paths"):
         adapter.project_rules(escaped)
     absolute_document = replace(compiled.documents[0], target_path="/tmp/evil.md")
     absolute = replace(compiled, documents=(absolute_document, *compiled.documents[1:]))
-    absolute = replace(absolute, digest=absolute.recomputed_digest)
+    absolute = replace(absolute, digest=compiled_artefact_digest(absolute))
     with pytest.raises(RulesProjectionInputError, match="outside the projected workspace rule paths"):
         adapter.project_rules(absolute)
 
@@ -535,7 +536,7 @@ def test_project_rules_rejects_a_tampered_compiled_artefact_digest() -> None:
         adapter.project_rules(tampered)
     assert exc_info.value.error_code == "rules_projection.artefact_integrity"
     stale_content_digest = replace(compiled, documents=(replace(compiled.documents[0], content_digest="sha256:" + "3" * 64), *compiled.documents[1:]))
-    stale_content_digest = replace(stale_content_digest, digest=stale_content_digest.recomputed_digest)
+    stale_content_digest = replace(stale_content_digest, digest=compiled_artefact_digest(stale_content_digest))
     with pytest.raises(RulesProjectionIntegrityError, match="content digest does not match"):
         adapter.pin_compiled_digest(stale_content_digest)
     tampered_source_digests = replace(
