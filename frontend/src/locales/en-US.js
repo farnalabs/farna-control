@@ -5579,6 +5579,9 @@ export default {
     "RunBindingSnapshot": {
       "title": "Frozen binding snapshot",
       "hint": "Resolved from this run's mint-time binding snapshot. Later live configuration changes do not alter these values.",
+      "snapshot_identity": "Snapshot identity",
+      "minted_at": "Minted at",
+      "provenance": "Snapshot provenance",
       "adapter": "Adapter",
       "capabilities": "Resolved capabilities",
       "deltas": "Capability deltas",

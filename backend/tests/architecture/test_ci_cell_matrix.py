@@ -193,6 +193,8 @@ def test_every_port_has_a_swap_cell_that_runs_the_identical_definition_unchanged
         assert base.pipeline_definition_digest in swap_row
         assert base.governance_envelope_digest in swap_row
         assert f"yes (identical to {base.cell_id})" in swap_row
+        assert f"empty (identical to {base.cell_id})" in swap_row
+        assert "Canonical governance-envelope diff" in docs_text
         assert f"{port.value}=alternate" in swap_row
         assert len(dict(swap_record.bindings)) == len(Port)
 

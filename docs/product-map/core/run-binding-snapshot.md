@@ -5,6 +5,9 @@ adr: []
 code:
   - backend/src/farna/binding_slots.py
   - backend/src/farna/binding_snapshot/
+  - backend/src/farna/binding_snapshot_identity.py
+  - backend/src/farna/canonical_json.py
+  - backend/src/farna/core/binding_snapshot_render.py
   - backend/src/farna/execution_environment_capabilities.py
   - backend/src/farna/model_endpoint_capabilities.py
   - backend/src/farna/model_class_resolution.py
@@ -32,12 +35,14 @@ unit-tests:
   - backend/tests/unit/core/binding_snapshot/test_model_class_resolution_conformance.py
   - backend/tests/unit/core/test_model_class_resolution.py
   - backend/tests/unit/core/binding_snapshot/test_binding_snapshot_historical.py
+  - backend/tests/unit/core/binding_snapshot/test_binding_snapshot_identity.py
   - backend/tests/unit/db/test_run_binding_snapshot.py
   - backend/tests/unit/core/bundled_runner/test_dispatch_route_snapshot.py
   - backend/tests/unit/pipeline_engine/test_model_hub_binding_snapshot.py
   - backend/tests/unit/core/evidence_pack/test_run_record_route_helper.py
   - backend/tests/unit/api/test_runs_endpoint.py
   - backend/tests/integration/test_run_binding_snapshot.py
+  - backend/tests/integration/test_evidence_pack_run_record_e2e.py
   - frontend/src/__tests__/RunBindingSnapshot.spec.ts
   - frontend/src/__tests__/RunDetailBindingSnapshot.spec.ts
   - frontend/src/__tests__/components/FirstRunWizardResultScreen.spec.ts
@@ -106,10 +111,21 @@ configuration itself is stored verbatim in the immutable rows (including any
 credential-shaped values in an environment profile's `config_json` or a
 model-backend's `default_params`), and historical render paths mask those values
 through the canonical config mask so the run-detail response, receipt source and
-signed run record never render them raw. The frozen binding snapshot is
+signed run record never render them raw. The rendered snapshot payload also
+carries a snapshot-level identity — the owning run id and mint timestamp read
+from the immutable rows plus a derived canonical content digest
+(`sha256:…` over the schema version, the identity values and the ordered
+slots) — and its per-field
+provenance (`snapshot_identity_provenance`: observed for the row-sourced run id
+and mint timestamp, derived with `binding_snapshot.canonical_digest` for the
+digest) alongside each slot's model identity provenance. The published digest is
+sealed over the masked rendered snapshot bytes (and resealed over the redacted
+bytes in a redacted evidence pack), so no raw credential-bearing value is
+hashed for a rendered surface and an auditor can recompute the digest from the
+signed record. The frozen binding snapshot is
 rendered on the run-detail page (`/runs/:id`) and in the first-run receipt
 (`FirstRunWizardResultScreen`), and travels in the signed evidence-pack run
-record.
+record (SNAP-05).
 
 ## Behaviors
 
@@ -121,13 +137,16 @@ record.
       <!-- behaviour: run-binding-snapshot-03 | tests: backend/tests/integration/test_run_binding_snapshot.py::test_historical_reads_resolve_from_snapshot_after_live_config_update_and_removal, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_historical.py::test_payload_renders_every_slot_in_closed_slot_order, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_historical.py::test_payload_is_none_when_no_snapshot_was_minted, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_historical.py::test_payload_fails_closed_on_an_incomplete_snapshot, backend/tests/unit/core/evidence_pack/test_run_record_route_helper.py::test_signed_record_carries_the_snapshot_values_from_the_snapshot_rows, backend/tests/unit/api/test_runs_endpoint.py::test_get_run_returns_the_minted_binding_snapshot_from_the_historical_loader, frontend/src/__tests__/RunBindingSnapshot.spec.ts::renders every slot with adapter identity capabilities and model identity, frontend/src/__tests__/RunDetailBindingSnapshot.spec.ts::renders the frozen binding snapshot values on the run record, frontend/src/__tests__/components/FirstRunWizardResultScreen.spec.ts::renders the frozen binding snapshot values on the receipt -->
 - [x] Model class resolution happens at mint: a served class records its concrete served identity with the gateway_served_class origin; an unserved class with no declared fallback is refused at mint with the named model_endpoint.model_class_not_served error and no substitution; a declared fallback proceeds only through the declared fallback and records a distinct served identity and declared_fallback origin with derived provenance
       <!-- behaviour: run-binding-snapshot-04 | tests: backend/tests/unit/core/binding_snapshot/test_model_class_resolution_conformance.py::test_model_class_resolution_conformance, backend/tests/unit/core/binding_snapshot/test_model_class_resolution_conformance.py::test_declared_fallback_records_distinct_served_identity_and_origin, backend/tests/unit/core/test_model_class_resolution.py::test_resolve_graph_model_classes_bakes_served_identity_and_origin_for_served_class, backend/tests/unit/core/test_model_class_resolution.py::test_resolve_graph_model_classes_bakes_distinct_fallback_identity_and_origin, backend/tests/unit/core/test_model_class_resolution.py::test_resolve_graph_model_classes_unserved_class_raises_named_error_without_substitution, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_model_class.py::test_snapshot_records_served_identity_with_derived_provenance, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_model_class.py::test_snapshot_records_declared_fallback_as_distinct_served_identity_and_origin, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_model_class.py::test_snapshot_records_each_nodes_served_identity_and_origin_aggregates, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_model_class.py::test_legacy_node_preserves_baked_resolved_identity_and_origin, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_model_class.py::test_snapshot_without_resolved_served_identity_records_unavailable_with_reason -->
+- [x] The receipt and the signed evidence-pack run record carry the snapshot identity (owning run id, mint timestamp, derived canonical snapshot digest) and its per-field provenance, the digest is sealed over the masked rendered snapshot bytes and resealed after evidence redaction, and offline verification confirms the signed artefact's snapshot identity and provenance match the run record with no raw credential values
+      <!-- behaviour: run-binding-snapshot-05 | tests: backend/tests/integration/test_evidence_pack_run_record_e2e.py::test_snapshot_identity_and_provenance_travel_in_signed_pack_and_match_run_record, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_identity.py::test_seal_derives_a_canonical_digest_and_observed_provenance, backend/tests/unit/core/binding_snapshot/test_binding_snapshot_historical.py::test_render_masks_credentials_and_seals_the_digest_over_the_masked_content, backend/tests/unit/core/evidence_pack/test_run_record_route_helper.py::test_signed_record_carries_snapshot_identity_and_provenance_from_the_rows, backend/tests/unit/api/test_runs_endpoint.py::test_get_binding_snapshot_masks_credential_binding_config_and_leaves_rows_raw, frontend/src/__tests__/RunBindingSnapshot.spec.ts::renders the snapshot identity and slot model identity provenance without collapsing classes, frontend/src/__tests__/RunBindingSnapshot.spec.ts::shows only snapshot and model endpoint provenance on a full eight-slot record, frontend/src/__tests__/components/FirstRunWizardResultScreen.spec.ts::renders the frozen binding snapshot values on the receipt -->
 
 ## Known Gaps
 
-- Dedicated offline verification that the snapshot identity and provenance fields appear in the signed artefact and match the run record (SNAP-05) remains tracked by its own ticket; historical reads resolve purely from the immutable snapshot rows and the masked binding snapshot (slot identity, capabilities, per-field model identity provenance and frozen binding configuration) travels inside the signed `run-record.json` of the single-run evidence pack (SNAP-02).
 - Served model identity is the mint-resolved class identity (derived with provenance); a run with no requested model class records it unavailable with a reason, and per-call observed served identity metadata belongs to the model-call observation path. Concrete connector-instance credentials, health and binding/ACL validation still resolve through the live connector rows at execution setup. Model-backend credentials are decrypted from the live secrets backend/live ciphertext at hub setup and runner-binding credential values come from the live secret store (not copied into the snapshot: the frozen configuration is stored verbatim in the immutable row, including any credential-shaped values in the environment profile's `config_json` or a model-backend's `default_params`, and masked only at render time); finalization per-agent token-budget enforcement still reads live Agent/token-budget configuration. Operator controls remain live by design: model-backend deactivation/health is enforced at validation and active-only hub loading for minted runs, and a bound runner-credential backend must still exist and be active at dispatch. The snapshot freezes model-backend membership/config/identity/name (including fallbacks, check judges and correction backends), runner-binding definitions and bound backend identity/config, the frozen environment profile and Local-tier opt-in, the closed slot adapter identity/capabilities, and the agent capability/connector-grant/conformance facts — it does not store decrypted credentials.
 
 ## QA History
+
+- 2026-12-22: Added the snapshot-level identity (owning run id, mint timestamp and derived canonical snapshot digest) and its per-field provenance to the rendered binding-snapshot payload (SNAP-05), sealed over the masked rendered snapshot bytes and resealed after evidence redaction; rendered the identity and provenance on the run record and first-run receipt; added the real-Postgres evidence-export + separate-process offline-verification proof (identity/provenance match the run record; tampering either fails offline verification; redacted pack stays verifiable and credential-free) plus unit proofs for the digest, masking and provenance classes.
 
 - 2026-12-21: Added mint-time model class resolution against the gateway's declared served classes (SNAP-03): served-class identity with derived provenance, named fail-closed refusal for an unserved class with no declared fallback, declared-fallback distinct served identity/origin recording, legacy `_resolved_model` fallback preservation, and conformance plus unit proofs. Updated the base-cell snapshot expectations now that served identity is resolved at mint.
 
