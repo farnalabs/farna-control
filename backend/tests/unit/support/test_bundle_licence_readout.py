@@ -12,10 +12,31 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+import farna.core.license as license_module
 import farna.support.bundle as bundle
-from farna.core.license import clear_license, get_license, store_license, verify_license_key
+import tests.unit.support.conftest as support_conftest
+from farna.core.license import LicenseData, clear_license, get_license, store_license, verify_license_key
 
 _ACTIVE_EXPIRY = "2999-01-01T00:00:00+00:00"
+_PRIOR_CONFIGURED_PUBLIC_KEY = "22" * 32
+_PRIOR_ACTIVE = LicenseData(
+    tier="team",
+    features=["sso"],
+    expires_at=_ACTIVE_EXPIRY,
+    org_id="org-prior-active",
+    raw_payload={},
+    raw_key="prior-active",
+)
+_PRIOR_PARKED = LicenseData(
+    tier="team",
+    features=["sso"],
+    expires_at=_ACTIVE_EXPIRY,
+    org_id="org-prior-parked",
+    raw_payload={},
+    raw_key="prior-parked",
+)
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:
@@ -113,3 +134,28 @@ def test_resolve_licence_ignores_a_parked_stored_successor(
     assert payload["state"] == "none"
     assert payload["licence_id"] is None
     assert not payload["features"]
+
+
+def test_licence_signer_fixture_restores_prior_licence_state() -> None:
+    original_configured = license_module._configured_public_key_hex
+    original_current = license_module._current_license
+    original_parked = license_module._parked_successor
+    license_module._configured_public_key_hex = _PRIOR_CONFIGURED_PUBLIC_KEY
+    license_module._current_license = _PRIOR_ACTIVE
+    license_module._parked_successor = _PRIOR_PARKED
+    try:
+        signer_gen = support_conftest.licence_signer.__wrapped__()
+        signer = next(signer_gen)
+        assert callable(signer)
+        assert license_module._configured_public_key_hex != _PRIOR_CONFIGURED_PUBLIC_KEY
+        assert license_module._current_license is None
+        assert license_module._parked_successor is None
+        with pytest.raises(StopIteration):
+            next(signer_gen)
+        assert license_module._configured_public_key_hex == _PRIOR_CONFIGURED_PUBLIC_KEY
+        assert license_module._current_license is _PRIOR_ACTIVE
+        assert license_module._parked_successor is _PRIOR_PARKED
+    finally:
+        license_module._configured_public_key_hex = original_configured
+        license_module._current_license = original_current
+        license_module._parked_successor = original_parked
