@@ -122,11 +122,14 @@ def _tuning() -> ch.ReconcileTuning:
 
 async def test_reconcile_org_batches_capacity_and_removes_duplicate_job_read() -> None:
     pipeline_ids = [uuid.uuid4(), uuid.uuid4(), uuid.uuid4()]
+    dispatched_row = _pending_row(pipeline_ids[0])
+    dispatched_row.dispatched_at = datetime.now(UTC)
     rows = [
         _pending_row(pipeline_ids[0]),
         _pending_row(pipeline_ids[0]),
         _pending_row(pipeline_ids[1]),
         _pending_row(pipeline_ids[2]),
+        dispatched_row,
     ]
     session = _ReconcileSession(rows)
     q = MagicMock()
@@ -154,10 +157,10 @@ async def test_reconcile_org_batches_capacity_and_removes_duplicate_job_read() -
             limits=ch._ReconcileOrgLimits(),
         )
 
-    assert summary["scanned"] == 4
-    assert summary["repaired"] == 4
-    assert reenqueue.await_count == 4
-    assert q.job.await_count == 4
+    assert summary["scanned"] == 5
+    assert summary["repaired"] == 5
+    assert reenqueue.await_count == 5
+    assert q.job.await_count == 5
     pipeline_selects = []
     capacity_count_statements = []
     for stmt in session.executed:
