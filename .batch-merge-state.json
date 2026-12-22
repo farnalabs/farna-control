@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "04bad15dd333d3c903393380136d74868681be36",
-  "batch_head_sha": "af51cdfa5f79b04d83de20f9cef350fd5b6602e1",
+  "batch_head_sha": "a7c23641599dee530373a3353193669c58e0745a",
   "batch_id": "1797931828-301ffd06",
   "branch": "batch/1797931828-301ffd06",
   "checkpointed_at": "2026-12-22T09:31:56Z",
@@ -38,7 +38,7 @@
   ],
   "continuation_run_id": "c987ac49-e3b5-4a98-9f2d-66a1b8fbd975",
   "created_at": "2026-12-22T09:30:28Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-22T09:46:29Z",
   "excluded": [
     {
       "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
@@ -352,13 +352,7 @@
       ],
       "number": 4582,
       "title": "feat(FAR-3384): add tracker and source-host ports with capability manifests"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3175-triggers-spec",
       "head_sha": "48abceb59e5a4ae05056f20ed911efaac692a337",
@@ -396,8 +390,14 @@
       "title": "fix(FAR-3489): serialise connector query results as plain JSON state"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-22T09:45:55Z",
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 51025906783,
+  "updated_at": "2026-12-22T09:47:00Z",
+  "validation_pr_number": 4616,
   "version": 1
 }
