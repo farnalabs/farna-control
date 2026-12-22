@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, Final
@@ -308,12 +308,23 @@ def _digest_text(text: str) -> str:
     return f"sha256:{hashlib.sha256(text.encode('utf-8')).hexdigest()}"
 
 
+def _iter_sensitive_assignments(text: str) -> Iterator[tuple[str, re.Match[str]]]:
+    position = 0
+    while True:
+        match = _SENSITIVE_ASSIGNMENT_PATTERN.search(text, position)
+        if match is None:
+            return
+        key = match.group("key").strip("\"'")
+        if _is_sensitive_assignment_key(key):
+            yield key, match
+            position = match.end()
+        else:
+            position = match.start() + 1
+
+
 def _masked_text(text: str) -> str:
     masked = mask_secret_values_in_text(text)
-    for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(masked):
-        key = match.group("key").strip("\"'")
-        if not _is_sensitive_assignment_key(key):
-            continue
+    for _key, match in _iter_sensitive_assignments(masked):
         return f"{masked[: match.start('value')]}{SENSITIVE_VALUE_MASK}"
     return masked
 
@@ -394,11 +405,8 @@ def _looks_like_assignment_secret(value: str) -> bool:
 
 
 def _has_sensitive_assignment(text: str) -> bool:
-    for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(text):
-        key = match.group("key").strip("\"'")
+    for key, match in _iter_sensitive_assignments(text):
         normalized_key = _normalize_assignment_key(key)
-        if not _is_sensitive_assignment_key(key):
-            continue
         value = match.group("value")
         if _is_placeholder_assignment_value(value):
             continue

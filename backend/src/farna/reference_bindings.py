@@ -3,8 +3,8 @@
 Neutral leaf shared by the concrete adapters, the run-binding snapshot builder
 and the version-manifest consistency checks. It declares the named Beta
 bindings for the tracker, source-host and rules-projection ports, plus the
-closed capability-manifest payload builder the adapters and the snapshot mint
-consume.
+closed capability-manifest payload builder the adapters and composition-root
+manifest helpers consume.
 """
 
 from __future__ import annotations
