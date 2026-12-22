@@ -63,7 +63,7 @@ Feature: Cross-Team Isolation
   # it, so such a scenario passes even with the whole change reverted. The real
   # coverage is:
   #   * tests/integration/test_rls_isolation.py::
-  #     test_lifecycle_and_eval_tables_team_rls_enforcement — the DB policy:
+  #     test_lifecycle_and_check_tables_team_rls_enforcement — the DB policy:
   #     a member sees team + org rows, a cross-team non-member sees only the
   #     org row, the execution context sees both;
   #   * tests/unit/api/test_lifecycle_maps_routes.py — the request-time route

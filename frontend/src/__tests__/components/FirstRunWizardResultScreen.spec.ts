@@ -90,10 +90,10 @@ const attestedAudit = [
 
 const checkItems = [
   {
-    id: 'eval-result-1',
+    id: 'check-result-1',
     run_id: 'run-1',
     node_id: null,
-    eval_id: 'eval-def-1',
+    check_id: 'check-def-1',
     outcome: 'pass',
     passed: true,
     score: 0.9,
@@ -499,7 +499,7 @@ describe('FirstRunWizardResultScreen - failure path', () => {
 })
 
 describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
-  it('renders the audit and eval error states with working retries', async () => {
+  it('renders the audit and check error states with working retries', async () => {
     const wrapper = mountScreen({
       phase: 'done',
       runId: 'run-1',
@@ -515,7 +515,7 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
     expect(wrapper.emitted('retry-checks')).toHaveLength(1)
   })
 
-  it('renders empty audit and eval lists as explicit none states', () => {
+  it('renders empty audit and check lists as explicit none states', () => {
     const wrapper = mountScreen({
       phase: 'done',
       runId: 'run-1',
@@ -527,7 +527,7 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-check"]').text()).toContain('No check attached')
   })
 
-  it('renders a failed eval and its outcome, score and detail', () => {
+  it('renders a failed check and its outcome, score and detail', () => {
     const wrapper = mountScreen({
       phase: 'done',
       runId: 'run-1',
@@ -535,11 +535,11 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
       runAudit: [],
       runChecks: [{ ...checkItems[0], passed: false, outcome: 'fail', score: 0.1, detail: 'bad answer' }],
     })
-    const evalText = wrapper.find('[data-testid="first-run-wizard-check"]').text()
-    expect(evalText).toContain('Failed')
-    expect(evalText).toContain('fail')
-    expect(evalText).toContain('Score 0.1')
-    expect(evalText).toContain('bad answer')
+    const checkText = wrapper.find('[data-testid="first-run-wizard-check"]').text()
+    expect(checkText).toContain('Failed')
+    expect(checkText).toContain('fail')
+    expect(checkText).toContain('Score 0.1')
+    expect(checkText).toContain('bad answer')
   })
 
   it('formats a non-ISO audit timestamp by falling back to the recorded value', () => {

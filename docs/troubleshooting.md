@@ -133,7 +133,7 @@ running, so each row states what recovery happens automatically and what a
 human should do.
 
 The registry's other namespaces (for example `agent.*`, `script.*`,
-`sandbox.*`, `connector.*`, `provider.*`, `model.*`, `judge.*`, `eval.*`,
+`sandbox.*`, `connector.*`, `provider.*`, `model.*`, `judge.*`, `check.*`,
 `config.*`, `hitl.*` and the node/capacity codes) classify failures raised
 while a node executes; their retry behavior is applied by the executor and
 the pipeline's `retry_policy`, not by the reconcile/sweep writers this runbook

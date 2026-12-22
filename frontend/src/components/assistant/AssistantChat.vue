@@ -237,15 +237,21 @@
             ref="textareaRef"
             v-model="inputText"
             class="assistant-input"
+            data-testid="assistant-chat-input"
             rows="1"
-            aria-label="Chat input"
+            :aria-label="$t('components.assistant.AssistantChat.chat_input')"
             @keydown="onInputKeydown"
             @input="onInput"
             @scroll="syncHighlightScroll"
             :disabled="store.isStreaming"
           />
         </div>
-        <Button :disabled="!inputText.trim() || store.isStreaming" @click="handleSend" :aria-label="$t('components.assistant.send_message')">
+        <Button
+          data-testid="assistant-chat-send"
+          :disabled="!inputText.trim() || store.isStreaming"
+          @click="handleSend"
+          :aria-label="$t('components.assistant.send_message')"
+        >
           <svg
             xmlns="http://www.w3.org/2000/svg"
             width="16"
@@ -371,19 +377,30 @@ const showSlashMenu = ref(false)
 const slashHighlightIdx = ref(0)
 const showDeleteConfirm = ref(false)
 
+/**
+ * Slash commands are a panel convenience (rename, exit, new, delete). The
+ * simplified /assistant page (`assistantOnly`) offers the chat input and its
+ * New conversation action only, so the command menu is not offered there.
+ */
+function enabledSlashCommands(): SlashCommand[] {
+  return props.assistantOnly ? [] : slashCommands
+}
+
 const filteredSlashCommands = computed(() => {
+  const commands = enabledSlashCommands()
   const text = inputText.value
   if (!text.startsWith('/')) return []
   // Match on the command token only, so typed arguments ("/rename Foo")
   // keep the matching command visible in the menu.
   const partial = text.slice(1).split(' ')[0].toLowerCase()
-  if (!partial) return slashCommands
-  return slashCommands.filter(c => c.command.slice(1).toLowerCase().startsWith(partial))
+  if (!partial) return commands
+  return commands.filter(c => c.command.slice(1).toLowerCase().startsWith(partial))
 })
 
 function onInput() {
   resizeInput()
-  if (inputText.value.startsWith('/')) {
+  const hasSlashCommands = enabledSlashCommands().length > 0
+  if (hasSlashCommands && inputText.value.startsWith('/')) {
     showSlashMenu.value = true
     slashHighlightIdx.value = 0
   } else {
@@ -394,9 +411,10 @@ function onInput() {
 // Returns the slash command when the full input is that command plus
 // arguments (e.g. "/rename New Name"), null for bare/partial commands.
 function slashCommandWithArgs(text: string): SlashCommand | null {
+  const commands = enabledSlashCommands()
   if (!text.startsWith('/')) return null
   const name = text.split(' ')[0]
-  const cmd = slashCommands.find(c => c.command === name)
+  const cmd = commands.find(c => c.command === name)
   return cmd && text.length > cmd.command.length ? cmd : null
 }
 
@@ -466,9 +484,6 @@ async function deleteCurrentSession() {
   showDeleteConfirm.value = false
   const id = store.activeSessionId
   await store.deleteSession(id)
-  // assistant-only mode: never auto-create a new session when none remain; the
-  // view shows its empty state instead.
-  if (props.assistantOnly) return
   const sessions = store.sortedSessions
   if (sessions.length > 0) {
     await store.loadSession(sessions[0].id)
