@@ -1,13 +1,3 @@
-"""Architecture guard: GHCR images are built natively and published multi-arch.
-
-FAR-2343: publish-images.yml builds each image natively on an amd64 runner and
-an arm64 runner, pushes each architecture by digest, and assembles the
-multi-architecture manifest index with ``docker buildx imagetools create``.
-This guard rejects a regression to amd64-only publication, QEMU emulation, a
-single-architecture manifest, unguarded ``latest`` publication, or smoke checks
-that stop running per architecture.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -125,3 +115,4 @@ def test_system_requirements_marks_linux_arm64_containers_active() -> None:
     assert "`linux/amd64` and `linux/arm64`" in text
     assert "No QEMU emulation is used" in text
     assert "not installable as a native bundle yet" in text
+    assert "Versioned container release tags" in text

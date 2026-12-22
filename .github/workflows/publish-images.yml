@@ -1,5 +1,4 @@
-# Publish the multi-architecture container images that Farna Control
-# deployments consume from GHCR.
+# Publish the container images that Farna Control deployments consume to GHCR.
 #
 # Two deployment paths are served here:
 #   * The self-hosted compose stack (deploy/compose/docker-compose.prod.yml)
@@ -11,19 +10,11 @@
 #   * The Helm chart (FAR-1052, landing in a stacked PR) consumes the split
 #     `ghcr.io/farnalabs/farna-control/backend` and `/frontend` images.
 #
-# Every image is published as a multi-architecture manifest index covering
-# linux/amd64 and linux/arm64 (FAR-2343). Each architecture is built natively
-# on a matching runner (amd64 on ubicloud-standard-2, arm64 on
-# ubuntu-24.04-arm) and pushed by digest so no QEMU emulation is involved. An
-# assemble job per image downloads both digests and creates the manifest index
-# with `docker buildx imagetools create`, then verifies both architectures are
-# present in every published tag.
-#
 # Before this existed the :latest image on GHCR was stale (from 2026-07-06)
 # and did not contain the `farna` Python package at all — `import farna`
 # raised ModuleNotFoundError and the backend crash-looped on any cluster.
 # The smoke checks below exist to prevent that regression from shipping
-# again, and now run against the image built for each architecture.
+# again.
 
 name: "Publish: Container images to GHCR"
 
@@ -40,9 +31,6 @@ permissions:
   contents: read
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # Resolve the release-freeze / publication-hold gate once for every image.
-  # ---------------------------------------------------------------------------
   release_gate:
     name: Check release freeze marker
     runs-on: ubicloud-standard-2
@@ -106,11 +94,6 @@ jobs:
               ;;
           esac
 
-  # ---------------------------------------------------------------------------
-  # Per-image, per-architecture native builds. Each job pushes its image
-  # manifest by digest, smoke-tests the exact pushed bytes natively, and
-  # uploads the digest so the assemble job can create the multi-arch index.
-  # ---------------------------------------------------------------------------
   build:
     name: Build ${{ matrix.image }} (${{ matrix.arch }})
     needs: [release_gate]
@@ -208,21 +191,12 @@ jobs:
         with:
           images: ${{ env.IMAGE_REF }}
           tags: |
-            # Always label with the short git SHA for traceability.
             type=sha,prefix=
-            # Tag :latest on main branch pushes so :latest always means the
-            # newest main build. Versioned tags are published by
-            # release-unified.yml (cut/recut), not here.
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' && needs.release_gate.outputs.allow_latest == 'true' }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # FAR-3337: pass the currently published frontend image to the build so
-      # the new image retains ONE previous build's hashed assets. Resolve the
-      # digest for THIS architecture rather than the mutable tag: a multi-arch
-      # `:latest` exposes each platform's manifest in `.manifests`, while the
-      # legacy single-arch amd64 image only supplies a build arg for amd64.
       - name: Resolve previous frontend image
         if: matrix.image == 'frontend'
         id: previous
@@ -282,14 +256,6 @@ jobs:
           fi
           docker pull "${IMAGE_REF}@${DIGEST}"
 
-      # -----------------------------------------------------------------
-      # Smoke checks: the all-in-one image must (a) contain the `farna`
-      # Python package and (b) have a valid nginx config. The 2026-07-06
-      # :latest shipped without the package, causing crash-loops on every
-      # cluster. These checks must never be removed — they are the
-      # regression gate for that specific failure, and run against each
-      # architecture's natively built image.
-      # -----------------------------------------------------------------
       - name: Smoke check — import farna
         if: matrix.image != 'frontend'
         shell: bash
@@ -321,11 +287,6 @@ jobs:
           set -euo pipefail
           IMAGE="${IMAGE_REF}@${DIGEST}"
           echo "Checking image: $IMAGE"
-          # The baked-in config proxies to http://backend:8000. nginx resolves
-          # upstream hostnames at config-test time, so running `nginx -t` with
-          # no compose network fails with `host not found in upstream "backend"`
-          # even though the config itself is valid. --add-host gives the name a
-          # resolvable address so the test can run standalone.
           docker run --rm --add-host backend:127.0.0.1 --entrypoint nginx "$IMAGE" -t
 
       - name: Export digest
@@ -350,11 +311,6 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  # ---------------------------------------------------------------------------
-  # Assemble and publish the multi-arch manifest index for each image from the
-  # two native digests, applying the existing short-SHA and release-gated
-  # latest tags, then verify the published index carries both architectures.
-  # ---------------------------------------------------------------------------
   assemble:
     name: Publish ${{ matrix.image }} multi-arch manifest
     needs: [release_gate, build]
@@ -396,11 +352,7 @@ jobs:
         with:
           images: ${{ env.IMAGE_REF }}
           tags: |
-            # Always tag with the short git SHA for traceability.
             type=sha,prefix=
-            # Tag :latest on main branch pushes so :latest always means the
-            # newest main build. Versioned tags are published by
-            # release-unified.yml (cut/recut), not here.
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' && needs.release_gate.outputs.allow_latest == 'true' }}
 
       - name: Set up Docker Buildx
