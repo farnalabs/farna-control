@@ -289,6 +289,16 @@ def test_typescript_stack_projection_is_refused_with_named_error() -> None:
         _adapter().compile_rules(clean_reference_source(), stack_tuple="typescript-pnpm-vitest")
     with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
         adapter.pin_compiled_digest(replace(clean, stack_tuple="typescript-pnpm-vitest"))
+    typescript_adapter = build_rules_projection_adapter(stack_tuple="typescript-pnpm-vitest")
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
+        typescript_adapter.pin_compiled_digest(clean)
+    credential_adapter = build_rules_projection_adapter(stack_tuple=_CREDENTIAL_SHAPES[0])
+    with pytest.raises(RulesProjectionCredentialError):
+        credential_adapter.pin_compiled_digest(clean)
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
+        _adapter().compile_rules(clean_reference_source(), stack_tuple="typescript-pnpm-vitest")
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
+        _adapter().project_rules(clean, stack_tuple="typescript-pnpm-vitest")
 
 
 @pytest.mark.parametrize(
@@ -524,10 +534,19 @@ def test_project_rules_rejects_a_tampered_compiled_artefact_digest() -> None:
     with pytest.raises(RulesProjectionIntegrityError, match="does not match its content digest") as exc_info:
         adapter.project_rules(tampered)
     assert exc_info.value.error_code == "rules_projection.artefact_integrity"
+    stale_content_digest = replace(compiled, documents=(replace(compiled.documents[0], content_digest="sha256:" + "3" * 64), *compiled.documents[1:]))
+    stale_content_digest = replace(stale_content_digest, digest=stale_content_digest.recomputed_digest)
     with pytest.raises(RulesProjectionIntegrityError, match="content digest does not match"):
-        adapter.pin_compiled_digest(
-            replace(compiled, documents=(replace(compiled.documents[0], content_digest="sha256:" + "3" * 64), *compiled.documents[1:])),
-        )
+        adapter.pin_compiled_digest(stale_content_digest)
+    tampered_source_digests = replace(
+        compiled,
+        source_digests=(("tampered-path", compiled.source_digests[0][1]), *compiled.source_digests[1:]),
+    )
+    with pytest.raises(RulesProjectionIntegrityError, match="does not match its content digest"):
+        adapter.project_rules(tampered_source_digests)
+    with pytest.raises(RulesProjectionIntegrityError, match="does not match its content digest"):
+        adapter.pin_compiled_digest(tampered_source_digests)
+    assert adapter.detect_drift(clean_reference_source(), tampered_source_digests).state is DriftState.COMPILED_STALE
 
 
 @pytest.mark.parametrize(

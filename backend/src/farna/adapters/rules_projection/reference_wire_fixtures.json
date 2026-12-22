@@ -32,7 +32,7 @@
       "response": {
         "stack_tuple": "python-uv-pytest",
         "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
-        "digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+        "digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
         "source_digests": [
           {
             "path": ".farna/config.jsonc",
@@ -90,7 +90,7 @@
         "artefact": {
           "stack_tuple": "python-uv-pytest",
           "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
-          "digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+          "digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
           "source_digests": [
             {
               "path": ".farna/config.jsonc",
@@ -143,11 +143,11 @@
       "request": {
         "operation": "pin_digest",
         "stack_tuple": "python-uv-pytest",
-        "artefact_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373"
+        "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
       },
       "response": {
         "stack_tuple": "python-uv-pytest",
-        "artefact_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+        "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
         "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803"
       }
     },
@@ -165,7 +165,7 @@
         "compiled": {
           "stack_tuple": "python-uv-pytest",
           "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
-          "digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+          "digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
           "source_digests": [
             {
               "path": ".farna/config.jsonc",
@@ -214,7 +214,7 @@
             }
           ]
         },
-        "pinned_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373"
+        "pinned_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
       },
       "request": {
         "operation": "detect_drift",
@@ -225,13 +225,13 @@
           ".farna/resources/guidance/bootstrap-core.md",
           ".farna/resources/rules/fixer.md"
         ],
-        "compiled_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
-        "pinned_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373"
+        "compiled_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+        "pinned_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
       },
       "response": {
         "state": "in_sync",
         "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
-        "compiled_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+        "compiled_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
         "detail": "repository rule source and compiled rule artefact are in sync"
       }
     },
@@ -249,7 +249,7 @@
         "compiled": {
           "stack_tuple": "python-uv-pytest",
           "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
-          "digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+          "digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
           "source_digests": [
             {
               "path": ".farna/config.jsonc",
@@ -298,7 +298,7 @@
             }
           ]
         },
-        "pinned_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373"
+        "pinned_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
       },
       "request": {
         "operation": "detect_drift",
@@ -309,13 +309,13 @@
           ".farna/resources/guidance/bootstrap-core.md",
           ".farna/resources/rules/fixer.md"
         ],
-        "compiled_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
-        "pinned_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373"
+        "compiled_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
+        "pinned_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
       },
       "response": {
         "state": "source_changed",
         "source_digest": "sha256:dd9d11df7575b7caaf18cff1ccbc3f9b2e5c8f0b25863931297db09792d854e0",
-        "compiled_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+        "compiled_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
         "detail": "repository rule source changed since the compiled rule artefact was produced"
       }
     },
@@ -327,7 +327,7 @@
         "artefact": {
           "stack_tuple": "python-uv-pytest",
           "source_digest": "sha256:fed5ee7398b1cbbeba3feadcfe7760710bfa76eb6757e5ceeb6b5b572a393803",
-          "digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+          "digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
           "source_digests": [
             {
               "path": ".farna/config.jsonc",
@@ -380,11 +380,11 @@
       "request": {
         "operation": "project_rules",
         "stack_tuple": "python-uv-pytest",
-        "artefact_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373"
+        "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f"
       },
       "response": {
         "stack_tuple": "python-uv-pytest",
-        "artefact_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+        "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
         "provenance_class": "reported",
         "detection_only": true,
         "label": "detection-only",
@@ -423,7 +423,7 @@
             "source_name": "projected-rule:sha256:063c1014ce8e78fa417f10bfe0b28748f517a52ff4ffb70e88e529dee810e972",
             "output": {
               "stack_tuple": "python-uv-pytest",
-              "artefact_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+              "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
               "content_digest": "sha256:063c1014ce8e78fa417f10bfe0b28748f517a52ff4ffb70e88e529dee810e972",
               "provenance_class": "reported"
             },
@@ -438,7 +438,7 @@
             "source_name": "projected-rule:sha256:0960aa89f856619269eaadfef67018ceb35eca363a7a8945d0d533c4c24cdee9",
             "output": {
               "stack_tuple": "python-uv-pytest",
-              "artefact_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+              "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
               "content_digest": "sha256:0960aa89f856619269eaadfef67018ceb35eca363a7a8945d0d533c4c24cdee9",
               "provenance_class": "reported"
             },
@@ -453,7 +453,7 @@
             "source_name": "projected-rule:sha256:cfedf6fc499f2a07a1ecd6781ad1877381309932c1256eac7eb367ccdc8d842b",
             "output": {
               "stack_tuple": "python-uv-pytest",
-              "artefact_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
+              "artefact_digest": "sha256:05133ecc426b5f8647b18cb21ffe70ec76e811a13176f128779b82aa2cb1281f",
               "content_digest": "sha256:cfedf6fc499f2a07a1ecd6781ad1877381309932c1256eac7eb367ccdc8d842b",
               "provenance_class": "reported"
             },

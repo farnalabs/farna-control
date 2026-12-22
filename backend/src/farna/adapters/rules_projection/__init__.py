@@ -268,6 +268,7 @@ def _compiled_artefact_digest(artefact: CompiledRuleArtefact) -> str:
     payload = {
         "stack_tuple": artefact.stack_tuple,
         "source_digest": artefact.source_digest,
+        "source_digests": [{"path": path, "digest": digest} for path, digest in artefact.source_digests],
         "documents": [
             {
                 "source_path": document.source_path,
@@ -276,6 +277,7 @@ def _compiled_artefact_digest(artefact: CompiledRuleArtefact) -> str:
                 "document_id": document.document_id,
                 "display_name": document.display_name,
                 "content": document.content,
+                "content_digest": document.content_digest,
             }
             for document in artefact.documents
         ],
@@ -693,13 +695,24 @@ class RulesProjectionAdapter:
         )
 
     def _resolve_stack_tuple(self, stack_tuple: str | None) -> str:
+        if _has_credential(self._stack_tuple):
+            raise RulesProjectionCredentialError(paths=("stack_tuple",))
+        if self._stack_tuple not in RULES_PROJECTION_SUPPORTED_STACK_TUPLES:
+            supported = ", ".join(sorted(RULES_PROJECTION_SUPPORTED_STACK_TUPLES))
+            raise RulesProjectionUnsupportedStackError(
+                f"rules projection does not support stack tuple {_masked_text(self._stack_tuple)!r}; supported stack tuples: {supported}",
+            )
         resolved = self._stack_tuple if stack_tuple is None else stack_tuple
         if _has_credential(resolved):
             raise RulesProjectionCredentialError(paths=("stack_tuple",))
         if resolved not in RULES_PROJECTION_SUPPORTED_STACK_TUPLES:
             supported = ", ".join(sorted(RULES_PROJECTION_SUPPORTED_STACK_TUPLES))
             raise RulesProjectionUnsupportedStackError(
-                f"rules projection does not support stack tuple {resolved!r}; supported stack tuples: {supported}",
+                f"rules projection does not support stack tuple {_masked_text(resolved)!r}; supported stack tuples: {supported}",
+            )
+        if resolved != self._stack_tuple:
+            raise RulesProjectionUnsupportedStackError(
+                f"rules projection binding targets stack tuple {self._stack_tuple!r}; requested stack tuple {resolved!r} is not supported by this binding",
             )
         return resolved
 
