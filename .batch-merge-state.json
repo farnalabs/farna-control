@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "54083d39e1464e5cbdf3038c392469afd5c5ee6f",
   "batch_head_sha": "f8d412fd23d8261726242aa243ab694fc2721e37",
   "batch_id": "1797907880-dd3ed4b7",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-22T02:51:31Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "38685d15-5719-49ca-b442-7f7e26565fec",
   "created_at": "2026-12-22T02:51:20Z",
-  "dispatched_at": "2026-12-22T03:21:29Z",
+  "dispatched_at": "2026-12-22T03:47:17Z",
   "excluded": [
     {
       "head_sha": "9d8ed4dd022d20bbc5956a7de7b2bc3b58bd7cba",
@@ -180,37 +179,6 @@
       "title": "feat(FAR-3414): resolve model class at mint with fail-closed and declared fallback"
     }
   ],
-  "failed_at": "2026-12-22T03:41:53Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 157327838680,
-      "name": "Validation: backend unit (shard 1/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 157337418654,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 157327838680,
-        "name": "Validation: backend unit (shard 1/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 157337418654,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 50962335973
-  },
   "included": [
     {
       "head_ref": "fix/far-3483-first-boot-readiness-stalls",
@@ -303,8 +271,10 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    50962335973
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -327,34 +297,8 @@
     }
   ],
   "repair_commit": "f8d412fd23d8261726242aa243ab694fc2721e37",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 1/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 1/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: summary"
-        ],
-        "key": "job:Validation: summary",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: summary"
-    ],
-    "run_id": 50962335973
-  },
-  "run_id": 50962335973,
-  "updated_at": "2026-12-22T03:47:14Z",
-  "validation_conclusion": "failure",
+  "run_id": 50966184418,
+  "updated_at": "2026-12-22T03:47:48Z",
   "validation_pr_number": 4600,
   "version": 1
 }
