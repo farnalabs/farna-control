@@ -22,14 +22,14 @@ from farna.core.agent_composition import (
     SnippetVersionInput,
     resolve_composition,
 )
+from farna.core.agent_validation import AgentVersionValidationError, validate_agent_version_for_publish
 from farna.core.environment_profile_pinning import AgentVersionBindingError
 from farna.db.models.agent_version import AgentVersion
 from farna.db.models.snapshot_agent_pin import (
     AGENT_VERSION_AGENT_MISMATCH,
-    AGENT_VERSION_HARNESS_UNSUPPORTED,
     AGENT_VERSION_KIND_MISMATCH,
     AGENT_VERSION_KIND_NODE_TYPES,
-    AGENT_VERSION_MODEL_CLASS_MISSING,
+    AGENT_VERSION_MODEL_CLASS_MISMATCH,
     AGENT_VERSION_NOT_FOUND,
     AGENT_VERSION_NOT_PUBLISHED,
     NODE_AGENT_VERSION_INVALID,
@@ -157,10 +157,13 @@ def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersio
         if parsed_agent_id is None or parsed_agent_id != getattr(version, "agent_id", None):
             raise _binding_error(node_id, AGENT_VERSION_AGENT_MISMATCH, f"agent_id '{raw_agent_id}' does not match the agent of pinned version '{version_id}'")
     if getattr(version, "kind", None) == "harness":
-        if getattr(version, "harness", None) is None:
-            raise _binding_error(node_id, AGENT_VERSION_HARNESS_UNSUPPORTED, f"harness version '{version_id}' has no harness target")
-        if getattr(version, "model_class", None) is None:
-            raise _binding_error(node_id, AGENT_VERSION_MODEL_CLASS_MISSING, f"harness version '{version_id}' has no model class")
+        declared_model_class = _node_field(node, "model_class")
+        if declared_model_class is not None and str(declared_model_class) != str(getattr(version, "model_class", None)):
+            raise _binding_error(node_id, AGENT_VERSION_MODEL_CLASS_MISMATCH, f"model_class '{declared_model_class}' conflicts with pinned version model class '{getattr(version, 'model_class', None)}'")
+        try:
+            validate_agent_version_for_publish(version, subject=f"harness version '{version_id}'")
+        except AgentVersionValidationError as exc:
+            raise _binding_error(node_id, exc.code, exc.detail) from None
 
 
 async def validate_node_agent_version_bindings(

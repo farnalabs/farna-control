@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -77,6 +78,18 @@ VERSION_ID = uuid.uuid4()
 AGENT_ID = uuid.uuid4()
 BACKEND_ID = uuid.uuid4()
 SCHEMA_ID = uuid.uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _model_class_registry(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.settings import get_settings
+
+    path = tmp_path / "model-management.json"
+    path.write_text(
+        json.dumps({"classes": {"builder": {"model": "gpt-4o-mini"}, "reviewer": {"model": "gpt-4o-mini"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(path))
 
 
 class _Rows:
@@ -713,6 +726,8 @@ async def test_graph_validator_snapshot_pin_checks() -> None:
                 "agent_version_id": str(VERSION_ID),
                 "kind": "harness",
                 "harness": "opencodev1",
+                "model_class": "builder",
+                "model_id": "gpt-4o-mini",
                 "capabilities": ["harness:opencodev1"],
             }
         }

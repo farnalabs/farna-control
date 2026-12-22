@@ -49,20 +49,22 @@ from farna.db.models.schema import Schema
 from farna.db.models.snapshot_agent_pin import (
     AGENT_BOOTSTRAPPER_VERSION_REQUIREMENT,
     AGENT_VERSION_AGENT_MISMATCH,
-    AGENT_VERSION_CAPABILITY_MISMATCH,
     AGENT_VERSION_ENVIRONMENT_PROFILE_MISSING,
-    AGENT_VERSION_HARNESS_UNSUPPORTED,
     AGENT_VERSION_KIND_MISMATCH,
     AGENT_VERSION_KIND_NODE_TYPES,
     AGENT_VERSION_MODEL_CLASS_MISMATCH,
-    AGENT_VERSION_MODEL_CLASS_MISSING,
     AGENT_VERSION_NOT_FOUND,
     AGENT_VERSION_NOT_PUBLISHED,
     NODE_AGENT_VERSION_INVALID,
     RESOLVED_AGENT_VERSION_FIELD,
+    AgentVersionDefinitionError,
     SnapshotAgentPin,
     agent_version_required_capabilities,
     build_agent_pins_summary,
+    capability_mismatch_error_code,
+    missing_profile_capabilities,
+    required_capabilities_for_version,
+    validate_agent_version_shape_definition,
 )
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
 from farna.db.sqlstates import is_row_lock_timeout, sqlstate_of
@@ -695,13 +697,20 @@ def _validate_agent_version_for_node(node: dict[str, Any], version: AgentVersion
     if raw_agent_id is not None and str(raw_agent_id) != str(version.agent_id):
         raise _agent_version_mint_error(node_id, AGENT_VERSION_AGENT_MISMATCH, f"agent_id '{raw_agent_id}' does not match pinned version agent '{version.agent_id}'")
     if version.kind == "harness":
-        if version.harness is None:
-            raise _agent_version_mint_error(node_id, AGENT_VERSION_HARNESS_UNSUPPORTED, f"harness version '{version_id}' has no harness target")
-        if version.model_class is None:
-            raise _agent_version_mint_error(node_id, AGENT_VERSION_MODEL_CLASS_MISSING, f"harness version '{version_id}' has no model class")
         declared_model_class = node.get("model_class")
         if declared_model_class is not None and str(declared_model_class) != str(version.model_class):
             raise _agent_version_mint_error(node_id, AGENT_VERSION_MODEL_CLASS_MISMATCH, f"model_class '{declared_model_class}' conflicts with pinned version model class '{version.model_class}'")
+        try:
+            validate_agent_version_shape_definition(
+                kind="harness",
+                harness=version.harness,
+                model_class=version.model_class,
+                required_environment_capabilities=version.required_environment_capabilities,
+                resolved_json=version.resolved_json if isinstance(getattr(version, "resolved_json", None), dict) else None,
+                subject=f"harness version '{version_id}'",
+            )
+        except AgentVersionDefinitionError as exc:
+            raise _agent_version_mint_error(node_id, exc.code, exc.detail) from None
 
 
 async def _load_pinned_agent_versions(
@@ -1276,20 +1285,24 @@ async def _build_environment_profile_pins(
     transport_cap = int(get_settings().saq_run_timeout)
 
     def _validate_versioned_profile(node_id: str, version: AgentVersion, profile: Any) -> None:
-        required = agent_version_required_capabilities(version)
         if version.kind == "harness":
-            if not version.harness:
-                raise _agent_version_mint_error(node_id, AGENT_VERSION_HARNESS_UNSUPPORTED, f"pinned harness version '{version.id}' has no harness target")
-            required.append(f"harness:{version.harness}")
-            if not version.model_class:
-                raise _agent_version_mint_error(node_id, AGENT_VERSION_MODEL_CLASS_MISSING, f"pinned harness version '{version.id}' has no model class")
-        profile_caps = set(getattr(profile, "capabilities_json", None) or [])
-        missing = [cap for cap in required if cap not in profile_caps]
+            try:
+                validate_agent_version_shape_definition(
+                    kind="harness",
+                    harness=version.harness,
+                    model_class=version.model_class,
+                    required_environment_capabilities=version.required_environment_capabilities,
+                    resolved_json=version.resolved_json if isinstance(getattr(version, "resolved_json", None), dict) else None,
+                    subject=f"pinned harness version '{version.id}'",
+                )
+            except AgentVersionDefinitionError as exc:
+                raise _agent_version_mint_error(node_id, exc.code, exc.detail) from None
+        required = required_capabilities_for_version(version)
+        missing = missing_profile_capabilities(required, profile)
         if missing:
-            error_code = AGENT_VERSION_HARNESS_UNSUPPORTED if any(cap.startswith("harness:") for cap in missing) else AGENT_VERSION_CAPABILITY_MISMATCH
             raise _agent_version_mint_error(
                 node_id,
-                error_code,
+                capability_mismatch_error_code(missing),
                 f"pinned agent version '{version.id}' requires capabilities {missing} not declared by EnvironmentProfile '{getattr(profile, 'name', profile)}' ({getattr(profile, 'id', 'unknown')})",
             )
 

@@ -9,13 +9,22 @@ same summary for API/evidence reads.
 
 from __future__ import annotations
 
+import re
 import uuid
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from sqlalchemy import CheckConstraint, ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
+from farna.db.models.agent import AGENT_KINDS
 from farna.db.models.base import JSONB_COL, OrgScoped
+
+HARNESS_TARGETS: tuple[str, ...] = ("claudecode", "opencode", "opencodev1")
+CAPABILITY_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+MODEL_CLASS_TOKEN_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+HARNESS_CAPABILITY_PREFIX = "harness:"
+PROFILE_CAPABILITY_INVALID = "environment_profile_capability_invalid"
 
 AGENT_PIN_SCHEMA_VERSION = 1
 
@@ -31,8 +40,10 @@ AGENT_VERSION_KIND_MISMATCH = "agent_version_kind_mismatch"
 AGENT_VERSION_AGENT_MISMATCH = "agent_version_agent_mismatch"
 AGENT_VERSION_HARNESS_UNSUPPORTED = "agent_version_harness_unsupported"
 AGENT_VERSION_CAPABILITY_MISMATCH = "agent_version_capability_mismatch"
+AGENT_VERSION_CAPABILITY_INVALID = "agent_version_capability_invalid"
 AGENT_VERSION_MODEL_CLASS_MISSING = "agent_version_model_class_missing"
 AGENT_VERSION_MODEL_CLASS_MISMATCH = "agent_version_model_class_mismatch"
+AGENT_VERSION_MODEL_CLASS_UNRESOLVED = "agent_version_model_class_unresolved"
 AGENT_VERSION_ENVIRONMENT_PROFILE_MISSING = "agent_version_environment_profile_missing"
 AGENT_VERSION_PIN_MISSING = "agent_version_pin_missing"
 AGENT_VERSION_PIN_MISMATCH = "agent_version_pin_mismatch"
@@ -84,6 +95,182 @@ def agent_version_required_capabilities(version: Any) -> list[str]:
         if isinstance(raw, list):
             return [str(cap) for cap in raw]
     return [str(cap) for cap in (getattr(version, "required_environment_capabilities", None) or [])]
+
+
+class AgentVersionDefinitionError(ValueError):
+    """Typed fail-closed failure raised by pure agent-version definition checks."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        self.code = code
+        self.detail = detail
+        super().__init__(f"{code}: {detail}")
+
+
+def harness_capability_token(harness: str) -> str:
+    """Return the EnvironmentProfile capability token advertising *harness*."""
+    return f"{HARNESS_CAPABILITY_PREFIX}{harness}"
+
+
+def supported_harness_targets() -> tuple[str, ...]:
+    """Return the supported harness targets in deterministic order."""
+    return tuple(sorted(HARNESS_TARGETS))
+
+
+def validate_harness_target_definition(harness: Any, *, subject: str = "agent version") -> str:
+    """Validate a harness-kind version's harness target; fail closed when absent/unsupported."""
+    supported = ", ".join(supported_harness_targets())
+    if not isinstance(harness, str) or not harness.strip():
+        raise AgentVersionDefinitionError(
+            AGENT_VERSION_HARNESS_UNSUPPORTED,
+            f"{subject} has no harness target (supported: {supported})",
+        )
+    cleaned = harness.strip()
+    if cleaned not in HARNESS_TARGETS:
+        raise AgentVersionDefinitionError(
+            AGENT_VERSION_HARNESS_UNSUPPORTED,
+            f"{subject} harness target {cleaned!r} is not supported (supported: {supported})",
+        )
+    return cleaned
+
+
+def validate_capability_tokens_definition(
+    capabilities: Iterable[Any],
+    *,
+    subject: str = "agent version",
+    code: str = AGENT_VERSION_CAPABILITY_INVALID,
+) -> tuple[str, ...]:
+    """Validate required-capability tokens are bounded strings, preserving raw order."""
+    tokens: list[str] = []
+    for raw in capabilities:
+        if not isinstance(raw, str) or not CAPABILITY_TOKEN_RE.fullmatch(raw):
+            raise AgentVersionDefinitionError(code, f"{subject} required capability {raw!r} is not a bounded capability token")
+        tokens.append(raw)
+    return tuple(tokens)
+
+
+def validate_profile_capability_tokens_definition(
+    capabilities: Iterable[Any],
+    *,
+    subject: str = "environment profile",
+) -> tuple[str, ...]:
+    """Validate an EnvironmentProfile's advertised capability tokens."""
+    tokens = validate_capability_tokens_definition(capabilities, subject=subject, code=PROFILE_CAPABILITY_INVALID)
+    supported = ", ".join(supported_harness_targets())
+    for token in tokens:
+        if not token.startswith(HARNESS_CAPABILITY_PREFIX):
+            continue
+        target = token[len(HARNESS_CAPABILITY_PREFIX) :]
+        if target not in HARNESS_TARGETS:
+            raise AgentVersionDefinitionError(
+                PROFILE_CAPABILITY_INVALID,
+                f"{subject} advertises harness capability {token!r} for unsupported harness target {target!r} (supported: {supported})",
+            )
+    return tokens
+
+
+def effective_declared_capabilities_definition(
+    *,
+    required_environment_capabilities: Iterable[Any] | None = None,
+    resolved_json: Mapping[str, Any] | None = None,
+) -> list[Any]:
+    """Return resolver-merged capabilities when present, else the column fallback."""
+    if isinstance(resolved_json, Mapping):
+        raw = resolved_json.get("requiredEnvironmentCapabilities")
+        if isinstance(raw, list):
+            return list(raw)
+    if required_environment_capabilities is None:
+        return []
+    if isinstance(required_environment_capabilities, (str, bytes)):
+        return [required_environment_capabilities]
+    return list(required_environment_capabilities)
+
+
+def required_capabilities_for_version(version: Any, *, include_harness: bool = True) -> list[str]:
+    """Return a version's effective capabilities including its derived harness token."""
+    required = list(agent_version_required_capabilities(version))
+    harness = getattr(version, "harness", None)
+    if include_harness and getattr(version, "kind", None) == "harness" and isinstance(harness, str) and harness:
+        token = harness_capability_token(harness)
+        if token not in required:
+            required.append(token)
+    return required
+
+
+def required_capabilities_for_pin_entry(pin_entry: Mapping[str, Any]) -> list[str]:
+    """Return effective capabilities from a snapshot agent pin summary entry."""
+    required = [str(cap) for cap in (pin_entry.get("capabilities") or [])]
+    harness = pin_entry.get("harness")
+    if pin_entry.get("kind") == "harness" and isinstance(harness, str) and harness:
+        token = harness_capability_token(harness)
+        if token not in required:
+            required.append(token)
+    return required
+
+
+def missing_profile_capabilities(required: Iterable[str], profile: Any) -> list[str]:
+    """Return required capabilities the profile does not advertise."""
+    profile_caps = {str(cap) for cap in (getattr(profile, "capabilities_json", None) or [])}
+    return [cap for cap in required if cap not in profile_caps]
+
+
+def capability_mismatch_error_code(missing: Iterable[str]) -> str:
+    """Pick the typed error code for a capability mismatch."""
+    if any(str(cap).startswith(HARNESS_CAPABILITY_PREFIX) for cap in missing):
+        return AGENT_VERSION_HARNESS_UNSUPPORTED
+    return AGENT_VERSION_CAPABILITY_MISMATCH
+
+
+def validate_model_class_shape_definition(model_class: Any, *, subject: str = "agent version") -> str:
+    """Validate a harness version's model_class is a present, well-formed registry class name."""
+    if not isinstance(model_class, str) or not model_class.strip():
+        raise AgentVersionDefinitionError(
+            AGENT_VERSION_MODEL_CLASS_MISSING,
+            f"{subject} has no model class",
+        )
+    cleaned = model_class.strip()
+    if not MODEL_CLASS_TOKEN_RE.fullmatch(cleaned):
+        raise AgentVersionDefinitionError(
+            AGENT_VERSION_MODEL_CLASS_UNRESOLVED,
+            f"{subject} model_class {cleaned!r} is invalid",
+        )
+    return cleaned
+
+
+def validate_agent_version_shape_definition(
+    *,
+    kind: str,
+    harness: str | None,
+    model_class: str | None,
+    required_environment_capabilities: Iterable[Any] | None = None,
+    resolved_json: Mapping[str, Any] | None = None,
+    subject: str = "agent version",
+) -> tuple[str | None, str | None, tuple[str, ...]]:
+    """Validate the pure definition fields (kind, harness target, model-class shape, capabilities)."""
+    if kind not in AGENT_KINDS:
+        raise AgentVersionDefinitionError(
+            AGENT_VERSION_KIND_MISMATCH,
+            f"{subject} kind {kind!r} is not one of {AGENT_KINDS}",
+        )
+    declared = effective_declared_capabilities_definition(
+        required_environment_capabilities=required_environment_capabilities,
+        resolved_json=resolved_json,
+    )
+    capabilities = validate_capability_tokens_definition(declared, subject=subject)
+    if kind == "inline_llm":
+        if harness is not None:
+            raise AgentVersionDefinitionError(
+                AGENT_VERSION_KIND_MISMATCH,
+                f"{subject} has kind 'inline_llm' and cannot declare a harness target",
+            )
+        if model_class is not None:
+            raise AgentVersionDefinitionError(
+                AGENT_VERSION_KIND_MISMATCH,
+                f"{subject} has kind 'inline_llm' and cannot declare a model_class",
+            )
+        return None, None, capabilities
+    validated_harness = validate_harness_target_definition(harness, subject=subject)
+    cleaned_model_class = validate_model_class_shape_definition(model_class, subject=subject)
+    return validated_harness, cleaned_model_class, capabilities
 
 
 class SnapshotAgentPin(OrgScoped):
