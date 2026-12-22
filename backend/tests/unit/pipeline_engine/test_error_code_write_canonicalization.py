@@ -82,6 +82,15 @@ def test_exception_error_code_uses_an_instance_error_code_first() -> None:
     assert exception_error_code(exc) == "harness.executor_failed"
 
 
+def test_exception_error_code_walks_mro_for_unaliased_runtime_provider_subclass() -> None:
+    from farna.core.runtime_provider import RuntimeProviderError
+
+    class _UnregisteredProviderError(RuntimeProviderError):
+        pass
+
+    assert exception_error_code(_UnregisteredProviderError("provider operation failed")) == "sandbox.spawn"
+
+
 async def test_update_run_status_persists_canonical_codes(
     sqlite_runs_engine,
 ) -> None:
@@ -261,6 +270,17 @@ async def test_stream_exception_outcome_uses_exception_error_code_for_unaliased_
     assert outcome[0] == "failed"
     assert outcome[1] == "sandbox.spawn"
     assert outcome[1] == exception_error_code(exc)
+
+    from farna.core.runtime_provider import RuntimeProviderError
+
+    class _UnregisteredProviderError(RuntimeProviderError):
+        pass
+
+    unregistered = _UnregisteredProviderError("provider operation failed")
+    mro_outcome = await executor._stream_exception_outcome(unregistered, state=state, ctx=ctx)
+    assert mro_outcome[0] == "failed"
+    assert mro_outcome[1] == "sandbox.spawn"
+    assert mro_outcome[1] == exception_error_code(unregistered)
 
 
 async def test_resume_stream_handle_errors_uses_binding_resolution_code() -> None:
