@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "f7c47987ce060fa2cb21dfb0087b62b6af59daf9",
-  "batch_head_sha": "f7c47987ce060fa2cb21dfb0087b62b6af59daf9",
+  "batch_head_sha": "9f0b0049476b6d20e9f889d7e73ce8f2b72c8441",
   "batch_id": "1797976404-daba4ef1",
   "branch": "batch/1797976404-daba4ef1",
   "checkpointed_at": "2026-12-22T21:53:36Z",
@@ -65,12 +65,7 @@
       "title": "feat(FAR-2343): publish multi-arch linux/amd64 and linux/arm64 images"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3241-product-map",
       "head_sha": "da5cc070c9a562c6c661c47ef720b9d30ab981bd",
@@ -84,7 +79,13 @@
       ],
       "number": 4554,
       "title": "docs(FAR-3241): correct SCIM product map, manifest and entitlement description"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3494-native-multi-runner-fixes3",
       "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
@@ -190,6 +191,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T21:53:39Z",
+  "updated_at": "2026-12-22T21:58:24Z",
   "version": 1
 }
