@@ -64,13 +64,17 @@ async def _seed_tenant(
             },
         )
         if with_pipeline:
+            from tests.helpers.run_binding import insert_local_profile
+
+            profile_id = await insert_local_profile(conn, org_id=tenant.org_id, account_id=account_id)
             await conn.execute(
-                text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json)"),
+                text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, :profile)"),
                 {
                     "id": str(tenant.pipeline_id),
                     "oid": str(tenant.org_id),
                     "name": "Policy Gate Pipeline",
                     "uid": str(account_id),
+                    "profile": str(profile_id),
                 },
             )
             await conn.execute(
@@ -78,11 +82,11 @@ async def _seed_tenant(
                     "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                     "snapshot_version, graph_json, connector_bindings_json, "
                     "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                    "run_context_defaults, config_json) "
+                    "run_context_defaults, config_json, environment_profile_id) "
                     "VALUES (:id, :pid, :oid, 1, '{}'::json, '[]'::json, "
-                    "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)"
+                    "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)"
                 ),
-                {"id": str(tenant.snapshot_id), "pid": str(tenant.pipeline_id), "oid": str(tenant.org_id)},
+                {"id": str(tenant.snapshot_id), "pid": str(tenant.pipeline_id), "oid": str(tenant.org_id), "profile": str(profile_id)},
             )
     return tenant
 
