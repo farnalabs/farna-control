@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "c62680112c5c534d91e2d2c55debc1f8e6e596fe",
   "batch_head_sha": "0167c89d693b7bcf32e54f52b58d3fbcff64ea0d",
   "batch_id": "1797940169-cbd6754c",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-22T11:49:46Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "39da04bd-e251-49df-b59a-0699ecaa0b75",
   "created_at": "2026-12-22T11:49:29Z",
-  "dispatched_at": "2026-12-22T12:05:31Z",
+  "dispatched_at": "2026-12-22T12:25:33Z",
   "excluded": [
     {
       "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
@@ -196,47 +195,6 @@
       "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
     }
   ],
-  "failed_at": "2026-12-22T12:19:53Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 157629550627,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 157629550704,
-      "name": "Validation: frontend unit (shard 2/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 157638782312,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 157629550627,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 157629550704,
-        "name": "Validation: frontend unit (shard 2/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 157638782312,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51052989743
-  },
   "included": [
     {
       "head_ref": "dist/far-3503-watchdog-classification",
@@ -325,8 +283,10 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51052989743
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -349,34 +309,8 @@
     }
   ],
   "repair_commit": "0167c89d693b7bcf32e54f52b58d3fbcff64ea0d",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 2/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 2/2)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: frontend unit (shard 2/2)",
-      "job:Validation: frontend unit parity (4 workers)"
-    ],
-    "run_id": 51052989743
-  },
-  "run_id": 51052989743,
-  "updated_at": "2026-12-22T12:25:29Z",
-  "validation_conclusion": "failure",
+  "run_id": 51056922980,
+  "updated_at": "2026-12-22T12:26:04Z",
   "validation_pr_number": 4620,
   "version": 1
 }
