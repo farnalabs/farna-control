@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "1cf4f8b2166e335751cf0aee04df6cca77fc0260",
-  "batch_head_sha": "1cf4f8b2166e335751cf0aee04df6cca77fc0260",
+  "batch_head_sha": "0b888eb39b775a1fd87de4aa8b5534bf6f021f8b",
   "batch_id": "1797962845-3095df1b",
   "branch": "batch/1797962845-3095df1b",
-  "checkpointed_at": "2026-12-22T18:07:43Z",
+  "checkpointed_at": "2026-12-22T18:07:47Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-22T18:07:47Z",
+      "head_sha": "0b888eb39b775a1fd87de4aa8b5534bf6f021f8b",
+      "included_count": 1,
+      "pending_count": 3,
+      "pr_number": 4626
+    }
+  ],
   "created_at": "2026-12-22T18:07:26Z",
   "dispatched_at": null,
   "excluded": [
@@ -95,12 +103,7 @@
       "title": "fix(FAR-3492): warm the API contract before readiness and keep a worker heartbeat continuous across a replacement"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3415-snapshot-receipt-evidence",
       "head_sha": "57090125d7775c6aba72e7a9c02ce943647347d3",
@@ -114,7 +117,13 @@
       ],
       "number": 4626,
       "title": "feat(FAR-3415): include snapshot identity and provenance in receipt and evidence chain"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3408-governance-envelope",
       "head_sha": "dbf76027f5d7a00f44f6b79ed13ce98bfa05f0a9",
@@ -159,6 +168,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-22T18:07:43Z",
+  "updated_at": "2026-12-22T18:07:47Z",
   "version": 1
 }
