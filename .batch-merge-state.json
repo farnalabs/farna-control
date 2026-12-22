@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "dc5d1efbb1339db35762965e94c53db3c44a29b8",
-  "batch_head_sha": "5dd224d369b234b05dcc49c4591a855361eb9f37",
+  "batch_head_sha": "9c9629df3b17525443676fce54177062c42615fa",
   "batch_id": "1797921924-a421381b",
   "branch": "batch/1797921924-a421381b",
   "checkpointed_at": "2026-12-22T06:45:36Z",
@@ -202,13 +202,7 @@
       ],
       "number": 4516,
       "title": "feat(FAR-3230): strict SCIM group member resolution"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3536-readiness-db-loop",
       "head_sha": "b53257e9b2e89ef3d1961dd140e4b4d1c3057916",
@@ -219,7 +213,13 @@
       ],
       "number": 4586,
       "title": "fix(FAR-3536): move readiness DB engine acquisition off the event loop and single-flight the migration-tree parse"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "slop/FAR-3175-triggers-spec",
       "head_sha": "753784eecfa26d8a70142cb68b521c995d1223b2",
@@ -245,6 +245,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T07:42:36Z",
+  "updated_at": "2026-12-22T07:46:27Z",
   "version": 1
 }
