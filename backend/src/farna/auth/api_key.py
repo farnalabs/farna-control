@@ -99,6 +99,14 @@ _PREFIX_LEN = 8
 _SECRET_LEN = 32  # url-safe base64 chars
 _MK_PREFIX = "mk_"
 
+# FAR-3498: internal per-run sandbox keys are named ``run:<run_id>:node:<node_id>``.
+# The LIKE shape is shared with ``list_api_keys`` so the internal naming format and
+# the listing filter cannot drift apart. These keys are lifecycle credentials for a
+# sandbox run, not user-managed API keys, and are hidden from the user-facing list
+# (including an orphaned row whose run deletion nulled ``run_id``).
+_RUN_API_KEY_NAME_TEMPLATE = "run:{run_id}:node:{node_id}"
+_RUN_API_KEY_NAME_LIKE = "run:%:node:%"
+
 # FAR-620: caller-scope axis. 'org' = org-level caller (historical default,
 # covers org-wide AND team-scoped AND per-run keys); 'user' = per-user key
 # that acts as its creator's identity. IMMUTABLE post-mint.
@@ -327,7 +335,7 @@ async def mint_run_api_key(
         key, full_key = await create_api_key(
             session,
             org_id=org_id,
-            name=f"run:{run_id}:node:{node_id}",
+            name=_RUN_API_KEY_NAME_TEMPLATE.format(run_id=run_id, node_id=node_id),
             role="runner",
             account_id=account_id,
             expires_at=datetime.now(UTC) + timedelta(seconds=ttl_seconds),
@@ -728,10 +736,26 @@ async def list_api_keys(
     Joins with Account to include the owning account's kind (human/service),
     display name, and email (for human accounts) so admins can see which
     persona each key is linked to.
+
+    Internal run-scoped sandbox keys (``run:<run_id>:node:<node_id>``, minted
+    per sandbox dispatch with role ``runner`` and revoked at run finalization)
+    are excluded from this user-facing listing. Both the ``run_id`` linkage and
+    the internal name shape are filtered, so an expired or orphaned internal key
+    (its run deleted, ``run_id`` nulled by ``ON DELETE SET NULL``) never
+    surfaces. Their own lifecycle queries (validation, revocation, the
+    compensating sweep, node tool-scope resolution) are unaffected.
     """
     from farna.db.models.account import Account
 
-    stmt = select(OrgApiKey, Account.kind, Account.display_name, Account.email).join(Account, Account.id == OrgApiKey.account_id).where(OrgApiKey.organisation_id == org_id)
+    stmt = (
+        select(OrgApiKey, Account.kind, Account.display_name, Account.email)
+        .join(Account, Account.id == OrgApiKey.account_id)
+        .where(
+            OrgApiKey.organisation_id == org_id,
+            OrgApiKey.run_id.is_(None),
+            ~OrgApiKey.name.like(_RUN_API_KEY_NAME_LIKE),
+        )
+    )
     if not include_revoked:
         stmt = stmt.where(OrgApiKey.revoked_at.is_(None))
     stmt = stmt.order_by(OrgApiKey.created_at.desc())
