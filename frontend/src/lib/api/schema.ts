@@ -5711,6 +5711,9 @@ export interface paths {
         /**
          * List Runner Workspace Folders Route
          * @description List the organisation's allowlisted host workspace folders + capability.
+         *
+         *     Admin-gated because the response returns resolved absolute host paths;
+         *     operators read the non-sensitive capability endpoint instead.
          */
         get: operations["list_runner_workspace_folders_route_api_v1_runners_workspaces_get"];
         put?: never;
@@ -23097,6 +23100,10 @@ export interface components {
         /**
          * RunnerWorkspaceCapabilityResponse
          * @description Runner readiness + workspace-selection capability for onboarding.
+         *
+         *     Non-sensitive only: never carries an absolute host path (the allowlist
+         *     management list endpoint is admin-gated and is the one place a resolved
+         *     path is returned).
          */
         RunnerWorkspaceCapabilityResponse: {
             /**
@@ -23108,8 +23115,6 @@ export interface components {
             local_runner_available: boolean;
             /** Local Runner State */
             local_runner_state: string;
-            /** Default Workspace Path */
-            default_workspace_path: string;
             /** Default Workspace Exists */
             default_workspace_exists: boolean;
             /**

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 
 const { api } = vi.hoisted(() => ({
   api: {
@@ -34,21 +35,25 @@ const ADDED = {
   created_at: '2026-01-02T00:00:00+00:00',
 }
 
-function payload(folders = [FOLDER]) {
+function capability(overrides: Record<string, unknown> = {}) {
+  return {
+    allowlist_enforced: true,
+    local_runner_available: true,
+    local_runner_state: 'available',
+    default_workspace_exists: true,
+    local_supports_read_only: false,
+    docker_supports_read_only: true,
+    docker_engine_configured: true,
+    workspace_selection_field: 'config_json.workspace_folder_id',
+    ...overrides,
+  }
+}
+
+function payload(folders = [FOLDER], capabilityOverrides: Record<string, unknown> = {}) {
   return {
     data: {
       folders,
-      capability: {
-        allowlist_enforced: true,
-        local_runner_available: true,
-        local_runner_state: 'available',
-        default_workspace_path: '/home/dev/.farna-control/workspace',
-        default_workspace_exists: true,
-        local_supports_read_only: false,
-        docker_supports_read_only: true,
-        docker_engine_configured: true,
-        workspace_selection_field: 'config_json.workspace_folder_id',
-      },
+      capability: capability(capabilityOverrides),
     },
     error: null,
   }
@@ -71,17 +76,56 @@ describe('WorkspaceFoldersPanel', () => {
     api.GET.mockResolvedValue(payload())
   })
 
-  it('loads and renders allowlisted folders with resolved paths and capability', async () => {
+  it('loads and renders allowlisted folders and a localized capability summary without host paths', async () => {
     const wrapper = mount(WorkspaceFoldersPanel)
     await flushPromises()
 
     expect(api.GET).toHaveBeenCalledWith('/api/v1/runners/workspaces')
-    expect(wrapper.find('[data-testid="runner-workspace-capability"]').text()).toContain('/home/dev/.farna-control/workspace')
+    const summary = wrapper.find('[data-testid="runner-workspace-capability"]')
+    expect(summary.text()).toContain('ready')
+    expect(summary.text()).toContain('Default workspace (allowlisted)')
+    expect(summary.text()).not.toContain('/home/dev/.farna-control/workspace')
     expect(wrapper.findAll('[data-testid="runner-workspace-row"]')).toHaveLength(1)
     expect(wrapper.find('[data-testid="runner-workspace-path"]').text()).toBe(FOLDER.path)
     expect(wrapper.find('[data-testid="runner-workspace-default-badge"]').exists()).toBe(true)
     const removeButton = wrapper.find('[data-testid="runner-workspace-remove"]')
     expect(removeButton.attributes('aria-label')).toContain(FOLDER.path)
+  })
+
+  it('maps local runner states and a removed or missing default to human copy', async () => {
+    api.GET.mockResolvedValueOnce(payload([], { local_runner_available: false, local_runner_state: 'executor_missing' }))
+    const first = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+    const summary = first.find('[data-testid="runner-workspace-capability"]').text()
+    expect(summary).toContain('MCP executor not found')
+    expect(summary).toContain('the default folder is not in the allowlist')
+    expect(summary).not.toContain('executor_missing')
+
+    api.GET.mockResolvedValueOnce(
+      payload([], {
+        local_runner_available: false,
+        local_runner_state: 'executor_unusable',
+        default_workspace_exists: false,
+      }),
+    )
+    const second = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+    const secondSummary = second.find('[data-testid="runner-workspace-capability"]').text()
+    expect(secondSummary).toContain('MCP executor unusable')
+    expect(secondSummary).toContain('the default folder is missing on disk')
+  })
+
+  it('disables the read-only option with an explanation when no Docker engine is configured', async () => {
+    api.GET.mockResolvedValueOnce(
+      payload([FOLDER], { docker_engine_configured: false, docker_supports_read_only: false }),
+    )
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+
+    const checkbox = wrapper.find('[data-testid="runner-workspace-readonly-input"]')
+    expect((checkbox.element as HTMLInputElement).disabled).toBe(true)
+    expect(wrapper.find('[data-testid="runner-workspace-readonly-hint"]').text()).toContain('Docker runner only')
+    expect(wrapper.find('[data-testid="runner-workspace-capability"]').text()).toContain('not configured on this deployment')
   })
 
   it('adds a folder and shows a polite status message', async () => {
@@ -119,13 +163,29 @@ describe('WorkspaceFoldersPanel', () => {
     expect((wrapper.find('[data-testid="runner-workspace-path-input"]').element as HTMLInputElement).value).toBe('/')
   })
 
-  it('removes a folder through the API and announces the outcome', async () => {
+  it('confirms a removal inline, mentions files are kept, and cancels cleanly', async () => {
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="runner-workspace-remove"]').trigger('click')
+    expect(api.DELETE).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('The folder and its files are not deleted.')
+    expect(wrapper.find('[data-testid="runner-workspace-remove-confirm"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="runner-workspace-remove-cancel"]').trigger('click')
+    expect(wrapper.find('[data-testid="runner-workspace-remove-confirm"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="runner-workspace-remove"]').exists()).toBe(true)
+    expect(api.DELETE).not.toHaveBeenCalled()
+  })
+
+  it('removes a confirmed folder through the API and announces the outcome', async () => {
     api.DELETE.mockResolvedValue({ data: FOLDER, error: null })
     api.GET.mockResolvedValueOnce(payload()).mockResolvedValueOnce(payload([]))
     const wrapper = mount(WorkspaceFoldersPanel)
     await flushPromises()
 
     await wrapper.find('[data-testid="runner-workspace-remove"]').trigger('click')
+    await wrapper.find('[data-testid="runner-workspace-remove-confirm"]').trigger('click')
     await flushPromises()
 
     expect(api.DELETE).toHaveBeenCalledWith('/api/v1/runners/workspaces/{folder_id}', {
@@ -146,14 +206,36 @@ describe('WorkspaceFoldersPanel', () => {
     expect(wrapper.find('[data-testid="runner-workspace-error"]').attributes('role')).toBe('alert')
   })
 
-  it('shows a retryable error alert when loading fails and retries on click', async () => {
+  it('shows a polite loading state while folders load', async () => {
+    let resolveGet: ((value: unknown) => void) | undefined
+    api.GET.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveGet = resolve
+      }),
+    )
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await nextTick()
+
+    const loading = wrapper.find('[data-testid="runner-workspace-loading"]')
+    expect(loading.exists()).toBe(true)
+    expect(loading.attributes('aria-live')).toBe('polite')
+    expect(loading.text()).toContain('Loading workspace folders')
+
+    resolveGet?.(payload())
+    await flushPromises()
+    expect(wrapper.find('[data-testid="runner-workspace-loading"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="runner-workspace-row"]')).toHaveLength(1)
+  })
+
+  it('shows a retryable load error with its own testid and retries on click', async () => {
     api.GET.mockResolvedValueOnce({ data: undefined, error: problem('Database temporarily unavailable.') })
     const wrapper = mount(WorkspaceFoldersPanel)
     await flushPromises()
 
-    const alert = wrapper.find('[data-testid="runner-workspace-error"]')
+    const alert = wrapper.find('[data-testid="runner-workspace-load-error"]')
     expect(alert.exists()).toBe(true)
     expect(alert.text()).toContain('Database temporarily unavailable.')
+    expect(wrapper.find('[data-testid="runner-workspace-error"]').exists()).toBe(false)
     const retry = wrapper.find('[data-testid="error-alert-retry"]')
     expect(retry.exists()).toBe(true)
 
@@ -161,7 +243,7 @@ describe('WorkspaceFoldersPanel', () => {
     await retry.trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="runner-workspace-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="runner-workspace-load-error"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="runner-workspace-row"]')).toHaveLength(1)
   })
 })

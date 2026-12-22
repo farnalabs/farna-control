@@ -11,13 +11,15 @@ import pytest
 from farna.core.workspace_paths import (
     DEFAULT_WORKSPACE_SUBPATH,
     WorkspacePathValidationError,
+    default_workspace_host_path,
     default_workspace_path,
     ensure_default_workspace_dir,
     is_filesystem_root,
+    validate_docker_host_workspace_path,
     validate_host_workspace_path,
     validate_path_within_root,
 )
-from farna.launcher.env_contract import LOCAL_WORKSPACE_DIR_ENV
+from farna.launcher.env_contract import LOCAL_WORKSPACE_DIR_ENV, LOCAL_WORKSPACE_HOST_DIR_ENV
 
 
 class TestFilesystemRootDetection:
@@ -115,12 +117,15 @@ class TestValidateHostWorkspacePath:
             validate_host_workspace_path(str(link))
         assert excinfo.value.code == "workspace_path_root_forbidden"
 
-    def test_validate_within_root_accepts_root_and_child(self, tmp_path: Path) -> None:
+    def test_validate_within_root_accepts_root_child_and_file(self, tmp_path: Path) -> None:
         root = tmp_path / "root"
         child = root / "sub"
         child.mkdir(parents=True)
+        file_path = child / "notes.txt"
+        file_path.write_text("x", encoding="utf-8")
         assert validate_path_within_root(child, root) == child.resolve()
         assert validate_path_within_root(root, root) == root.resolve()
+        assert validate_path_within_root(file_path, root) == file_path.resolve()
 
     def test_validate_within_root_rejects_symlink_escape(self, tmp_path: Path) -> None:
         root = tmp_path / "root"
@@ -258,3 +263,63 @@ class TestDefensivePathBranches:
         with pytest.raises(WorkspacePathValidationError) as excinfo:
             ensure_default_workspace_dir()
         assert excinfo.value.code == "workspace_path_root_forbidden"
+
+
+class TestDockerHostPathMapping:
+    def test_absent_host_mapping_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(LOCAL_WORKSPACE_HOST_DIR_ENV, raising=False)
+        assert default_workspace_host_path() is None
+
+    def test_configured_host_mapping_is_returned(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(LOCAL_WORKSPACE_HOST_DIR_ENV, "/srv/farna/workspace")
+        assert default_workspace_host_path() == "/srv/farna/workspace"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("/srv/farna/workspace", "/srv/farna/workspace"),
+            ("C:\\Users\\me\\workspace", "C:\\Users\\me\\workspace"),
+            ("\\\\server\\share\\workspace", "\\\\server\\share\\workspace"),
+        ],
+    )
+    def test_accepts_posix_windows_and_unc_absolute_paths(self, raw: str, expected: str) -> None:
+        assert validate_docker_host_workspace_path(raw) == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "code"),
+        [
+            ("", "workspace_path_empty"),
+            ("relative/workspace", "workspace_path_not_absolute"),
+            ("C:relative", "workspace_path_not_absolute"),
+            ("/srv/../escape", "workspace_path_traversal"),
+            ("/", "workspace_path_root_forbidden"),
+            ("C:\\", "workspace_path_root_forbidden"),
+            ("\\\\server\\share", "workspace_path_root_forbidden"),
+            ("/srv/bad\x00name", "workspace_path_invalid"),
+        ],
+        ids=[
+            "empty",
+            "relative",
+            "drive-relative",
+            "traversal",
+            "posix-root",
+            "drive-root",
+            "unc-root",
+            "control-char",
+        ],
+    )
+    def test_refuses_invalid_mapped_host_paths(self, raw: str, code: str) -> None:
+        with pytest.raises(WorkspacePathValidationError) as excinfo:
+            validate_docker_host_workspace_path(raw)
+        assert excinfo.value.code == code
+
+    def test_non_string_is_refused(self) -> None:
+        with pytest.raises(WorkspacePathValidationError) as excinfo:
+            validate_docker_host_workspace_path(123)
+        assert excinfo.value.code == "workspace_path_invalid"
+
+    def test_invalid_configured_mapping_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(LOCAL_WORKSPACE_HOST_DIR_ENV, "relative/workspace")
+        with pytest.raises(WorkspacePathValidationError) as excinfo:
+            default_workspace_host_path()
+        assert excinfo.value.code == "workspace_path_not_absolute"

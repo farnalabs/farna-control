@@ -20,7 +20,7 @@ from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
 from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, stamp
-from farna.core.workspace_paths import WorkspacePathValidationError, validate_host_workspace_path
+from farna.core.workspace_paths import WorkspacePathValidationError, validate_docker_host_workspace_path, validate_host_workspace_path
 
 _log = logging.getLogger(__name__)
 
@@ -353,6 +353,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         egress_broker_enabled: bool = False,
         host_workspace_path: str = "",
         host_workspace_read_only: bool = False,
+        host_workspace_daemon_mapped: bool = False,
     ) -> dict[str, Any]:
         """Build the container create config (D4 hardening defaults, ADR 029)."""
         host_config: dict[str, Any] = {
@@ -387,12 +388,15 @@ class DockerRuntimeProvider(RuntimeProvider):
             # Bind-mount ONLY the selected allowlisted host folder.
             # Re-validate at the provider boundary (defence in depth): a path
             # that is not an existing non-root directory is refused closed.
+            # A daemon-mapped path (Compose container-to-host default) exists
+            # on the Docker host, not in this app process, so only its syntax
+            # is checked here and the daemon verifies existence at create.
             try:
-                canonical = validate_host_workspace_path(host_workspace_path)
+                canonical_source = validate_docker_host_workspace_path(host_workspace_path) if host_workspace_daemon_mapped else str(validate_host_workspace_path(host_workspace_path))
             except WorkspacePathValidationError as exc:
-                raise RuntimeProviderError(f"Refused host workspace for the Docker runner: {exc}") from exc
+                raise RuntimeProviderError(f"Refused host workspace for the Docker runner: {exc.code}") from None
             mode = "ro" if host_workspace_read_only else "rw"
-            host_config["Binds"] = [f"{DockerRuntimeProvider._docker_bind_source(str(canonical))}:{_HOST_WORKSPACE_MOUNT}:{mode}"]
+            host_config["Binds"] = [f"{DockerRuntimeProvider._docker_bind_source(canonical_source)}:{_HOST_WORKSPACE_MOUNT}:{mode}"]
             config["WorkingDir"] = _HOST_WORKSPACE_MOUNT
             config_env.append(f"{_WORKSPACE_DIR_ENV}={_HOST_WORKSPACE_MOUNT}")
         # FAR-1036: non-root user at provision for ALL images by default.
@@ -499,6 +503,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             egress_broker_enabled=spec.egress_broker_enabled,
             host_workspace_path=spec.host_workspace_path,
             host_workspace_read_only=spec.host_workspace_read_only,
+            host_workspace_daemon_mapped=spec.host_workspace_daemon_mapped,
         )
 
         try:

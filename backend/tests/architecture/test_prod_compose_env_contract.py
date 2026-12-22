@@ -193,7 +193,13 @@ def _interpolate(value: str) -> str:
             return _OPERATOR_VALUES[name]
         return _OPERATOR_VALUES.get(name, "")
 
-    resolved = _VAR_REF.sub(_replace, value)
+    resolved = value
+    previous = None
+    while "${" in resolved and resolved != previous:
+        previous = resolved
+        # Resolve innermost references first so Compose's nested defaults
+        # (``${A:-${B:-fallback}}``) expand the same way ``docker compose`` does.
+        resolved = _VAR_REF.sub(_replace, resolved)
     assert "${" not in resolved, f"unresolved compose interpolation left in {value!r}"
     return resolved
 

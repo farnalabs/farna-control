@@ -538,6 +538,10 @@ class Settings(BaseSettings):
     # Host-side directory the built-in runner may use as a workspace.
     # Empty means the per-user default (~/.farna-control/workspace).
     local_workspace_dir: str = Field("", validation_alias="FARNA_CONTROL_LOCAL_WORKSPACE_DIR")
+    # Docker-daemon-visible host path of the default workspace folder when the
+    # app runs in a container (Compose). Empty means the folder path is the
+    # same for the local and Docker runners (native installs).
+    local_workspace_host_dir: str = Field("", validation_alias="FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR")
 
     # ------------------------------------------------------------------
     # DB capacity monitor + 98% hard-stop (FAR-425/426, auto-detect FAR-1882)

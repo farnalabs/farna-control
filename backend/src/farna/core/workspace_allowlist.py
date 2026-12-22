@@ -38,9 +38,11 @@ from farna.core.workspace_paths import (
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch
 
 __all__ = [
+    "MAX_RUNNER_WORKSPACE_FOLDERS",
     "RUNNER_WORKSPACE_FOLDERS_KEY",
     "RunnerWorkspaceFolder",
     "WorkspaceFolderAlreadyAllowedError",
+    "WorkspaceFolderLimitError",
     "add_runner_workspace_folder",
     "default_workspace_folder_id",
     "get_runner_workspace_folder",
@@ -53,6 +55,10 @@ __all__ = [
 _log = logging.getLogger(__name__)
 
 RUNNER_WORKSPACE_FOLDERS_KEY = "runner_workspace_folders"
+#: Hard ceiling on allowlisted folders per organisation. Bounds the management
+#: response, dispatch-time resolution and mount fan-out; enforced atomically
+#: under the organisation row lock on add.
+MAX_RUNNER_WORKSPACE_FOLDERS = 20
 _DEFAULT_FOLDER_NAME = "Default workspace"
 
 
@@ -63,6 +69,14 @@ class WorkspaceFolderAlreadyAllowedError(ValueError):
         self.path = path
         self.existing_id = existing_id
         super().__init__(f"workspace_folder_already_allowed: {path!r} is already allowlisted (folder {existing_id}).")
+
+
+class WorkspaceFolderLimitError(ValueError):
+    """The organisation already holds the maximum number of allowlisted folders."""
+
+    def __init__(self, limit: int = MAX_RUNNER_WORKSPACE_FOLDERS) -> None:
+        self.limit = limit
+        super().__init__(f"workspace_folder_limit_reached: at most {limit} workspace folders may be allowlisted per organisation; remove one before adding another.")
 
 
 @dataclass(frozen=True)
@@ -136,7 +150,14 @@ def parse_workspace_folders(settings_json: Any) -> tuple[bool, list[RunnerWorksp
         entry = _entry_from_raw(folder_id, raw_entry)
         if entry is not None:
             folders.append(entry)
-    folders.sort(key=lambda item: (item.created_at or "", item.path, str(item.id)))
+    folders.sort(key=lambda item: (not item.is_default, item.created_at or "", item.path, str(item.id)))
+    if len(folders) > MAX_RUNNER_WORKSPACE_FOLDERS:
+        _log.warning(
+            "runner_workspace_folders exceeds the %d-folder bound; ignoring %d extra entries fail-closed",
+            MAX_RUNNER_WORKSPACE_FOLDERS,
+            len(folders) - MAX_RUNNER_WORKSPACE_FOLDERS,
+        )
+        folders = folders[:MAX_RUNNER_WORKSPACE_FOLDERS]
     return True, folders
 
 
@@ -167,6 +188,22 @@ async def _seed_default_folder(session: AsyncSession, org_id: uuid.UUID) -> dict
     )
 
 
+async def _lock_org_settings(session: AsyncSession, org_id: uuid.UUID) -> dict[str, Any]:
+    """Lock the organisation row for the transaction and return its settings.
+
+    ``SELECT ... FOR UPDATE`` serialises concurrent allowlist mutations: a
+    second add/remove blocks until the first transaction commits, then reads
+    the committed allowlist, so the uniqueness/limit check and the write are
+    atomic with respect to each other. (SQLite tests ignore the row lock, but
+    the Postgres runtime owns production concurrency.)
+    """
+    org = await get_organisation(session, org_id, for_update=True)
+    if org is None:
+        raise LookupError(f"organisation not found: {org_id}")
+    settings = org.settings_json
+    return dict(settings) if isinstance(settings, dict) else {}
+
+
 async def list_runner_workspace_folders(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -185,6 +222,12 @@ async def list_runner_workspace_folders(
     present, folders = parse_workspace_folders(settings)
     if present or not seed_default:
         return folders
+    # Serialise the first-read seed: re-check under the row lock so two
+    # concurrent first reads cannot seed over an allowlist one of them wrote.
+    locked_settings = await _lock_org_settings(session, org_id)
+    present_after_lock, folders_after_lock = parse_workspace_folders(locked_settings)
+    if present_after_lock:
+        return folders_after_lock
     updated = await _seed_default_folder(session, org_id)
     _, seeded = parse_workspace_folders(updated)
     return seeded
@@ -215,16 +258,28 @@ async def add_runner_workspace_folder(
 ) -> RunnerWorkspaceFolder:
     """Validate *path* and add it to the organisation allowlist.
 
-    Raises :class:`WorkspacePathValidationError` for a refused path and
+    Raises :class:`WorkspacePathValidationError` for a refused path,
     :class:`WorkspaceFolderAlreadyAllowedError` when the canonical path is
-    already allowlisted. Caller owns the transaction and RLS org context.
+    already allowlisted and :class:`WorkspaceFolderLimitError` at the
+    organisation's allowlist size cap. The uniqueness and cap checks run under
+    the organisation row lock in the same transaction as the write, so two
+    concurrent adds of one canonical path cannot both succeed. Caller owns the
+    transaction and RLS org context.
     """
     canonical = await asyncio.to_thread(validate_host_workspace_path, path)
     canonical_path = str(canonical)
-    existing = await list_runner_workspace_folders(session, org_id, seed_default=True)
+    settings = await _lock_org_settings(session, org_id)
+    present, existing = parse_workspace_folders(settings)
+    if not present:
+        # Seed the default allowlist entry for an organisation that never had
+        # one (idempotent, deterministic id) while still holding the row lock.
+        updated = await _seed_default_folder(session, org_id)
+        _, existing = parse_workspace_folders(updated)
     for folder in existing:
         if folder.path == canonical_path:
             raise WorkspaceFolderAlreadyAllowedError(canonical_path, folder.id)
+    if len(existing) >= MAX_RUNNER_WORKSPACE_FOLDERS:
+        raise WorkspaceFolderLimitError
     folder = RunnerWorkspaceFolder(
         id=uuid.uuid4(),
         name=(name or "").strip() or canonical.name or canonical_path,
@@ -246,10 +301,13 @@ async def remove_runner_workspace_folder(
     org_id: uuid.UUID,
     folder_id: uuid.UUID,
 ) -> RunnerWorkspaceFolder | None:
-    """Remove one allowlisted folder; ``None`` when it was not allowlisted."""
-    settings = await _load_settings(session, org_id)
-    if settings is None:
-        raise LookupError(f"organisation not found: {org_id}")
+    """Remove one allowlisted folder; ``None`` when it was not allowlisted.
+
+    Takes the organisation row lock before reading and writes the sub-key
+    delete in the same transaction, so a concurrent add/remove cannot observe a
+    stale allowlist or resurrect a removed entry.
+    """
+    settings = await _lock_org_settings(session, org_id)
     _, folders = parse_workspace_folders(settings)
     removed = next((folder for folder in folders if folder.id == folder_id), None)
     if removed is None:

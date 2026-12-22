@@ -6,12 +6,7 @@
     data-testid="runner-workspace-panel"
   >
     <p v-if="capability" class="mb-4 text-xs text-muted-foreground" data-testid="runner-workspace-capability">
-      {{
-        $t('views.WorkspaceFoldersPanel.capability_summary', {
-          runner: capability.local_runner_state,
-          path: capability.default_workspace_path,
-        })
-      }}
+      {{ capabilitySummary }}
     </p>
 
     <form class="flex flex-col gap-3 sm:flex-row sm:items-end" @submit.prevent="addFolder">
@@ -39,14 +34,22 @@
           data-testid="runner-workspace-name-input"
         />
       </div>
-      <label class="flex items-center gap-2 text-xs text-muted-foreground pb-2">
-        <input
+      <div class="flex flex-col pb-2">
+        <Checkbox
           v-model="readOnlyInput"
-          type="checkbox"
+          :disabled="!readOnlySupported"
+          :label="$t('views.WorkspaceFoldersPanel.read_only_label')"
+          class="flex items-center gap-2 text-xs text-muted-foreground"
           data-testid="runner-workspace-readonly-input"
         />
-        {{ $t('views.WorkspaceFoldersPanel.read_only_label') }}
-      </label>
+        <p
+          v-if="!readOnlySupported"
+          class="mt-1 text-xs text-muted-foreground"
+          data-testid="runner-workspace-readonly-hint"
+        >
+          {{ $t('views.WorkspaceFoldersPanel.read_only_unavailable') }}
+        </p>
+      </div>
       <Button
         type="button"
         :loading="adding"
@@ -75,13 +78,21 @@
       {{ statusMessage }}
     </p>
 
-    <p v-if="loading" class="mt-4 text-xs text-muted-foreground">{{ $t('views.WorkspaceFoldersPanel.loading') }}</p>
+    <div
+      v-if="loading"
+      class="mt-4 flex items-center gap-2 text-xs text-muted-foreground"
+      aria-live="polite"
+      data-testid="runner-workspace-loading"
+    >
+      <LoadingSpinner size="sm" :padded="false" />
+      <span>{{ $t('views.WorkspaceFoldersPanel.loading') }}</span>
+    </div>
     <ErrorAlert
       v-else-if="loadError"
       class="mt-4"
       :message="loadError"
       :on-retry="loadFolders"
-      data-testid="runner-workspace-error"
+      data-testid="runner-workspace-load-error"
     />
     <ul v-else-if="folders.length" class="mt-4 space-y-2">
       <li
@@ -102,14 +113,37 @@
         <span v-if="folder.read_only" class="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
           {{ $t('views.WorkspaceFoldersPanel.read_only_badge') }}
         </span>
+        <div v-if="confirmingId === folder.id" class="ml-auto flex flex-wrap items-center gap-2">
+          <span class="text-destructive-text">
+            {{ $t('views.WorkspaceFoldersPanel.remove_confirm', { name: folder.name }) }}
+            {{ $t('views.WorkspaceFoldersPanel.remove_confirm_hint') }}
+          </span>
+          <Button
+            variant="danger"
+            size="sm"
+            :loading="removingId === folder.id"
+            data-testid="runner-workspace-remove-confirm"
+            @click="removeFolder(folder)"
+          >
+            {{ removingId === folder.id ? $t('views.WorkspaceFoldersPanel.removing') : $t('views.WorkspaceFoldersPanel.remove_confirm_action') }}
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="runner-workspace-remove-cancel"
+            @click="cancelRemove"
+          >
+            {{ $t('views.WorkspaceFoldersPanel.cancel') }}
+          </Button>
+        </div>
         <Button
+          v-else
           variant="danger-text"
           size="sm"
           class="ml-auto"
-          :loading="removingId === folder.id"
           :aria-label="$t('views.WorkspaceFoldersPanel.remove_aria', { path: folder.path })"
           data-testid="runner-workspace-remove"
-          @click="removeFolder(folder)"
+          @click="requestRemove(folder)"
         >
           {{ $t('views.WorkspaceFoldersPanel.remove') }}
         </Button>
@@ -126,12 +160,14 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DataCard from '../ui/DataCard.vue'
 import EmptyState from '../shared/EmptyState.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
+import LoadingSpinner from '../shared/LoadingSpinner.vue'
 import Input from '../ui/Input.vue'
+import Checkbox from '../ui/Checkbox.vue'
 import Button from '../ui/Button.vue'
 import { api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
@@ -148,9 +184,12 @@ interface WorkspaceFolder {
 interface WorkspaceCapability {
   local_runner_available: boolean
   local_runner_state: string
-  default_workspace_path: string
   default_workspace_exists: boolean
   allowlist_enforced: boolean
+  local_supports_read_only: boolean
+  docker_supports_read_only: boolean
+  docker_engine_configured: boolean
+  workspace_selection_field: string
 }
 
 const { t } = useI18n()
@@ -163,10 +202,62 @@ const actionError = ref<string | null>(null)
 const statusMessage = ref<string | null>(null)
 const adding = ref(false)
 const removingId = ref<string | null>(null)
+const confirmingId = ref<string | null>(null)
 
 const pathInput = ref('')
 const nameInput = ref('')
 const readOnlyInput = ref(false)
+
+const readOnlySupported = computed(() => {
+  const cap = capability.value
+  if (!cap) return false
+  return Boolean(cap.docker_engine_configured && cap.docker_supports_read_only)
+})
+
+const defaultFolder = computed(() => folders.value.find((folder) => folder.is_default) ?? null)
+
+const localRunnerLabel = computed(() => {
+  const cap = capability.value
+  if (!cap) return ''
+  if (cap.local_runner_available) return t('views.WorkspaceFoldersPanel.local_ready')
+  const keyByState: Record<string, string> = {
+    executor_missing: 'views.WorkspaceFoldersPanel.local_executor_missing',
+    executor_unusable: 'views.WorkspaceFoldersPanel.local_executor_unusable',
+  }
+  const key = keyByState[cap.local_runner_state]
+  return key ? t(key) : t('views.WorkspaceFoldersPanel.local_unavailable')
+})
+
+const dockerRunnerLabel = computed(() => {
+  const cap = capability.value
+  if (!cap) return ''
+  return cap.docker_engine_configured
+    ? t('views.WorkspaceFoldersPanel.docker_ready')
+    : t('views.WorkspaceFoldersPanel.docker_not_configured')
+})
+
+const defaultWorkspaceLabel = computed(() => {
+  const cap = capability.value
+  if (!cap) return ''
+  if (defaultFolder.value) {
+    return t('views.WorkspaceFoldersPanel.default_allowlisted', { name: defaultFolder.value.name })
+  }
+  return cap.default_workspace_exists
+    ? t('views.WorkspaceFoldersPanel.default_not_allowlisted')
+    : t('views.WorkspaceFoldersPanel.default_missing')
+})
+
+const capabilitySummary = computed(() =>
+  t('views.WorkspaceFoldersPanel.capability_summary', {
+    local: localRunnerLabel.value,
+    docker: dockerRunnerLabel.value,
+    default_workspace: defaultWorkspaceLabel.value,
+  }),
+)
+
+watch(readOnlySupported, (supported) => {
+  if (!supported) readOnlyInput.value = false
+})
 
 async function loadFolders() {
   loading.value = true
@@ -201,7 +292,7 @@ async function addFolder() {
       body: {
         path,
         name: nameInput.value.trim() || null,
-        read_only: readOnlyInput.value,
+        read_only: readOnlySupported.value && readOnlyInput.value,
       },
     })
     if (error) {
@@ -220,6 +311,16 @@ async function addFolder() {
   }
 }
 
+function requestRemove(folder: WorkspaceFolder) {
+  actionError.value = null
+  statusMessage.value = null
+  confirmingId.value = folder.id
+}
+
+function cancelRemove() {
+  confirmingId.value = null
+}
+
 async function removeFolder(folder: WorkspaceFolder) {
   actionError.value = null
   statusMessage.value = null
@@ -232,6 +333,7 @@ async function removeFolder(folder: WorkspaceFolder) {
       actionError.value = formatApiError(error)
       return
     }
+    confirmingId.value = null
     statusMessage.value = t('views.WorkspaceFoldersPanel.removed', { path: folder.path })
     await loadFolders()
   } catch (err) {

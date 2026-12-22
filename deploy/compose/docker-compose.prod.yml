@@ -1,4 +1,21 @@
 services:
+  # FAR-3546: one-shot root init creating the shared host workspace folder and
+  # making it writable by BOTH runtime users before farna-control starts: the
+  # all-in-one image runs as www-data (uid/gid 33); runner_docker workspace
+  # containers run as 1001:1001. Owner 33 owns it rwx, group 1001 is granted
+  # rwx via mode 0770 (no world access). Reuses the postgres image already in
+  # this stack (air-gap capable, no extra pull). The bind source is the SAME
+  # host path passed to the app as FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR (the
+  # Docker-daemon-visible path of the default workspace folder).
+  workspace-init:
+    image: postgres:16-alpine
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["set -eu; mkdir -p /workspace; chown 33:1001 /workspace; chmod 0770 /workspace"]
+    volumes:
+      - ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}:/workspace
+    restart: "no"
+
   postgres:
     # Tested default major within the supported range: PostgreSQL 16, 17 and 18
     # (docs/system-requirements.md). The bundled stack deliberately ships 16,
@@ -253,10 +270,12 @@ services:
       # watches, and is reachable while Postgres is stopped - which is when a
       # restore runs.
       FARNA_CONTROL_SNAPSHOT_DIR: /backups
-      # FAR-3546: default host workspace folder mounted below (Settings field
-      # local_workspace_dir; the built-in local runner seeds this folder into
-      # the organisation allowlist automatically).
+      # FAR-3546: default host workspace folder mounted below. The app-visible
+      # path is /var/lib/farna/workspace; FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR
+      # is the host path Compose mounts and the Docker daemon sees (the Docker
+      # runner bind-mounts the identical folder).
       FARNA_CONTROL_LOCAL_WORKSPACE_DIR: /var/lib/farna/workspace
+      FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR: ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}
       # FARNA_CONTROL_VERSION: recorded in the snapshot directory name so an
       # operator can tell which release a recovery point precedes.
       FARNA_CONTROL_VERSION: ${TAG}
@@ -265,6 +284,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      workspace-init:
+        condition: service_completed_successfully
     volumes:
       # READ-ONLY, and read-only on purpose: the monitor only statvfs()es the
       # mount to learn total/free bytes - it never reads a database file. The
@@ -278,10 +299,10 @@ services:
       # blocks a run by accident.
       - postgres_data:/var/lib/farna/db-volume:ro
       # FAR-3546: empty host workspace folder for the built-in runner's
-      # allowlisted workspace (local/ is gitignored). Create it writable by
-      # the all-in-one image's runtime user (www-data) before `up`; see
-      # docs/operations/runner-workspace-allowlist.md.
-      - ./local/workspace:/var/lib/farna/workspace
+      # allowlisted workspace (local/ is gitignored). `workspace-init` creates
+      # it and sets ownership (33:1001, mode 0770) before this service starts;
+      # the SAME host variable feeds the Docker-daemon-visible workspace path.
+      - ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}:/var/lib/farna/workspace
       # Pre-upgrade snapshots (FAR-2667). Deliberately OUTSIDE postgres_data:
       # the snapshot must outlive the database it protects, and it must be
       # readable with Postgres stopped.

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from farna.core.runtime_provider import RuntimeProviderError
+from farna.core.runtime_provider import RuntimeProviderError, WorkspaceSpec
 from farna.core.runtime_provider.docker import DockerRuntimeProvider
 
 
@@ -60,6 +63,19 @@ def test_host_workspace_read_only_mount(tmp_path: Path) -> None:
     assert host_config["Binds"] == [f"{folder.resolve().as_posix()}:/workspace:ro"]
 
 
+def test_host_workspace_daemon_mapping_uses_host_source_without_app_existence_check(tmp_path: Path) -> None:
+    host_source = str(tmp_path / "daemon-visible")
+    config = _base_config(host_workspace_path=host_source, host_workspace_daemon_mapped=True)
+    host_config = config["HostConfig"]
+    assert isinstance(host_config, dict)
+    assert host_config["Binds"] == [f"{host_source}:/workspace:rw"]
+
+
+def test_invalid_daemon_mapping_path_is_refused() -> None:
+    with pytest.raises(RuntimeProviderError, match="workspace_path_not_absolute"):
+        _base_config(host_workspace_path="relative/workspace", host_workspace_daemon_mapped=True)
+
+
 def test_root_workspace_is_refused() -> None:
     with pytest.raises(RuntimeProviderError, match="workspace_path_root_forbidden"):
         _base_config(host_workspace_path="/")
@@ -79,3 +95,49 @@ def test_missing_workspace_is_refused(tmp_path: Path) -> None:
 )
 def test_bind_source_normalises_backslashes(raw: str, expected: str) -> None:
     assert DockerRuntimeProvider._docker_bind_source(raw) == expected
+
+
+async def test_create_workspace_forwards_bind_mount_workdir_and_read_only_flag(tmp_path: Path) -> None:
+    folder = tmp_path / "project"
+    folder.mkdir()
+    created: dict[str, object] = {}
+
+    class _FakeContainer:
+        id = "cid-host-workspace"
+
+        async def start(self) -> None:
+            created["started"] = True
+
+    class _FakeContainers:
+        async def create(self, *, config: dict[str, object], name: str) -> _FakeContainer:
+            created["config"] = config
+            created["name"] = name
+            return _FakeContainer()
+
+    client = SimpleNamespace(containers=_FakeContainers())
+    provider = DockerRuntimeProvider(docker_host="unix:///var/run/docker.sock")
+    provider._get_client = AsyncMock(return_value=client)  # type: ignore[method-assign]
+    provider._ensure_image_best_effort = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    spec = WorkspaceSpec(
+        environment_profile_id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+        image_ref="runner:latest",
+        host_workspace_path=str(folder),
+        host_workspace_read_only=True,
+    )
+
+    ref = await provider.create_workspace(spec)
+
+    assert provider._workspaces[ref] == "cid-host-workspace"
+    assert created["started"] is True
+    config = created["config"]
+    assert isinstance(config, dict)
+    host_config = config["HostConfig"]
+    assert isinstance(host_config, dict)
+    assert host_config["Binds"] == [f"{folder.resolve().as_posix()}:/workspace:ro"]
+    assert config["WorkingDir"] == "/workspace"
+    env = config["Env"]
+    assert isinstance(env, list)
+    assert "FARNA_CONTROL_WORKSPACE_DIR=/workspace" in env
+    user = config["User"]
+    assert user == "1001:1001"

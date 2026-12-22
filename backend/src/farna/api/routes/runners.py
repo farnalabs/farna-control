@@ -60,6 +60,7 @@ from farna.core.runtime_provider.process_sandbox import local_runner_status
 from farna.core.workspace_allowlist import (
     RunnerWorkspaceFolder,
     WorkspaceFolderAlreadyAllowedError,
+    WorkspaceFolderLimitError,
     add_runner_workspace_folder,
     list_runner_workspace_folders,
     remove_runner_workspace_folder,
@@ -579,12 +580,16 @@ class WorkspaceFolderCreateRequest(BaseModel):
 
 
 class RunnerWorkspaceCapabilityResponse(BaseModel):
-    """Runner readiness + workspace-selection capability for onboarding."""
+    """Runner readiness + workspace-selection capability for onboarding.
+
+    Non-sensitive only: never carries an absolute host path (the allowlist
+    management list endpoint is admin-gated and is the one place a resolved
+    path is returned).
+    """
 
     allowlist_enforced: bool = True
     local_runner_available: bool
     local_runner_state: str
-    default_workspace_path: str
     default_workspace_exists: bool
     local_supports_read_only: bool = False
     docker_supports_read_only: bool = True
@@ -609,15 +614,13 @@ def _workspace_folder_response(folder: RunnerWorkspaceFolder) -> WorkspaceFolder
 
 
 async def _runner_workspace_capability() -> RunnerWorkspaceCapabilityResponse:
-    """Build the onboarding capability read (local runner readiness + default)."""
+    """Build the onboarding capability read (local runner readiness + default status)."""
     local_status = await local_runner_status(use_cache=True)
-    default_path = str(default_workspace_path())
-    default_exists = await asyncio.to_thread(Path(default_path).is_dir)
+    default_exists = await asyncio.to_thread(lambda: Path(default_workspace_path()).is_dir())
     docker_configured, _providers = await asyncio.to_thread(_engine_gate_snapshot)
     return RunnerWorkspaceCapabilityResponse(
         local_runner_available=local_status.state == "available",
         local_runner_state=local_status.state,
-        default_workspace_path=default_path,
         default_workspace_exists=default_exists,
         docker_engine_configured=docker_configured,
     )
@@ -627,9 +630,13 @@ async def _runner_workspace_capability() -> RunnerWorkspaceCapabilityResponse:
 @handle_db_errors(_CODE_RUNNERS_WORKSPACES)
 async def list_runner_workspace_folders_route(
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_READ_PERMISSION)],
+    principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_MANAGE_PERMISSION)],
 ) -> RunnerWorkspaceFoldersResponse:
-    """List the organisation's allowlisted host workspace folders + capability."""
+    """List the organisation's allowlisted host workspace folders + capability.
+
+    Admin-gated because the response returns resolved absolute host paths;
+    operators read the non-sensitive capability endpoint instead.
+    """
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -692,6 +699,8 @@ async def add_runner_workspace_folder_route(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except WorkspaceFolderAlreadyAllowedError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except WorkspaceFolderLimitError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found.") from exc
     await append_audit_event_isolated(
@@ -702,7 +711,6 @@ async def add_runner_workspace_folder_route(
         event_type="runner_workspace_folder_added",
         payload={
             "name": folder.name,
-            "path": folder.path,
             "read_only": folder.read_only,
             "is_default": folder.is_default,
         },
@@ -752,7 +760,6 @@ async def remove_runner_workspace_folder_route(
         event_type="runner_workspace_folder_removed",
         payload={
             "name": removed.name,
-            "path": removed.path,
             "read_only": removed.read_only,
             "is_default": removed.is_default,
         },

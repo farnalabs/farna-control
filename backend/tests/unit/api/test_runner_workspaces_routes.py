@@ -70,7 +70,13 @@ def capability_doubles(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runners_routes, "_engine_gate_snapshot", lambda: (True, ("runner_docker",)))
 
 
-def _make_client(maker: async_sessionmaker[AsyncSession], *, role: str) -> AsyncClient:
+def _make_client(
+    maker: async_sessionmaker[AsyncSession],
+    *,
+    role: str,
+    org_id: uuid.UUID = _ORG_ID,
+    account_id: uuid.UUID = _USER_ID,
+) -> AsyncClient:
     async def _override_session() -> AsyncGenerator[AsyncSession, None]:
         async with maker() as session:
             yield session
@@ -80,14 +86,14 @@ def _make_client(maker: async_sessionmaker[AsyncSession], *, role: str) -> Async
     app.dependency_overrides[_get_engine] = lambda: MagicMock()
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
         username=role,
-        organisation_id=_ORG_ID,
-        account_id=_USER_ID,
+        organisation_id=org_id,
+        account_id=account_id,
         org_role=role,
     )
     app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
         username=role,
-        organisation_id=_ORG_ID,
-        account_id=_USER_ID,
+        organisation_id=org_id,
+        account_id=account_id,
         org_role=role,
     )
     mock_plan = MagicMock()
@@ -128,9 +134,13 @@ async def test_list_seeds_default_folder_and_capability(
     assert len(folders) == 1
     assert folders[0]["is_default"] is True
     assert folders[0]["path"] == str((tmp_path / "default-workspace").resolve())
-    assert body["capability"]["allowlist_enforced"] is True
-    assert body["capability"]["local_runner_available"] is True
-    assert body["capability"]["default_workspace_path"] == str(tmp_path / "default-workspace")
+    capability = body["capability"]
+    assert capability["allowlist_enforced"] is True
+    assert capability["local_runner_available"] is True
+    assert capability["default_workspace_exists"] is True
+    # The capability payload is non-sensitive: never an absolute host path.
+    assert "default_workspace_path" not in capability
+    assert str(tmp_path) not in str(capability)
 
 
 async def test_add_list_remove_folder_and_audit(
@@ -152,7 +162,10 @@ async def test_add_list_remove_folder_and_audit(
     assert audit_mock.await_count == 1
     audit_kwargs = audit_mock.await_args.kwargs
     assert audit_kwargs["event_type"] == "runner_workspace_folder_added"
-    assert audit_kwargs["payload"]["path"] == str(folder.resolve())
+    assert audit_kwargs["resource_id"] == uuid.UUID(body["id"])
+    # Audit payload is path-free: folder id/name/flags only.
+    assert "path" not in audit_kwargs["payload"]
+    assert str(folder.resolve()) not in str(audit_kwargs["payload"])
 
     listed = await admin_client.get("/api/v1/runners/workspaces")
     assert listed.status_code == 200
@@ -165,7 +178,10 @@ async def test_add_list_remove_folder_and_audit(
     assert folder.is_dir()
     assert (folder).exists()
     assert audit_mock.await_count == 2
-    assert audit_mock.await_args.kwargs["event_type"] == "runner_workspace_folder_removed"
+    removed_kwargs = audit_mock.await_args.kwargs
+    assert removed_kwargs["event_type"] == "runner_workspace_folder_removed"
+    assert "path" not in removed_kwargs["payload"]
+    assert str(folder.resolve()) not in str(removed_kwargs["payload"])
 
     after = await admin_client.get("/api/v1/runners/workspaces")
     assert body["id"] not in [item["id"] for item in after.json()["folders"]]
@@ -202,22 +218,29 @@ async def test_remove_missing_folder_is_404(admin_client: AsyncClient) -> None:
     assert resp.status_code == 404
 
 
-async def test_capability_route(operator_client: AsyncClient, tmp_path: Path) -> None:
+async def test_capability_route_returns_no_host_path(operator_client: AsyncClient, tmp_path: Path) -> None:
     resp = await operator_client.get("/api/v1/runners/workspaces/capability")
     assert resp.status_code == 200
     body = resp.json()
     assert body["local_runner_available"] is True
     assert body["local_runner_state"] == "available"
-    assert body["default_workspace_path"] == str(tmp_path / "default-workspace")
+    assert "default_workspace_path" not in body
+    assert str(tmp_path) not in resp.text
+    assert isinstance(body["default_workspace_exists"], bool)
     assert body["workspace_selection_field"] == "config_json.workspace_folder_id"
     assert body["docker_engine_configured"] is True
 
 
-async def test_operator_can_read_but_not_mutate(operator_client: AsyncClient, tmp_path: Path) -> None:
+async def test_operator_can_read_capability_but_not_the_admin_folder_list_or_mutate(
+    operator_client: AsyncClient,
+    tmp_path: Path,
+) -> None:
     folder = tmp_path / "folder"
     folder.mkdir()
+    capability_resp = await operator_client.get("/api/v1/runners/workspaces/capability")
+    assert capability_resp.status_code == 200
     read_resp = await operator_client.get("/api/v1/runners/workspaces")
-    assert read_resp.status_code == 200
+    assert read_resp.status_code == 403
     write_resp = await operator_client.post("/api/v1/runners/workspaces", json={"path": str(folder)})
     assert write_resp.status_code == 403
 
@@ -227,6 +250,8 @@ async def test_viewer_cannot_read_or_mutate(viewer_client: AsyncClient, tmp_path
     folder.mkdir()
     read_resp = await viewer_client.get("/api/v1/runners/workspaces")
     assert read_resp.status_code == 403
+    capability_resp = await viewer_client.get("/api/v1/runners/workspaces/capability")
+    assert capability_resp.status_code == 403
     write_resp = await viewer_client.post("/api/v1/runners/workspaces", json={"path": str(folder)})
     assert write_resp.status_code == 403
     delete_resp = await viewer_client.delete(f"/api/v1/runners/workspaces/{uuid.uuid4()}")
@@ -276,3 +301,46 @@ async def test_delete_route_maps_missing_org_to_404(admin_client: AsyncClient, m
     monkeypatch.setattr(runners_routes, "remove_runner_workspace_folder", _raise)
     resp = await admin_client.delete(f"/api/v1/runners/workspaces/{uuid.uuid4()}")
     assert resp.status_code == 404
+
+
+async def test_add_route_maps_limit_error_to_conflict(
+    admin_client: AsyncClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.workspace_allowlist import WorkspaceFolderLimitError
+
+    folder = tmp_path / "folder"
+    folder.mkdir()
+
+    async def _raise(*_args: object, **_kwargs: object) -> object:
+        raise WorkspaceFolderLimitError
+
+    monkeypatch.setattr(runners_routes, "add_runner_workspace_folder", _raise)
+    resp = await admin_client.post("/api/v1/runners/workspaces", json={"path": str(folder)})
+    assert resp.status_code == 409
+    assert "workspace_folder_limit_reached" in resp.json()["detail"]
+
+
+async def test_cross_org_isolation_through_api(maker: async_sessionmaker[AsyncSession], tmp_path: Path) -> None:
+    org_a = _ORG_ID
+    org_b = uuid.UUID("00000000-0000-0000-0000-0000000000c9")
+    async with maker() as session, session.begin():
+        session.add(Organisation(id=org_b, name="Other Org", slug="runner-workspaces-other", settings_json={}))
+    folder = tmp_path / "org-a-folder"
+    folder.mkdir()
+    try:
+        async with _make_client(maker, role="admin", org_id=org_a, account_id=_USER_ID) as client_a:
+            created = await client_a.post("/api/v1/runners/workspaces", json={"path": str(folder), "name": "A folder"})
+            assert created.status_code == 201
+            folder_id = created.json()["id"]
+
+        async with _make_client(maker, role="admin", org_id=org_b, account_id=uuid.uuid4()) as client_b:
+            listed = await client_b.get("/api/v1/runners/workspaces")
+            assert listed.status_code == 200
+            assert folder_id not in [item["id"] for item in listed.json()["folders"]]
+            assert str(folder.resolve()) not in listed.text
+            deleted = await client_b.delete(f"/api/v1/runners/workspaces/{folder_id}")
+            assert deleted.status_code == 404
+    finally:
+        app.dependency_overrides.clear()

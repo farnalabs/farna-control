@@ -4686,6 +4686,9 @@ elements:
       - testid: runner-workspace-readonly-input
         type: input
         dynamic_testid: false
+      - testid: runner-workspace-readonly-hint
+        type: element
+        dynamic_testid: false
       - testid: runner-workspace-add
         type: button
         dynamic_testid: false
@@ -4693,6 +4696,12 @@ elements:
         type: element
         dynamic_testid: false
       - testid: runner-workspace-status
+        type: element
+        dynamic_testid: false
+      - testid: runner-workspace-loading
+        type: element
+        dynamic_testid: false
+      - testid: runner-workspace-load-error
         type: element
         dynamic_testid: false
       - testid: runner-workspace-row
@@ -4705,6 +4714,12 @@ elements:
         type: element
         dynamic_testid: false
       - testid: runner-workspace-remove
+        type: button
+        dynamic_testid: false
+      - testid: runner-workspace-remove-confirm
+        type: button
+        dynamic_testid: false
+      - testid: runner-workspace-remove-cancel
         type: button
         dynamic_testid: false
       - testid: runner-workspace-empty
