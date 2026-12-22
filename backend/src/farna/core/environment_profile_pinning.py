@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from farna.core.team_visibility import ENVIRONMENT_PROFILE_TEAM_MISMATCH, environment_profile_team_mismatch
+from farna.util.uuid import canonical_uuid_text
 
 NODE_ENVIRONMENT_PROFILE_BINDING_FLAG = "node_environment_profile_binding"
 
@@ -100,22 +101,8 @@ def resolve_effective_profile_scope(
 
 
 def canonical_profile_id_text(value: Any) -> str | None:
-    """Return canonical UUID text for a profile id, preserving unknown text.
-
-    Template and import JSON may spell a UUID uppercase, braced or padded.
-    Non-UUID text is preserved (stripped) so malformed references are reported.
-    """
-    if value is None:
-        return None
-    if isinstance(value, uuid.UUID):
-        return str(value)
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return str(uuid.UUID(text))
-    except (AttributeError, TypeError, ValueError):
-        return text
+    """Return canonical UUID text for a profile id, preserving unknown text."""
+    return canonical_uuid_text(value)
 
 
 def _profile_id_text(value: Any) -> str | None:

@@ -2,7 +2,7 @@
 
 import uuid
 from collections.abc import Collection
-from typing import Any, TypedDict, Unpack
+from typing import Any, TypedDict, Unpack, cast
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, ProgrammingError
@@ -17,6 +17,7 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.soft_delete import include_soft_deleted
 from farna.util import validate_workspace_network
+from farna.util.uuid import canonical_uuid_text
 
 
 class EnvironmentProfileInUseError(IntegrityError):
@@ -328,15 +329,7 @@ async def apply_bundled_runner_template(session: AsyncSession, profile_id: uuid.
 
 def _canonical_reference_id(value: Any) -> str:
     """Canonical UUID spelling for reference keys; preserve unparseable text."""
-    if isinstance(value, uuid.UUID):
-        return str(value)
-    text = str(value).strip()
-    if not text:
-        return ""
-    try:
-        return str(uuid.UUID(text))
-    except (AttributeError, TypeError, ValueError):
-        return text
+    return canonical_uuid_text(value) or ""
 
 
 def _node_environment_profile_ids(node: Any) -> set[str]:
@@ -389,21 +382,20 @@ async def collect_environment_profile_references(
                 for ref in _node_environment_profile_ids(node):
                     _add(ref, f"pipeline_node:{pipeline_id}:{node_id}")
 
-    template_rows = (
-        (
-            await session.execute(
-                include_soft_deleted(
-                    select(CompositeTemplate).where(
-                        CompositeTemplate.organisation_id == org_id,
-                    )
-                )
-            )
+    template_stmt = include_soft_deleted(
+        cast(
+            Any,
+            select(CompositeTemplate.id, CompositeTemplate.sub_pipeline_graph_json).where(
+                CompositeTemplate.organisation_id == org_id,
+            ),
         )
-        .scalars()
-        .all()
     )
+    template_rows = (await session.execute(template_stmt)).all()
     for template_row in template_rows:
-        template_id, graph = template_row.id, template_row.sub_pipeline_graph_json
+        try:
+            template_id, graph = template_row[0], template_row[1]
+        except (TypeError, KeyError, IndexError):
+            continue
         nodes = graph.get("nodes") if isinstance(graph, dict) else None
         if not isinstance(nodes, list):
             continue

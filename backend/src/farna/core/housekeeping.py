@@ -17,7 +17,7 @@ from farna.db.crud.run_node_outputs import resolve_dialect
 from farna.db.crud.run_retention import CHECKPOINT_RETENTION_DAYS, _checkpoint_detail
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
-from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
+from farna.db.models.agent_version import _SECRET_REF_PREFIX, AgentVersion, AgentVersionSecretRef
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.connector_instance import ConnectorInstance
@@ -42,8 +42,6 @@ from farna.db.models.webhook import WebhookDedupHash
 from farna.db.soft_delete import include_soft_deleted
 
 _log = logging.getLogger(__name__)
-
-_SECRET_REF_PREFIX = "secretref://"
 
 # Registry of every ORM model that carries an ``organisation_id`` column
 # (the tenant-scoped tables). Populated lazily from the mapper registry so it
