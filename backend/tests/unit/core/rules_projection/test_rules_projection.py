@@ -342,6 +342,31 @@ def test_credential_shaped_rule_source_path_is_refused_without_leaking_it() -> N
     assert credential not in credential_probe.detail
 
 
+def test_yaml_escaped_credential_in_frontmatter_is_refused_without_leaking() -> None:
+    adapter = _adapter()
+    credential = _CREDENTIAL_SHAPES[0]
+    escaped = "\\u0067" + credential[1:]
+    source = {
+        ".farna/resources/rules/escaped.md": f'---\nkind: rule\nid: escaped\ndisplayName: "{escaped}"\n---\n\nSafe body.\n',
+    }
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.compile_rules(source)
+    assert credential not in str(exc_info.value)
+    wrong_kind_source = {
+        ".farna/resources/rules/escaped-kind.md": f'---\nkind: "{escaped}"\nid: escaped-kind\ndisplayName: X\n---\n\nSafe body.\n',
+    }
+    with pytest.raises(RulesProjectionInputError) as kind_info:
+        adapter.compile_rules(wrong_kind_source)
+    assert credential not in str(kind_info.value)
+    duplicate_source = {
+        ".farna/resources/guidance/a.md": f'---\nkind: guidance\nid: "{escaped}"\ndisplayName: A\nload: always\n---\nbody',
+        ".farna/resources/guidance/b.md": f'---\nkind: guidance\nid: "{escaped}"\ndisplayName: B\nload: always\n---\nbody',
+    }
+    with pytest.raises(RulesProjectionInputError) as duplicate_info:
+        adapter.compile_rules(duplicate_source)
+    assert credential not in str(duplicate_info.value)
+
+
 def test_credential_in_non_document_rule_source_is_refused() -> None:
     adapter = _adapter()
     source = clean_reference_source()
