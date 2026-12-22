@@ -62,7 +62,6 @@ def _classify_statement(stmt: Any, params: dict[str, Any]) -> str:
       clear_dispatch_marker ``_clear_previous_attempt_marker``
       dispatch_failed      ``_fail_run_dispatch_failed`` (enqueue-failed TTL backstop)
       capacity_mark        ``_capacity_defer_pending_run``'s marking UPDATE
-      capacity_status      ``_capacity_defer_pending_run``'s guarded-marker status read
       claim_cap            ``_terminalize_claim_cap_exhausted``
       mid_graph_wedge      ``_terminalize_mid_graph_wedges``
       aged_nodeless        ``_terminalize_aged_nodeless_zombies``' router SELECT (FAR-1329)
@@ -185,11 +184,6 @@ class _MockSession:
             r.all.return_value = []
             r.rowcount = 1
             return r
-        # Statement rows. Keyed on the operation identity; a test wanting a
-        # terminalizer to collect N rows configures terminalizer_rows under
-        # its key. The marker/backstop kinds historically fell in the old
-        # "UPDATE runs SET" branch with dispatch_failed's (empty-by-default)
-        # rows — the mapping preserves that.
         rows_key = {
             "clear_dispatch_marker": "dispatch_failed",
             "dispatch_failed": "dispatch_failed",
@@ -1683,7 +1677,6 @@ class TestNoSaqEvictionRedispatch:
         redis_client.delete.assert_not_called()
         redis_client.zrem.assert_not_called()
         redis_client.lrem.assert_not_called()
-        # The deterministic key was read through the job-absent gate before enqueue.
         q.job.assert_awaited_with(f"run:{RUN_EVICTED}")
         reenqueue.assert_awaited_once()
         assert reenqueue.await_args.args[0] == "runs"

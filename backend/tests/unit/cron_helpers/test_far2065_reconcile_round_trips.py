@@ -1,5 +1,3 @@
-"""FAR-2065: dispatcher_reconcile batches pipeline capacity reads and job reads."""
-
 from __future__ import annotations
 
 import uuid
@@ -63,8 +61,6 @@ def _candidate_row(pipeline_id: uuid.UUID) -> SimpleNamespace:
 
 
 class _ReconcileSession:
-    """Session double recording statements for a full reconcile org pass."""
-
     def __init__(self, rows: list[Any], *, marker_rowcount: int = 1, status_value: str = "pending") -> None:
         self._rows = rows
         self._marker_rowcount = marker_rowcount
