@@ -290,6 +290,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-air-gap** - Read-only air-gap readiness report over the curated in-perimeter registry - routes: `/admin/air-gap`
 - **feat-update-check** - Opt-in version-notification update check admin surface (running version, latest known release and security advisories, plus the enable/feed/interval/run/import controls) - routes: `/admin/update-check`
 - **feat-sso** - Single sign-on (SSO) - routes: `/settings/sso`
+- **feat-scim** - SCIM 2.0 provisioning (API-only; disabled by default, planned for Beta) - routes: `/settings/sso`
 - **feat-plugins** - Plugin registry (deferred from the MVP nav – hidden via unreleased; see FAR-544). Supports connector, model-backend, check, and schema-type entry point groups via `farna.connectors`, `farna.model_backends`, `modulo.checks`, and `modulo.schema_types` - routes: `/admin/plugins`
 - **feat-audit** - Audit trail and audit log - routes: `/admin/audit`
 - **feat-feedback** - Feedback inbox - routes: `/feedback/inbox`
@@ -1554,6 +1555,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-reference-stack-tuples](core/reference-stack-tuples.md) => PRD N/A
 - [feat-core-run-binding-snapshot](core/run-binding-snapshot.md) => PRD N/A
 - [feat-core-tracker-source-host-bindings](core/tracker-source-host-bindings.md) => PRD N/A
+- [feat-core-repository-probe](core/repository-probe.md) => PRD 7.2
 
 ### Environments
 - [feat-environments](environments/environments.md) => PRD N/A
