@@ -64,6 +64,7 @@ from farna.core.runtime_provider.process_sandbox import (
     SandboxPolicy,
     unsupported_local_control,
 )
+from farna.settings import effective_local_concurrency
 
 _log = logging.getLogger(__name__)
 
@@ -716,4 +717,5 @@ def create_local_provider_from_env(*, sandbox: ProcessSandbox | None = None) -> 
     except ValueError:
         _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value '%s', falling back to 2", raw)
         max_concurrency = 2
+    max_concurrency = effective_local_concurrency(max_concurrency)
     return LocalRuntimeProvider(max_concurrency=max_concurrency, sandbox=sandbox)

@@ -70,10 +70,11 @@ x-app-service: &app-service
       condition: service_healthy
   restart: unless-stopped
   # FAR-3135: both app copies are the all-in-one image (supervisord over the
-  # API + nginx + BOTH SAQ workers). The container stop window must exceed the
-  # sequential supervisord stop budget (2 x 120s workers + 35s API + 10s nginx),
-  # exactly like deploy/compose/docker-compose.prod.yml.
-  stop_grace_period: 300s
+  # API + nginx + THREE SAQ worker processes: two runs workers + the system
+  # worker, FAR-3543). The container stop window must exceed the sequential
+  # supervisord stop budget (3 x 120s workers + 35s API + 10s nginx = 405s
+  # worst case), so it matches deploy/compose/docker-compose.prod.yml's 420s.
+  stop_grace_period: 420s
 
 services:
   postgres:
