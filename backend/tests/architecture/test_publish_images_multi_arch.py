@@ -112,18 +112,6 @@ def test_smoke_checks_run_against_each_native_arch_image() -> None:
 
 
 def test_all_in_one_boot_smoke_uses_the_normal_entrypoint_and_bounded_cleanup() -> None:
-    """The all-in-one image must be proven to BOOT through /entrypoint.sh.
-
-    The import and `nginx -t` smoke checks override the image entrypoint, so
-    they prove binaries exist rather than that the image starts. The all-in-one
-    entrypoint runs Alembic migrations, mints the evidence signing key, then
-    hands off to supervisord (uvicorn + nginx + both SAQ workers). This smoke
-    starts the built digest detached with NO `--entrypoint` override, against
-    disposable Postgres and Redis on an isolated network, polls the bundled
-    nginx `/healthz` endpoint in a bounded loop, verifies the entrypoint's
-    migration and supervisord markers, and always tears everything down from an
-    EXIT trap.
-    """
     build = _workflow()["jobs"]["build"]
     steps = _steps(build)
     boot = _step_by_name(steps, _BOOT_SMOKE_STEP)
