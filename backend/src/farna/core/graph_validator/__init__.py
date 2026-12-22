@@ -3360,7 +3360,6 @@ class GraphValidator:
             return
         await self._check_effective_environment_profiles(
             environment_profile_id=environment_profile_id,
-            graph_json=graph_json,
             nodes=nodes,
             pins=pins,
             session=session,
@@ -3396,7 +3395,6 @@ class GraphValidator:
         self,
         *,
         environment_profile_id: uuid.UUID | None,
-        graph_json: dict[str, Any],
         nodes: list[Any],
         pins: dict[str, Any] | None,
         session: AsyncSession,
