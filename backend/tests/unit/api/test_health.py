@@ -2929,7 +2929,7 @@ class TestHealthRedisDeadlines:
                 dispatcher = await _check_dispatcher_reconcile()
                 sweep = await _check_slot_reconciliation()
                 fresh, read_failed = await _read_cron_heartbeat_freshness(settings)
-                hosts, failed = await _collect_fleet_queues()
+                hosts, failed = await _collect_fleet_queues(settings)
         assert redis_result.status == "degraded"
         assert redis_result.detail is not None
         assert "timed out after 0.05s" in redis_result.detail
@@ -2945,14 +2945,15 @@ class TestHealthRedisDeadlines:
         assert sorted(failed) == ["runs", "system"]
 
     async def test_collect_fleet_queues_reads_concurrently(self) -> None:
+        settings = _make_settings()
         fake = _ConcurrentProbeRedis()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.get_settings", return_value=settings),
             patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
             patch("farna.api.routes.health._configured_queues", return_value=["runs", "system"]),
         ):
             async with asyncio.timeout(2.0):
-                live, failed = await _collect_fleet_queues()
+                live, failed = await _collect_fleet_queues(settings)
         assert fake.started == 2
         assert fake.max_concurrent == 2
         assert not failed
