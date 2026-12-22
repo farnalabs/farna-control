@@ -194,12 +194,12 @@ def test_rule_id_with_claim_word_projects_with_detection_only_outputs() -> None:
 def test_empty_document_body_round_trips_through_serialisation_and_projection() -> None:
     adapter = _adapter()
     artefact = adapter.compile_rules({".farna/resources/rules/empty.md": "---\nkind: rule\nid: empty\ndisplayName: Empty\n---\n"})
-    assert artefact.documents[0].content == ""
+    assert not artefact.documents[0].content
     round_tripped = compiled_artefact_from_dict(compiled_artefact_to_dict(artefact))
     assert round_tripped == artefact
     projected = adapter.project_rules(compiled_artefact_to_dict(artefact))
     assert projected.files[0].path == ".farna-rules/empty.md"
-    assert projected.files[0].content == ""
+    assert not projected.files[0].content
 
 
 def test_compile_pin_and_project_python_stack_rules_are_deterministic() -> None:
@@ -639,6 +639,10 @@ def test_compiled_artefact_with_invalid_document_fields_is_refused() -> None:
     document = payload["documents"][0]
     payload["documents"][0] = {**document, "target_path": ""}
     with pytest.raises(RulesProjectionInputError, match="non-empty 'target_path'"):
+        compiled_artefact_from_dict(payload)
+    payload = compiled_artefact_to_dict(artefact)
+    payload["documents"][0] = {**payload["documents"][0], "content": 7}
+    with pytest.raises(RulesProjectionInputError, match="must record a text 'content'"):
         compiled_artefact_from_dict(payload)
     payload = compiled_artefact_to_dict(artefact)
     payload["digest"] = ""

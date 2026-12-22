@@ -104,7 +104,7 @@ class RulesProjectionCredentialError(RulesProjectionAdapterError):
     def __init__(self, *, paths: tuple[str, ...]) -> None:
         self.paths = tuple(mask_secret_values_in_text(path) for path in paths)
         rendered = ", ".join(self.paths) if self.paths else "<unknown>"
-        super().__init__(f"rule source contains credential-shaped material and was refused; offending path(s): {rendered}")
+        super().__init__(f"rule material contains credential-shaped values and was refused; offending path(s): {rendered}")
 
 
 class RulesProjectionIntegrityError(RulesProjectionAdapterError):
@@ -709,10 +709,6 @@ class RulesProjectionAdapter:
             supported = ", ".join(sorted(RULES_PROJECTION_SUPPORTED_STACK_TUPLES))
             raise RulesProjectionUnsupportedStackError(
                 f"rules projection does not support stack tuple {_masked_text(resolved)!r}; supported stack tuples: {supported}",
-            )
-        if resolved != self._stack_tuple:
-            raise RulesProjectionUnsupportedStackError(
-                f"rules projection binding targets stack tuple {self._stack_tuple!r}; requested stack tuple {resolved!r} is not supported by this binding",
             )
         return resolved
 
