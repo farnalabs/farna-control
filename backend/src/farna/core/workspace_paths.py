@@ -84,10 +84,7 @@ def is_filesystem_root(path: str | Path) -> bool:
         return True
     if _UNC_ROOT_RE.match(raw):
         return True
-    try:
-        pure = Path(raw)
-    except (TypeError, ValueError):
-        return False
+    pure = Path(raw)
     anchor = pure.anchor
     if anchor and str(pure) == anchor:
         return True
@@ -203,6 +200,4 @@ def ensure_default_workspace_dir() -> Path:
         raise WorkspacePathValidationError("workspace_path_unresolvable", f"Default workspace folder {raw!r} could not be resolved: {exc}") from exc
     if is_filesystem_root(resolved):
         raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Default workspace folder {raw!r} resolves to the filesystem root.")
-    if not resolved.is_dir():
-        raise WorkspacePathValidationError("workspace_path_not_directory", f"Default workspace folder {raw!r} is not a directory.")
     return resolved

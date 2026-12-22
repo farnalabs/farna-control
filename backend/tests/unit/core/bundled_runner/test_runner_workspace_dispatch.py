@@ -283,3 +283,117 @@ async def test_provision_workspace_fails_closed_before_provider_on_refusal(monke
 
     assert excinfo.value.code == "workspace_folder_not_allowlisted"
     assert not provider.created
+
+
+async def test_audit_helper_calls_background_append_with_given_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+
+    async def _append(factory: Any, **kwargs: Any) -> bool:
+        calls.append({"factory": factory, **kwargs})
+        return True
+
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", _append)
+    factory = object()
+    await runner_dispatch._emit_workspace_mount_audit(
+        factory,
+        _ORG,
+        event_type="runner_workspace_mounted",
+        resource_id=_ALLOWED_ID,
+        payload={"run_id": "run-1"},
+    )
+    assert len(calls) == 1
+    assert calls[0]["factory"] is factory
+    assert calls[0]["org_id"] == _ORG
+    assert calls[0]["event_type"] == "runner_workspace_mounted"
+    assert calls[0]["resource_id"] == _ALLOWED_ID
+    assert calls[0]["payload_json"] == {"run_id": "run-1"}
+
+
+async def test_audit_helper_falls_back_to_process_session_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[Any] = []
+
+    async def _append(factory: Any, **kwargs: Any) -> bool:
+        del kwargs
+        captured.append(factory)
+        return True
+
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", _append)
+    await runner_dispatch._emit_workspace_mount_audit(
+        None,
+        _ORG,
+        event_type="runner_workspace_mounted",
+        resource_id=None,
+        payload={},
+    )
+    assert len(captured) == 1
+    assert captured[0] is not None
+
+
+async def test_audit_helper_propagates_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    async def _cancelled(factory: Any, **kwargs: Any) -> bool:
+        del factory, kwargs
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", _cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await runner_dispatch._emit_workspace_mount_audit(
+            object(),
+            _ORG,
+            event_type="runner_workspace_mounted",
+            resource_id=None,
+            payload={},
+        )
+
+
+async def test_audit_helper_swallows_errors_with_warning(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    async def _boom(factory: Any, **kwargs: Any) -> bool:
+        del factory, kwargs
+        raise RuntimeError("audit store down")
+
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", _boom)
+    with caplog.at_level("WARNING", logger="farna.core.bundled_runner.runner_dispatch"):
+        await runner_dispatch._emit_workspace_mount_audit(
+            object(),
+            _ORG,
+            event_type="runner_workspace_mounted",
+            resource_id=None,
+            payload={},
+        )
+    assert "runner_dispatch.workspace_mount_audit_failed" in caplog.text
+
+
+async def test_non_dict_profile_config_is_treated_as_no_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    audit = _RecordingAudit()
+    monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", audit)
+    profile = _profile(["not", "a", "dict"])  # type: ignore[arg-type]
+    selected = await _resolve_workspace_folder_for_dispatch(profile, org_id=str(_ORG), session_factory=None, run_id="run-1", node_id="node-1")
+    assert selected is None
+    assert not audit.events
+
+
+async def test_raw_workspace_path_refusal_without_org_context_skips_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    audit = _RecordingAudit()
+    monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", audit)
+    with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
+        await _resolve_workspace_folder_for_dispatch(_profile({"workspace_path": "/etc"}), org_id=None, session_factory=None, run_id="run-1", node_id="node-1")
+    assert excinfo.value.code == "workspace_path_not_allowed"
+    assert not audit.events
+
+
+async def test_invalid_folder_id_without_org_context_skips_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    audit = _RecordingAudit()
+    monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", audit)
+    with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
+        await _resolve_workspace_folder_for_dispatch(_profile({"workspace_folder_id": "bad"}), org_id=None, session_factory=None, run_id="run-1", node_id="node-1")
+    assert excinfo.value.code == "workspace_folder_id_invalid"
+    assert not audit.events
+
+
+async def test_valid_folder_id_without_org_context_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    audit = _RecordingAudit()
+    monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", audit)
+    with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
+        await _resolve_workspace_folder_for_dispatch(_profile({"workspace_folder_id": str(_ALLOWED_ID)}), org_id=None, session_factory=None, run_id="run-1", node_id="node-1")
+    assert excinfo.value.code == "workspace_allowlist_unavailable"

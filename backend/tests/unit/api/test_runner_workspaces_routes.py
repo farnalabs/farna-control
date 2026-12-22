@@ -231,3 +231,48 @@ async def test_viewer_cannot_read_or_mutate(viewer_client: AsyncClient, tmp_path
     assert write_resp.status_code == 403
     delete_resp = await viewer_client.delete(f"/api/v1/runners/workspaces/{uuid.uuid4()}")
     assert delete_resp.status_code == 403
+
+
+async def test_list_route_maps_default_folder_validation_error_to_500(
+    admin_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.workspace_paths import WorkspacePathValidationError
+
+    async def _raise(*_args: object, **_kwargs: object) -> list[object]:
+        raise WorkspacePathValidationError("workspace_path_root_forbidden", "bad default")
+
+    monkeypatch.setattr(runners_routes, "list_runner_workspace_folders", _raise)
+    resp = await admin_client.get("/api/v1/runners/workspaces")
+    assert resp.status_code == 500
+    assert "Default workspace folder configuration is invalid" in resp.json()["detail"]
+
+
+async def test_list_route_maps_missing_org_to_404(admin_client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _raise(*_args: object, **_kwargs: object) -> list[object]:
+        raise LookupError("organisation not found")
+
+    monkeypatch.setattr(runners_routes, "list_runner_workspace_folders", _raise)
+    resp = await admin_client.get("/api/v1/runners/workspaces")
+    assert resp.status_code == 404
+
+
+async def test_add_route_maps_missing_org_to_404(admin_client: AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = tmp_path / "folder"
+    folder.mkdir()
+
+    async def _raise(*_args: object, **_kwargs: object) -> object:
+        raise LookupError("organisation not found")
+
+    monkeypatch.setattr(runners_routes, "add_runner_workspace_folder", _raise)
+    resp = await admin_client.post("/api/v1/runners/workspaces", json={"path": str(folder)})
+    assert resp.status_code == 404
+
+
+async def test_delete_route_maps_missing_org_to_404(admin_client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _raise(*_args: object, **_kwargs: object) -> object:
+        raise LookupError("organisation not found")
+
+    monkeypatch.setattr(runners_routes, "remove_runner_workspace_folder", _raise)
+    resp = await admin_client.delete(f"/api/v1/runners/workspaces/{uuid.uuid4()}")
+    assert resp.status_code == 404
