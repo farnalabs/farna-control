@@ -298,7 +298,7 @@ class _State:
     mcp_servers: dict[str, ResolvedMcpServer]
     secret_refs: dict[str, ResolvedSecretRef]
     permissions: dict[str, _PermissionState]
-    capabilities: dict[str, str]
+    capabilities: dict[str, _ValueState]
     harness: _ValueState | None
     model_class: _ValueState | None
     overrides: list[dict[str, Any]]
@@ -954,6 +954,8 @@ def _apply_permissions(state: _State, version: AgentVersionInput, *, is_child: b
             continue
         if existing is None:
             state.permissions[category] = _PermissionState(value=value, version_id=version.id, origin="version")
+            if is_child:
+                state.overrides.append({"field": "permission", "targetKey": category, "versionId": version.id, "previousVersionId": None, "value": value, "previousValue": None})
             continue
         if PERMISSION_RANK[value] > PERMISSION_RANK[existing.value]:
             state.permissions[category] = _PermissionState(value=value, version_id=version.id, origin="override")
@@ -961,11 +963,14 @@ def _apply_permissions(state: _State, version: AgentVersionInput, *, is_child: b
                 state.overrides.append({"field": "permission", "targetKey": category, "versionId": version.id, "previousVersionId": existing.version_id, "value": value, "previousValue": inherited_values[category]})
 
 
-def _apply_capabilities(state: _State, version: AgentVersionInput) -> None:
+def _apply_capabilities(state: _State, version: AgentVersionInput, *, is_child: bool) -> None:
     for capability in version.required_environment_capabilities:
         if not isinstance(capability, str) or not CAPABILITY_RE.fullmatch(capability):
             raise _error("agent_capability_invalid", "required capability must be a bounded capability token")
-        state.capabilities.setdefault(capability, version.id)
+        if capability not in state.capabilities:
+            state.capabilities[capability] = _ValueState(value=capability, version_id=version.id, origin="version")
+            if is_child:
+                state.overrides.append({"field": "capability", "targetKey": capability, "versionId": version.id, "previousVersionId": None, "value": capability, "previousValue": None})
 
 
 def _apply_harness(state: _State, version: AgentVersionInput) -> None:
@@ -1002,8 +1007,10 @@ def _reset_origins_for_child(state: _State) -> None:
     state.files = {key: replace(entry, origin="parent") for key, entry in state.files.items()}
     state.mcp_servers = {key: replace(entry, origin="parent") for key, entry in state.mcp_servers.items()}
     state.secret_refs = {key: replace(entry, origin="parent") for key, entry in state.secret_refs.items()}
-    for entry in state.permissions.values():
-        entry.origin = "parent"
+    for permission_entry in state.permissions.values():
+        permission_entry.origin = "parent"
+    for capability_entry in state.capabilities.values():
+        capability_entry.origin = "parent"
     if state.model_class is not None:
         state.model_class.origin = "parent"
     if state.harness is not None:
@@ -1051,12 +1058,16 @@ def _build_provenance(version: AgentVersionInput, chain: list[AgentVersionInput]
     snippets.sort(key=lambda item: (_utf16_key(str(item["field"])), _utf16_key(str(item["targetKey"]))))
     overrides = sorted(state.overrides, key=lambda item: (_utf16_key(str(item["field"])), _utf16_key(str(item["targetKey"])), str(item.get("previousVersionId", ""))))
     removed = sorted(state.removed, key=lambda item: (_utf16_key(str(item["field"])), _utf16_key(str(item["targetKey"])), str(item.get("previousVersionId", ""))))
+    permissions = [{"targetKey": category, "value": entry.value, "origin": entry.origin, "versionId": entry.version_id} for category, entry in sorted(state.permissions.items(), key=lambda pair: _utf16_key(pair[0]))]
+    capabilities = [{"targetKey": capability, "origin": entry.origin, "versionId": entry.version_id} for capability, entry in sorted(state.capabilities.items(), key=lambda pair: _utf16_key(pair[0]))]
     return {
         "version": {"agentId": version.agent_id, "versionId": version.id, "versionNo": version.version_no, "status": version.status},
         "parent": {"versionId": version.parent_version_id, "chain": [entry.id for entry in chain], "depth": len(chain)},
         "snippet": snippets,
         "override": overrides,
         "removed": removed,
+        "permission": permissions,
+        "capability": capabilities,
     }
 
 
@@ -1073,7 +1084,7 @@ def resolve_composition(version: AgentVersionInput, ancestors: Mapping[str, Agen
             _reset_origins_for_child(state)
         _apply_harness(state, item)
         _apply_model_class(state, item, is_child=is_child)
-        _apply_capabilities(state, item)
+        _apply_capabilities(state, item, is_child=is_child)
         _apply_permissions(state, item, is_child=is_child)
         _apply_snippets(state, item, snippets, norm_cache, is_child=is_child)
         _apply_files(state, item, is_child=is_child)

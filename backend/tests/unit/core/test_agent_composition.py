@@ -653,7 +653,7 @@ def test_resolve_and_preview_entrypoints_return_digests_and_provenance() -> None
     assert result.resolved_json["requiredEnvironmentCapabilities"] == ["harness:opencodev1", "model:builder"]
     preview = preview_agent_version(child, {PARENT_ID: parent}, snippets=snippets, identity=identity_value, resolved_model_id="gpt-4o-mini")
     assert preview.resolved_digest == result.resolved_digest
-    assert set(preview.provenance) == {"version", "parent", "snippet", "override", "removed"}
+    assert set(preview.provenance) == {"version", "parent", "snippet", "override", "removed", "permission", "capability"}
     assert preview.provenance["version"]["versionId"] == CHILD_ID
     assert preview.provenance["parent"]["chain"] == [PARENT_ID]
     assert preview.provenance["parent"]["depth"] == 1
@@ -735,3 +735,34 @@ def test_ancestor_operations_apply_without_entering_child_provenance() -> None:
     assert not resolved.provenance["removed"]
     assert resolved.provenance["parent"]["chain"] == [root_id, parent_id]
     assert resolved.provenance["parent"]["depth"] == 2
+
+
+def test_preview_provenance_identifies_child_added_permissions_and_capabilities() -> None:
+    parent = version(
+        permissions={"read": "allow", "edit": "allow"},
+        required_environment_capabilities=("harness:opencodev1",),
+    )
+    child = child_version(
+        permissions={"read": "ask", "write": "deny"},
+        required_environment_capabilities=("harness:opencodev1", "model:builder"),
+    )
+    preview = preview_agent_version(child, {PARENT_ID: parent}, snippets={}, identity=identity(), resolved_model_id="gpt-4o-mini")
+    assert preview.resolved_json["permissions"] == {"edit": "allow", "read": "ask", "write": "deny"}
+    assert preview.resolved_json["requiredEnvironmentCapabilities"] == ["harness:opencodev1", "model:builder"]
+    assert preview.provenance["permission"] == [
+        {"targetKey": "edit", "value": "allow", "origin": "parent", "versionId": PARENT_ID},
+        {"targetKey": "read", "value": "ask", "origin": "override", "versionId": CHILD_ID},
+        {"targetKey": "write", "value": "deny", "origin": "version", "versionId": CHILD_ID},
+    ]
+    assert preview.provenance["capability"] == [
+        {"targetKey": "harness:opencodev1", "origin": "parent", "versionId": PARENT_ID},
+        {"targetKey": "model:builder", "origin": "version", "versionId": CHILD_ID},
+    ]
+    overrides = preview.provenance["override"]
+    assert {"field": "permission", "targetKey": "write", "versionId": CHILD_ID, "previousVersionId": None, "value": "deny", "previousValue": None} in overrides
+    assert {"field": "capability", "targetKey": "model:builder", "versionId": CHILD_ID, "previousVersionId": None, "value": "model:builder", "previousValue": None} in overrides
+    assert {"field": "permission", "targetKey": "read", "versionId": CHILD_ID, "previousVersionId": PARENT_ID, "value": "ask", "previousValue": "allow"} in overrides
+    root = preview_agent_version(child_version(parent_version_id=None, permissions={"read": "allow"}, required_environment_capabilities=("harness:opencodev1",)), {}, snippets={}, identity=identity(), resolved_model_id="gpt-4o-mini")
+    assert root.provenance["permission"] == [{"targetKey": "read", "value": "allow", "origin": "version", "versionId": CHILD_ID}]
+    assert root.provenance["capability"] == [{"targetKey": "harness:opencodev1", "origin": "version", "versionId": CHILD_ID}]
+    assert {"field": "permission", "targetKey": "read", "versionId": CHILD_ID, "previousVersionId": None, "value": "allow", "previousValue": None} in root.provenance["override"]

@@ -18,11 +18,13 @@ from farna.core.agent_bundle import (
     canonical_json,
     canonical_json_bytes,
     canonical_json_file,
+    render_guidance_root,
     sha256_hex,
     validate_runner_bundle,
     verify_bundle_bytes,
 )
 from farna.core.agent_composition import (
+    GUIDANCE_ALWAYS_MAX_BYTES,
     AgentCompositionError,
     AgentIdentity,
     AgentVersionInput,
@@ -227,7 +229,7 @@ def test_golden_resolution_matches_bundle_fixture_and_keeps_secrets_internal_onl
     mcp_by_id = {entry["mcpServerId"]: entry for entry in result.resolved_json["mcpServers"]}
     assert mcp_by_id["mcp-github"]["envRefs"] == {"GITHUB_TOKEN": "GITHUB_TOKEN"}
     assert mcp_by_id["mcp-docs"]["headerRefs"] == {"Authorization": "DOCS_TOKEN"}
-    assert set(result.provenance) == {"version", "parent", "snippet", "override", "removed"}
+    assert set(result.provenance) == {"version", "parent", "snippet", "override", "removed", "permission", "capability"}
     verified = verify_bundle_bytes(fixture_bytes, expect_digest=GOLDEN_DIGEST, agent_version_id=AGENT_VERSION_ID)
     assert verified["personaId"] == "python-reviewer"
     assert verified["modelId"] == "gpt-4o-mini"
@@ -532,6 +534,67 @@ def test_verify_bundle_bytes_verifies_raw_digest_before_parse_and_rejects_malfor
     error = AgentBundleError("agent_bundle_invalid", "detail")
     assert error.code == "agent_bundle_invalid"
     assert str(error).startswith("agent_bundle_invalid:")
+
+
+def test_rendered_guidance_root_matches_bootstrapper_fixture_parity() -> None:
+    snippets = {
+        "sv-always": SnippetVersionInput(id="sv-always", snippet_id="sv-always-snippet", slug="always-guide", kind="guidance", version_no=1, body="Always body.\n", name="Always guide", config_json={"load": "always"}),
+        "sv-safety": SnippetVersionInput(id="sv-safety", snippet_id="sv-safety-snippet", slug="safety-spine", kind="guidance", version_no=1, body="Stay safe.\n", name="Safety spine", config_json={"load": "always", "safety": True}),
+        "sv-backend": SnippetVersionInput(id="sv-backend", snippet_id="sv-backend-snippet", slug="backend-rules", kind="guidance", version_no=1, body="Backend body.\n", name="Backend rules", config_json={"load": "scoped", "scope": ["src/**", "**/src/**"]}),
+        "sv-docs": SnippetVersionInput(id="sv-docs", snippet_id="sv-docs-snippet", slug="docs-format", kind="guidance", version_no=1, body="Docs body.\n", name="Docs format", config_json={"load": "scoped", "emit": "native", "scope": ["docs/**"], "directory": "docs"}),
+    }
+    version = golden_version(
+        snippets=(
+            SnippetOperation(mode="include", target_key="a", snippet_version_id="sv-always", ordinal=0),
+            SnippetOperation(mode="include", target_key="b", snippet_version_id="sv-backend", ordinal=1),
+            SnippetOperation(mode="include", target_key="c", snippet_version_id="sv-docs", ordinal=2),
+            SnippetOperation(mode="include", target_key="d", snippet_version_id="sv-safety", ordinal=3),
+        ),
+        files=(),
+        mcp_servers=(),
+        secret_refs=(),
+        permissions=None,
+        required_environment_capabilities=(),
+    )
+    composition = resolve_composition(version, {}, snippets=snippets)
+    identity = golden_identity(purpose="Reviews Python changes.")
+    expected = (FIXTURES / "guidance_root.golden.txt").read_text(encoding="utf-8")
+    assert render_guidance_root(composition, identity) == expected
+
+
+def test_guidance_root_ceiling_uses_rendered_bytes() -> None:
+    def composition_for(always_body: str) -> Any:
+        snippets = {
+            "sv-always": SnippetVersionInput(id="sv-always", snippet_id="snip-always", slug="always-guide", kind="guidance", version_no=1, body=always_body, name="Always guide", config_json={"load": "always"}),
+            "sv-scoped": SnippetVersionInput(id="sv-scoped", snippet_id="snip-scoped", slug="backend-rules", kind="guidance", version_no=1, body="Scoped body.\n", name="Backend rules", config_json={"load": "scoped", "scope": ["src/**"]}),
+        }
+        version = golden_version(
+            snippets=(
+                SnippetOperation(mode="include", target_key="always", snippet_version_id="sv-always", ordinal=0),
+                SnippetOperation(mode="include", target_key="scoped", snippet_version_id="sv-scoped", ordinal=1),
+            ),
+            files=(),
+            mcp_servers=(),
+            secret_refs=(),
+            permissions=None,
+            required_environment_capabilities=(),
+        )
+        return resolve_composition(version, {}, snippets=snippets)
+
+    identity = golden_identity()
+    too_large_composition = composition_for("x" * 20460)
+    assert unresolved_code(lambda: build_runner_bundle(too_large_composition, identity, "gpt-4o-mini")) == "agent_guidance_size_exceeded"
+    base_rendered = render_guidance_root(composition_for("x"), identity).encode("utf-8")
+    overhead = len(base_rendered) - 1
+    exact_body = "x" * (GUIDANCE_ALWAYS_MAX_BYTES - overhead)
+    exact_composition = composition_for(exact_body)
+    exact_rendered = render_guidance_root(exact_composition, identity).encode("utf-8")
+    assert len(exact_rendered) == GUIDANCE_ALWAYS_MAX_BYTES
+    assert "## Scoped guidance" in exact_rendered.decode("utf-8")
+    build_runner_bundle(exact_composition, identity, "gpt-4o-mini")
+    over_composition = composition_for(exact_body + "x")
+    assert len(render_guidance_root(over_composition, identity).encode("utf-8")) == GUIDANCE_ALWAYS_MAX_BYTES + 1
+    assert unresolved_code(lambda: build_runner_bundle(over_composition, identity, "gpt-4o-mini")) == "agent_guidance_size_exceeded"
 
 
 def test_bundle_size_and_resource_caps(monkeypatch: pytest.MonkeyPatch) -> None:
