@@ -23,10 +23,12 @@ Two boundaries are load-bearing:
   human-readable ``actor_display_name`` lives INSIDE a payload and is redacted.
 * **The run record is redacted through the same walk.** Its ``error_detail`` and
   nested ``run_classification.delivered_pr_urls`` are not event-payload keys and
-  are in no redaction class, so they are named explicitly as extra keys. The
-  per-field provenance table repeats those values; a provenance record whose
-  field is redacted keeps its class and qualifier but its value is replaced
-  with the same sentinel.
+   are in no redaction class, so they are named explicitly as extra keys. The
+   per-field provenance table repeats those values; a provenance record whose
+   field is redacted keeps its class and qualifier but its value is replaced
+   with the same sentinel. A redacted run record that carries a binding snapshot
+   also reseals the snapshot identity digest over the redacted snapshot bytes
+   (SNAP-05), so the published digest still matches the bytes in the record.
 
 The key vocabulary is reused from :mod:`farna.core.evidence_redaction` (the two
 existing classes and their field mapping) rather than re-listed here, so the two
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from farna.binding_snapshot_identity import seal_binding_snapshot_payload
 from farna.core.evidence_redaction import (
     REDACTED_SENTINEL,
     REDACTION_CLASS_FIELDS,
@@ -178,7 +181,21 @@ def redact_run_record(record: dict[str, Any], classes: frozenset[str]) -> tuple[
     redacted = apply_redaction_with_extra_keys(record, classes, PACK_STRUCTURAL_REDACTED_KEYS)
     fields = _collect_replaced_keys(record, resolved)
     fields |= _redact_field_provenance_values(redacted, resolved)
+    _reseal_binding_snapshot(redacted)
     return redacted, fields
+
+
+def _reseal_binding_snapshot(redacted: dict[str, Any]) -> None:
+    """Recompute the binding snapshot identity digest over the redacted record.
+
+    The digest covers the rendered snapshot slots; redaction runs after the
+    exporter masks and seals the snapshot, so a redacted pack must reseal the
+    digest over its final redacted content (the identity fields themselves are
+    not redacted).
+    """
+    snapshot = redacted.get("binding_snapshot")
+    if isinstance(snapshot, dict):
+        redacted["binding_snapshot"] = seal_binding_snapshot_payload(snapshot)
 
 
 def build_redaction_descriptor(rule_set: frozenset[str] | tuple[str, ...], redacted_fields: set[str], redacted_event_count: int) -> dict[str, Any]:

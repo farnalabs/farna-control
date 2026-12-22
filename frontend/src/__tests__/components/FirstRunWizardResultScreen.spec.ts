@@ -216,6 +216,16 @@ describe('FirstRunWizardResultScreen - terminal result', () => {
   it('renders the frozen binding snapshot values on the receipt', () => {
     const bindingSnapshot = {
       schema_version: '1',
+      snapshot_identity: {
+        run_id: 'run-1',
+        minted_at: '2026-12-21T10:00:00+00:00',
+        snapshot_digest: 'sha256:' + 'c'.repeat(64),
+      },
+      snapshot_identity_provenance: {
+        run_id: { provenance_class: 'observed' },
+        minted_at: { provenance_class: 'observed' },
+        snapshot_digest: { provenance_class: 'derived', method: 'binding_snapshot.canonical_digest' },
+      },
       slots: [
         {
           slot: 'model_endpoint',
@@ -230,7 +240,9 @@ describe('FirstRunWizardResultScreen - terminal result', () => {
           model_requested_identities: ['snapshot-model'],
           model_served_identities: [],
           model_identity_origins: ['node_model_class'],
-          model_identity_provenance: {},
+          model_identity_provenance: {
+            model_requested_classes: { provenance_class: 'derived', method: 'run_snapshot.graph_json.nodes.model_class' },
+          },
           binding_config: { model_backends: [{ model_backend_id: 'backend-1', model_id: 'snapshot-model' }] },
         },
       ],
@@ -247,6 +259,14 @@ describe('FirstRunWizardResultScreen - terminal result', () => {
     expect(receiptSnapshot.text()).toContain('Frozen binding snapshot')
     expect(receiptSnapshot.text()).toContain('model_endpoint/custom v1')
     expect(receiptSnapshot.text()).toContain('snapshot-model')
+    const identity = receiptSnapshot.find('[data-testid="run-binding-snapshot-identity"]')
+    expect(identity.exists()).toBe(true)
+    expect(identity.text()).toContain('sha256:' + 'c'.repeat(64))
+    expect(identity.text()).toContain('2026-12-21T10:00:00+00:00')
+    const provenance = receiptSnapshot.find('[data-testid="run-binding-snapshot-provenance"]')
+    expect(provenance.exists()).toBe(true)
+    expect(provenance.text()).toContain('snapshot_identity.snapshot_digest')
+    expect(provenance.text()).toContain('model_endpoint.model_requested_classes')
   })
 
   it('omits the binding snapshot section when the run record carries none', () => {
