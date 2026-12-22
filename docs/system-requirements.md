@@ -443,6 +443,10 @@ untrusted agent code.
   macOS 15+ (Seatbelt only). The native bundles ship the pinned MXC executor at
   `<install_root>/mxc/<platform binary>`; an operator may override it with
   `FARNA_CONTROL_MXC_EXECUTOR` or a `PATH` install (see `deploy/mxc/README.md`).
+  A pre-MXC bundle without `mxc/` (for example `bundle-v0.4.10`) still installs;
+  on a fresh install it leaves no bundled executor at `<install_root>/mxc/`
+  until a bundle that ships one is installed, and an upgrade with such a bundle
+  leaves any already-installed executor tree untouched.
 - **Enforces:** filesystem grants limited to the workspace, a temp directory and
   explicit read-only tool paths; capability-based network denial by default
   (egress is allowed only when the profile explicitly opts in with
