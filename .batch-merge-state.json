@@ -10,16 +10,16 @@
   "conflict_retries": {
     "1797970225-5cf769a9::4547": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1797970225-5cf769a9",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "}},\"cost\":0.000373497}}\n{\"type\":\"step_start\",\"timestamp\":1797972200097,\"sessionID\":\"ses_d6082485fffed7tRN6uTh30Rb2\",\"part\":{\"id\":\"prt_29f7e8a9b001EQ2FWYjLyLhzQw\",\"messageID\":\"msg_29f7e83a1001oDbaLrnEp1yB2I\",\"sessionID\":\"ses_d6082485fffed7tRN6uTh30Rb2\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797972200655,\"sessionID\":\"ses_d6082485fffed7tRN6uTh30Rb2\",\"part\":{\"id\":\"prt_29f7e8c37001UlgbO75RA9N2d6\",\"messageID\":\"msg_29f7e83a1001oDbaLrnEp1yB2I\",\"sessionID\":\"ses_d6082485fffed7tRN6uTh30Rb2\",\"type\":\"text\",\"text\":\"Resolved `.github/pipeline-heartbeat.json`: kept the incoming `real-roll-rehearsal.yml` entry and retained the batch branch's removal of legacy merge-queue entries. JSON parses cleanly, no conflict markers remain, and `git diff --check` passes.\",\"time\":{\"start\":1797972200504,\"end\":1797972200608}}}\n{\"type\":\"step_finish\",\"timestamp\":1797972200655,\"sessionID\":\"ses_d6082485fffed7tRN6uTh30Rb2\",\"part\":{\"id\":\"prt_29f7e8ca4001T1XgGlnOBx4Rri\",\"reason\":\"stop\",\"messageID\":\"msg_29f7e83a1001oDbaLrnEp1yB2I\",\"sessionID\":\"ses_d6082485fffed7tRN6uTh30Rb2\",\"type\":\"step-finish\",\"tokens\":{\"total\":36388,\"input\":783,\"output\":60,\"reasoning\":45,\"cache\":{\"write\":0,\"read\":35500}},\"cost\":0.00028695}}\n"
+        "agent_stdout": "\n{\"type\":\"step_start\",\"timestamp\":1797972466474,\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"part\":{\"id\":\"prt_29f829b18001sIBB5XID0KtRqy\",\"messageID\":\"msg_29f829275001A351Ix3Knoov3l\",\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797972469775,\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"part\":{\"id\":\"prt_29f82a7d4001y0ki9IA5CFwlmt\",\"messageID\":\"msg_29f829275001A351Ix3Knoov3l\",\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"type\":\"text\",\"text\":\"Cannot resolve safely: the only conflicted path, `.github/pipeline-heartbeat.json`, is explicitly forbidden to edit, and the previous attempt failed for modifying it. I left the working tree and conflict markers untouched for the orchestrator to abort this PR merge.\",\"time\":{\"start\":1797972469716,\"end\":1797972469721}}}\n{\"type\":\"step_finish\",\"timestamp\":1797972469775,\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"part\":{\"id\":\"prt_29f82a7dd001120YAUCvX4sKts\",\"reason\":\"stop\",\"messageID\":\"msg_29f829275001A351Ix3Knoov3l\",\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"type\":\"step-finish\",\"tokens\":{\"total\":25308,\"input\":815,\"output\":54,\"reasoning\":399,\"cache\":{\"write\":0,\"read\":24040}},\"cost\":0.00046617}}\n"
       },
       "forbidden_paths": [
         ".github/pipeline-heartbeat.json"
       ],
-      "last_failure_at": "2026-12-22T20:43:20Z",
+      "last_failure_at": "2026-12-22T20:47:49Z",
       "last_reason": "conflict_forbidden_paths",
       "pr_number": 4547,
       "timed_out": false,
@@ -173,6 +173,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T20:44:22Z",
+  "updated_at": "2026-12-22T20:47:49Z",
   "version": 1
 }
