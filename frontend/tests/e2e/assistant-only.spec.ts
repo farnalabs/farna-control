@@ -45,6 +45,16 @@ test.describe('Assistant-only mode at /assistant', { tag: '@smoke' }, () => {
       })
     })
 
+    // The /assistant page gates on the capability endpoint before it fetches
+    // sessions; chat_only permits the single-conversation page.
+    await page.route('**/api/v1/me/assistant/capabilities', (route) => {
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ tier: 'chat_only', enabled: true, capabilities: ['chat'], ui_read: false, edits: false }),
+      })
+    })
+
     // The mock login token is not a JWT — swap in one with org_role 'admin'
     // so the admin-role router/route gates accept the /admin/assistant page.
     await page.evaluate((token) => {
@@ -90,10 +100,12 @@ test.describe('Assistant-only mode at /assistant', { tag: '@smoke' }, () => {
     await expect(page).toHaveURL(/\/admin\/assistant$/)
     await expect(page.locator('h1')).toContainText('Assistant Configuration')
 
-    // Direct navigation to /assistant renders the view behind the auth guard
-    // (dev mode is on, so the unreleased guard passes).
+    // Direct navigation to /assistant renders the simplified single-conversation
+    // page behind the auth guard (dev mode is on, so the unreleased guard passes).
     await page.goto('/assistant')
     await expect(page.locator('[data-testid="assistant-only-view"]')).toBeVisible()
-    await expect(page.locator('[data-testid="assistant-only-banner"]')).toBeVisible()
+    await expect(page.locator('[data-testid="assistant-only-unavailable"]')).toHaveCount(0)
+    await expect(page.locator('[data-testid="assistant-only-new-conversation"]')).toBeVisible()
+    await expect(page.locator('[data-testid="assistant-only-banner"]')).toHaveCount(0)
   })
 })
