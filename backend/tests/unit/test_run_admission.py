@@ -185,7 +185,7 @@ class TestReconcilePipelineSlots:
         assert result["per_pipeline"] == {str(PIPELINE_ID): 1}
         release_stmts = [s for s in statements if "status = 'running'" in s and ":stale_seconds" in s]
         assert len(release_stmts) == 1
-        assert "error_code = 'heartbeat_stale'" in release_stmts[0]
+        assert "error_code = 'harness.heartbeat_stale'" in release_stmts[0]
         assert "COALESCE(heartbeat_at, started_at, created_at)" in release_stmts[0]
         assert ":stale_seconds" in release_stmts[0]
         assert "set_config('app.organisation_id'" in " ".join(statements)

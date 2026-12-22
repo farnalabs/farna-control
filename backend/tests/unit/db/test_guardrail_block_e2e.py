@@ -183,7 +183,7 @@ async def test_block_e2e_node_effect_prevented(session: AsyncSession):
 
     # 1. Terminal, never dispatched.
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert run.started_at is None  # never dispatched — no execution start
 
     # 2. Node effect prevented: no output, no telemetry, no claim, no attempt.
@@ -296,7 +296,7 @@ async def test_block_e2e_publishes_terminal_verdict_through_real_dispatch(
     )
     await session.commit()
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
 
     connector = MagicMock()
     connector.write = AsyncMock(return_value={"state": "failure"})

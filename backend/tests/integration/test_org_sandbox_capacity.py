@@ -712,7 +712,7 @@ async def test_sweep_never_dispatched_skips_reason_marked_runs(
 
     status, code = await _run_state(db_engine, org_id, plain)
     assert status == "failed"
-    assert code == "never_dispatched"
+    assert code == "harness.dispatch_failed"
 
 
 # ---------------------------------------------------------------------------
@@ -1263,7 +1263,7 @@ async def test_claim_cap_terminalizes_stale_capped_run_under_rls(
 
     status, code = await _run_state(db_engine, org_id, run)
     assert status == "failed"
-    assert code == "claim_cap_exhausted"
+    assert code == "capacity.claim"
 
 
 async def test_claim_cap_spares_live_capped_run_with_fresh_heartbeat(
@@ -1343,7 +1343,7 @@ async def test_claim_cap_terminalizes_stale_capped_pending_run_under_rls(
 
     status, code = await _run_state(db_engine, org_id, run)
     assert status == "failed"
-    assert code == "claim_cap_exhausted"
+    assert code == "capacity.claim"
 
 
 async def test_claim_cap_spares_stale_pending_run_below_the_cap(
@@ -1418,7 +1418,7 @@ async def test_mid_graph_wedge_terminalizes_age_bound_run_under_rls(
 
     status, code = await _run_state(db_engine, org_id, run)
     assert status == "failed"
-    assert code == "no_progress"
+    assert code == "run.no_progress"
     assert code != "executor_superseded"
 
 
@@ -1470,7 +1470,7 @@ async def test_zero_progress_aged_run_routes_to_nodeless_not_mid_graph(
 
     status, code = await _run_state(db_engine, org_id, run)
     assert status == "failed"
-    assert code == "executor_stalled"
+    assert code == "agent.stall"
 
 
 async def test_node_started_aged_run_routes_to_age_gate_not_nodeless(
@@ -1528,7 +1528,7 @@ async def test_node_started_aged_run_routes_to_age_gate_not_nodeless(
 
     status, code = await _run_state(db_engine, org_id, run)
     assert status == "failed"
-    assert code == "no_progress"
+    assert code == "run.no_progress"
 
 
 async def test_slot_sweep_never_resets_node_started_stale_run(
@@ -1585,7 +1585,7 @@ async def test_slot_sweep_never_resets_node_started_stale_run(
     # NEVER reset to pending, so the started node is never re-executed.
     status, code = await _run_state(db_engine, org_id, node_started)
     assert status == "failed"
-    assert code == "heartbeat_stale"
+    assert code == "harness.heartbeat_stale"
     # Control (NULL phase, claim_count within the retry budget): reset to
     # pending for re-dispatch, exactly as before the exclusion.
     status, _code = await _run_state(db_engine, org_id, control)
@@ -1625,7 +1625,7 @@ async def test_slot_sweep_terminal_fails_over_budget_node_started_run(
     # Terminal-failed with the sweep's code — the slot is released promptly.
     status, code = await _run_state(db_engine, org_id, node_started)
     assert status == "failed"
-    assert code == "heartbeat_stale"
+    assert code == "harness.heartbeat_stale"
 
 
 async def test_mid_graph_wedge_spares_recently_started_run(
@@ -1734,7 +1734,7 @@ async def test_far1803_repro_dead_executor_node_started_row_now_collected(
     assert count == 1
     status, code = await _run_state(db_engine, org_id, run)
     assert status == "failed"
-    assert code == "no_progress"
+    assert code == "run.no_progress"
 
 
 async def test_far1803_class_is_never_mislabelled_as_never_dispatched(
@@ -1811,7 +1811,7 @@ async def test_far1803_age_gate_collects_dead_executor_node_started_row(
     assert count == 1
     status, code = await _run_state(db_engine, org_id, run)
     assert status == "failed"
-    assert code == "no_progress"
+    assert code == "run.no_progress"
 
     # The scan now admits a STILL-STUCK row of the class (re-seeded: the one
     # above is terminal now), so the reconciler can count it instead of
@@ -1932,7 +1932,7 @@ async def test_expired_unclaimed_gate_terminalizes_awaiting_human_run(
 
     status, code = await _run_state(db_engine, org_id, run)
     assert status == "cancelled"
-    assert code == "hitl_review_expired"
+    assert code == "hitl.review_expired"
 
     # FAR-1233: the watchdog records WHY/WHO with the status flip.
     reason, actor = await _run_cancel_reason(db_engine, org_id, run)
@@ -2158,7 +2158,7 @@ async def test_zero_claim_awaiting_human_older_than_grace_terminalizes(
 
     status, code = await _run_state(db_engine, org_id, run)
     assert status == "cancelled"
-    assert code == "hitl_review_missing"
+    assert code == "hitl.review_missing"
 
     # FAR-1233: the watchdog records WHY/WHO with the status flip.
     reason, actor = await _run_cancel_reason(db_engine, org_id, run)

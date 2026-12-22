@@ -97,6 +97,18 @@ ERROR_CODE_CAPACITY_TIMEOUT = "capacity_timeout"
 # failures. The stale-run sweep exempts runs carrying these markers.
 CAPACITY_MARKERS = frozenset({ERROR_CODE_ORG_CAPACITY_LIMITED, ERROR_CODE_PIPELINE_CAPACITY})
 
+
+def _canonicalize_error_for_write(code: str, detail: str | None) -> tuple[str | None, str | None]:
+    """Lazy bridge to the shared write-time taxonomy canonicaliser.
+
+    Imported inside the call (not at module load) because ``farna.core.pipeline_engine``
+    imports the audit logger, which imports this CRUD module.
+    """
+    from farna.core.pipeline_engine.error_codes import canonicalize_error_for_write
+
+    return canonicalize_error_for_write(code, detail)
+
+
 # FAR-967 F1: marker embedded in the error_detail of a run blocked by a
 # snapshot policy-gate pin fingerprint mismatch. The override seam
 # (``recovery.guardrail_override``) matches this literal to refuse remediating
@@ -2067,7 +2079,7 @@ def _stamp_guardrail_blocked_run(run: Run, guardrail_block_message: str) -> None
     never retried, and has no HITL gate to resume.
     """
     run.status = "check_failed"
-    run.error_code = "check_blocked"
+    run.error_code = "check.blocked"
     run.error_detail = guardrail_block_message
     run.completed_at = datetime.now(UTC)
 
@@ -4372,6 +4384,13 @@ async def update_run_status(
     _reject_unknown_options(options, _RUN_STATUS_UPDATE_OPTION_DEFAULTS, "update_run_status")
     resolved_options: dict[str, Any] = {name: options.get(name, default) for name, default in _RUN_STATUS_UPDATE_OPTION_DEFAULTS.items()}
     update = _RunStatusUpdate(**resolved_options)
+    # FAR-3057 write boundary: every failure code is stored as its canonical
+    # dotted code (a raw exception class name resolves through the shared
+    # fallback and is retained in error_detail). The capacity markers are
+    # scheduling state consumed verbatim by the reconciliation predicates, so
+    # they are stored as-is.
+    if update.error_code is not None and update.error_code not in CAPACITY_MARKERS:
+        update.error_code, update.error_detail = _canonicalize_error_for_write(update.error_code, update.error_detail)
     if status not in RUN_STATUS_WHITELIST:
         raise ValueError(f"invalid run status: {status!r}")
     if update.refund_claim_count and update.claim_token is None:
@@ -4690,6 +4709,9 @@ async def transition_run(
     ``None`` never clears a prior marker — callers use the ``clear_error_code``
     path of :func:`update_run_status` for that).
 
+    A provided failure code is canonicalised through the shared write-time
+    mapping before the UPDATE (capacity markers pass through).
+
     Returns ``True`` when exactly one row was transitioned (``RETURNING id``
     yielded a row), ``False`` when the guards rejected the write (superseded /
     wrong source state / cancellation requested / row missing).
@@ -4711,6 +4733,8 @@ async def transition_run(
     """
     if target_status not in RUN_STATUS_WHITELIST:
         raise ValueError(f"invalid run status: {target_status!r}")
+    if error_code is not None and error_code not in CAPACITY_MARKERS:
+        error_code, error_detail = _canonicalize_error_for_write(error_code, error_detail)
     if allowed_from is None:
         allowed_from = allowed_from_for_target(target_status)
     result = await session.execute(
@@ -5753,6 +5777,8 @@ async def cancel_run(
     error_code: str = "cancelled",
 ) -> uuid.UUID | None:
     """Atomically cancel a run that is still in pending/running status."""
+    if error_code not in CAPACITY_MARKERS:
+        error_code = _canonicalize_error_for_write(error_code, None)[0] or error_code
     result = await session.execute(
         text("""
             UPDATE runs

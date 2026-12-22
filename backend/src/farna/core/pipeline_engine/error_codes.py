@@ -1142,6 +1142,10 @@ LEGACY_ALIASES: dict[str, str] = {
     "BackendUnreachableError": _CODE_SANDBOX_NETWORK,
     "ProviderNotConfiguredError": "config.error",
     "UnknownProviderTypeError": "config.error",
+    # A provider that cannot enforce a requested control refuses dispatch
+    # the same way the Local tier refusal does — both are terminal
+    # ``sandbox.tier_refused`` stores (node_provider_seams names that code for
+    # the capability refusal).
     "ProviderCapabilityUnsupportedError": _CODE_SANDBOX_TIER_REFUSED,
     "ScriptModeError": "script.failed",
     # FAR-296 Phase 4a: E2B concurrent-sandbox rate limits (429 / resource
@@ -1243,12 +1247,12 @@ LEGACY_ALIASES: dict[str, str] = {
     "ProviderUnavailableError": "provider.unavailable",
     "AuthenticationError": "provider.authentication",
     "APIConnectionError": "provider.connection",
-    # Check block. ``check_blocked`` is the raw spelling the current code
-    # writes to ``runs.error_code``; ``eval_blocked`` / ``eval_suite_blocked``
-    # are the R1 legacy stored spellings (migration 0386 is expand-only and
-    # never rewrites ``error_code``). Every spelling must canonicalize to
-    # ``check.blocked`` so new and historical blocked runs share the analytics
-    # slice and never fall back to ``harness.unknown``.
+    # Check block. ``check.blocked`` is the canonical dotted code written by
+    # the current code; ``check_blocked`` / ``eval_blocked`` /
+    # ``eval_suite_blocked`` are legacy stored spellings (migration 0386 is
+    # expand-only and never rewrites ``error_code``). Every spelling must
+    # canonicalize to ``check.blocked`` so new and historical blocked runs
+    # share the analytics slice and never fall back to ``harness.unknown``.
     "check_blocked": _CODE_CHECK_BLOCKED,
     "eval_blocked": _CODE_CHECK_BLOCKED,
     "eval_suite_blocked": _CODE_CHECK_BLOCKED,
@@ -1425,23 +1429,38 @@ def _looks_like_exception_class(code: str) -> bool:
     return any(ch.isupper() for ch in code) and any(ch.islower() for ch in code)
 
 
+def _registered_code(value: str) -> str | None:
+    """Resolve *value* through the alias table/registry, else ``None``."""
+    stripped = value.strip()
+    resolved = LEGACY_ALIASES.get(stripped)
+    if resolved is not None:
+        return resolved
+    if stripped in ERROR_CODE_REGISTRY:
+        return stripped
+    return None
+
+
 def exception_error_code(exc: BaseException) -> str:
     """Canonical dotted code for an exception caught at a write boundary.
 
-    Resolution order: an explicit registered ``error_code`` attribute, then
-    the exception's MRO (so an unmapped subclass inherits its mapped base's
-    code), then the executor fallback ``harness.executor_failed``. A raw
-    exception class name is NEVER returned as the code.
+    Resolution order: an instance-level ``error_code``, then the exception's
+    MRO from the concrete class up — at each class its OWN ``error_code``
+    attribute before its class-name alias/registry key (so an inherited base
+    default can never mask a subclass that names its own alias), then the
+    executor fallback ``harness.executor_failed``. A raw exception class name
+    is NEVER returned as the code.
     """
-    attr = getattr(exc, "error_code", None)
-    if isinstance(attr, str):
-        stripped = attr.strip()
-        resolved = LEGACY_ALIASES.get(stripped)
-        if resolved is not None:
-            return resolved
-        if stripped in ERROR_CODE_REGISTRY:
-            return stripped
+    instance_attr = getattr(exc, "__dict__", {}).get("error_code")
+    if isinstance(instance_attr, str):
+        code = _registered_code(instance_attr)
+        if code is not None:
+            return code
     for cls in type(exc).__mro__:
+        own_attr = cls.__dict__.get("error_code")
+        if isinstance(own_attr, str):
+            code = _registered_code(own_attr)
+            if code is not None:
+                return code
         name = cls.__name__
         resolved = LEGACY_ALIASES.get(name)
         if resolved is not None:

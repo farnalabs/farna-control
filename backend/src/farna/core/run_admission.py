@@ -426,7 +426,7 @@ _RECONCILE_RUNS_SQL = text(
     "  WHEN claim_count <= :retry_budget THEN 'pending' "
     "  ELSE 'failed' "
     "END, "
-    "error_code = 'heartbeat_stale', "
+    "error_code = 'harness.heartbeat_stale', "
     "error_detail = :detail, "
     "completed_at = CASE "
     "  WHEN claim_count <= :retry_budget THEN NULL "
@@ -552,7 +552,7 @@ _DEAD_HEARTBEAT_REAP_DETAIL = "Slot reconciliation: node started (dispatch_phase
 _REAP_DEAD_HEARTBEAT_NODE_STARTED_SQL = text(
     "UPDATE runs SET "
     "status = 'failed', "
-    "error_code = 'heartbeat_stale', "
+    "error_code = 'harness.heartbeat_stale', "
     "error_detail = :detail, "
     "completed_at = :completed_at, "
     "dispatched_at = NULL, "

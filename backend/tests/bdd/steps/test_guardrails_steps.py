@@ -407,7 +407,7 @@ def bdd_create_run(payload_json: str, ctx: dict[str, Any]) -> None:
 def bdd_terminal_blocked(ctx: dict[str, Any]) -> None:
     run: Run = ctx["run"]
     assert run.status == "check_failed", f"expected check_failed, got {run.status}"
-    assert run.error_code == "check_blocked", f"expected check_blocked, got {run.error_code}"
+    assert run.error_code == "check.blocked", f"expected check_blocked, got {run.error_code}"
 
 
 @then("no node executed (no output, no telemetry, no claim)")

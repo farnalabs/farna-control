@@ -370,21 +370,24 @@ def matches_benign_signature(
     """True when the run's (error_code, error_detail) matches a configured signature.
 
     Canonicalized code match (every known spelling of the same canonical code
-    matches) + case-insensitive substring detail match; an empty
-    ``error_detail_contains`` matches any detail. An empty/absent error code
-    never matches (there is nothing to key on), and no signatures = no match.
+    matches, with an unaliased raw exception class name resolving through the
+    shared write-time fallback) + case-insensitive substring detail match; an
+    empty ``error_detail_contains`` matches any detail. An empty/absent error
+    code never matches (there is nothing to key on), and no signatures = no
+    match.
     """
     if not signatures:
         return False
-    from farna.core.pipeline_engine.error_codes import resolve_known_error_code
+    from farna.core.pipeline_engine.error_codes import canonicalize_error_code_for_write
 
-    code = resolve_known_error_code((error_code or "").strip()) or ""
+    code = canonicalize_error_code_for_write((error_code or "").strip()) or ""
     if not code:
         return False
     detail = error_detail or ""
     detail_folded = detail.casefold()
     for sig in signatures:
-        sig_code = resolve_known_error_code(str(sig.get(BENIGN_SIGNATURE_ERROR_CODE_KEY) or "").strip())
+        raw_sig_code = str(sig.get(BENIGN_SIGNATURE_ERROR_CODE_KEY) or "").strip()
+        sig_code = canonicalize_error_code_for_write(raw_sig_code) or ""
         if sig_code != code:
             continue
         needle = sig.get(BENIGN_SIGNATURE_ERROR_DETAIL_KEY) or ""
