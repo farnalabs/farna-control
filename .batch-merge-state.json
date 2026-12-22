@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "117dddf4c30dcd755159a8106a9cf77e1830ad06",
-  "batch_head_sha": "bef5a8d9ba96453cca62651cca68847e6ea8aa5d",
+  "batch_head_sha": "f7c47987ce060fa2cb21dfb0087b62b6af59daf9",
   "batch_id": "1797970225-5cf769a9",
   "branch": "batch/1797970225-5cf769a9",
   "checkpointed_at": "2026-12-22T20:10:39Z",
@@ -97,13 +97,7 @@
       ],
       "number": 4554,
       "title": "docs(FAR-3241): correct SCIM product map, manifest and entitlement description"
-    }
-  ],
-  "options": {
-    "batch_size": 6,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3364-repo-probe",
       "head_sha": "5397a588751cafe297e1b13785f12133fb606952",
@@ -119,7 +113,13 @@
       ],
       "number": 4581,
       "title": "feat(FAR-3364): add repository probe with loud decline"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 6,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3512-node-runner-binding",
       "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
@@ -155,6 +155,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T21:04:20Z",
+  "updated_at": "2026-12-22T21:09:15Z",
   "version": 1
 }
