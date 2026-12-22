@@ -7,25 +7,6 @@
   "checkpointed_at": "2026-12-22T20:10:39Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1797970225-5cf769a9::4532": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1797970225-5cf769a9",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": ":\\n\\n- `.github/pipeline-heartbeat.json`: kept both heartbeat entries.\\n- `backend/src/farna/core/runtime_provider/__init__.py`: kept HEAD's provider registration helpers and PR's nullable `build_hub` default.\\n- `backend/src/farna/core/runtime_provider/local.py`: kept PR's single `resolve_max_local_concurrency()` resolver and applied HEAD's per-worker `effective_local_concurrency` split inside it.\\n- `backend/tests/architecture/test_workflow_structure.py`: kept HEAD's newer file, which already includes the PR's one-line assertion change.\\n- `docs/configuration-reference.md`: merged both concurrency descriptions.\\n\\nQuick gates passed: no conflict markers, `git diff --check`, `py_compile`, and JSON parse. Ruff was unavailable. No git state changed.\",\"time\":{\"start\":1797971544010,\"end\":1797971544760}}}\n{\"type\":\"step_finish\",\"timestamp\":1797971544816,\"sessionID\":\"ses_d608cdbd5ffeZlE5MBPlYfrho0\",\"part\":{\"id\":\"prt_29f748abb001XwYyQhX53lN8kp\",\"reason\":\"stop\",\"messageID\":\"msg_29f747720001EUTNu6mefhKTkF\",\"sessionID\":\"ses_d608cdbd5ffeZlE5MBPlYfrho0\",\"type\":\"step-finish\",\"tokens\":{\"total\":73676,\"input\":1634,\"output\":179,\"reasoning\":311,\"cache\":{\"write\":0,\"read\":71552}},\"cost\":0.000753756}}\n"
-      },
-      "forbidden_paths": [
-        ".github/pipeline-heartbeat.json"
-      ],
-      "last_failure_at": "2026-12-22T20:32:24Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4532,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "6b815228-7b60-460e-9211-1b546c1ca981",
   "created_at": "2026-12-22T20:10:26Z",
   "dispatched_at": null,
@@ -71,6 +52,21 @@
       "number": 4636,
       "reason": "not approved",
       "title": "fix(FAR-3498): hide internal run-scoped API keys from key listings"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "\"messageID\":\"msg_29f79b248001z8ZKhxQhIx5hKg\",\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797971886881,\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"part\":{\"id\":\"prt_29f79c1e7001cCWjhVD0qiSMWQ\",\"messageID\":\"msg_29f79b248001z8ZKhxQhIx5hKg\",\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"type\":\"text\",\"text\":\"Resolved conflicts in:\\n- `backend/src/farna/core/runtime_provider/__init__.py`\\n- `backend/src/farna/core/runtime_provider/local.py`\\n- `backend/tests/architecture/test_workflow_structure.py`\\n- `docs/configuration-reference.md`\\n\\nLeft `.github/pipeline-heartbeat.json` untouched per forbidden-path rule.\\n\\nQuick gates passed: `py_compile`, `git diff --check`, `ruff check`, `ruff format --check`.\",\"time\":{\"start\":1797971886567,\"end\":1797971886809}}}\n{\"type\":\"step_finish\",\"timestamp\":1797971886881,\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"part\":{\"id\":\"prt_29f79c2df001co7MDmMmJTyGkk\",\"reason\":\"stop\",\"messageID\":\"msg_29f79b248001z8ZKhxQhIx5hKg\",\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"type\":\"step-finish\",\"tokens\":{\"total\":107428,\"input\":4855,\"output\":101,\"reasoning\":113,\"cache\":{\"write\":0,\"read\":102359}},\"cost\":0.001163727}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        ".github/pipeline-heartbeat.json"
+      ],
+      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
+      "number": 4532,
+      "reason": "merge conflict unresolved",
+      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
     }
   ],
   "included": [],
@@ -79,21 +75,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "deliver/far-3494-native-multi-runner-fixes3",
-      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
-      "labels": [
-        "agent-generated",
-        "cant-autofix",
-        "changelog: fix",
-        "risk: high",
-        "area: backend",
-        "area: ci",
-        "area: docs"
-      ],
-      "number": 4532,
-      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
-    },
     {
       "head_ref": "real-roll-3339",
       "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
@@ -173,6 +154,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T20:33:20Z",
+  "updated_at": "2026-12-22T20:38:07Z",
   "version": 1
 }
