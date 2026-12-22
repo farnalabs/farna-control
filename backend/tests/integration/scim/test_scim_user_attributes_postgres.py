@@ -219,11 +219,9 @@ async def test_patch_advances_last_modified_and_matches_follow_up_get(
         updated = datetime.fromisoformat(patched.json()["meta"]["lastModified"])
         assert updated > previous
         fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
-        if live_after:
-            assert fetched.status_code == 200, fetched.text
-            assert datetime.fromisoformat(fetched.json()["meta"]["lastModified"]) == updated
-        else:
-            assert fetched.status_code == 404, fetched.text
+        assert fetched.status_code == 200, fetched.text
+        assert fetched.json()["active"] is live_after
+        assert datetime.fromisoformat(fetched.json()["meta"]["lastModified"]) == updated
         previous = updated
 
 

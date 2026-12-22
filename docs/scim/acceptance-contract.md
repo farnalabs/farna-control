@@ -235,17 +235,20 @@ reversible semantics. An operator ban is never silently lifted by a re-push.
    `GET /scim/v2/Users/{id}` returns `404` with a SCIM error envelope. The
    deleted user is absent from a `GET /Users?filter=userName eq "<email>"`
    listing.
-2. `PATCH active=false` returns `200`; `GET` shows `active` `false`; the user
-   is excluded from active-user reads or is returned with `active` `false`
-   consistently (the same rule on every read path).
+2. `PATCH active=false` returns `200`; a following `GET` returns `200` and
+   shows `active` `false`; the user remains present in `GET /Users` and matches
+   an `active eq false` filter, while `active eq true` excludes it (returned
+   with `active` `false` consistently on every read path; only the DELETE in
+   step 1 makes the resource absent — GET `404` and excluded from the list).
 3. `PATCH active=true` returns the account to `active` `true`, and a login by
    the re-activated user follows the normal SSO path.
 4. After a delete, `POST /Users` with the **same `externalId` and `userName`**
    succeeds (no permanent `409`), and the identity is usable again.
 5. If an operator has banned the account (operator-level ban, not a SCIM
    deactivation), the re-push in step 4 does **not** lift the ban. The response
-   may be `201` or `200`, but a following `GET` and an SSO login attempt both
-   show the account remains blocked.
+   may be `201` or `200`, but a following `GET` shows `active` `false` (the
+   effective active is the global account flag AND a live membership) and an
+   SSO login attempt is refused, so the account remains blocked.
 
 Step 5 is the anti-regression for the re-create path: re-creating a user must
 not be a covert un-ban.

@@ -401,9 +401,12 @@ def _when_get_user(user_id: str, scim_client: Any, request: Any, ctx: dict[str, 
     resolved = _resolve_id(user_id)
     mock_user = getattr(request.node, "scim_users", {}).get(user_id, _MOCK_USER)
 
+    async def _active(*_args: object, **_kwargs: object) -> bool:
+        return bool(getattr(mock_user, "active", True))
+
     with (
         patch("farna.api.routes.scim.scim_get_user", return_value=mock_user),
-        patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+        patch("farna.api.routes.scim.scim_user_active", new=_active),
         patch("farna.api.routes.scim.scim_user_groups_map", new_callable=AsyncMock, return_value={}),
         patch("farna.api.routes.scim.scim_user_manager_display_map", new_callable=AsyncMock, return_value={}),
         patch("farna.api.routes.scim.set_rls_org"),
@@ -510,6 +513,9 @@ def _when_patch_user_deactivate(user_id: str, scim_client: Any, request: Any, ct
         resp = scim_client.patch(f"/scim/v2/Users/{resolved}", json=_PATCH_USER_DEACTIVATE, headers=headers)
         _store_response(request, ctx, resp)
         ctx["patched_user"] = patched_user
+        if not hasattr(request.node, "scim_users"):
+            request.node.scim_users = {}
+        request.node.scim_users["user-001"] = patched_user
 
 
 @when(parsers.parse('I POST /scim/v2/Groups with SCIM group "{display_name}" containing user "{user_id}"'))
@@ -679,6 +685,13 @@ def _then_modulo_user_no_password(ctx: dict[str, Any]) -> None:
     user = ctx.get("created_user")
     assert user is not None, "No user was created"
     assert getattr(user, "password_hash", None) is None, "Expected no password_hash on SCIM-provisioned user"
+
+
+@then(parsers.parse("the SCIM user has active {active_value}"))
+def _then_scim_user_has_active(active_value: str, request: Any) -> None:
+    expected = active_value.strip().lower() == "true"
+    body = request.node.response.json()
+    assert body.get("active") is expected, f"Expected active {expected!r}, got {body.get('active')!r}"
 
 
 @then("the Modulo user active flag is false")

@@ -81,6 +81,7 @@ class ScimSeed:
     admin_id: uuid.UUID
     live_id: uuid.UUID
     suspended_id: uuid.UUID
+    deleted_id: uuid.UUID
     banned_id: uuid.UUID
     break_glass_id: uuid.UUID
     service_id: uuid.UUID
@@ -140,10 +141,11 @@ async def _insert_membership(
     account_id: uuid.UUID,
     role: str,
     deactivated: bool = False,
+    scim_deleted: bool = False,
 ) -> None:
     await conn.execute(
         text(
-            "INSERT INTO org_memberships (id, account_id, organisation_id, role, deactivated_at) VALUES (:id, :aid, :oid, :role, :deactivated_at)",
+            "INSERT INTO org_memberships (id, account_id, organisation_id, role, deactivated_at, scim_deleted_at) VALUES (:id, :aid, :oid, :role, :deactivated_at, :scim_deleted_at)",
         ),
         {
             "id": str(uuid.uuid4()),
@@ -151,6 +153,7 @@ async def _insert_membership(
             "oid": str(org_id),
             "role": role,
             "deactivated_at": datetime.now(UTC) if deactivated else None,
+            "scim_deleted_at": datetime.now(UTC) if scim_deleted else None,
         },
     )
 
@@ -175,6 +178,7 @@ async def scim_seed(db_engine: AsyncEngine) -> ScimSeed:
     admin_id = uuid.uuid4()
     live_id = uuid.uuid4()
     suspended_id = uuid.uuid4()
+    deleted_id = uuid.uuid4()
     banned_id = uuid.uuid4()
     break_glass_id = uuid.uuid4()
     service_id = uuid.uuid4()
@@ -212,6 +216,13 @@ async def scim_seed(db_engine: AsyncEngine) -> ScimSeed:
         )
         await _insert_account(
             conn,
+            account_id=deleted_id,
+            email=f"deleted-{run}@example.com",
+            display_name="Deleted User",
+            created_at=base + timedelta(days=2, hours=12),
+        )
+        await _insert_account(
+            conn,
             account_id=admin_id,
             email=f"admin-{run}@example.com",
             display_name="SCIM Admin",
@@ -245,6 +256,8 @@ async def scim_seed(db_engine: AsyncEngine) -> ScimSeed:
         await _insert_membership(conn, org_id=org_id, account_id=admin_id, role="admin")
         await _insert_membership(conn, org_id=org_id, account_id=live_id, role="runner")
         await _insert_membership(conn, org_id=org_id, account_id=suspended_id, role="runner", deactivated=True)
+        # A SCIM-deleted membership: both markers set, hidden from SCIM reads.
+        await _insert_membership(conn, org_id=org_id, account_id=deleted_id, role="runner", deactivated=True, scim_deleted=True)
         # The banned account keeps a LIVE membership: the ban is the global
         # ``accounts.active`` flag and must survive every SCIM membership write.
         await _insert_membership(conn, org_id=org_id, account_id=banned_id, role="runner")
@@ -258,6 +271,7 @@ async def scim_seed(db_engine: AsyncEngine) -> ScimSeed:
         admin_id=admin_id,
         live_id=live_id,
         suspended_id=suspended_id,
+        deleted_id=deleted_id,
         banned_id=banned_id,
         break_glass_id=break_glass_id,
         service_id=service_id,

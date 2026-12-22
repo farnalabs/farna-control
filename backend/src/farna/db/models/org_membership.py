@@ -50,6 +50,10 @@ class OrgMembership(OrgScoped):
     role: Mapped[str] = mapped_column(String(20), nullable=False, server_default="runner")
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False)
     deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # FAR-3549: a SCIM DELETE marker separate from the deactivation tombstone.
+    # ``deactivated_at`` revokes access while the resource stays readable
+    # (active=false); ``scim_deleted_at`` hides it from GET/LIST (404).
+    scim_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     scim_external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # FAR-3227: SCIM User attributes are membership-scoped (a SCIM User resource
     # is the org membership, not the account-global identity). Scalar columns for

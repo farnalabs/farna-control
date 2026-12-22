@@ -574,6 +574,7 @@ class TestPatchEdgeCases:
                 new_callable=AsyncMock,
                 return_value=USER_ID,
             ),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=False)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.patch(
@@ -628,6 +629,7 @@ class TestPatchEdgeCases:
                 "farna.api.routes.scim.scim_get_user",
                 return_value=mock_user,
             ),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.patch(
@@ -760,12 +762,21 @@ UUID_FOR_NON_HUMAN = uuid.UUID("00000000-0000-0000-0000-0000000000f1")
 def _tombstoned_membership() -> MagicMock:
     membership = MagicMock()
     membership.deactivated_at = object()
+    membership.scim_deleted_at = None
+    return membership
+
+
+def _deleted_membership() -> MagicMock:
+    membership = MagicMock()
+    membership.deactivated_at = object()
+    membership.scim_deleted_at = object()
     return membership
 
 
 def _live_membership() -> MagicMock:
     membership = MagicMock()
     membership.deactivated_at = None
+    membership.scim_deleted_at = None
     return membership
 
 
@@ -824,7 +835,8 @@ class TestGroupMemberResolution:
         [
             pytest.param(lambda: None, _live_membership, "unknown", id="unknown-account"),
             pytest.param(make_user, lambda: None, "out-of-org", id="out-of-org"),
-            pytest.param(make_user, lambda: _tombstoned_membership(), "tombstoned", id="tombstoned-membership"),
+            pytest.param(make_user, lambda: _tombstoned_membership(), "tombstoned", id="deactivated-membership"),
+            pytest.param(make_user, lambda: _deleted_membership(), "deleted", id="scim-deleted-membership"),
         ],
     )
     async def test_missing_or_tombstoned_membership_is_rejected(
@@ -879,7 +891,7 @@ class TestGroupMemberResolution:
     async def test_mixed_valid_and_invalid_refs_are_rejected_as_a_whole(self) -> None:
         invalid = str(uuid.uuid4())
 
-        async def _resolve_user(_session: object, _org_id: uuid.UUID, user_id: uuid.UUID) -> MagicMock | None:
+        async def _resolve_user(_session: object, _org_id: uuid.UUID, user_id: uuid.UUID, **_kwargs: object) -> MagicMock | None:
             return make_user(id=user_id) if user_id == USER_ID else None
 
         with (
@@ -1134,6 +1146,7 @@ class TestCrudCreate:
         # test_scim_deactivate_and_recreate_reversible).
         mock_membership = MagicMock()
         mock_membership.deactivated_at = None
+        mock_membership.scim_deleted_at = None
         patch_kwargs = {"new_callable": AsyncMock} if "get_account_by_email" in mock_duplicate_target else {}
         with (
             patch(mock_duplicate_target, return_value=duplicate_return, **patch_kwargs),
@@ -1151,7 +1164,7 @@ class TestCrudCreate:
         ("membership", "case"),
         [
             pytest.param(None, "no membership in this org", id="account_without_membership"),
-            pytest.param("tombstoned", "tombstoned membership", id="tombstoned_membership"),
+            pytest.param("deleted", "SCIM-deleted membership", id="scim_deleted_membership"),
         ],
     )
     def test_create_over_a_non_live_membership_proceeds(
@@ -1160,16 +1173,17 @@ class TestCrudCreate:
         membership: object,
         case: str,
     ) -> None:
-        """Only a LIVE membership blocks a create; an absent or tombstoned one re-provisions.
+        """Only a SCIM-deleted (or absent) membership is re-creatable; a visible one collides.
 
-        This is the create-side counterpart of the revive path: an IdP
-        delete-then-recreate must not 409 forever. It also covers both sides of
-        the ``membership is not None and deactivated_at is None`` guard.
+        FAR-3549: a deactivated (active=false) membership is visible and still
+        collides (409), while a SCIM-deleted membership is absent and may be
+        revived/recreated by POST.
         """
         existing = make_user()
-        if membership == "tombstoned":
+        if membership == "deleted":
             mock_membership: MagicMock | None = MagicMock()
             mock_membership.deactivated_at = "tombstoned"
+            mock_membership.scim_deleted_at = "deleted"
         else:
             mock_membership = None
         with (
@@ -1181,6 +1195,22 @@ class TestCrudCreate:
         ):
             resp = client.post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
         assert resp.status_code == 201, f"{case}: {resp.text}"
+
+    def test_create_over_a_deactivated_visible_membership_collides(self, client: TestClient) -> None:
+        """FAR-3549: a deactivated (active=false) membership is still a visible resource."""
+        existing = make_user()
+        mock_membership = MagicMock()
+        mock_membership.deactivated_at = "deactivated"
+        mock_membership.scim_deleted_at = None
+        with (
+            patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=existing),
+            patch("farna.api.routes.scim.get_membership_by_account_and_org", new_callable=AsyncMock, return_value=mock_membership),
+            patch("farna.api.routes.scim.scim_create_user", new_callable=AsyncMock, return_value=existing) as create_mock,
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.post("/scim/v2/Users", json=USER_CREATE_BODY, headers=AUTH_HEADERS)
+        assert resp.status_code == 409
+        create_mock.assert_not_awaited()
 
 
 class TestCrudUnauthorized:
@@ -1284,10 +1314,8 @@ class TestCreateUser:
         derive ``active`` from the membership state.
         """
         session = make_mock_session()
-        deactivated = make_membership()
-        deactivated.deactivated_at = "tombstoned"
         result = MagicMock()
-        result.scalar_one_or_none.return_value = deactivated
+        result.first.return_value = (True, "tombstoned", None)
         session.execute = AsyncMock(return_value=result)
         client = scim_client(session=session)
         body = {**USER_CREATE_BODY, "active": False}
@@ -1395,6 +1423,7 @@ class TestCreateUser:
     def test_create_user_with_external_id_on_a_tombstoned_membership_revives_it(self, client: TestClient) -> None:
         """A tombstoned membership owning externalId is revived in place, even under a new userName."""
         existing = make_user(email="old@example.com")
+        existing.scim_membership_scim_deleted = True
 
         async def _deactivated_membership(*_args: object, **_kwargs: object) -> MagicMock:
             membership = MagicMock()
@@ -1434,6 +1463,7 @@ class TestCreateUser:
     def test_create_user_with_external_id_on_a_tombstoned_membership_revives_same_user_name(self, client: TestClient) -> None:
         """Same-userName re-create still revives the membership owning externalId (no duplicate insert)."""
         existing = make_user(email=USER_CREATE_BODY["userName"])
+        existing.scim_membership_scim_deleted = True
 
         async def _deactivated_membership(*_args: object, **_kwargs: object) -> MagicMock:
             membership = MagicMock()
@@ -1531,15 +1561,26 @@ class TestGetUser:
         assert resp.status_code == 200
         assert resp.json()["id"] == str(USER_ID)
 
-    def test_tombstoned_membership_get_is_404_no_target(self, client: TestClient) -> None:
-        """FAR-3228: a tombstoned membership is not a SCIM resource for GET.
-
-        The route must answer 404 ``noTarget`` in the SCIM error envelope rather
-        than returning a 200 resource with ``active=false``.
-        """
+    def test_deactivated_membership_get_is_200_with_active_false(self, client: TestClient) -> None:
+        """FAR-3549: active=false stays readable; GET reports active=false."""
         with (
             patch("farna.api.routes.scim.scim_get_user", return_value=make_user(active=True)),
             patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=False)),
+            patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.get(
+                f"/scim/v2/Users/{USER_ID}",
+                headers=AUTH_HEADERS,
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["active"] is False
+
+    def test_scim_deleted_membership_get_is_404_no_target(self, client: TestClient) -> None:
+        """FAR-3549: a SCIM-deleted membership resolves to None -> 404 noTarget."""
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=None),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.get(
@@ -1587,6 +1628,7 @@ class TestReplaceUser:
         with (
             patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
             patch("farna.api.routes.scim.scim_update_user", return_value=_MOCK_USER),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.put(
@@ -1673,6 +1715,7 @@ class TestPatchUser:
                 new_callable=AsyncMock,
                 return_value=USER_ID,
             ),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=False)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.patch(
@@ -1698,10 +1741,8 @@ class TestPatchUser:
         (``test_deactivation_echo_and_a_following_get_both_report_inactive``).
         """
         session = make_mock_session()
-        deactivated = make_membership()
-        deactivated.deactivated_at = "tombstoned"
         result = MagicMock()
-        result.scalar_one_or_none.return_value = deactivated
+        result.first.return_value = (True, "tombstoned", None)
         session.execute = AsyncMock(return_value=result)
         client = scim_client(session=session)
         with (
@@ -1902,6 +1943,7 @@ class TestNoScimRouteSetsOrgRole:
         with (
             patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
             patch("farna.api.routes.scim.scim_update_user", return_value=_MOCK_USER) as update_mock,
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             body = {**USER_CREATE_BODY, "org_role": "admin"}
@@ -1939,6 +1981,7 @@ class TestNoScimRouteSetsOrgRole:
             patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
             patch("farna.api.routes.scim.set_rls_org"),
             patch("farna.api.routes.scim.scim_create_user", return_value=_MOCK_USER) as create_mock,
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
         ):
             body = {**USER_CREATE_BODY, "org_role": "admin"}
             resp = client.post(
@@ -2240,7 +2283,7 @@ class TestPatchGroup:
         assert str(foreign_user_id) in resp.json()["detail"]
         mock_add.assert_not_awaited()
         # The lookup must run against the caller's org, never the client-supplied payload.
-        mock_get_user.assert_any_call(ANY, ORG_ID, foreign_user_id)
+        mock_get_user.assert_any_call(ANY, ORG_ID, foreign_user_id, live_only=True)
 
     def test_add_member_mixed_foreign_and_same_org_adds_none(self, client: TestClient) -> None:
         """FAR-3230: a mixed PATCH add validates every member before adding any."""
@@ -2274,7 +2317,7 @@ class TestPatchGroup:
         assert_scim_error(resp, 400, scim_type="invalidValue")
         assert str(foreign_user_id) in resp.json()["detail"]
         mock_add.assert_not_awaited()
-        mock_get_user.assert_any_call(ANY, ORG_ID, foreign_user_id)
+        mock_get_user.assert_any_call(ANY, ORG_ID, foreign_user_id, live_only=True)
 
     def test_replace_members_foreign_org_user_is_rejected(self, client: TestClient) -> None:
         """FAR-3230: a PATCH replace with an invalid member mutates nothing."""

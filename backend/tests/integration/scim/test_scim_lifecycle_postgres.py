@@ -3,12 +3,15 @@
 Runs the REAL SCIM routes against a REAL migrated Postgres (RLS, the
 SECURITY DEFINER, the audit chain) to prove:
 
-* DELETE tombstones the membership, GET then answers 404 ``noTarget``, LIST and
-  its filters exclude the user, and a repeat DELETE is an idempotent 204;
-* PUT/PATCH ``active=false`` marks the user gone from GET/LIST;
-* PUT/PATCH ``active=true`` revives a tombstoned membership, GET then succeeds,
-  an operator ban (``accounts.active=false``) survives, and break-glass stays
-  404;
+* DELETE stamps both ``deactivated_at`` and ``scim_deleted_at``, GET then
+  answers 404 ``noTarget``, LIST and its filters exclude the user, and a repeat
+  DELETE is an idempotent 204;
+* PUT/PATCH ``active=false`` keeps the user VISIBLE with ``active=false``
+  (GET 200, LIST and active-eq-false filter include it), not hidden;
+* PUT/PATCH ``active=true`` revives a deactivated membership; a SCIM-deleted
+  membership is absent for GET/PUT/PATCH by id and only revived by POST (which
+  clears both markers); an operator ban (``accounts.active=false``) keeps the
+  effective active false and break-glass stays 404;
 * list pagination excludes tombstones, service principals and break-glass
   accounts before paging: ``itemsPerPage`` is the number returned,
   ``totalResults`` is exact, and page one is not underfilled;
@@ -82,6 +85,17 @@ async def _membership_deactivated(engine: AsyncEngine, org_id: uuid.UUID, accoun
     return bool(row[0])
 
 
+async def _membership_scim_deleted(engine: AsyncEngine, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text("SELECT scim_deleted_at IS NOT NULL FROM org_memberships WHERE account_id = :aid AND organisation_id = :oid"),
+                {"aid": str(account_id), "oid": str(org_id)},
+            )
+        ).one()
+    return bool(row[0])
+
+
 async def _audit_event_count(engine: AsyncEngine, org_id: uuid.UUID, event_type: str, resource_id: uuid.UUID) -> int:
     async with engine.connect() as conn, conn.begin():
         await conn.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_id)})
@@ -112,6 +126,7 @@ async def test_delete_then_get_404_list_excludes_filter_never_resurrects_and_rep
     deleted = await scim_client.delete(f"/scim/v2/Users/{user_id}", headers=scim_headers())
     assert deleted.status_code == 204, deleted.text
     assert await _membership_deactivated(db_engine, scim_seed.org_id, user_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, user_id) is True
     assert await _account_active(db_engine, user_id) is True
 
     fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
@@ -134,6 +149,7 @@ async def test_delete_then_get_404_list_excludes_filter_never_resurrects_and_rep
     repeat = await scim_client.delete(f"/scim/v2/Users/{user_id}", headers=scim_headers())
     assert repeat.status_code == 204, repeat.text
     assert await _membership_deactivated(db_engine, scim_seed.org_id, user_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, user_id) is True
     events = await _audit_event_count(db_engine, scim_seed.org_id, "scim_user_deleted", user_id)
     assert events == 1
 
@@ -150,7 +166,7 @@ async def test_delete_unknown_user_is_404(
 
 
 @pytest.mark.parametrize("method", ["PUT", "PATCH"])
-async def test_active_false_marks_the_user_gone_from_get_and_list(
+async def test_active_false_keeps_the_user_visible_and_inactive(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -163,11 +179,14 @@ async def test_active_false_marks_the_user_gone_from_get_and_list(
     response = await scim_client.request(method, f"/scim/v2/Users/{user_id}", json=body, headers=scim_headers())
     assert response.status_code == 200, response.text
     assert response.json()["active"] is False
+    # Access revoked (deactivated_at) but NOT SCIM-deleted (scim_deleted_at null).
     assert await _membership_deactivated(db_engine, scim_seed.org_id, user_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, user_id) is False
+    assert await _account_active(db_engine, user_id) is True
 
     fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
-    assert fetched.status_code == 404, fetched.text
-    assert fetched.json()["scimType"] == "noTarget"
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["active"] is False
 
     filtered = await scim_client.get(
         "/scim/v2/Users",
@@ -175,15 +194,31 @@ async def test_active_false_marks_the_user_gone_from_get_and_list(
         headers=scim_headers(),
     )
     assert filtered.status_code == 200, filtered.text
-    assert filtered.json()["totalResults"] == 0
-    assert not filtered.json()["Resources"]
+    assert filtered.json()["totalResults"] == 1
+    assert filtered.json()["Resources"][0]["active"] is False
+
+    inactive = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": "active eq false"},
+        headers=scim_headers(),
+    )
+    assert inactive.status_code == 200, inactive.text
+    assert str(user_id) in {resource["id"] for resource in inactive.json()["Resources"]}
+
+    active = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": "active eq true"},
+        headers=scim_headers(),
+    )
+    assert active.status_code == 200, active.text
+    assert str(user_id) not in {resource["id"] for resource in active.json()["Resources"]}
 
 
 # ── PUT/PATCH active=true revive ─────────────────────────────────────
 
 
 @pytest.mark.parametrize("method", ["PUT", "PATCH"])
-async def test_active_true_revives_a_tombstoned_membership(
+async def test_active_true_revives_a_deactivated_membership(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -192,19 +227,97 @@ async def test_active_true_revives_a_tombstoned_membership(
     suspended_id = scim_seed.suspended_id
     email = await _account_email(db_engine, suspended_id)
     assert await _membership_deactivated(db_engine, scim_seed.org_id, suspended_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, suspended_id) is False
 
-    hidden = await scim_client.get(f"/scim/v2/Users/{suspended_id}", headers=scim_headers())
-    assert hidden.status_code == 404, hidden.text
+    visible = await scim_client.get(f"/scim/v2/Users/{suspended_id}", headers=scim_headers())
+    assert visible.status_code == 200, visible.text
+    assert visible.json()["active"] is False
 
     body = _user_body(email, active=True) if method == "PUT" else _patch_active(True)
     revived = await scim_client.request(method, f"/scim/v2/Users/{suspended_id}", json=body, headers=scim_headers())
     assert revived.status_code == 200, revived.text
     assert revived.json()["active"] is True
     assert await _membership_deactivated(db_engine, scim_seed.org_id, suspended_id) is False
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, suspended_id) is False
 
     fetched = await scim_client.get(f"/scim/v2/Users/{suspended_id}", headers=scim_headers())
     assert fetched.status_code == 200, fetched.text
     assert fetched.json()["active"] is True
+
+
+@pytest.mark.parametrize("method", ["PUT", "PATCH"])
+async def test_scim_deleted_user_is_404_for_put_and_patch(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+    method: str,
+) -> None:
+    deleted_id = scim_seed.deleted_id
+    email = await _account_email(db_engine, deleted_id)
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, deleted_id) is True
+
+    body = _user_body(email, active=True) if method == "PUT" else _patch_active(True)
+    response = await scim_client.request(method, f"/scim/v2/Users/{deleted_id}", json=body, headers=scim_headers())
+    assert response.status_code == 404, response.text
+    assert response.json()["scimType"] == "noTarget"
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, deleted_id) is True
+    fetched = await scim_client.get(f"/scim/v2/Users/{deleted_id}", headers=scim_headers())
+    assert fetched.status_code == 404, fetched.text
+
+
+async def test_recreate_with_external_id_clears_both_markers(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    """FAR-3549 real-Postgres round trip: DELETE then POST clears both markers."""
+    email = _unique_email("recreate-roundtrip")
+    external_id = f"ext-{uuid.uuid4().hex[:10]}"
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={**_user_body(email), "externalId": external_id},
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = uuid.UUID(created.json()["id"])
+
+    deleted = await scim_client.delete(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert deleted.status_code == 204, deleted.text
+    assert await _membership_deactivated(db_engine, scim_seed.org_id, user_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, user_id) is True
+    assert (await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())).status_code == 404
+
+    recreated = await scim_client.post(
+        "/scim/v2/Users",
+        json={**_user_body(email), "externalId": external_id},
+        headers=scim_headers(),
+    )
+    assert recreated.status_code in (200, 201), recreated.text
+    assert recreated.json()["id"] == str(user_id)
+    assert recreated.json()["active"] is True
+    assert await _membership_deactivated(db_engine, scim_seed.org_id, user_id) is False
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, user_id) is False
+    assert await _account_active(db_engine, user_id) is True
+    fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["active"] is True
+
+
+async def test_scim_deleted_at_migration_column_exists(
+    db_engine: AsyncEngine,
+) -> None:
+    """FAR-3549 migration 0390 added the nullable scim_deleted_at column."""
+    async with db_engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT data_type, is_nullable FROM information_schema.columns WHERE table_name = 'org_memberships' AND column_name = 'scim_deleted_at'",
+                )
+            )
+        ).one_or_none()
+    assert row is not None, "org_memberships.scim_deleted_at missing after migration"
+    assert row[0] == "timestamp with time zone"
+    assert row[1] == "YES"
 
 
 @pytest.mark.parametrize("method", ["PUT", "PATCH"])
@@ -225,7 +338,8 @@ async def test_revive_never_lifts_an_operator_ban(
     body = _user_body(email, active=True) if method == "PUT" else _patch_active(True)
     revived = await scim_client.request(method, f"/scim/v2/Users/{banned_id}", json=body, headers=scim_headers())
     assert revived.status_code == 200, revived.text
-    assert revived.json()["active"] is True
+    # The membership is live, but the operator ban keeps effective active false.
+    assert revived.json()["active"] is False
     assert await _account_active(db_engine, banned_id) is False
 
 
@@ -264,12 +378,18 @@ async def test_list_users_paging_totals_partial_last_page_and_exclusions(
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
 ) -> None:
-    # Seed has 3 live human memberships (admin, live, banned) plus excluded
-    # principals (tombstoned, service, break-glass). Add 3 more live humans.
+    # Seed has 4 visible human memberships (admin, live, suspended active=false,
+    # banned active=false) plus hidden principals (SCIM-deleted, service,
+    # break-glass). Add 3 more live humans => 7 visible.
     created_ids = {str(await _create_user(scim_client, _unique_email("paging"))) for _ in range(3)}
-    expected_ids = {str(scim_seed.admin_id), str(scim_seed.live_id), str(scim_seed.banned_id)} | created_ids
-    excluded_ids = {
+    expected_ids = {
+        str(scim_seed.admin_id),
+        str(scim_seed.live_id),
         str(scim_seed.suspended_id),
+        str(scim_seed.banned_id),
+    } | created_ids
+    excluded_ids = {
+        str(scim_seed.deleted_id),
         str(scim_seed.service_id),
         str(scim_seed.break_glass_id),
     }
@@ -282,7 +402,7 @@ async def test_list_users_paging_totals_partial_last_page_and_exclusions(
     assert first.status_code == 200, first.text
     first_body = first.json()
     first_ids = {resource["id"] for resource in first_body["Resources"]}
-    assert first_body["totalResults"] == 6
+    assert first_body["totalResults"] == 7
     assert first_body["itemsPerPage"] == 4
     assert len(first_body["Resources"]) == 4
     assert first_ids <= expected_ids
@@ -296,13 +416,17 @@ async def test_list_users_paging_totals_partial_last_page_and_exclusions(
     assert last.status_code == 200, last.text
     last_body = last.json()
     last_ids = {resource["id"] for resource in last_body["Resources"]}
-    assert last_body["totalResults"] == 6
-    assert last_body["itemsPerPage"] == 2
-    assert len(last_body["Resources"]) == 2
+    assert last_body["totalResults"] == 7
+    assert last_body["itemsPerPage"] == 3
+    assert len(last_body["Resources"]) == 3
     assert first_ids | last_ids == expected_ids
     assert last_ids & excluded_ids == set()
 
-    for excluded_id in (scim_seed.suspended_id, scim_seed.break_glass_id):
+    by_id = {resource["id"]: resource for resource in first_body["Resources"] + last_body["Resources"]}
+    assert by_id[str(scim_seed.suspended_id)]["active"] is False
+    assert by_id[str(scim_seed.banned_id)]["active"] is False
+
+    for excluded_id in (scim_seed.deleted_id, scim_seed.break_glass_id):
         email = await _account_email(db_engine, excluded_id)
         filtered = await scim_client.get(
             "/scim/v2/Users",
