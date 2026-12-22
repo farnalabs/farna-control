@@ -1,5 +1,256 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-22T04:18:44Z",
+  "attempt": 0,
+  "base_sha": "f8d412fd23d8261726242aa243ab694fc2721e37",
+  "batch_head_sha": "f8d412fd23d8261726242aa243ab694fc2721e37",
+  "batch_id": "1797913347-0c198298",
+  "branch": "batch/1797913347-0c198298",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-22T04:22:27Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "9d8ed4dd022d20bbc5956a7de7b2bc3b58bd7cba",
+      "number": 4516,
+      "reason": "base is not main",
+      "title": "feat(FAR-3230): strict SCIM group member resolution"
+    },
+    {
+      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
+      "number": 4532,
+      "reason": "hold label: cant-autofix",
+      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
+    },
+    {
+      "head_sha": "c7d9a0a4f6d2595e614370d72d98af0ea1662570",
+      "number": 4545,
+      "reason": "base is not main",
+      "title": "test(FAR-3238): SCIM conformance matrix, defect re-pin and guard"
+    },
+    {
+      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
+      "number": 4547,
+      "reason": "hold label: cant-autofix",
+      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
+    },
+    {
+      "head_sha": "edbef7bc2e0279cc26acdf73dca4ef92d950d00e",
+      "number": 4553,
+      "reason": "base is not main",
+      "title": "docs(FAR-3240): draft SCIM provisioning, IdP setup guides and security answer bank"
+    },
+    {
+      "head_sha": "28f9e317431ac325379a511690aa45697ef05df6",
+      "number": 4554,
+      "reason": "base is not main",
+      "title": "docs(FAR-3241): correct SCIM product map, manifest and entitlement description"
+    },
+    {
+      "head_sha": "8c9034fd7dafd971bcd466804b70aa8eb48130f3",
+      "number": 4584,
+      "reason": "base is not main",
+      "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
+    },
+    {
+      "head_sha": "d974f79ff83a5ea1ab751217f5d4339d7621b2b3",
+      "number": 4585,
+      "reason": "not approved",
+      "title": "fix(FAR-3537): pass operator FARNA_CONTROL_* settings through the Windows launcher"
+    },
+    {
+      "head_sha": "f63d825c74d3d5aa30f7f60c690245f548aea3db",
+      "number": 4581,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3364): add repository probe with loud decline"
+    },
+    {
+      "head_sha": "11d491479c4040f357867f5463550e06685887e6",
+      "number": 4582,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3384): add tracker and source-host ports with capability manifests"
+    },
+    {
+      "head_sha": "c922ee62602f431625d9bee8f027c831de2a27e9",
+      "number": 4583,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
+    },
+    {
+      "head_sha": "c96ce01b303ad433cec4f3c04ec784c1ff6bfe77",
+      "number": 4586,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-3536): move readiness DB engine acquisition off the event loop and single-flight the migration-tree parse"
+    },
+    {
+      "head_sha": "753784eecfa26d8a70142cb68b521c995d1223b2",
+      "number": 4588,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3175) [partial]: type SettingsTriggersView.spec.ts"
+    },
+    {
+      "head_sha": "aaa9bf319f31560e72e43c69b727b40423315b48",
+      "number": 4589,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3252): raise ssrf mutation floor on the weekly measurement"
+    },
+    {
+      "head_sha": "42a413381d41005515be2327421351d38658ba2e",
+      "number": 4592,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-2565): apply provider-code upgrade before the no-output cap and bind the class cap"
+    },
+    {
+      "head_sha": "a547d7bf1abce749ccb642279c687e9768949e23",
+      "number": 4593,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-3489): serialise connector query results as plain JSON state"
+    },
+    {
+      "head_sha": "3d9eb4dcb042feeea348b41e6ac0781b12e68097",
+      "number": 4594,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-3501): accept pre-MXC bundles in the Linux installer and reject entry-less manifests"
+    },
+    {
+      "head_sha": "fa18eddf168711c6d06aa070603869df0ac165e8",
+      "number": 4595,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3280): pin the ticket-id comment ratchet CI step"
+    },
+    {
+      "head_sha": "d5713c5c03f573dff875c839f95da8d61fd8edc8",
+      "number": 4596,
+      "reason": "batch size limit reached",
+      "title": "docs(FAR-2655): correct apt repository version and pinning claims"
+    },
+    {
+      "head_sha": "0a25783dd37249ec3b4d642aa9e2ad3420f847fd",
+      "number": 4597,
+      "reason": "batch size limit reached",
+      "title": "docs(FAR-3005): correct _resolve_scoped_team_ids docstring and pin it with a test"
+    },
+    {
+      "head_sha": "8f40c4e702f06b34b13d85a02cb31b53e72adbbb",
+      "number": 4598,
+      "reason": "batch size limit reached",
+      "title": "chore(deps): update javascript dependencies"
+    },
+    {
+      "head_sha": "88de80251cc39772f752fcaa1d05f87f42d8e6b5",
+      "number": 4601,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-3490): seed runner profiles only for registered engines and make first-run setup actionable"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
+    {
+      "head_ref": "improve-arch-1797860381",
+      "head_sha": "05bcc16624eb481e60a0ca2655cce4cb5b171bf8",
+      "labels": [
+        "improve_architecture",
+        "fast-lane:test-infra",
+        "area: backend",
+        "area: docs",
+        "batch-carry-forward"
+      ],
+      "number": 4563,
+      "title": "improve: bind library collections product-map behaviours"
+    },
+    {
+      "head_ref": "dist/far-3414-model-class-mint",
+      "head_sha": "0091b5473b645897fc9b711badcaf76ea3acede6",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4566,
+      "title": "feat(FAR-3414): resolve model class at mint with fail-closed and declared fallback"
+    },
+    {
+      "head_ref": "dist/far-3360-reference-stack",
+      "head_sha": "da87f78f81b1c7e73a3d08d4bf02cb242366116c",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: feature",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4575,
+      "title": "feat(FAR-3360): ship reference-stack tuple and generated supported-stack tables"
+    },
+    {
+      "head_ref": "fix-roll-503-3507",
+      "head_sha": "27bbedfc35ef18f147be395a801aa3cfa3e29d4d",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4576,
+      "title": "fix(FAR-3507): do not gate API readiness on the system worker, and bound the SAQ worker shutdown"
+    },
+    {
+      "head_ref": "deliver/far-3308-docs-sweep",
+      "head_sha": "a00e4f9fd58ccaaa84e6b9cfc95bac5f51587204",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4577,
+      "title": "docs(FAR-3308, FAR-3303): sweep Eval rename across docs, examples, seeds and tests"
+    },
+    {
+      "head_ref": "deliver/far-3442-assistant-page",
+      "head_sha": "7c3b9a738aa9cd9cad57bb10c19a17700011aa33",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4578,
+      "title": "feat(FAR-3442): deliver the /assistant single-conversation page"
+    },
+    {
+      "head_ref": "deliver/far-3534-org-license",
+      "head_sha": "d35c140eae378d87da5fefc2a8f8a970e9d1466c",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend"
+      ],
+      "number": 4579,
+      "title": "fix(FAR-3534): resolve the admin org licence through the shared ladder"
+    },
+    {
+      "head_ref": "fix/deploy-1797878438",
+      "head_sha": "664bcf31e2f488393c0d6db8f789e98856cce08f",
+      "labels": [
+        "agent-generated",
+        "fast-lane:test-infra",
+        "area: backend"
+      ],
+      "number": 4580,
+      "title": "fix(ci): derive merge-validate uv-sync wrapper check from workflow YAML"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-22T04:22:27Z",
   "version": 1
 }
