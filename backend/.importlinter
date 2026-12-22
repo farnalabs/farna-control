@@ -237,6 +237,11 @@ ignore_imports =
     # run-creation chokepoint) only invokes it. Same narrow cross-boundary
     # category as the FAR-208 guardrail seam above.
     farna.db.crud.run -> farna.core.guardrails.coverage
+    # The policy decision point records a policy decision for every run minted
+    # through create_run (the single chokepoint all run origins converge on);
+    # the DB layer only invokes the control-plane record helper, while policy
+    # authoring and decision semantics stay in core.
+    farna.db.crud.run -> farna.core.policy_decision.control_plane
     # FAR-3381: create_run's shared run-creation mint gate delegates the
     # installation's execution-environment binding validation to the
     # composition root's adapter-free validation module (hub selection through

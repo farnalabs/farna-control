@@ -2558,6 +2558,13 @@ async def create_run(
         admission_deferred=admission_deferred,
     )
     await _insert_created_run(session, run, pipeline_id=pipeline_id, rate_limit_key=opts.rate_limit_key)
+    # FLOOR-01: every run mint converges here, so the control-plane policy
+    # decision point records the run's dispatch decision in the same
+    # transaction. The runner dispatch path enforces that decision against the
+    # read-only baked bundle before a job starts.
+    from farna.core.policy_decision.control_plane import record_run_dispatch_policy_decision
+
+    await record_run_dispatch_policy_decision(session, organisation_id=org_id, run_id=run_id)
     capture_record(
         session,
         run_id=run_id,
