@@ -2352,8 +2352,8 @@ async def test_graph_validator_validate_entrypoints_thread_binding_fields(monkey
         organisation_id=ORG,
     )
     await validator.validate(snapshot, "session-sentinel")  # type: ignore[arg-type]
-    assert captured["connector_bindings"] == []
-    assert captured["model_backend_pins"] == []
+    assert not captured["connector_bindings"]
+    assert not captured["model_backend_pins"]
     assert captured["environment_profile_id"] == PROFILE_A
     assert captured["environment_profile_pins_json"] == {"leaves": {}}
     assert captured["pipeline_id"] == pid
@@ -2396,10 +2396,11 @@ async def test_graph_validator_validate_entrypoints_thread_binding_fields(monkey
         "_check_composite_nodes",
         "_check_parameter_references",
     )
+    definition_validator = GraphValidator()
     for name in sync_noops:
-        monkeypatch.setattr(validator, name, lambda *args, **kwargs: None)
+        monkeypatch.setattr(definition_validator, name, lambda *args, **kwargs: None)
     for name in async_noops:
-        monkeypatch.setattr(validator, name, AsyncMock())
+        monkeypatch.setattr(definition_validator, name, AsyncMock())
     monkeypatch.setattr("farna.core.graph_validator._load_bound_sandbox_agent_commands", AsyncMock(return_value={}))
     team = uuid.uuid4()
 
@@ -2407,8 +2408,8 @@ async def test_graph_validator_validate_entrypoints_thread_binding_fields(monkey
         captured.clear()
         captured.update(kwargs)
 
-    monkeypatch.setattr(validator, "_check_environment_capabilities", capture_definition)
-    await validator.validate_definition(
+    monkeypatch.setattr(definition_validator, "_check_environment_capabilities", capture_definition)
+    await definition_validator.validate_definition(
         {"nodes": []},
         "session-sentinel",  # type: ignore[arg-type]
         connector_bindings=[],
@@ -2522,7 +2523,7 @@ async def test_graph_validator_owner_lookup_filters_org_and_scope(monkeypatch: p
     assert "pipelines.id = :" in sql_only_id
     assert "organisation_id" not in sql_only_id
     assert "!=" not in sql_only_id
-    assert calls == []
+    assert not calls
 
     assert await validator._resolve_pipeline_owner_team(session, pid, org_id=ORG) == team_id  # type: ignore[arg-type]
     sql_org = session.statements[-1]
@@ -2794,7 +2795,7 @@ async def test_effective_environment_profiles_frozen_team_and_agent_matrix(monke
             no_slot_result,
             environment_profile_pins_json={"leaves": {"leaf": build_pin_entry(effective_profile_id=str(PROFILE_B), scope_source="node", profile_runtime_digest="d")}},
         )
-        assert called_slots == []
+        assert not called_slots
         assert no_slot_result.is_valid
     finally:
         clear_run_binding_snapshot()
@@ -3081,3 +3082,299 @@ async def test_legacy_single_environment_profile_branches_and_scope(monkeypatch:
         team_like_result,
     )
     assert not any(issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH" for issue in team_like_result.issues)
+
+
+async def test_graph_validator_environment_capabilities_normalises_missing_or_invalid_nodes() -> None:
+    from farna.core.graph_validator import ValidationResult
+
+    validator = GraphValidator()
+    for graph_json in (None, {"nodes": "not-a-list"}, {"nodes": []}):
+        result = ValidationResult()
+        await validator._check_environment_capabilities(
+            None,
+            graph_json,  # type: ignore[arg-type]
+            _GvSession(),  # type: ignore[arg-type]
+            result,
+        )
+        assert result.is_valid
+
+
+async def test_graph_validator_node_bindings_use_exact_node_id_key() -> None:
+    from farna.core.graph_validator import ValidationResult
+
+    missing = uuid.uuid4()
+    graph = {
+        "nodes": [
+            {
+                "id": "leaf",
+                "node_type": "sandbox_agent",
+                "environment_profile_id": str(missing),
+            }
+        ]
+    }
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(
+        None,
+        graph,
+        _GvSession(),  # type: ignore[arg-type]
+        result,
+    )
+    issue = next(issue for issue in result.issues if issue.code == "ENV_PROFILE_NOT_FOUND")
+    assert issue.node_id == "leaf"
+    assert "for node 'leaf'" in issue.message
+
+
+async def test_graph_validator_effective_profiles_pin_leaves_non_dict_is_empty() -> None:
+    from farna.core.graph_validator import ValidationResult
+
+    result = ValidationResult()
+    await GraphValidator()._check_effective_environment_profiles(
+        environment_profile_id=None,
+        nodes=[],
+        pins={"leaves": ["not-a-dict"]},
+        session=_GvSession(),  # type: ignore[arg-type]
+        result=result,
+        pipeline_id=None,
+        pipeline_owner_team_id=None,
+    )
+    assert result.is_valid
+
+
+async def test_graph_validator_composite_node_missing_profile_names_composite_scope() -> None:
+    from farna.core.graph_validator import ValidationResult
+
+    missing = uuid.uuid4()
+    graph = {
+        "nodes": [
+            {
+                "id": "comp-node",
+                "node_type": "composite",
+                "environment_profile_id": str(missing),
+            }
+        ]
+    }
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(
+        None,
+        graph,
+        _GvSession(),  # type: ignore[arg-type]
+        result,
+    )
+    issue = next(issue for issue in result.issues if issue.code == "ENV_PROFILE_NOT_FOUND")
+    assert issue.node_id == "comp-node"
+    assert "(scope composite:comp-node)" in issue.message
+
+
+async def test_graph_validator_pin_scope_fallback_names_node_for_missing_and_mismatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.graph_validator import ValidationResult
+
+    monkeypatch.setattr("farna.core.graph_validator.settings.get_settings", lambda: SimpleNamespace(saq_run_timeout=1000))
+    validator = GraphValidator()
+    missing = uuid.uuid4()
+    missing_result = ValidationResult()
+    await validator._check_environment_capabilities(
+        None,
+        {"nodes": [{"id": "leaf", "node_type": "sandbox_agent"}]},
+        _GvSession(),  # type: ignore[arg-type]
+        missing_result,
+        environment_profile_pins_json={"leaves": {"leaf": build_pin_entry(effective_profile_id=str(missing), scope_source=None, profile_runtime_digest="d")}},
+    )
+    missing_issue = next(issue for issue in missing_result.issues if issue.code == "ENV_PROFILE_NOT_FOUND")
+    assert "(scope node)" in missing_issue.message
+
+    team_owner = uuid.uuid4()
+    other_team = uuid.uuid4()
+    profile = _profile(PROFILE_A, visibility="team", owner_team_id=team_owner, capabilities_json=["docker"], max_node_seconds=50)
+    mismatch_result = ValidationResult()
+    await validator._check_environment_capabilities(
+        None,
+        {"nodes": [{"id": "leaf", "node_type": "sandbox_agent"}]},
+        _GvSession(profiles={PROFILE_A: profile}),  # type: ignore[arg-type]
+        mismatch_result,
+        environment_profile_pins_json={"leaves": {"leaf": build_pin_entry(effective_profile_id=str(PROFILE_A), scope_source=None, profile_runtime_digest="d")}},
+        pipeline_owner_team_id=other_team,
+    )
+    mismatch_issue = next(issue for issue in mismatch_result.issues if issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH")
+    assert "(scope node)" in mismatch_issue.message
+
+
+async def test_graph_validator_effective_profiles_continue_after_frozen_profile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.graph_validator import ValidationResult
+
+    monkeypatch.setattr("farna.core.graph_validator.settings.get_settings", lambda: SimpleNamespace(saq_run_timeout=1000))
+    frozen = SimpleNamespace(id=PROFILE_A, capabilities_json=["docker"], max_node_seconds=50, visibility="org", owner_team_id=None)
+    monkeypatch.setattr("farna.binding_snapshot.get_run_binding_snapshot", lambda: object())
+    monkeypatch.setattr("farna.binding_snapshot.snapshot_by_slot", lambda _snapshots: {"execution_environment": object()})
+    monkeypatch.setattr("farna.binding_snapshot.frozen_environment_profile", lambda _slot: frozen)
+    profile_b = _profile(PROFILE_B, capabilities_json=["docker"], max_node_seconds=50)
+    session = _OwnerSqlSession(None, profiles={PROFILE_B: profile_b})
+    pins = {
+        "leaves": {
+            "frozen-leaf": build_pin_entry(effective_profile_id=str(PROFILE_A), scope_source="node", profile_runtime_digest="d"),
+            "later-leaf": build_pin_entry(effective_profile_id=str(PROFILE_B), scope_source="node", profile_runtime_digest="d"),
+        }
+    }
+    graph = {
+        "nodes": [
+            {"id": "frozen-leaf", "node_type": "sandbox_agent"},
+            {"id": "later-leaf", "node_type": "sandbox_agent"},
+        ]
+    }
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(
+        None,
+        graph,
+        session,  # type: ignore[arg-type]
+        result,
+        environment_profile_pins_json=pins,
+    )
+    assert result.is_valid
+
+
+async def test_graph_validator_collects_capabilities_after_missing_target() -> None:
+    from farna.core.graph_validator import ValidationResult
+
+    missing = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    agent = SimpleNamespace(id=agent_id, name="agent-gpu", required_environment_capabilities=["gpu"])
+    profile_b = _profile(PROFILE_B, capabilities_json=[], max_node_seconds=50)
+    pins = {
+        "leaves": {
+            "missing-leaf": build_pin_entry(effective_profile_id=str(missing), scope_source="node", profile_runtime_digest="d"),
+            "good-leaf": build_pin_entry(effective_profile_id=str(PROFILE_B), scope_source="node", profile_runtime_digest="d"),
+        }
+    }
+    graph = {
+        "nodes": [
+            {"id": "missing-leaf", "node_type": "sandbox_agent"},
+            {"id": "good-leaf", "node_type": "sandbox_agent", "agent_id": str(agent_id)},
+        ]
+    }
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(
+        None,
+        graph,
+        _GvSession(profiles={PROFILE_B: profile_b}, agents=[agent]),  # type: ignore[arg-type]
+        result,
+        environment_profile_pins_json=pins,
+    )
+    assert any(issue.code == "ENV_PROFILE_NOT_FOUND" and issue.node_id == "missing-leaf" for issue in result.issues)
+    assert any(issue.code == "ENV_MISSING_CAPABILITIES" and issue.node_id == "good-leaf" for issue in result.issues)
+
+
+async def test_graph_validator_owner_resolution_uses_org_and_caches_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.graph_validator import ValidationResult
+
+    monkeypatch.setattr("farna.core.graph_validator.settings.get_settings", lambda: SimpleNamespace(saq_run_timeout=1000))
+    team_owner = uuid.uuid4()
+    pid = uuid.uuid4()
+    profile = _profile(PROFILE_A, visibility="team", owner_team_id=team_owner, capabilities_json=["docker"], max_node_seconds=50)
+    graph = {
+        "nodes": [
+            {"id": "leaf-1", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)},
+            {"id": "leaf-2", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)},
+        ]
+    }
+
+    validator = GraphValidator()
+    org_calls: list[Any] = []
+
+    async def _resolve_with_owner(session: Any, pipeline_id: Any, *, org_id: Any = None) -> Any:
+        org_calls.append(org_id)
+        return team_owner
+
+    monkeypatch.setattr(validator, "_resolve_pipeline_owner_team", _resolve_with_owner)
+    result = ValidationResult()
+    await validator._check_environment_capabilities(
+        None,
+        graph,
+        _GvSession(profiles={PROFILE_A: profile}),  # type: ignore[arg-type]
+        result,
+        pipeline_id=pid,
+        org_id=ORG,
+    )
+    assert org_calls == [ORG]
+    assert not any(issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH" for issue in result.issues)
+
+    lookup_calls: list[int] = []
+
+    async def _resolve_none(session: Any, pipeline_id: Any, *, org_id: Any = None) -> Any:
+        lookup_calls.append(1)
+        return None
+
+    monkeypatch.setattr(validator, "_resolve_pipeline_owner_team", _resolve_none)
+    result_none = ValidationResult()
+    await validator._check_environment_capabilities(
+        None,
+        graph,
+        _GvSession(profiles={PROFILE_A: profile}),  # type: ignore[arg-type]
+        result_none,
+        pipeline_id=pid,
+        org_id=ORG,
+    )
+    mismatch_count = sum(1 for issue in result_none.issues if issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH")
+    assert mismatch_count == 2
+    assert lookup_calls == [1]
+
+    # An explicit owner match or a missing pipeline id skips resolution.
+    monkeypatch.setattr(validator, "_resolve_pipeline_owner_team", _resolve_with_owner)
+    org_calls.clear()
+    result_explicit = ValidationResult()
+    await validator._check_environment_capabilities(
+        None,
+        graph,
+        _GvSession(profiles={PROFILE_A: profile}),  # type: ignore[arg-type]
+        result_explicit,
+        pipeline_owner_team_id=team_owner,
+        pipeline_id=pid,
+    )
+    assert not org_calls
+    assert not any(issue.code == "ENVIRONMENT_PROFILE_TEAM_MISMATCH" for issue in result_explicit.issues)
+    result_no_pipeline = ValidationResult()
+    await validator._check_environment_capabilities(
+        None,
+        graph,
+        _GvSession(profiles={PROFILE_A: profile}),  # type: ignore[arg-type]
+        result_no_pipeline,
+    )
+    assert not org_calls
+
+
+async def test_legacy_single_environment_profile_uses_team_blind_scope_and_org_owner_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.graph_validator import ValidationResult
+
+    monkeypatch.setattr("farna.core.graph_validator.settings.get_settings", lambda: SimpleNamespace(saq_run_timeout=1000))
+    monkeypatch.setattr("farna.binding_snapshot.get_run_binding_snapshot", lambda: None)
+    calls = _capture_team_scope(monkeypatch)
+    team_owner = uuid.uuid4()
+    pid = uuid.uuid4()
+    profile = _profile(PROFILE_A, visibility="team", owner_team_id=team_owner, capabilities_json=["docker"], max_node_seconds=50)
+    session = _OwnerSqlSession(None, profiles={PROFILE_A: profile})
+    validator = GraphValidator()
+    owner_calls: list[Any] = []
+
+    async def _resolve_owner(s: Any, pipeline_id: Any, *, org_id: Any = None) -> Any:
+        owner_calls.append(org_id)
+        return team_owner
+
+    monkeypatch.setattr(validator, "_resolve_pipeline_owner_team", _resolve_owner)
+    result = ValidationResult()
+    await validator._check_environment_capabilities(
+        PROFILE_A,
+        {"nodes": []},
+        session,  # type: ignore[arg-type]
+        result,
+        pipeline_id=pid,
+        org_id=ORG,
+    )
+    assert result.is_valid
+    assert calls == [(session, ORG)]
+    assert owner_calls == [ORG]
