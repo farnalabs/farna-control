@@ -168,11 +168,6 @@ def _is_auto_establishable_local_endpoint(host: str) -> bool:
     return False
 
 
-#: Terminators for a URL userinfo block: the path/query/fragment delimiters and
-#: the ``:``/``@`` that separate its credential halves. Whitespace terminates
-#: too (checked via ``str.isspace``). This is the character class the previous
-#: regex encoded; the scrubber below replaced that regex with a single linear
-#: scan (SonarCloud S8786 — no super-linear backtracking).
 _USERINFO_TERMINATORS = frozenset("/?#:@")
 
 

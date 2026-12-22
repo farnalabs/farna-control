@@ -32,6 +32,7 @@ from farna.core.first_run.readiness import (
     caller_can,
     resolve_runner_readiness,
 )
+from farna.db.bundled_runner_template import BUNDLED_RUNNER_IMAGE_REF
 from farna.db.models.base import Base
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
@@ -142,12 +143,13 @@ def _runner_profile(name: str = "Bundled Runner (Docker)", *, org_id: uuid.UUID 
     )
 
 
-def _kubernetes_runner_profile(*, org_id: uuid.UUID = _ORG_ID) -> EnvironmentProfile:
+def _kubernetes_runner_profile(*, org_id: uuid.UUID = _ORG_ID, image_ref: str | None = BUNDLED_RUNNER_IMAGE_REF) -> EnvironmentProfile:
     return EnvironmentProfile(
         organisation_id=org_id,
         account_id=_ACCOUNT_ID,
         name="Kubernetes Runner",
         provider_type="kubernetes",
+        image_ref=image_ref,
         visibility="org",
     )
 
@@ -252,6 +254,19 @@ def test_runner_names_a_seeded_kubernetes_profile() -> None:
     assert readiness.state == "ready"
     assert readiness.runner == "Kubernetes Runner"
     assert readiness.reason is None
+
+
+def test_runner_with_kubernetes_profile_missing_image_ref_is_not_ready() -> None:
+    readiness = resolve_runner_readiness(
+        engine_configured=False,
+        runner_profiles=[_kubernetes_runner_profile(image_ref=None)],
+        probe_rows=[],
+        now=_NOW,
+        configured_providers=("kubernetes",),
+    )
+    assert readiness.state == "not_ready"
+    assert readiness.reason == "The Kubernetes Runner profile declares no image_ref, so it cannot provision a workspace pod."
+    assert readiness.fix is not None
 
 
 def test_runner_uses_a_ready_docker_engine_when_kubernetes_has_no_profile() -> None:

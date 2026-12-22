@@ -185,10 +185,6 @@ _TEMPLATE_SHARED_CONFIG: dict[str, Any] = {
     "timeout_seconds": 3600,
 }
 
-#: The Docker template keeps its historical ``template`` identifier so an
-#: existing seeded Bundled Runner (Docker) row (whose config_json already
-#: carries ``"template": "bundled-runner-docker"``) does NOT report a one-time
-#: config drift on upgrade.
 TEMPLATE_CONFIG_JSON: dict[str, Any] = {
     "template": "bundled-runner-docker",
     **_TEMPLATE_SHARED_CONFIG,

@@ -333,6 +333,20 @@ class TestRunnersStatus:
         assert data["execution_path"] == "no_execution_path"
         assert data["profiles"][0]["available"] is False
 
+    def test_kubernetes_profile_without_image_ref_is_unavailable(self, client: TestClient) -> None:
+        profile = _profile_row(provider_type="kubernetes", image_ref=None)
+        with _enter_patchers(
+            _patch_status(
+                rows=[],
+                profiles=[profile],
+                local_state="executor_missing",
+                engine_configured=False,
+                configured_providers=("kubernetes",),
+            )
+        ):
+            resp = client.get(self.URL)
+        assert resp.json()["profiles"][0]["available"] is False
+
     def test_e2b_configured_install_reports_engine_configured(self, client: TestClient) -> None:
         with _enter_patchers(
             _patch_status(

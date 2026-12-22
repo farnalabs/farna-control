@@ -73,6 +73,8 @@ _REASON_NO_PROFILE = "No runner profile exists in this organisation."
 _FIX_NO_PROFILE = "Seed or create a runner environment profile on the Runners page, then re-check."
 _REASON_NO_KUBERNETES_PROFILE = "No Kubernetes Runner profile exists in this organisation."
 _FIX_NO_KUBERNETES_PROFILE = "Seed or create the Kubernetes Runner environment profile on the Runners page, then re-check."
+_REASON_KUBERNETES_IMAGE_MISSING = "The Kubernetes Runner profile declares no image_ref, so it cannot provision a workspace pod."
+_FIX_KUBERNETES_IMAGE_MISSING = "Set the Kubernetes Runner profile's image_ref to a runner container image on the Runners page, then re-check."
 _REASON_IMAGE_MISSING = "The Docker engine is reachable but the pinned runner image is not present on it."
 _FIX_IMAGE_MISSING = "Pull the runner image from the Runners page (re-apply the bundled template), then re-check."
 _REASON_ENGINE_UNREACHABLE = "The Docker engine is configured but unreachable."
@@ -203,9 +205,12 @@ def resolve_runner_readiness(
         ready_runner_names.append("E2B")
 
     if kubernetes_configured:
-        kubernetes_names = sorted(profile.name for profile in runner_profiles if profile.provider_type == KUBERNETES_RUNNER_PROVIDER_TYPE)
+        kubernetes_profiles = [profile for profile in runner_profiles if profile.provider_type == KUBERNETES_RUNNER_PROVIDER_TYPE]
+        kubernetes_names = sorted(profile.name for profile in kubernetes_profiles if (profile.image_ref or "").strip())
         if kubernetes_names:
             ready_runner_names.extend(kubernetes_names)
+        elif kubernetes_profiles:
+            no_profile_failures.append(RunnerReadiness(state="not_ready", reason=_REASON_KUBERNETES_IMAGE_MISSING, fix=_FIX_KUBERNETES_IMAGE_MISSING))
         else:
             no_profile_failures.append(RunnerReadiness(state="not_ready", reason=_REASON_NO_KUBERNETES_PROFILE, fix=_FIX_NO_KUBERNETES_PROFILE))
 
@@ -286,19 +291,6 @@ async def _runner_profiles(session: AsyncSession, org_id: uuid.UUID) -> list[Env
 
 
 def _runner_engine_configured(docker_engine_configured: bool, configured_providers: Sequence[str]) -> bool:
-    """True when a dispatch-capable runner engine is configured on this deployment.
-
-    ``docker_engine_configured`` is the route's Docker leg — the route passes
-    the shared-gate answer from :func:`docker_engine_configured` (which
-    delegates to ``configured_runner_providers()``), so in production it is
-    False whenever the Docker provider module fails to import and the hub would
-    register no Docker provider. Taking it as the Docker leg (rather than
-    re-deriving Docker from ``configured_providers``) lets a patched seam in
-    tests drive the Docker state without a live engine configured, while E2B
-    (the only profile-less default engine) and Kubernetes (which still requires
-    its seeded ``Kubernetes Runner`` profile) come from the shared
-    ``configured_providers`` gate.
-    """
     return docker_engine_configured or "kubernetes" in configured_providers or "e2b" in configured_providers
 
 

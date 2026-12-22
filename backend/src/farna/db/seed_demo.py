@@ -3380,15 +3380,6 @@ async def seed_demo(session: AsyncSession) -> str | None:
     await set_rls_org(session, org.id)
     await set_rls_execution_context(session)
     await _seed_demo_onboarding_dismissed(session, org, account)
-    # Every other org-creation path seeds the shipped runner profile(s) for the
-    # providers the hub registers, owned by the org's first account (FAR-590
-    # D4). The demo org is built here directly, so seed it through the same
-    # guarded helper: without it (or with no runner provider registered) a demo
-    # pipeline has no runner profile to display or dispatch to (FAR-2987).
-    # Idempotent — the helper's existence read makes a re-seed a no-op, and a
-    # failure is isolated in a savepoint and never aborts the demo seed. The
-    # unit test (test_seed_demo) sets a Docker endpoint so the Docker profile is
-    # the one seeded.
     await seed_bundled_runner_profile_guarded(
         session,
         org.id,

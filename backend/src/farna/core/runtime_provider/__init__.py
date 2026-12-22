@@ -912,11 +912,6 @@ def kubernetes_registration_blocked_reason(env: Mapping[str, str] | None = None)
     return "FARNA_CONTROL_KUBERNETES_ENABLED is set but the kubernetes-asyncio SDK is not installed; install kubernetes-asyncio and restart"
 
 
-#: Concrete provider module per registration name. Checked for importability
-#: by :func:`configured_runner_providers` so the seed/readiness gate and
-#: :func:`build_hub` observe the SAME failure when an optional provider
-#: dependency (e.g. ``aiodocker``) is absent: ``build_hub`` skips a provider
-#: whose module raises ``ImportError``, and so must the shared predicate.
 _PROVIDER_MODULES: dict[str, str] = {
     "runner_docker": "farna.core.runtime_provider.docker",
     "kubernetes": "farna.core.runtime_provider.k8s",
@@ -925,13 +920,6 @@ _PROVIDER_MODULES: dict[str, str] = {
 
 
 def _provider_module_importable(provider_type: str) -> bool:
-    """Whether the concrete provider module for *provider_type* imports.
-
-    Uses the ``__import__`` builtin (not ``importlib.util.find_spec``) so the
-    probe takes the same import path ``build_hub`` takes and a test patching
-    ``builtins.__import__`` for one of these module names observes the same
-    outcome here as in the hub.
-    """
     module_name = _PROVIDER_MODULES.get(provider_type)
     if module_name is None:
         return False
@@ -990,7 +978,6 @@ def configured_runner_providers(env: Mapping[str, str] | None = None) -> tuple[s
 
 
 def _register_e2b_provider(hub: RuntimeProviderHub, configured: tuple[str, ...]) -> None:
-    """Register E2B when enabled and the shared gate proved its module imports."""
     if not _e2b_registration_enabled():
         return
     if "e2b" not in configured:
@@ -1002,7 +989,6 @@ def _register_e2b_provider(hub: RuntimeProviderHub, configured: tuple[str, ...])
 
 
 def _register_docker_provider(hub: RuntimeProviderHub, configured: tuple[str, ...]) -> None:
-    """Register Docker when configured, logging the TLS remediation or import gap."""
     if not docker_provider_would_register():
         unusable_reason = docker_endpoint_unusable_reason()
         if unusable_reason is not None:
@@ -1016,15 +1002,10 @@ def _register_docker_provider(hub: RuntimeProviderHub, configured: tuple[str, ..
     try:
         hub.register("runner_docker", DockerRuntimeProvider())
     except ValueError as exc:
-        # FAR-1038: TLS validation failure during provider registration
-        # is a configuration error — surface it as a warning (the provider
-        # stays unregistered; a dispatch attempt later raises
-        # ProviderNotConfiguredError with remediation).
         _log.warning("Docker provider not registered (TLS required): %s", scrub_url_credentials(str(exc)))
 
 
 def _register_kubernetes_provider(hub: RuntimeProviderHub, configured: tuple[str, ...]) -> None:
-    """Register Kubernetes when enabled, or warn why it stayed unregistered."""
     if _kubernetes_registration_enabled():
         if "kubernetes" not in configured:
             _log.warning("Kubernetes provider module (farna.core.runtime_provider.k8s) could not be imported; skipping Kubernetes provider")
@@ -1088,8 +1069,6 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
     local = LocalRuntimeProvider(max_concurrency=max_local_concurrency)
     hub.register("local", local)
 
-    # One shared gate decides every registration below: the same
-    # ``configured_runner_providers()`` answer boot seeding and readiness read.
     configured = configured_runner_providers()
     _register_e2b_provider(hub, configured)
     _register_docker_provider(hub, configured)

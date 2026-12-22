@@ -114,9 +114,6 @@ def docker_engine_configured() -> bool:
     healthy — matching the hub, which registers no Docker provider in either
     case.
     """
-    # Imported lazily so this call resolves the gate at request time without
-    # widening the import surface (the runtime-provider package is already in
-    # this module's graph via docker_endpoint).
     from farna.core.runtime_provider import configured_runner_providers
 
     return "runner_docker" in configured_runner_providers()
