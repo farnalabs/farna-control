@@ -2097,3 +2097,43 @@ async def test_list_agents_by_kind_offset_page_and_missing_parent(engine: AsyncE
         )
         with pytest.raises(AgentValidationError):
             _effective_model_class(orphan, {})
+
+
+async def test_malformed_child_collections_raise_validation_errors(engine: AsyncEngine, registry: None) -> None:
+    factory = session_factory(engine)
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session)
+        bad_payloads = [
+            _version_payload(files="not-a-list"),
+            _version_payload(files=["not-an-object"]),
+            _version_payload(mcp_servers={"mcp_server_id": str(uuid.uuid4())}),
+            _version_payload(secret_refs=[[]]),
+            _version_payload(snippets=[None]),
+            _version_payload(snippets=[{"mode": "include", "target_key": "x", "snippet_version_id": "bad-uuid", "ordinal": 0}]),
+        ]
+        for payload in bad_payloads:
+            with pytest.raises(AgentValidationError):
+                await create_draft_version_service(
+                    session,
+                    org_id=ORG_ID,
+                    account_id=ACCOUNT_ID,
+                    agent_id=agent.id,
+                    payload=payload,
+                )
+        draft, _ = await create_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            payload=_version_payload(),
+        )
+        for payload in bad_payloads:
+            with pytest.raises(AgentValidationError):
+                await update_draft_version_service(
+                    session,
+                    org_id=ORG_ID,
+                    account_id=ACCOUNT_ID,
+                    agent_id=agent.id,
+                    version_id=draft.id,
+                    payload=payload,
+                )

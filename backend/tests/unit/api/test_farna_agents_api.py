@@ -99,7 +99,7 @@ def api() -> Generator[tuple[TestClient, AsyncEngine, Any], None, None]:
     plan.feature_enabled.return_value = True
     app.dependency_overrides[get_settings] = _settings
     app.dependency_overrides[get_plan_context] = lambda: plan
-    with _patched_rls():
+    with _patched_rls(), patch("farna.core.audit_coverage._shared_session_factory", return_value=factory):
         yield TestClient(app), engine, factory
     app.dependency_overrides.clear()
     asyncio.run(engine.dispose())
@@ -349,6 +349,21 @@ def test_agent_versions_publish_preview_export_api(api: tuple[TestClient, AsyncE
     types = asyncio.run(_audit_types())
     assert {"agent_version_created", "agent_version_published", "agent_version_archived", "agent_exported"} <= types
 
+    async def _exported_events() -> list[AuditEvent]:
+        async with factory() as session, session.begin():
+            rows = (await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == ORG_ID, AuditEvent.event_type == "agent_exported"))).scalars().all()
+            return list(rows)
+
+    exported_events = asyncio.run(_exported_events())
+    assert exported_events
+    first_export = next(event for event in exported_events if event.resource_id == uuid.UUID(version["id"]))
+    assert first_export.payload_json == {
+        "agent_id": agent_id,
+        "agent_version_id": version["id"],
+        "version_no": 1,
+        "bundle_digest": published["bundle_digest"],
+    }
+
 
 def test_agent_version_validation_and_conflict_errors(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
     client, engine, _factory = api
@@ -556,3 +571,24 @@ def test_duplicate_slug_helper_recognises_named_constraint() -> None:
     assert _is_duplicate_agent_slug_error(exc) is True
     generic = type("_Integrity", (), {"orig": None, "__str__": lambda self: "foreign key violation"})()
     assert _is_duplicate_agent_slug_error(generic) is False
+
+
+def test_agent_version_malformed_nested_shapes_are_422(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    client, engine, _factory = api
+    agent = _create_harness_agent(client, engine)
+    agent_id = agent["id"]
+    bad_files: list[dict[str, Any]] = [
+        _version_payload(files="not-a-list"),
+        _version_payload(files={"path": "skill/review/SKILL.md"}),
+        _version_payload(files=["not-an-object"]),
+        _version_payload(mcp_servers=[123]),
+        _version_payload(secret_refs=[[]]),
+        _version_payload(snippets={"target_key": "x"}),
+    ]
+    for payload in bad_files:
+        created = client.post(f"/api/v1/agents/{agent_id}/versions", json=payload)
+        assert created.status_code == 422, created.text
+    draft = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload()).json()
+    for payload in bad_files:
+        updated = client.patch(f"/api/v1/agents/{agent_id}/versions/{draft['id']}", json=payload)
+        assert updated.status_code == 422, updated.text

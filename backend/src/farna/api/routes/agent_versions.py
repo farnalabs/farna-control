@@ -27,7 +27,6 @@ from farna.core.agent_version_service import (
     update_draft_version_service,
 )
 from farna.core.audit_coverage import audited
-from farna.core.audit_logger import append_audit_event_isolated
 from farna.db.crud.agent_errors import AgentNotFoundError
 from farna.db.crud.agent_version import (
     AgentVersionChildren,
@@ -502,19 +501,7 @@ async def export_agent_version_endpoint(
             agent_id=agent_id,
             version_ref=version,
             export_format=export_format,
+            account_id=principal.account_id,
+            actor_role=principal.org_role,
         )
-    await append_audit_event_isolated(
-        session,
-        principal,
-        resource_type="agent_version",
-        resource_id=uuid.UUID(str(result["agent_version_id"])),
-        event_type="agent_exported",
-        payload={
-            "agent_id": result["agent_id"],
-            "agent_version_id": result["agent_version_id"],
-            "version_no": result["version_no"],
-            "bundle_digest": result["bundle_digest"],
-        },
-        log_key="agents.export_audit_failed",
-    )
     return AgentExportResponse.model_validate(result)

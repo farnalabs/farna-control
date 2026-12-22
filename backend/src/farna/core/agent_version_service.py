@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 import uuid
 from collections.abc import Mapping
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -69,8 +72,11 @@ from farna.db.models.mcp_server import McpServer
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.schema import SchemaVersion
 from farna.db.models.secret import Secret
+from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.runner_binding_constraints import BindingValidationError, validate_target_env_var
 from farna.settings import get_settings
+
+_log = logging.getLogger(__name__)
 
 _VALID_SCHEMA_PROFILES = ("verbatim", "provider-strict", "runtime-sdk")
 _SCALAR_FIELDS = (
@@ -380,7 +386,10 @@ async def _validate_snippet_rows(
         raw_snippet_version_id = raw.get("snippet_version_id")
         snippet_version_id: uuid.UUID | None = None
         if raw_snippet_version_id is not None:
-            snippet_version_id = uuid.UUID(str(raw_snippet_version_id))
+            try:
+                snippet_version_id = uuid.UUID(str(raw_snippet_version_id))
+            except (TypeError, ValueError):
+                raise _validation("snippet_version_id must be a UUID") from None
         elif mode == "remove":
             snippet_version_id = await _inherited_snippet_version_id(
                 session,
@@ -559,6 +568,18 @@ def _validate_secret_ref_rows(
     return cleaned
 
 
+def _child_rows(payload: Mapping[str, Any], collection: str) -> list[Mapping[str, Any]]:
+    raw_rows = payload[collection]
+    if not isinstance(raw_rows, list):
+        raise _validation(f"{collection} must be a list")
+    validated: list[Mapping[str, Any]] = []
+    for index, raw in enumerate(raw_rows):
+        if not isinstance(raw, Mapping):
+            raise _validation(f"{collection}[{index}] must be an object")
+        validated.append(raw)
+    return validated
+
+
 async def _prepare_children(
     session: AsyncSession,
     *,
@@ -573,18 +594,22 @@ async def _prepare_children(
             session,
             org_id=org_id,
             parent_version_id=parent_version_id,
-            rows=list(payload["snippets"] or []),
+            rows=_child_rows(payload, "snippets"),
         )
     if "files" in payload:
-        prepared["files"] = _validate_file_rows(list(payload["files"] or []))
+        prepared["files"] = _validate_file_rows(_child_rows(payload, "files"))
     if "mcp_servers" in payload:
-        prepared["mcp_servers"] = await _validate_mcp_rows(session, org_id=org_id, rows=list(payload["mcp_servers"] or []))
+        prepared["mcp_servers"] = await _validate_mcp_rows(
+            session,
+            org_id=org_id,
+            rows=_child_rows(payload, "mcp_servers"),
+        )
     if "secret_refs" in payload:
         existing_map = {}
         if existing_children is not None:
             existing_map = {row.env_var: row.secret_key for row in existing_children.secret_refs if row.secret_key is not None}
         prepared["secret_refs"] = _validate_secret_ref_rows(
-            list(payload["secret_refs"] or []),
+            _child_rows(payload, "secret_refs"),
             existing_by_env=existing_map,
         )
     return prepared
@@ -1419,6 +1444,48 @@ async def _resolve_export_version(
     return version
 
 
+async def _append_agent_exported_event(
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID | None,
+    actor_role: str | None,
+    result: Mapping[str, Any],
+) -> None:
+    """Append the rich agent_exported event on a fresh audit session (fail-open)."""
+    try:
+        from farna.core.audit_coverage import audit_session
+
+        async with asynccontextmanager(audit_session)() as audit_session_db, audit_session_db.begin():
+            await set_rls_org(audit_session_db, org_id)
+            if account_id is not None:
+                await set_rls_user_context(audit_session_db, account_id, actor_role or "")
+            await append_audit_event(
+                audit_session_db,
+                org_id=org_id,
+                event_type="agent_exported",
+                actor_user_id=account_id,
+                resource_type="agent_version",
+                resource_id=uuid.UUID(str(result["agent_version_id"])),
+                payload_json={
+                    "agent_id": result["agent_id"],
+                    "agent_version_id": result["agent_version_id"],
+                    "version_no": result["version_no"],
+                    "bundle_digest": result["bundle_digest"],
+                },
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "agents.export_audit_failed",
+            extra={
+                "org_id": str(org_id),
+                "agent_version_id": str(result.get("agent_version_id")),
+            },
+            exc_info=True,
+        )
+
+
 async def export_agent_version_service(
     session: AsyncSession,
     *,
@@ -1426,6 +1493,8 @@ async def export_agent_version_service(
     agent_id: uuid.UUID,
     version_ref: str | None,
     export_format: str,
+    account_id: uuid.UUID | None = None,
+    actor_role: str | None = None,
 ) -> dict[str, Any]:
     """Export a published version as its deterministic flattened .farna file tree."""
     if export_format != "farna":
@@ -1445,7 +1514,7 @@ async def export_agent_version_service(
     except AgentBundleError as exc:
         raise AgentConflictError(f"Stored agent bundle failed verification: {exc.code}") from None
     files = [{"path": item["path"], "content": item["content"]} for item in bundle["files"]]
-    return {
+    result = {
         "agent_id": str(agent.id),
         "agent_version_id": str(version.id),
         "version_no": version.version_no,
@@ -1453,6 +1522,13 @@ async def export_agent_version_service(
         "bundle_digest": version.bundle_digest,
         "files": files,
     }
+    await _append_agent_exported_event(
+        org_id=org_id,
+        account_id=account_id,
+        actor_role=actor_role,
+        result=result,
+    )
+    return result
 
 
 def _mask_secret_reference(value: str | None) -> str | None:

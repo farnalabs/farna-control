@@ -13,6 +13,7 @@ from farna.api.mcp_server import (
 from farna.api.mcp_tools._farna_agents import agent_mcp_tool
 from farna.api.mcp_tools._patch_surface import (
     _ctx_org_id_val,
+    _ctx_role_val,
     _ctx_user_id_val,
     _parse_uuid_param,
     _session,
@@ -291,7 +292,6 @@ async def preview_agent_version(agent_id: str, version_id: str) -> dict[str, Any
 
 
 @mcp.tool(description="Export a published agent version's deterministic flattened .farna file tree.")
-@mcp_audited("agent_exported", "agent_version", fail_closed=False)
 @_RETRY_DB
 @agent_mcp_tool("export_agent_version", "Failed to export agent version")
 async def export_agent_version(
@@ -303,6 +303,14 @@ async def export_agent_version(
     aid, aid_err = _parse_uuid_param(agent_id, "agent_id")
     if aid_err:
         return aid_err
+    try:
+        account_id = _ctx_user_id_val()
+    except Exception:
+        account_id = None
+    try:
+        actor_role = _ctx_role_val()
+    except Exception:
+        actor_role = None
     async with _session(org_id) as s:
         return await export_agent_version_service(
             s,
@@ -310,4 +318,6 @@ async def export_agent_version(
             agent_id=aid,
             version_ref=version,
             export_format=export_format,
+            account_id=account_id,
+            actor_role=actor_role,
         )

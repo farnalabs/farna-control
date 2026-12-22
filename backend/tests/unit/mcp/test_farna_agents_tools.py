@@ -55,6 +55,7 @@ def mcp_env(engine: AsyncEngine) -> Any:
             yield session
 
     patches = [
+        patch("farna.core.audit_coverage._shared_session_factory", return_value=factory),
         patch("farna.api.mcp_server._session", new=fake_session),
         patch("farna.api.mcp_server._ctx_org_id_val", return_value=ORG_ID),
         patch("farna.api.mcp_server._ctx_user_id_val", return_value=ACCOUNT_ID),
@@ -244,6 +245,32 @@ async def test_agent_version_tools_end_to_end(engine: AsyncEngine, mcp_env: Any,
     exported = await farna_agent_versions.export_agent_version(harness_agent["id"])
     assert exported["bundle_digest"] == published["bundle_digest"]
     assert exported["files"]
+    async with mcp_env() as session, session.begin():
+        mcp_exports = (await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == ORG_ID, AuditEvent.event_type == "agent_exported"))).scalars().all()
+        mcp_export_events = list(mcp_exports)
+        coarse_exports = (
+            (
+                await session.execute(
+                    select(AuditEvent).where(
+                        AuditEvent.organisation_id == ORG_ID,
+                        AuditEvent.payload_json["tool"].as_string() == "export_agent_version",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert len(mcp_export_events) == 1
+    first_mcp_export = mcp_export_events[0]
+    assert first_mcp_export.resource_id == uuid.UUID(version["id"])
+    assert first_mcp_export.account_id == ACCOUNT_ID
+    assert first_mcp_export.payload_json == {
+        "agent_id": harness_agent["id"],
+        "agent_version_id": version["id"],
+        "version_no": 1,
+        "bundle_digest": published["bundle_digest"],
+    }
+    assert not list(coarse_exports)
     assert (await farna_agent_versions.export_agent_version(harness_agent["id"], version="1"))["agent_version_id"] == version["id"]
     assert (await farna_agent_versions.export_agent_version(harness_agent["id"], export_format="json"))["error"] == "validation_failed"
     assert (await farna_agent_versions.export_agent_version("bad"))["error"] == "invalid_id"
@@ -376,3 +403,31 @@ async def test_mcp_remove_modes_and_denial_audit(mcp_env: Any, registry: None) -
     assert denials[0].payload_json["permission"] == "snippet.list"
     assert denials[0].payload_json["surface"] == "mcp"
     assert denials[0].account_id == ACCOUNT_ID
+
+
+async def test_mcp_agent_version_malformed_nested_shapes_are_validation_failed(mcp_env: Any, registry: None) -> None:
+    factory = mcp_env
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session, name="Shape Agent", slug="shape-agent")
+    base = {
+        "harness": "opencodev1",
+        "model_class": "builder",
+        "permissions_json": {"read": "allow"},
+        "required_environment_capabilities": ["harness:opencodev1"],
+    }
+    bad_definitions = [
+        {**base, "files": "not-a-list"},
+        {**base, "files": {"path": "skill/review/SKILL.md"}},
+        {**base, "files": ["not-an-object"]},
+        {**base, "mcp_servers": [123]},
+        {**base, "secret_refs": [[]]},
+        {**base, "snippets": {"target_key": "x"}},
+    ]
+    for definition in bad_definitions:
+        result = await farna_agent_versions.create_agent_version(str(agent.id), definition)
+        assert result["error"] == "validation_failed", result
+    draft = await farna_agent_versions.create_agent_version(str(agent.id), base)
+    assert draft["status"] == "draft"
+    for updates in bad_definitions:
+        result = await farna_agent_versions.update_agent_version(str(agent.id), draft["id"], updates)
+        assert result["error"] == "validation_failed", result
