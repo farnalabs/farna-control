@@ -365,7 +365,6 @@ Derived status: `partial`
 - `support-diagnostics-10` - Kubernetes / Helm needs no extra install: the same module runs inside the
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-
 ## docs/product-map/monitor/evidence.md
 
 Derived status: `partial`
