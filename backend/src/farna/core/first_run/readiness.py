@@ -231,16 +231,17 @@ async def _runner_profiles(session: AsyncSession, org_id: uuid.UUID) -> list[Env
 def _runner_engine_configured(docker_engine_configured: bool, configured_providers: Sequence[str]) -> bool:
     """True when a dispatch-capable runner engine is configured on this deployment.
 
-    The shared runtime-provider registration gate (``configured_providers``) is
-    the single authority for every engine — Docker, Kubernetes and E2B — and it
-    includes each provider module's importability. ``docker_engine_configured``
-    is accepted for the route's contract but cannot override a gate that
-    excluded ``runner_docker``: when the Docker provider module fails to import
-    the hub registers no Docker provider, so a stale Docker bool must not read
-    as an engine that can dispatch.
+    ``docker_engine_configured`` is the route's Docker leg — the route passes
+    the shared-gate answer from :func:`docker_engine_configured` (which
+    delegates to ``configured_runner_providers()``), so in production it is
+    False whenever the Docker provider module fails to import and the hub would
+    register no Docker provider. Taking it as the Docker leg (rather than
+    re-deriving Docker from ``configured_providers``) lets a patched seam in
+    tests drive the Docker state without a live engine configured, while the
+    profile-less default engines (``kubernetes`` / ``e2b``) still come from the
+    shared ``configured_providers`` gate.
     """
-    del docker_engine_configured
-    return bool(configured_providers)
+    return docker_engine_configured or "kubernetes" in configured_providers or "e2b" in configured_providers
 
 
 async def build_first_run_readiness(

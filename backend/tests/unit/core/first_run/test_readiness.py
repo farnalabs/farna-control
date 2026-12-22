@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.core.bundled_runner.health_probe import docker_engine_configured
 from farna.core.first_run import readiness as first_run
 from farna.core.first_run.readiness import (
     FIRST_RUN_STEP,
@@ -611,9 +612,10 @@ async def test_a_docker_provider_module_import_failure_reports_no_engine_not_no_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """FAR-3490: a Docker endpoint with an unimportable Docker provider module
-    is excluded by the shared gate. Even with a stale Docker engine bool passed
-    through the seam, readiness must take the no-engine branch rather than
-    falling through to the no-profile answer."""
+    is excluded by the shared gate. The route's ``docker_engine_configured()``
+    delegates to that gate, so under the import failure it reads False and
+    readiness must take the no-engine branch rather than falling through to the
+    no-profile answer."""
     monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
     real_import = __import__
 
@@ -623,13 +625,15 @@ async def test_a_docker_provider_module_import_failure_reports_no_engine_not_no_
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr("builtins.__import__", _fake_import)
+    engine_configured = docker_engine_configured()
+    assert engine_configured is False
     result = await build_first_run_readiness(
         db_session,
         org_id=_ORG_ID,
         account_id=_ACCOUNT_ID,
         org_role="admin",
         key_grants=None,
-        engine_configured=True,
+        engine_configured=engine_configured,
         now=_NOW,
     )
 
