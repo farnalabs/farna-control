@@ -18,6 +18,7 @@ import {
   setPipelineEditorRoute,
 } from './helpers/pipelineEditorViewHarness'
 import { useApiFns } from './helpers/pipelineEditorViewApi'
+import { makeEditorVmGuard, requireEditorVm } from './helpers/pipelineEditorFixtures'
 
 vi.mock('../composables/useDataFetch', async () => (await import('./helpers/pipelineEditorViewApi')).useDataFetchMock())
 vi.mock('../composables/useApi', async () => (await import('./helpers/pipelineEditorViewApi')).useApiMock())
@@ -29,25 +30,6 @@ import { FOCUSABLE_SELECTOR } from '../composables/useFocusTrap'
 import type Button from '../components/ui/Button.vue'
 import type { EditorEdge, EditorNode } from '../views/pipelineEditorTypes'
 
-// ---------------------------------------------------------------------------
-// The view's setup bindings, declared for this spec.
-//
-// `PipelineEditorView` is a `<script setup>` component whose `defineExpose`
-// carries only the conversion helpers, while `wrapper.vm` really is the whole
-// setup proxy. This spec drives that proxy directly (viewport fit, sheets,
-// popover anchoring), so the bindings it touches are declared here and
-// `editorVm` checks the instance carries them before handing it back.
-// ---------------------------------------------------------------------------
-
-/**
- * A raw graph edge as a spec seeds it: `source_port`/`target_port` are
- * required by the generated wire schema but never read by the edge sheet.
- */
-type EditorEdgeFixture = Omit<EditorEdge, 'source_port' | 'target_port'> & {
-  source_port?: string
-  target_port?: string
-}
-
 type ButtonInstance = InstanceType<typeof Button>
 
 interface PipelineEditorMobileFitVm {
@@ -56,7 +38,7 @@ interface PipelineEditorMobileFitVm {
   retryPolicyToggleRef: ButtonInstance | null
   retryPolicyPanelStyle: Record<string, string>
   selectedNodeData: EditorNode | null
-  selectedEdgeData: EditorEdgeFixture | null
+  selectedEdgeData: EditorEdge | null
   refitEditorFit: () => void
   scheduleEditorRefit: () => void
   setupEditorFitObserver: (root: HTMLElement | null) => void
@@ -69,40 +51,27 @@ interface PipelineEditorMobileFitVm {
   positionRetryPolicyPanel: () => void
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
+const isPipelineEditorMobileFitVm = makeEditorVmGuard<PipelineEditorMobileFitVm>({
+  keys: [
+    'editorRootRef',
+    'editorFitHeightPx',
+    'retryPolicyToggleRef',
+    'retryPolicyPanelStyle',
+    'selectedNodeData',
+    'selectedEdgeData',
+  ],
+  functions: [
+    'refitEditorFit',
+    'scheduleEditorRefit',
+    'setupEditorFitObserver',
+    'onSheetKeydown',
+    'anchoredPopoverStyle',
+    'positionRetryPolicyPanel',
+  ],
+})
 
-/**
- * Runtime check that the mounted instance carries the setup bindings this
- * spec drives. It asserts presence, not a shape: the binding types above are
- * the view's own, and the compiler governs their use.
- */
-function isPipelineEditorMobileFitVm(value: unknown): value is PipelineEditorMobileFitVm {
-  return (
-    isRecord(value) &&
-    'editorRootRef' in value &&
-    'editorFitHeightPx' in value &&
-    'retryPolicyToggleRef' in value &&
-    'retryPolicyPanelStyle' in value &&
-    'selectedNodeData' in value &&
-    'selectedEdgeData' in value &&
-    typeof value.refitEditorFit === 'function' &&
-    typeof value.scheduleEditorRefit === 'function' &&
-    typeof value.setupEditorFitObserver === 'function' &&
-    typeof value.onSheetKeydown === 'function' &&
-    typeof value.anchoredPopoverStyle === 'function' &&
-    typeof value.positionRetryPolicyPanel === 'function'
-  )
-}
-
-/** The mounted component instance, typed as the bindings this spec drives. */
 function editorVm(wrapper: { vm: unknown }): PipelineEditorMobileFitVm {
-  const vm = wrapper.vm
-  if (!isPipelineEditorMobileFitVm(vm)) {
-    throw new Error('mounted instance does not expose the PipelineEditorView bindings')
-  }
-  return vm
+  return requireEditorVm(wrapper, isPipelineEditorMobileFitVm)
 }
 
 const originalMatchMedia = window.matchMedia
@@ -123,36 +92,30 @@ function setMatchMedia(matches: boolean) {
     }))
 }
 
-function setMatchMediaController(initial: boolean) {
-  const listeners = new Set<(event: MediaQueryListEvent) => void>()
-  let matches = initial
-  const addEventListener = vi.fn<MediaQueryList['addEventListener']>(
-    (_event: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.add(listener)
-    },
-  )
-  const removeEventListener = vi.fn<MediaQueryList['removeEventListener']>(
-    (_event: string, listener: (event: MediaQueryListEvent) => void) => {
-      listeners.delete(listener)
-    },
-  )
-  const mediaQuery: MediaQueryList = {
-    get matches() {
-      return matches
-    },
-    media: '(min-width: 768px)',
-    onchange: null,
-    addListener: vi.fn<MediaQueryList['addListener']>(),
-    removeListener: vi.fn<MediaQueryList['removeListener']>(),
-    addEventListener,
-    removeEventListener,
-    dispatchEvent: vi.fn<MediaQueryList['dispatchEvent']>(),
+class ControllerMediaQueryList extends EventTarget {
+  onchange: ((this: MediaQueryList, ev: MediaQueryListEvent) => unknown) | null = null
+  matches: boolean
+  readonly media = '(min-width: 768px)'
+  constructor(initialMatches: boolean) {
+    super()
+    this.matches = initialMatches
   }
-  window.matchMedia = vi.fn<(query: string) => MediaQueryList>().mockImplementation(() => mediaQuery)
+  addListener(): void {}
+  removeListener(): void {}
+}
+
+function setMatchMediaController(initial: boolean) {
+  const mediaQuery = new ControllerMediaQueryList(initial)
+  window.matchMedia = vi.fn((query: string): MediaQueryList => {
+    void query
+    return mediaQuery
+  })
   return {
     set(next: boolean) {
-      matches = next
-      listeners.forEach((listener) => listener({ matches } as MediaQueryListEvent))
+      mediaQuery.matches = next
+      const event = new Event('change')
+      Object.defineProperty(event, 'matches', { value: next })
+      mediaQuery.dispatchEvent(event)
     },
   }
 }
@@ -421,6 +384,8 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
       edge_type: 'normal',
       hitl_review_config: null,
       condition_expression: null,
+      source_port: 'out',
+      target_port: 'in',
     }
     await nextTick()
 
@@ -458,6 +423,8 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
       edge_type: 'normal',
       hitl_review_config: null,
       condition_expression: null,
+      source_port: 'out',
+      target_port: 'in',
     }
     await nextTick()
 
