@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "54083d39e1464e5cbdf3038c392469afd5c5ee6f",
-  "batch_head_sha": "337b895509b6b2e87d7c29af93c24fc9ffbd19b6",
+  "batch_head_sha": "b9c128e99d97a430c9ff0c0391857ec8888d6878",
   "batch_id": "1797907880-dd3ed4b7",
   "branch": "batch/1797907880-dd3ed4b7",
   "checkpointed_at": "2026-12-22T02:51:31Z",
@@ -220,13 +220,7 @@
       ],
       "number": 4563,
       "title": "improve: bind library collections product-map behaviours"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3385-binding-swap",
       "head_sha": "2dcf826bd5cc7870350fe89180a9f2b848b54f56",
@@ -239,7 +233,13 @@
       ],
       "number": 4567,
       "title": "feat(FAR-3385): prove binding swap needs no pipeline definition change"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3508-health-redis-deadlines",
       "head_sha": "ecbc2db63bcda919244d204026bac77770ac4f08",
@@ -276,6 +276,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T03:15:19Z",
+  "updated_at": "2026-12-22T03:20:18Z",
   "version": 1
 }
