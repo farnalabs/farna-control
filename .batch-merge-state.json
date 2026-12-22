@@ -322,24 +322,24 @@
   },
   "repair_retries": {
     "50974263645::job:Validation: summary": {
-      "agent_returncode": 0,
-      "attempts": 1,
+      "agent_returncode": -9,
+      "attempts": 2,
       "checkpointed": false,
       "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "onID\":\"ses_d63da4951ffeU16Ip1fY4JuWtB\",\"part\":{\"id\":\"prt_29c267ced001eW0MPTmyDdyAU8\",\"messageID\":\"msg_29c265f0f001V6eA9UJm0ZEm7N\",\"sessionID\":\"ses_d63da4951ffeU16Ip1fY4JuWtB\",\"type\":\"text\",\"text\":\"No changes needed for `job:Validation: summary`: its only failure is a cascade of `backend-unit (failure)` (`R_BACKEND_UNIT: failure`; every other job succeeded or was skipped). The sole failing test (`test_health.py::TestHealthRedisDeadlines::test_hung_redis_is_bounded_by_per_check_deadline`) was already repaired in the group 1 checkpoint commit `62934afe4` on the batch branch, and no other `_collect_fleet_queues` call sites are stale. The working tree is left unchanged so the next validation attempt can pass the summary job once `backend-unit` is green.\",\"time\":{\"start\":1797916097773,\"end\":1797916098624}}}\n{\"type\":\"step_finish\",\"timestamp\":1797916098673,\"sessionID\":\"ses_d63da4951ffeU16Ip1fY4JuWtB\",\"part\":{\"id\":\"prt_29c268044001oLbOC1oFad9jPI\",\"reason\":\"stop\",\"messageID\":\"msg_29c265f0f001V6eA9UJm0ZEm7N\",\"sessionID\":\"ses_d63da4951ffeU16Ip1fY4JuWtB\",\"type\":\"step-finish\",\"tokens\":{\"total\":51401,\"input\":1025,\"output\":137,\"reasoning\":831,\"cache\":{\"write\":0,\"read\":49408}},\"cost\":0.000882774}}\n"
+        "agent_stderr": "",
+        "agent_stdout": ""
       },
       "forbidden_paths": [],
       "group_key": "job:Validation: summary",
-      "last_failure_at": "2026-12-22T05:08:18Z",
-      "last_reason": "repair_failed_empty_diff",
+      "last_failure_at": "2026-12-22T05:33:34Z",
+      "last_reason": "repair_failed_agent_exit",
       "run_id": 50974263645,
       "timed_out": false,
       "timeout_seconds": 1800.0
     }
   },
   "run_id": 50974263645,
-  "updated_at": "2026-12-22T05:08:21Z",
+  "updated_at": "2026-12-22T05:33:34Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4603,
   "version": 1
