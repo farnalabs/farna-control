@@ -136,6 +136,9 @@ async def _seed(session: AsyncSession, *, environment_profile_id: uuid.UUID | No
                 "model_backend_id": str(_BACKEND),
                 "_model_origin": "node_model_class",
                 "_resolved_model": "planner-model",
+                "_model_requested_class": "builder",
+                "_model_served_identity": "planner-model",
+                "_model_served_origin": "gateway_served_class",
             }
         ],
         "edges": [],
@@ -202,11 +205,16 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
     model_row = next(row for row in rows if row.slot == "model_endpoint")
     assert model_row.model_requested_classes == ["builder"]
     assert model_row.model_requested_identities == ["planner-model"]
-    assert not model_row.model_served_identities
-    assert model_row.model_identity_origins == ["node_model_class"]
+    assert model_row.model_served_identities == ["planner-model"]
+    assert model_row.model_identity_origins == [
+        "gateway_served_class",
+        "graph_resolved_model",
+        "model_backend_pin",
+        "node_model_class",
+    ]
     assert model_row.model_identity_provenance["model_requested_classes"]["provenance_class"] == "derived"
-    assert model_row.model_identity_provenance["model_served_identities"]["provenance_class"] == "unavailable"
-    assert model_row.model_identity_provenance["model_served_identities"]["reason"]
+    assert model_row.model_identity_provenance["model_served_identities"]["provenance_class"] == "derived"
+    assert model_row.model_identity_provenance["model_served_identities"]["method"] == "run_snapshot.node_model_served_identity_resolution"
     assert model_row.resolved_capabilities == ["completion.invoke", "completion.stream", "health.probe"]
     assert {delta["capability"] for delta in model_row.capability_deltas} == {
         "completion.structured",
@@ -361,7 +369,7 @@ async def test_mint_freezes_run_variant_model_backend_override(session: AsyncSes
     assert set(model_row.model_requested_identities) == {"planner-model", "override-model"}
 
 
-async def test_mint_freezes_model_judge_eval_backend(session: AsyncSession) -> None:
+async def test_mint_freezes_model_judge_check_backend(session: AsyncSession) -> None:
     await _seed(session)
     judge_id = await _seed_extra_backend(session, model_id="judge-model", provider="openai")
     session.add(
@@ -447,6 +455,9 @@ async def test_mint_freezes_runner_binding_definitions_and_backend_facts(session
                 "model_backend_id": str(_BACKEND),
                 "_model_origin": "node_model_class",
                 "_resolved_model": "planner-model",
+                "_model_requested_class": "builder",
+                "_model_served_identity": "planner-model",
+                "_model_served_origin": "gateway_served_class",
             }
         ],
         "edges": [],

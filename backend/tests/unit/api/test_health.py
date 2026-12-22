@@ -285,6 +285,37 @@ class TestReadiness:
         assert body["status"] == "unavailable"
         assert body["checks"]["dispatcher_reconcile"]["status"] == "unavailable"
 
+    def test_healthz_ready_system_worker_lag_is_degraded_200(self, client: TestClient) -> None:
+        """FAR-3507: a missing system queue and a stale fire_due_triggers
+        heartbeat are background-plane advisories — /healthz/ready answers
+        HTTP 200 (overall degraded), never 503, so a routine system-worker
+        roll never removes the backend's Service endpoints."""
+        with (
+            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.api.routes.health._check_redis", AsyncMock(return_value=_ok_check("redis"))),
+            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+            patch(
+                "farna.api.routes.health._check_saq_workers",
+                AsyncMock(return_value=_degraded_check("no live saq workers on queue(s) ['system'] (advisory)")),
+            ),
+            patch(
+                "farna.api.routes.health._check_system_crons",
+                AsyncMock(return_value=_degraded_check("no fresh fire_due_triggers cron heartbeat (advisory)")),
+            ),
+            patch(
+                "farna.api.routes.health._check_dispatcher_reconcile",
+                AsyncMock(return_value=_ok_check("dispatcher_reconcile")),
+            ),
+        ):
+            resp = client.get("/healthz/ready")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "degraded"
+        assert body["checks"]["saq_workers"]["status"] == "degraded"
+        assert body["checks"]["system_crons"]["status"] == "degraded"
+
     def test_healthz_ready_dispatcher_degraded_stays_advisory(self, client: TestClient) -> None:
         """FAR-199: a dispatcher_reconcile check that is degraded (stale
         past the 180s 3x-cadence tier — sustained slowness or several
@@ -1088,6 +1119,18 @@ def reset_stale_probes() -> Generator[None, None, None]:
     health_mod._consecutive_cron_stale_probes = 0
 
 
+class TestConfiguredQueues:
+    def test_system_queue_derived_with_prefix(self) -> None:
+        settings = _make_settings().model_copy(update={"saq_runs_queue": "staging-runs"})
+        with patch("farna.api.routes.health.get_settings", return_value=settings):
+            assert health_mod._configured_queues() == ["staging-runs", "staging-system"]
+
+    def test_system_queue_falls_back_when_runs_not_in_name(self) -> None:
+        settings = _make_settings().model_copy(update={"saq_runs_queue": "pipeline"})
+        with patch("farna.api.routes.health.get_settings", return_value=settings):
+            assert health_mod._configured_queues() == ["pipeline", "system"]
+
+
 class TestLiveWorkerHostnamesMsScores:
     """SAQ stats zset scores are milliseconds — the liveness filter must compare in ms."""
 
@@ -1147,7 +1190,7 @@ class TestCheckSaqWorkersPerQueue:
             patch("farna.api.routes.health._live_worker_hostnames") as live,
         ):
 
-            async def _live_side_effect(qname: str) -> set[str]:
+            async def _live_side_effect(qname: str, *_args: Any) -> set[str]:
                 return live_by_queue.get(qname, set())
 
             live.side_effect = _live_side_effect
@@ -1179,6 +1222,65 @@ class TestCheckSaqWorkersPerQueue:
         result = await self._run({"runs": {"machine-a"}, "system": set()})
         assert result.status == "degraded"
         assert "system" in result.detail
+
+    async def test_missing_system_queue_stays_degraded_never_unavailable(self, reset_stale_probes: None) -> None:
+        """FAR-3507: a missing system-queue worker is background-plane liveness
+        — degraded (HTTP 200) across any number of probes, never unavailable."""
+        import farna.api.routes.health as health_mod
+
+        results = [await self._run({"runs": {"machine-a"}, "system": set()}) for _ in range(5)]
+        assert [r.status for r in results] == ["degraded"] * 5
+        assert "system" in results[-1].detail
+        assert "advisory" in results[-1].detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_system_queue_read_failure_is_advisory(self, reset_stale_probes: None) -> None:
+        """FAR-3507: an unreadable system queue with a healthy runs queue is
+        advisory degraded — never escalates to unavailable."""
+
+        async def _mixed(qname: str, *_args: Any) -> set[str]:
+            if qname == "system":
+                raise RuntimeError("redis down for system")
+            return {"machine-a"}
+
+        settings = _make_settings()
+        results: list[CheckResult] = []
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.api.routes.health._live_worker_hostnames", side_effect=_mixed),
+        ):
+            for _ in range(5):
+                results.append(await _check_saq_workers())
+        assert [r.status for r in results] == ["degraded"] * 5
+        assert "system" in results[-1].detail
+        assert "advisory" in results[-1].detail
+
+    async def test_missing_system_queue_in_boot_grace_reports_ok(self, reset_stale_probes: None) -> None:
+        """A missing system queue inside the boot grace reports ok and does not
+        advance the gating counter — the advisory branch shares the grace."""
+        import farna.api.routes.health as health_mod
+
+        with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
+            result = await self._run({"runs": {"machine-a"}, "system": set()})
+        assert result.status == "ok"
+        assert "boot grace" in result.detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_live_runs_queue_resets_counter_after_system_advisory(self, reset_stale_probes: None) -> None:
+        """The gating queue's probe counter resets when runs is healthy even
+        while the system queue stays missing, so the next runs outage starts
+        its grace tier from 1/4."""
+        import farna.api.routes.health as health_mod
+
+        for _ in range(3):
+            await self._run({"runs": set(), "system": {"machine-a"}})
+        assert health_mod._consecutive_stale_probes == 3
+        await self._run({"runs": {"machine-a"}, "system": set()})
+        assert health_mod._consecutive_stale_probes == 0
+        next_result = await self._run({"runs": set(), "system": {"machine-a"}})
+        assert next_result.status == "degraded"
+        assert "(1/4 probes)" in next_result.detail
 
     async def test_workers_on_other_node_yield_ready(self, reset_stale_probes: None) -> None:
         """FAR-1158 / ADR 043 (required test): workers on a DIFFERENT node
@@ -1232,7 +1334,7 @@ class TestCheckSaqWorkersPerQueue:
         classification must stay confirmed-empty, not degrade into
         undeterminable-only."""
 
-        async def _mixed(qname: str) -> set[str]:
+        async def _mixed(qname: str, *_args: Any) -> set[str]:
             if qname == "runs":
                 return set()
             raise RuntimeError("redis down for system")
@@ -1410,7 +1512,7 @@ class TestCheckFleetSaqWorkers:
             patch("farna.api.routes.health._live_worker_hostnames") as live,
         ):
 
-            async def _live_side_effect(qname: str) -> set[str]:
+            async def _live_side_effect(qname: str, *_args: Any) -> set[str]:
                 return live_by_queue.get(qname, set())
 
             live.side_effect = _live_side_effect
@@ -1482,7 +1584,7 @@ class TestCheckSaqWorkersProcessGroup:
             patch.dict("os.environ", env, clear=False),
         ):
 
-            async def _live_side_effect(qname: str) -> set[str]:
+            async def _live_side_effect(qname: str, *_args: Any) -> set[str]:
                 return live_by_queue.get(qname, set())
 
             live.side_effect = _live_side_effect
@@ -1574,17 +1676,18 @@ class TestCheckFleetSystemCrons:
         result = await self._run({"saq:cron:heartbeat:fire_due_triggers:machine-b": str(self.NOW - 30)})
         assert result.status == "ok"
 
-    async def test_stale_heartbeat_escalates_to_unavailable(self, reset_stale_probes: None) -> None:
-        """Confirmed-stale goes through probe grace (degraded x3 -> unavailable)
-        — the fleet crons gate now HAS a tier (ADR 043), unlike the old
-        instant 503."""
+    async def test_stale_heartbeat_degrades_never_unavailable(self, reset_stale_probes: None) -> None:
+        """FAR-3507: confirmed-stale is background-plane liveness — it stays
+        degraded (HTTP 200) across probes and never gates traffic readiness."""
         heartbeats = {"saq:cron:heartbeat:fire_due_triggers:machine-b": str(self.NOW - 121)}
-        statuses = [(await self._run(heartbeats)).status for _ in range(4)]
-        assert statuses == ["degraded", "degraded", "degraded", "unavailable"]
+        results = [await self._run(heartbeats) for _ in range(5)]
+        assert [r.status for r in results] == ["degraded"] * 5
+        assert "advisory" in results[-1].detail
 
-    async def test_no_heartbeat_anywhere_escalates_to_unavailable(self, reset_stale_probes: None) -> None:
-        statuses = [(await self._run({})).status for _ in range(4)]
-        assert statuses == ["degraded", "degraded", "degraded", "unavailable"]
+    async def test_no_heartbeat_anywhere_degrades_never_unavailable(self, reset_stale_probes: None) -> None:
+        results = [await self._run({}) for _ in range(5)]
+        assert [r.status for r in results] == ["degraded"] * 5
+        assert "advisory" in results[-1].detail
 
     async def test_boot_grace_reports_ok(self, reset_stale_probes: None) -> None:
         """Both fleet gates get boot grace (ADR 043): right after process
@@ -1605,10 +1708,9 @@ class TestCheckFleetSystemCrons:
         )
         assert result.status == "ok"
 
-    async def test_redis_read_error_fails_open_then_escalates(self, reset_stale_probes: None) -> None:
-        """Bounded fail-open (ADR 043): an unreadable store is undeterminable
-        — degraded (non-gating) on the first probe, escalating to unavailable
-        after the grace tier, never a permanent fail-open."""
+    async def test_redis_read_error_degrades_never_unavailable(self, reset_stale_probes: None) -> None:
+        """FAR-3507: an unreadable heartbeat store is undeterminable background
+        liveness — degraded (non-gating), never unavailable/503."""
         settings = _make_settings()
 
         class _BrokenRedis:
@@ -1622,12 +1724,9 @@ class TestCheckFleetSystemCrons:
             patch("farna.api.routes.health.get_settings", return_value=settings),
             patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=_BrokenRedis()),
         ):
-            first = await _check_fleet_system_crons()
-            statuses = [first.status]
-            for _ in range(3):
-                statuses.append((await _check_fleet_system_crons()).status)
-        assert statuses == ["degraded", "degraded", "degraded", "unavailable"]
-        assert "undeterminable" in first.detail
+            results = [await _check_fleet_system_crons() for _ in range(4)]
+        assert [r.status for r in results] == ["degraded"] * 4
+        assert "undeterminable" in results[0].detail
 
     async def test_unparseable_heartbeat_counts_as_confirmed_stale(self, reset_stale_probes: None) -> None:
         """A corrupt heartbeat value is a READ SUCCESS with garbage — fail
@@ -1675,7 +1774,7 @@ class TestCheckSystemCronsProcessGroup:
             result = await _check_system_crons()
         assert result.status == "ok"
 
-    async def test_fleet_wide_cron_death_unavailable_on_any_process_group(self, reset_stale_probes: None) -> None:
+    async def test_fleet_wide_cron_death_degrades_never_unavailable_on_any_process_group(self, reset_stale_probes: None) -> None:
         fake = _FakeHeartbeatRedis({})
         settings = _make_settings()
         with (
@@ -1685,7 +1784,7 @@ class TestCheckSystemCronsProcessGroup:
             patch.dict("os.environ", {"FLY_MACHINE_ID": "machine-a", "FLY_PROCESS_GROUP": "worker"}, clear=False),
         ):
             statuses = [(await _check_system_crons()).status for _ in range(4)]
-        assert statuses == ["degraded", "degraded", "degraded", "unavailable"]
+        assert statuses == ["degraded", "degraded", "degraded", "degraded"]
 
 
 def _fake_migrations_engine(applied: list[str]) -> AsyncMock:
@@ -3022,7 +3121,7 @@ class TestHealthRedisDeadlines:
                 dispatcher = await _check_dispatcher_reconcile()
                 sweep = await _check_slot_reconciliation()
                 fresh, read_failed = await _read_cron_heartbeat_freshness(settings)
-                hosts, failed = await _collect_fleet_queues()
+                hosts, failed = await _collect_fleet_queues(settings)
         assert redis_result.status == "degraded"
         assert redis_result.detail is not None
         assert "timed out after 0.05s" in redis_result.detail
@@ -3038,14 +3137,15 @@ class TestHealthRedisDeadlines:
         assert sorted(failed) == ["runs", "system"]
 
     async def test_collect_fleet_queues_reads_concurrently(self) -> None:
+        settings = _make_settings()
         fake = _ConcurrentProbeRedis()
         with (
-            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.get_settings", return_value=settings),
             patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
             patch("farna.api.routes.health._configured_queues", return_value=["runs", "system"]),
         ):
             async with asyncio.timeout(2.0):
-                live, failed = await _collect_fleet_queues()
+                live, failed = await _collect_fleet_queues(settings)
         assert fake.started == 2
         assert fake.max_concurrent == 2
         assert not failed

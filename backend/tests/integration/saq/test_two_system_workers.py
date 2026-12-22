@@ -186,10 +186,17 @@ async def _promote_due_job(queue: RedisQueue, redis_client: aioredis.Redis, job_
     ``Worker.schedule()`` computes the next minute edge; to keep the test fast
     we put the job at score 1 (the range ``queue.schedule`` promotes starts at
     1) and clear the 1-second scheduler lock set by the startup ``schedule()``.
+
+    Seed the sweep lock too: a worker's upkeep runs ``queue.sweep`` immediately
+    on start, and a job just moved from ``queued`` to ``active`` still carries
+    its serialized QUEUED status until ``Worker.process`` writes ACTIVE. Without
+    the lock, startup sweep can abort that fresh job as non-ACTIVE (a race
+    unrelated to the cron registration semantics under test).
     """
     incomplete = queue.namespace("incomplete")
     await redis_client.zadd(incomplete, {queue.job_id(job_key): 1})
     await redis_client.delete(queue.namespace("schedule"))
+    await redis_client.set(queue.namespace("sweep"), "1", ex=60)
     return await queue.schedule()
 
 

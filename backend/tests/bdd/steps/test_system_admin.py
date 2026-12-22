@@ -222,7 +222,7 @@ def _attempt_delete_org(request, client):
 
 
 def _system_license():
-    return SimpleNamespace(tier="team", features=["sso"], expires_at=None, org_id=None)
+    return SimpleNamespace(tier="team", features=["sso"], expires_at=None, org_id=None, starts_at=None)
 
 
 @when("I view the organisation's license")
@@ -245,7 +245,7 @@ def _view_org_license(request, client):
         validation = LicenseValidation(
             valid=True,
             error=None,
-            license_data=SimpleNamespace(tier="enterprise", features=["sso", "audit"], expires_at=None, org_id=str(org_id)),
+            license_data=SimpleNamespace(tier="enterprise", features=["sso", "audit"], expires_at=None, org_id=str(org_id), starts_at=None),
         )
         with (
             patch("farna.api.routes.admin_orgs.get_organisation", new_callable=AsyncMock, return_value=org),
@@ -284,7 +284,7 @@ def _set_valid_org_license(key: str, request, client):
     validation = LicenseValidation(
         valid=True,
         error=None,
-        license_data=SimpleNamespace(tier="team", features=["sso"], expires_at=None, org_id=str(org_id)),
+        license_data=SimpleNamespace(tier="team", features=["sso"], expires_at=None, org_id=str(org_id), starts_at=None),
     )
     with (
         patch("farna.api.routes.admin_orgs.get_organisation", new_callable=AsyncMock, return_value=org),

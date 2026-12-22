@@ -284,6 +284,9 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(
                 "model_backend_id": str(backend_id),
                 "_model_origin": "node_model_class",
                 "_resolved_model": "planner-model",
+                "_model_requested_class": "builder",
+                "_model_served_identity": "planner-model",
+                "_model_served_origin": "gateway_served_class",
             }
         ],
         "edges": [],
@@ -358,10 +361,16 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(
         model_row = next(row for row in rows if row["slot"] == "model_endpoint")
         assert model_row["model_requested_classes"] == ["builder"]
         assert model_row["model_requested_identities"] == ["planner-model"]
-        assert not model_row["model_served_identities"]
-        assert model_row["model_identity_origins"] == ["node_model_class"]
+        assert model_row["model_served_identities"] == ["planner-model"]
+        assert model_row["model_identity_origins"] == [
+            "gateway_served_class",
+            "graph_resolved_model",
+            "model_backend_pin",
+            "node_model_class",
+        ]
         assert model_row["model_identity_provenance"]["model_requested_classes"]["provenance_class"] == "derived"
-        assert model_row["model_identity_provenance"]["model_served_identities"]["provenance_class"] == "unavailable"
+        assert model_row["model_identity_provenance"]["model_served_identities"]["provenance_class"] == "derived"
+        assert model_row["model_identity_provenance"]["model_served_identities"]["method"] == "run_snapshot.node_model_served_identity_resolution"
         assert model_row["resolved_capabilities"] == ["completion.invoke", "completion.stream", "health.probe"]
         assert {delta["capability"] for delta in model_row["capability_deltas"]} == {
             "completion.structured",
@@ -758,7 +767,7 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(
     db_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A distinct model-judge backend used by an eval is frozen and registered in the hub."""
+    """A distinct model-judge backend used by a check is frozen and registered in the hub."""
     org_id, account_id = await _seed_org_account(db_engine)
     pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type="local")
     assert profile_id is not None
@@ -776,12 +785,12 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(
         model_id="judge-model",
         fixture_map={"Judge": json.dumps({"pass": True})},
     )
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, account_id, eval_type, name, config_json, version) VALUES (:id, :oid, :pid, :aid, 'model_judge', 'judge', CAST(:config AS json), 1)"),
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, account_id, check_type, name, config_json, version) VALUES (:id, :oid, :pid, :aid, 'model_judge', 'judge', CAST(:config AS json), 1)"),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
                 "aid": str(account_id),
@@ -819,7 +828,7 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(
         if hub is not None:
             await hub.__aexit__(None, None, None)
         async with db_engine.begin() as conn:
-            await conn.execute(text("DELETE FROM evals WHERE id = :id"), {"id": str(eval_id)})
+            await conn.execute(text("DELETE FROM checks WHERE id = :id"), {"id": str(check_id)})
             await conn.execute(text("DELETE FROM model_backends WHERE id = :id"), {"id": str(judge_id)})
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, primary_id)
 
