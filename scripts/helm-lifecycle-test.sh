@@ -14,19 +14,24 @@
 #   1. `helm template` (no cluster): the migration Job is a pre-install AND
 #      pre-upgrade hook (weight -10, before-hook-creation); its real default
 #      command runs the product migration runner with lock_timeout /
-#      statement_timeout; every workload sets FARNA_CONTROL_SKIP_BOOT_MIGRATION;
-#      a PDB is ABSENT at one replica and PRESENT at two; both the backend and
-#      saq-system roll with maxSurge 1 / maxUnavailable 0 (FAR-3338: saq-system
-#      is no longer a Recreate singleton; the default chart runs two system
-#      workers); the evidence signing key is a real Ed25519 Secret
-#      (resource-policy keep, read-only mount, existingSecret / mint:false arms).
+#      statement_timeout, and (FAR-2675) takes the pre-upgrade snapshot before
+#      Alembic; every workload sets FARNA_CONTROL_SKIP_BOOT_MIGRATION; a PDB is
+#      ABSENT at one replica and PRESENT at two; both the backend and saq-system
+#      roll with maxSurge 1 / maxUnavailable 0 (FAR-3338: saq-system is no
+#      longer a Recreate singleton; the default chart runs two system workers);
+#      the evidence signing key is a real Ed25519 Secret (resource-policy keep,
+#      read-only mount, existingSecret / mint:false arms); the snapshot PVC
+#      renders with resource-policy keep and the Job mounts the claim on upgrade.
 #   2. Fresh install in kind: the pre-install migration Job completes BEFORE the
 #      backend pod is created; the backend reads the shared evidence Secret
-#      read-only with a restrictive mode and the same key bytes.
-#   3. Upgrade: the pre-upgrade migration Job completes before the workloads are
-#      replaced, and the evidence signing key is byte-identical (hash unchanged).
-#   4. Rollback: the release returns to the previous revision, becomes Ready, and
-#      the evidence signing key is unchanged.
+#      read-only with a restrictive mode and the same key bytes; the migration
+#      Job wrote to the separately-mounted snapshot claim (uid 1000 / fsGroup).
+#   3. Upgrade: the pre-upgrade migration Job mounts the snapshot claim and
+#      completes before the workloads are replaced, and the evidence signing key
+#      is byte-identical (hash unchanged).
+#   4. Rollback: the release returns to the previous revision, becomes Ready, the
+#      evidence signing key is unchanged, and the snapshot claim survives with
+#      its file intact (helm.sh/resource-policy: keep).
 #   5. Node drain completes (no one-replica PDB blocks eviction) and the
 #      workloads recover.
 #   6. The evidence Secret mounts and reads identically on BOTH nodes - the
@@ -82,6 +87,48 @@ FIRST_ITEM_NAME_JSONPATH='{.items[0].metadata.name}'
 # decoded PEM both hash identically across a rollout iff the identity is stable.
 evidence_key_b64() { kubectl -n "$NAMESPACE" get secret "$EVIDENCE_SECRET" -o jsonpath='{.data.evidence-signing-key\.pem}'; }
 evidence_key_hash() { evidence_key_b64 | base64 -d | sha256sum | awk '{print $1}'; }
+
+# FAR-2675: prove the snapshot claim holds the file the migration Job wrote,
+# readable by the same uid/fsGroup the Job runs as (1000). A one-off probe pod
+# avoids depending on the completed Job pod still being present.
+probe_snapshot_file() {
+  local name="$1"
+  kubectl -n "$NAMESPACE" delete pod "$name" --ignore-not-found >/dev/null 2>&1 || true
+  cat <<POD | kubectl -n "$NAMESPACE" apply -f - >/dev/null
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${name}
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  containers:
+    - name: probe
+      image: farna-lifecycle/stub:v1
+      imagePullPolicy: IfNotPresent
+      command: ["python", "-c", "import os; p='/backups/pre-upgrade-dump-kind-proof/database.sql'; assert os.path.getsize(p) > 0; print('snapshot-ok')"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: snapshots
+          mountPath: /backups
+  volumes:
+    - name: snapshots
+      persistentVolumeClaim:
+        claimName: farna-lifecycle-snapshots
+POD
+  kubectl -n "$NAMESPACE" wait --for=jsonpath='{.status.phase}'=Succeeded "pod/${name}" --timeout=120s \
+    || { kubectl -n "$NAMESPACE" describe pod "$name" || true; fail "the snapshot probe ${name} did not succeed"; }
+  kubectl -n "$NAMESPACE" logs "$name" | grep -q 'snapshot-ok' \
+    || fail "the migration Job's snapshot file is missing from the snapshot claim (${name})"
+}
 
 for tool in kind kubectl helm docker openssl; do
   command -v "$tool" >/dev/null 2>&1 || fail "required tool '$tool' is not on PATH"
@@ -259,7 +306,35 @@ OFF_RENDER="$(helm template "$RELEASE" "$CHART" -f "$OVERLAY" --set evidenceSign
   || fail "backend and saq-system must both roll with maxUnavailable 0"
 grep -q 'minAvailable: 1' <<<"$TWO_RENDER" || fail "the two-replica PDB must keep one replica available (minAvailable 1)"
 
-log "Step 1 passed: Job hooks, real runner, skip env, conditional PDB, saq-system HA rolling strategy, drain settings, shared evidence Secret, maxSurge 1"
+# 1i. FAR-2675: pre-upgrade snapshot claim + Job wiring.
+grep -q 'kind: PersistentVolumeClaim' <<<"$REAL_RENDER" \
+  || fail "the default chart must render the pre-upgrade snapshot PersistentVolumeClaim"
+grep -q 'name: farna-lifecycle-farna-control-snapshots' <<<"$REAL_RENDER" \
+  || fail "the default snapshot PVC must be named <fullname>-snapshots"
+grep -q 'helm.sh/resource-policy": keep' <<<"$REAL_RENDER" \
+  || fail "the snapshot PVC must carry helm.sh/resource-policy: keep"
+grep -q 'helm.sh/hook": pre-install' <<<"$REAL_RENDER" \
+  || fail "the snapshot PVC must be created by a pre-install hook (not pre-upgrade)"
+grep -q 'python -m farna.launcher.upgrade' <<<"$REAL_RENDER" \
+  || fail "the migration Job's default command must invoke the snapshot helper"
+grep -q -- '--skip-if-pristine' <<<"$REAL_RENDER" \
+  || fail "the migration Job's snapshot invocation must pass --skip-if-pristine"
+grep -q 'FARNA_CONTROL_SNAPSHOT_DIR' <<<"$OVERLAY_RENDER" \
+  || fail "the migration Job must set FARNA_CONTROL_SNAPSHOT_DIR when the snapshot claim is mounted"
+grep -q 'claimName: "farna-lifecycle-snapshots"' <<<"$OVERLAY_RENDER" \
+  || fail "the migration Job must mount the configured snapshot claim"
+if grep -q 'FARNA_CONTROL_SNAPSHOT_DIR' <<<"$(helm template "$RELEASE" "$CHART" -f "$OVERLAY" --show-only templates/backend-deployment.yaml)"; then
+  fail "the backend workload must not set FARNA_CONTROL_SNAPSHOT_DIR (the Job is the only snapshot taker)"
+fi
+SNAP_LINE="$(grep -n 'python -m farna.launcher.upgrade' <<<"$REAL_RENDER" | head -1 | cut -d: -f1)"
+AHEAD_LINE="$(grep -n 'ALIGNMENT_STATE.*= "ahead"' <<<"$REAL_RENDER" | head -1 | cut -d: -f1)"
+ALEMBIC_LINE="$(grep -n 'alembic upgrade heads' <<<"$REAL_RENDER" | awk -F: -v s="${SNAP_LINE:-0}" '$1 > s {print $1; exit}')"
+[[ -n "$SNAP_LINE" && -n "$AHEAD_LINE" && -n "$ALEMBIC_LINE" ]] \
+  || fail "could not locate the ahead check, snapshot call or alembic step in the rendered Job command"
+[[ "$AHEAD_LINE" -lt "$SNAP_LINE" && "$SNAP_LINE" -lt "$ALEMBIC_LINE" ]] \
+  || fail "the Job must check the database-ahead state first, then snapshot, then migrate (ahead=${AHEAD_LINE}, snapshot=${SNAP_LINE}, alembic=${ALEMBIC_LINE})"
+
+log "Step 1 passed: Job hooks, real runner, snapshot wiring, skip env, conditional PDB, saq-system HA rolling strategy, drain settings, shared evidence Secret, maxSurge 1"
 
 # ============================================================================
 # Step 2: fresh install.
@@ -343,6 +418,22 @@ rm -rf "$BUILD_DIR"
 kind load docker-image farna-lifecycle/stub:v1 farna-lifecycle/stub:v2 --name "$CLUSTER" >/dev/null
 
 log "Step 2: helm install (fresh install through the pre-install Job)"
+# The lifecycle overlay uses a pre-created snapshot claim so the pre-install
+# migration Job can mount it on this first install (the chart's own claim is a
+# pre-install hook in the default chart; see the chart README). Create the
+# namespace and claim before Helm starts the hook.
+kubectl create namespace "$NAMESPACE" >/dev/null 2>&1 || true
+cat <<'PVC' | kubectl -n "$NAMESPACE" apply -f - >/dev/null
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: farna-lifecycle-snapshots
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+PVC
 INSTALL_TS=$SECONDS
 helm install "$RELEASE" "$CHART" -f "$OVERLAY" -n "$NAMESPACE" --create-namespace --wait --timeout 6m
 log "install completed in $((SECONDS - INSTALL_TS))s"
@@ -386,7 +477,9 @@ POD_HASH="$(kubectl -n "$NAMESPACE" exec "$BACKEND_POD" -- python -c 'import has
 MOUNTED_SECRET="$(kubectl -n "$NAMESPACE" get deploy -l app.kubernetes.io/component=backend -o jsonpath='{.items[0].spec.template.spec.volumes[?(@.name=="evidence-key")].secret.secretName}')"
 [[ "$MOUNTED_SECRET" == "$EVIDENCE_SECRET" ]] || fail "the backend does not mount the evidence Secret (mounted: '${MOUNTED_SECRET}')"
 log "backend reads the key read-only (mode ${POD_MODE}) with the same sha256 as the Secret"
-log "Step 2 passed: fresh install through the pre-install Job, workloads Ready, skip env set, evidence key shared + read-only"
+probe_snapshot_file snapshot-install-probe
+log "snapshot PVC contains a non-empty file written by the migration Job before its migration marker"
+log "Step 2 passed: fresh install through the pre-install Job, workloads Ready, skip env set, evidence key shared + read-only, snapshot claim writable"
 
 # ============================================================================
 # Step 3: upgrade (changed image tag -> real rollout, pre-upgrade Job first).
@@ -403,6 +496,12 @@ log "upgrade completed in $((SECONDS - UPGRADE_TS))s"
 
 MIGRATE_JOB_2="$(kubectl -n "$NAMESPACE" get job -l app.kubernetes.io/component=migrate -o jsonpath="$FIRST_ITEM_NAME_JSONPATH")"
 kubectl -n "$NAMESPACE" wait --for=condition=complete "job/${MIGRATE_JOB_2}" --timeout=120s
+UPGRADE_SNAPSHOT_ENV="$(kubectl -n "$NAMESPACE" get job "$MIGRATE_JOB_2" -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="FARNA_CONTROL_SNAPSHOT_DIR")].value}')"
+[[ "$UPGRADE_SNAPSHOT_ENV" == "/backups" ]] || fail "the pre-upgrade migration Job must set FARNA_CONTROL_SNAPSHOT_DIR=/backups; got '${UPGRADE_SNAPSHOT_ENV}'"
+UPGRADE_SNAPSHOT_CLAIM="$(kubectl -n "$NAMESPACE" get job "$MIGRATE_JOB_2" -o jsonpath='{.spec.template.spec.volumes[?(@.name=="snapshots")].persistentVolumeClaim.claimName}')"
+[[ "$UPGRADE_SNAPSHOT_CLAIM" == "farna-lifecycle-snapshots" ]] || fail "the pre-upgrade migration Job must mount the snapshot claim; got '${UPGRADE_SNAPSHOT_CLAIM}'"
+kubectl -n "$NAMESPACE" logs "job/${MIGRATE_JOB_2}" | grep -q 'lifecycle migration stub: snapshot written before migration' \
+  || fail "the pre-upgrade Job did not run its snapshot step before migration"
 UPGRADE_JOB_DONE="$(kubectl -n "$NAMESPACE" get job "$MIGRATE_JOB_2" -o jsonpath='{.status.completionTime}')"
 BACKEND_POD_AFTER="$(kubectl -n "$NAMESPACE" get pods -l app.kubernetes.io/component=backend --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1:].metadata.creationTimestamp}')"
 UPGRADE_JOB_EPOCH="$(date -u -d "$UPGRADE_JOB_DONE" +%s)"
@@ -419,7 +518,9 @@ EVIDENCE_HASH_1="$(evidence_key_hash)"
 [[ "$EVIDENCE_HASH_1" == "$EVIDENCE_HASH_0" ]] \
   || fail "the evidence signing key CHANGED across the upgrade (${EVIDENCE_HASH_0} -> ${EVIDENCE_HASH_1}); the key is an identity and must never be regenerated"
 log "evidence signing key sha256 (upgrade): ${EVIDENCE_HASH_1} (unchanged)"
-log "Step 3 passed: upgrade ran the pre-upgrade Job before the workloads rolled, image is now :v2, key unchanged"
+probe_snapshot_file snapshot-upgrade-probe
+log "snapshot claim still contains the verified pre-upgrade file after the upgrade"
+log "Step 3 passed: upgrade ran the pre-upgrade Job before the workloads rolled, image is now :v2, key unchanged, snapshot retained"
 
 # ============================================================================
 # Step 4: rollback.
@@ -434,7 +535,11 @@ EVIDENCE_HASH_2="$(evidence_key_hash)"
 [[ "$EVIDENCE_HASH_2" == "$EVIDENCE_HASH_0" ]] \
   || fail "the evidence signing key CHANGED across the rollback (${EVIDENCE_HASH_0} -> ${EVIDENCE_HASH_2}); a signature made before the rollback would stop verifying"
 log "evidence signing key sha256 (rollback): ${EVIDENCE_HASH_2} (unchanged)"
-log "Step 4 passed: rollback restored revision 1, workloads Ready, key unchanged"
+probe_snapshot_file snapshot-rollback-probe
+PVC_AFTER_ROLLBACK="$(kubectl -n "$NAMESPACE" get pvc farna-lifecycle-snapshots -o jsonpath='{.status.phase}')"
+[[ "$PVC_AFTER_ROLLBACK" == "Bound" ]] || fail "snapshot PVC was not Bound after helm rollback (got ${PVC_AFTER_ROLLBACK})"
+log "snapshot claim survived helm rollback and still contains the verified pre-upgrade file"
+log "Step 4 passed: rollback restored revision 1, workloads Ready, key unchanged, snapshot PVC retained"
 
 # ============================================================================
 # Step 5: node drain.

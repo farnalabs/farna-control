@@ -1016,7 +1016,10 @@ def _output_dir_error(path: Path, exc: OSError) -> str:
         f"the snapshot directory {path} is not writable by this process (uid {uid}): {exc}. "
         "The container writes snapshots as its own unprivileged user, so the directory must be writable by it — "
         "use the compose deployment's snapshot volume, or pre-create a bind-mounted directory owned by the container user "
-        f"(chown -R <container-uid>:<container-gid> {path}). Nothing has been changed."
+        f"(chown -R <container-uid>:<container-gid> {path}). "
+        "On Kubernetes the snapshot PersistentVolumeClaim must be writable by the migration Job's uid/fsGroup (the chart "
+        "uses 1000): set migration.snapshot.existingClaim to a claim owned by that group, or a StorageClass whose volumes "
+        f"honour fsGroup. Nothing has been changed."
     )
 
 

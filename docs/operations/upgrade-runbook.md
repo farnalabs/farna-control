@@ -91,7 +91,7 @@ release breaking. Take one whenever you want a recovery point.
 |---|---|---|
 | Compose | Yes, by the container entrypoint immediately before `alembic upgrade heads`, and only when a migration is pending | `/backups/pre-upgrade-dump-<tag>-<timestamp>/` in the `snapshot_data` volume; it needs `DATABASE_ADMIN_URL` |
 | Native bundle | Yes, by `farna-control upgrade` or the installer, before the binary swap, and only when a migration is pending against the new bundle | `<data-dir>/pre-upgrade-dump-<version>-<timestamp>/`, a sibling of `pgdata/` |
-| Helm | No | The chart sets no `FARNA_CONTROL_SNAPSHOT_DIR` and its pre-upgrade hook is the migration Job, which takes no snapshot (FAR-2675). Take an out-of-band dump before `helm upgrade` |
+| Helm | Yes | The pre-install/pre-upgrade migration Job runs the shared snapshot helper as the database owner before Alembic and writes to the separate `migration.snapshot.*` PVC. It skips pristine/already-at-head databases and fails before migration when the disk guard cannot fit the dump. Keep an off-cluster backup as well because the PVC is cluster-local. |
 | Fly | No | The release command migrates before any machine boots and takes no snapshot. Take an out-of-band dump before a schema-changing deploy |
 
 The automatic snapshots share one guarantee: a dump is proven complete at dump
@@ -100,7 +100,9 @@ and retention keeps the two newest verified snapshots plus the newest snapshot
 that records the database's current schema. A failed or unverified dump aborts
 the upgrade, so no migration runs without a recovery point.
 
-On Helm and Fly there is no automatic snapshot. Take one out of band with
+On Fly there is no automatic snapshot. For Helm, the chart-owned snapshot is
+on a separate in-cluster PVC; still take an off-cluster backup before a
+production upgrade because deleting the cluster loses the PVC. Take one with
 `pg_dump` against the external database, or with `farna-control backup` from a
 host that can reach it, and store it off the cluster or off Fly. Verify it
 (`pg_restore --list` for a `pg_dump` archive, or `farna-control restore
@@ -118,7 +120,16 @@ How to restore, used only when the schema is invalid or data is corrupt:
   --yes`, then run the `farna-control start --data-dir <data-dir>` command it
   prints. Restore with the release that wrote the snapshot first, then roll the
   code back if you still need to.
-- **Helm and Fly:** restore the out-of-band dump by hand (`pg_restore`, or
+- **Helm (Kubernetes):** the stack is controller-managed, so recovery has a
+  fixed order: stop every writer (scale the release's Deployments to zero),
+  restore the snapshot from the snapshot PVC into the Postgres service with a
+  one-off `farna-control restore <snapshot> --yes --verify-target-schema
+  --safety-dump-dir /tmp` pod, then `helm rollback` to the previous revision and
+  verify the schema and readiness. `helm rollback` restores Kubernetes objects
+  only and never data; it does not run the migration Job. The exact pod and
+  commands are in the chart README, "Recovering from a failed migration
+  (Kubernetes)". Keep an off-cluster backup for a lost cluster.
+- **Fly:** restore the out-of-band dump by hand (`pg_restore`, or
   `farna-control restore` for a directory backup) following
   [Backup and restore](backup.md). There is no shipped shape-specific helper.
 
@@ -499,14 +510,16 @@ an existing release. Install steps and required values are in the chart README.
 
 **What is true today.** The chart ships a pre-install and pre-upgrade migration
 Job (`templates/migration-job.yaml`, enabled by default via `migration.enabled`)
-that runs `bootstrap_role` and `alembic upgrade heads` once with the product's
-advisory lock and completes before any workload rolls. Every workload sets
-`FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`, so the backend entrypoint never migrates
-itself; on an ahead database the Job asks the alignment reporter in report mode,
-skips the migration and exits 0 (ADR 072 Decision 3). The chart still does not
-set `FARNA_CONTROL_SNAPSHOT_DIR` and takes no database snapshot (FAR-2675), and
-`helm rollback` reverts Kubernetes objects only, never data. Take an out-of-band
-backup first.
+that runs `bootstrap_role`, a pre-upgrade database snapshot, and `alembic
+upgrade heads` once with the product's advisory lock, and completes before any
+workload rolls. Every workload sets `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`, so
+the backend entrypoint never migrates itself; on an ahead database the Job asks
+the alignment reporter in report mode, skips both the snapshot and the migration
+and exits 0 (ADR 072 Decision 3). The snapshot is written by the Job as the
+database owner to the separate `migration.snapshot.*` PVC, with the disk guard
+and bounded retention shared with the Compose and native paths. `helm rollback`
+still reverts Kubernetes objects only, never data: recovery is stop writers,
+restore the snapshot, then roll back. Keep an off-cluster backup as well.
 
 The Helm migration Job, the per-workload rollout settings, a
 PodDisruptionBudget and a worker-drain-sized grace period are in the chart
@@ -523,9 +536,10 @@ own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
    Expected: the report described in [Before you start](#before-you-start-all-shapes).
    Note any declared stop, and any non-additive migration.
 
-2. **Take an out-of-band backup.** There is no automatic snapshot. Run the
-   backup from a host that can reach the database and has `pg_dump` and `psql`
-   on `PATH`:
+2. **Take an out-of-cluster backup as well.** The migration Job takes its
+   snapshot on a cluster-local PVC, which is lost with the cluster; run the
+   off-cluster backup from a host that can reach the database and has `pg_dump`
+   and `psql` on `PATH`:
 
    ```bash
    farna-control backup --db-url "$DATABASE_ADMIN_URL" \
@@ -564,13 +578,15 @@ own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 
    Expected: exit 0, the chart revision increments, the pre-install/pre-upgrade
    migration Job completes, a new backend pod starts, and it becomes Ready. The
+   migration Job log shows the snapshot line
+   `Pre-upgrade snapshot verified: /backups/pre-upgrade-dump-<version>-<ts>`
+   before `=== Migration Job: alembic upgrade heads ===` (or one line saying no
+   snapshot was needed when the database was pristine or already at head). The
    backend pod log shows `Running database migrations...` followed by the
    `SKIP MIGRATION: FARNA_CONTROL_SKIP_BOOT_MIGRATION is set` line (the Job is
    the sole migrator), not `alembic upgrade heads`. With the default
    RollingUpdate for one replica the old backend pod is terminated only after the
-   new one is Ready. The chart sets no snapshot directory, so the entrypoint
-   takes no snapshot and prints no snapshot line at all; do not read that
-   absence as a backup.
+   new one is Ready.
 
 6. **Verify** with the shared checks in
    [Verify after the rollout](#verify-after-the-rollout-all-shapes). For
@@ -591,9 +607,13 @@ own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 8. **If the migration fails**, follow
    [the abort state](#the-exact-abort-state-for-a-failed-migration). The
    migration Job fails and the new backend pod does not roll (or is not Ready);
-   the old pod normally keeps serving, and the database is at K. `helm rollback`
-   is not a data recovery: it reverts the Kubernetes objects only. Fix forward
-   with a corrected release, or restore the out-of-band dump.
+   the old pod normally keeps serving, and the database is at K. If the snapshot
+   Job failed before Alembic, use the printed snapshot path and follow the chart
+   README's controller-managed recovery: scale writers to zero, restore from
+   the snapshot PVC with a one-off restore pod, then `helm rollback` and verify.
+   `helm rollback` alone is not data recovery: it reverts Kubernetes objects
+   only. Fix forward with a corrected release when the schema is valid, or use
+   the snapshot/off-cluster dump when data or schema is corrupt.
 
 ### Measured failure-injection reference (Helm)
 
@@ -614,7 +634,7 @@ carries the exact injections, error counts and contract boundary.
 | Hard kill worker (SIGKILL) mid-run | run terminal-failed `harness.heartbeat_stale` at 571.7s, not re-executed; 276/276 requests 200 | 571.7s to terminal state | 0 committed rows lost; 1 in-flight run not completed | outside contract (no handback) |
 | Restart the single Postgres instance (SIGQUIT; NOT failover) | DB back in 3.9s; readiness restored 10.6s; 313 requests, 1 transport failure, 0 5xx | 10.2s to next success; 10.6s readiness | 0 committed rows lost | outside contract (HA Postgres required) |
 | Restart the single volatile Redis instance (SIGTERM; NOT failover) | Redis back 3.9s, but readiness 503 until 85.3s and Service refused connections from ~29s; 16 transport failures, 0 5xx; Redis keys 48 -> 30 | 85.3s readiness | 0 committed rows lost; volatile queue keys lost | outside contract (HA/persistent Redis required) |
-| Fail Postgres during the pre-upgrade migration Job | old release served after DB restore; schema stayed at K=0378 (no partial objects); fix-forward to 0384 in 198.7s; no chart snapshot | DB restored 49.1s; steady 247.8s | 0 committed rows lost | inside contract |
+| Fail Postgres during the pre-upgrade migration Job | old release served after DB restore; schema stayed at K=0378 (no partial objects); fix-forward to 0384 in 198.7s; no chart snapshot at run time (FAR-2675 now ships one) | DB restored 49.1s; steady 247.8s | 0 committed rows lost | inside contract |
 
 FAR-3492 (2026-12-22) reproduced and fixed both worker-era findings. The
 node-drain timeout was a cold first API request: the first `/api/v1/...`
@@ -639,8 +659,8 @@ the PDB and drain grace, customer-operated HA PostgreSQL with durable storage
 and promotion (for a real failover RTO/RPO - this rehearsal only restarts a
 single instance), customer-operated Redis HA/persistence (for queue durability
 - the volatile restart loses keys), and an out-of-band `pg_dump` /
-`farna-control backup` before a schema-changing Helm upgrade until FAR-2675
-adds a pre-upgrade snapshot to the chart. The node-drain timeout is fixed
+`farna-control backup` before a schema-changing Helm upgrade as protection
+against loss of the cluster-local snapshot PVC. The node-drain timeout is fixed
 (FAR-3492); the fresh-install environment-binding gap remains a finding in the
 rehearsal report.
 

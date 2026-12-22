@@ -29,8 +29,10 @@ This rehearsal is truthful about substitutions:
 * The Postgres and Redis failure cases restart a single instance; they do NOT perform
   a primary-to-standby failover. HA RTO/RPO requires customer-operated HA Postgres and
   Redis, named in the report.
-* The Helm chart takes no pre-upgrade database snapshot (FAR-2675). The migration case
-  records the actual K -> rolled-back -> fix-forward behaviour.
+* The Helm chart takes a pre-upgrade database snapshot from its migration Job on
+  a separate PVC (FAR-2675). The migration case records the actual K ->
+  rolled-back -> fix-forward behaviour and does not simulate data corruption or
+  a restore from that snapshot.
 * The real product backend image is used for application pods; the slow in-flight node
   is a real REST connector node bound to an in-cluster slow HTTP service (45s response)
   rather than a model call.
@@ -3026,23 +3028,25 @@ class Rehearsal:
             return False
         return count.strip() not in {"0", ""}
 
-    def _chart_sets_snapshot_dir(self, values_path: Path) -> bool:
-        proc = self.cmd(
-            "helm-template-snapshot-check",
-            [
-                "helm",
-                "template",
-                MIGRATE_RELEASE,
-                str(self.chart_dir),
-                "--namespace",
+    def _migration_job_snapshot_dir(self) -> bool:
+        """Whether the live migration Job mounts the FAR-2675 snapshot volume."""
+        try:
+            proc = self.kube(
+                "migration-job-snapshot-check",
+                "-n",
                 MIGRATE_NAMESPACE,
-                "--values",
-                str(values_path),
-            ],
-            timeout=120,
-            record=False,
-        )
-        return "FARNA_CONTROL_SNAPSHOT_DIR" in proc.stdout
+                "get",
+                "job",
+                "-l",
+                "app.kubernetes.io/component=migrate",
+                "-o",
+                'jsonpath={.items[0].spec.template.spec.containers[0].env[?(@.name=="FARNA_CONTROL_SNAPSHOT_DIR")].value}',
+                timeout=60,
+                record=False,
+            )
+        except RehearsalError:
+            return False
+        return proc.stdout.strip() == "/backups"
 
     def _write_migration_values(self, prefix: str, *, backend_image: str, frontend_image: str) -> Path:
         return self.write_temp_file(
@@ -3307,7 +3311,6 @@ class Rehearsal:
         old_pipeline_id: str,
         pg_service: str,
         migrate_forward: PortForward,
-        values_new: Path,
         current_revision: str,
         partial: list[str],
     ) -> tuple[str, list[str], bool, dict[str, Any], bool]:
@@ -3322,7 +3325,7 @@ class Rehearsal:
         new_port = new_forward.start()
         seeded_ok = self._verify_migration_post_forward(postgres_pod, old_pipeline_id, new_port)
         new_deployment = self.api_request("migrate-new-deployment", "GET", "/api/v1/deployment", port=new_port) if fix_forward_ok else {}
-        chart_sets_snapshot = self._chart_sets_snapshot_dir(values_new)
+        chart_sets_snapshot = self._migration_job_snapshot_dir()
         return final_revision, final_partial, seeded_ok, new_deployment, chart_sets_snapshot
 
     def _migration_case_result(self, data: dict[str, Any]) -> CaseResult:
@@ -3374,14 +3377,14 @@ class Rehearsal:
             "old_release_serving_during_failure": old_serving,
             "fix_forward_succeeded": fix_forward_ok and final_revision != revision_k,
             "seeded_state_intact": seeded_ok,
-            "chart_snapshot_absent": not chart_sets_snapshot,
+            "chart_snapshot_present": chart_sets_snapshot,
         }
         verdict = evaluate_case("migration-db-failure", facts)
         schema_detail = f"schema stayed at K={revision_k} during the failed migration" if schema_stable else f"schema moved from K={revision_k} to {current_revision} during the failed migration"
         rpo = observed_rpo(
             seeded_ok,
             "committed rows",
-            schema_detail + "; no chart-owned snapshot (FAR-2675), so data recovery relies on an out-of-band pg_dump",
+            schema_detail + "; the chart pre-upgrade snapshot is on its separate PVC (FAR-2675); recovery also keeps an off-cluster dump",
         )
         return CaseResult(
             case_id=name,
@@ -3495,7 +3498,7 @@ class Rehearsal:
                         "Hold ACCESS EXCLUSIVE on pipelines, start `helm upgrade` to the current backend image (chart "
                         f"pre-upgrade migration Job runs `alembic upgrade heads` from {revision_k}), confirm the migration "
                         f"is blocked on the lock, then repeatedly `kill -QUIT 1` the migration release's single Postgres pod "
-                        f"({pg_pod}) until the Job fails. NOT a failover; no chart pre-upgrade snapshot exists (FAR-2675). "
+                        f"({pg_pod}) until the Job fails. NOT a failover; the chart pre-upgrade snapshot is taken before the migration begins (FAR-2675). "
                         "Finally restore Postgres and run `helm upgrade` again (fix-forward)."
                     )
                     job_failed_at, helm_exit, kill_count = self._drive_migration_db_outage(upgrade_proc, pg_pod, injection_ts)
@@ -3525,7 +3528,6 @@ class Rehearsal:
                     old_pipeline_id=old_pipeline_id,
                     pg_service=pg_service,
                     migrate_forward=migrate_forward,
-                    values_new=values_new,
                     current_revision=current_revision,
                     partial=partial,
                 )

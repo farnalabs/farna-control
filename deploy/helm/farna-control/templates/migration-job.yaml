@@ -36,11 +36,37 @@
   upgrade heads` and exits 0 so the pre-upgrade hook succeeds and the older pods
   serve the newer schema, instead of aborting the hook with "Can't locate
   revision identified by <N>".
+
+  FAR-2675: on an upgrade the Job takes a verified pre-upgrade database snapshot
+  BEFORE `alembic upgrade heads`, through the same `python -m
+  farna.launcher.upgrade` callable the compose entrypoint uses. It dumps as the
+  owner role (DATABASE_ADMIN_URL), skips a pristine database or a database
+  already at head (`--skip-if-pristine` + the helper's pending check), refuses
+  when the snapshot volume lacks room (the disk guard fails the Job before any
+  migration), and prunes to a bounded retention set. It runs AFTER the
+  database-ahead check, so a rollback to an older release takes neither a
+  snapshot nor a migration. The snapshot PVC is a separate volume
+  (templates/snapshot-pvc.yaml), never the database volume. The workloads never
+  get FARNA_CONTROL_SNAPSHOT_DIR, so nothing snapshots twice or inside a pod.
+
+  Why the mount is gated: the chart-created claim is a normal release resource
+  once it exists, but Helm creates normal resources after hooks, so a claim that
+  is absent must be created as a hook before this Job. templates/snapshot-pvc.yaml
+  does that (pre-install or pre-upgrade at weight -20) and the Job mounts the
+  claim whenever `.Release.IsUpgrade` is true (or `existingClaim` is set), so
+  every upgrade - including the first upgrade of a release installed before
+  this chart version - has the claim available at hook time. On a fresh install
+  the chart-created claim is created by the pre-install hook, but the Job does
+  not mount it: a pristine fresh install takes no snapshot, and `existingClaim`
+  is the opt-in for installing against an existing database. The workloads
+  never receive FARNA_CONTROL_SNAPSHOT_DIR.
 */}}
 {{- $fullname := include "farna-control.fullname" . }}
 {{- $namespace := include "farna-control.namespace" . }}
 {{- $secretName := printf "%s-secrets" $fullname }}
 {{- $secretExists := lookup "v1" "Secret" $namespace $secretName }}
+{{- $snapshotEnabled := and .Values.migration.snapshot.enabled (or .Values.migration.snapshot.existingClaim (not .Release.IsInstall)) }}
+{{- $snapshotClaim := include "farna-control.snapshotClaimName" . }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -100,8 +126,8 @@ spec:
             - /bin/sh
             - -ec
             - |
-              if [ -z "${DATABASE_ADMIN_URL:-}" ] && [ -z "${DATABASE_URL:-}" ]; then
-                echo "FATAL: no DATABASE_ADMIN_URL/DATABASE_URL set for the migration Job" >&2
+              if [ -z "${DATABASE_ADMIN_URL:-}" ]; then
+                echo "FATAL: DATABASE_ADMIN_URL is required: migrations and pg_dump must run as the database owner, never the NOBYPASSRLS application role" >&2
                 exit 1
               fi
               echo "=== Migration Job: bootstrap roles (idempotent) ==="
@@ -113,8 +139,28 @@ spec:
               ALIGNMENT_STATE="$(python -m farna.db.alignment --report)" || ALIGNMENT_STATE="ok"
               if [ "$ALIGNMENT_STATE" = "ahead" ]; then
                 echo "SKIP MIGRATION: the database is AHEAD of this image (farna-control ${FARNA_CONTROL_VERSION:-unknown}); this Job does not own the migration and the workloads will serve the existing schema (ADR 072 Decision 3). The reason was logged above." >&2
-                echo "=== Migration Job: skipped (database ahead) ==="
+                echo "=== Migration Job: skipped (database ahead; no snapshot or migration) ==="
                 exit 0
+              fi
+              if [ -n "${FARNA_CONTROL_SNAPSHOT_DIR:-}" ]; then
+                echo "=== Migration Job: pre-upgrade snapshot (owner role, before Alembic) ==="
+                if [ -n "${FARNA_CONTROL_VERSION:-}" ]; then
+                  snapshot="$(python -m farna.launcher.upgrade \
+                    --db-url "$DATABASE_ADMIN_URL" \
+                    --output-dir "$FARNA_CONTROL_SNAPSHOT_DIR" \
+                    --release "$FARNA_CONTROL_VERSION" \
+                    --skip-if-pristine)"
+                else
+                  snapshot="$(python -m farna.launcher.upgrade \
+                    --db-url "$DATABASE_ADMIN_URL" \
+                    --output-dir "$FARNA_CONTROL_SNAPSHOT_DIR" \
+                    --skip-if-pristine)"
+                fi
+                if [ -n "$snapshot" ]; then
+                  echo "Pre-upgrade snapshot verified: $snapshot"
+                else
+                  echo "No pre-upgrade snapshot was needed (fresh database or no migration pending)."
+                fi
               fi
               echo "=== Migration Job: alembic upgrade heads ==="
               alembic upgrade heads
@@ -123,6 +169,16 @@ spec:
           env:
             - name: FARNA_CONTROL_DB
               value: "postgres"
+            # Recorded in the snapshot directory name and the ahead-skip message.
+            - name: FARNA_CONTROL_VERSION
+              value: {{ .Chart.AppVersion | quote }}
+            {{- if $snapshotEnabled }}
+            # FAR-2675: the pre-upgrade snapshot volume (a separate PVC, never
+            # the database volume). Set only on the upgrade hook, and never on
+            # the workloads, so a snapshot is taken once and before the migration.
+            - name: FARNA_CONTROL_SNAPSHOT_DIR
+              value: {{ .Values.migration.snapshot.mountPath | quote }}
+            {{- end }}
             # Postgres session bounds for the migration's libpq connections.
             - name: PGOPTIONS
               value: {{ printf "-c lock_timeout=%d -c statement_timeout=%d" (mul (int .Values.migration.lockTimeoutSeconds) 1000) (mul (int .Values.migration.statementTimeoutSeconds) 1000) | quote }}
@@ -169,7 +225,16 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if $snapshotEnabled }}
+            - name: snapshots
+              mountPath: {{ .Values.migration.snapshot.mountPath | quote }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if $snapshotEnabled }}
+        - name: snapshots
+          persistentVolumeClaim:
+            claimName: {{ $snapshotClaim | quote }}
+        {{- end }}
 {{- end }}

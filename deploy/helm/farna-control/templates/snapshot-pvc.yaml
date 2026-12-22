@@ -1,0 +1,51 @@
+{{- if and .Values.migration.enabled .Values.migration.snapshot.enabled (not .Values.migration.snapshot.existingClaim) }}
+{{- $snapshotClaim := include "farna-control.snapshotClaimName" . }}
+{{- $existingSnapshotClaim := lookup "v1" "PersistentVolumeClaim" (include "farna-control.namespace" .) $snapshotClaim }}
+{{- /*
+  FAR-2675: the pre-upgrade snapshot volume.
+
+  A PersistentVolumeClaim of its own, separate from the database's storage, so a
+  restore never depends on the volume it is repairing and the snapshot survives
+  the release's own lifecycle. `helm.sh/resource-policy: keep` stops Helm from
+  deleting the recovery points on `helm uninstall` or on a rollback to a
+  revision that predates this resource; delete the claim by hand once its
+  snapshots are no longer needed.
+
+  Helm creates a normal resource AFTER its pre-install hook, so a claim that is
+  absent must be created as a hook BEFORE the migration Job: lookup decides.
+  When the claim does not exist yet it renders as a pre-install (on install) or
+  pre-upgrade (on upgrade) hook at weight -20, ahead of the migration Job at
+  -10. Once it exists, lookup sees it and it renders as an ordinary release
+  resource - Helm adopts it through the ownership labels/annotations below, so
+  later upgrades never recreate it and Helm never deletes it (resource-policy
+  keep). That also covers the first upgrade of a release installed before this
+  chart version, where the claim does not exist until that upgrade runs.
+*/}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "farna-control.snapshotClaimName" . }}
+  namespace: {{ include "farna-control.namespace" . }}
+  labels:
+    {{- include "farna-control.labels" . | nindent 4 }}
+    app.kubernetes.io/component: snapshot
+  annotations:
+    "helm.sh/resource-policy": keep
+    "meta.helm.sh/release-name": {{ .Release.Name | quote }}
+    "meta.helm.sh/release-namespace": {{ include "farna-control.namespace" . | quote }}
+    {{- if not $existingSnapshotClaim }}
+    # The first install needs the claim before its migration Job; after that
+    # lookup sees the live claim and Helm manages it as an ordinary resource.
+    "helm.sh/hook": {{ ternary "pre-install" "pre-upgrade" .Release.IsInstall }}
+    "helm.sh/hook-weight": "-20"
+    {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .Values.migration.snapshot.accessModes | nindent 4 }}
+  {{- with .Values.migration.snapshot.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.migration.snapshot.size | quote }}
+{{- end }}

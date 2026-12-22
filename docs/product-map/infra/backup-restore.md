@@ -184,16 +184,18 @@ operator-facing contract lives in `docs/operations/backup.md`.
       (`scripts/verify_backup_restore.py`, `.github/workflows/backup-restore-nightly.yml`).
       <!-- behaviour: backup-restore-12 | tests: none -->
 
-- [x] Both upgrade paths take a pre-upgrade snapshot immediately before the
-      migrations run, through one shared callable
+- [x] All migration-owning upgrade paths take a pre-upgrade snapshot immediately
+      before migrations run, through one shared callable
       (`launcher/upgrade.py::take_upgrade_snapshot`): the container entrypoint
-      (`deploy/supervisor/entrypoint.sh`) writes to the `/backups` bind mount
-      and aborts the boot when no verified snapshot can be produced, and the
-      native launcher writes beside the cluster (a sibling of `pgdata/`, never
-      inside it). A pristine database (first install) is a no-op
-      (`deploy/supervisor/entrypoint.sh`, `launcher/upgrade.py`;
-      `test_upgrade_snapshot.py::TestEntrypointMode`).
-      <!-- behaviour: backup-restore-13 | tests: backend/tests/unit/launcher/test_upgrade_snapshot.py -->
+      (`deploy/supervisor/entrypoint.sh`) writes to the `/backups` bind mount,
+      the Helm pre-install/pre-upgrade migration Job writes to its separate
+      `migration.snapshot.*` PVC as `DATABASE_ADMIN_URL`, and the native launcher
+      writes beside the cluster (a sibling of `pgdata/`, never inside it). A
+      pristine database (first install) is a no-op; a database ahead of the Job's
+      image skips both snapshot and migration
+      (`deploy/supervisor/entrypoint.sh`, `deploy/helm/farna-control/templates/migration-job.yaml`,
+      `launcher/upgrade.py`; `test_upgrade_snapshot.py::TestEntrypointMode`).
+      <!-- behaviour: backup-restore-13 | tests: backend/tests/unit/launcher/test_upgrade_snapshot.py, backend/tests/unit/test_helm_snapshot.py -->
 - [x] The snapshot refuses the upgrade before writing anything when the output
       filesystem has less than `max(2 GB, 1.25 x pg_database_size)` free,
       naming the required space, the available space and that nothing has been

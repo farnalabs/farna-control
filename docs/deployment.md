@@ -948,10 +948,15 @@ profile; configure an engine (see "First Run: Configure an Execution Engine" in
 `deploy/helm/farna-control/README.md`) and restart so the boot seed creates the
 matching profile.
 
-One further limitation is by design for now and is **not** validated behaviour:
-the chart takes no pre-upgrade database snapshot (FAR-2675 is open), so a failed
-migration on the Helm path has nothing to restore, and `helm rollback` reverts
-Kubernetes objects only, never data. Recovery on Kubernetes is unproven.
+The Helm chart takes a verified pre-upgrade database snapshot from its single
+pre-install/pre-upgrade migration Job before Alembic runs (FAR-2675), written as
+the owner role to a separate retained PVC with the shared disk guard and bounded
+retention. Recovery on Kubernetes is controller-managed: stop the release's
+writers, restore the snapshot with a one-off `farna-control restore` pod, then
+`helm rollback` and verify. `helm rollback` itself reverts Kubernetes objects
+only and never restores data. The chart README carries the exact procedure and
+its limits; keep an off-cluster backup because the snapshot PVC is
+cluster-local.
 
 **First admin on Kubernetes.** The Kubernetes path is the automated path, so the
 chart sets `FARNA_CONTROL_FIRST_RUN_SETUP: "false"`: browser first-run setup is

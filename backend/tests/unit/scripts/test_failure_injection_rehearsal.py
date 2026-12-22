@@ -126,7 +126,7 @@ def _inside_case(case_id: str) -> dict:
             "old_release_serving_during_failure": True,
             "fix_forward_succeeded": True,
             "seeded_state_intact": True,
-            "chart_snapshot_absent": True,
+            "chart_snapshot_present": True,
         }
     raise AssertionError(f"unhandled case {case_id}")
 
@@ -155,6 +155,7 @@ def test_contract_boundary_defines_inside_outside_and_defect() -> None:
     assert "single-instance Postgres restart is not a failover" in CONTRACT_BOUNDARY
     assert "90s shutdown ceiling" in CONTRACT_BOUNDARY
     assert "FAR-2675" in CONTRACT_BOUNDARY
+    assert "pre-upgrade snapshot" in CONTRACT_BOUNDARY
     assert "replacement saq-runner pod is Ready only once its own heartbeat" in CONTRACT_BOUNDARY
     assert "zero readiness 503/timeouts" in CONTRACT_BOUNDARY
     assert "API contract index" in CONTRACT_BOUNDARY
@@ -738,7 +739,7 @@ def test_migration_failure_requires_k_preserved_absence_of_partial_and_fix_forwa
     facts["fix_forward_succeeded"] = False
     assert evaluate_case("migration-db-failure", facts).verdict == VERDICT_DEFECT
     facts = _inside_case("migration-db-failure")
-    facts["chart_snapshot_absent"] = False
+    facts["chart_snapshot_present"] = False
     assert evaluate_case("migration-db-failure", facts).verdict == VERDICT_DEFECT
 
 
