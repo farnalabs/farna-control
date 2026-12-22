@@ -1,0 +1,264 @@
+"""Unit tests for Farna Agents snippet and agent-version MCP tools (real SQLite)."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+import pytest_asyncio
+from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from farna.api.mcp_tools import farna_agent_versions, farna_snippets
+from farna.api.mcp_tools.agents import create_agent, list_agents
+from farna.core import agent_version_service
+from farna.core.mcp.scope_validator import MCPAuthorizationError
+from tests.unit.api.farna_agents_db import (
+    ACCOUNT_ID,
+    ORG_ID,
+    create_test_engine,
+    seed_agent,
+    session_factory,
+)
+
+_M_TOOLS_HASH = "c" * 64
+
+
+@pytest_asyncio.fixture
+async def engine() -> AsyncIterator[AsyncEngine]:
+    test_engine = await create_test_engine()
+    yield test_engine
+    await test_engine.dispose()
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agent_version_service, "_read_registry", lambda _path: {"classes": {"builder": {"model": "gpt-test"}}})
+    monkeypatch.setattr(agent_version_service, "_model_for_class", lambda _registry, _class_name, _node_id: "gpt-test")
+
+
+@pytest.fixture
+def mcp_env(engine: AsyncEngine) -> Any:
+    factory = session_factory(engine)
+
+    @asynccontextmanager
+    async def fake_session(org_id: uuid.UUID) -> AsyncIterator[AsyncSession]:
+        async with factory() as session, session.begin():
+            yield session
+
+    patches = [
+        patch("farna.api.mcp_server._session", new=fake_session),
+        patch("farna.api.mcp_server._ctx_org_id_val", return_value=ORG_ID),
+        patch("farna.api.mcp_server._ctx_user_id_val", return_value=ACCOUNT_ID),
+        patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True)),
+        patch("farna.api.mcp_server._check_agent_tool_scope", new=lambda *_a, **_k: None),
+    ]
+    for patcher in patches:
+        patcher.start()
+    yield factory
+    for patcher in reversed(patches):
+        patcher.stop()
+
+
+async def _seed_agent(session: AsyncSession) -> Any:
+    return await seed_agent(session)
+
+
+async def test_snippet_tools_end_to_end(mcp_env: Any, registry: None) -> None:
+    folder = await farna_snippets.create_snippet_folder(name="Guides")
+    assert folder["name"] == "Guides"
+    child = await farna_snippets.create_snippet_folder(name="Python", parent_id=folder["id"])
+    assert child["parent_id"] == folder["id"]
+    folders = await farna_snippets.list_snippet_folders()
+    assert len(folders["items"]) == 2
+    updated_folder = await farna_snippets.update_snippet_folder(child["id"], name="Python Guides")
+    assert updated_folder["name"] == "Python Guides"
+    wrong = await farna_snippets.update_snippet_folder("not-a-uuid")
+    assert wrong["error"] == "invalid_id"
+    bad_parent_update = await farna_snippets.update_snippet_folder(child["id"], parent_id="not-a-uuid")
+    assert bad_parent_update["error"] == "invalid_id"
+    reparented = await farna_snippets.update_snippet_folder(child["id"], parent_id=folder["id"])
+    assert reparented["parent_id"] == folder["id"]
+    missing = await farna_snippets.update_snippet_folder(str(uuid.uuid4()), name="Missing")
+    assert missing["error"] == "not_found"
+    bad_parent = await farna_snippets.create_snippet_folder(name="Orphan", parent_id="bad")
+    assert bad_parent["error"] == "invalid_id"
+
+    created = await farna_snippets.create_snippet(
+        name="House Style",
+        slug="house-style",
+        kind="role",
+        folder_id=child["id"],
+        snippet_body="Review first.",
+        tags=["python"],
+    )
+    assert created["slug"] == "house-style"
+    assert created["latest_version"]["version_no"] == 1
+    listed = await farna_snippets.list_snippets(folder_id=child["id"], tag="python", search="house")
+    assert listed["total"] == 1
+    assert (await farna_snippets.list_snippets(search="x" * 101))["error"] == "validation_failed"
+    assert (await farna_snippets.list_snippets(folder_id="bad"))["error"] == "invalid_id"
+    fetched = await farna_snippets.get_snippet(created["id"])
+    assert fetched["id"] == created["id"]
+    assert (await farna_snippets.get_snippet("bad"))["error"] == "invalid_id"
+    assert (await farna_snippets.get_snippet(str(uuid.uuid4())))["error"] == "not_found"
+    updated = await farna_snippets.update_snippet(created["id"], name="Renamed", folder_id=child["id"])
+    assert updated["name"] == "Renamed"
+    assert (await farna_snippets.update_snippet("bad"))["error"] == "invalid_id"
+    assert (await farna_snippets.update_snippet(str(uuid.uuid4()), name="Missing"))["error"] == "not_found"
+    assert (await farna_snippets.update_snippet(created["id"], folder_id="bad"))["error"] == "invalid_id"
+    second = await farna_snippets.create_snippet_version(created["id"], snippet_body="Second body.")
+    assert second["version_no"] == 2
+    other_snippet = await farna_snippets.create_snippet(name="Other", slug="other-mcp", kind="role", snippet_body="Other.")
+    other_version_id = other_snippet["latest_version"]["id"]
+    bad_folder = await farna_snippets.create_snippet(name="Bad", slug="bad-folder", kind="role", folder_id="bad")
+    assert bad_folder["error"] == "invalid_id"
+    assert (await farna_snippets.create_snippet_version("bad", snippet_body="x"))["error"] == "invalid_id"
+    versions = await farna_snippets.list_snippet_versions(created["id"], limit=1)
+    assert versions["has_more"] is True
+    assert (await farna_snippets.list_snippet_versions("bad"))["error"] == "invalid_id"
+    by_number = await farna_snippets.get_snippet_version(created["id"], "1")
+    assert by_number["version_no"] == 1
+    by_id = await farna_snippets.get_snippet_version(created["id"], second["id"])
+    assert by_id["id"] == second["id"]
+    assert (await farna_snippets.get_snippet_version(created["id"], "bad"))["error"] == "validation_failed"
+    assert (await farna_snippets.get_snippet_version(created["id"], "99"))["error"] == "not_found"
+    assert (await farna_snippets.get_snippet_version(created["id"], str(uuid.uuid4())))["error"] == "not_found"
+    assert (await farna_snippets.get_snippet_version(created["id"], other_version_id))["error"] == "not_found"
+    assert (await farna_snippets.get_snippet_version("bad", "1"))["error"] == "invalid_id"
+    tagged = await farna_snippets.set_snippet_tags(created["id"], ["fresh"])
+    assert tagged["tags"] == ["fresh"]
+    assert (await farna_snippets.set_snippet_tags("bad", []))["error"] == "invalid_id"
+    assert (await farna_snippets.set_snippet_tags(str(uuid.uuid4()), []))["error"] == "not_found"
+    tag = await farna_snippets.create_tag(name="style")
+    assert tag["name"] == "style"
+    tags = await farna_snippets.list_tags()
+    assert any(item["name"] == "style" for item in tags["items"])
+    deleted_tag = await farna_snippets.delete_tag(tag["id"])
+    assert deleted_tag["status"] == "deleted"
+    assert (await farna_snippets.delete_tag("bad"))["error"] == "invalid_id"
+    assert (await farna_snippets.delete_tag(str(uuid.uuid4())))["error"] == "not_found"
+    conflict_folder = await farna_snippets.delete_snippet_folder(child["id"])
+    assert conflict_folder["error"] == "conflict"
+    assert (await farna_snippets.delete_snippet_folder("bad"))["error"] == "invalid_id"
+    deleted = await farna_snippets.delete_snippet(created["id"])
+    assert deleted["status"] == "deleted"
+    assert (await farna_snippets.delete_snippet("bad"))["error"] == "invalid_id"
+    assert (await farna_snippets.delete_snippet(str(uuid.uuid4())))["error"] == "not_found"
+    assert (await farna_snippets.delete_snippet_folder(child["id"]))["status"] == "deleted"
+    assert (await farna_snippets.delete_snippet_folder("bad"))["error"] == "invalid_id"
+    assert (await farna_snippets.delete_snippet_folder(str(uuid.uuid4())))["error"] == "not_found"
+    assert (await farna_snippets.delete_snippet_folder(folder["id"]))["status"] == "deleted"
+
+
+async def test_snippet_tools_errors_and_auth_branches(mcp_env: Any) -> None:
+    with patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=False)):
+        result = await farna_snippets.list_snippets()
+    assert result["error"] == "auth_expired"
+    with patch("farna.api.mcp_server._check_agent_tool_scope", side_effect=MCPAuthorizationError("denied")):
+        result = await farna_snippets.list_snippets()
+    assert result["error"] == "insufficient_scope"
+    with patch("farna.api.mcp_server._ctx_org_id_val", side_effect=RuntimeError("boom")):
+        result = await farna_snippets.list_snippets()
+    assert result["error"] == "server_error"
+    with patch.object(farna_snippets, "db_list_snippets", side_effect=ProgrammingError("SELECT", {}, Exception("missing"))):
+        result = await farna_snippets.list_snippets()
+    assert result["error"] == "migration_required"
+    with patch.object(farna_snippets, "db_list_snippets", side_effect=RuntimeError("boom")):
+        result = await farna_snippets.list_snippets()
+    assert result["error"] == "server_error"
+
+
+async def test_agent_version_tools_end_to_end(engine: AsyncEngine, mcp_env: Any, registry: None) -> None:
+    factory = mcp_env
+    async with factory() as session, session.begin():
+        await _seed_agent(session)
+    created_agent = await create_agent(name="MCP Harness", prompt_template="Prompt", kind="harness", slug="mcp-harness")
+    assert created_agent["name"] == "MCP Harness"
+    no_slug_agent = await create_agent(name="No Slug MCP", prompt_template="Prompt")
+    assert no_slug_agent["name"] == "No Slug MCP"
+    all_agents = await list_agents()
+    assert all_agents["total"] >= 1
+    listed_agents = await list_agents(kind="harness")
+    assert any(item["name"] == "MCP Harness" for item in listed_agents["data"])
+    assert (await create_agent(name="Bad", prompt_template="P", kind="bogus"))["error"] == "validation_failed"
+    assert (await create_agent(name="Bad", prompt_template="P", slug="Bad Slug"))["error"] == "validation_failed"
+    assert (await list_agents(kind="bogus"))["error"] == "validation_failed"
+    harness_agent = next(item for item in listed_agents["data"] if item["name"] == "MCP Harness")
+
+    snippet = await farna_snippets.create_snippet(name="Role", slug="role-mcp", kind="role", snippet_body="Role body.")
+    no_body = await farna_snippets.create_snippet(name="No Body", slug="no-body-mcp", kind="role")
+    assert no_body["latest_version"] is None
+    definition = {
+        "harness": "opencodev1",
+        "model_class": "builder",
+        "permissions_json": {"read": "allow"},
+        "required_environment_capabilities": ["harness:opencodev1"],
+        "snippets": [{"mode": "include", "target_key": "role", "snippet_version_id": snippet["latest_version"]["id"], "ordinal": 0}],
+    }
+    version = await farna_agent_versions.create_agent_version(harness_agent["id"], definition)
+    assert version["status"] == "draft"
+    assert (await farna_agent_versions.create_agent_version("bad", definition))["error"] == "invalid_id"
+    assert (await farna_agent_versions.create_agent_version(str(uuid.uuid4()), definition))["error"] == "not_found"
+    assert (await farna_agent_versions.create_agent_version(harness_agent["id"], "not-a-dict"))["error"] == "validation_failed"
+    assert (await farna_agent_versions.create_agent_version(harness_agent["id"], {"unknown": 1}))["error"] == "validation_failed"
+    listed = await farna_agent_versions.list_agent_versions(harness_agent["id"], status="draft")
+    assert listed["total"] == 1
+    assert (await farna_agent_versions.list_agent_versions("bad"))["error"] == "invalid_id"
+    assert (await farna_agent_versions.list_agent_versions(harness_agent["id"], status="bad"))["error"] == "validation_failed"
+    assert (await farna_agent_versions.list_agent_versions(str(uuid.uuid4())))["error"] == "not_found"
+    fetched = await farna_agent_versions.get_agent_version(harness_agent["id"], version["id"])
+    assert fetched["id"] == version["id"]
+    assert (await farna_agent_versions.get_agent_version("bad", version["id"]))["error"] == "invalid_id"
+    assert (await farna_agent_versions.get_agent_version(harness_agent["id"], "bad"))["error"] == "invalid_id"
+    assert (await farna_agent_versions.get_agent_version(harness_agent["id"], str(uuid.uuid4())))["error"] == "not_found"
+    updated = await farna_agent_versions.update_agent_version(harness_agent["id"], version["id"], {"permissions_json": {"read": "deny"}})
+    assert updated["permissions_json"] == {"read": "deny"}
+    assert (await farna_agent_versions.update_agent_version("bad", version["id"], {"model_class": "builder"}))["error"] == "invalid_id"
+    assert (await farna_agent_versions.update_agent_version(harness_agent["id"], "bad", {"model_class": "builder"}))["error"] == "invalid_id"
+    assert (await farna_agent_versions.update_agent_version(harness_agent["id"], version["id"], {}))["error"] == "validation_failed"
+    assert (await farna_agent_versions.update_agent_version(harness_agent["id"], version["id"], "bad"))["error"] == "validation_failed"
+    assert (await farna_agent_versions.update_agent_version(harness_agent["id"], str(uuid.uuid4()), {"model_class": "builder"}))["error"] == "not_found"
+    preview = await farna_agent_versions.preview_agent_version(harness_agent["id"], version["id"])
+    assert preview["provenance"]["version"]["versionId"] == version["id"]
+    assert (await farna_agent_versions.preview_agent_version("bad", version["id"]))["error"] == "invalid_id"
+    assert (await farna_agent_versions.preview_agent_version(harness_agent["id"], "bad"))["error"] == "invalid_id"
+    assert (await farna_agent_versions.preview_agent_version(harness_agent["id"], str(uuid.uuid4())))["error"] == "not_found"
+    published = await farna_agent_versions.publish_agent_version(harness_agent["id"], version["id"])
+    assert published["status"] == "published"
+    assert published["resolved_digest"] == preview["resolved_digest"]
+    assert (await farna_agent_versions.publish_agent_version("bad", version["id"]))["error"] == "invalid_id"
+    assert (await farna_agent_versions.publish_agent_version(harness_agent["id"], "bad"))["error"] == "invalid_id"
+    assert (await farna_agent_versions.publish_agent_version(harness_agent["id"], str(uuid.uuid4())))["error"] == "not_found"
+    assert (await farna_agent_versions.publish_agent_version(harness_agent["id"], version["id"]))["error"] == "conflict"
+    exported = await farna_agent_versions.export_agent_version(harness_agent["id"])
+    assert exported["bundle_digest"] == published["bundle_digest"]
+    assert exported["files"]
+    assert (await farna_agent_versions.export_agent_version(harness_agent["id"], version="1"))["agent_version_id"] == version["id"]
+    assert (await farna_agent_versions.export_agent_version(harness_agent["id"], export_format="json"))["error"] == "validation_failed"
+    assert (await farna_agent_versions.export_agent_version("bad"))["error"] == "invalid_id"
+    assert (await farna_agent_versions.export_agent_version(str(uuid.uuid4())))["error"] == "not_found"
+    archived = await farna_agent_versions.archive_agent_version(harness_agent["id"], version["id"])
+    assert archived["status"] == "archived"
+    assert (await farna_agent_versions.archive_agent_version("bad", version["id"]))["error"] == "invalid_id"
+    assert (await farna_agent_versions.archive_agent_version(harness_agent["id"], "bad"))["error"] == "invalid_id"
+    assert (await farna_agent_versions.archive_agent_version(harness_agent["id"], str(uuid.uuid4())))["error"] == "not_found"
+    assert (await farna_agent_versions.archive_agent_version(harness_agent["id"], version["id"]))["error"] == "conflict"
+
+
+async def test_agent_version_tools_errors_and_auth_branches(mcp_env: Any) -> None:
+    with patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=False)):
+        assert (await farna_agent_versions.list_agent_versions("00000000-0000-0000-0000-000000000001"))["error"] == "auth_expired"
+    with patch("farna.api.mcp_server._check_agent_tool_scope", side_effect=MCPAuthorizationError("denied")):
+        assert (await farna_agent_versions.list_agent_versions("00000000-0000-0000-0000-000000000001"))["error"] == "insufficient_scope"
+    with patch.object(farna_agent_versions, "_require_agent", new=AsyncMock(return_value=MagicMock())):
+        with patch.object(farna_agent_versions, "db_list_agent_versions", side_effect=ProgrammingError("SELECT", {}, Exception("missing"))):
+            assert (await farna_agent_versions.list_agent_versions("00000000-0000-0000-0000-000000000001"))["error"] == "migration_required"
+        with patch.object(farna_agent_versions, "db_list_agent_versions", side_effect=RuntimeError("boom")):
+            assert (await farna_agent_versions.list_agent_versions("00000000-0000-0000-0000-000000000001"))["error"] == "server_error"
+    with patch.object(farna_agent_versions, "db_get_agent_version", side_effect=RuntimeError("boom")):
+        assert (await farna_agent_versions.get_agent_version("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"))["error"] == "server_error"

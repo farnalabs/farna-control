@@ -50,6 +50,7 @@ from farna.db.crud.agent import (
     rollback_prompt_version,
     update_agent,
 )
+from farna.db.crud.agent_query import list_agents_by_kind
 from farna.db.crud.agent_runner_binding import (
     delete_binding,
     list_bindings_for_agent,
@@ -132,6 +133,8 @@ class AgentCreate(BaseModel):
     # overrides the pipeline editor offers for this agent. Persisted when
     # non-null; ``None`` leaves the agent unbound.
     parameter_schema_id: uuid.UUID | None = None
+    kind: str | None = Field(default=None, pattern=r"^(inline_llm|harness)$")
+    slug: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
 class AgentUpdate(BaseModel):
@@ -164,6 +167,7 @@ class AgentUpdate(BaseModel):
     # an omitted field leaves the stored value unchanged (the endpoint builds
     # updates with ``exclude_unset=True``).
     parameter_schema_id: uuid.UUID | None = None
+    slug: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
 class AgentResponse(BaseModel):
@@ -195,6 +199,9 @@ class AgentResponse(BaseModel):
     parameter_schema_id: uuid.UUID | None = None
     # FAR-900: Agent-level default schema_profile.  NULL = verbatim.
     schema_profile: str | None = None
+    kind: str = "inline_llm"
+    slug: str | None = None
+    current_version_id: uuid.UUID | None = None
     created_by: uuid.UUID = Field(validation_alias="account_id")
     created_at: datetime
     updated_at: datetime
@@ -434,6 +441,7 @@ def _validate_agent_git_content(
 async def list_agents_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    kind: str | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
     # FAR-681 QA: any-credential so declarative apply can resolve agent
     # name-refs with an mk_ org API key (the other five apply-moved list
@@ -444,10 +452,21 @@ async def list_agents_endpoint(
     principal: TenantPrincipal = require_permission_any_credential(_CODE_AGENT_LIST),
 ) -> AgentListResponse:
     validate_page(page)
+    if kind is not None and kind not in ("inline_llm", "harness"):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid agent kind filter")
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            result = await list_agents(session, org_id=principal.organisation_id, page=page, page_size=page_size)
+            if kind is None:
+                result = await list_agents(session, org_id=principal.organisation_id, page=page, page_size=page_size)
+            else:
+                result = await list_agents_by_kind(
+                    session,
+                    org_id=principal.organisation_id,
+                    kind=kind,
+                    page=page,
+                    page_size=page_size,
+                )
     except ProgrammingError:
         _log.exception("agents.list_agents_endpoint")
         raise HTTPException(
@@ -538,6 +557,10 @@ async def create_agent_endpoint(
                 schema_profile=req.schema_profile,
                 parameter_schema_id=parameter_schema_id,
             )
+            agent.kind = req.kind or "inline_llm"
+            agent.slug = req.slug
+            await session.flush()
+            await session.refresh(agent)
     except IntegrityError:
         _log.exception(_CODE_AGENTS_CREATE_AGENT_ENDPOINT)
         raise HTTPException(
