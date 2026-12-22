@@ -7,6 +7,23 @@
   "checkpointed_at": "2026-12-22T06:45:36Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "conflict_retries": {
+    "1797921924-a421381b::4563": {
+      "agent_returncode": 124,
+      "attempts": 1,
+      "batch_id": "1797921924-a421381b",
+      "diagnostics": {
+        "agent_stderr": "agent timed out after 900s",
+        "agent_stdout": ""
+      },
+      "forbidden_paths": [],
+      "last_failure_at": "2026-12-22T07:01:18Z",
+      "last_reason": "conflict_agent_timeout",
+      "pr_number": 4563,
+      "timed_out": true,
+      "timeout_seconds": 900.0
+    }
+  },
   "created_at": "2026-12-22T06:45:24Z",
   "dispatched_at": null,
   "excluded": [
@@ -259,6 +276,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T06:45:40Z",
+  "updated_at": "2026-12-22T07:01:18Z",
   "version": 1
 }
