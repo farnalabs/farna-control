@@ -176,7 +176,7 @@ def test_returns_attempts_in_index_order(client: TestClient) -> None:
     attempts = [
         _attempt(2, terminal_reason="guard_cap", error_code="node_deadline_exceeded"),
         _attempt(0, ended_at=datetime(2026, 1, 1, 12, 5, tzinfo=UTC), terminal_reason="deadline", model_used="m-1"),
-        _attempt(1),
+        _attempt(1, terminal_reason="guard_cap", error_code="budget_exceeded"),
     ]
 
     with (
@@ -197,9 +197,9 @@ def test_returns_attempts_in_index_order(client: TestClient) -> None:
     assert first["terminal_reason"] == "deadline"
     assert first["model_used"] == "m-1"
     assert second["ended_at"] is None
-    assert second["terminal_reason"] is None
+    assert second["terminal_reason"] == "guard_cap"
     assert second["model_used"] is None
-    assert second["error_code"] is None
+    assert second["error_code"] == "budget_exceeded"
     assert third["terminal_reason"] == "guard_cap"
     assert third["error_code"] == "node.deadline_exceeded"
 

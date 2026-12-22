@@ -1541,8 +1541,10 @@ def canonicalize_error_for_write(
 def class_for(code: str | None) -> str:
     """Return the error class tag for a code (``"agent"``, ``"harness"``, ...).
 
-    Unmapped codes resolve through ``harness.unknown`` to the ``harness`` class;
-    ``"unknown"`` is returned only if the registry entry itself is missing.
+    Unmapped lowercase codes resolve through ``harness.unknown`` to the
+    ``harness`` class and unmapped class-shaped codes through
+    ``harness.executor_failed``; ``"unknown"`` is returned only if the
+    resolved registry entry itself is missing.
     """
     canonical = map_legacy_code(code)
     spec = ERROR_CODE_REGISTRY.get(canonical)
