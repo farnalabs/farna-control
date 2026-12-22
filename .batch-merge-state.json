@@ -15,6 +15,23 @@
       "pr_number": 4553
     }
   ],
+  "conflict_retries": {
+    "1797966326-b8c9f9bc::4585": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1797966326-b8c9f9bc",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "- a registered BDD feature file whose scenarios execute; scenario-level proof.\\n- `module` - the test module as a whole; the weak form, tolerated while backfilling.\\n\\n<<<<<<< HEAD\\nNode: 455  Feature: 155  Module (weak): 229\\n=======\\nNode: 453  Feature: 155  Module (weak): 229\\n>>>>>>> refs/remotes/origin/pr/4585\\n\\n### Weak (module-only) bindings\\n\\nThese behaviours are counted as bound, but only by a whole test module rather than a named\\ntest. The list is ratcheted shrink-only in the baseline: it may not grow.\\n\",\"exit\":0,\"truncated\":false},\"title\":\"sed -n '1,25p;575,595p' docs/product-map/unbound-behaviours.md\",\"time\":{\"start\":1797967740720,\"end\":1797967740741}},\"id\":\"prt_29f3a7e5a0013L1Gy3lTnMDIoJ\",\"sessionID\":\"ses_d60c5d6c3ffeYTRqI4CTF5Uihd\",\"messageID\":\"msg_29f3a7234001ht8bXHoHQMdppD\"}}\n{\"type\":\"step_finish\",\"timestamp\":1797967740793,\"sessionID\":\"ses_d60c5d6c3ffeYTRqI4CTF5Uihd\",\"part\":{\"id\":\"prt_29f3a7f67001z3IYb85SPuQQaf\",\"reason\":\"tool-calls\",\"messageID\":\"msg_29f3a7234001ht8bXHoHQMdppD\",\"sessionID\":\"ses_d60c5d6c3ffeYTRqI4CTF5Uihd\",\"type\":\"step-finish\",\"tokens\":{\"total\":31778,\"input\":3094,\"output\":205,\"reasoning\":191,\"cache\":{\"write\":0,\"read\":28288}},\"cost\":0.000786564}}\n"
+      },
+      "forbidden_paths": [],
+      "last_failure_at": "2026-12-22T19:29:02Z",
+      "last_reason": "conflict_unresolved",
+      "pr_number": 4585,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "continuation_run_id": "44786193-70e1-4afe-90e1-753a9bca4c7e",
   "created_at": "2026-12-22T19:05:26Z",
   "dispatched_at": null,
@@ -158,6 +175,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T19:25:25Z",
+  "updated_at": "2026-12-22T19:29:02Z",
   "version": 1
 }
