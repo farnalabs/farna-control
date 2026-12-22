@@ -118,8 +118,8 @@ def _validate_identity(identity: AgentIdentity) -> None:
         raise AgentBundleError("agent_identity_invalid", "agent id and version id must be safe identifiers") from exc
     if not isinstance(identity.persona_id, str) or not ID_RE.fullmatch(identity.persona_id) or len(identity.persona_id) > 64:
         raise AgentBundleError("agent_identity_invalid", "persona id must be a lower-case kebab-case identifier")
-    if not isinstance(identity.display_name, str) or not identity.display_name or len(identity.display_name) > 80:
-        raise AgentBundleError("agent_identity_invalid", "display name must be 1..80 characters")
+    if not isinstance(identity.display_name, str) or not identity.display_name or len(identity.display_name) > 80 or any(ord(char) < 0x20 or ord(char) == 0x7F for char in identity.display_name):
+        raise AgentBundleError("agent_identity_invalid", "display name must be 1..80 printable characters")
     if not isinstance(identity.purpose, str) or not identity.purpose or len(identity.purpose) > 120:
         raise AgentBundleError("agent_identity_invalid", "purpose must be 1..120 characters")
 

@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
 
+from farna.core.secret_patterns import SECRET_VALUE_PATTERNS, SECRET_VALUE_REDACT_CHAR_CAP
 from farna.core.secrets_backend.references import CredentialReferenceError, parse_secret_ref
 from farna.db.runner_binding_constraints import BindingValidationError, validate_target_env_var
 
@@ -56,25 +57,6 @@ ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 CAPABILITY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SECRET_TEMPLATE_RE = re.compile(r"^\{\{\s*secrets\.([A-Za-z0-9_.:-]+)\s*\}\}$")
-
-_SECRET_PREFIXES: tuple[str, ...] = (
-    "sk-",
-    "sk_",
-    "ghp_",
-    "gho_",
-    "ghu_",
-    "ghs_",
-    "github_pat_",
-    "xoxb-",
-    "xoxp-",
-    "xoxa-",
-    "xoxr-",
-    "xoxs-",
-    "glpat-",
-    "npm_",
-    "AKIA",
-    "AIza",
-)
 
 
 class AgentCompositionError(ValueError):
@@ -334,15 +316,35 @@ def validate_sha256(value: Any, *, code: str, field: str) -> str:
     return value
 
 
-_SECRET_PREFIX_RE = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(prefix) for prefix in _SECRET_PREFIXES) + r")[A-Za-z0-9._~+/=-]+")
 _JWT_RE = re.compile(r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.")
 _LONG_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_+/=-])[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_+/=-])")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}")
+_SUPPLEMENTAL_SECRET_PREFIXES: tuple[str, ...] = ("sk-", "sk_", "glpat-", "npm_")
+_SUPPLEMENTAL_PREFIX_RE = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(prefix) for prefix in _SUPPLEMENTAL_SECRET_PREFIXES) + r")[A-Za-z0-9._~+/=-]+")
+_CANONICAL_SECRET_PATTERNS = tuple(pattern for pattern, _replacement in SECRET_VALUE_PATTERNS if not pattern.pattern.startswith("(?i)(Bearer"))
+_CANONICAL_SCAN_OVERLAP = 1024
+
+
+def _contains_canonical_secret(value: str) -> bool:
+    if not value:
+        return False
+    window_size = SECRET_VALUE_REDACT_CHAR_CAP
+    step = window_size - _CANONICAL_SCAN_OVERLAP
+    for start in range(0, len(value), step):
+        window = value[start : start + window_size]
+        for pattern in _CANONICAL_SECRET_PATTERNS:
+            for match in pattern.finditer(window):
+                if match.start() > 0 and window[match.start() - 1].isascii() and window[match.start() - 1].isalnum():
+                    continue
+                return True
+    return False
 
 
 def looks_secret_shaped(value: str) -> bool:
     """Return true when a token looks like a published credential literal."""
-    if any(value.startswith(prefix) for prefix in _SECRET_PREFIXES):
+    if any(value.startswith(prefix) for prefix in _SUPPLEMENTAL_SECRET_PREFIXES):
+        return True
+    if _contains_canonical_secret(value):
         return True
     if _JWT_RE.match(value):
         return True
@@ -353,11 +355,13 @@ def contains_literal_secret(text: str) -> bool:
     """Return true when text contains a credential-shaped literal, including embedded JSON or flag values."""
     if "-----BEGIN " in text and "PRIVATE KEY-----" in text:
         return True
-    if _SECRET_PREFIX_RE.search(text) is not None:
+    if _contains_canonical_secret(text):
         return True
-    if _JWT_RE.search(text) is not None:
+    if _SUPPLEMENTAL_PREFIX_RE.search(text) is not None:
         return True
     if _BEARER_RE.search(text) is not None:
+        return True
+    if _JWT_RE.search(text) is not None:
         return True
     return any(looks_secret_shaped(match.group(0)) for match in _LONG_TOKEN_RE.finditer(text))
 
@@ -439,7 +443,7 @@ def validate_agent_file_path(path: Any) -> str:
 
 
 def _validate_scope_entry(entry: Any) -> str:
-    if not isinstance(entry, str) or not entry or len(entry) > GUIDANCE_SCOPE_MAX_LENGTH or entry != entry.strip() or entry.startswith("/") or re.match(r"^[A-Za-z]:", entry):
+    if not isinstance(entry, str) or not entry or len(entry) > GUIDANCE_SCOPE_MAX_LENGTH or entry != entry.strip() or entry.startswith("/") or re.match(r"^[A-Za-z]:", entry) or any(ord(char) < 0x20 or ord(char) == 0x7F for char in entry):
         raise _error("agent_guidance_config_invalid", "guidance scope entries must be bounded repo-relative paths")
     if entry.startswith(("\\\\", "//")) or "\\" in entry:
         raise _error("agent_guidance_config_invalid", "guidance scope entries must use forward slashes")
@@ -469,8 +473,8 @@ def _validate_guidance_config(config: Mapping[str, Any] | None, *, slug: str, na
     if not set(raw).issubset(allowed):
         raise _error("agent_guidance_config_invalid", "guidance config contains an unknown key")
     display_name = name if name is not None else slug
-    if not isinstance(display_name, str) or not display_name or len(display_name) > 80:
-        raise _error("agent_guidance_config_invalid", "guidance display name must be 1..80 characters")
+    if not isinstance(display_name, str) or not display_name or len(display_name) > 80 or any(ord(char) < 0x20 or ord(char) == 0x7F for char in display_name):
+        raise _error("agent_guidance_config_invalid", "guidance display name must be 1..80 printable characters")
     load = raw.get("load", "always")
     emit = raw.get("emit", "router")
     if load not in ("always", "scoped"):
@@ -529,8 +533,8 @@ def _normalise_snippet(input_snippet: SnippetVersionInput) -> _NormalisedSnippet
     if input_snippet.kind == "role":
         if input_snippet.config_json:
             raise _error("agent_snippet_invalid", f"{subject} role snippet must not carry guidance config")
-        if name is not None and (not isinstance(name, str) or not name or len(name) > 80):
-            raise _error("agent_snippet_invalid", f"{subject} display name must be 1..80 characters")
+        if name is not None and (not isinstance(name, str) or not name or len(name) > 80 or any(ord(char) < 0x20 or ord(char) == 0x7F for char in name)):
+            raise _error("agent_snippet_invalid", f"{subject} display name must be 1..80 printable characters")
         config: dict[str, Any] = {}
     else:
         config, name = _validate_guidance_config(input_snippet.config_json, slug=slug, name=name)
