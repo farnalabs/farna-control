@@ -2,7 +2,7 @@
 # Cross-platform dev setup helper (Unix/macOS)
 set -e
 
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 echo "Setting up dev environment..."
 
@@ -34,5 +34,14 @@ if command -v pre-commit >/dev/null 2>&1; then
 else
     echo "pre-commit not found — run 'pre-commit install && pre-commit install --hook-type pre-push' from the repo root manually."
 fi
+
+COMMON_DIR="$(git -C "$ROOT" rev-parse --git-common-dir)"
+case "$COMMON_DIR" in
+    /*) ;;
+    *) COMMON_DIR="$ROOT/$COMMON_DIR" ;;
+esac
+mkdir -p "$COMMON_DIR/info"
+printf 'prepush-checklist enabled\n' > "$COMMON_DIR/info/prepush-checklist-enabled"
+echo "pre-push confirmation checklist enabled: $COMMON_DIR/info/prepush-checklist-enabled"
 
 echo "Done!"
