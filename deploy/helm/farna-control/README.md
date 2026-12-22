@@ -105,6 +105,57 @@ After the rollout the boot seed creates the **Bundled Runner (Docker)** profile
 once the configured endpoint passes the TLS gate. Bind it to a pipeline, then
 trigger the run.
 
+#### Running multiple `saq-runner` replicas
+
+`saqRunner.replicaCount` stays **1** by default because the chart ships no
+Docker engine and many installs do not configure one. Set it explicitly to `2`
+(or more) only when the whole deployment shares one reachable Docker endpoint:
+
+```yaml
+saqRunner:
+  replicaCount: 2
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+    FARNA_CONTROL_RUNNER_MACHINE_ID: my-farna-control-deployment
+backend:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+    FARNA_CONTROL_RUNNER_MACHINE_ID: my-farna-control-deployment
+saqSystem:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+    FARNA_CONTROL_RUNNER_MACHINE_ID: my-farna-control-deployment
+```
+
+Requirements and tradeoffs:
+
+- All three Docker-touching workloads (`backend`, `saqRunner`, `saqSystem`) must
+  point at the **same** Docker engine. Two independent engines behind one
+  deployment split the org capacity count and the orphan reconciler and are not
+  supported.
+- A non-local TCP endpoint requires TLS (`DOCKER_TLS_VERIFY=1` and
+  `DOCKER_CERT_PATH` plus the client certificates mounted into the pods). The
+  filtered `docker-socket-proxy` topology in `deploy/compose/runner.yml` is the
+  supported private-bridge model; `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT=1`
+  exists only for a trusted test bridge and must not be used on an exposed
+  endpoint.
+- Set the same `FARNA_CONTROL_RUNNER_MACHINE_ID` on all three workloads. The
+  chart does not derive one: without it each pod falls back to its hostname, so
+  the `saq-system` orphan sweep would only see its own machine id rather than
+  every runner pod's workspaces.
+- The engine must already have the dedicated workspace bridge (the chart does
+  not create Docker networks). With the default Bundled Runner profile create
+  that default bridge on the engine, or set the environment profile's
+  `config_json.workspace_network` to the bridge you created. Workspace containers
+  attach only to that bridge, never to the engine's default network.
+- Every runner replica is an independent consumer of the single `runs` Redis
+  queue. SAQ's atomic dequeue and the run claim are at-most-once, and the
+  per-organisation `sandbox_concurrency_limit` caps concurrent dispatches across
+  all replicas. Raising the replica count adds run capacity, not a higher cap.
+
+The two-replica Helm topology is proven end to end in kind by
+`scripts/helm-runner-replicas-test.sh`; see [Runner replica proof](#runner-replica-proof-kind).
+
 ### E2B
 
 Set `FARNA_CONTROL_E2B_API_KEY` under `backend.env`, `saqRunner.env` and
@@ -646,6 +697,59 @@ bash scripts/helm-lifecycle-test.sh          # build images, test, delete cluste
 bash scripts/helm-lifecycle-test.sh --keep   # leave the cluster for debugging
 ```
 
+### Runner replica proof (kind)
+
+`scripts/helm-runner-replicas-test.sh` (delegating to
+`deploy/kind/verify_helm_runner_replicas.py`, wired into
+`.github/workflows/helm-runner-replicas.yml`) proves two real `saq-runner`
+replicas on the chart against one runs queue and one Docker engine in a
+throwaway kind cluster. It builds the backend and frontend images from the
+checkout, installs real Postgres and Redis in the cluster plus a test-only
+privileged Docker-in-Docker engine (`docker:28-dind`, digest-pinned) and a
+Service, creates the dedicated workspace bridge and loads `bash:5.2`
+into that engine, then installs the chart with `saqRunner.replicaCount: 2` and
+the Bundled Runner environment. It seeds a real organisation, environment
+profile, pipeline and four runs behind an org cap of two, queues them on the
+runs queue, and lets the deployed `saq-system` dispatcher cron recover the
+capacity-parked rows.
+
+The proof asserts from observed state:
+
+- two `saq-runner` pods are Running and Ready, and two distinct worker
+  identities register in Redis and consume jobs;
+- peak live dispatch markers and peak concurrent workspace containers reach
+  and never exceed the org cap of two; one attempt is durably recorded as
+  `capacity.org` reset and the parked rows are reclaimed;
+- every run receives exactly one workspace container create, has one completed
+  attempt, and reaches `complete`, so no run is double-executed;
+- every workspace container attaches only to the dedicated workspace bridge and
+  carries the shared deployment identity label, and none remain after completion;
+- no dispatch marker remains once the runs are terminal.
+
+The test-only engine is reachable over plain HTTP inside the cluster and the
+fixture sets `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT=1` on the workloads
+to pass the remote-endpoint TLS gate. That is a test-fixture allowance and is
+never a chart default; production operators must use a TLS-protected remote
+engine or the private filtered socket proxy.
+
+Run it locally (about eight minutes):
+
+```bash
+scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-evidence
+```
+
+What this proof does and does not establish:
+
+- **Proved:** two Helm-managed runner pod replicas on one node, one shared
+  Docker engine, one `runs` queue, the org capacity cap holding across both
+  replicas, at-most-once workspace provisioning, workspace network isolation and
+  cleanup, and the capacity-retry path recovering all runs to `complete`.
+- **Not proved:** runner replicas on separate nodes or separate machines, a
+  real TLS remote Docker engine or filtered socket proxy inside this kind
+  topology, and the `saq-system` orphan reconciler reclaiming an abandoned
+  workspace created by a different runner pod (normal AutoRemove cleanup is
+  observed, but no leak is injected).
+
 ## Uninstall
 
 ```bash
@@ -819,6 +923,22 @@ kubectl delete namespace farna-control  # If namespace.create=true
   migration OFF the backend boot entrypoint onto the Job, so the "backend
   container ran the migration" description in the 2026-11-26 run below is now
   historical.
+- [x] **Two-replica runner proof in kind (FAR-3545, 2026-12-22):** observed a
+  green run of `deploy/kind/verify_helm_runner_replicas.py` on dev-1 with two
+  `saq-runner` pods Running and Ready, real backend/frontend images built from
+  the checkout, real Postgres and Redis, and a test-only privileged
+  Docker-in-Docker engine. Both runner worker identities registered and
+  consumed jobs; peak live dispatch markers was 2 and peak concurrent workspace
+  containers was 2 (the org cap); each of the four runs had one workspace
+  container create and one completed attempt and reached `complete`; one
+  attempt was durably recorded as `capacity.org` reset and parked rows were
+  reclaimed; every workspace attached only to the dedicated workspace bridge
+  with the shared machine identity; no dispatch marker and no workspace container
+  remained after completion. The chart default stays `saqRunner.replicaCount: 1`
+  (see "Running multiple `saq-runner` replicas"). Not covered by this proof:
+  replicas on separate nodes or machines, a TLS remote engine or filtered socket
+  proxy inside this kind topology, and an injected orphan reclaimed by
+  `saq-system` across pods.
 - [ ] Live kind validation (FAR-1053)
 
 ## Follow-ups
