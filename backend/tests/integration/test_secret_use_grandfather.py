@@ -6,6 +6,7 @@ import asyncio
 import os
 import uuid
 from collections.abc import Generator
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -44,6 +45,7 @@ _ORG_ID = uuid.UUID("00000000-0000-0000-0000-00000000d001")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-00000000d002")
 _AGENT_ID = uuid.UUID("00000000-0000-0000-0000-00000000d003")
 _VERSION_ID = uuid.UUID("00000000-0000-0000-0000-00000000d004")
+_CHILD_VERSION_ID = uuid.UUID("00000000-0000-0000-0000-00000000d00e")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-00000000d005")
 _TEMPLATE_ID = uuid.UUID("00000000-0000-0000-0000-00000000d006")
 _PROFILE_ID = uuid.UUID("00000000-0000-0000-0000-00000000d007")
@@ -118,22 +120,42 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                     prompt_version_history=[],
                 )
             )
-            session.add(
-                AgentVersion(
-                    id=_VERSION_ID,
-                    organisation_id=_ORG_ID,
-                    agent_id=_AGENT_ID,
-                    version_no=1,
-                    status="draft",
-                    kind="harness",
-                )
+            parent_version = AgentVersion(
+                id=_VERSION_ID,
+                organisation_id=_ORG_ID,
+                agent_id=_AGENT_ID,
+                version_no=1,
+                status="draft",
+                kind="harness",
             )
+            session.add(parent_version)
+            await session.flush()
             session.add(
                 AgentVersionSecretRef(
                     organisation_id=_ORG_ID,
                     agent_version_id=_VERSION_ID,
                     env_var="OPENAI_API_KEY",
                     secret_key="secretref://AGENT_KEY",
+                )
+            )
+            await session.flush()
+            parent_version.status = "published"
+            parent_version.harness = "opencode"
+            parent_version.resolved_json = {}
+            parent_version.resolved_digest = "a" * 64
+            parent_version.bundle_text = "x"
+            parent_version.bundle_digest = "b" * 64
+            parent_version.published_at = datetime(2026, 1, 1, tzinfo=UTC)
+            await session.flush()
+            session.add(
+                AgentVersion(
+                    id=_CHILD_VERSION_ID,
+                    organisation_id=_ORG_ID,
+                    agent_id=_AGENT_ID,
+                    version_no=2,
+                    status="draft",
+                    kind="harness",
+                    parent_version_id=_VERSION_ID,
                 )
             )
             session.add(
@@ -251,6 +273,7 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
         found = {(row[0], row[1], row[2], row[3]) for row in rows}
         assert found == {
             (SURFACE_AGENT_VERSION_SECRET_REF, str(_VERSION_ID), "OPENAI_API_KEY", "AGENT_KEY"),
+            (SURFACE_AGENT_VERSION_SECRET_REF, str(_CHILD_VERSION_ID), "OPENAI_API_KEY", "AGENT_KEY"),
             (SURFACE_PIPELINE_NODE_ENV_VAR, str(_PIPELINE_ID), "node-1:API_KEY", "PIPE_KEY"),
             (SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR, str(_TEMPLATE_ID), "node-t:API_KEY", "TEMPLATE_KEY"),
             (SURFACE_ENVIRONMENT_PROFILE_SECRET_REF, str(_PROFILE_ID), "PROFILE_KEY", "PROFILE_KEY"),
@@ -289,7 +312,7 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                 await conn.execute(text("SET LOCAL ROLE farna_control_app"))
                 await conn.execute(text("SELECT set_config('app.organisation_id', :org, true)"), {"org": str(_ORG_ID)})
                 visible = (await conn.execute(text("SELECT count(*) FROM secret_ref_grandfathers"))).scalar_one()
-                assert visible == 6
+                assert visible == 7
             async with conn.begin():
                 await conn.execute(text("SET LOCAL ROLE farna_control_app"))
                 await conn.execute(text("SELECT set_config('app.organisation_id', :org, true)"), {"org": str(other_org)})
@@ -332,6 +355,24 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                     stored={binding},
                 )
 
+                child_binding = SecretBinding(
+                    surface=SURFACE_AGENT_VERSION_SECRET_REF,
+                    target="OPENAI_API_KEY",
+                    secret_key="AGENT_KEY",
+                    node_id=None,
+                    delivery_digest="same",
+                )
+                await enforce_secret_use(
+                    session,
+                    actor=non_holder,
+                    surface=SURFACE_AGENT_VERSION_SECRET_REF,
+                    operation="agent_version.update",
+                    resource_type="agent_version",
+                    resource_id=_CHILD_VERSION_ID,
+                    incoming={child_binding},
+                    stored={child_binding},
+                )
+
             async def _attempt_new_key() -> None:
                 async with session.begin():
                     await session.execute(text("SELECT set_config('app.organisation_id', :org, true)"), {"org": str(_ORG_ID)})
@@ -348,5 +389,105 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
 
             with pytest.raises(SecretUseDenied):
                 await _attempt_new_key()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_migration_0395_cycle_guard_handles_cyclic_agent_version_parent_chain(
+    grandfather_db_url: str,
+) -> None:
+    _run_alembic(grandfather_db_url, "0394_agent_version_remove_modes")
+    engine = create_async_engine(grandfather_db_url, poolclass=NullPool)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    parent_a = uuid.uuid4()
+    parent_b = uuid.uuid4()
+    cycle_org = uuid.uuid4()
+    cycle_account = uuid.uuid4()
+    cycle_agent = uuid.uuid4()
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :n, :s, '{}'::json)"),
+                {"id": str(cycle_org), "n": "Cycle Org", "s": f"cycle-{cycle_org.hex[:8]}"},
+            )
+            await conn.execute(
+                text("INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :e, :n, 'h', 'local', true)"),
+                {"id": str(cycle_account), "e": "cycle@example.test", "n": "Cycle Tester"},
+            )
+            await conn.execute(text("ALTER TABLE public.agent_versions DISABLE TRIGGER USER"))
+            await conn.execute(text("ALTER TABLE public.agent_version_secret_refs DISABLE TRIGGER USER"))
+        async with factory() as session:
+            session.add(
+                Agent(
+                    id=cycle_agent,
+                    organisation_id=cycle_org,
+                    account_id=cycle_account,
+                    name="Cycle Agent",
+                    prompt_template="",
+                    kind="harness",
+                    slug="cycle-agent",
+                    required_environment_capabilities=[],
+                    connector_type_refs=[],
+                    retry_policy={},
+                    prompt_version_history=[],
+                )
+            )
+            session.add(
+                AgentVersion(
+                    id=parent_a,
+                    organisation_id=cycle_org,
+                    agent_id=cycle_agent,
+                    version_no=1,
+                    status="draft",
+                    kind="harness",
+                )
+            )
+            await session.flush()
+            session.add(
+                AgentVersion(
+                    id=parent_b,
+                    organisation_id=cycle_org,
+                    agent_id=cycle_agent,
+                    version_no=2,
+                    status="draft",
+                    kind="harness",
+                    parent_version_id=parent_a,
+                )
+            )
+            await session.flush()
+            parent_row = await session.get(AgentVersion, parent_a)
+            assert parent_row is not None
+            parent_row.parent_version_id = parent_b
+            session.add(
+                AgentVersionSecretRef(
+                    organisation_id=cycle_org,
+                    agent_version_id=parent_a,
+                    env_var="CYCLE_KEY",
+                    secret_key="secretref://CYCLE_KEY",
+                )
+            )
+            await session.commit()
+        async with engine.begin() as conn:
+            await conn.execute(text("ALTER TABLE public.agent_versions ENABLE TRIGGER USER"))
+            await conn.execute(text("ALTER TABLE public.agent_version_secret_refs ENABLE TRIGGER USER"))
+    finally:
+        await engine.dispose()
+
+    await asyncio.to_thread(_run_alembic, grandfather_db_url, "heads")
+
+    engine = create_async_engine(grandfather_db_url, poolclass=NullPool)
+    try:
+        async with engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    text("SELECT resource_id::text, target, secret_key FROM secret_ref_grandfathers WHERE organisation_id = :org AND surface = 'agent_version_secret_ref' ORDER BY resource_id"),
+                    {"org": str(cycle_org)},
+                )
+            ).all()
+        assert {(row[0], row[1], row[2]) for row in rows} == {
+            (str(parent_a), "CYCLE_KEY", "CYCLE_KEY"),
+            (str(parent_b), "CYCLE_KEY", "CYCLE_KEY"),
+        }
     finally:
         await engine.dispose()

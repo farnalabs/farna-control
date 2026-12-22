@@ -1373,6 +1373,16 @@ async def restore_library_primitive_endpoint(
                     existing,
                     dev_mode=getattr(get_settings(), "dev_mode", True),
                 )
+                await enforce_library_primitive_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    org_id=principal.organisation_id,
+                    resource_id=primitive_id,
+                    incoming_content=existing.content_json,
+                    stored_content=existing.content_json,
+                    operation="library.restore_primitive",
+                    always_required_reason="restore_requires_secret_use",
+                )
             prim = await restore_library_primitive(session, primitive_id)
     except ProgrammingError:
         _log.exception("library.restore_library_primitive_endpoint")

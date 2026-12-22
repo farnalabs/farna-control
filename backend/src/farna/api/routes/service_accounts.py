@@ -646,10 +646,19 @@ async def create_service_account_key_endpoint(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=_MSG_ACTIVE_MEMBERSHIP_REQUIRED,
                 )
-            if org_role_level(req.role) > org_role_level(live_role):
+            caller_role = principal.org_role
+            caller_level = org_role_level(caller_role) if caller_role else -1
+            if caller_level < 0:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail=(f"Cannot use role '{req.role}' for an API key while the service account's live role is '{live_role}'"),
+                    detail=_MSG_ACTIVE_MEMBERSHIP_REQUIRED,
+                )
+            effective_level = min(org_role_level(live_role), caller_level)
+            effective_role = caller_role if caller_level < org_role_level(live_role) else live_role
+            if org_role_level(req.role) > effective_level:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(f"Cannot use role '{req.role}' for an API key while the effective role is '{effective_role}'"),
                 )
             if req.grants is not None:
                 await enforce_grants_mint_cap_for(
@@ -658,6 +667,7 @@ async def create_service_account_key_endpoint(
                     principal.organisation_id,
                     req.grants,
                     caller_grants=principal.key_grants,
+                    caller_role=caller_role,
                 )
             key, full_key = await create_api_key(
                 session,

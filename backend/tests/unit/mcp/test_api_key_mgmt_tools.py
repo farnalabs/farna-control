@@ -784,3 +784,15 @@ class TestApiKeySessionContract(AuthContext):
             result = await revoke_api_key(str(_KEY_ID))
         assert result["error"] == "database_unavailable", result
         assert result["detail"] == _MSG_DB_TEMPORARILY_UNAVAILABLE, result
+
+
+class TestCreateApiKeyCallerRoleClamp(AuthContext):
+    async def test_runner_key_cannot_mint_operator_when_membership_role_is_admin(self) -> None:
+        from farna.api.mcp_server import _ctx_role, create_api_key
+
+        _ctx_role.set("runner")
+        with _patch_create_env(role="admin") as mock_session:
+            mock_session.return_value = make_session_context(_make_create_session(_make_key()))
+            result = await create_api_key(name="Escalate", role="operator")
+        assert result["error"] == "insufficient_scope"
+        assert "runner" in result["detail"]

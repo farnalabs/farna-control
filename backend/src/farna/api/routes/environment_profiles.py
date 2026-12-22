@@ -866,10 +866,10 @@ async def restore_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            profile = await restore_environment_profile(session, profile_id)
-            if profile is not None:
-                restored_payload = {
-                    field: getattr(profile, field, None)
+            existing = await get_environment_profile(session, profile_id, include_deleted=True)
+            if existing is not None:
+                existing_payload = {
+                    field: getattr(existing, field, None)
                     for field in (
                         "provider_type",
                         "image_ref",
@@ -883,17 +883,18 @@ async def restore_profile(
                         "max_node_seconds",
                     )
                 }
-                restored_payload["id"] = profile_id
+                existing_payload["id"] = profile_id
                 await enforce_environment_profile_secret_use(
                     session,
                     actor=actor_from_principal(principal),
                     org_id=principal.organisation_id,
                     profile_id=profile_id,
-                    stored_profile=profile,
-                    incoming_profile=restored_payload,
+                    stored_profile=existing,
+                    incoming_profile=existing_payload,
                     operation="environment_profile.restore",
                     always_required_reason="restore_requires_secret_use",
                 )
+            profile = await restore_environment_profile(session, profile_id)
     except ProgrammingError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_RESTORE_PROFILE)
         raise HTTPException(

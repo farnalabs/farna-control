@@ -1351,3 +1351,54 @@ class TestUserKeyQuotaConcurrentMint:
         with pytest.raises(HTTPException) as excinfo:
             await _enforce_user_key_quota(session_b, principal)
         assert excinfo.value.status_code == 429
+
+
+def test_runner_key_cannot_mint_operator_even_when_live_membership_is_admin(runner_client: TestClient) -> None:
+    with (
+        patch("farna.api.routes.api_keys.resolve_role_from_membership", new=AsyncMock(return_value="admin")),
+        patch("farna.api.routes.api_keys.create_api_key") as create_mock,
+    ):
+        resp = runner_client.post("/api/v1/api-keys", json={"name": "Escalate", "role": "operator"})
+    assert resp.status_code == 403
+    assert "runner" in resp.json()["detail"]
+    create_mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_enforce_mint_cap_clamps_caller_role_below_live_membership() -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes.api_keys import _enforce_mint_cap
+    from farna.auth.jwt import TenantPrincipal
+
+    principal = TenantPrincipal(
+        username="runner",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="runner",
+        via_api_key=True,
+        key_grants=None,
+    )
+    with patch("farna.api.routes.api_keys.resolve_role_from_membership", new=AsyncMock(return_value="admin")), pytest.raises(HTTPException) as exc:
+        await _enforce_mint_cap(AsyncMock(), principal, "operator")
+    assert exc.value.status_code == 403
+    assert "runner" in str(exc.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_grants_mint_cap_clamps_caller_role_below_live_membership() -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes.api_keys import enforce_grants_mint_cap_for
+
+    with patch("farna.api.routes.api_keys.resolve_role_from_membership", new=AsyncMock(return_value="admin")), pytest.raises(HTTPException) as exc:
+        await enforce_grants_mint_cap_for(
+            AsyncMock(),
+            _USER_ID,
+            _ORG_ID,
+            ["secret.use"],
+            caller_grants=None,
+            caller_role="runner",
+        )
+    assert exc.value.status_code == 403
+    assert "runner" in str(exc.value.detail)

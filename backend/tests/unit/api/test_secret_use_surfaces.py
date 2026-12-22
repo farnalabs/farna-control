@@ -677,3 +677,485 @@ async def test_environment_profile_persistence_and_workspace_delivery_fields_are
         json={"max_node_seconds": 4000},
     )
     assert max_seconds.status_code == 403, max_seconds.text
+
+
+@pytest.mark.asyncio
+async def test_pipeline_patch_none_to_profile_requires_secret_use(
+    client: AsyncClient,
+    pipeline: uuid.UUID,
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    _use_admin()
+    saved = await client.put(f"/api/v1/pipelines/{pipeline}/graph", json={"nodes": [_sandbox_node()], "edges": []})
+    assert saved.status_code == 200, saved.text
+    profile = await client.post(
+        "/api/v1/environment-profiles",
+        json={
+            "name": "none-to-profile",
+            "provider_type": "local_docker",
+            "image_ref": "img:1",
+            "network_policy": "outbound",
+        },
+    )
+    assert profile.status_code == 201, profile.text
+    profile_id = profile.json()["id"]
+
+    restricted_jwt = TenantPrincipal(
+        username="secret-use-tester",
+        organisation_id=_ORG_ID,
+        account_id=_ACCOUNT_ID,
+        org_role="operator",
+        via_api_key=False,
+        key_grants=frozenset(
+            {
+                "pipeline.graph.update",
+                "pipeline.graph.read",
+                "pipeline.list",
+                "pipeline.update",
+                "environment_profile.create",
+                "environment_profile.update",
+            }
+        ),
+    )
+    app.dependency_overrides[get_current_tenant_user] = lambda: restricted_jwt
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: restricted_jwt
+    profile_only = await client.patch(f"/api/v1/pipelines/{pipeline}", json={"environment_profile_id": profile_id})
+    assert profile_only.status_code == 403, profile_only.text
+    assert "delivery_context_changed" in profile_only.text
+    with_graph = await client.patch(
+        f"/api/v1/pipelines/{pipeline}",
+        json={"environment_profile_id": profile_id, "graph_json": {"nodes": [_sandbox_node()], "edges": []}},
+    )
+    assert with_graph.status_code == 403, with_graph.text
+    assert "delivery_context_changed" in with_graph.text
+
+    async with maker() as session:
+        from farna.db.models.pipeline import Pipeline as PipelineRow
+
+        stored = await session.get(PipelineRow, pipeline)
+        assert stored is not None
+        assert stored.environment_profile_id is None
+
+
+@pytest.mark.asyncio
+async def test_pipeline_restore_with_secret_reference_requires_secret_use(
+    client: AsyncClient,
+    pipeline: uuid.UUID,
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    _use_admin()
+    saved = await client.put(f"/api/v1/pipelines/{pipeline}/graph", json={"nodes": [_sandbox_node()], "edges": []})
+    assert saved.status_code == 200, saved.text
+    deleted = await client.delete(f"/api/v1/pipelines/{pipeline}")
+    assert deleted.status_code in {200, 204}, deleted.text
+
+    _use_restricted()
+    denied = await client.post(f"/api/v1/pipelines/{pipeline}/restore")
+    assert denied.status_code == 403, denied.text
+    assert "restore_requires_secret_use" in denied.text
+    _use_admin()
+    restored = await client.post(f"/api/v1/pipelines/{pipeline}/restore")
+    assert restored.status_code == 200, restored.text
+
+
+@pytest.mark.asyncio
+async def test_library_restore_with_secret_reference_requires_secret_use(
+    client: AsyncClient,
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    _use_admin()
+    content = {"nodes": [_sandbox_node()], "edges": []}
+    created = await client.post(
+        "/api/v1/libraries",
+        json={"primitive_type": "workflow", "name": "Secret Library", "slug": "secret-library", "content_json": content},
+    )
+    assert created.status_code == 201, created.text
+    primitive_id = created.json()["id"]
+    deleted = await client.delete(f"/api/v1/libraries/{primitive_id}")
+    assert deleted.status_code == 200, deleted.text
+
+    _use_restricted()
+    denied = await client.post(f"/api/v1/libraries/{primitive_id}/restore")
+    assert denied.status_code == 403, denied.text
+    assert "restore_requires_secret_use" in denied.text
+    _use_admin()
+    restored = await client.post(f"/api/v1/libraries/{primitive_id}/restore")
+    assert restored.status_code == 200, restored.text
+    async with maker() as session:
+        stamps = (await session.execute(select(SecretRefGrandfather))).scalars().all()
+        assert any(row.surface == "library_primitive_content" and str(row.resource_id) == primitive_id for row in stamps)
+
+
+@pytest.mark.asyncio
+async def test_registry_download_import_requires_secret_use_and_records_stamps(
+    client: AsyncClient,
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    from datetime import UTC, datetime
+
+    import farna.api.routes.registry as registry_mod
+
+    entry = MagicMock()
+    entry.slug = "farnalabs/secret-workflow"
+    entry.author = "farnalabs"
+    entry.name = "secret-workflow"
+    entry.version = "1.0"
+    entry.primitive_type = "workflow"
+    entry.description = "Secret workflow"
+    entry.tags = []
+    entry.content_json = {"nodes": [_sandbox_node()]}
+    entry.checksum_sha256 = "c" * 64
+    entry.ed25519_signature_hex = "ab" * 32
+    entry.signing_key_fingerprint = "fp"
+    entry.publisher_status = "community"
+    entry.published_at = datetime(2026, 1, 1, tzinfo=UTC)
+    entry.download_count = 0
+    restricted = _tenant(
+        "operator",
+        grants={
+            "registry.pull",
+            "library.manage",
+            "library.copy",
+            "library.pull",
+        },
+    )
+    app.dependency_overrides[get_current_tenant_user] = lambda: restricted
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: restricted
+    prim_id = uuid.uuid4()
+    create_mock = AsyncMock(return_value=MagicMock(id=prim_id))
+    stamp_mock = AsyncMock(return_value=None)
+    with (
+        patch.object(registry_mod, "get_registry_primitive", return_value=entry),
+        patch.object(registry_mod, "verify_primitive_signature", return_value=True),
+        patch.object(registry_mod, "verify_bundle_integrity", return_value=True),
+        patch.object(registry_mod, "create_library_primitive", create_mock),
+        patch.object(registry_mod, "record_library_primitive_stamps", stamp_mock),
+    ):
+        denied = await client.post("/api/v1/registry/primitives/farnalabs/secret-workflow/download")
+    assert denied.status_code == 403, denied.text
+    assert "secret_use_required" in denied.text
+    assert entry.download_count == 0
+    create_mock.assert_not_awaited()
+    stamp_mock.assert_not_awaited()
+
+    _use_admin()
+    entry.download_count = 0
+    with (
+        patch.object(registry_mod, "get_registry_primitive", return_value=entry),
+        patch.object(registry_mod, "verify_primitive_signature", return_value=True),
+        patch.object(registry_mod, "verify_bundle_integrity", return_value=True),
+        patch.object(registry_mod, "create_library_primitive", create_mock),
+        patch.object(registry_mod, "record_library_primitive_stamps", stamp_mock),
+    ):
+        allowed = await client.post("/api/v1/registry/primitives/farnalabs/secret-workflow/download")
+    assert allowed.status_code == 200, allowed.text
+    create_mock.assert_awaited_once()
+    stamp_mock.assert_awaited_once()
+    assert stamp_mock.await_args.kwargs["resource_id"] == prim_id
+    assert stamp_mock.await_args.kwargs["content"] == entry.content_json
+
+
+@pytest.mark.asyncio
+async def test_agent_row_clearing_nullable_delivery_fields_and_composite_binding_requires_secret_use(
+    client: AsyncClient,
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    from farna.db.models.agent import Agent
+    from farna.db.models.composite_template import CompositeTemplate
+
+    agent_id = uuid.uuid4()
+    template_id = uuid.uuid4()
+    template_node = {
+        "id": "tpl-node",
+        "node_type": "sandbox_agent",
+        "agent_id": str(agent_id),
+        "agent_commands": ["echo template-node"],
+        "env_vars": {"API_KEY": "{{ secrets.API_KEY }}"},
+    }
+    async with maker() as session, session.begin():
+        session.add(
+            Agent(
+                id=agent_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="Bound Agent",
+                description="Bound agent description",
+                prompt_template="old prompt",
+                agent_commands=["echo agent-row"],
+                kind="inline_llm",
+                required_environment_capabilities=[],
+                connector_type_refs=[],
+                retry_policy={},
+                prompt_version_history=[],
+            )
+        )
+        session.add(
+            CompositeTemplate(
+                id=template_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="Bound template",
+                sub_pipeline_graph_json={"nodes": [template_node], "edges": []},
+                parameter_ports_json=[],
+                version="1.0.0",
+            )
+        )
+        session.add(
+            SecretRefGrandfather(
+                organisation_id=_ORG_ID,
+                surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+                resource_id=template_id,
+                target="tpl-node:API_KEY",
+                secret_key="API_KEY",
+            )
+        )
+    _use_restricted()
+    resp = await client.patch(
+        f"/api/v1/agents/{agent_id}",
+        json={"agent_commands": None, "required_environment_capabilities": [], "template_id": None},
+    )
+    assert resp.status_code == 403, resp.text
+    assert "secret_use_required" in resp.text
+    async with maker() as session:
+        stored = await session.get(Agent, agent_id)
+        assert stored is not None
+        assert stored.agent_commands == ["echo agent-row"]
+
+    _use_admin()
+    allowed = await client.patch(
+        f"/api/v1/agents/{agent_id}",
+        json={"agent_commands": None, "required_environment_capabilities": [], "template_id": None},
+    )
+    assert allowed.status_code == 200, allowed.text
+
+
+@pytest.mark.asyncio
+async def test_agent_command_sync_gates_shared_agent_against_other_pipeline(
+    client: AsyncClient,
+    pipeline: uuid.UUID,
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    from farna.core.secret_use import SURFACE_PIPELINE_NODE_ENV_VAR
+    from farna.db.models.agent import Agent
+    from farna.db.models.pipeline import Pipeline as PipelineRow
+
+    agent_id = uuid.uuid4()
+    other_pipeline_id = uuid.uuid4()
+    other_node = {
+        "id": "other-node",
+        "node_type": "sandbox_agent",
+        "agent_id": str(agent_id),
+        "agent_commands": ["echo old"],
+        "env_vars": {"API_KEY": "{{ secrets.API_KEY }}"},
+    }
+    async with maker() as session, session.begin():
+        session.add(
+            Agent(
+                id=agent_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="Shared Agent",
+                prompt_template="prompt",
+                agent_commands=["echo old"],
+                kind="inline_llm",
+                required_environment_capabilities=[],
+                connector_type_refs=[],
+                retry_policy={},
+                prompt_version_history=[],
+            )
+        )
+        session.add(
+            PipelineRow(
+                id=other_pipeline_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="other-pipeline",
+                graph_nodes_json=[other_node],
+                visibility="org",
+            )
+        )
+        session.add(
+            SecretRefGrandfather(
+                organisation_id=_ORG_ID,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=other_pipeline_id,
+                target="other-node:API_KEY",
+                secret_key="API_KEY",
+            )
+        )
+
+    node_a = {
+        "id": _NODE_ID,
+        "node_type": "sandbox_agent",
+        "agent_id": str(agent_id),
+        "agent_commands": ["echo mutating-node"],
+        "env_vars": {},
+        "position": {"x": 10.0, "y": 20.0},
+        "label": "Node A",
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_prompt": "Do the thing",
+        "timeout_seconds": 900,
+    }
+    _use_restricted()
+    denied = await client.put(f"/api/v1/pipelines/{pipeline}/graph", json={"nodes": [node_a], "edges": []})
+    assert denied.status_code == 403, denied.text
+    assert "secret_use_required" in denied.text
+    async with maker() as session:
+        stored = await session.get(Agent, agent_id)
+        assert stored is not None
+        assert stored.agent_commands == ["echo old"]
+
+    _use_admin()
+    allowed = await client.put(f"/api/v1/pipelines/{pipeline}/graph", json={"nodes": [node_a], "edges": []})
+    assert allowed.status_code == 200, allowed.text
+    async with maker() as session:
+        stored = await session.get(Agent, agent_id)
+        assert stored is not None
+        assert stored.agent_commands == ["echo mutating-node"]
+
+
+@pytest.mark.asyncio
+async def test_agent_row_clearing_delivery_field_gates_pipeline_bound_agent(
+    client: AsyncClient,
+    pipeline: uuid.UUID,
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    from farna.db.models.agent import Agent
+    from farna.db.models.pipeline import Pipeline as PipelineRow
+
+    agent_id = uuid.uuid4()
+    node = {
+        "id": _NODE_ID,
+        "node_type": "sandbox_agent",
+        "agent_id": str(agent_id),
+        "agent_commands": ["echo node-level"],
+        "env_vars": {"API_KEY": "{{ secrets.API_KEY }}"},
+    }
+    async with maker() as session, session.begin():
+        session.add(
+            Agent(
+                id=agent_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="Pipeline Bound Agent",
+                description="Pipeline bound description",
+                prompt_template="old prompt",
+                agent_commands=["echo agent-level"],
+                kind="inline_llm",
+                required_environment_capabilities=[],
+                connector_type_refs=[],
+                retry_policy={},
+                prompt_version_history=[],
+            )
+        )
+        row = await session.get(PipelineRow, pipeline)
+        assert row is not None
+        row.graph_nodes_json = [node]
+        session.add(
+            SecretRefGrandfather(
+                organisation_id=_ORG_ID,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline,
+                target=f"{_NODE_ID}:API_KEY",
+                secret_key="API_KEY",
+            )
+        )
+
+    _use_restricted()
+    denied = await client.patch(
+        f"/api/v1/agents/{agent_id}",
+        json={"agent_commands": None, "required_environment_capabilities": [], "template_id": None},
+    )
+    assert denied.status_code == 403, denied.text
+    assert "secret_use_required" in denied.text
+
+    _use_admin()
+    allowed = await client.patch(
+        f"/api/v1/agents/{agent_id}",
+        json={"agent_commands": None, "required_environment_capabilities": [], "template_id": None},
+    )
+    assert allowed.status_code == 200, allowed.text
+
+
+@pytest.mark.asyncio
+async def test_restore_endpoints_require_secret_use_even_without_secret_references(
+    client: AsyncClient,
+    pipeline: uuid.UUID,
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    from datetime import UTC, datetime
+
+    from farna.db.models.composite_template import CompositeTemplate
+    from farna.db.models.environment_profile import EnvironmentProfile
+
+    _use_admin()
+    saved = await client.put(f"/api/v1/pipelines/{pipeline}/graph", json={"nodes": [], "edges": []})
+    assert saved.status_code == 200, saved.text
+    deleted_pipeline = await client.delete(f"/api/v1/pipelines/{pipeline}")
+    assert deleted_pipeline.status_code in {200, 204}, deleted_pipeline.text
+
+    created_lib = await client.post(
+        "/api/v1/libraries",
+        json={"primitive_type": "workflow", "name": "Plain Library", "slug": "plain-library", "content_json": {"agents": []}},
+    )
+    assert created_lib.status_code == 201, created_lib.text
+    lib_id = created_lib.json()["id"]
+    deleted_lib = await client.delete(f"/api/v1/libraries/{lib_id}")
+    assert deleted_lib.status_code == 200, deleted_lib.text
+
+    template_id = uuid.uuid4()
+    profile_id = uuid.uuid4()
+    async with maker() as session, session.begin():
+        session.add(
+            CompositeTemplate(
+                id=template_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="Plain template",
+                sub_pipeline_graph_json={"nodes": [_sandbox_node(env={})], "edges": []},
+                parameter_ports_json=[],
+                version="1.0.0",
+                deleted_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
+        session.add(
+            EnvironmentProfile(
+                id=profile_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="plain-profile",
+                provider_type="e2b",
+                capabilities_json=[],
+                config_json={},
+                secret_refs_json=[],
+                persistence_policy="ephemeral",
+                status="active",
+                visibility="org",
+                deleted_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
+
+    _use_restricted()
+    for path in (
+        f"/api/v1/pipelines/{pipeline}/restore",
+        f"/api/v1/libraries/{lib_id}/restore",
+        f"/api/v1/composite-templates/{template_id}/restore",
+        f"/api/v1/environment-profiles/{profile_id}/restore",
+    ):
+        denied = await client.post(path)
+        assert denied.status_code == 403, (path, denied.text)
+        assert "restore_requires_secret_use" in denied.text
+
+    _use_admin()
+    for path in (
+        f"/api/v1/pipelines/{pipeline}/restore",
+        f"/api/v1/libraries/{lib_id}/restore",
+        f"/api/v1/composite-templates/{template_id}/restore",
+        f"/api/v1/environment-profiles/{profile_id}/restore",
+    ):
+        allowed = await client.post(path)
+        assert allowed.status_code == 200, (path, allowed.text)
+    async with maker() as session:
+        stamps = (await session.execute(select(SecretRefGrandfather))).scalars().all()
+        assert not stamps

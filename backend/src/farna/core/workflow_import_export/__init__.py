@@ -140,6 +140,7 @@ class _ImportContext:
     warnings: list[str]
     owner_team_id: uuid.UUID | None = None
     overrides: _ImportOverrides = field(default_factory=_ImportOverrides)
+    secret_use_actor: SecretUseActor | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -1447,6 +1448,7 @@ async def materialize_import(
         # still gets its own list.
         warnings=[] if warnings is None else warnings,
         owner_team_id=owner_team_id,
+        secret_use_actor=secret_use_actor,
         overrides=_ImportOverrides(
             model_backends=model_backend_overrides or {},
             schema_ids=schema_id_overrides or {},
@@ -1672,6 +1674,7 @@ async def _materialize_pipeline_and_edges(
         org_id=ctx.org_id,
         nodes=import_bound_nodes,
         pipeline_id=pipeline.id,
+        secret_use_actor=ctx.secret_use_actor,
     )
     # Attribution (FAR-2008): import is the untrusted-input writer, so a sync
     # that rewrites a newly created Agent row must leave a durable audit trail

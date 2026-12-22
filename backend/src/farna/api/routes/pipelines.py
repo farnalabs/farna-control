@@ -4120,6 +4120,7 @@ async def _replace_graph_under_lock(
         org_id=principal.organisation_id,
         nodes=node_data,
         pipeline_id=pipeline_id,
+        secret_use_actor=actor_from_principal(principal),
     )
     graph = await replace_pipeline_graph(
         session,
@@ -4686,7 +4687,13 @@ async def _apply_graph_update(
     # and it must run BEFORE the write mints the edit snapshot — the snapshot
     # materializes bound nodes from the Agent row, so syncing first pins the
     # command the operator just saved.
-    await _sync_agent_row_commands(session, org_id=org_id, nodes=node_data, pipeline_id=pipeline_id)
+    await _sync_agent_row_commands(
+        session,
+        org_id=org_id,
+        nodes=node_data,
+        pipeline_id=pipeline_id,
+        secret_use_actor=actor_from_principal(principal),
+    )
     graph = await replace_pipeline_graph(
         session,
         pipeline_id=pipeline_id,
@@ -5408,6 +5415,21 @@ async def restore_pipeline_endpoint(
             existing = await get_pipeline(session, pipeline_id, include_deleted=True, organisation_id=principal.organisation_id)
             if existing is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_PIPELINE_NOT_FOUND)
+            await enforce_graph_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline_id,
+                incoming_nodes=list(getattr(existing, "graph_nodes_json", None) or []),
+                stored_nodes=list(getattr(existing, "graph_nodes_json", None) or []),
+                pipeline_default_profile_id=getattr(existing, "environment_profile_id", None),
+                stored_pipeline_default_profile_id=getattr(existing, "environment_profile_id", None),
+                operation="pipeline.restore",
+                resource_type="pipeline",
+                always_required_reason="restore_requires_secret_use",
+                audit_context={"pipeline_id": str(pipeline_id)},
+            )
             # No in-txn session.refresh here (unlike archive/unarchive):
             # restore_pipeline loads the row via ``UPDATE ... RETURNING(Pipeline)``,
             # so the DB-computed ``updated_at`` is eager-loaded from the returned
@@ -6706,6 +6728,7 @@ def _make_rollback_post_lock_gate(
             org_id=pipeline.organisation_id,
             nodes=snapshot_nodes,
             pipeline_id=pipeline_id,
+            secret_use_actor=actor_from_principal(principal),
         )
         # FAR-2008: a rollback can rewrite a SHARED Agent row's commands
         # (one Agent may be bound by several pipelines). The structured
@@ -7165,6 +7188,7 @@ async def _save_locked_graph(
         grants_deny_privilege=_grants_deny_privilege(principal),
         grants_deny_guardrail_admin=_grants_deny_guardrail_admin(principal),
         recording=GraphWriteRecording(record_snapshot=True),
+        secret_use_actor=actor_from_principal(principal),
     )
     if graph is None:
         return None
@@ -7568,6 +7592,7 @@ async def _save_graph(
     grants_deny_privilege: bool = False,
     grants_deny_guardrail_admin: bool = False,
     recording: GraphWriteRecording | None = None,
+    secret_use_actor: Any = None,
 ) -> tuple[list[dict[str, Any]], list[Any]] | None:
     """Persist updated nodes + edges via replace_pipeline_graph.
 
@@ -7584,7 +7609,13 @@ async def _save_graph(
     # bound Agent rows BEFORE the write mints the edit snapshot, so the snapshot
     # materializes the command the operator just saved rather than the pre-sync
     # Agent-row value (a no-op when the node commands already mirror the row).
-    await _sync_agent_row_commands(session, org_id=org_id, nodes=nodes, pipeline_id=pipeline_id)
+    await _sync_agent_row_commands(
+        session,
+        org_id=org_id,
+        nodes=nodes,
+        pipeline_id=pipeline_id,
+        secret_use_actor=secret_use_actor,
+    )
     return await replace_pipeline_graph(
         session,
         pipeline_id=pipeline_id,

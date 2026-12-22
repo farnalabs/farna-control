@@ -1800,9 +1800,16 @@ async def _replace_pipeline_graph_txn(
         # The helper lives in ``core`` so every writer (REST, MCP, import,
         # rollback) shares ONE implementation; import it from its home rather
         # than through the API module's private alias.
+        from farna.api.mcp_tools._farna_agents import secret_use_actor_from_mcp
         from farna.core.agent_command_sync import sync_agent_row_commands
 
-        await sync_agent_row_commands(s, org_id=org_id, nodes=nodes, pipeline_id=pid)
+        await sync_agent_row_commands(
+            s,
+            org_id=org_id,
+            nodes=nodes,
+            pipeline_id=pid,
+            secret_use_actor=secret_use_actor_from_mcp(),
+        )
         # FAR-3144: an MCP full-graph write must reject a graph whose first run
         # would fail SANDBOX_MISSING_COMMAND because the run snapshot overlays
         # the bound Agent's ``agent_commands`` onto the node (FAR-3053 parity).

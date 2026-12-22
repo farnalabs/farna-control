@@ -50,6 +50,7 @@ SECRET_RESOLVED_EVENT = "secret_resolved"
 _SECRET_TEMPLATE_RE = re.compile(r"^\{\{\s*secrets\.([A-Za-z0-9_.:-]+)\s*\}\}$")
 _SECRET_TEMPLATE_ANY_RE = re.compile(r"\{\{\s*secrets\.([A-Za-z0-9_.:-]+)\s*\}\}")
 _SECRETREF_PREFIX = "secretref://"
+_UNSET: Any = object()
 
 
 @dataclass(frozen=True)
@@ -499,6 +500,45 @@ def _denial_reason(
     return None
 
 
+async def _load_agent_version_ancestor_stamps(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    version_id: uuid.UUID,
+) -> set[tuple[str, str]]:
+    from farna.db.models.agent_version import AgentVersion
+
+    stamps: set[tuple[str, str]] = set()
+    seen: set[uuid.UUID] = {version_id}
+    current = version_id
+    try:
+        while True:
+            row = (
+                await session.execute(
+                    select(AgentVersion.parent_version_id).where(
+                        AgentVersion.id == current,
+                        AgentVersion.organisation_id == org_id,
+                    )
+                )
+            ).first()
+            if row is None:
+                break
+            parent = row[0]
+            if parent is None or parent in seen:
+                break
+            seen.add(parent)
+            stamps |= await _load_stamps(
+                session,
+                org_id=org_id,
+                surface=SURFACE_AGENT_VERSION_SECRET_REF,
+                resource_id=parent,
+            )
+            current = parent
+    except Exception:
+        _log.exception("secret_use.ancestor_stamp_read_failed", extra={"resource_id": str(version_id)})
+    return stamps
+
+
 async def enforce_secret_use(
     session: AsyncSession,
     *,
@@ -516,13 +556,19 @@ async def enforce_secret_use(
     audit_context: Mapping[str, Any] | None = None,
 ) -> None:
     """Refuse a secret-reference write when the actor lacks ``secret.use`` and the delta is not a grandfathered echo."""
-    if not incoming:
-        return
     if actor_has_secret_use(actor):
+        return
+    if not incoming and always_required_reason is None:
         return
     stamps: set[tuple[str, str]] = set()
     if resource_id is not None and not (is_new_resource or copy_or_import or never_grandfather) and actor is not None and actor.organisation_id is not None:
         stamps = await _load_stamps(session, org_id=actor.organisation_id, surface=surface, resource_id=resource_id)
+        if surface == SURFACE_AGENT_VERSION_SECRET_REF:
+            stamps |= await _load_agent_version_ancestor_stamps(
+                session,
+                org_id=actor.organisation_id,
+                version_id=resource_id,
+            )
     if always_required_reason is not None:
         reason: str | None = always_required_reason
     else:
@@ -630,7 +676,7 @@ async def enforce_graph_secret_use(
     incoming_nodes: Sequence[Any],
     stored_nodes: Sequence[Any] | None,
     pipeline_default_profile_id: Any = None,
-    stored_pipeline_default_profile_id: Any = None,
+    stored_pipeline_default_profile_id: Any = _UNSET,
     operation: str,
     resource_type: str,
     is_new_resource: bool = False,
@@ -647,6 +693,7 @@ async def enforce_graph_secret_use(
         surface=surface,
         default_profile_id=pipeline_default_profile_id,
     )
+    stored_default_profile_id = pipeline_default_profile_id if stored_pipeline_default_profile_id is _UNSET else stored_pipeline_default_profile_id
     stored = (
         set()
         if is_new_resource or stored_nodes is None
@@ -655,7 +702,7 @@ async def enforce_graph_secret_use(
             org_id=org_id,
             nodes=stored_nodes,
             surface=surface,
-            default_profile_id=stored_pipeline_default_profile_id if stored_pipeline_default_profile_id is not None else pipeline_default_profile_id,
+            default_profile_id=stored_default_profile_id,
         )
     )
     await enforce_secret_use(
@@ -964,6 +1011,7 @@ async def enforce_library_primitive_secret_use(
     operation: str,
     is_new_resource: bool = False,
     copy_or_import: bool = False,
+    always_required_reason: str | None = None,
 ) -> set[SecretBinding]:
     """Enforce ``secret.use`` for library primitive content graphs."""
     incoming = library_primitive_secret_bindings(incoming_content)
@@ -979,6 +1027,7 @@ async def enforce_library_primitive_secret_use(
         stored=stored,
         is_new_resource=is_new_resource,
         copy_or_import=copy_or_import,
+        always_required_reason=always_required_reason,
     )
     if resource_id is not None and (incoming or stored):
         await record_secret_ref_stamps(
@@ -1022,19 +1071,67 @@ _AGENT_DELIVERY_UPDATE_FIELDS = frozenset(
         "token_budget",
         "template_id",
         "connector_type_refs",
+        "required_environment_capabilities",
         "schema_profile",
     }
 )
+_AGENT_DELIVERY_SNAPSHOT_FIELDS = (
+    "agent_commands",
+    "prompt_template",
+    "model_backend_id",
+    "parameter_schema_id",
+    "token_budget",
+    "template_id",
+    "connector_type_refs",
+    "required_environment_capabilities",
+    "schema_profile",
+)
 
 
-def _node_with_agent_updates(node: Mapping[str, Any], updates: Mapping[str, Any]) -> dict[str, Any]:
+def _agent_snapshot_value(agent: Any, field: str) -> Any:
+    if agent is None:
+        return None
+    value = getattr(agent, field, None)
+    if field in {"model_backend_id", "parameter_schema_id", "template_id"} and value is not None:
+        return str(value)
+    return value
+
+
+def _normalise_agent_update_value(field: str, value: Any) -> Any:
+    if field in {"model_backend_id", "parameter_schema_id", "template_id"} and value is not None:
+        return str(value)
+    return value
+
+
+def _node_with_agent_fields(node: Mapping[str, Any], fields: Mapping[str, Any]) -> dict[str, Any]:
     updated = dict(node)
-    for field in ("agent_commands", "prompt_template", "model_backend_id", "parameter_schema_id", "token_budget"):
-        if field in updates and updates[field] is not None:
-            updated[field] = updates[field]
-    if "schema_profile" in updates and updates["schema_profile"] is not None and "schema_profile" not in updated:
-        updated["schema_profile"] = updates["schema_profile"]
+    for field in ("agent_commands", "prompt_template", "model_backend_id", "parameter_schema_id", "token_budget", "template_id", "connector_type_refs", "required_environment_capabilities"):
+        if field in fields and fields[field] is not None:
+            updated[field] = fields[field]
+    if "schema_profile" in fields and fields["schema_profile"] is not None:
+        updated.setdefault("schema_profile", fields["schema_profile"])
     return updated
+
+
+def _agent_delivery_nodes(
+    nodes: Sequence[Any],
+    *,
+    agent_id_text: str,
+    old_fields: Mapping[str, Any],
+    new_fields: Mapping[str, Any],
+) -> tuple[list[Any], list[Any], bool]:
+    stored_nodes: list[Any] = []
+    incoming_nodes: list[Any] = []
+    matched = False
+    for node in nodes:
+        if isinstance(node, Mapping) and str(node.get("agent_id") or "") == agent_id_text:
+            stored_nodes.append(_node_with_agent_fields(node, old_fields))
+            incoming_nodes.append(_node_with_agent_fields(node, new_fields))
+            matched = True
+        else:
+            stored_nodes.append(node)
+            incoming_nodes.append(node)
+    return stored_nodes, incoming_nodes, matched
 
 
 async def enforce_agent_row_secret_use(
@@ -1046,29 +1143,46 @@ async def enforce_agent_row_secret_use(
     updates: Mapping[str, Any],
 ) -> None:
     """Gate a bound legacy Agent-row delivery-context change against graph secret refs."""
-    if not any(updates.get(field) is not None for field in _AGENT_DELIVERY_UPDATE_FIELDS):
+    if not any(field in updates for field in _AGENT_DELIVERY_UPDATE_FIELDS):
         return
+    from farna.db.models.agent import Agent
+    from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.pipeline import Pipeline
 
-    rows = (
-        await session.execute(
-            select(Pipeline.id, Pipeline.graph_nodes_json, Pipeline.environment_profile_id).where(
-                Pipeline.organisation_id == org_id,
-            )
-        )
-    ).all()
+    agent_row = (await session.execute(select(Agent).where(Agent.id == agent_id, Agent.organisation_id == org_id))).scalar_one_or_none()
+    snapshot_fields = _AGENT_DELIVERY_SNAPSHOT_FIELDS
+    old_fields = {field: _agent_snapshot_value(agent_row, field) for field in snapshot_fields}
+    new_fields = dict(old_fields)
+    for field in snapshot_fields:
+        if field in updates:
+            new_fields[field] = _normalise_agent_update_value(field, updates[field])
+    if new_fields == old_fields:
+        return
     agent_text = str(agent_id)
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+
+    try:
+        rows = (
+            await session.execute(
+                select(Pipeline.id, Pipeline.graph_nodes_json, Pipeline.environment_profile_id).where(
+                    Pipeline.organisation_id == org_id,
+                )
+            )
+        ).all()
+    except (OperationalError, ProgrammingError) as exc:
+        if "no such table" not in str(exc).lower() and "does not exist" not in str(exc).lower():
+            raise
+        _log.warning("secret_use.agent_scan_pipelines_table_missing", extra={"agent_id": agent_text})
+        rows = []
     for pipeline_id, nodes, default_profile_id in rows:
         if not isinstance(nodes, list):
             continue
-        incoming_nodes: list[Any] = []
-        matched = False
-        for node in nodes:
-            if isinstance(node, Mapping) and str(node.get("agent_id") or "") == agent_text:
-                incoming_nodes.append(_node_with_agent_updates(node, updates))
-                matched = True
-            else:
-                incoming_nodes.append(node)
+        stored_nodes, incoming_nodes, matched = _agent_delivery_nodes(
+            nodes,
+            agent_id_text=agent_text,
+            old_fields=old_fields,
+            new_fields=new_fields,
+        )
         if not matched:
             continue
         await enforce_graph_secret_use(
@@ -1078,12 +1192,54 @@ async def enforce_agent_row_secret_use(
             surface=SURFACE_PIPELINE_NODE_ENV_VAR,
             resource_id=pipeline_id,
             incoming_nodes=incoming_nodes,
-            stored_nodes=nodes,
+            stored_nodes=stored_nodes,
             pipeline_default_profile_id=default_profile_id,
             stored_pipeline_default_profile_id=default_profile_id,
             operation="agent.update",
             resource_type="agent",
             audit_context={"agent_id": agent_text, "pipeline_id": str(pipeline_id)},
+        )
+
+    try:
+        templates = (
+            await session.execute(
+                select(CompositeTemplate.id, CompositeTemplate.sub_pipeline_graph_json).where(
+                    CompositeTemplate.organisation_id == org_id,
+                )
+            )
+        ).all()
+    except (OperationalError, ProgrammingError) as exc:
+        if "no such table" not in str(exc).lower() and "does not exist" not in str(exc).lower():
+            raise
+        _log.warning("secret_use.agent_scan_templates_table_missing", extra={"agent_id": agent_text})
+        templates = []
+    for template_id, graph in templates:
+        if not isinstance(graph, Mapping):
+            continue
+        nodes = graph.get("nodes")
+        if not isinstance(nodes, list):
+            continue
+        stored_nodes, incoming_nodes, matched = _agent_delivery_nodes(
+            nodes,
+            agent_id_text=agent_text,
+            old_fields=old_fields,
+            new_fields=new_fields,
+        )
+        if not matched:
+            continue
+        await enforce_graph_secret_use(
+            session,
+            actor=actor,
+            org_id=org_id,
+            surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
+            resource_id=template_id,
+            incoming_nodes=incoming_nodes,
+            stored_nodes=stored_nodes,
+            pipeline_default_profile_id=None,
+            stored_pipeline_default_profile_id=None,
+            operation="agent.update",
+            resource_type="agent",
+            audit_context={"agent_id": agent_text, "template_id": str(template_id)},
         )
 
 

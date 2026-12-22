@@ -163,6 +163,32 @@ class TestUpdatePipeline(_AuthContext):
         assert result["error"] == "secret_use_required"
         assert predicate.await_count == 0
 
+    async def test_none_to_profile_change_denied_even_when_stamps_match(self) -> None:
+        existing = MagicMock()
+        existing.environment_profile_id = None
+        existing.graph_nodes_json = [{"id": "n", "node_type": "sandbox_agent", "env_vars": {"API_KEY": "{{ secrets.API_KEY }}"}}]
+        ms._ctx_role.set("operator")
+        ms._ctx_key_grants.set(frozenset({"pipeline.update"}))
+        try:
+            with (
+                patch.object(ms, "_pipeline_owner_team_id", new=AsyncMock(return_value=None)),
+                patch("farna.db.crud.pipeline.get_pipeline", new=AsyncMock(return_value=existing)),
+                patch(_PREDICATE, new=AsyncMock(return_value=None)),
+                patch(
+                    "farna.core.secret_use._load_stamps",
+                    new=AsyncMock(return_value={("n:API_KEY", "API_KEY")}),
+                ),
+                patch("farna.core.secret_use._load_agent_version_ancestor_stamps", new=AsyncMock(return_value=set())),
+            ):
+                result = await ms.update_pipeline(
+                    pipeline_id=str(_PIPELINE_ID),
+                    environment_profile_id=str(_PROFILE_ID),
+                )
+        finally:
+            ms._ctx_key_grants.set(None)
+        assert result["error"] == "secret_use_required"
+        assert "delivery_context_changed" in result["detail"]
+
     async def test_unexpected_error_maps_to_internal_error(self) -> None:
         with (
             patch.object(ms, "_pipeline_owner_team_id", new=AsyncMock(return_value=None)),

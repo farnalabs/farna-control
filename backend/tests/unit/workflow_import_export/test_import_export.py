@@ -1726,7 +1726,17 @@ async def test_materialize_syncs_node_agent_commands_into_bound_agent_row(
     audit = AsyncMock()
     monkeypatch.setattr(mod, "append_audit_event", audit)
 
-    await materialize_import(_FakeSession(agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
+    agent_fetch = MagicMock()
+    agent_fetch.scalar_one_or_none.return_value = created_agent
+    empty_rows = MagicMock()
+    empty_rows.all.return_value = []
+    empty_rows.scalars.return_value = []
+    await materialize_import(
+        _FakeSession(agent_row_result, agent_fetch, empty_rows, empty_rows),
+        _ORG_ID,
+        _ACCOUNT_ID,
+        bundle,
+    )
 
     assert created["agent"].await_args.kwargs["agent_commands"] == [bundle_command]
     assert created_agent.agent_commands == [node_command]

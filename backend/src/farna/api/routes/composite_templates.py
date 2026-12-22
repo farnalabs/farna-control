@@ -614,22 +614,23 @@ async def restore_composite_template_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            template = await restore_composite_template(session, template_id)
-            if template is not None:
-                restored_graph = getattr(template, "sub_pipeline_graph_json", None)
-                restored_nodes = list(restored_graph.get("nodes") or []) if isinstance(restored_graph, dict) else []
+            existing = await get_composite_template(session, template_id, include_deleted=True)
+            if existing is not None:
+                existing_graph = getattr(existing, "sub_pipeline_graph_json", None)
+                existing_nodes = list(existing_graph.get("nodes") or []) if isinstance(existing_graph, dict) else []
                 await enforce_graph_secret_use(
                     session,
                     actor=actor_from_principal(principal),
                     org_id=principal.organisation_id,
                     surface=SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR,
                     resource_id=template_id,
-                    incoming_nodes=restored_nodes,
-                    stored_nodes=restored_nodes,
+                    incoming_nodes=existing_nodes,
+                    stored_nodes=existing_nodes,
                     operation="composite_template.restore",
                     resource_type="composite_template",
                     always_required_reason="restore_requires_secret_use",
                 )
+            template = await restore_composite_template(session, template_id)
     except ProgrammingError:
         logger.exception(_CODE_RESTORE_COMPOSITE_TEMPLATE_ENDPOINT)
         raise HTTPException(

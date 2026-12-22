@@ -23,6 +23,8 @@ Create Date: 2026-12-22
 
 from __future__ import annotations
 
+from typing import Any
+
 import sqlalchemy as sa
 from alembic import op
 
@@ -69,6 +71,33 @@ WHERE coalesce(r.mode, 'include') <> 'remove'
   AND r.secret_key IS NOT NULL
   AND r.secret_key LIKE 'secretref://%'
   AND length(r.secret_key) > length('secretref://')
+ON CONFLICT (organisation_id, surface, resource_id, target, secret_key) DO NOTHING
+"""
+
+_STAMP_AGENT_VERSION_INHERITED_SECRET_REFS_SQL = """
+INSERT INTO public.secret_ref_grandfathers (organisation_id, surface, resource_id, target, secret_key)
+WITH RECURSIVE chains AS (
+    SELECT v.organisation_id, v.id AS child_id, v.id AS ancestor_id, ARRAY[v.id] AS path
+    FROM public.agent_versions AS v
+    UNION ALL
+    SELECT c.organisation_id, c.child_id, p.parent_version_id, c.path || p.parent_version_id
+    FROM chains AS c
+    JOIN public.agent_versions AS p ON p.id = c.ancestor_id AND p.organisation_id = c.organisation_id
+    WHERE p.parent_version_id IS NOT NULL
+      AND NOT (p.parent_version_id = ANY(c.path))
+), refs AS (
+    SELECT c.organisation_id, c.child_id, r.env_var,
+           substr(r.secret_key, length('secretref://') + 1) AS secret_key
+    FROM chains AS c
+    JOIN public.agent_version_secret_refs AS r
+      ON r.agent_version_id = c.ancestor_id AND r.organisation_id = c.organisation_id
+    WHERE coalesce(r.mode, 'include') <> 'remove'
+      AND r.secret_key IS NOT NULL
+      AND r.secret_key LIKE 'secretref://%'
+      AND length(r.secret_key) > length('secretref://')
+)
+SELECT organisation_id, 'agent_version_secret_ref', child_id, env_var, secret_key
+FROM refs
 ON CONFLICT (organisation_id, surface, resource_id, target, secret_key) DO NOTHING
 """
 
@@ -227,7 +256,7 @@ def _backfill_existing_operator_key_audit(bind: sa.Connection) -> None:
     rows = bind.execute(  # migration-gate: data-only
         sa.text("SELECT id, organisation_id, name, role, lookup_prefix, grants FROM public.org_api_keys WHERE revoked_at IS NULL AND ((role IN ('operator', 'admin') AND grants IS NULL) OR (grants IS NOT NULL AND position('secret.use' in grants) > 0)) ORDER BY organisation_id, created_at, id")
     ).fetchall()
-    by_org: dict[str, list[sa.Row[tuple[object, ...]]]] = {}
+    by_org: dict[str, list[Any]] = {}
     for row in rows:
         by_org.setdefault(str(row[1]), []).append(row)
     for org_id, keys in by_org.items():
@@ -362,6 +391,8 @@ def upgrade() -> None:
     op.execute(_ORG_POLICY_SQL)
     # migration-gate: data-only
     op.execute(_STAMP_AGENT_VERSION_SECRET_REFS_SQL)
+    # migration-gate: data-only
+    op.execute(_STAMP_AGENT_VERSION_INHERITED_SECRET_REFS_SQL)
     # migration-gate: additive-sql
     op.execute(_STAMP_GRAPH_NODES_SQL)
     # migration-gate: additive-sql

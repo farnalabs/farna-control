@@ -1462,3 +1462,191 @@ async def test_agent_row_enforcement_branches(factory: async_sessionmaker[AsyncS
             updates={"agent_commands": ["echo hi"], "schema_profile": "verbatim"},
         )
     assert outcome is None
+
+
+@pytest.mark.asyncio
+async def test_agent_version_child_inherits_parent_grandfather_stamp(factory: async_sessionmaker[AsyncSession]) -> None:
+    from farna.db.models.agent import Agent
+    from farna.db.models.agent_version import AgentVersion
+
+    agent_id = uuid.uuid4()
+    parent_id = uuid.uuid4()
+    child_id = uuid.uuid4()
+    async with factory() as session, session.begin():
+        session.add(
+            Agent(
+                id=agent_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="Version Agent",
+                description="Version agent description",
+                prompt_template="prompt",
+                kind="harness",
+                required_environment_capabilities=[],
+                connector_type_refs=[],
+                retry_policy={},
+                prompt_version_history=[],
+            )
+        )
+        session.add(
+            AgentVersion(
+                id=parent_id,
+                organisation_id=_ORG_ID,
+                agent_id=agent_id,
+                version_no=1,
+                status="draft",
+                kind="harness",
+            )
+        )
+        session.add(
+            AgentVersion(
+                id=child_id,
+                organisation_id=_ORG_ID,
+                agent_id=agent_id,
+                version_no=2,
+                status="draft",
+                kind="harness",
+                parent_version_id=parent_id,
+            )
+        )
+        session.add(
+            SecretRefGrandfather(
+                organisation_id=_ORG_ID,
+                surface=secret_use.SURFACE_AGENT_VERSION_SECRET_REF,
+                resource_id=parent_id,
+                target="OPENAI_API_KEY",
+                secret_key="AGENT_KEY",
+            )
+        )
+    non_holder = _actor(grants=frozenset({"agent.update"}))
+    binding = SecretBinding(
+        surface=secret_use.SURFACE_AGENT_VERSION_SECRET_REF,
+        target="OPENAI_API_KEY",
+        secret_key="AGENT_KEY",
+        node_id=None,
+        delivery_digest="d",
+    )
+    async with factory() as session, session.begin():
+        await enforce_secret_use(
+            session,
+            actor=non_holder,
+            surface=secret_use.SURFACE_AGENT_VERSION_SECRET_REF,
+            operation="agent_version.update",
+            resource_type="agent_version",
+            resource_id=child_id,
+            incoming={binding},
+            stored={binding},
+        )
+        ancestor_stamps = await secret_use._load_agent_version_ancestor_stamps(
+            session,
+            org_id=_ORG_ID,
+            version_id=child_id,
+        )
+        assert ancestor_stamps == {("OPENAI_API_KEY", "AGENT_KEY")}
+        assert not await secret_use._load_agent_version_ancestor_stamps(
+            session,
+            org_id=_ORG_ID,
+            version_id=uuid.uuid4(),
+        )
+    with pytest.raises(SecretUseDenied):
+        async with factory() as session, session.begin():
+            await enforce_secret_use(
+                session,
+                actor=non_holder,
+                surface=secret_use.SURFACE_AGENT_VERSION_SECRET_REF,
+                operation="agent_version.update",
+                resource_type="agent_version",
+                resource_id=child_id,
+                incoming={SecretBinding(surface=secret_use.SURFACE_AGENT_VERSION_SECRET_REF, target="OPENAI_API_KEY", secret_key="OTHER_KEY", node_id=None, delivery_digest="d")},
+                stored={binding},
+            )
+
+
+@pytest.mark.asyncio
+async def test_agent_row_every_delivery_field_change_requires_secret_use(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from farna.db.models.agent import Agent
+    from farna.db.models.pipeline import Pipeline as PipelineRow
+
+    agent_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    node = {
+        "id": "node-1",
+        "node_type": "sandbox_agent",
+        "agent_id": str(agent_id),
+        "env_vars": {"API_KEY": "{{ secrets.API_KEY }}"},
+    }
+    async with factory() as session, session.begin():
+        session.add(
+            Agent(
+                id=agent_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="All Fields Agent",
+                description="All fields agent description",
+                prompt_template="old prompt",
+                agent_commands=["echo old"],
+                model_backend_id=uuid.uuid4(),
+                parameter_schema_id=uuid.uuid4(),
+                token_budget=100,
+                template_id=uuid.uuid4(),
+                connector_type_refs=[{"type": "github"}],
+                required_environment_capabilities=["docker"],
+                schema_profile="verbatim",
+                kind="inline_llm",
+                retry_policy={},
+                prompt_version_history=[],
+            )
+        )
+        session.add(
+            PipelineRow(
+                id=pipeline_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="all-fields-pipeline",
+                graph_nodes_json=[node],
+                visibility="org",
+            )
+        )
+        session.add(
+            SecretRefGrandfather(
+                organisation_id=_ORG_ID,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline_id,
+                target="node-1:API_KEY",
+                secret_key="API_KEY",
+            )
+        )
+    non_holder = _actor(grants=frozenset({"agent.update"}))
+    changed_updates: list[dict[str, Any]] = [
+        {"agent_commands": ["echo new"]},
+        {"prompt_template": "new prompt"},
+        {"model_backend_id": str(uuid.uuid4())},
+        {"parameter_schema_id": str(uuid.uuid4())},
+        {"token_budget": None},
+        {"template_id": str(uuid.uuid4())},
+        {"connector_type_refs": [{"type": "slack"}]},
+        {"required_environment_capabilities": ["docker", "e2b"]},
+        {"schema_profile": "runtime-sdk"},
+    ]
+    for updates in changed_updates:
+        with pytest.raises(SecretUseDenied):
+            async with factory() as session, session.begin():
+                await secret_use.enforce_agent_row_secret_use(
+                    session,
+                    actor=non_holder,
+                    org_id=_ORG_ID,
+                    agent_id=agent_id,
+                    updates=updates,
+                )
+    # An unchanged explicit-null update remains a no-op and needs no gate.
+    async with factory() as session, session.begin():
+        outcome = await secret_use.enforce_agent_row_secret_use(
+            session,
+            actor=non_holder,
+            org_id=_ORG_ID,
+            agent_id=agent_id,
+            updates={"token_budget": 100},
+        )
+    assert outcome is None
