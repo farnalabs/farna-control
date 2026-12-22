@@ -225,6 +225,10 @@ class TestRuntimeConfigRoute:
             assert resp.status_code == 400, value
             assert "at least 1" in resp.json()["detail"]
 
+    def test_put_positive_concurrency_returns_200(self, admin_client: TestClient) -> None:
+        resp = admin_client.put("/api/v1/admin/runtime-config", json={"overrides": {"FARNA_CONTROL_MAX_LOCAL_CONCURRENCY": "5"}})
+        assert resp.status_code == 200
+
     def test_put_hot_key_runs_apply_hook(self, admin_client: TestClient) -> None:
         """FARNA_CONTROL_LOG_LEVEL override is applied to the root logger immediately."""
         import logging
