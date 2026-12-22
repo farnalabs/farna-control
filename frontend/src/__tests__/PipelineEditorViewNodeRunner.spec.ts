@@ -384,7 +384,12 @@ describe('PipelineEditorView - per-node and composite runner selector', () => {
 
     select!.vm.$emit('update:modelValue', 'prof-docker')
     await nextTick()
-    const vm = wrapper.vm as unknown as EditorVm
+    const vm = wrapper.vm as unknown as EditorVm & {
+      setSelectedNodeEnvironmentProfile: (value: string | null) => void
+    }
+    expect(vm.selectedNodeData?.environment_profile_id).toBe('prof-e2b')
+    vm.setSelectedNodeEnvironmentProfile('prof-docker')
+    await nextTick()
     expect(vm.selectedNodeData?.environment_profile_id).toBe('prof-e2b')
     wrapper.unmount()
   })
@@ -508,6 +513,83 @@ describe('PipelineEditorView - per-node and composite runner selector', () => {
     const genericError = wrapper.find('[data-testid="pipeline-editor-save-error"]')
     expect(genericError.exists()).toBe(true)
     expect(genericError.text()).toContain('sandbox-other')
+    wrapper.unmount()
+  })
+
+  it('guards composite template navigation and runner error clearing on invalid graph state', async () => {
+    state.graph.nodes = [
+      compositeNode({ composite_ref: '   ' }),
+      sandboxNode({ environment_profile_id: 'prof-docker' }),
+    ]
+    const wrapper = await mountEditor({ featureEnabled: true })
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      selectedNodeData: Record<string, unknown> | null
+      selectedCompositeRef: string
+      saveGraphError: string | null
+      runError: string | null
+      runErrorNeedsModelBackend: boolean
+      onNodeClick: (event?: { node?: { id?: string } | null }) => void
+      openCompositeTemplateEditor: () => void
+      setSelectedNodeEnvironmentProfile: (value: string | null) => void
+    }
+    const pushSpy = vi.spyOn(pipelineEditorRouter, 'push').mockResolvedValue(undefined as never)
+
+    vm.openCompositeTemplateEditor()
+    expect(pushSpy).not.toHaveBeenCalled()
+
+    vm.onNodeClick({ node: { id: 'composite-1' } })
+    await nextTick()
+    expect(vm.selectedCompositeRef).toBe('')
+    vm.openCompositeTemplateEditor()
+    expect(pushSpy).not.toHaveBeenCalled()
+
+    vm.selectedNodeData = { node_type: 'composite', composite_ref: 42 }
+    await nextTick()
+    expect(vm.selectedCompositeRef).toBe('')
+
+    vm.selectedNodeData = { node_type: 'composite', composite_ref: '  ref-x  ' }
+    await nextTick()
+    expect(vm.selectedCompositeRef).toBe('ref-x')
+    vm.openCompositeTemplateEditor()
+    expect(pushSpy).toHaveBeenCalledWith({ path: '/composites/ref-x/editor', query: {} })
+
+    vm.selectedNodeData = null
+    vm.setSelectedNodeEnvironmentProfile('prof-e2b')
+
+    const noIdNode: Record<string, unknown> = {
+      node_type: 'sandbox_agent',
+      environment_profile_id: 'prof-docker',
+    }
+    vm.selectedNodeData = noIdNode
+    vm.saveGraphError = 'stale error'
+    vm.runError = 'node_environment_profile_invalid: node missing'
+    vm.setSelectedNodeEnvironmentProfile('prof-e2b')
+    expect(noIdNode.environment_profile_id).toBe('prof-e2b')
+    expect(vm.saveGraphError).toBe('stale error')
+    expect(vm.runError).toBe('node_environment_profile_invalid: node missing')
+
+    vm.onNodeClick({ node: { id: 'sandbox-1' } })
+    await nextTick()
+    vm.saveGraphError = "save failed for node 'sandbox-1'"
+    vm.runError = "node_environment_profile_invalid: node 'sandbox-1' environment_profile_id missing"
+    vm.runErrorNeedsModelBackend = true
+    vm.setSelectedNodeEnvironmentProfile('prof-e2b')
+    expect(vm.saveGraphError).toBeNull()
+    expect(vm.runError).toBeNull()
+    expect(vm.runErrorNeedsModelBackend).toBe(false)
+
+    vm.runError = null
+    vm.runErrorNeedsModelBackend = true
+    vm.setSelectedNodeEnvironmentProfile('prof-e2b')
+    expect(vm.runError).toBeNull()
+    expect(vm.runErrorNeedsModelBackend).toBe(true)
+
+    vm.runError = "SANDBOX_MISSING_COMMAND: node 'sandbox-1' has no command"
+    vm.setSelectedNodeEnvironmentProfile('prof-docker')
+    expect(vm.runError).toBe("SANDBOX_MISSING_COMMAND: node 'sandbox-1' has no command")
+
+    pushSpy.mockRestore()
     wrapper.unmount()
   })
 })

@@ -45,6 +45,14 @@ describe('nodeRunner resolution helpers', () => {
     expect(
       resolveSandboxNodeRunner({
         environmentProfileId: null,
+        enclosingComposites: [{ environmentProfileId: 'prof-comp-no-node' }],
+        pipelineDefaultProfileId: 'prof-default',
+      }),
+    ).toEqual({ profileId: 'prof-comp-no-node', source: 'composite', scopeNodeId: null })
+
+    expect(
+      resolveSandboxNodeRunner({
+        environmentProfileId: null,
         enclosingComposites: [],
         pipelineDefaultProfileId: 'prof-default',
       }),
@@ -73,6 +81,14 @@ describe('nodeRunner resolution helpers', () => {
         pipelineDefaultProfileId: 'prof-default',
       }),
     ).toEqual({ profileId: 'prof-outer', source: 'composite', scopeNodeId: 'outer' })
+
+    expect(
+      resolveCompositeRunnerScope({
+        environmentProfileId: null,
+        enclosingComposites: [{ environmentProfileId: 'prof-outer-no-node' }],
+        pipelineDefaultProfileId: 'prof-default',
+      }),
+    ).toEqual({ profileId: 'prof-outer-no-node', source: 'composite', scopeNodeId: null })
 
     expect(
       resolveCompositeRunnerScope({ environmentProfileId: null, pipelineDefaultProfileId: 'prof-default' }),
@@ -127,6 +143,12 @@ describe('nodeRunner resolution helpers', () => {
         'leafNode',
       ),
     ).toEqual({ profileId: 'prof-a', source: 'composite', scopeNodeId: null })
+    expect(
+      parseRunnerPinEntry(
+        { leaves: { leafNode: { effective_profile_id: 'prof-a', scope_source: null } } },
+        'leafNode',
+      ),
+    ).toEqual({ profileId: 'prof-a', source: 'node', scopeNodeId: null })
   })
 
   it('classifies only runner-specific server codes and markers, not bare node ids', () => {
@@ -233,6 +255,13 @@ describe('nodeRunner resolution helpers', () => {
         'node-1',
       ),
     ).toBe(false)
+    expect(
+      isRunnerValidationIssue(
+        { node_id: null, code: 'ENV_MISSING_CAPABILITIES', message: null },
+        'node-1',
+        { effectiveSource: 'node', effectiveProfileId: 'prof-e2b' },
+      ),
+    ).toBe(false)
     expect(isRunnerValidationIssue(null, 'node-1')).toBe(false)
   })
 
@@ -322,5 +351,11 @@ describe('nodeRunner resolution helpers', () => {
         runError: "Agent 'A' requires capabilities ['docker'] not declared by EnvironmentProfile 'X'",
       }),
     ).toBe("Agent 'A' requires capabilities ['docker'] not declared by EnvironmentProfile 'X'")
+    expect(
+      selectNodeRunnerServerError({
+        nodeId: 'node-1',
+        saveError: "node_environment_profile_invalid: node '   ' environment_profile_id 'x' does not resolve",
+      }),
+    ).toBe("node_environment_profile_invalid: node '   ' environment_profile_id 'x' does not resolve")
   })
 })

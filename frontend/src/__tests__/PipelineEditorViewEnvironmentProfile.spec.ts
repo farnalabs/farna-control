@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   profileListFetches: 0,
   profileListError: false,
   pipelineLoadFails: false,
+  role: 'admin',
 }))
 
 vi.mock('../composables/useApi', async () =>
@@ -20,7 +21,9 @@ vi.mock('../composables/useApi', async () =>
 )
 
 vi.mock('../composables/useCurrentUser', async () =>
-  (await import('./helpers/pipelineEditorViewApi')).useCurrentUserMock(),
+  (await import('./helpers/pipelineEditorViewApi')).useCurrentUserMock({
+    orgRole: () => state.role,
+  }),
 )
 
 vi.mock('../lib/api/client', async () =>
@@ -60,7 +63,8 @@ function defaultPipeline(): Record<string, unknown> {
   }
 }
 
-async function mountEditor(options: { featureEnabled?: boolean } = {}) {
+async function mountEditor(options: { featureEnabled?: boolean; role?: string } = {}) {
+  state.role = options.role ?? 'admin'
   const wrapper = mountPipelineEditor({
     tier: options.featureEnabled ? 'team' : 'community',
     features: options.featureEnabled ? { environment_profiles: true } : {},
@@ -109,6 +113,7 @@ beforeEach(() => {
   state.profileListFetches = 0
   state.profileListError = false
   state.pipelineLoadFails = false
+  state.role = 'admin'
   useApiFns.get.mockImplementation((url: string) => {
     if (url.includes('/api/v1/environment-profiles')) {
       state.profileListFetches += 1
@@ -319,6 +324,19 @@ describe('PipelineEditorView - environment profile selector', () => {
     expect(error.attributes('role')).toBe('alert')
     expect(error.text()).toContain('network down')
     expect(profileSelect(wrapper).props('modelValue')).toBe('prof-docker')
+    wrapper.unmount()
+  })
+
+  it('ignores a selection emitted while the viewer lacks pipeline update permission', async () => {
+    state.profiles = PROFILES
+    const wrapper = await mountEditor({ featureEnabled: true, role: 'viewer' })
+
+    const select = profileSelect(wrapper)
+    expect(select.props('disabled')).toBe(true)
+    select.vm.$emit('update:modelValue', 'prof-docker')
+    await flushPromises()
+
+    expect(environmentProfilePatchBodies()).toHaveLength(0)
     wrapper.unmount()
   })
 })

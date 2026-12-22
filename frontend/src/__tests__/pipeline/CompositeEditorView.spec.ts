@@ -882,7 +882,10 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
     await flush()
     await flush()
 
-    const vm = wrapper.vm as unknown as { onNodeClick: (event: { node: { id: string } }) => void }
+    const vm = wrapper.vm as unknown as {
+      onNodeClick: (event: { node: { id: string } }) => void
+      updateSelectedNodeEnvironmentProfile: (value: string | null) => Promise<void>
+    }
     vm.onNodeClick({ node: { id: 'leaf-1' } })
     await nextTick()
     await flush()
@@ -893,6 +896,9 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
     expect(select).toBeDefined()
     expect(select!.props('disabled')).toBe(true)
     select!.vm.$emit('update:modelValue', 'prof-e2b')
+    await flush()
+    expect(putMock).not.toHaveBeenCalled()
+    await vm.updateSelectedNodeEnvironmentProfile('prof-e2b')
     await flush()
     expect(putMock).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -1009,6 +1015,252 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
     expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
       'Staging Docker — Bundled Runner (Docker)',
     )
+    wrapper.unmount()
+  })
+
+  it('falls back on non-string node metadata and clears selection through pane clicks and missing node ids', async () => {
+    routeState.query = { composite_profile_id: 'prof-docker' }
+    const wrapper = mountView()
+    await flush()
+    await flush()
+    const vm = wrapper.vm as unknown as {
+      rawNodes: Array<Record<string, unknown>>
+      selectedNodeData: Record<string, unknown> | null
+      selectedNodeId: string
+      selectedNodeType: string
+      enclosingCompositeScopes: Array<Record<string, unknown>>
+      onNodeClick: (event?: { node?: { id?: string } | null }) => void
+      onPaneClick: () => void
+    }
+
+    expect(vm.selectedNodeId).toBe('')
+    expect(vm.selectedNodeType).toBe('')
+    expect(vm.enclosingCompositeScopes).toEqual([{ nodeId: null, environmentProfileId: 'prof-docker' }])
+
+    vm.selectedNodeData = { id: 123, node_type: 456 }
+    await nextTick()
+    expect(vm.selectedNodeId).toBe('')
+    expect(vm.selectedNodeType).toBe('')
+
+    vm.onNodeClick()
+    await nextTick()
+    expect(vm.selectedNodeData).toBeNull()
+
+    vm.onNodeClick({ node: { id: 'not-a-node' } })
+    await nextTick()
+    expect(vm.selectedNodeData).toBeNull()
+
+    vm.selectedNodeData = { id: 'n1' }
+    vm.onPaneClick()
+    await nextTick()
+    expect(vm.selectedNodeData).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('shows inline runner errors for a composite sub-node and treats it as an inherited scope', async () => {
+    routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
+    const wrapper = mountView()
+    await flush()
+    await flush()
+    const vm = wrapper.vm as unknown as {
+      runnerErrorShownInline: boolean
+      onNodeClick: (event: { node: { id: string } }) => void
+      updateSelectedNodeEnvironmentProfile: (value: string | null) => Promise<void>
+    }
+    vm.onNodeClick({ node: { id: 'comp-1' } })
+    await nextTick()
+    await flush()
+    expect(vm.runnerErrorShownInline).toBe(false)
+
+    putMock.mockResolvedValueOnce({
+      data: undefined,
+      error: {
+        detail:
+          "node_environment_profile_invalid: node 'comp-1' environment_profile_id 'prof-e2b' does not resolve to an environment profile in this organisation",
+      },
+    })
+    await vm.updateSelectedNodeEnvironmentProfile('prof-e2b')
+    await flush()
+
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').text()).toContain("node 'comp-1'")
+    expect(wrapper.find('[data-testid="composite-editor-runner-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps runner save errors out of the inline alert for unsupported node types and disabled features', async () => {
+    const wrapper = mountView()
+    await flush()
+    await flush()
+    const vm = wrapper.vm as unknown as {
+      rawNodes: Array<Record<string, unknown>>
+      onNodeClick: (event: { node: { id: string } }) => void
+      updateSelectedNodeEnvironmentProfile: (value: string | null) => Promise<void>
+    }
+    const leaf = vm.rawNodes.find((node) => node.id === 'leaf-1')!
+    leaf.node_type = 'agent'
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+
+    putMock.mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: "node_environment_profile_invalid: node 'leaf-1' environment_profile_id 'prof-e2b' does not resolve" },
+    })
+    await vm.updateSelectedNodeEnvironmentProfile('prof-e2b')
+    await flush()
+    expect(wrapper.find('[data-testid="composite-editor-runner-error"]').exists()).toBe(true)
+    wrapper.unmount()
+
+    usePlanStore().features = {}
+    const secondWrapper = mountView()
+    await flush()
+    await flush()
+    const secondVm = secondWrapper.vm as unknown as {
+      onNodeClick: (event: { node: { id: string } }) => void
+      updateSelectedNodeEnvironmentProfile: (value: string | null) => Promise<void>
+    }
+    secondVm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+    putMock.mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: "node_environment_profile_invalid: node 'leaf-1' environment_profile_id 'prof-e2b' does not resolve" },
+    })
+    await secondVm.updateSelectedNodeEnvironmentProfile('prof-e2b')
+    await flush()
+    expect(secondWrapper.find('[data-testid="composite-editor-runner-error"]').exists()).toBe(true)
+    secondWrapper.unmount()
+  })
+
+  it('resolves a missing effective profile name and tolerates an unresolvable stored profile name', async () => {
+    routeState.query = {}
+    const wrapper = mountView()
+    await flush()
+    await flush()
+    const vm = wrapper.vm as unknown as {
+      rawNodes: Array<Record<string, unknown>>
+      onNodeClick: (event: { node: { id: string } }) => void
+      updateSelectedNodeEnvironmentProfile: (value: string | null) => Promise<void>
+    }
+    const leaf = vm.rawNodes.find((node) => node.id === 'leaf-1')!
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+
+    putMock.mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: "node_environment_profile_invalid: node 'leaf-1' environment_profile_id 'prof-e2b' does not resolve" },
+    })
+    await vm.updateSelectedNodeEnvironmentProfile('prof-e2b')
+    await flush()
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').exists()).toBe(true)
+
+    leaf.environment_profile_id = 'prof-missing'
+    putMock.mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: "node_environment_profile_invalid: node 'leaf-1' environment_profile_id 'prof-missing' does not resolve" },
+    })
+    await vm.updateSelectedNodeEnvironmentProfile('prof-missing')
+    await flush()
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('restores an existing binding after PUT errors or rejections and labels unknown or untiered profiles', async () => {
+    routeState.query = { composite_profile_id: 'prof-docker' }
+    const wrapper = mountView()
+    await flush()
+    await flush()
+    const vm = wrapper.vm as unknown as {
+      rawNodes: Array<Record<string, unknown>>
+      onNodeClick: (event: { node: { id: string } }) => void
+      updateSelectedNodeEnvironmentProfile: (value: string | null) => Promise<void>
+    }
+    const leaf = vm.rawNodes.find((node) => node.id === 'leaf-1')!
+    leaf.environment_profile_id = 'prof-docker'
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+
+    putMock.mockResolvedValueOnce({
+      data: undefined,
+      error: {
+        detail:
+          "node_environment_profile_invalid: node 'leaf-1' environment_profile_id 'prof-e2b' does not resolve to an environment profile in this organisation",
+      },
+    })
+    await vm.updateSelectedNodeEnvironmentProfile('prof-e2b')
+    await flush()
+    expect(leaf.environment_profile_id).toBe('prof-docker')
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      'Staging Docker — Bundled Runner (Docker)',
+    )
+
+    putMock.mockRejectedValueOnce(new Error('network down'))
+    await vm.updateSelectedNodeEnvironmentProfile('prof-e2b')
+    await flush()
+    expect(leaf.environment_profile_id).toBe('prof-docker')
+    expect(wrapper.find('[data-testid="composite-editor-runner-error"]').text()).toContain('network down')
+
+    await vm.updateSelectedNodeEnvironmentProfile('prof-unknown')
+    await flush()
+    expect(wrapper.find('[data-testid="composite-editor-runner-status"]').text()).toContain('prof-unknown')
+    wrapper.unmount()
+  })
+
+  it('labels a profile whose provider has no runner tier', async () => {
+    useApiFns.get.mockImplementation((url: string) =>
+      Promise.resolve(
+        url.includes('/environment-profiles')
+          ? { items: [...RUNNER_PROFILES, { id: 'prof-bare', name: 'Bare Profile', provider_type: 'mystery' }] }
+          : { items: [] },
+      ),
+    )
+    const wrapper = mountView()
+    await flush()
+    await flush()
+    const vm = wrapper.vm as unknown as {
+      onNodeClick: (event: { node: { id: string } }) => void
+      updateSelectedNodeEnvironmentProfile: (value: string | null) => Promise<void>
+    }
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+
+    await vm.updateSelectedNodeEnvironmentProfile('prof-bare')
+    await flush()
+    expect(wrapper.find('[data-testid="composite-editor-runner-status"]').text()).toContain('Bare Profile')
+    wrapper.unmount()
+  })
+
+  it('guards updates without a selected node and handles empty or missing saved editor payloads', async () => {
+    const wrapper = mountView()
+    await flush()
+    await flush()
+    const vm = wrapper.vm as unknown as {
+      rawNodes: Array<Record<string, unknown>>
+      selectedNodeData: Record<string, unknown> | null
+      onNodeClick: (event: { node: { id: string } }) => void
+      updateSelectedNodeEnvironmentProfile: (value: string | null) => Promise<void>
+    }
+
+    await vm.updateSelectedNodeEnvironmentProfile('prof-e2b')
+    expect(putMock).not.toHaveBeenCalled()
+
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+    putMock.mockResolvedValueOnce({ data: undefined, error: undefined })
+    await vm.updateSelectedNodeEnvironmentProfile('prof-e2b')
+    await flush()
+    expect(putMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="composite-editor-runner-status"]').text()).toContain('Cloud Sandbox')
+
+    putMock.mockResolvedValueOnce({ data: { nodes: [], edges: [] }, error: undefined })
+    await vm.updateSelectedNodeEnvironmentProfile('prof-e2b')
+    await flush()
+    expect(vm.rawNodes).toEqual([])
+    expect(vm.selectedNodeData).toBeNull()
     wrapper.unmount()
   })
 })
