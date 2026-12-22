@@ -349,6 +349,23 @@ async def test_reset_error_fails_closed(
     assert response.status_code == 503
 
 
+async def test_locked_attempt_charges_the_per_ip_limiter(
+    maker: async_sessionmaker[AsyncSession],
+    app: Callable[[Settings], FastAPI],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed_account(maker, email=_EMAIL)
+    limiter = AsyncMock()
+    monkeypatch.setattr("farna.api.routes.auth.get_auth_rate_limiter", lambda _settings: limiter)
+    application = app(_settings())
+    async with _client(application) as client:
+        await _login(client, _EMAIL, "wrong")
+        await _login(client, _EMAIL, "wrong")
+        locked = await _login(client, _EMAIL, _PASSWORD)
+    assert locked.status_code == 429
+    assert limiter.record_failure.await_count == 3
+
+
 async def test_wrong_org_403_does_not_accumulate_attempts(
     maker: async_sessionmaker[AsyncSession],
     app: Callable[[Settings], FastAPI],

@@ -6,9 +6,10 @@ per-account lockout persisted in PostgreSQL (this module). The per-account
 state survives a process or Redis restart and works without Redis.
 
 Rows are keyed by a SHA-256 hash of the trimmed, lower-cased email address.
-The address itself is never stored, and an unknown address is tracked
-identically to a real account, so the lockout response is not an
-account-enumeration oracle.
+The hash is not a secrecy boundary (email addresses are low-entropy and
+already held in the accounts table); it keeps the lockout table free of raw
+addresses. An unknown address is tracked identically to a real account, so the
+lockout response is not an account-enumeration oracle.
 
 Live break-glass accounts are exempt: their addresses are random and their
 one-time credential is high-entropy and TTL-bounded, so locking them would

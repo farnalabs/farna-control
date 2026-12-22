@@ -428,6 +428,7 @@ async def _run_login_transaction(
     *,
     limiter: AuthRateLimiter | None,
     ip: str,
+    settings: Settings,
     org_slug: str | None = None,
 ) -> _LoginContext:
     """Authenticate, record login, resolve org context, and mint a family.
@@ -456,7 +457,8 @@ async def _run_login_transaction(
 
         if limiter is not None:
             await limiter.record_success(ip)
-        await reset_account_failures(session, email)
+        if settings.auth_account_lockout_enabled:
+            await reset_account_failures(session, email)
         await update_last_login(session, account.id)
 
         # FAR-533 (gh-1794): per-org deactivation tombstones the membership
@@ -728,6 +730,8 @@ async def login(
     try:
         lockout = await _begin_account_login_attempt(session, req.email, now=now, settings=settings)
         if lockout is not None and lockout.locked:
+            if limiter is not None:
+                await limiter.record_failure(ip)
             _log.warning(
                 "auth.login_account_locked",
                 extra={"email_hash": lockout.email_hash, "retry_after": lockout.retry_after_seconds},
@@ -743,6 +747,7 @@ async def login(
             req.password,
             limiter=limiter,
             ip=ip,
+            settings=settings,
             org_slug=req.org_slug if settings.multi_org_enabled else None,
         )
     except IntegrityError:
@@ -769,7 +774,7 @@ async def login(
     except asyncio.CancelledError:
         raise
     except HTTPException as exc:
-        if exc.status_code == status.HTTP_403_FORBIDDEN:
+        if exc.status_code == status.HTTP_403_FORBIDDEN and settings.auth_account_lockout_enabled:
             await _reset_account_failures_fail_open(session, req.email)
         raise
     except Exception:
