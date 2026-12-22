@@ -302,18 +302,26 @@ curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?versi
 - [x] The Windows payload is staged from pinned Windows inputs (CPython, the
       PostgreSQL Windows build, and a pinned Valkey release) and is
       byte-identical when staged twice without nesting, with the runtime marker
-      the installer requires. The launcher runs with a scrubbed environment
-      (forwarding only its explicit operator-safe `FARNA_CONTROL_*` allowlist
-      from the launching process) and its command-line size accounting includes
-      the fixed invocation
+      the installer requires. The launcher runs with a scrubbed environment and
+      its command-line size accounting includes the fixed invocation
       (`scripts/bundle-versions-windows.env`, `scripts/windows/build-launcher.ps1`,
       `scripts/windows/modulo-launcher.c`, `.github/workflows/windows-artifacts.yml`;
       `test_windows_artifact_provenance.py::test_pins_are_strict_and_consistent`,
       `::test_staged_bundle_writes_the_runtime_marker_the_installer_requires`,
       `::test_staging_twice_is_byte_identical_and_never_nests`,
-      `::test_launcher_clean_environment_contract`,
-      `test_env_contract.py::test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env`).
+      `::test_launcher_clean_environment_contract`).
       <!-- behaviour: native-single-install-12 | tests: backend/tests/unit/scripts/test_windows_artifact_provenance.py::test_pins_are_strict_and_consistent -->
+- [x] The Windows launcher builds the packaged runtime's child environment
+      from a fixed allowlist rather than inheriting the launching process's
+      environment: it forwards only an explicit operator-safe
+      `FARNA_CONTROL_*` passthrough allowlist (logging, readiness health
+      timeouts and hygiene thresholds, token/session and stream timeouts, auth
+      throttling and observability) and drops every other inherited variable,
+      including secrets and `FARNA_CONTROL_FIRST_RUN_SETUP`
+      (`scripts/windows/modulo-launcher.c`;
+      `test_env_contract.py::test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env`,
+      `test_native_shim_env_contract.py::test_shim_extractors_find_the_shipped_names`).
+      <!-- behaviour: native-single-install-29 | tests: backend/tests/unit/launcher/test_env_contract.py::test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env, backend/tests/unit/launcher/test_native_shim_env_contract.py::test_shim_extractors_find_the_shipped_names -->
 - [x] The Windows Inno Setup installer copies the bundle launcher, creates
       Start Menu and optional desktop shortcuts, and deliberately registers no
       Windows service (`sc.exe` is never invoked and there is no uninstall run
