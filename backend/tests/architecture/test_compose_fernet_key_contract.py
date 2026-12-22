@@ -67,6 +67,9 @@ _HISTORICAL_LITERALS = (
 
 #: ``${VAR:?message}`` - the only interpolation form allowed for the key.
 _REQUIRED_REF = re.compile(r"^\$\{FERNET_KEY:\?(?P<message>.+)\}$")
+#: ``${VAR:-default}`` - compose falls back to the default when VAR is unset,
+#: which is what Settings receives from the resolved environment.
+_DEFAULT_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}")
 
 
 def _load(path: Path) -> dict:
@@ -170,8 +173,16 @@ def test_a_generated_key_boots_settings_and_is_a_real_fernet_key(path: Path, mon
 
 
 def _service_environment(path: Path, service: str) -> dict[str, str]:
+    """The service environment as compose resolves it, with ``:-`` defaults applied.
+
+    Integer settings (for example ``SAQ_WORKER_DB_POOL_SIZE`` and
+    ``SAQ_RUNS_WORKER_COUNT``) arrive as interpolated strings in the compose
+    file; leaving ``${VAR:-N}`` unresolved hands Settings a string it cannot
+    parse as an int, while compose itself substitutes the default before the
+    container starts.
+    """
     environment = (_load(path)["services"][service].get("environment")) or {}
-    return {str(name): str(raw) for name, raw in environment.items()}
+    return {str(name): _DEFAULT_REF.sub(lambda match: match.group(2), str(raw)) for name, raw in environment.items()}
 
 
 def _decodes_to_32_bytes(value: str) -> bool:

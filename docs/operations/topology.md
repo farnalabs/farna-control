@@ -19,7 +19,11 @@ workload only when that workload's `replicaCount >= 2`; at two replicas
 `minAvailable: 1` permits one voluntary disruption (a node drain) while keeping
 one replica serving. The Compose and native deployments still run one
 `saq-system` process inside supervisord; the two-replica shape is the Helm
-topology.
+topology. The Compose and native defaults do run two `saq-runs` workers
+(FAR-3543: the `saq-runner` service scaled to two replicas, or the all-in-one
+image's `saq-runs` + `saq-runs-2` supervisord programs), while Helm's
+`saq-runner` replicaCount stays 1 because more than one runner on separate
+machines is not live-proven.
 
 ## Decision: two system workers are safe (FAR-3338)
 

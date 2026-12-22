@@ -61,22 +61,25 @@ services:
 
   farna-control:
     # The all-in-one image: ONE container running supervisord with the API
-    # (uvicorn), nginx, and BOTH SAQ queue workers - the `runs` worker and the
-    # `system` worker that fires cron/polling triggers (FAR-1509; see
-    # deploy/supervisor/supervisord.conf). That is why there are no separate
-    # worker services here: keeping the workers inside this container is what
-    # guarantees they receive exactly the environment below, and it is what
-    # makes this artifact "all-in-one" rather than an API-only image.
+    # (uvicorn), nginx, and THREE SAQ worker processes - two `runs` workers
+    # (FAR-3543) and the `system` worker that fires cron/polling triggers
+    # (FAR-1509; see deploy/supervisor/supervisord.conf). That is why there are
+    # no separate worker services here: keeping the workers inside this
+    # container is what guarantees they receive exactly the environment below,
+    # and it is what makes this artifact "all-in-one" rather than an API-only
+    # image.
     image: ghcr.io/farnalabs/farna-control:${TAG:?TAG is required - set the Farna Control version you intend to run}
-    # FAR-3135: this ONE container runs supervisord over the API, nginx and BOTH
-    # SAQ workers (deploy/supervisor/supervisord.conf). The workers' own bounded
-    # shutdown is a 30s job-drain grace + a 60s cancellation hard deadline (a
-    # 90s ceiling) then the FAR-1627 handback; supervisord stops the programs
-    # SEQUENTIALLY, each bounded by its `stopwaitsecs` (2 x 120s for the two
-    # workers + 35s API + 10s nginx = 285s worst case), so the container window
-    # must exceed that whole sum or Docker SIGKILLs mid-drain. It is a ceiling,
-    # not a wait: a normal stop exits as soon as the drain completes.
-    stop_grace_period: 300s
+    # FAR-3135: this ONE container runs supervisord over the API, nginx and
+    # THREE SAQ worker processes (two `runs` workers + the system worker;
+    # deploy/supervisor/supervisord.conf). The workers' own bounded shutdown is
+    # a 30s job-drain grace + a 60s cancellation hard deadline (a 90s ceiling)
+    # then the FAR-1627 handback; supervisord stops the programs SEQUENTIALLY,
+    # each bounded by its `stopwaitsecs` (3 x 120s for the three workers + 35s
+    # API + 10s nginx = 405s worst case), so the container window must exceed
+    # that whole sum or Docker SIGKILLs mid-drain. 420s gives 15s headroom. It
+    # is a ceiling, not a wait: a normal stop exits as soon as the drain
+    # completes.
+    stop_grace_period: 420s
     # FAR-2997: create/reconcile the runtime DB roles BEFORE the image starts
     # supervisord. The all-in-one entrypoint does not do this (unlike
     # backend/entrypoint.sh and deploy/fly/entrypoint.sh); on a fresh install the
@@ -191,25 +194,33 @@ services:
       FARNA_CONTROL_SYSTEM_DATABASE_URL: postgresql+asyncpg://farna_control_system:${FARNA_CONTROL_DB_PASSWORD:?FARNA_CONTROL_DB_PASSWORD is required - set it in deploy/compose/.env, see .env.prod.example}@postgres:5432/farna_control
       # Settings.saq_worker_db_pool_size - the bundled postgres:16-alpine
       # defaults to max_connections=100, while Settings' own default (65, sized
-      # for Fly's 300-connection Postgres) would let the runs worker and the
-      # system worker alone permit 130. 20 is exactly the worker floor at the
-      # default SAQ_WORKER_CONCURRENCY=5 (concurrency*3+5), so nothing is
-      # starved; the floor still raises it automatically if concurrency is
-      # raised. On a tier with a larger max_connections, override it here.
+      # for Fly's 300-connection Postgres) would let just two workers permit
+      # 130. 20 is exactly the worker floor at the default
+      # SAQ_WORKER_CONCURRENCY=5 (concurrency*3+5), so nothing is starved; the
+      # floor still raises it automatically if concurrency is raised. On a tier
+      # with a larger max_connections, override it here.
       #
       # Pool topology to hold in mind when re-deriving max_connections
-      # (FAR-1644): there are THREE DB pools in this deployment, not two.
-      # (1) the runs worker's SAQ pool - this setting; (2) the system worker's
-      # SAQ pool - the same setting, so 20 each at the default; (3) the system
-      # worker's THIRD pool, cron_helpers._get_system_engine (pool_size 20 +
-      # max_overflow 10, up to 30 connections) which the farna_control_system role
-      # URL above feeds to dispatcher_reconcile and its sibling system crons.
-      # Pool (3) is a CEILING, not a reservation: its real concurrent demand is
-      # ~1, because the reconcile org loop is sequential - one org pass at a
-      # time inside a single tick - so it holds one connection per in-flight
-      # pass, not thirty. Size max_connections against the two SAQ reservations
-      # plus headroom for pool (3)'s ceiling; do not sum all three ceilings,
-      # and do not assume pool (3) is free either.
+      # (FAR-1644, extended for two runs workers by FAR-3543): there are FOUR
+      # DB pools in this deployment now.
+      # (1) the two runs workers' SAQ pools - this setting, 20 each = 40;
+      # (2) the system worker's SAQ pool - the same setting, 20 each at the
+      #     default; the three SAQ reservations total 60;
+      # (3) the API/backend's pool - 20 pool_size + 10 max_overflow = a
+      #     30-connection maximum;
+      # (4) the system worker's cron engine, cron_helpers._get_system_engine
+      #     (pool_size 20 + max_overflow 10, up to 30 connections) which the
+      #     farna_control_system role URL above feeds to dispatcher_reconcile and
+      #     its sibling system crons.
+      # 60 + 30 = 90 <= 100, leaving 10 connections; pool (4) is a CEILING, not
+      # a reservation: its real concurrent demand is ~1, because the reconcile
+      # org loop is sequential - one org pass at a time inside a single tick -
+      # so it fits in the remaining headroom comfortably. Size max_connections
+      # against the three SAQ reservations plus the API pool maximum plus
+      # headroom for pool (4)'s ceiling; do not sum all four ceilings, and do
+      # not assume pool (4) is free either. Do not add SAQ_RUNS_WORKER_COUNT to
+      # this container environment: it would also apply to the API process;
+      # the supervisord runs programs set the count/index per program instead.
       SAQ_WORKER_DB_POOL_SIZE: ${SAQ_WORKER_DB_POOL_SIZE:-20}
       # SMTP for the app's own HITL alert email - Settings.smtp_host /
       # smtp_port / smtp_username / smtp_password / email_from /
@@ -253,9 +264,10 @@ services:
     volumes:
       # READ-ONLY, and read-only on purpose: the monitor only statvfs()es the
       # mount to learn total/free bytes - it never reads a database file. The
-      # all-in-one container runs the API *and* both SAQ workers (see above), so
-      # this single mount covers every run-creation path (the API/MCP, webhook
-      # triggers, and the system worker's cron/polling triggers), which is where
+      # all-in-one container runs the API *and* all three SAQ workers (two runs
+      # workers + the system worker; see above), so this single mount covers
+      # every run-creation path (the API/MCP, webhook triggers, and the system
+      # worker's cron/polling triggers), which is where
       # crud.run.create_run enforces the gate.
       # If the container user cannot traverse the mount the probe fails open
       # (capacity "none", stop inert) rather than erroring - detection never
