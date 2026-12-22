@@ -989,6 +989,53 @@ def configured_runner_providers(env: Mapping[str, str] | None = None) -> tuple[s
     return tuple(providers)
 
 
+def _register_e2b_provider(hub: RuntimeProviderHub, configured: tuple[str, ...]) -> None:
+    """Register E2B when enabled and the shared gate proved its module imports."""
+    if not _e2b_registration_enabled():
+        return
+    if "e2b" not in configured:
+        _log.warning("E2B dependency not installed; skipping E2B provider")
+        return
+    from farna.core.runtime_provider.e2b import E2BRuntimeProvider
+
+    hub.register("e2b", E2BRuntimeProvider())
+
+
+def _register_docker_provider(hub: RuntimeProviderHub, configured: tuple[str, ...]) -> None:
+    """Register Docker when configured, logging the TLS remediation or import gap."""
+    if not docker_provider_would_register():
+        unusable_reason = docker_endpoint_unusable_reason()
+        if unusable_reason is not None:
+            _log.warning("Docker provider not registered (TLS required): %s", unusable_reason)
+        return
+    if "runner_docker" not in configured:
+        _log.warning("Docker dependency not installed; skipping Docker provider")
+        return
+    from farna.core.runtime_provider.docker import DockerRuntimeProvider
+
+    try:
+        hub.register("runner_docker", DockerRuntimeProvider())
+    except ValueError as exc:
+        # FAR-1038: TLS validation failure during provider registration
+        # is a configuration error — surface it as a warning (the provider
+        # stays unregistered; a dispatch attempt later raises
+        # ProviderNotConfiguredError with remediation).
+        _log.warning("Docker provider not registered (TLS required): %s", scrub_url_credentials(str(exc)))
+
+
+def _register_kubernetes_provider(hub: RuntimeProviderHub, configured: tuple[str, ...]) -> None:
+    """Register Kubernetes when enabled, or warn why it stayed unregistered."""
+    if _kubernetes_registration_enabled():
+        if "kubernetes" not in configured:
+            _log.warning("Kubernetes provider module (farna.core.runtime_provider.k8s) could not be imported; skipping Kubernetes provider")
+            return
+        from farna.core.runtime_provider.k8s import KubernetesRuntimeProvider
+
+        hub.register("kubernetes", KubernetesRuntimeProvider())
+    elif _env_flag_enabled(_KUBERNETES_ENV_VAR):
+        _log.warning("Kubernetes dependency (kubernetes-asyncio) not installed; skipping Kubernetes provider")
+
+
 def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
     """Build a fresh RuntimeProviderHub from the process environment.
 
@@ -1044,46 +1091,9 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
     # One shared gate decides every registration below: the same
     # ``configured_runner_providers()`` answer boot seeding and readiness read.
     configured = configured_runner_providers()
-
-    if _e2b_registration_enabled():
-        if "e2b" in configured:
-            # The shared gate already proved the module imports.
-            from farna.core.runtime_provider.e2b import E2BRuntimeProvider
-
-            hub.register("e2b", E2BRuntimeProvider())
-        else:
-            _log.warning("E2B dependency not installed; skipping E2B provider")
-
-    if docker_provider_would_register():
-        if "runner_docker" in configured:
-            # The shared gate already proved the module imports.
-            from farna.core.runtime_provider.docker import DockerRuntimeProvider
-
-            try:
-                hub.register("runner_docker", DockerRuntimeProvider())
-            except ValueError as exc:
-                # FAR-1038: TLS validation failure during provider registration
-                # is a configuration error — surface it as a warning (the provider
-                # stays unregistered; a dispatch attempt later raises
-                # ProviderNotConfiguredError with remediation).
-                _log.warning("Docker provider not registered (TLS required): %s", scrub_url_credentials(str(exc)))
-        else:
-            _log.warning("Docker dependency not installed; skipping Docker provider")
-    else:
-        unusable_reason = docker_endpoint_unusable_reason()
-        if unusable_reason is not None:
-            _log.warning("Docker provider not registered (TLS required): %s", unusable_reason)
-
-    if _kubernetes_registration_enabled():
-        if "kubernetes" in configured:
-            # The shared gate already proved the module imports.
-            from farna.core.runtime_provider.k8s import KubernetesRuntimeProvider
-
-            hub.register("kubernetes", KubernetesRuntimeProvider())
-        else:
-            _log.warning("Kubernetes provider module (farna.core.runtime_provider.k8s) could not be imported; skipping Kubernetes provider")
-    elif _env_flag_enabled(_KUBERNETES_ENV_VAR):
-        _log.warning("Kubernetes dependency (kubernetes-asyncio) not installed; skipping Kubernetes provider")
+    _register_e2b_provider(hub, configured)
+    _register_docker_provider(hub, configured)
+    _register_kubernetes_provider(hub, configured)
 
     return hub
 
