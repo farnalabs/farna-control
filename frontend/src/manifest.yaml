@@ -53,7 +53,7 @@ routes:
         name: dashboard
         breadcrumb: Dashboard
         parent:
-        product_map: [feat-dashboard, feat-onboarding]
+        product_map: [feat-dashboard, feat-onboarding, feat-core-run-binding-snapshot]
         sidebar_group:
         sidebar_order: 0
         sidebar_pinned: true
@@ -310,7 +310,7 @@ routes:
         name: run-detail
         breadcrumb: Run Detail
         parent: /runs
-        product_map: [feat-runs, feat-support]
+        product_map: [feat-runs, feat-support, feat-core-run-binding-snapshot]
         sidebar_group: pipelines
         sidebar_order: 8
         type: detail_page
@@ -1527,6 +1527,9 @@ elements:
       - testid: first-run-wizard-receipt
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-receipt-binding-snapshot
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-receipt-pipeline-id
         type: element
         dynamic_testid: false
@@ -1549,6 +1552,39 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-field-provenance-value
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-slot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-adapter
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-capabilities
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-deltas
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-classes
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-requested
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-served
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-origins
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config-disclosure
         type: element
         dynamic_testid: false
       - testid: first-run-wizard-result-screen
@@ -6559,6 +6595,42 @@ elements:
       - testid: run-field-provenance-value
         type: element
         dynamic_testid: false
+      - testid: run-detail-binding-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-slot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-adapter
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-capabilities
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-deltas
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-classes
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-requested
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-served
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-origins
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config-disclosure
+        type: element
+        dynamic_testid: false
       - testid: run-detail-override-guardrail
         type: button
         dynamic_testid: false
@@ -8791,6 +8863,11 @@ features:
             - "[x] System administrators manage the capability tier on the admin Features page (/admin/features, AdminFeaturesView.vue) through GET and PUT /api/v1/admin/feature-flags/assistant-capability (system.config.manage): GET returns the stored tier, effective tier, hard_disabled flag, capabilities and the full server-driven tier catalogue; PUT validates the tier (422 for unknown), refuses a non-disabled tier with 409 while the Alpha hard-disable applies, persists the policy via SystemConfig update_config, invalidates every feature-flag cache and emits the assistant_capability_tier_updated audit event; the page shows the four plain-English tiers, disables the control while hard-disabled with an explanation, and reports loading, error and saved states"
             - "[x] Capability tiers gate behaviour server-side: the assistant router and every feature-gated /me/assistant route require the chat capability (denials keep the 402 feature_required problem shape with instance assistant; higher capability denials answer 403 naming the capability and tier); below ui_read the model system prompt ignores page_context and navigation tools are excluded from the tools parameter and refused if emitted; below edit MCP tool definitions are omitted and emitted MCP tool calls are refused with a denied tool_call event; GET /api/v1/me/assistant/capabilities is authenticated-only (not feature-gated) and returns tier, enabled, capabilities, ui_read and edits, consumed by the useAssistantCapabilities() composable (canReadUi/canEdit)"
             - "[x] System-wide model backend configuration: the admin assistant config carries an optional model_backend_id (validated as a UUID belonging to the caller's organisation on PUT, empty string clears it), the admin assistant view offers a System model backend select populated from the model-backends list, and session provider/model resolution prefers the configured backend before falling back to the first configured backend"
+    feat-core-run-binding-snapshot:
+        description: Immutable per-run binding snapshot rendered on the run record, first-run receipt and signed evidence record
+        status: covered
+        behaviours:
+            - "[x] Each run records an immutable per-slot binding snapshot at mint (adapter identity, capabilities and deltas, model identity with per-field provenance, frozen binding configuration) and historical reads — the run record API and page, the first-run receipt and the signed evidence-pack run record — render those frozen snapshot values from the immutable rows only, never a live adapter, binding or configuration row (backend/src/farna/binding_snapshot/, backend/src/farna/api/routes/runs.py, backend/src/farna/core/evidence_pack/run_record.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
     feat-runs:
         description: Run execution, history, detail, and output diffs
         status: covered

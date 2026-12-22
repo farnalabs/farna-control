@@ -213,6 +213,53 @@ describe('FirstRunWizardResultScreen - terminal result', () => {
     expect(wrapper.emitted('navigate')).toHaveLength(5)
   })
 
+  it('renders the frozen binding snapshot values on the receipt', () => {
+    const bindingSnapshot = {
+      schema_version: '1',
+      slots: [
+        {
+          slot: 'model_endpoint',
+          contract_version: '1.0',
+          adapter_identifier: 'model_endpoint/custom',
+          adapter_version: '1',
+          adapter_digest: 'sha256:' + 'a'.repeat(64),
+          manifest_digest: 'sha256:' + 'b'.repeat(64),
+          resolved_capabilities: ['completion.invoke'],
+          capability_deltas: [],
+          model_requested_classes: ['builder'],
+          model_requested_identities: ['snapshot-model'],
+          model_served_identities: [],
+          model_identity_origins: ['node_model_class'],
+          model_identity_provenance: {},
+          binding_config: { model_backends: [{ model_backend_id: 'backend-1', model_id: 'snapshot-model' }] },
+        },
+      ],
+    }
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, binding_snapshot: bindingSnapshot },
+      pipelineId: 'pipe-1',
+    })
+
+    const receiptSnapshot = wrapper.find('[data-testid="first-run-wizard-receipt-binding-snapshot"]')
+    expect(receiptSnapshot.exists()).toBe(true)
+    expect(receiptSnapshot.text()).toContain('Frozen binding snapshot')
+    expect(receiptSnapshot.text()).toContain('model_endpoint/custom v1')
+    expect(receiptSnapshot.text()).toContain('snapshot-model')
+  })
+
+  it('omits the binding snapshot section when the run record carries none', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      pipelineId: 'pipe-1',
+    })
+
+    expect(wrapper.find('[data-testid="first-run-wizard-receipt-binding-snapshot"]').exists()).toBe(false)
+  })
+
   it('omits the cost span when only tokens were reported', () => {
     const wrapper = mountScreen({
       phase: 'done',
