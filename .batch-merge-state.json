@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "c62680112c5c534d91e2d2c55debc1f8e6e596fe",
-  "batch_head_sha": "c62680112c5c534d91e2d2c55debc1f8e6e596fe",
+  "batch_head_sha": "d3b2019ffceab27fe6df28051cdf4f5556d9d700",
   "batch_id": "1797940169-cbd6754c",
   "branch": "batch/1797940169-cbd6754c",
   "checkpointed_at": "2026-12-22T11:49:46Z",
@@ -9,7 +9,7 @@
   "compose_checkpoints": [],
   "continuation_run_id": "39da04bd-e251-49df-b59a-0699ecaa0b75",
   "created_at": "2026-12-22T11:49:29Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-22T12:05:31Z",
   "excluded": [
     {
       "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
@@ -196,12 +196,7 @@
       "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3503-watchdog-classification",
       "head_sha": "14ad25a141f00d9227c8bc899c6c5015bd8aa2ad",
@@ -285,8 +280,14 @@
       "title": "feat(FAR-3351): split policy decision and enforcement points"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-22T12:04:30Z",
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 51052989743,
+  "updated_at": "2026-12-22T12:06:02Z",
+  "validation_pr_number": 4620,
   "version": 1
 }
