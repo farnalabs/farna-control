@@ -10,14 +10,14 @@
   "conflict_retries": {
     "1797970225-5cf769a9::4583": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1797970225-5cf769a9",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "M4CkO\",\"messageID\":\"msg_29f9b2f0d001Gz4PRt0IxgLgBI\",\"sessionID\":\"ses_d606561caffevSqQLSysGFo4ua\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797974079946,\"sessionID\":\"ses_d606561caffevSqQLSysGFo4ua\",\"part\":{\"id\":\"prt_29f9b37c4001Cu7Mby5OtReNWw\",\"messageID\":\"msg_29f9b2f0d001Gz4PRt0IxgLgBI\",\"sessionID\":\"ses_d606561caffevSqQLSysGFo4ua\",\"type\":\"text\",\"text\":\"Resolved `backend/src/farna/core/housekeeping.py` by combining both intents: the incoming reference collector (`collect_environment_profile_references`) now drives used-profile detection, while preserving the batch branch's exemption for seeded Docker and Kubernetes runner profiles.\\n\\nQuick gates passed: `git diff --check`, `py_compile`, and conflict-marker check. Ruff not available in sandbox.\",\"time\":{\"start\":1797974079428,\"end\":1797974079888}}}\n{\"type\":\"step_finish\",\"timestamp\":1797974079946,\"sessionID\":\"ses_d606561caffevSqQLSysGFo4ua\",\"part\":{\"id\":\"prt_29f9b39940019A8OTha09PjcQz\",\"reason\":\"stop\",\"messageID\":\"msg_29f9b2f0d001Gz4PRt0IxgLgBI\",\"sessionID\":\"ses_d606561caffevSqQLSysGFo4ua\",\"type\":\"step-finish\",\"tokens\":{\"total\":38467,\"input\":946,\"output\":82,\"reasoning\":63,\"cache\":{\"write\":0,\"read\":37376}},\"cost\":0.000341028}}\n"
+        "agent_stdout": ",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797974398851,\"sessionID\":\"ses_d6060a2dfffetCDF61FNKH14yM\",\"part\":{\"id\":\"prt_29fa0152a001kKtt11MIYhBwno\",\"messageID\":\"msg_29fa00ea9001stmnq38LB0gNGR\",\"sessionID\":\"ses_d6060a2dfffetCDF61FNKH14yM\",\"type\":\"text\",\"text\":\"Resolved `backend/src/farna/core/housekeeping.py` conflict by combining both intents:\\n\\n- Uses incoming `collect_environment_profile_references` for used-profile detection across pipeline graphs, composite templates, and snapshots.\\n- Preserves the batch branch exemption for seeded Docker and named Kubernetes runner profiles.\\n\\nQuick gates on touched file passed: `git diff --check`, `python3 -m py_compile`, `uvx ruff@0.15.18 check`, and `ruff format --check`. No conflict markers remain.\",\"time\":{\"start\":1797974398250,\"end\":1797974398798}}}\n{\"type\":\"step_finish\",\"timestamp\":1797974398852,\"sessionID\":\"ses_d6060a2dfffetCDF61FNKH14yM\",\"part\":{\"id\":\"prt_29fa01752001vddpaDPfdyGc73\",\"reason\":\"stop\",\"messageID\":\"msg_29fa00ea9001stmnq38LB0gNGR\",\"sessionID\":\"ses_d6060a2dfffetCDF61FNKH14yM\",\"type\":\"step-finish\",\"tokens\":{\"total\":36664,\"input\":905,\"output\":109,\"reasoning\":25,\"cache\":{\"write\":0,\"read\":35625}},\"cost\":0.000323025}}\n"
       },
       "forbidden_paths": [],
-      "last_failure_at": "2026-12-22T21:14:43Z",
+      "last_failure_at": "2026-12-22T21:19:59Z",
       "last_reason": "conflict_failed_quick_gate",
       "pr_number": 4583,
       "quick_gate": {
@@ -266,6 +266,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T21:15:19Z",
+  "updated_at": "2026-12-22T21:19:59Z",
   "version": 1
 }
