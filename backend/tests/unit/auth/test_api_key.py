@@ -1533,6 +1533,26 @@ async def test_run_token_mint_denial_denies_revoked_owner_without_linked_keys() 
 
 
 @pytest.mark.asyncio
+async def test_run_token_mint_denial_accepts_string_owner_account_id() -> None:
+    owner_id = uuid.uuid4()
+    session = _denial_session(keys_rows=[], run_account_id=str(owner_id))
+    with patch(
+        "farna.db.crud.org_membership.resolve_live_role_and_kind",
+        AsyncMock(return_value=("operator", "human")),
+    ):
+        denial = await run_token_mint_denial(session, org_id=uuid.uuid4(), run_id=uuid.uuid4())
+    assert denial is None
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_ignores_uncparseable_or_non_string_owner_id() -> None:
+    for bad_owner in ("not-a-uuid", 123, None):
+        session = _denial_session(keys_rows=[], run_account_id=bad_owner)
+        denial = await run_token_mint_denial(session, org_id=uuid.uuid4(), run_id=uuid.uuid4())
+        assert denial is None
+
+
+@pytest.mark.asyncio
 async def test_run_token_mint_denial_allows_live_run_owner() -> None:
     owner_id = uuid.uuid4()
     session = _denial_session(keys_rows=[], run_account_id=owner_id)
@@ -1552,6 +1572,21 @@ async def test_run_token_mint_denial_allows_live_run_owner() -> None:
 @pytest.mark.asyncio
 async def test_async_run_token_mint_denial_no_session_factory_allows() -> None:
     assert await async_run_token_mint_denial(session_factory=None, org_id=uuid.uuid4(), run_id=uuid.uuid4()) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org_id", "run_id"),
+    [
+        pytest.param("not-a-uuid", str(uuid.uuid4()), id="bad-org"),
+        pytest.param(str(uuid.uuid4()), "not-a-uuid", id="bad-run"),
+    ],
+)
+async def test_async_run_token_mint_denial_skips_when_identifiers_are_not_uuids(org_id: str, run_id: str) -> None:
+    factory = MagicMock()
+    denial = await async_run_token_mint_denial(session_factory=factory, org_id=org_id, run_id=run_id)
+    assert denial is None
+    factory.assert_not_called()
 
 
 @pytest.mark.asyncio
