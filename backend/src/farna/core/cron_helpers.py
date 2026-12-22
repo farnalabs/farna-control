@@ -12480,9 +12480,9 @@ async def _resolve_pipeline_max_concurrent(session: AsyncSession, row: Any) -> i
     # run's pipeline may have been soft-deleted.  Without this, the pipeline
     # lookup returns None and max_concurrent defaults to 0, which skips the
     # capacity check entirely (allows the run through unchecked).
-    sentinel = object()
-    raw_max_concurrent: Any = getattr(row, "pipeline_max_concurrent_runs", sentinel)
-    if raw_max_concurrent is sentinel:
+    missing = object()
+    raw_max_concurrent: Any = getattr(row, "pipeline_max_concurrent_runs", missing)
+    if raw_max_concurrent is missing:
         pipeline_result = await session.execute(include_soft_deleted(select(Pipeline).where(Pipeline.id == row.pipeline_id)))
         pipeline = pipeline_result.scalar_one_or_none()
         return pipeline.max_concurrent_runs if pipeline is not None else 0
