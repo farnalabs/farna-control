@@ -4894,7 +4894,6 @@ async def count_active_runs_by_pipeline(
     session: AsyncSession,
     pipeline_ids: Iterable[uuid.UUID],
 ) -> dict[uuid.UUID, int]:
-    """Count pipeline-capacity active runs per pipeline."""
     ids = sorted(set(pipeline_ids))
     if not ids:
         return {}

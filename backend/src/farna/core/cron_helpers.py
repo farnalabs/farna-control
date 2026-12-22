@@ -12496,7 +12496,6 @@ async def _capacity_defer_pending_run(
     *,
     capacity_cache: _ReconcileCapacityCache | None = None,
 ) -> _CapacityDeferOutcome:
-    """Return the capacity-defer outcome for a pending run (FAR-225)."""
     from farna.db.crud.run import ERROR_CODE_PIPELINE_CAPACITY, count_active_runs_for_pipeline
 
     max_concurrent = await _resolve_pipeline_max_concurrent(session, row)
