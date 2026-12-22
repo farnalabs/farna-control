@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import traceback
 import uuid
 from dataclasses import replace
 from typing import Any, cast
@@ -287,6 +288,13 @@ def test_detect_drift_names_all_four_states() -> None:
         build_rules_projection_adapter(stack_tuple="typescript-pnpm-vitest").detect_drift(None, None)
     with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
         adapter.detect_drift(None, replace(compiled, stack_tuple="typescript-pnpm-vitest"))
+    masked_stack = 'password: "two words"'
+    with pytest.raises(RulesProjectionUnsupportedStackError) as drift_stack_info:
+        adapter.detect_drift(None, replace(compiled, stack_tuple=masked_stack))
+    assert "two words" not in str(drift_stack_info.value)
+    with pytest.raises(RulesProjectionUnsupportedStackError) as project_stack_info:
+        adapter.project_rules(replace(compiled, stack_tuple=masked_stack))
+    assert "two words" not in str(project_stack_info.value)
 
 
 def test_typescript_stack_projection_is_refused_with_named_error() -> None:
@@ -341,6 +349,19 @@ def test_sensitive_assignment_in_rule_source_path_is_masked_in_error() -> None:
         adapter.compile_rules(source)
     assert "secretword" not in str(exc_info.value)
     assert all("secretword" not in offending for offending in exc_info.value.paths)
+    multiword_path = f".farna/resources/rules/{_CREDENTIAL_SHAPES[0]} password: my secret value.md"
+    multiword_source = clean_reference_source()
+    multiword_source[multiword_path] = "---\nkind: rule\nid: multiword\ndisplayName: Multiword\n---\n\nSafe body.\n"
+    with pytest.raises(RulesProjectionCredentialError) as multiword_info:
+        adapter.compile_rules(multiword_source)
+    assert "secret value" not in str(multiword_info.value)
+    assert "my secret" not in str(multiword_info.value)
+    two_assignment_path = ".farna/resources/rules/api_key=secretword password=secondsecret.md"
+    two_assignment_source = clean_reference_source()
+    two_assignment_source[two_assignment_path] = "---\nkind: rule\nid: two-assignment\ndisplayName: Two assignment\n---\n\nSafe body.\n"
+    with pytest.raises(RulesProjectionCredentialError) as two_assignment_info:
+        adapter.compile_rules(two_assignment_source)
+    assert "secondsecret" not in str(two_assignment_info.value)
 
 
 def test_malformed_yaml_error_does_not_echo_a_sensitive_value() -> None:
@@ -350,7 +371,11 @@ def test_malformed_yaml_error_does_not_echo_a_sensitive_value() -> None:
     }
     with pytest.raises(RulesProjectionInputError) as exc_info:
         adapter.compile_rules(source)
-    assert "supersecretword" not in str(exc_info.value)
+    error = exc_info.value
+    assert "supersecretword" not in str(error)
+    rendered_traceback = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+    assert "supersecretword" not in rendered_traceback
+    assert error.__cause__ is None
 
 
 def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
@@ -600,6 +625,15 @@ def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() 
         secret_source = _rule_source_with_body(f"Set api_key: {value} in the client.", rule_id=rule_id)
         with pytest.raises(RulesProjectionCredentialError):
             adapter.compile_rules(secret_source)
+    for key in ("tokens", "credentials", "keys"):
+        plural_secret = _rule_source_with_body(f"{key}: hunter2", rule_id=f"{key}-secret")
+        with pytest.raises(RulesProjectionCredentialError):
+            adapter.compile_rules(plural_secret)
+    plural_frontmatter = {
+        ".farna/resources/rules/pluralsecret.md": "---\nkind: rule\nid: pluralsecret\ndisplayName: Pluralsecret\ntokens: hunter2\n---\n\nSafe body.\n",
+    }
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.compile_rules(plural_frontmatter)
     list_frontmatter = {
         ".farna/resources/rules/listfront.md": "---\nkind: rule\nid: listfront\ndisplayName: Listfront\napi_key: [one, two]\n---\n\nSafe body.\n",
     }

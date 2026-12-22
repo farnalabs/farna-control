@@ -258,9 +258,14 @@ def _masked_text(text: str) -> str:
         key = match.group("key").strip("\"'")
         if not is_sensitive_key(key):
             continue
-        parts.append(masked[last : match.start("value")])
+        value_start = match.start("value")
+        if value_start < last:
+            continue
+        line_end = masked.find("\n", value_start)
+        end = len(masked) if line_end == -1 else line_end
+        parts.append(masked[last:value_start])
         parts.append(SENSITIVE_VALUE_MASK)
-        last = match.end("value")
+        last = end
     parts.append(masked[last:])
     return "".join(parts)
 
@@ -345,12 +350,12 @@ def _has_sensitive_assignment(text: str) -> bool:
         for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(line):
             key = match.group("key").strip("\"'")
             normalized_key = key.lower().replace("-", "_").replace(" ", "_")
-            if normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS:
-                continue
             if not is_sensitive_key(key):
                 continue
             value = match.group("value")
             if _is_placeholder_assignment_value(value):
+                continue
+            if normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS and not _looks_like_assignment_secret(value):
                 continue
             if _looks_like_assignment_secret(value):
                 return True
@@ -488,7 +493,7 @@ def _parse_frontmatter(path: str, content: str) -> tuple[dict[str, Any], str]:
     try:
         parsed = yaml.safe_load(raw_frontmatter)
     except yaml.YAMLError as exc:
-        raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} frontmatter is not valid YAML ({type(exc).__name__})") from exc
+        raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} frontmatter is not valid YAML ({type(exc).__name__})") from None
     if not isinstance(parsed, Mapping):
         raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} frontmatter must be a mapping")
     return {str(key): value for key, value in parsed.items()}, body
@@ -876,7 +881,7 @@ class RulesProjectionAdapter:
         resolved_stack = self._resolve_stack_tuple(None)
         if resolved_compiled is not None and resolved_compiled.stack_tuple != resolved_stack:
             raise RulesProjectionUnsupportedStackError(
-                f"compiled rule artefact targets stack tuple {resolved_compiled.stack_tuple!r}; this drift check supports {resolved_stack!r}",
+                f"compiled rule artefact targets stack tuple {_masked_text(resolved_compiled.stack_tuple)!r}; this drift check supports {_masked_text(resolved_stack)!r}",
             )
         if source is None:
             return DriftReport(
@@ -952,7 +957,7 @@ class RulesProjectionAdapter:
         resolved_stack = self._resolve_stack_tuple(stack_tuple)
         if resolved.stack_tuple != resolved_stack:
             raise RulesProjectionUnsupportedStackError(
-                f"compiled rule artefact targets stack tuple {resolved.stack_tuple!r}; this projection supports {resolved_stack!r}",
+                f"compiled rule artefact targets stack tuple {_masked_text(resolved.stack_tuple)!r}; this projection supports {_masked_text(resolved_stack)!r}",
             )
         _validate_projected_paths(resolved)
         _validate_artefact_integrity(resolved)

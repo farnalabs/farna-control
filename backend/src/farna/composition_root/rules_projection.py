@@ -37,7 +37,7 @@ BETA_RULES_PROJECTION_BINDING_NAME = BETA_RULES_PROJECTION_BINDING
 def _require_supported_stack_tuple(stack_tuple: str) -> None:
     probe = build_rules_projection_adapter(stack_tuple=stack_tuple).probe()
     if not probe.succeeded:
-        raise RulesProjectionUnsupportedStackError(probe.detail or f"rules projection does not support stack tuple {stack_tuple!r}")
+        raise RulesProjectionUnsupportedStackError(probe.detail or "rules projection does not support the requested stack tuple")
 
 
 def build_rules_projection_adapter(
