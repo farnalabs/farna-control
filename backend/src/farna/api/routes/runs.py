@@ -3225,7 +3225,7 @@ async def list_run_attempts(
             ended_at=attempt.ended_at,
             terminal_reason=attempt.terminal_reason,
             model_used=attempt.model_used,
-            error_code=attempt.error_code,
+            error_code=map_legacy_code(attempt.error_code) if attempt.error_code else None,
         )
         for attempt in ordered[:_MAX_ATTEMPTS_PER_RUN]
     ]

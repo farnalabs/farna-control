@@ -272,6 +272,19 @@ async def test_retired_event_is_an_unknown_event(mapper: NotificationEventMapper
     mock_create.assert_not_called()
 
 
+async def test_renders_canonical_dotted_error_code_from_a_legacy_spelling(mapper: NotificationEventMapper) -> None:
+    """A legacy alias in the payload renders the canonical dotted code."""
+    _, mock_create = await _call(mapper, "run_failed", payload={**_PAYLOAD, "error_code": "executor_stalled"})
+    assert mock_create.await_args.kwargs["body"] == 'Run for "my-pipeline" failed with error: agent.stall.'
+
+
+@pytest.mark.parametrize("error_code_value", [None, "", 42, "SomeMysteryError"])
+async def test_non_alias_error_code_values_pass_through_event_mapper(mapper: NotificationEventMapper, error_code_value: object) -> None:
+    payload = {**_PAYLOAD, "error_code": error_code_value}
+    _, mock_create = await _call(mapper, "run_failed", payload=payload)
+    assert mock_create.await_args.kwargs["body"] == f'Run for "my-pipeline" failed with error: {error_code_value}.'
+
+
 # ---------------------------------------------------------------------------
 # Trigger streak events (FAR-1410 — payload-driven, type-accurate copy)
 # ---------------------------------------------------------------------------

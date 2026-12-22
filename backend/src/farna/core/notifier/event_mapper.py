@@ -76,6 +76,7 @@ from farna.core.notifier import (
     EVENT_TRIGGER_DEACTIVATED,
     EVENT_TRIGGER_STREAK_ALERT,
 )
+from farna.core.pipeline_engine.error_codes import resolve_known_error_code
 from farna.db.crud.notifications import create_notification
 from farna.db.models.notification import Notification
 
@@ -524,6 +525,23 @@ def notification_categories() -> frozenset[str]:
     return frozenset(cfg["category"] for cfg in _EVENT_CONFIG.values())
 
 
+def canonicalize_error_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return *payload* with a canonical dotted ``error_code`` (when present).
+
+    Notification events are a downstream read surface: a caller may still pass
+    a legacy spelling or a raw exception class name; rendering and webhook
+    payloads present the canonical dotted code instead. A payload with no
+    string ``error_code`` is returned unchanged.
+    """
+    raw = payload.get("error_code")
+    if not isinstance(raw, str) or not raw:
+        return payload
+    canonical = resolve_known_error_code(raw)
+    if canonical is None or canonical == raw:
+        return payload
+    return {**payload, "error_code": canonical}
+
+
 class NotificationEventMapper:
     """Maps platform events to in-app notifications and creates DB records."""
 
@@ -544,6 +562,7 @@ class NotificationEventMapper:
         if config is None:
             _log.debug("mapper.unknown_event_type", extra={"event_type": event_type})
             return None
+        payload = canonicalize_error_payload(payload)
 
         # FAR-1410 — title/body wording may vary by the payload's trigger_type
         # (e.g. trigger_deactivated renders ongoing- or cron-worded copy);

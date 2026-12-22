@@ -99,14 +99,14 @@ class TestQueryAnalytics(AuthContext):
         assert "dimension=error_code" in result["deep_link"]
         assert str(pid_a) in result["deep_link"]
         assert str(pid_b) in result["deep_link"]
-        assert "error_code=executor_stalled" in result["deep_link"]
+        assert "error_code=agent.stall" in result["deep_link"]
         assert "date_from=2026-08-01T00%3A00%3A00%2B00%3A00" in result["deep_link"]
         mock_run.assert_awaited_once()
         kwargs = mock_run.await_args.kwargs
         params = kwargs["params"]
         assert kwargs["org_id"] == PLACEHOLDER_ORG_ID
         assert params.pipeline_ids == (pid_a, pid_b)
-        assert params.error_code == "executor_stalled"
+        assert params.error_code == "agent.stall"
         assert params.dimension is not None
         assert params.dimension.value == "error_code"
         assert params.group_by is not None

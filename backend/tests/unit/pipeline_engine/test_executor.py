@@ -920,9 +920,9 @@ async def test_stream_graph_detaches_context_on_exception():
 
 
 async def test_stream_graph_maps_output_schema_validation_error_to_domain_code():
-    """An OutputSchemaValidationError from a node resolves to the domain
-    ``schema_validation_failure`` error code — never a raw exception name —
-    and publishes a ``run_failed`` payload carrying that code."""
+    """An OutputSchemaValidationError from a node resolves to the canonical
+    ``contract.schema`` error code — never a raw exception name — and publishes
+    a ``run_failed`` payload carrying that code."""
     from farna.core.pipeline_engine.node_runner import OutputSchemaValidationError
 
     compiled = _mock_compiled_raising(OutputSchemaValidationError("Manual output missing required field 'name'"))
@@ -946,14 +946,14 @@ async def test_stream_graph_maps_output_schema_validation_error_to_domain_code()
         )
 
     assert status == "failed"
-    assert error_code == "schema_validation_failure"
+    assert error_code == "contract.schema"
     assert error_code != "ValueError"
     assert error_code != "OutputSchemaValidationError"
     assert "missing required field 'name'" in detail
 
     published = [call.args for call in broker.publish.call_args_list if call.args[0] == "run_failed"]
     assert len(published) == 1
-    assert published[0][1]["error"] == "schema_validation_failure"
+    assert published[0][1]["error"] == "contract.schema"
     assert "missing required field 'name'" in published[0][1]["detail"]
     executor._otel_bridge.end_run_root.assert_called_once()
     detach.assert_called_once()
@@ -2090,7 +2090,7 @@ async def test_execute_marks_failed_on_graph_exception():
     assert result is final_run
     call = mock_finalize.await_args
     assert call.kwargs["status"] == "failed"
-    assert call.kwargs.get("error_code") == "RuntimeError"
+    assert call.kwargs.get("error_code") == "harness.executor_failed"
     assert call.kwargs["is_terminal"] is True
 
 
@@ -2117,7 +2117,7 @@ async def test_execute_error_code_matches_exception_type():
         executor = PipelineExecutor(MagicMock())
         await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={})
 
-    assert mock_finalize.await_args.kwargs.get("error_code") == "ValueError"
+    assert mock_finalize.await_args.kwargs.get("error_code") == "harness.executor_failed"
 
 
 # ---------------------------------------------------------------------------
@@ -3076,7 +3076,7 @@ async def test_execute_sets_check_failed_on_check_blocked_error():
     assert result is final_run
     call = mock_finalize.await_args
     assert call.kwargs["status"] == "check_failed"
-    assert call.kwargs.get("error_code") == "check_blocked"
+    assert call.kwargs.get("error_code") == "check.blocked"
     assert call.kwargs["is_terminal"] is True
 
 
@@ -3112,7 +3112,7 @@ async def test_execute_publishes_run_failed_on_check_blocked():
     published_events = [call.args for call in broker.publish.call_args_list if call.args[0] == "run_failed"]
     assert len(published_events) == 1
     payload = published_events[0][1]
-    assert payload["error"] == "check_blocked"
+    assert payload["error"] == "check.blocked"
     assert "regex mismatch" in payload["detail"]
 
 
@@ -5122,13 +5122,20 @@ class TestTerminalFailure:
         broker = MagicMock()
         usage = {"node-a": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}
         result = _terminal_failure(broker, "failed", "executor_stalled", "detail-here", usage)
-        assert result == ("failed", "executor_stalled", "detail-here", usage)
-        broker.publish.assert_called_once_with("run_failed", {"error": "executor_stalled", "detail": "detail-here"})
+        assert result == ("failed", "agent.stall", "detail-here", usage)
+        broker.publish.assert_called_once_with("run_failed", {"error": "agent.stall", "detail": "detail-here"})
 
     def test_empty_or_none_usage_normalizes_to_none(self) -> None:
         broker = MagicMock()
         assert _terminal_failure(broker, "failed", "code", "detail", None)[3] is None
         assert _terminal_failure(broker, "failed", "code", "detail", {})[3] is None
+        assert _terminal_failure(broker, "failed", "node.timeout", None, None) == ("failed", "node.timeout", None, None)
+
+    def test_raw_exception_class_code_canonicalized_and_retained_in_detail(self) -> None:
+        broker = MagicMock()
+        result = _terminal_failure(broker, "failed", "DockerError", "container create failed", None)
+        assert result == ("failed", "sandbox.spawn", "DockerError: container create failed", None)
+        broker.publish.assert_called_once_with("run_failed", {"error": "sandbox.spawn", "detail": "DockerError: container create failed"})
 
 
 class TestAccumulateChatModelTokens:
@@ -5237,7 +5244,7 @@ class TestTransientFailureDetail:
             execution_attempt_count=1,
             retries=1,
         )
-        assert code == "node_cancelled"
+        assert code == "node.cancelled"
         assert detail.startswith("Sandbox node cancelled (transient) after retries exhausted:")
         assert "killed" in detail
 
@@ -5305,13 +5312,13 @@ class TestTransientFailureDetail:
             node_id="node-a",
         )
         code, detail = TestTransientFailureDetail._executor()._transient_failure_detail(exc=exc, script_lease_ok=True, graph_idempotent=True, execution_attempt_count=1, retries=1)
-        assert code == "node_cancelled"
+        assert code == "node.cancelled"
         assert "likely hung" in detail
 
     def test_non_idempotent_graph_retry_suppression_detail(self) -> None:
         exc = SandboxNodeFailedError("side-effect fail", node_id="node-a")
         code, detail = TestTransientFailureDetail._executor()._transient_failure_detail(exc=exc, script_lease_ok=True, graph_idempotent=False, execution_attempt_count=0, retries=1)
-        assert code == "node_cancelled"
+        assert code == "node.cancelled"
         assert "retry suppressed because a node in the graph is non-idempotent" in detail
         assert "idempotent=false" in detail
 
@@ -6558,7 +6565,7 @@ async def test_resume_stream_maps_checkpointer_runtime_error_to_configuration_er
     status, code, detail, _ntu = await _run_resume_stream_raising(RuntimeError("checkpointer unavailable"))
 
     assert status == "failed"
-    assert code == "configuration_error"
+    assert code == "config.error"
     assert "checkpointer" in (detail or "")
 
 
@@ -6623,7 +6630,7 @@ async def test_resume_stream_terminalizes_when_checkpointer_scope_entry_fails() 
     status, code, detail, _ntu = await _run_resume_stream_scope_entry_raising(ConnectionError("connection refused"))
 
     assert status == "failed"
-    assert code == "ConnectionError"
+    assert code == "harness.executor_failed"
     assert "connection refused" in (detail or "")
 
 
@@ -6631,7 +6638,7 @@ async def test_resume_stream_maps_checkpointer_scope_entry_runtime_error() -> No
     status, code, detail, _ntu = await _run_resume_stream_scope_entry_raising(RuntimeError("checkpointer pool exhausted"))
 
     assert status == "failed"
-    assert code == "configuration_error"
+    assert code == "config.error"
     assert "checkpointer" in (detail or "")
 
 

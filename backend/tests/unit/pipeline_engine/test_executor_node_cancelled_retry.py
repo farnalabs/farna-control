@@ -285,7 +285,7 @@ async def test_execute_transient_budget_reads_the_pipeline_retry_policy():
     assert result is final_run
     assert mock_finalize.await_args is not None
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "node_cancelled"
+    assert mock_finalize.await_args.kwargs["error_code"] == "node.cancelled"
     # No pending reset: the policy ceiling was reached, so a requeue would have
     # been the deleted-wiring behaviour.
     assert not any("status='pending'" in s for s in statements)
@@ -585,7 +585,7 @@ async def test_execute_terminal_fails_node_cancellation_when_retries_exhausted()
     call = mock_finalize.await_args
     assert call is not None
     assert call.kwargs["status"] == "failed"
-    assert call.kwargs.get("error_code") == "node_cancelled"
+    assert call.kwargs.get("error_code") == "node.cancelled"
     assert call.kwargs["is_terminal"] is True
     assert call.kwargs["error_detail"].startswith("Sandbox node cancelled (transient) after retries exhausted")
     # Retry exhaustion publishes a live run_failed broker event for WS
@@ -594,7 +594,7 @@ async def test_execute_terminal_fails_node_cancellation_when_retries_exhausted()
     assert publish_call is not None
     assert publish_call.args[0] == "run_failed"
     payload = publish_call.args[1]
-    assert payload["error"] == "node_cancelled"
+    assert payload["error"] == "node.cancelled"
     assert payload["detail"].startswith("Sandbox node cancelled (transient) after retries exhausted")
     # No reset once retries are exhausted.
     assert not any("status='pending'" in s for s in statements)
@@ -698,14 +698,14 @@ async def test_execute_non_idempotent_graph_suppresses_transient_retry():
     call = mock_finalize.await_args
     assert call is not None
     assert call.kwargs["status"] == "failed"
-    assert call.kwargs.get("error_code") == "node_cancelled"
+    assert call.kwargs.get("error_code") == "node.cancelled"
     detail = call.kwargs["error_detail"]
     assert "idempotent=false" in detail
     assert "retry suppressed" in detail
     # Live run_failed publish for WS subscribers.
     run_failed = [c.args for c in broker.publish.call_args_list if c.args and c.args[0] == "run_failed"]
     assert run_failed
-    assert run_failed[0][1]["error"] == "node_cancelled"
+    assert run_failed[0][1]["error"] == "node.cancelled"
 
 
 async def test_execute_refuses_requeue_for_non_retryable_provider_402():
@@ -1160,7 +1160,7 @@ async def test_execute_non_cancellation_exception_still_terminal_fails():
         result = await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={}, claim_token="tok-claim-abc")
 
     assert result is final_run
-    assert mock_finalize.await_args.kwargs.get("error_code") == "RuntimeError"
+    assert mock_finalize.await_args.kwargs.get("error_code") == "harness.executor_failed"
     assert mock_finalize.await_args.kwargs["status"] == "failed"
     assert not any("status='pending'" in s for s in statements)
 
@@ -1264,7 +1264,7 @@ async def test_execute_generic_prestream_failure_keeps_its_class_name():
     call = mock_finalize.await_args
     assert call is not None
     assert call.kwargs["status"] == "failed"
-    assert call.kwargs["error_code"] == "RuntimeError"
+    assert call.kwargs["error_code"] == "harness.executor_failed"
 
 
 # ---------------------------------------------------------------------------

@@ -45,6 +45,7 @@ from farna.api.mcp_tools._patch_surface import (
 from farna.core.analytics.builder import AnalyticsDimension, AnalyticsGroupBy, AnalyticsStatus, AnalyticsTriggerType
 from farna.core.analytics.service import AnalyticsDatabaseError, AnalyticsMigrationRequiredError, AnalyticsParams, AnalyticsQueryTimeoutError, AnalyticsRateLimitedError, AnalyticsValidationError
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.pipeline_engine.error_codes import resolve_known_error_code
 
 
 def _parse_mcp_datetime(value: str, name: str) -> datetime:
@@ -174,7 +175,7 @@ def _build_analytics_params(
         status=status,
         pipeline_ids=pipeline_ids,
         team_id=_ctx_team_id_val(),
-        error_code=error_code,
+        error_code=resolve_known_error_code(error_code),
         folder_id=folder_id,
         date_from=_parse_mcp_datetime(date_from, "date_from") if date_from is not None else None,
         date_to=_parse_mcp_datetime(date_to, "date_to") if date_to is not None else None,
@@ -310,7 +311,7 @@ async def _query_analytics_impl(input: _AnalyticsQueryInput) -> dict[str, Any]:
         "watchdog firings (`node_deadline_watchdog_fired_count` = firings summed "
         "across the bucket; > 0 means the watchdog fired — recorded whether the kill "
         "re-dispatched or terminal-failed, so a value > 0 with no matching "
-        "`error_code=node_deadline_exceeded` means the kill re-dispatched). "
+        "`error_code=node.deadline_exceeded` means the kill re-dispatched). "
         "Accepts a repeated pipeline_id for A-vs-B comparisons in a single request, "
         "and error_code for filtering/grouping by failure code. `dimension` groups the "
         "series by a key — `trigger_type`, `trigger_id`, `status`, `pipeline`, `folder`, "

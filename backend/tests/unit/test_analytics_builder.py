@@ -475,18 +475,20 @@ class TestFAR102Metrics:
     def test_stall_error_codes_constant_members(self) -> None:
         from farna.core.analytics.builder import STALL_ERROR_CODES
 
+        assert "agent.stall" in STALL_ERROR_CODES
         assert "executor_stalled" in STALL_ERROR_CODES
+        assert "node.timeout" in STALL_ERROR_CODES
         assert "node_timeout" in STALL_ERROR_CODES
         assert "TimeoutError" in STALL_ERROR_CODES
 
     def test_capacity_error_codes_derived_from_canonical_constants(self) -> None:
         # The analytics sub-bucket keys on the SAME canonical constants the
-        # capacity sweep / dispatcher reconcile key on (db.crud.run) — a
-        # re-spelled literal here would silently diverge the analytics
-        # capacity slice from the sweep's markers.
+        # capacity sweep / dispatcher reconcile key on (db.crud.run) plus the
+        # canonical dotted forms the write boundary emits.
         from farna.db.crud.run import CAPACITY_MARKERS, ERROR_CODE_CAPACITY_TIMEOUT
 
-        assert CAPACITY_MARKERS | {ERROR_CODE_CAPACITY_TIMEOUT} == CAPACITY_ERROR_CODES
+        expected = CAPACITY_MARKERS | {ERROR_CODE_CAPACITY_TIMEOUT, "capacity.org", "capacity.pipeline", "capacity.timeout"}
+        assert expected == CAPACITY_ERROR_CODES
 
     def test_queue_expired_supersession_is_not_counted_as_a_failure(self) -> None:
         """FAR-1883: a queue-expired run is ENDED as ``rejected`` with
@@ -1990,3 +1992,20 @@ class TestFAR2895ConditionalNoMatch:
         # spelling, so each spelling must appear in the EXCLUDE set.
         _stmt, params = build_facts_query(_query(error_code="harness.unknown"))
         assert set(params["error_codes"]) >= self.ALL_SPELLINGS
+
+
+def _docker_error_alias_query():
+    return build_facts_query(_query(error_code="DockerError"))
+
+
+def test_docker_error_alias_filter_and_dimension_agree() -> None:
+    """A raw exception class filter, its dimension key and the unknown slice agree."""
+    from farna.core.pipeline_engine.error_codes import known_error_codes
+
+    _stmt, params = _docker_error_alias_query()
+    assert {"DockerError", "sandbox.spawn"} <= set(params["error_codes"])
+    row = SimpleNamespace(error_code="DockerError")
+    assert _row_dimension_key(row, AnalyticsDimension.ERROR_CODE) == "sandbox.spawn"
+    assert "DockerError" in known_error_codes()
+    _unknown_stmt, unknown_params = build_facts_query(_query(error_code="harness.unknown"))
+    assert "DockerError" in unknown_params["error_codes"]

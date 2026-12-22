@@ -2286,6 +2286,12 @@ class TestBenignSignatures:
         assert matches_benign_signature(sigs, error_code="agent.no_op", error_detail="nothing to merge")
         assert matches_benign_signature(sigs, error_code="agent.no_op", error_detail=None)
 
+    def test_match_canonicalizes_legacy_and_raw_class_spellings(self) -> None:
+        canonical_sigs = normalize_benign_signatures([{"error_code": "sandbox.no_output_json"}])
+        assert matches_benign_signature(canonical_sigs, error_code="SandboxNodeFailedError", error_detail="no output")
+        legacy_sigs = normalize_benign_signatures([{"error_code": "executor_failed"}])
+        assert matches_benign_signature(legacy_sigs, error_code="harness.executor_failed", error_detail="boom")
+
 
 class TestBenignClassification:
     """The decision-table escape: countable failure -> ``benign``, opt-in only."""

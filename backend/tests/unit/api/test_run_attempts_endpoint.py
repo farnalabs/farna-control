@@ -201,7 +201,7 @@ def test_returns_attempts_in_index_order(client: TestClient) -> None:
     assert second["model_used"] is None
     assert second["error_code"] is None
     assert third["terminal_reason"] == "guard_cap"
-    assert third["error_code"] == "node_deadline_exceeded"
+    assert third["error_code"] == "node.deadline_exceeded"
 
 
 def test_item_page_is_capped_and_total_is_the_true_count(client: TestClient) -> None:

@@ -284,7 +284,9 @@ _DELIVERABLE_STATUSES: frozenset[str] = frozenset({"complete"})
 #   [{"error_code": "agent.failed", "error_detail_contains": "rebase conflict"},
 #    {"error_code": "agent.no_op"}]
 #
-# * ``error_code`` (str, REQUIRED) — exact match against ``runs.error_code``.
+# * ``error_code`` (str, REQUIRED) — canonical match against ``runs.error_code``
+#   (every spelling of the same canonical code, including legacy aliases and
+#   raw exception class names, matches).
 #   Required so a signature can never be "match every failure".
 # * ``error_detail_contains`` (str, optional) — case-insensitive SUBSTRING
 #   match against ``runs.error_detail``. Absent/empty = any detail for that
@@ -373,13 +375,16 @@ def matches_benign_signature(
     """
     if not signatures:
         return False
-    code = (error_code or "").strip()
+    from farna.core.pipeline_engine.error_codes import resolve_known_error_code
+
+    code = resolve_known_error_code((error_code or "").strip()) or ""
     if not code:
         return False
     detail = error_detail or ""
     detail_folded = detail.casefold()
     for sig in signatures:
-        if sig.get(BENIGN_SIGNATURE_ERROR_CODE_KEY) != code:
+        sig_code = resolve_known_error_code(str(sig.get(BENIGN_SIGNATURE_ERROR_CODE_KEY) or "").strip())
+        if sig_code != code:
             continue
         needle = sig.get(BENIGN_SIGNATURE_ERROR_DETAIL_KEY) or ""
         if not needle or needle.casefold() in detail_folded:
@@ -900,10 +905,13 @@ def _excluded_reason(status: str, error_code: str | None, cancel_reason: str | N
     if status == "router_no_match":
         return REASON_ROUTER_NO_MATCH
     if status == "rejected":
-        if error_code == _QUEUE_EXPIRED_ERROR_CODE:
+        from farna.core.pipeline_engine.error_codes import resolve_known_error_code
+
+        canonical_code = resolve_known_error_code(error_code)
+        if canonical_code == _QUEUE_EXPIRED_ERROR_CODE:
             # FAR-1883: a queue expiry is a supersession, not a reviewer "no".
             return REASON_QUEUE_EXPIRED
-        return REASON_HITL_SUPERSEDED if error_code == _HITL_SUPERSEDED_ERROR_CODE else REASON_HITL_REJECTED
+        return REASON_HITL_SUPERSEDED if canonical_code == _HITL_SUPERSEDED_ERROR_CODE else REASON_HITL_REJECTED
     return REASON_BUDGET_EXCEEDED
 
 

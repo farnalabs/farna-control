@@ -106,6 +106,8 @@ _CODE_DISPATCH_WAIT_TIMEOUT = "dispatch.wait_timeout"
 _CODE_ROUTER_NO_MATCH = "router.no_match"
 _CODE_CHECK_BLOCKED = "check.blocked"
 _CODE_CONTRACT_SCHEMA = "contract.schema"
+_CODE_SANDBOX_SPAWN = "sandbox.spawn"
+_CODE_SANDBOX_NETWORK = "sandbox.network"
 _CODE_SANDBOX_RATE_LIMITED = "sandbox.rate_limited"
 _CODE_SANDBOX_QUEUE_TIMEOUT = "sandbox.queue_timeout"
 # FAR-510: the finalize-time downgrade code for a sandbox_agent node whose
@@ -515,13 +517,13 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         # ``pipeline_engine.retry_policy`` and never widens any other class.
         max_attempts=2,
     ),
-    "sandbox.spawn": ErrorCodeSpec(
+    _CODE_SANDBOX_SPAWN: ErrorCodeSpec(
         error_class="sandbox",
         retryable=True,
         alert_severity="warning",
         guidance="Sandbox could not be provisioned.",
     ),
-    "sandbox.network": ErrorCodeSpec(
+    _CODE_SANDBOX_NETWORK: ErrorCodeSpec(
         error_class="sandbox",
         retryable=True,
         alert_severity="warning",
@@ -1127,6 +1129,21 @@ LEGACY_ALIASES: dict[str, str] = {
     "TypeError": "harness.state_serialization",
     "NodeCancelledError": "harness.sdk_task_cancelled",
     "SandboxNodeFailedError": _CODE_SANDBOX_NO_OUTPUT_JSON,
+    # Raw runtime-provider exception class names that reach the executor's
+    # generic catch and are canonicalized at the write boundary (the class
+    # name survives in the terminal error_detail). Provision/create faults map
+    # to the sandbox provisioning codes rather than the harness.unknown bucket.
+    "DockerError": _CODE_SANDBOX_SPAWN,
+    "RuntimeProviderError": _CODE_SANDBOX_SPAWN,
+    "LocalWorkspaceProvisioningError": _CODE_SANDBOX_SPAWN,
+    "SandboxExecutorUnavailableError": _CODE_SANDBOX_SPAWN,
+    "RateLimitedError": _CODE_SANDBOX_RATE_LIMITED,
+    "ProvisionTimeoutError": _CODE_SANDBOX_QUEUE_TIMEOUT,
+    "BackendUnreachableError": _CODE_SANDBOX_NETWORK,
+    "ProviderNotConfiguredError": "config.error",
+    "UnknownProviderTypeError": "config.error",
+    "ProviderCapabilityUnsupportedError": _CODE_SANDBOX_TIER_REFUSED,
+    "ScriptModeError": "script.failed",
     # FAR-296 Phase 4a: E2B concurrent-sandbox rate limits (429 / resource
     # exhausted) are transient. The executor's generic catch publishes the raw
     # exception class name (``SandboxRateLimitedError`` — our retryable wrapper,
@@ -1276,16 +1293,16 @@ LEGACY_ALIASES: dict[str, str] = {
     "model_insufficient_funds": "model.insufficient_funds",
 }
 
-#: Raw ``runs.error_code`` spellings that mean a guardrail/check block.
-#: ``check_blocked`` is the current raw spelling; ``eval_blocked`` and
-#: ``eval_suite_blocked`` are the R1 legacy stored spellings (expand-only
-#: migration 0386 does not rewrite ``error_code``). Guards that compare the
-#: raw column must accept every spelling.
-CHECK_BLOCKED_RAW_CODES: frozenset[str] = frozenset({"check_blocked", "eval_blocked", "eval_suite_blocked"})
+#: Spellings that mean a guardrail/check block: the canonical dotted code and
+#: every raw/legacy stored spelling. The executor now writes the canonical
+#: ``check.blocked``; older rows and raw writers carry ``check_blocked`` /
+#: ``eval_blocked`` / ``eval_suite_blocked`` (expand-only migration 0386 does
+#: not rewrite ``error_code``). Guards comparing the column must accept all.
+CHECK_BLOCKED_RAW_CODES: frozenset[str] = frozenset({"check.blocked", "check_blocked", "eval_blocked", "eval_suite_blocked"})
 
 
 def is_check_blocked_code(code: str | None) -> bool:
-    """True when *code* is a check-blocked error code in any R1 spelling."""
+    """True when *code* is a check-blocked error code in any spelling."""
     return code in CHECK_BLOCKED_RAW_CODES
 
 
@@ -1377,6 +1394,106 @@ def map_legacy_code(code: str | None) -> str:
         return code
     _emit_unmapped_code_signal(code)
     return _CODE_HARNESS_UNKNOWN
+
+
+def resolve_known_error_code(code: str | None) -> str | None:
+    """Resolve a known alias to its canonical dotted code, else return it unchanged.
+
+    Unlike :func:`map_legacy_code` this NEVER collapses an unmapped spelling to
+    ``harness.unknown``: consumers that compare or deduplicate codes (benign
+    signature matching, filters) keep an unknown spelling as itself so two
+    distinct unknown failures cannot be conflated.
+    """
+    if code is None:
+        return None
+    stripped = code.strip()
+    if not stripped:
+        return stripped
+    resolved = LEGACY_ALIASES.get(stripped)
+    if resolved is not None:
+        return resolved
+    return stripped
+
+
+_WRITE_CODE_RE = re.compile(r"^[a-z0-9_]+(?:\.[a-z0-9_]+)*$")
+
+
+def _looks_like_exception_class(code: str) -> bool:
+    """True when *code* is shaped like a raw Python exception class name."""
+    return not _WRITE_CODE_RE.fullmatch(code)
+
+
+def exception_error_code(exc: BaseException) -> str:
+    """Canonical dotted code for an exception caught at a write boundary.
+
+    Resolution order: an explicit registered ``error_code`` attribute, then
+    the exception's MRO (so an unmapped subclass inherits its mapped base's
+    code), then the executor fallback ``harness.executor_failed``. A raw
+    exception class name is NEVER returned as the code.
+    """
+    attr = getattr(exc, "error_code", None)
+    if isinstance(attr, str):
+        stripped = attr.strip()
+        resolved = LEGACY_ALIASES.get(stripped)
+        if resolved is not None:
+            return resolved
+        if stripped in ERROR_CODE_REGISTRY:
+            return stripped
+    for cls in type(exc).__mro__:
+        name = cls.__name__
+        resolved = LEGACY_ALIASES.get(name)
+        if resolved is not None:
+            return resolved
+        if name in ERROR_CODE_REGISTRY:
+            return name
+    return _CODE_HARNESS_EXECUTOR_FAILED
+
+
+def canonicalize_error_code_for_write(
+    code: str | None,
+    *,
+    fallback: str = _CODE_HARNESS_EXECUTOR_FAILED,
+) -> str | None:
+    """Normalize a code before it is written to ``runs.error_code``.
+
+    Known aliases canonicalize to their dotted registry key; raw exception
+    class names never land as the stored code — an unrecognised class-shaped
+    value becomes *fallback* (raw class retained by the caller in detail).
+    Ordinary lowercase legacy/unknown code literals pass through untouched.
+    """
+    if code is None:
+        return None
+    stripped = code.strip()
+    if not stripped:
+        return code
+    resolved = LEGACY_ALIASES.get(stripped)
+    if resolved is not None:
+        return resolved
+    if stripped in ERROR_CODE_REGISTRY:
+        return stripped
+    if _looks_like_exception_class(stripped):
+        return fallback
+    return stripped
+
+
+def canonicalize_error_for_write(
+    code: str | None,
+    detail: str | None,
+) -> tuple[str | None, str | None]:
+    """Canonicalize *code* and retain a raw exception class in *detail*.
+
+    Returns ``(canonical_code, detail)``. When *code* was a raw exception
+    class name that maps to a different canonical code and the class name is
+    absent from *detail*, it is prepended so the raw identifier survives as
+    detail rather than as the code.
+    """
+    if code is None:
+        return None, detail
+    canonical = canonicalize_error_code_for_write(code) or code
+    raw = code.strip()
+    if raw and raw != canonical and raw not in (detail or "") and _looks_like_exception_class(raw):
+        detail = f"{raw}: {detail}" if detail else raw
+    return canonical, detail
 
 
 def class_for(code: str | None) -> str:

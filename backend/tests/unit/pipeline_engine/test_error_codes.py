@@ -14,8 +14,11 @@ from farna.core.pipeline_engine.error_codes import (
     ERROR_CODE_REGISTRY,
     KNOWN_FIXES,
     LEGACY_ALIASES,
+    canonicalize_error_code_for_write,
+    canonicalize_error_for_write,
     class_for,
     error_code_map_conflicts,
+    exception_error_code,
     expand_code_variants,
     is_check_blocked_code,
     is_retryable,
@@ -23,6 +26,7 @@ from farna.core.pipeline_engine.error_codes import (
     map_legacy_code,
     match_known_fixes,
     present_error,
+    resolve_known_error_code,
     sanitize_error_text,
 )
 
@@ -129,7 +133,7 @@ def test_check_blocked_variants_and_guard_accept_current_and_legacy_spellings():
     assert is_check_blocked_code("check_blocked") is True
     assert is_check_blocked_code("eval_blocked") is True
     assert is_check_blocked_code("eval_suite_blocked") is True
-    assert is_check_blocked_code("check.blocked") is False
+    assert is_check_blocked_code("check.blocked") is True
     assert is_check_blocked_code("check_failed") is False
     assert is_check_blocked_code(None) is False
 
@@ -1129,3 +1133,83 @@ def test_router_no_match_registry_entry_and_aliases():
     # canonical code must not break this assertion (review feedback).
     assert {"router.no_match", "router_no_match", "NoMatchingConditionError"} <= expand_code_variants("router.no_match")
     assert {"router.no_match", "router_no_match", "NoMatchingConditionError"} <= known_error_codes()
+
+
+def test_docker_error_class_name_maps_to_sandbox_spawn_not_unknown():
+    """A raw Docker runtime exception resolves to a specific dotted code."""
+    assert map_legacy_code("DockerError") == "sandbox.spawn"
+    assert map_legacy_code("DockerError") != "harness.unknown"
+    assert class_for("DockerError") == "sandbox"
+    assert "DockerError" in expand_code_variants("sandbox.spawn")
+    assert not error_code_map_conflicts()
+
+
+def test_exception_error_code_canonicalizes_known_and_unknown_classes():
+    """The write-boundary helper never returns a raw exception class name."""
+
+    class DockerError(Exception):
+        pass
+
+    class _UnknownFailureError(Exception):
+        pass
+
+    assert exception_error_code(DockerError("boom")) == "sandbox.spawn"
+    assert exception_error_code(_UnknownFailureError("boom")) == "harness.executor_failed"
+    assert LEGACY_ALIASES["SandboxNodeFailedError"] == "sandbox.no_output_json"
+    assert class_for("SandboxNodeFailedError") == "sandbox"
+
+
+def test_canonicalize_error_for_write_keeps_raw_class_as_detail():
+    """A raw class name becomes the canonical code and survives in detail."""
+    code, detail = canonicalize_error_for_write("DockerError", "container create failed")
+    assert code == "sandbox.spawn"
+    assert detail == "DockerError: container create failed"
+
+    code_existing, detail_existing = canonicalize_error_for_write("ValueError", "ValueError: bad input")
+    assert code_existing == "harness.executor_failed"
+    assert detail_existing == "ValueError: bad input"
+
+    code_legacy, detail_legacy = canonicalize_error_for_write("executor_stalled", "went silent")
+    assert code_legacy == "agent.stall"
+    assert detail_legacy == "went silent"
+
+
+def test_canonicalize_error_code_for_write_passes_plain_unknown_literals():
+    assert canonicalize_error_code_for_write(None) is None
+    assert canonicalize_error_code_for_write("  ") == "  "
+    assert canonicalize_error_code_for_write("harness.executor_failed") == "harness.executor_failed"
+    assert canonicalize_error_code_for_write("some_legacy_literal") == "some_legacy_literal"
+    assert canonicalize_error_code_for_write("sandbox.spawn") == "sandbox.spawn"
+
+
+def test_canonicalize_error_for_write_covers_no_code_clean_and_blank_inputs():
+    assert canonicalize_error_for_write(None, "detail") == (None, "detail")
+    assert canonicalize_error_for_write("  ", "detail") == ("  ", "detail")
+    assert canonicalize_error_for_write("sandbox.spawn", "DockerError: detail") == ("sandbox.spawn", "DockerError: detail")
+
+
+def test_exception_error_code_covers_attribute_and_mro_paths():
+    class AttrAliasError(Exception):
+        error_code = "executor_stalled"
+
+    class AttrRegistryError(Exception):
+        error_code = "sandbox.spawn"
+
+    class AttrUnknownError(Exception):
+        error_code = "not_a_known_code"
+
+    script_alias = type("ScriptBudgetKilledError", (Exception,), {})
+    registry_named = type("agent.failed", (Exception,), {})
+    assert exception_error_code(AttrAliasError("x")) == "agent.stall"
+    assert exception_error_code(AttrRegistryError("x")) == "sandbox.spawn"
+    assert exception_error_code(AttrUnknownError("x")) == "harness.executor_failed"
+    assert exception_error_code(script_alias("x")) == "script.budget_killed"
+    assert exception_error_code(registry_named("x")) == "agent.failed"
+
+
+def test_resolve_known_error_code_does_not_collapse_unknown_spellings():
+    assert resolve_known_error_code("executor_stalled") == "agent.stall"
+    assert resolve_known_error_code("SandboxNodeFailedError") == "sandbox.no_output_json"
+    assert resolve_known_error_code("SomeMysteryError") == "SomeMysteryError"
+    assert not resolve_known_error_code("  ")
+    assert resolve_known_error_code(None) is None

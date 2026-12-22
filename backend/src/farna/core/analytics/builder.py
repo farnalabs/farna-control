@@ -74,23 +74,28 @@ _STALLED_STATUS = "stalled"
 
 # Error codes that mark a failed run as a STALL — the run made no progress
 # (no node dispatched, a node exceeded its wall-clock timeout, or a sandbox
-# agent went silent past the idle watchdog). Mirrors the timeout paths that set
-# ``Run.error_code``: ``executor_stalled`` (pipeline_execution.EXECUTOR_STALLED
-# zombie watchdog), ``node_timeout`` (executor._stream_graph catching
-# ``TimeoutError``), and ``TimeoutError`` itself (the generic ``except
-# Exception`` fallback in executor.py when the sandbox idle watchdog surfaces
-# the class name directly).
-STALL_ERROR_CODES: frozenset[str] = frozenset({"executor_stalled", "node_timeout", "TimeoutError"})
+# agent went silent past the idle watchdog). Derived from the canonical dotted
+# codes plus every legacy/raw spelling written by older rows (``executor_stalled``
+# -> ``agent.stall``; ``node_timeout`` / ``TimeoutError`` -> ``node.timeout``).
+STALL_ERROR_CODES: frozenset[str] = frozenset(expand_code_variants("agent.stall") | expand_code_variants("node.timeout"))
 
 # Raw error codes marking a failed run as CAPACITY-STARVATION rather than a real
-# agent failure (FAR-604). Derived from the CANONICAL constants in
-# ``db.crud.run`` — the same spellings the capacity sweep / dispatcher reconcile
-# key on — plus the stale-run sweep's TTL terminalisation (``capacity_timeout``;
-# the raw dispatch markers can survive onto terminal rows). Re-spelling the
-# literals here would silently diverge the analytics sub-bucket from the sweep.
-# These are counted SEPARATELY from the generic ``failure_count`` so scheduler
-# starvation is never lumped into agent-failure rates.
-CAPACITY_ERROR_CODES: frozenset[str] = CAPACITY_MARKERS | {ERROR_CODE_CAPACITY_TIMEOUT}
+# agent failure (FAR-604). Derived from the canonical dotted codes and the raw
+# markers the capacity sweep / dispatcher reconcile key on (``db.crud.run``) —
+# plus the stale-run sweep's TTL terminalisation (``capacity_timeout`` ->
+# ``capacity.timeout``; the raw dispatch markers can survive onto terminal rows).
+# Re-spelling the literals here would silently diverge the analytics sub-bucket
+# from the sweep. These are counted SEPARATELY from the generic ``failure_count``
+# so scheduler starvation is never lumped into agent-failure rates.
+CAPACITY_ERROR_CODES: frozenset[str] = frozenset(
+    CAPACITY_MARKERS
+    | {
+        ERROR_CODE_CAPACITY_TIMEOUT,
+        "capacity.org",
+        "capacity.pipeline",
+        "capacity.timeout",
+    }
+)
 
 # Hour-granularity range cap: an EXPLICIT ``group_by=hour`` over a wider span
 # would materialise up to 24 buckets/day per dimension key before limit
