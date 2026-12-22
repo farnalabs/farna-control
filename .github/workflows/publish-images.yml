@@ -352,12 +352,11 @@ jobs:
               echo "::error::all-in-one container exited before serving /healthz"
               break
             fi
-            if BODY="$(curl -fsS -m 5 "http://127.0.0.1:${HOST_PORT}/healthz" 2>/dev/null)"; then
-              if printf '%s' "$BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; then
-                echo "All-in-one /healthz returned OK after ${attempt} attempt(s): ${BODY}"
-                HEALTHY=1
-                break
-              fi
+            if BODY="$(curl -fsS -m 5 "http://127.0.0.1:${HOST_PORT}/healthz" 2>/dev/null)" \
+              && printf '%s' "$BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+              echo "All-in-one /healthz returned OK after ${attempt} attempt(s): ${BODY}"
+              HEALTHY=1
+              break
             fi
             sleep 2
           done
