@@ -22,8 +22,9 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
+from pydantic import Field
 from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1161,8 +1162,8 @@ async def get_hitl_email_alerts() -> dict[str, Any]:
 @mcp_audited("hitl_email_alerts_updated", "hitl_email_preference", fail_closed=False)
 @_RETRY_DB
 async def set_hitl_email_alerts(
-    enabled: bool,
-    pipeline_ids: list[str] | None = None,
+    enabled: Annotated[bool, Field(title="Enabled")],
+    pipeline_ids: Annotated[list[str] | None, Field(title="Pipeline Ids")] = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():

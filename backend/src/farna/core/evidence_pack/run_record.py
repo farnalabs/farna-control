@@ -32,6 +32,7 @@ from typing import Any
 
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.run_field_provenance import serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 
 __all__ = [
@@ -120,6 +121,9 @@ def build_run_record(run: Any) -> dict[str, Any]:
         "snapshot_id": _id_or_none(getattr(run, "snapshot_id", None)),
         "trigger_type": _str_or_none(getattr(run, "trigger_type", None)),
         **run_provenance_fields(run),
+        # FAR-3410 / PROV-04: the same per-field provenance table the API run
+        # detail carries, so the signed record preserves class and qualifier.
+        "field_provenance": serialize_run_field_provenance(run),
         "status": _str_or_none(getattr(run, "status", None)),
         "created_at": _iso_or_none(getattr(run, "created_at", None)),
         "started_at": _iso_or_none(getattr(run, "started_at", None)),

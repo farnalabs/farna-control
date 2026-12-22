@@ -607,7 +607,14 @@ const createKeyNameTouched = ref(false)
 // FAR-2281: the key's caller scope decides its role ceiling. An org-scoped
 // key is an unattributed machine identity (operator/runner only); a
 // user-scoped key acts as its creator and may carry admin.
-const createKeyScope = ref<'org' | 'user'>('org')
+const createKeyScopeChoice = ref<'org' | 'user'>('org')
+const createKeyScope = computed<'org' | 'user'>({
+  get: () => (planStore.featureEnabled('user_scoped_mcp_keys') ? createKeyScopeChoice.value : 'org'),
+  set: (scope) => {
+    createKeyScopeChoice.value =
+      scope === 'user' && !planStore.featureEnabled('user_scoped_mcp_keys') ? 'org' : scope
+  },
+})
 const createKeyRole = ref('operator')
 const createKeyScopeOptions = computed(() => {
   const options = [{ value: 'org', label: t('views.SettingsMcpView.scope_org_label') }]
@@ -634,8 +641,8 @@ watch(createKeyScope, (scope) => {
   }
 })
 watch(() => planStore.featureEnabled('user_scoped_mcp_keys'), (enabled) => {
-  if (!enabled && createKeyScope.value === 'user') {
-    createKeyScope.value = 'org'
+  if (!enabled && createKeyScopeChoice.value === 'user') {
+    createKeyScopeChoice.value = 'org'
   }
 })
 const creatingKey = ref(false)

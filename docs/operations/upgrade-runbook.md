@@ -437,6 +437,14 @@ Per shape, the "previous serving" half of the state is:
 - **Fly:** the release command runs before machines roll, so a failed release
   leaves the current machines serving.
 
+Backend capacity while one replica is down is measured in
+[Capacity with one replica down](capacity.md): one backend replica sustains
+about 19 req/s of the documented runs-list/pipelines-list read mix (p95 ~125 ms
+at 10 req/s, zero errors) and two replicas about 36 req/s (p95 ~96 ms at
+10 req/s). The two-replica Helm default therefore leaves one replica serving the
+documented 10 req/s load through a roll with p95 ~125 ms; a single-replica
+deployment loses all serving capacity during a Compose restart or lost replica.
+
 ## Supported window and upgrade stops
 
 - **Supported claim:** the adjacent-release rollover, previous release serving
@@ -476,6 +484,11 @@ skips the migration and exits 0 (ADR 072 Decision 3). The chart still does not
 set `FARNA_CONTROL_SNAPSHOT_DIR` and takes no database snapshot (FAR-2675), and
 `helm rollback` reverts Kubernetes objects only, never data. Take an out-of-band
 backup first.
+
+The Helm migration Job, the per-workload rollout settings, a
+PodDisruptionBudget and a worker-drain-sized grace period are in the chart
+(FAR-3132); the Job is the single migrator and the backend entrypoint skips its
+own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 
 1. **Run the preflight** from the target release against the live database, from
    a host or a one-off pod that can reach it:
@@ -559,10 +572,37 @@ backup first.
    is not a data recovery: it reverts the Kubernetes objects only. Fix forward
    with a corrected release, or restore the out-of-band dump.
 
-The Helm migration Job, the per-workload rollout settings, a
-PodDisruptionBudget and a worker-drain-sized grace period are in the chart
-(FAR-3132); the Job is the single migrator and the backend entrypoint skips its
-own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
+### Measured failure-injection reference (Helm)
+
+The Kubernetes reference topology is rehearsed by the kind failure-injection
+harness ([failure-injection-rehearsal.md](failure-injection-rehearsal.md),
+FAR-3140). Measured on 2026-12-19 on the chart default shape (two backend
+replicas spread across two nodes, PDB `minAvailable: 1`, `maxSurge: 1` /
+`maxUnavailable: 0`, backend grace 60s, worker grace 180s, shared evidence-key
+Secret; the fixture runs single-instance Postgres 16 and Redis 8
+pods). These are observed numbers, not SLA guarantees, and the full report
+carries the exact injections, error counts and contract boundary.
+
+| Failure injected | Observed result | RTO | RPO / work | Verdict |
+|---|---|---|---|---|
+| Force-delete one of two backend pods mid-request | 2 replicas ready again in 51.1s; 223/223 requests 200; 0 5xx | first success 0.001s; 51.1s steady | 0 committed rows lost | inside contract |
+| Drain a node with the PDB in place | drain completed in 181.2s, all workloads ready 181.8s; 1 of 1377 requests timed out (readiness 200 throughout, 0 5xx) | 181.8s steady | 0 committed rows lost | **defect** (one transport timeout) |
+| Graceful worker stop (SIGTERM) mid-run | handback at 31.2s; run re-executed and complete at 138.2s; 260/260 requests 200 | handback 31.2s; complete 138.2s | 0 committed runs lost; 1 interrupted + 1 completed node execution | inside contract |
+| Hard kill worker (SIGKILL) mid-run | run terminal-failed `harness.heartbeat_stale` at 571.7s, not re-executed; 276/276 requests 200 | 571.7s to terminal state | 0 committed rows lost; 1 in-flight run not completed | outside contract (no handback) |
+| Restart the single Postgres instance (SIGQUIT; NOT failover) | DB back in 3.9s; readiness restored 10.6s; 313 requests, 1 transport failure, 0 5xx | 10.2s to next success; 10.6s readiness | 0 committed rows lost | outside contract (HA Postgres required) |
+| Restart the single volatile Redis instance (SIGTERM; NOT failover) | Redis back 3.9s, but readiness 503 until 85.3s and Service refused connections from ~29s; 16 transport failures, 0 5xx; Redis keys 48 -> 30 | 85.3s readiness | 0 committed rows lost; volatile queue keys lost | outside contract (HA/persistent Redis required) |
+| Fail Postgres during the pre-upgrade migration Job | old release served after DB restore; schema stayed at K=0378 (no partial objects); fix-forward to 0384 in 198.7s; no chart snapshot | DB restored 49.1s; steady 247.8s | 0 committed rows lost | inside contract |
+
+Infrastructure the customer must operate for these numbers: a Kubernetes
+cluster with two or more nodes, two backend replicas spread across nodes plus
+the PDB and drain grace, customer-operated HA PostgreSQL with durable storage
+and promotion (for a real failover RTO/RPO - this rehearsal only restarts a
+single instance), customer-operated Redis HA/persistence (for queue durability
+- the volatile restart loses keys), and an out-of-band `pg_dump` /
+`farna-control backup` before a schema-changing Helm upgrade until FAR-2675
+adds a pre-upgrade snapshot to the chart. The node-drain defect and the
+fresh-install environment-binding gap are recorded as findings in the rehearsal
+report.
 
 **Frontend rollout and asset window (FAR-3337).** The frontend defaults to
 **two replicas** with `maxSurge 1` / `maxUnavailable 0`, `minReadySeconds 5`, a
