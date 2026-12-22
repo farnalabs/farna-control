@@ -2247,7 +2247,6 @@ def _reconcile_row(status: str = "running") -> SimpleNamespace:
 
 
 async def test_reconcile_one_row_recheck_variants():
-    """The job-absent gate is the row's only SAQ read: no second Redis read."""
     row = _reconcile_row()
     session = _MockSession()
     q = MagicMock()
@@ -2283,8 +2282,8 @@ async def test_capacity_defer_pending_run_no_pipeline_false():
     # FAR-1025: the pipeline is resolved via execute(select(Pipeline)...), so a
     # missing row must come back as a scalar result yielding None.
     session = _MockSession([_mock_result(scalar_one_or_none=None)])
-    deferred = await ch._capacity_defer_pending_run(session, row, {"capacity_deferred": 0})
-    assert deferred is False
+    outcome = await ch._capacity_defer_pending_run(session, row, {"capacity_deferred": 0})
+    assert outcome == "continue"
 
 
 async def test_re_enqueue_run_gates_on_dispatch_run():

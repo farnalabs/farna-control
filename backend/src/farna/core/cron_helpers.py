@@ -34,7 +34,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
@@ -10397,16 +10397,6 @@ def _row_is_capacity_defer_candidate(row: Any) -> bool:
 
 
 class _ReconcileCapacityCache:
-    """Per-org active-run count cache for the reconcile row loop.
-
-    Counts are a snapshot refreshed for a pipeline after a row of that
-    pipeline terminalises in this pass. A count that would defer is confirmed
-    against an authoritative count that excludes the row itself, so neither a
-    row that became active after the select nor an external terminalisation
-    can self-count or falsely defer; a stale-low count is bounded by
-    ``dispatch_run``'s own capacity gate.
-    """
-
     def __init__(self, session: AsyncSession, rows: Sequence[Any]) -> None:
         self._session = session
         pipeline_ids: set[uuid.UUID] = set()
@@ -12370,13 +12360,13 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
     # the marker + dispatches it once the drain releases; capacity is then
     # re-checked by dispatch_run itself.
     if _row_is_capacity_defer_candidate(row):
-        deferred = await _capacity_defer_pending_run(
+        outcome = await _capacity_defer_pending_run(
             session,
             row,
             summary,
             capacity_cache=capacity_cache,
         )
-        if deferred:
+        if outcome != "continue":
             return enqueue_failed_redispatched
 
     # NO SAQ-internal eviction (B2): a version-pinned DEL/ZREM/LREM of
@@ -12479,14 +12469,17 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
     )
 
 
+_CapacityDeferOutcome = Literal["deferred", "continue", "skipped"]
+
+
 async def _capacity_defer_pending_run(
     session: AsyncSession,
     row: Any,
     summary: dict[str, Any],
     *,
     capacity_cache: _ReconcileCapacityCache | None = None,
-) -> bool:
-    """Mark a capacity-blocked pending run (FAR-225); True when deferred."""
+) -> _CapacityDeferOutcome:
+    """Return the capacity-defer outcome for a pending run (FAR-225)."""
     from farna.db.crud.run import ERROR_CODE_PIPELINE_CAPACITY, count_active_runs_for_pipeline
     from farna.db.models.pipeline import Pipeline
     from farna.db.soft_delete import include_soft_deleted
@@ -12504,18 +12497,15 @@ async def _capacity_defer_pending_run(
     else:
         max_concurrent = int(raw_max_concurrent) if raw_max_concurrent is not None else 0
     if max_concurrent <= 0:
-        return False
+        return "continue"
     if capacity_cache is not None:
         active = await capacity_cache.active_for(row.pipeline_id)
         if active >= max_concurrent:
-            # The snapshot count can include this row if it became active after
-            # the row select and can lag an external terminalisation; confirm
-            # with an authoritative count that excludes this row.
             active = await count_active_runs_for_pipeline(session, row.pipeline_id, include_pending=False, exclude_run_id=row.id)
     else:
         active = await count_active_runs_for_pipeline(session, row.pipeline_id, include_pending=False, exclude_run_id=row.id)
     if active < max_concurrent:
-        return False
+        return "continue"
     # FAR-225: mark the skipped run so it is rescued,
     # not killed. Stamping error_code='pipeline_capacity'
     # (a) excludes the run from the never_dispatched
@@ -12529,9 +12519,10 @@ async def _capacity_defer_pending_run(
     if int(getattr(result, "rowcount", 0) or 0) <= 0:
         status_result = await session.execute(text("SELECT status FROM runs WHERE id = :rid").bindparams(rid=row.id))
         if status_result.scalar_one_or_none() != "pending":
-            return False
+            summary["skipped"] += 1
+            return "skipped"
     summary["capacity_deferred"] += 1
-    return True
+    return "deferred"
 
 
 async def _re_enqueue_run(
