@@ -48,6 +48,7 @@ GENERATED_END = "<!-- version-manifest:end -->"
 NOT_RECORDED = "not recorded"
 SUPPORT_WINDOW_HEADER = "Support window"
 PROOF_CELL_HEADER = "Proof cell"
+CONTRACT_VERSION_HEADER = "Contract version"
 
 
 def _cell(value: str | None, fallback: str) -> str:
@@ -117,7 +118,7 @@ def _render_reference_stack(manifest: VersionManifest) -> list[str]:
             "Port",
             "Adapter",
             "Adapter version",
-            "Contract version",
+            CONTRACT_VERSION_HEADER,
             "Manifest digest",
             "Required capabilities",
             "Optional capabilities",
@@ -285,7 +286,7 @@ def _render_bindings(manifest: VersionManifest) -> list[str]:
         ]
         for binding in manifest.bindings
     ]
-    return lines + _render_table(["Role", "Port", "Named binding", "Contract version"], rows)
+    return lines + _render_table(["Role", "Port", "Named binding", CONTRACT_VERSION_HEADER], rows)
 
 
 def _render_capabilities(manifest: VersionManifest) -> list[str]:
@@ -305,7 +306,7 @@ def _render_capabilities(manifest: VersionManifest) -> list[str]:
             ]
             for entry in manifest.capabilities
         ]
-        lines.extend(_render_table(["Port", "Adapter", "Contract version", "Required capabilities", "Optional capabilities", "Status", "Proof / pending reason"], rows))
+        lines.extend(_render_table(["Port", "Adapter", CONTRACT_VERSION_HEADER, "Required capabilities", "Optional capabilities", "Status", "Proof / pending reason"], rows))
     lines.extend(["", "### Capability deltas", ""])
     if not manifest.capability_deltas:
         lines.append("No capability deltas are recorded yet.")
