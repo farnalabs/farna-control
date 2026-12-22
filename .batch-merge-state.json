@@ -144,6 +144,37 @@
       "title": "fix(FAR-3490): seed runner profiles only for registered engines and make first-run setup actionable"
     }
   ],
+  "failed_at": "2026-12-22T06:08:04Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 157395757330,
+      "name": "Validation: integration shard 2/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 157408792333,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 157395757330,
+        "name": "Validation: integration shard 2/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 157408792333,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 50983051544
+  },
   "included": [
     {
       "head_ref": "improve-arch-1797860381",
@@ -250,7 +281,7 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     50974263645
   ],
@@ -277,7 +308,8 @@
   ],
   "repair_commit": "f272c7b123adc8b2494b5c45fdc724dcc4737438",
   "run_id": 50983051544,
-  "updated_at": "2026-12-22T05:40:51Z",
+  "updated_at": "2026-12-22T06:08:04Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4603,
   "version": 1
 }
