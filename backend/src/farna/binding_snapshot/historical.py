@@ -1,9 +1,12 @@
-"""Historical read projection of the immutable run binding snapshot (SNAP-02).
+"""Historical read projection of the immutable run binding snapshot (SNAP-02, SNAP-05).
 
 The run record, receipt and evidence export resolve binding values from the
 minted ``run_binding_snapshots`` rows only. They never read a live adapter,
 binding or configuration row and never mint a snapshot on a read path (minting
-would read live configuration).
+would read live configuration). The rendered payload also carries the snapshot
+identity (owning run id, mint timestamp and content digest) with its per-field
+provenance, so the receipt and signed evidence record identify the same frozen
+snapshot the run record renders.
 """
 
 from __future__ import annotations
@@ -16,7 +19,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.binding_slots import BINDING_SNAPSHOT_SCHEMA_VERSION, BINDING_SNAPSHOT_SLOT_VALUES
-from farna.binding_snapshot.schema import SlotBindingSnapshot, validate_complete_slot_set
+from farna.binding_snapshot.schema import BindingSnapshotValidationError, SlotBindingSnapshot, validate_complete_slot_set
+from farna.binding_snapshot_identity import seal_binding_snapshot_payload, snapshot_identity_provenance
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 
@@ -82,16 +86,36 @@ def binding_snapshot_payload(snapshots: Sequence[SlotBindingSnapshot] | None) ->
 
     Returns ``None`` when the run has no minted snapshot. The slot records are
     ordered by the closed slot vocabulary so the payload is deterministic across
-    the run record API, the receipt and the signed evidence record.
+    the run record API, the receipt and the signed evidence record. The
+    snapshot-level identity (owning run id, mint timestamp and derived content
+    digest) and its per-field provenance sit alongside the slot records.
     """
     if snapshots is None:
         return None
     ordered = tuple(sorted(snapshots, key=lambda snapshot: _SLOT_ORDER[snapshot.slot]))
     validate_complete_slot_set(ordered)
-    return {
+    identity = _snapshot_identity_values(ordered)
+    payload: dict[str, Any] = {
         "schema_version": BINDING_SNAPSHOT_SCHEMA_VERSION,
+        "snapshot_identity": identity,
+        "snapshot_identity_provenance": snapshot_identity_provenance(identity),
         "slots": [snapshot.to_record() for snapshot in ordered],
     }
+    return seal_binding_snapshot_payload(payload)
+
+
+def _snapshot_identity_values(snapshots: Sequence[SlotBindingSnapshot]) -> dict[str, Any]:
+    """Read the snapshot-level identity values from the immutable row projection."""
+    run_ids = sorted({snapshot.snapshot_run_id for snapshot in snapshots if snapshot.snapshot_run_id})
+    if len(run_ids) > 1:
+        raise BindingSnapshotValidationError("Binding snapshot rows belong to more than one run.")
+    minted_values = sorted({snapshot.snapshot_minted_at for snapshot in snapshots if snapshot.snapshot_minted_at})
+    identity: dict[str, Any] = {}
+    if run_ids:
+        identity["run_id"] = run_ids[0]
+    if minted_values:
+        identity["minted_at"] = minted_values[0]
+    return identity
 
 
 __all__ = [

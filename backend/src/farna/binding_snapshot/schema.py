@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from farna.binding_slots import (
@@ -153,6 +154,12 @@ class SlotBindingSnapshot:
     model_identity_origins: tuple[str, ...]
     model_identity_provenance: Mapping[str, SnapshotProvenance]
     binding_config: Mapping[str, Any] = field(default_factory=dict)
+    # Mint-row identity metadata read by ``from_record`` for the historical
+    # snapshot-level identity (SNAP-05). Never part of the slot content schema
+    # (``to_record``) so a freshly built slot and a rebuilt row are equal in
+    # their contract fields.
+    snapshot_run_id: str | None = field(default=None, compare=False, repr=False)
+    snapshot_minted_at: str | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         self._validate_slot_and_scalars()
@@ -266,6 +273,8 @@ class SlotBindingSnapshot:
             model_identity_origins=_string_tuple(row.model_identity_origins),
             model_identity_provenance={str(key): SnapshotProvenance.from_dict(value) for key, value in provenance_payload.items() if isinstance(value, Mapping)},
             binding_config=dict(config),
+            snapshot_run_id=_identity_text(getattr(row, "run_id", None)),
+            snapshot_minted_at=_identity_timestamp(getattr(row, "created_at", None)),
         )
 
 
@@ -287,6 +296,21 @@ def _optional_text(value: Any) -> str | None:
     if value is None:
         return None
     return str(value)
+
+
+def _identity_text(value: Any) -> str | None:
+    """A mint-row identifier rendered as a non-empty string, else ``None``."""
+    if value is None:
+        return None
+    text = str(value)
+    return text if text.strip() else None
+
+
+def _identity_timestamp(value: Any) -> str | None:
+    """A mint-row timestamp rendered as an ISO-8601 string, else ``None``."""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return _identity_text(value)
 
 
 def _string_tuple(value: Any) -> tuple[str, ...]:

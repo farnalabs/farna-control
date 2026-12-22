@@ -46,7 +46,6 @@ from farna.api.dependencies import (
 )
 from farna.api.middleware.sensitive_mask import (
     is_sensitive_key,
-    mask_binding_snapshot_payload,
     mask_sensitive_value,
 )
 from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
@@ -57,11 +56,9 @@ from farna.api.team_scope import enforce_run_start_team_gate, resolve_trigger_ru
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.binding_snapshot import CapabilityDeltaRecord
-from farna.binding_snapshot.historical import (
-    binding_snapshot_payload,
-    load_run_binding_snapshot_in_session,
-)
+from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
 from farna.core.audit_coverage import audited
+from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.capability_manifest.provenance import ProvenanceRecord
 from farna.core.cost_controller.breakdown.params import compute_run_warnings, compute_run_warnings_count
 from farna.core.dispatch import dispatch_run
@@ -364,7 +361,7 @@ async def _do_get_binding_snapshot(
             org_id=principal.organisation_id,
             run_id=run_id,
         )
-    return mask_binding_snapshot_payload(binding_snapshot_payload(snapshots))
+    return render_binding_snapshot_payload(snapshots)
 
 
 async def _do_get_child_run_rollup(
@@ -1298,10 +1295,20 @@ class BindingSnapshotSlotResponse(BaseModel):
     binding_config: dict[str, Any]
 
 
+class BindingSnapshotIdentityResponse(BaseModel):
+    """The snapshot-level identity of the frozen binding snapshot (SNAP-05)."""
+
+    run_id: str | None = None
+    minted_at: str | None = None
+    snapshot_digest: str
+
+
 class BindingSnapshotResponse(BaseModel):
     """The mint-time binding snapshot a historical read resolves against."""
 
     schema_version: str
+    snapshot_identity: BindingSnapshotIdentityResponse | None = None
+    snapshot_identity_provenance: dict[str, dict[str, str]] = Field(default_factory=dict)
     slots: list[BindingSnapshotSlotResponse]
 
 

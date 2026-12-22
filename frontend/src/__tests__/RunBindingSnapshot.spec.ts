@@ -7,6 +7,16 @@ type BindingSnapshot = components['schemas']['BindingSnapshotResponse']
 
 const snapshot: BindingSnapshot = {
   schema_version: '1',
+  snapshot_identity: {
+    run_id: 'run-1',
+    minted_at: '2026-12-21T10:00:00+00:00',
+    snapshot_digest: 'sha256:' + 'e'.repeat(64),
+  },
+  snapshot_identity_provenance: {
+    run_id: { provenance_class: 'observed' },
+    minted_at: { provenance_class: 'observed' },
+    snapshot_digest: { provenance_class: 'derived', method: 'binding_snapshot.canonical_digest' },
+  },
   slots: [
     {
       slot: 'agent_runtime',
@@ -51,6 +61,9 @@ const snapshot: BindingSnapshot = {
       model_identity_origins: ['node_model_class'],
       model_identity_provenance: {
         model_requested_classes: { provenance_class: 'derived', method: 'run_snapshot.graph_json.nodes.model_class' },
+        model_requested_identities: { provenance_class: 'reported', author: 'agent' },
+        model_served_identities: { provenance_class: 'unavailable', reason: 'No model call has been observed yet.' },
+        model_identity_origins: { provenance_class: 'observed' },
       },
       binding_config: {
         model_backends: [{ model_backend_id: 'backend-1', model_id: 'snapshot-model', name: 'Snap Backend' }],
@@ -90,6 +103,36 @@ describe('RunBindingSnapshot', () => {
     expect(config.exists()).toBe(true)
     expect(config.text()).toContain('"model_id": "snapshot-model"')
     expect(config.text()).toContain('"name": "Snap Backend"')
+  })
+
+  it('renders the snapshot identity digest and mint timestamp', () => {
+    const wrapper = mountSnapshot()
+
+    const identity = wrapper.find('[data-testid="run-binding-snapshot-identity"]')
+    expect(identity.exists()).toBe(true)
+    expect(identity.find('[data-testid="run-binding-snapshot-digest"]').text()).toContain('sha256:' + 'e'.repeat(64))
+    expect(identity.find('[data-testid="run-binding-snapshot-minted-at"]').text()).toContain('2026-12-21T10:00:00+00:00')
+  })
+
+  it('renders the snapshot identity and slot model identity provenance without collapsing classes', () => {
+    const wrapper = mountSnapshot()
+
+    const provenance = wrapper.find('[data-testid="run-binding-snapshot-provenance"]')
+    expect(provenance.exists()).toBe(true)
+    const rows = provenance.findAll('[data-testid="run-field-provenance-row"]')
+    expect(rows.map(row => row.attributes('data-provenance-class'))).toEqual([
+      'observed',
+      'observed',
+      'derived',
+      'derived',
+      'reported',
+      'unavailable',
+      'observed',
+    ])
+    expect(provenance.text()).toContain('snapshot_identity.snapshot_digest')
+    expect(provenance.text()).toContain('binding_snapshot.canonical_digest')
+    expect(provenance.text()).toContain('agent')
+    expect(provenance.text()).toContain('No model call has been observed yet.')
   })
 
   it('renders served model identities when the snapshot records them', () => {

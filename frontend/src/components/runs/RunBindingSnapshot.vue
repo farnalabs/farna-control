@@ -1,6 +1,20 @@
 <template>
   <div class="space-y-2" data-testid="run-binding-snapshot">
     <p class="text-xs text-muted-foreground">{{ $t('components.RunBindingSnapshot.hint') }}</p>
+    <div
+      v-if="snapshot.snapshot_identity"
+      class="rounded-lg border bg-muted/30 px-3 py-2 text-xs"
+      data-testid="run-binding-snapshot-identity"
+    >
+      <p data-testid="run-binding-snapshot-digest">
+        <span class="text-muted-foreground">{{ $t('components.RunBindingSnapshot.snapshot_identity') }}:</span>
+        <span class="font-mono break-all">{{ snapshot.snapshot_identity.snapshot_digest }}</span>
+      </p>
+      <p v-if="snapshot.snapshot_identity.minted_at" data-testid="run-binding-snapshot-minted-at">
+        <span class="text-muted-foreground">{{ $t('components.RunBindingSnapshot.minted_at') }}:</span>
+        {{ snapshot.snapshot_identity.minted_at }}
+      </p>
+    </div>
     <dl class="space-y-2">
       <div
         v-for="slot in snapshot.slots"
@@ -49,18 +63,54 @@
         </dd>
       </div>
     </dl>
+    <div v-if="provenanceRecords.length > 0" class="space-y-1" data-testid="run-binding-snapshot-provenance">
+      <h4 class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('components.RunBindingSnapshot.provenance') }}</h4>
+      <RunFieldProvenance :records="provenanceRecords" />
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { components } from '@/lib/api/schema'
+import type { FieldProvenanceRecord } from '../../lib/fieldProvenance'
+import RunFieldProvenance from './RunFieldProvenance.vue'
 
 type BindingSnapshot = components['schemas']['BindingSnapshotResponse']
 type BindingSnapshotSlot = components['schemas']['BindingSnapshotSlotResponse']
 
-defineProps<{
+const props = defineProps<{
   snapshot: BindingSnapshot
 }>()
+
+type RawProvenance = Record<string, string>
+
+function toProvenanceRecord(field: string, raw: RawProvenance): FieldProvenanceRecord | null {
+  const provenanceClass = raw.provenance_class
+  if (!provenanceClass) return null
+  return {
+    field,
+    provenance_class: provenanceClass as FieldProvenanceRecord['provenance_class'],
+    method: raw.method ?? null,
+    author: raw.author ?? null,
+    reason: raw.reason ?? null,
+  }
+}
+
+const provenanceRecords = computed<FieldProvenanceRecord[]>(() => {
+  const records: FieldProvenanceRecord[] = []
+  for (const [field, provenance] of Object.entries(props.snapshot.snapshot_identity_provenance ?? {})) {
+    const record = toProvenanceRecord(`snapshot_identity.${field}`, provenance)
+    if (record) records.push(record)
+  }
+  for (const slot of props.snapshot.slots) {
+    for (const [field, provenance] of Object.entries(slot.model_identity_provenance ?? {})) {
+      const record = toProvenanceRecord(`${slot.slot}.${field}`, provenance)
+      if (record) records.push(record)
+    }
+  }
+  return records
+})
 
 function deltaText(slot: BindingSnapshotSlot): string {
   return slot.capability_deltas.map(delta => delta.capability).join(', ')

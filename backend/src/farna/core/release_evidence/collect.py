@@ -30,12 +30,12 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.binding_snapshot.historical import binding_snapshot_payload, load_run_binding_snapshots_in_session
+from farna.binding_snapshot.historical import load_run_binding_snapshots_in_session
+from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.guardrails.coverage import SeamCoverageState, parse_seam_coverage
 from farna.core.release_evidence.model import CheckOutcome, EvidenceGap, RunReference, SkippedCheck, WaiverRecord
-from farna.core.secret_patterns import mask_binding_snapshot_payload
 from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
 from farna.db.models.collection_install import CollectionInstall
@@ -247,7 +247,7 @@ async def collect_release_records(
         # snapshot when the run has one (SNAP-02), rendered and masked by the
         # same helpers; mirror that here so the digest matches the signed bytes.
         snapshots = snapshots_by_run.get(run.id)
-        binding_snapshot = mask_binding_snapshot_payload(binding_snapshot_payload(snapshots))
+        binding_snapshot = render_binding_snapshot_payload(snapshots)
         run_references.append(
             RunReference(
                 run_id=str(run.id),
