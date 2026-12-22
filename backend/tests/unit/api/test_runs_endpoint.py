@@ -977,6 +977,32 @@ def test_run_response_serializes_error_detail(client: TestClient) -> None:
     assert body["error_code"] == "harness.unknown"
 
 
+def test_run_response_exposes_binding_capability_deltas(client: TestClient) -> None:
+    run = _make_run(status="complete")
+    deltas = [
+        {
+            "port": "tracker",
+            "contract_version": "1.0",
+            "adapter_identifier": "linear",
+            "adapter_version": "1",
+            "capability": "work_item.list",
+            "requirement": "optional",
+            "reason": "not_declared",
+            "effect": "run proceeds without work-item listing",
+            "reference": "binding_snapshot.tracker:linear",
+        },
+    ]
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs._do_get_capability_deltas", AsyncMock(return_value=deltas)),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    assert resp.json()["capability_deltas"] == deltas
+
+
 def test_run_response_error_detail_none_when_run_succeeded(client: TestClient) -> None:
     run = _make_run(status="complete", error_detail=None, error_code=None)
     with (
