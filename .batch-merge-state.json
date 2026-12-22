@@ -10,16 +10,16 @@
   "conflict_retries": {
     "1797976404-daba4ef1::4532": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1797976404-daba4ef1",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "line-heartbeat.json`: kept both `failure-injection-rehearsal.yml` and `native-runner-matrix.yml` entries.\\n- `backend/src/farna/core/runtime_provider/__init__.py`: kept provider helper functions and adopted PR's `build_hub(max_local_concurrency: int | None = None)` signature.\\n- `backend/src/farna/core/runtime_provider/local.py`: consolidated on `resolve_max_local_concurrency()` and applied `effective_local_concurrency` worker split.\\n- `backend/tests/architecture/test_workflow_structure.py`: took main's removal of obsolete merge-queue tests.\\n- `docs/configuration-reference.md`: combined both concurrency-row descriptions.\\n\\nQuick gates: `py_compile` passed, JSON parsed, `git diff --check` passed; no conflict markers remain. Ruff was unavailable.\",\"time\":{\"start\":1797977099385,\"end\":1797977099960}}}\n{\"type\":\"step_finish\",\"timestamp\":1797977100037,\"sessionID\":\"ses_d6038afe6ffe5a1vZSAKWRjiqt\",\"part\":{\"id\":\"prt_29fc94ebb001Y7mbV1Fyx6BRn5\",\"reason\":\"stop\",\"messageID\":\"msg_29fc93d3d001Jecc1ggWJSm1XH\",\"sessionID\":\"ses_d6038afe6ffe5a1vZSAKWRjiqt\",\"type\":\"step-finish\",\"tokens\":{\"total\":112960,\"input\":491,\"output\":191,\"reasoning\":406,\"cache\":{\"write\":0,\"read\":111872}},\"cost\":0.000767466}}\n"
+        "agent_stdout": "0McG\",\"sessionID\":\"ses_d60323253ffe5VFwRGMUlEvqBF\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797977489401,\"sessionID\":\"ses_d60323253ffe5VFwRGMUlEvqBF\",\"part\":{\"id\":\"prt_29fcf3ded001eWWvgjnY8upnA2\",\"messageID\":\"msg_29fcf1f2c001kcraXrX5820McG\",\"sessionID\":\"ses_d60323253ffe5VFwRGMUlEvqBF\",\"type\":\"text\",\"text\":\"Resolved conflicts in:\\n- `backend/src/farna/core/runtime_provider/__init__.py`\\n- `backend/src/farna/core/runtime_provider/local.py`\\n- `backend/tests/architecture/test_workflow_structure.py`\\n- `docs/configuration-reference.md`\\n\\nLeft `.github/pipeline-heartbeat.json` untouched per the forbidden-path rule. Quick gates passed on changed files: `py_compile`, `ruff check`, `ruff format --check`, and `git diff --check -- <changed files>`.\",\"time\":{\"start\":1797977488877,\"end\":1797977489309}}}\n{\"type\":\"step_finish\",\"timestamp\":1797977489401,\"sessionID\":\"ses_d60323253ffe5VFwRGMUlEvqBF\",\"part\":{\"id\":\"prt_29fcf3fa200172a5IhAH1HQ2YS\",\"reason\":\"stop\",\"messageID\":\"msg_29fcf1f2c001kcraXrX5820McG\",\"sessionID\":\"ses_d60323253ffe5VFwRGMUlEvqBF\",\"type\":\"step-finish\",\"tokens\":{\"total\":69821,\"input\":1795,\"output\":111,\"reasoning\":679,\"cache\":{\"write\":0,\"read\":67236}},\"cost\":0.000944958}}\n"
       },
       "forbidden_paths": [
         ".github/pipeline-heartbeat.json"
       ],
-      "last_failure_at": "2026-12-22T22:05:00Z",
+      "last_failure_at": "2026-12-22T22:11:29Z",
       "last_reason": "conflict_forbidden_paths",
       "pr_number": 4532,
       "timed_out": false,
@@ -211,6 +211,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T22:06:22Z",
+  "updated_at": "2026-12-22T22:11:29Z",
   "version": 1
 }
