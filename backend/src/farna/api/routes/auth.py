@@ -631,9 +631,8 @@ def _mint_login_response(ctx: _LoginContext, settings: Settings) -> JSONResponse
 
 async def _resolve_lockout_audit_target(session: AsyncSession, email: str) -> tuple[uuid.UUID, uuid.UUID | None]:
     async with session.begin(), bootstrap_read(session):
-        account = await get_account_by_email(session, normalize_email(email))
-        if account is None:
-            account = await get_account_by_email(session, email)
+        candidates = [normalize_email(email), email.strip()]
+        account = (await session.execute(select(Account).where(Account.email.in_(candidates)))).scalar_one_or_none()
         if account is None:
             return SYSTEM_ORG_ID, None
         memberships = await list_memberships_for_account(session, account.id, active_only=True)

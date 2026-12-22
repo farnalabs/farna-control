@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
@@ -108,7 +109,7 @@ class TestPolicyHelpers:
         value = email_hash("user@example.com")
         assert len(value) == 64
         assert "user@example.com" not in value
-        assert int(value, 16) >= 0
+        assert value == hashlib.sha256(b"user@example.com").hexdigest()
 
     def test_compute_lockout_seconds_escalates_and_caps(self) -> None:
         assert compute_lockout_seconds(1, _POLICY) == 60

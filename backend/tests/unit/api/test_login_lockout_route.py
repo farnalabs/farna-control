@@ -30,7 +30,7 @@ from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.login_lockout import LoginLockout
 from farna.db.models.org_membership import OrgMembership
-from farna.db.models.organisation import Organisation
+from farna.db.models.organisation import SYSTEM_ORG_ID, Organisation
 from farna.db.models.token_family import TokenFamily
 from farna.settings import Settings, get_settings
 
@@ -138,6 +138,7 @@ async def _seed_account(
     *,
     email: str,
     break_glass: bool = False,
+    with_membership: bool = True,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     account_id = uuid.uuid4()
     org_id = uuid.uuid4()
@@ -154,7 +155,8 @@ async def _seed_account(
                 break_glass_expires_at=datetime.now(UTC) + timedelta(hours=1) if break_glass else None,
             )
         )
-        session.add(OrgMembership(account_id=account_id, organisation_id=org_id, role="admin"))
+        if with_membership:
+            session.add(OrgMembership(account_id=account_id, organisation_id=org_id, role="admin"))
     return account_id, org_id
 
 
@@ -403,3 +405,52 @@ async def test_reset_fail_open_propagates_cancelled_error(
     async with maker() as session:
         with pytest.raises(asyncio.CancelledError):
             await _reset_account_failures_fail_open(session, _EMAIL)
+
+
+async def test_lockout_disabled_successful_login_skips_reset(
+    maker: async_sessionmaker[AsyncSession],
+    app: Callable[[Settings], FastAPI],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed_account(maker, email=_EMAIL)
+    reset_spy = AsyncMock()
+    monkeypatch.setattr("farna.api.routes.auth.reset_account_failures", reset_spy)
+    application = app(_settings(auth_account_lockout_enabled=False))
+    async with _client(application) as client:
+        response = await _login(client, _EMAIL, _PASSWORD)
+    assert response.status_code == 200
+    reset_spy.assert_not_awaited()
+
+
+async def test_lockout_audit_without_membership_uses_system_org(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    account_id, _ = await _seed_account(maker, email=_EMAIL, with_membership=False)
+    marker = "no-membership-marker"
+    verdict = LockoutVerdict(locked=True, email_hash=marker, strike_count=1, retry_after_seconds=60, lockout_triggered=True)
+    async with maker() as session:
+        await _audit_account_lockout_fail_open(session, verdict, email=_EMAIL)
+    events = await _audit_events(maker, "login_account_locked")
+    assert len(events) == 1
+    assert events[0].organisation_id == SYSTEM_ORG_ID
+    assert events[0].resource_id == account_id
+    assert events[0].payload_json["email_hash"] == marker
+
+
+async def test_wrong_org_reset_failure_is_fail_open(
+    maker: async_sessionmaker[AsyncSession],
+    app: Callable[[Settings], FastAPI],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await _seed_account(maker, email=_EMAIL)
+    monkeypatch.setattr(
+        "farna.api.routes.auth.reset_account_failures",
+        AsyncMock(side_effect=[None, SQLAlchemyError("reset down")]),
+    )
+    application = app(_settings(multi_org_enabled=True))
+    async with _client(application) as client:
+        with caplog.at_level("WARNING", logger="farna.api.routes.auth"):
+            response = await _login(client, _EMAIL, _PASSWORD, org_slug="missing")
+    assert response.status_code == 403
+    assert "auth.account_lockout_reset_failed" in caplog.text
