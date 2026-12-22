@@ -30,8 +30,9 @@
 #      completes before the workloads are replaced, and the evidence signing key
 #      is byte-identical (hash unchanged).
 #   4. Rollback: the release returns to the previous revision, becomes Ready, the
-#      evidence signing key is unchanged, and the snapshot claim survives with
-#      its file intact (helm.sh/resource-policy: keep).
+#      evidence signing key is unchanged, and the pre-created snapshot claim
+#      survives with its file intact (the default chart claim's keep policy is
+#      asserted by the helm-template check in step 1).
 #   5. Node drain completes (no one-replica PDB blocks eviction) and the
 #      workloads recover.
 #   6. The evidence Secret mounts and reads identically on BOTH nodes - the
@@ -313,7 +314,7 @@ grep -q 'name: farna-lifecycle-farna-control-snapshots' <<<"$REAL_RENDER" \
   || fail "the default snapshot PVC must be named <fullname>-snapshots"
 grep -q 'helm.sh/resource-policy": keep' <<<"$REAL_RENDER" \
   || fail "the snapshot PVC must carry helm.sh/resource-policy: keep"
-grep -q 'helm.sh/hook": pre-install' <<<"$REAL_RENDER" \
+grep -Eq '"helm.sh/hook": pre-install[[:space:]]*$' <<<"$REAL_RENDER" \
   || fail "the snapshot PVC must be created by a pre-install hook (not pre-upgrade)"
 grep -q 'python -m farna.launcher.upgrade' <<<"$REAL_RENDER" \
   || fail "the migration Job's default command must invoke the snapshot helper"
@@ -323,9 +324,11 @@ grep -q 'FARNA_CONTROL_SNAPSHOT_DIR' <<<"$OVERLAY_RENDER" \
   || fail "the migration Job must set FARNA_CONTROL_SNAPSHOT_DIR when the snapshot claim is mounted"
 grep -q 'claimName: "farna-lifecycle-snapshots"' <<<"$OVERLAY_RENDER" \
   || fail "the migration Job must mount the configured snapshot claim"
-if grep -q 'FARNA_CONTROL_SNAPSHOT_DIR' <<<"$(helm template "$RELEASE" "$CHART" -f "$OVERLAY" --show-only templates/backend-deployment.yaml)"; then
-  fail "the backend workload must not set FARNA_CONTROL_SNAPSHOT_DIR (the Job is the only snapshot taker)"
-fi
+for comp in backend frontend saq-runner saq-system; do
+  if grep -q 'FARNA_CONTROL_SNAPSHOT_DIR' <<<"$(helm template "$RELEASE" "$CHART" -f "$OVERLAY" --show-only "templates/${comp}-deployment.yaml")"; then
+    fail "the ${comp} workload must not set FARNA_CONTROL_SNAPSHOT_DIR (the Job is the only snapshot taker)"
+  fi
+done
 SNAP_LINE="$(grep -n 'python -m farna.launcher.upgrade' <<<"$REAL_RENDER" | head -1 | cut -d: -f1)"
 AHEAD_LINE="$(grep -n 'ALIGNMENT_STATE.*= "ahead"' <<<"$REAL_RENDER" | head -1 | cut -d: -f1)"
 ALEMBIC_LINE="$(grep -n 'alembic upgrade heads' <<<"$REAL_RENDER" | awk -F: -v s="${SNAP_LINE:-0}" '$1 > s {print $1; exit}')"

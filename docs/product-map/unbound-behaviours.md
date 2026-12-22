@@ -658,7 +658,7 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/scripts/test_restore.py
 - `backup-restore-11` - `scripts/backup-prune.py` applies the documented retention policy (7 daily,
   - refs: backend/tests/unit/scripts/test_backup_prune.py, backend/tests/unit/scripts/test_backup_prune_classify_one.py
-- `backup-restore-13` - All migration-owning upgrade paths take a pre-upgrade snapshot immediately
+- `backup-restore-13` - The Compose, native and Helm upgrade paths take a pre-upgrade snapshot
   - refs: backend/tests/unit/launcher/test_upgrade_snapshot.py, backend/tests/unit/test_helm_snapshot.py
 - `backup-restore-14` - The snapshot refuses the upgrade before writing anything when the output
   - refs: backend/tests/unit/launcher/test_upgrade_snapshot.py

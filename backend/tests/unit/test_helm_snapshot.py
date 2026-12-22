@@ -1,16 +1,3 @@
-"""FAR-2675 - the Helm chart's pre-upgrade snapshot wiring.
-
-The chart's single migration Job takes a verified database snapshot before it
-runs ``alembic upgrade heads``, through the same shared helper the compose
-entrypoint uses. These tests pin the chart's values, the rendered PVC and Job
-mount/env, the ordering inside the Job command (ahead check -> snapshot ->
-alembic), the shell behaviour against stub executables, and the disk-guard
-refusal on the exact CLI invocation the Job runs.
-
-The rendered-chart tests execute ``helm template`` when helm is available; the
-source-shape assertions still run without a helm binary.
-"""
-
 from __future__ import annotations
 
 import os
@@ -27,6 +14,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _CHART = _REPO_ROOT / "deploy" / "helm" / "farna-control"
 _VALUES = _CHART / "values.yaml"
 _CHART_YAML = _CHART / "Chart.yaml"
+_TEMPLATE = _CHART / "templates" / "migration-job.yaml"
 _APP_VERSION = str(yaml.safe_load(_CHART_YAML.read_text(encoding="utf-8"))["appVersion"])
 _RELEASE = "snap-test"
 _FULLNAME = f"{_RELEASE}-farna-control"
@@ -61,8 +49,6 @@ def _render_docs(*extra: str) -> list[dict[str, Any]]:
 
 
 def _upgrade_args(*extra: str) -> tuple[str, ...]:
-    # `helm template --is-upgrade` renders the upgrade branch offline; the
-    # evidence signing key cannot be looked up, so render it unmounted.
     return ("--is-upgrade", "--set", "evidenceSigningKey.mint=false", *extra)
 
 
@@ -88,12 +74,6 @@ def _env(job: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {entry["name"]: entry for entry in _container(job).get("env", [])}
 
 
-def _job_script(job: dict[str, Any]) -> str:
-    command = _container(job)["command"]
-    assert command[:2] == ["/bin/sh", "-ec"]
-    return str(command[2])
-
-
 def _volume_names(job: dict[str, Any]) -> list[str]:
     return [volume["name"] for volume in job["spec"]["template"]["spec"].get("volumes", [])]
 
@@ -112,9 +92,19 @@ def _mount(job: dict[str, Any], name: str) -> dict[str, Any]:
     raise AssertionError(f"volume mount {name!r} is not rendered")
 
 
-# --------------------------------------------------------------------------
-# values.yaml default shape
-# --------------------------------------------------------------------------
+def _script_from_template() -> str:
+    lines = _TEMPLATE.read_text(encoding="utf-8").splitlines()
+    marker = "            - |"
+    start = next(index for index, line in enumerate(lines) if line == marker) + 1
+    script_lines: list[str] = []
+    for line in lines[start:]:
+        if not line.strip():
+            script_lines.append("")
+            continue
+        if not line.startswith(" " * 14):
+            break
+        script_lines.append(line[14:])
+    return "\n".join(script_lines).rstrip() + "\n"
 
 
 def test_values_default_snapshot_shape() -> None:
@@ -127,11 +117,6 @@ def test_values_default_snapshot_shape() -> None:
     assert not snapshot["storageClass"]
     assert snapshot["accessModes"] == ["ReadWriteOnce"]
     assert snapshot["mountPath"] == "/backups"
-
-
-# --------------------------------------------------------------------------
-# Rendered chart: PVC and Job wiring
-# --------------------------------------------------------------------------
 
 
 def test_install_render_creates_snapshot_pvc_and_does_not_mount_it() -> None:
@@ -212,9 +197,9 @@ def test_workloads_never_receive_snapshot_dir() -> None:
 
 
 def test_job_command_orders_ahead_check_snapshot_and_alembic() -> None:
-    script = _job_script(_migration_job(_render_docs(*_upgrade_args())))
+    script = _script_from_template()
     ahead_index = script.index('if [ "$ALIGNMENT_STATE" = "ahead" ]')
-    snapshot_index = script.index("python -m farna.launcher.upgrade")
+    snapshot_index = script.index("PGOPTIONS='' python -m farna.launcher.upgrade")
     alembic_index = script.index("\nalembic upgrade heads\n")
     assert ahead_index < snapshot_index
     assert snapshot_index < alembic_index
@@ -222,10 +207,6 @@ def test_job_command_orders_ahead_check_snapshot_and_alembic() -> None:
     assert '--output-dir "$FARNA_CONTROL_SNAPSHOT_DIR"' in script
     assert "--skip-if-pristine" in script
 
-
-# --------------------------------------------------------------------------
-# Job shell behaviour (stub executables, no cluster)
-# --------------------------------------------------------------------------
 
 _SH = shutil.which("sh")
 _SH_AVAILABLE = _SH is not None
@@ -237,11 +218,11 @@ def _write_stub_bins(tmp_path: Path) -> Path:
     python_stub = bin_dir / "python"
     python_stub.write_text(
         "#!/bin/sh\n"
-        'printf "python %s\\n" "$*" >> "$CALL_LOG"\n'
         'case "$*" in\n'
-        '  "-m farna.db.bootstrap_role") exit 0 ;;\n'
-        '  "-m farna.db.alignment --report") printf "%s\\n" "$ALIGNMENT_STATE"; exit 0 ;;\n'
+        '  "-m farna.db.bootstrap_role") printf "python %s\\n" "$*" >> "$CALL_LOG"; exit 0 ;;\n'
+        '  "-m farna.db.alignment --report") printf "python %s\\n" "$*" >> "$CALL_LOG"; printf "%s\\n" "$ALIGNMENT_STATE"; exit 0 ;;\n'
         '  "-m farna.launcher.upgrade"*)\n'
+        '    printf "python %s [PGOPTIONS=%s]\\n" "$*" "${PGOPTIONS-<unset>}" >> "$CALL_LOG"\n'
         '    if [ -n "${UPGRADE_OUTPUT:-}" ]; then printf "%s\\n" "$UPGRADE_OUTPUT"; fi\n'
         '    exit "${UPGRADE_EXIT:-0}" ;;\n'
         "esac\n"
@@ -302,7 +283,7 @@ def _calls(tmp_path: Path) -> list[str]:
 @pytest.mark.skipif(not _SH_AVAILABLE, reason="POSIX sh is required to execute the Job command")
 class TestJobShell:
     def _script(self) -> str:
-        return _job_script(_migration_job(_render_docs(*_upgrade_args())))
+        return _script_from_template()
 
     def test_takes_owner_snapshot_before_alembic(self, tmp_path: Path) -> None:
         snapshot_path = "/backups/pre-upgrade-dump-0.4.10-20261222-000000"
@@ -317,6 +298,7 @@ class TestJobShell:
         assert "--output-dir /backups" in calls[2]
         assert f"--release {_APP_VERSION}" in calls[2]
         assert "--skip-if-pristine" in calls[2]
+        assert "[PGOPTIONS=]" in calls[2]
         assert calls[3] == "alembic upgrade heads"
         assert f"Pre-upgrade snapshot verified: {snapshot_path}" in result.stdout
 
@@ -358,11 +340,6 @@ class TestJobShell:
         assert calls[0] == "python -m farna.db.bootstrap_role"
         assert calls[1] == "python -m farna.db.alignment --report"
         assert calls[2] == "alembic upgrade heads"
-
-
-# --------------------------------------------------------------------------
-# Disk guard on the Job's exact CLI invocation
-# --------------------------------------------------------------------------
 
 
 def test_helm_snapshot_cli_refuses_on_a_full_volume_before_dumping(

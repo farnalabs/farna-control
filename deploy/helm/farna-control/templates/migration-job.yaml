@@ -145,13 +145,13 @@ spec:
               if [ -n "${FARNA_CONTROL_SNAPSHOT_DIR:-}" ]; then
                 echo "=== Migration Job: pre-upgrade snapshot (owner role, before Alembic) ==="
                 if [ -n "${FARNA_CONTROL_VERSION:-}" ]; then
-                  snapshot="$(python -m farna.launcher.upgrade \
+                  snapshot="$(PGOPTIONS='' python -m farna.launcher.upgrade \
                     --db-url "$DATABASE_ADMIN_URL" \
                     --output-dir "$FARNA_CONTROL_SNAPSHOT_DIR" \
                     --release "$FARNA_CONTROL_VERSION" \
                     --skip-if-pristine)"
                 else
-                  snapshot="$(python -m farna.launcher.upgrade \
+                  snapshot="$(PGOPTIONS='' python -m farna.launcher.upgrade \
                     --db-url "$DATABASE_ADMIN_URL" \
                     --output-dir "$FARNA_CONTROL_SNAPSHOT_DIR" \
                     --skip-if-pristine)"

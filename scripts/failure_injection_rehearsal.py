@@ -3022,14 +3022,13 @@ class Rehearsal:
             count = self.psql(
                 MIGRATE_NAMESPACE,
                 pg_pod,
-                "SELECT count(*) FROM pg_stat_activity WHERE state='active' AND pid <> pg_backend_pid() AND wait_event_type='Lock' AND query ILIKE '%pipelines%'",
+                "SELECT count(*) FROM pg_stat_activity WHERE state='active' AND pid <> pg_backend_pid() AND wait_event_type='Lock' AND query ILIKE '%alter table%' AND query ILIKE '%pipelines%'",
             )
         except RehearsalError:
             return False
         return count.strip() not in {"0", ""}
 
     def _migration_job_snapshot_dir(self) -> bool:
-        """Whether the live migration Job mounts the FAR-2675 snapshot volume."""
         try:
             proc = self.kube(
                 "migration-job-snapshot-check",
@@ -3440,7 +3439,7 @@ class Rehearsal:
                 backend_image=self.app_backend_image,
                 frontend_image=self.app_frontend_image,
             )
-            lock_script = "BEGIN; LOCK TABLE pipelines IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(300); COMMIT;"
+            lock_script = "BEGIN; LOCK TABLE pipelines IN ACCESS SHARE MODE; SELECT pg_sleep(300); COMMIT;"
             # Fixed argv, no shell.
             lock_proc = subprocess.Popen(  # noqa: S603
                 [  # noqa: S607
@@ -3474,7 +3473,7 @@ class Rehearsal:
                     lambda: self._pipeline_lock_held(pg_pod),
                     timeout=30.0,
                     interval=0.5,
-                    description="the rehearsal ACCESS EXCLUSIVE lock on pipelines to be held",
+                    description="the rehearsal ACCESS SHARE lock on pipelines to be held",
                 )
                 upgrade_log = self.write_temp_file("fi-helm-log-", "first-upgrade.log", "")
                 with upgrade_log.open("w", encoding="utf-8") as log_handle:
@@ -3495,10 +3494,11 @@ class Rehearsal:
                     time.sleep(1.5)
                     injection_ts = time.time()
                     injection = (
-                        "Hold ACCESS EXCLUSIVE on pipelines, start `helm upgrade` to the current backend image (chart "
-                        f"pre-upgrade migration Job runs `alembic upgrade heads` from {revision_k}), confirm the migration "
-                        f"is blocked on the lock, then repeatedly `kill -QUIT 1` the migration release's single Postgres pod "
-                        f"({pg_pod}) until the Job fails. NOT a failover; the chart pre-upgrade snapshot is taken before the migration begins (FAR-2675). "
+                        "Hold ACCESS SHARE on pipelines (compatible with the pre-upgrade pg_dump snapshot, blocking the "
+                        f"migration's ALTER TABLE), start `helm upgrade` to the current backend image (chart pre-upgrade migration "
+                        f"Job snapshots then runs `alembic upgrade heads` from {revision_k}), confirm the migration is blocked on "
+                        f"the lock, then repeatedly `kill -QUIT 1` the migration release's single Postgres pod ({pg_pod}) until the "
+                        "Job fails. NOT a failover; the chart pre-upgrade snapshot completes before the migration begins (FAR-2675). "
                         "Finally restore Postgres and run `helm upgrade` again (fix-forward)."
                     )
                     job_failed_at, helm_exit, kill_count = self._drive_migration_db_outage(upgrade_proc, pg_pod, injection_ts)

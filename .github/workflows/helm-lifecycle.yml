@@ -41,6 +41,11 @@ on:
       - "backend/src/farna/launcher/evidence_key.py"
       - "backend/src/farna/launcher/upgrade.py"
       - "backend/src/farna/db/plain_dump.py"
+      - "backend/src/farna/db/alignment.py"
+      - "backend/src/farna/db/bootstrap_role.py"
+      - "backend/src/farna/cli/backup.py"
+      - "backend/src/farna/settings.py"
+      - "backend/Dockerfile"
       - "scripts/helm-lifecycle-test.sh"
       - "scripts/helm-snapshot-rehearsal.sh"
       - ".github/workflows/helm-lifecycle.yml"
@@ -54,6 +59,11 @@ on:
       - "backend/src/farna/launcher/evidence_key.py"
       - "backend/src/farna/launcher/upgrade.py"
       - "backend/src/farna/db/plain_dump.py"
+      - "backend/src/farna/db/alignment.py"
+      - "backend/src/farna/db/bootstrap_role.py"
+      - "backend/src/farna/cli/backup.py"
+      - "backend/src/farna/settings.py"
+      - "backend/Dockerfile"
       - "scripts/helm-lifecycle-test.sh"
       - "scripts/helm-snapshot-rehearsal.sh"
       - ".github/workflows/helm-lifecycle.yml"
@@ -77,7 +87,7 @@ jobs:
   lifecycle:
     name: chart install / upgrade / rollback / drain
     runs-on: ubicloud-standard-2
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

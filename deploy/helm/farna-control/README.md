@@ -605,7 +605,7 @@ half of the recovery.
   the owner role (`DATABASE_ADMIN_URL`), never the NOBYPASSRLS application role.
 - It is written to the snapshot PVC (`<fullname>-snapshots`, or
   `migration.snapshot.existingClaim`) at `migration.snapshot.mountPath`
-  (  `/backups`). This is a separate PVC from the database, so restoring does not
+  (`/backups`). This is a separate PVC from the database, so restoring does not
   depend on the database volume. The Job log prints the verified path while it
   runs, e.g.
   `Pre-upgrade snapshot verified: /backups/pre-upgrade-dump-0.4.10-20261222-101500`;
@@ -615,9 +615,13 @@ half of the recovery.
   `backup-info.json`. Retention keeps the two newest verified snapshots plus the
   newest snapshot of the database's current schema (at most three).
 - If the claim lacks room, the Job fails at the disk guard **before** Alembic
-  runs and says so; the database stays at its previous revision. Free space
-  (delete old snapshots from the claim), expand the claim where the
-  StorageClass allows it, or create a larger claim and set
+  runs and prints the refusal; the database stays at its previous revision. The
+  default `migration.hookDeletePolicy` deletes the failed Job and its log, so to
+  read the refusal run the upgrade with
+  `--set migration.hookDeletePolicy=before-hook-creation` (on an upgrade the Job
+  reads its URLs from the Secret, so the retained spec carries no plaintext
+  password). Free space (delete old snapshots from the claim), expand the claim
+  where the StorageClass allows it, or create a larger claim and set
   `migration.snapshot.existingClaim`, then retry the upgrade.
 
 **What `helm rollback` does and does not do.**
@@ -635,7 +639,11 @@ half of the recovery.
 
 In the commands below, `<fullname>` is the chart's fullname: `<release>` when
 the release name contains `farna-control` (for example a release named
-`farna-control`), otherwise `<release>-farna-control`.
+`farna-control`), otherwise `<release>-farna-control`. `<mount-path>` is
+`migration.snapshot.mountPath` (default `/backups`). `<backend-image>` is the
+backend image the failed release ran (the chart's `backend.image` repository and
+digest or tag). Add the release's `imagePullSecrets` entry to both recovery pods
+when the registry is private.
 
 1. **Find the snapshot and the target revision.** The migration Job log prints
    the verified path while it runs, but the default `migration.hookDeletePolicy`
@@ -652,6 +660,8 @@ the release name contains `farna-control` (for example a release named
    spec:
      restartPolicy: Never
      automountServiceAccountToken: false
+     imagePullSecrets:
+       - name: <your-image-pull-secret>  # omit when the backend image is public
      securityContext:
        runAsNonRoot: true
        runAsUser: 1000
@@ -661,8 +671,8 @@ the release name contains `farna-control` (for example a release named
          type: RuntimeDefault
      containers:
        - name: list
-         image: ghcr.io/farnalabs/farna-control/backend:<release-version>
-         command: ["sh", "-c", "ls -1 /backups/pre-upgrade-dump-*"]
+         image: <backend-image>
+         command: ["sh", "-c", "ls -1 <mount-path>/pre-upgrade-dump-*"]
          securityContext:
            allowPrivilegeEscalation: false
            readOnlyRootFilesystem: true
@@ -670,7 +680,7 @@ the release name contains `farna-control` (for example a release named
              drop: ["ALL"]
          volumeMounts:
            - name: snapshots
-             mountPath: /backups
+             mountPath: <mount-path>
            - name: tmp
              mountPath: /tmp
      volumes:
@@ -689,11 +699,12 @@ the release name contains `farna-control` (for example a release named
    instead. Find the last healthy revision with `helm history <release> -n <namespace>`.
 
 2. **Stop every writer.** A restore drops and recreates the `public` schema, so
-   no pod may be writing while it runs. Scale the release's workloads to zero
-   (this is a manual emergency step; the next `helm rollback` restores the old
-   replica counts):
+   no pod may be writing while it runs. Record the current replica counts, then
+   scale the release's workloads to zero:
 
    ```bash
+   kubectl -n <namespace> get deploy -l app.kubernetes.io/instance=<release> \
+     -o custom-columns=NAME:.metadata.name,REPLICAS:.spec.replicas
    kubectl -n <namespace> scale deploy \
      -l app.kubernetes.io/instance=<release> --replicas=0
    kubectl -n <namespace> wait --for=delete pod \
@@ -701,9 +712,8 @@ the release name contains `farna-control` (for example a release named
    ```
 
 3. **Restore the snapshot into the Postgres service.** Run the release image
-   as a one-off pod that mounts the snapshot claim read-write and inherits the
-   database URLs from the release Secret (never put the owner password in a
-   command line). This is the same `farna-control restore` command the compose
+   as a one-off pod that mounts the snapshot claim read-write and reads only
+   the Secret keys it needs (never put the owner password in a command line). This is the same `farna-control restore` command the compose
    path runs:
 
    ```bash
@@ -715,6 +725,8 @@ the release name contains `farna-control` (for example a release named
    spec:
      restartPolicy: Never
      automountServiceAccountToken: false
+     imagePullSecrets:
+       - name: <your-image-pull-secret>  # omit when the backend image is public
      securityContext:
        runAsNonRoot: true
        runAsUser: 1000
@@ -724,15 +736,15 @@ the release name contains `farna-control` (for example a release named
          type: RuntimeDefault
      containers:
        - name: restore
-         image: ghcr.io/farnalabs/farna-control/backend:<release-version>
+         image: <backend-image>
          command:
            - farna-control
            - restore
-           - /backups/pre-upgrade-dump-<version>-<timestamp>
+           - <mount-path>/pre-upgrade-dump-<version>-<timestamp>
            - --yes
            - --verify-target-schema
            - --safety-dump-dir
-           - /tmp
+           - <mount-path>
          env:
            - name: FARNA_CONTROL_DB
              value: "postgres"
@@ -763,7 +775,7 @@ the release name contains `farna-control` (for example a release named
              drop: ["ALL"]
          volumeMounts:
            - name: snapshots
-             mountPath: /backups
+             mountPath: <mount-path>
            - name: tmp
              mountPath: /tmp
      volumes:
@@ -782,9 +794,11 @@ the release name contains `farna-control` (for example a release named
    database URLs plus `SECRET_KEY` and `FERNET_KEY` for the settings loader and
    credential check. It never mounts the whole application Secret.
    `--verify-target-schema` accepts a target the failed upgrade migrated past
-   the snapshot. The restore takes a pre-restore safety dump into `/tmp` and
-   leaves the application stopped. If the claim name is
-   `migration.snapshot.existingClaim`, mount that claim instead.
+   the snapshot, but the restore pod must run the image of the release that took
+   the snapshot (the failed upgrade's target image), because its migration tree
+   must recognise the newer target revision. The restore writes its pre-restore
+   safety dump into `<mount-path>` and leaves the application stopped. If the
+   claim name is `migration.snapshot.existingClaim`, mount that claim instead.
 
 4. **Return to the previous release.** Roll the release back to the revision
    that owns the restored schema (or scale the still-current release back up if
@@ -794,9 +808,17 @@ the release name contains `farna-control` (for example a release named
    helm rollback <release> <previous-revision> -n <namespace> --wait --timeout 15m
    ```
 
-   Rollback restores the previous Deployments and replica counts; it does not
-   touch the restored database. If the release was not replaced, scale the
-   existing workloads back up with the previous replica counts instead.
+   Rollback restores the previous Deployment specs, but it does not touch the
+   restored database and does not undo a manual scale-to-zero (the replica count
+   is identical in both revisions, so Helm's three-way merge leaves the live
+   zero in place). Scale each Deployment back to the counts recorded in step 2:
+
+   ```bash
+   kubectl -n <namespace> scale deploy <deployment> --replicas=<recorded-count>
+   ```
+
+   If the release was not replaced, scale the existing workloads back up the
+   same way instead of rolling back.
 
 5. **Verify.** Confirm the schema is the snapshot's revision, the pods are
    Ready, and the API reports the previous version and healthy readiness:
@@ -1066,15 +1088,15 @@ kubectl delete namespace farna-control  # If namespace.create=true
 - [x] **Kubernetes restore rehearsal (kind, 2026-12-22):** `scripts/helm-snapshot-rehearsal.sh`
   on a kind cluster with a real Postgres 16 fixture and the backend image:
   the migration Job log showed `Pre-upgrade snapshot verified:
-  /backups/pre-upgrade-dump-0.4.10-20261222-203325` before
+  /backups/pre-upgrade-dump-0.4.10-20261222-212505` before
   `=== Migration Job: alembic upgrade heads ===`; the snapshot manifest recorded
   the pre-migration schema `0388_detection_only_outputs`; the upgrade reached
   `0389_policy_decisions`; and a one-off `farna-control restore` pod returned
   the schema to `0388_detection_only_outputs`, preserved the seeded pre-upgrade
   marker row, and removed the post-migration `policy_decisions` table. The
-  rehearsal is on demand, not wired into CI; the disk guard is proven by the
-  unit tests because kind's local-path StorageClass does not enforce PVC
-  capacity.
+  rehearsal runs in the `helm-lifecycle` workflow after the chart lifecycle
+  test; the disk guard is proven by the unit tests because kind's local-path
+  StorageClass does not enforce PVC capacity.
 - [ ] **Kubernetes restore limits:** full application rollback with an external
   managed Postgres and every supported CSI/StorageClass remains unvalidated.
 - [x] **Chart lifecycle in kind (FAR-3132, FAR-3338):** `scripts/helm-lifecycle-test.sh`

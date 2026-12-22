@@ -67,9 +67,11 @@ deployment Postgres and Redis are customer-operated external services.
    Sentinel/Cluster and no failover. This measures the application against a
    volatile Redis restart.
 7. **migration-db-failure.** Install the previous published release through the
-   chart, seed a pipeline and probe row, hold `ACCESS EXCLUSIVE` on `pipelines`,
-   and run `helm upgrade` to the current backend image so the chart's
-   pre-upgrade migration Job is genuinely in flight and blocked on the lock.
+   chart, seed a pipeline and probe row, hold `ACCESS SHARE` on `pipelines`
+   (compatible with the pre-upgrade `pg_dump` snapshot, blocking the migration's
+   `ALTER TABLE`), and run `helm upgrade` to the current backend image so the
+   chart's pre-upgrade migration Job snapshots, then its Alembic step is
+   genuinely in flight and blocked on the lock.
    Then repeatedly `kill -QUIT 1` the migration release's single Postgres pod
    until the Job fails. Restore Postgres, record the schema state and whether
    the old release serves, then run `helm upgrade` again (fix-forward). This
@@ -372,7 +374,7 @@ durability.
 
 ### migration-db-failure - INSIDE-CONTRACT
 
-With `ACCESS EXCLUSIVE` held on `pipelines`, started `helm upgrade` to the
+With `ACCESS EXCLUSIVE` held on `pipelines` (the recorded run predates the chart snapshot and the lock-mode change), started `helm upgrade` to the
 current backend image from the previous release's database revision
 `0378_hitl_claims_pending_expiry_redrive`, confirmed the chart's pre-upgrade
 migration Job was blocked on the lock, then repeatedly sent `kill -QUIT 1` to
@@ -458,9 +460,10 @@ What was **not** truthfully injected, and what the harness substituted:
   first version used a connector `query` node; that exposed a product defect
   (below) and the harness switched to the `write` operation, which returns a
   JSON-serialisable dict.
-- **Migration failure uses a deterministic held lock** (`ACCESS EXCLUSIVE` on
-  `pipelines`, where migration `0380` alters the table) so the real
-  `alembic upgrade heads` Job is provably in flight before Postgres is killed.
+- **Migration failure uses a deterministic held lock** (`ACCESS SHARE` on
+  `pipelines`, which blocks migration `0380`'s `ALTER TABLE` without blocking
+  the pre-upgrade `pg_dump` snapshot) so the real `alembic upgrade heads` step
+  is provably in flight before Postgres is killed.
   Data corruption and snapshot restore are not simulated: the chart's migration
   Job now mounts the snapshot PVC and takes the pre-upgrade snapshot (FAR-2675),
   but the rehearsal still measures the fix-forward path rather than restoring

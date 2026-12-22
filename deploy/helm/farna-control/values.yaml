@@ -593,7 +593,9 @@ migration:
   # below activeDeadlineSeconds (below), otherwise Kubernetes kills the Job
   # before Postgres can fail the statement with a legible timeout error - the
   # guarantee would never fire. Both are generous enough for a real migration;
-  # tighten them if your migrations are small and fast.
+  # tighten them if your migrations are small and fast. The snapshot step clears
+  # PGOPTIONS for its own pg_dump so a large dump is not killed by these
+  # migration bounds; activeDeadlineSeconds still bounds the whole Job.
   lockTimeoutSeconds: 60
   statementTimeoutSeconds: 1500
   # Retries a transient connection failure at Job start without looping into a

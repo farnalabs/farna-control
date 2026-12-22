@@ -41,7 +41,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 CHART="${REPO_ROOT}/deploy/helm/farna-control"
 
-CLUSTER="farna-snapshot-rehearsal"
+CLUSTER="farna-snapshot-rehearsal-$$"
+CLUSTER_CREATED=0
 PG_NS="pg"
 PG_PASSWORD="rehearsal-pg-password"
 RELEASE_OK="snap-ok"
@@ -69,8 +70,10 @@ cleanup() {
     log "--keep set: leaving cluster '${CLUSTER}', kubeconfig ${KUBECONFIG}, and temp dir ${TMP}"
     return
   fi
-  log "Deleting the kind cluster '${CLUSTER}'"
-  kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+  if [[ "$CLUSTER_CREATED" -eq 1 ]]; then
+    log "Deleting the kind cluster '${CLUSTER}'"
+    kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+  fi
   rm -rf "$KUBECONFIG_DIR" "$TMP"
 }
 trap cleanup EXIT
@@ -147,6 +150,7 @@ rm -rf "$PG_BUILD_DIR"
 # ----------------------------------------------------------------------------
 log "Creating the kind cluster '${CLUSTER}'"
 kind create cluster --name "$CLUSTER" --wait 180s
+CLUSTER_CREATED=1
 kind load docker-image "$BACKEND_IMAGE" "$STUB_IMAGE" "$PG_IMAGE" --name "$CLUSTER" >/dev/null
 
 log "Deploying the Postgres 16 fixture"
@@ -308,6 +312,7 @@ metadata:
   name: ${pod}
 spec:
   restartPolicy: Never
+  automountServiceAccountToken: false
   securityContext:
     runAsNonRoot: true
     runAsUser: 1000
@@ -319,6 +324,11 @@ spec:
     - name: seed
       image: ${BACKEND_IMAGE}
       imagePullPolicy: IfNotPresent
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
       command: ["sh", "-ec"]
       args:
         - |
@@ -439,7 +449,7 @@ spec:
         - --yes
         - --verify-target-schema
         - --safety-dump-dir
-        - /tmp
+        - /backups
       env:
         - name: FARNA_CONTROL_DB
           value: "postgres"
