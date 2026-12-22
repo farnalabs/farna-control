@@ -222,7 +222,7 @@ def test_timeline_summary_reports_deletion_endpoint_and_replacement_times(tmp_pa
         _snapshot(base + 50.0, pods=[replacement], endpoints=["10.0.0.2"]),
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    summary = rehearsal.timeline_summary({"path": path}, base, target_pod="backend-old", target_node="worker")
+    summary = rehearsal.timeline_summary({"path": path}, base, target_pod="backend-old")
     hits = summary["first_observed_seconds"]
     assert summary["available"] is True
     assert summary["snapshots"] == 4

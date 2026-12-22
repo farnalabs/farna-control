@@ -2700,6 +2700,7 @@ async def _startup_worker_heartbeat_hook(ctx: dict[str, Any]) -> None:
     heartbeat = asyncio.create_task(_refresh_worker_heartbeat(worker), name="worker-heartbeat-refresh")
     heartbeat.add_done_callback(_consume_task_result)
     ctx[_WORKER_READY_CTX_HEARTBEAT] = heartbeat
+    await asyncio.sleep(0)
 
 
 async def _startup_worker_readiness_hook(ctx: dict[str, Any]) -> None:

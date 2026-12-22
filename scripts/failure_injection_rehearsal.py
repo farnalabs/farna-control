@@ -1516,9 +1516,10 @@ class Rehearsal:
         would bury the meaningful commands in commands.jsonl. The timeline
         itself is the evidence.
         """
+        # The argv list is fixed (never a shell) and kubectl is resolved from PATH.
         try:
-            proc = subprocess.run(  # noqa: S603 - fixed argv list, never a shell
-                ["kubectl", "--context", self.context, *args],  # noqa: S607 - kubectl resolved from PATH
+            proc = subprocess.run(  # noqa: S603
+                ["kubectl", "--context", self.context, *args],  # noqa: S607
                 cwd=REPO_ROOT,
                 capture_output=True,
                 text=True,
@@ -1817,7 +1818,6 @@ class Rehearsal:
         injection_ts: float,
         *,
         target_pod: str,
-        target_node: str | None = None,
     ) -> dict[str, Any]:
         """Derive transition times from the sampled Kubernetes timeline."""
         path: Path = sampler["path"]
@@ -2104,7 +2104,6 @@ class Rehearsal:
                 sampler,
                 injection_ts,
                 target_pod=target_pod,
-                target_node=target_node,
             )
             backend_logs = self.capture_backend_logs(name)
             stats, timings = self._collect_requests(
@@ -3570,7 +3569,7 @@ class Rehearsal:
     # -- orchestration / teardown ---------------------------------------
 
     def teardown(self) -> str:
-        for sampler in list(self._active_samplers):
+        for sampler in self._active_samplers[:]:
             self.stop_timeline_sampler(sampler)
         for forward in [self.api, *self.port_forwards]:
             forward.stop()
