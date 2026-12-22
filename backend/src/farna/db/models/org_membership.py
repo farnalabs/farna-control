@@ -4,7 +4,7 @@ from datetime import datetime
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from farna.db.models.base import OrgScoped
+from farna.db.models.base import JSONB_COL, OrgScoped
 
 _ACTIVE_WHERE = "deactivated_at IS NULL"
 
@@ -51,3 +51,17 @@ class OrgMembership(OrgScoped):
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False)
     deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     scim_external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # FAR-3227: SCIM User attributes are membership-scoped (a SCIM User resource
+    # is the org membership, not the account-global identity). Scalar columns for
+    # the single-valued attributes and a JSONB list for the multi-valued emails.
+    scim_display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scim_name_given: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scim_name_middle: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scim_name_family: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scim_name_formatted: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scim_emails: Mapped[list[dict[str, object]] | None] = mapped_column(JSONB_COL, nullable=True)
+    scim_department: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scim_division: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scim_organization: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scim_employee_number: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scim_manager_value: Mapped[str | None] = mapped_column(String(255), nullable=True)

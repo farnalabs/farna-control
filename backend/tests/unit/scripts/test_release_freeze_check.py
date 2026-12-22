@@ -1,7 +1,7 @@
 """Unit tests for .github/scripts/release-freeze-check.py.
 
-These prove the shared release-freeze gate used by both the merge-queue
-`freeze-gate` job and the pre-merge TOCTOU re-verify step:
+These prove the shared release-freeze gate used by the merge pipeline's
+pre-merge checks:
   * queries the `release-freeze` branch namespace, not the tag namespace,
   * detects an active freeze (branch present) on the first successful response,
   * treats a missing branch as open (gate clear),

@@ -1812,11 +1812,13 @@ async def defer_capacity_denied_run_to_awaiting_human(
     dispatched (the HITL route's inline resume, the MCP ``review_hitl``
     decision, or ``dispatcher_reconcile``'s F6a re-dispatch). A full org
     sandbox cap must therefore never terminal-fail the decided run.
-    ``executor._enforce_resume_sandbox_capacity`` raises
-    ``SandboxCapacityExceededError`` on the resume path ONLY (it is the sole
-    raiser of this exception type), and its transaction rolls back — but the
-    resume CLAIM has already moved the row to ``running``. This fenced write
-    restores ``awaiting_human`` so the committed decision survives and
+    ``SandboxCapacityExceededError`` is raised by the resume capacity gates
+    (``executor._enforce_resume_sandbox_capacity``,
+    ``run_shape._enforce_resume_pipeline_capacity``) and by the dispatch-time
+    capacity gate (``node_inflight``) — one shared class since FAR-3302. On the
+    resume path the gate's transaction rolls back — but the resume CLAIM has
+    already moved the row to ``running``. This fenced write restores
+    ``awaiting_human`` so the committed decision survives and
     ``dispatcher_reconcile``'s F6a path re-dispatches the resume once a slot
     frees.
 
@@ -3424,10 +3426,12 @@ async def _handle_executor_failure(
     guard). A node-recovery or guardrail-override resume has none, so parking it
     in ``awaiting_human`` would strand it decisionless and erase the
     previously-visible terminal signal — those fall through to the honest
-    terminal outcome below (no silent failure). This exception type is raised
-    ONLY by the resume capacity gate
-    (executor._enforce_resume_sandbox_capacity), never by the execute path, so
-    the reset cannot misfire on a first dispatch.
+    terminal outcome below (no silent failure). The exception type is shared by
+    the dispatch-time capacity gate (``node_inflight``, also on the execute
+    path) and the resume capacity gates since FAR-3302; the reset is still
+    scoped to ``hitl_decision_resume``, so a first-dispatch refusal
+    (``hitl_decision_resume=False``) cannot park here and takes the retryable
+    execution path instead.
     """
     from farna.core.pipeline_engine.executor import (
         AdmissionLockTimeoutError as _AdmissionLockTimeoutError,

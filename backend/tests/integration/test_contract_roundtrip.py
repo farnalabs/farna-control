@@ -74,6 +74,7 @@ from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token, decode_principal
 from farna.core.evidence_pack import EvidenceSigningError
+from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -212,6 +213,15 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "path": "/api/v1/admin/audit/verification-key",
         "method": "get",
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
+    },
+    {
+        # FLOOR-03: the detection-only outputs read returns reported provenance
+        # labels and detection-only wording; the seed records one hook output so
+        # the live response carries a real item.
+        "path": "/api/v1/runs/{run_id}/detection-only-outputs",
+        "method": "get",
+        "operation_id": "list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get",
+        "seed": "detection_only_run",
     },
     {
         "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
@@ -438,6 +448,31 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3497 added ``pipeline_count`` to the model backend read responses.
+        # The list route is only live-callable against an org with a seeded
+        # backend and the detail route needs a real backend id, so pin both
+        # wire shapes deterministically against ``ModelBackendResponse``.
+        "path": "/api/v1/model-backends",
+        "method": "get",
+        "operation_id": "list_model_backends_endpoint_api_v1_model_backends_get",
+    },
+    {
+        "path": "/api/v1/model-backends/{backend_id}",
+        "method": "get",
+        "operation_id": "get_model_backend_endpoint_api_v1_model_backends__backend_id__get",
+    },
+    {
+        # FAR-3483 changed ``readiness`` (single-flight coalescing); FAR-3028
+        # added its first-readiness boot-timing emit. A live call needs a
+        # healthy Redis/worker/cron environment and answers 503 when any of them
+        # is unavailable, which a DB-only fixed-sample harness cannot guarantee,
+        # so the wire shape is pinned deterministically against
+        # ``ReadinessResponse``.
+        "path": "/healthz/ready",
+        "method": "get",
+        "operation_id": "readiness_healthz_ready_get",
+    },
+    {
         # FAR-3288 changed ``seed_examples`` (the legacy progress update was
         # retired). A live call needs a configured model backend, which the
         # fixed-sample harness does not seed, so the wire shape is pinned
@@ -592,6 +627,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/evidence/{evidence_id}",
         "method": "get",
         "operation_id": "get_evidence_endpoint_api_v1_evidence__evidence_id__get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}",
+        "method": "get",
+        "operation_id": "get_run_status_api_v1_runs__run_id__get",
     },
     {
         # ADR 070 §4 changed this route (the check results are a run child
@@ -1195,7 +1235,7 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
     },
-    # The Eval -> Check rename sweep (FAR-3306/FAR-3307) changed these handlers
+    # The check rename sweep (FAR-3306/FAR-3307) changed these handlers
     # (renamed modules, identifiers and route paths), so the ratchet requires a
     # deterministic round-trip case for each. They are contract-only samples:
     # the wire shapes are pinned against ``SAMPLE_PAYLOADS`` and the generated
@@ -1262,6 +1302,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
     },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/license",
+        "method": "get",
+        "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1323,6 +1368,16 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
 }
 
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    # FAR-3483 pinned ``readiness`` (GET /healthz/ready) deterministically;
+    # the sample carries every required ``ReadinessResponse`` key.
+    "/healthz/ready": {
+        "status": "ok",
+        "version": "1.0.0",
+        "uptime_seconds": 1.5,
+        "checks": {
+            "database": {"status": "ok", "latency_ms": 1.2, "detail": "connected"},
+        },
+    },
     "/api/v1/admin/update-check": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/config": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/run": _UPDATE_CHECK_STATUS_SAMPLE,
@@ -1643,6 +1698,46 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+    },
+    "/api/v1/runs/{run_id}": {
+        "run_id": "00000000-0000-0000-0000-000000000010",
+        "status": "pending",
+        "pipeline_id": "00000000-0000-0000-0000-000000000011",
+        "langgraph_thread_id": "contract-roundtrip-thread",
+        "child_runs_cost_usd": "0.000000",
+        "child_runs_count": 0,
+        "aggregate_cost_usd": "0.000000",
+        "gate_fired": False,
+        "binding_snapshot": {
+            "schema_version": "1",
+            "slots": [
+                {
+                    "slot": "model_endpoint",
+                    "contract_version": "1.0",
+                    "adapter_identifier": "model_endpoint/custom",
+                    "adapter_version": "1",
+                    "adapter_digest": "sha256:" + "a" * 64,
+                    "manifest_digest": "sha256:" + "b" * 64,
+                    "resolved_capabilities": ["completion.invoke"],
+                    "capability_deltas": [],
+                    "model_requested_classes": ["builder"],
+                    "model_requested_identities": ["snapshot-model"],
+                    "model_served_identities": [],
+                    "model_identity_origins": ["node_model_class"],
+                    "model_identity_provenance": {
+                        "model_requested_classes": {
+                            "provenance_class": "derived",
+                            "method": "run_snapshot.graph_json.nodes.model_class",
+                        },
+                    },
+                    "binding_config": {
+                        "model_backends": [
+                            {"model_backend_id": "backend-1", "model_id": "snapshot-model"},
+                        ],
+                    },
+                },
+            ],
+        },
     },
     "/api/v1/triggers/{trigger_id}/test": {
         "event_id": "00000000-0000-0000-0000-000000000010",
@@ -2041,6 +2136,53 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             },
         ],
         "base_url_providers": ["openai"],
+    },
+    "/api/v1/model-backends": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000a1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "contract-backend",
+                "display_name": "Contract Backend",
+                "provider": "openai",
+                "model_id": "gpt-4",
+                "has_credentials": True,
+                "base_url": None,
+                "default_params": {},
+                "visibility": "org",
+                "owner_team_id": None,
+                "tier": "native",
+                "fallback_backend_ids": None,
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2025-01-01T00:00:00Z",
+                "updated_at": "2025-01-01T00:00:00Z",
+                "validation_level": None,
+                "pipeline_count": 2,
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/model-backends/{backend_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-backend",
+        "display_name": "Contract Backend",
+        "provider": "openai",
+        "model_id": "gpt-4",
+        "has_credentials": True,
+        "base_url": None,
+        "default_params": {},
+        "visibility": "org",
+        "owner_team_id": None,
+        "tier": "native",
+        "fallback_backend_ids": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2025-01-01T00:00:00Z",
+        "updated_at": "2025-01-01T00:00:00Z",
+        "validation_level": None,
+        "pipeline_count": 3,
     },
     "/api/v1/runners/status": {
         "aggregate_state": "healthy",
@@ -2564,6 +2706,28 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "override": True,
         "position": "available",
     },
+    "/api/v1/runs/{run_id}/detection-only-outputs": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "detection_only": True,
+        "label": "detection-only",
+        "provenance_class": "reported",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+        "outputs": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000b1",
+                "run_id": "00000000-0000-0000-0000-0000000000a1",
+                "source_kind": "in_harness_hook",
+                "source_name": "pre-commit",
+                "output": {"violations": 1},
+                "summary": "Hook reported one finding.",
+                "author": "harness-runner",
+                "provenance_class": "reported",
+                "detection_only": True,
+                "label": "detection-only",
+                "recorded_at": "2026-12-19T12:00:00Z",
+            }
+        ],
+    },
     "/api/v1/plan": {
         "license": {"tier": "community"},
         "dev_mode": False,
@@ -2586,7 +2750,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
     },
-    # Deterministic response samples for the Eval -> Check rename sweep
+    # Deterministic response samples for the check rename sweep
     # (FAR-3306/FAR-3307). Every required wire key the OpenAPI schema and the
     # generated frontend type mark non-optional is present.
     "/api/v1/agents/{agent_id}/prompts": [],
@@ -4432,7 +4596,22 @@ async def _seed_run_start(
     triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
     assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
     run_id = triggered.json()["run_id"]
-    if seed == "run":
+    if seed in {"run", "detection_only_run"}:
+        if seed == "detection_only_run":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.detection_only import record_hook_output_for_run
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                record_hook_output_for_run(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    hook_name="pre-commit",
+                    output={"violations": 1},
+                    author="harness-runner",
+                    summary="Hook reported one finding.",
+                )
         return url.replace("{run_id}", run_id)
     if seed == "failed_run":
         async with db_engine.connect() as conn, conn.begin():
@@ -4631,6 +4810,21 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert principal.account_id == account_id, f"rotated token is for {principal.account_id}, not {account_id}"
         assert principal.is_system_admin is False, "the sample account is not a system admin"
 
+    if sample["path"] == "/api/v1/runs/{run_id}/detection-only-outputs":
+        # FLOOR-03 SEMANTIC round-trip: the live response labels detection-only
+        # with reported provenance and attaches no prevention claim.
+        assert body["label"] == "detection-only"
+        assert body["provenance_class"] == "reported"
+        assert body["detection_only"] is True
+        assert body["outputs"]
+        item = body["outputs"][0]
+        assert item["label"] == "detection-only"
+        assert item["provenance_class"] == "reported"
+        assert item["detection_only"] is True
+        assert item["author"] == "harness-runner"
+        assert item["source_kind"] == "in_harness_hook"
+        assert not find_prevention_claims(json.dumps(body))
+
 
 async def test_live_valid_invite_token_reports_the_invited_identity(
     integration_client: AsyncClient,
@@ -4784,7 +4978,7 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "admin_invitation",
     },
-    # The Eval -> Check rename sweep (FAR-3306/FAR-3307) changed these DELETE
+    # The check rename sweep (FAR-3306/FAR-3307) changed these DELETE
     # handlers; each answers 204 with no body, so they are shaped ``empty``
     # cases and the live case seeds the row through the same real API first.
     {

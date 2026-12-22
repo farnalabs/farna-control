@@ -2409,7 +2409,23 @@ def test_sandbox_capacity_exceeded_error():
     org_id = uuid.uuid4()
     exc = SandboxCapacityExceededError(org_id)
     assert exc.org_id == org_id
-    assert str(org_id) in str(exc)
+    assert str(exc) == f"Sandbox concurrency limit reached for org {org_id}; gate left undecided. Retry when capacity frees up."
+    assert exc.node_id is None
+
+
+def test_sandbox_capacity_exceeded_error_string_message_shape():
+    """The dispatch seam constructs the same class from the runner refusal message."""
+    from farna.core.pipeline_engine.sandbox_errors import SandboxNodeFailedError
+
+    message = "Runner dispatch denied: org at capacity"
+    exc = SandboxCapacityExceededError(message)
+    assert str(exc) == message
+    assert exc.org_id is None
+    assert exc.node_id is None
+    assert isinstance(exc, SandboxNodeFailedError)
+
+    with_node = SandboxCapacityExceededError(message, node_id="node-7")
+    assert with_node.node_id == "node-7"
 
 
 # ---------------------------------------------------------------------------

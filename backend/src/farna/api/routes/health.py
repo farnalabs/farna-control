@@ -11,7 +11,23 @@ correctly-serving backend could never become Ready and the kubelet killed it
 on the liveness probe. There is exactly ONE path — no process-role
 (``FLY_PROCESS_GROUP``) routing, no platform env var for identity.
 
-Determination contract (bounded fail-open, ADR 043 Decision 3):
+Traffic-gating split (applying the ADR 072 principle — a normal
+rolling-upgrade state reports ``degraded`` and stays ready; removing traffic
+endpoints is the orchestrator's job, not this check's):
+
+- The ``runs`` queue (pipeline execution) and an undeterminable queue read
+  for it GATE API traffic via the determination contract below.
+- The ``system`` queue and the ``fire_due_triggers`` system-cron heartbeat
+  are background-plane liveness. A missing system worker reports
+  ``degraded`` (HTTP 200 — visible in the body and alerted) and NEVER
+  ``unavailable`` / 503. A routine Deployment roll replaces the single
+  system worker for tens of seconds to minutes; gating the Service's
+  endpoints on it turned every routine roll into an API outage (the real-image
+  roll rehearsal: 196s with zero live system workers → 55 503s and 6 connection errors in
+  the real-image roll rehearsal).
+
+Determination contract (bounded fail-open, ADR 043 Decision 3) for the
+traffic-gating checks:
 
 - confirmed non-empty (live workers / a fresh heartbeat read successfully)
   → ``ok``; the consecutive-probe counter resets.
@@ -39,11 +55,13 @@ import json
 import logging
 import os
 import time
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
+from weakref import WeakKeyDictionary
 
 import redis.asyncio as aioredis
 from alembic.config import Config
@@ -57,10 +75,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import get_or_create_engine
+from farna.api.models.problem import ProblemException, ProblemType
+from farna.core import boot_timing
 from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_reason
 from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_dispatcher_reconcile_stats
 from farna.core.health_alerts import report_event_loop_stall_attribution
 from farna.core.ssrf import pinned_async_client
+from farna.core.takeover_redispatch import system_queue_name
 from farna.db.migration_guard import DivergenceCheckResult, check_migration_divergence
 from farna.migration_gate import CHECKPOINTER_MIGRATION_VERSION
 from farna.schema_release.db_reader import SchemaReadError, resolve_release_identity_async
@@ -100,7 +121,9 @@ _consecutive_stale_probes: int = 0
 _consecutive_cron_stale_probes: int = 0
 # Boot grace for BOTH fleet gates: right after process start the workers /
 # heartbeats of the wider deployment may not have been observed yet, so a
-# failure inside this window reports ok without advancing any counter.
+# failure inside this window reports ok without advancing any counter. Also
+# shared by the dispatcher_reconcile first-boot never-run tolerance — only
+# the never-run tier, never a present-but-stale reading.
 _FLEET_BOOT_GRACE_SECONDS = 120
 
 # ADR 072 / ADR 043 Decision 3: schema/release skew is reported degraded and
@@ -352,6 +375,22 @@ class ReadinessResponse(BaseModel):
     checks: dict[str, CheckResult]
 
 
+# FAR-3483: coalesce concurrent /healthz/ready evaluations.
+# Pollers (the desktop launcher polls every 1s with a 2s timeout) can overlap
+# an in-flight evaluation; each evaluation runs 17 sub-checks and creates ~13
+# fresh Redis clients, so uncoalesced retries pile up connection churn and
+# event-loop pressure. Concurrent callers share ONE in-flight evaluation and
+# there is deliberately no result cache: a request arriving after the previous
+# evaluation completed runs a fresh one, so the consecutive-probe escalation
+# counters advance on every probe. The shared evaluation is bounded below the
+# 15s readiness middleware timeout so a stalled check can never wedge later
+# polls. In-flight state is keyed per event loop (a process serves one loop;
+# tests and TestClient apps use separate loops) so a task bound to one loop is
+# never awaited on another.
+_READINESS_EVALUATION_BUDGET_SECONDS = 10.0
+_readiness_inflight: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Task[ReadinessResponse]] = WeakKeyDictionary()
+
+
 def _check_break_glass() -> CheckResult:
     """ADVISORY break-glass watchdog exposure — never contributes to readiness.
 
@@ -391,6 +430,56 @@ def _timeout_result(
         latency_ms=latency_ms,
         detail=f"{name} check timed out after {timeout:g}s",
     )
+
+
+class _ReadinessRedisHolder:
+    """Per-evaluation slot for the lazily created shared Redis client."""
+
+    def __init__(self) -> None:
+        self.client: aioredis.Redis | None = None
+
+
+_readiness_redis_holder: ContextVar[_ReadinessRedisHolder | None] = ContextVar("readiness_redis_holder", default=None)
+
+
+def _new_health_redis(settings: Settings) -> aioredis.Redis:
+    """Build the one Redis client shared by a readiness evaluation.
+
+    The connect timeout is bounded by the Redis per-check timeout (falling
+    back to the global health timeout); every read is additionally wrapped in
+    ``asyncio.wait_for`` with that same deadline.
+    """
+    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
+    return aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=timeout)
+
+
+async def _close_health_redis(client: aioredis.Redis | None) -> None:
+    if client is None:
+        return
+    with contextlib.suppress(Exception):
+        await client.aclose()
+
+
+@contextlib.asynccontextmanager
+async def _health_redis(settings: Settings) -> AsyncIterator[aioredis.Redis]:
+    """Yield the Redis client for a health probe.
+
+    Inside ``evaluate_readiness`` a holder is installed in the context; the
+    first check that reads Redis lazily creates one client in it, every other
+    check shares it, and the evaluation closes it once. A check called
+    directly (unit tests, an ad-hoc probe) creates and closes its own client.
+    """
+    holder = _readiness_redis_holder.get()
+    if holder is not None:
+        if holder.client is None:
+            holder.client = _new_health_redis(settings)
+        yield holder.client
+        return
+    client = _new_health_redis(settings)
+    try:
+        yield client
+    finally:
+        await _close_health_redis(client)
 
 
 async def _check_database() -> CheckResult:
@@ -689,10 +778,9 @@ async def _check_redis() -> CheckResult:
     settings = get_settings()
     timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
     start = time.monotonic()
-    r = None
     try:
-        r = aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=timeout)
-        await asyncio.wait_for(r.ping(), timeout=timeout)
+        async with _health_redis(settings) as r:
+            await asyncio.wait_for(r.ping(), timeout=timeout)
         latency_ms = (time.monotonic() - start) * 1000
         return CheckResult(
             status="ok",
@@ -710,10 +798,6 @@ async def _check_redis() -> CheckResult:
             latency_ms=round(latency_ms, 1),
             detail="redis unreachable",
         )
-    finally:
-        if r is not None:
-            with contextlib.suppress(Exception):
-                await r.aclose()
 
 
 def _grade_checkpointer_version(recorded: int | None, expected: int) -> tuple[Literal["ok", "degraded"], str]:
@@ -1081,12 +1165,11 @@ async def _check_schema_alignment() -> CheckResult:
     )
 
 
-def _configured_queues() -> list[str]:
+def _configured_queues(settings: Settings | None = None) -> list[str]:
     """PREFIX-AWARE queue names for this environment (runs + system)."""
-    settings = get_settings()
-    runs_queue = settings.saq_runs_queue
-    system_queue = runs_queue.replace("runs", "system") if "runs" in runs_queue else "system"
-    return [runs_queue, system_queue]
+    resolved = settings if settings is not None else get_settings()
+    runs_queue = resolved.saq_runs_queue
+    return [runs_queue, system_queue_name(runs_queue)]
 
 
 def _hostname_from_worker_blob(blob: bytes | str) -> str | None:
@@ -1112,7 +1195,7 @@ def _hostnames_from_worker_blobs(raw: Iterable[bytes | str | None]) -> set[str]:
     return hostnames
 
 
-async def _live_worker_hostnames(queue_name: str) -> set[str]:
+async def _live_worker_hostnames(queue_name: str, settings: Settings | None = None) -> set[str]:
     """Read live worker hostnames for *queue_name* from SAQ worker metadata.
 
     Live = a ``saq:{queue}:stats`` zset entry whose expiry score is in the
@@ -1132,21 +1215,20 @@ async def _live_worker_hostnames(queue_name: str) -> set[str]:
     raised error as undeterminable (bounded fail-open) instead of letting it
     masquerade as a dead queue (ADR 043 Decision 3).
     """
-    settings = get_settings()
-    r: aioredis.Redis | None = None
-    try:
-        r = aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=3)
-        stats_key = f"saq:{queue_name}:stats"
-        now_ms = int(time.time() * 1000)
-        member_keys = await r.zrangebyscore(stats_key, now_ms, "+inf")
-        if not member_keys:
-            return set()
-        raw = await r.mget(cast("list[bytes | str]", member_keys))
-        return _hostnames_from_worker_blobs(raw)
-    finally:
-        if r is not None:
-            with contextlib.suppress(Exception):
-                await r.aclose()
+    resolved = settings if settings is not None else get_settings()
+    timeout = _per_check_timeout(resolved, "health_redis_timeout_seconds")
+
+    async def _probe() -> set[str]:
+        async with _health_redis(resolved) as r:
+            stats_key = f"saq:{queue_name}:stats"
+            now_ms = int(time.time() * 1000)
+            member_keys = await r.zrangebyscore(stats_key, now_ms, "+inf")
+            if not member_keys:
+                return set()
+            raw = await r.mget(cast("list[bytes | str]", member_keys))
+            return _hostnames_from_worker_blobs(raw)
+
+    return await asyncio.wait_for(_probe(), timeout=timeout)
 
 
 def _uptime_seconds() -> float:
@@ -1155,11 +1237,15 @@ def _uptime_seconds() -> float:
 
 
 def _in_fleet_boot_grace() -> bool:
-    """True within the fleet gates' post-boot grace window (ADR 043 Decision 3)."""
+    """True within the fleet gates' post-boot grace window (ADR 043 Decision 3).
+
+    Shared by the two fleet gates (SAQ workers, fleet system-crons) and the
+    dispatcher_reconcile first-boot never-run tolerance.
+    """
     return _uptime_seconds() < _FLEET_BOOT_GRACE_SECONDS
 
 
-async def _collect_fleet_queues() -> tuple[dict[str, set[str]], list[str]]:
+async def _collect_fleet_queues(settings: Settings) -> tuple[dict[str, set[str]], list[str]]:
     """Gather live worker hostnames per configured SAQ queue.
 
     A queue-config read failure is recorded as the ``<queue-config>`` sentinel;
@@ -1170,20 +1256,28 @@ async def _collect_fleet_queues() -> tuple[dict[str, set[str]], list[str]]:
     live_by_queue: dict[str, set[str]] = {}
     failed_queues: list[str] = []
     try:
-        queues = _configured_queues()
+        queues = _configured_queues(settings)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         _log.warning("health._check_fleet_saq_workers queue config failed: %s", exc)
         queues = []
         failed_queues.append("<queue-config>")
-    for qname in queues:
+
+    async def _read_queue(qname: str) -> tuple[str, set[str], bool]:
         try:
-            live_by_queue[qname] = await _live_worker_hostnames(qname)
+            return qname, await _live_worker_hostnames(qname, settings), True
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             _log.warning("health._check_fleet_saq_workers queue=%s read failed: %s", qname, exc)
+            return qname, set(), False
+
+    results = await asyncio.gather(*(_read_queue(qname) for qname in queues))
+    for qname, live, ok in results:
+        if ok:
+            live_by_queue[qname] = live
+        else:
             failed_queues.append(qname)
     return live_by_queue, failed_queues
 
@@ -1232,24 +1326,47 @@ def _stale_probe_result(
 async def _check_fleet_saq_workers() -> CheckResult:
     """Fleet-wide SAQ worker gate — the sole readiness path (ADR 043 / FAR-1158).
 
-    Deployment-scoped: ANY live worker on EACH configured queue covers
-    readiness, wherever in the deployment it runs — there is no co-location
-    requirement and no process-role routing. Determination contract (module
+    Deployment-scoped: ANY live worker on the gating queue covers readiness,
+    wherever in the deployment it runs — there is no co-location requirement
+    and no process-role routing. The ``runs`` queue (pipeline execution) and
+    an undeterminable read for it follow the determination contract (module
     docstring): confirmed non-empty resets the probe counter; a confirmed-
-    empty queue forces the failed-closed path even when a sibling queue's
-    read failed; undeterminable shares the same counter (bounded fail-open);
-    boot grace reports ok without advancing the counter; and
+    empty gating queue forces the failed-closed path even when a sibling
+    queue's read failed; undeterminable shares the same counter (bounded
+    fail-open); boot grace reports ok without advancing the counter; and
     ``SAQ_HARD_GATE=false`` is the operator's alert-only relaxation.
+
+    The ``system`` queue is background-plane liveness: a missing
+    or unreadable system queue reports ``degraded`` (HTTP 200) and never
+    ``unavailable`` / 503, and does not advance the gating probe counter.
+    A routine rollout replaces the system worker for tens of seconds to
+    minutes, and gating API endpoints on it turned every roll into a 503
+    and endpoint-removal outage.
     """
     global _consecutive_stale_probes
     settings = get_settings()
 
-    live_by_queue, failed_queues = await _collect_fleet_queues()
+    live_by_queue, failed_queues = await _collect_fleet_queues(settings)
+    system_queue = system_queue_name(settings.saq_runs_queue)
 
     empty_queues = sorted(qname for qname, live in live_by_queue.items() if not live)
-    if not empty_queues and not failed_queues:
+    gating_empty = [qname for qname in empty_queues if qname != system_queue]
+    gating_failed = [qname for qname in failed_queues if qname != system_queue]
+    advisory_queues = sorted([qname for qname in empty_queues if qname == system_queue] + [qname for qname in failed_queues if qname == system_queue])
+
+    if not gating_empty and not gating_failed:
+        if not advisory_queues:
+            _consecutive_stale_probes = 0
+            return CheckResult(status="ok", detail=f"saq workers live on all queues (fleet: {live_by_queue})")
+        # The gating queue is healthy; a prior gating failure is over.
         _consecutive_stale_probes = 0
-        return CheckResult(status="ok", detail=f"saq workers live on all queues (fleet: {live_by_queue})")
+        problem = _saq_fleet_problem(empty_queues, failed_queues, live_by_queue)
+        if _in_fleet_boot_grace():
+            return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
+        return CheckResult(
+            status="degraded",
+            detail=f"{problem} (advisory: system queue does not gate API readiness)",
+        )
 
     problem = _saq_fleet_problem(empty_queues, failed_queues, live_by_queue)
 
@@ -1313,23 +1430,32 @@ async def _check_dispatcher_reconcile() -> CheckResult:
     sweep must degrade the health REPORT, not take down prod routing (that
     was the outage mechanism). Only "never ran" / truly stale (>300s) stays
     "unavailable" (gating).
+
+    FAR-3482 first-boot tolerance: within ``_FLEET_BOOT_GRACE_SECONDS`` (120s)
+    of process start only the missing-stats / never-run tier reports "ok"
+    with a boot-grace detail instead of "unavailable". The system worker's
+    reconcile ticks every 60s, so on a fresh install the first tick may not
+    have run when the API starts serving — a 503 during that warm-up makes a
+    fixed-time readiness consumer see a non-ready API on first boot. After the
+    grace a key that has never appeared returns "unavailable" (the reconcile is
+    genuinely dead). The stale >300s tier is NEVER graced: a present-but-stale
+    key is a content reading and always gates, even inside the grace window.
+    The degraded tiers, fresh-ok path and Redis fail-open are unchanged.
     """
     settings = get_settings()
-    r: aioredis.Redis | None = None
+    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
     try:
-        r = aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=3)
-        stats = await read_dispatcher_reconcile_stats(r)
+        async with _health_redis(settings) as r:
+            stats = await asyncio.wait_for(read_dispatcher_reconcile_stats(r), timeout=timeout)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         _log.warning("health._check_dispatcher_reconcile redis read failed: %s", exc)
         return CheckResult(status="ok", detail="dispatcher_reconcile check unavailable (redis read failed)")
-    finally:
-        if r is not None:
-            with contextlib.suppress(Exception):
-                await r.aclose()
 
     if not stats or stats.get("last_run_at") is None:
+        if _in_fleet_boot_grace():
+            return CheckResult(status="ok", detail=f"dispatcher_reconcile has not run yet (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
         return CheckResult(
             status="unavailable",
             detail="dispatcher_reconcile has never run (system worker cron dead or stats persistence failing)",
@@ -1482,7 +1608,9 @@ def _sweep_missing_key_result(stale_seconds: int, not_applicable: str | None) ->
     dead-sweep signal is unchanged. (Note: _check_dispatcher_reconcile
     deliberately does NOT share this reader — its missing-key tier is the
     readiness-GATING "unavailable" designed in FAR-199, not this advisory
-    degraded.)
+    degraded; its missing-key / never-run tier gets its own FAR-3482 first-boot
+    tolerance via ``_in_fleet_boot_grace``, and only that tier — a present-but-
+    stale key is never graced.)
     """
     if not_applicable is not None:
         return CheckResult(status="ok", detail=f"not applicable on this deployment: {not_applicable}")
@@ -1551,10 +1679,10 @@ async def _check_sweep_stats_advisory(key: str, stale_seconds: int, count_key: s
     hidden by the skip.
     """
     settings = get_settings()
-    r: aioredis.Redis | None = None
+    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
     try:
-        r = aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=3)
-        raw = await r.get(key)
+        async with _health_redis(settings) as r:
+            raw = await asyncio.wait_for(r.get(key), timeout=timeout)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -1563,10 +1691,6 @@ async def _check_sweep_stats_advisory(key: str, stale_seconds: int, count_key: s
         # itself is reported by the non-advisory ``redis`` check.
         _log.warning("health.sweep_stats_read_failed key=%s: %s", key, exc)
         return CheckResult(status="ok", detail="sweep liveness check unavailable (redis read failed)")
-    finally:
-        if r is not None:
-            with contextlib.suppress(Exception):
-                await r.aclose()
 
     if raw is None:
         # FAR-1672 warm-up grace + FAR-1201 not-applicable: the absent-key arm
@@ -1779,53 +1903,54 @@ async def _read_cron_heartbeat_freshness(settings: Settings) -> tuple[bool, bool
     KEYS (KEYS blocks Redis on large keyspaces). An unparseable heartbeat value
     is treated as not-fresh (the store WAS read), never as a read failure.
     """
-    r: aioredis.Redis | None = None
+    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
     read_failed = False
     fresh = False
+
+    async def _scan() -> bool:
+        async with _health_redis(settings) as r:
+            now = time.time()
+            async for key in r.scan_iter(match="saq:cron:heartbeat:fire_due_triggers:*"):
+                raw = await r.get(key)
+                if raw is None:
+                    continue
+                try:
+                    last_ts = float(raw)
+                except (TypeError, ValueError):
+                    # Unparseable heartbeat: the store WAS read (confirmed), the
+                    # value is just garbage — treat as not-fresh, never as a read
+                    # failure. Fail closed on corrupt state, not open.
+                    continue
+                if now - last_ts <= _CRON_STALE_SECONDS:
+                    return True
+        return False
+
     try:
-        r = aioredis.Redis.from_url(settings.redis_url, socket_connect_timeout=3)
-        now = time.time()
-        async for key in r.scan_iter(match="saq:cron:heartbeat:fire_due_triggers:*"):
-            raw = await r.get(key)
-            if raw is None:
-                continue
-            try:
-                last_ts = float(raw)
-            except (TypeError, ValueError):
-                # Unparseable heartbeat: the store WAS read (confirmed), the
-                # value is just garbage — treat as not-fresh, never as a read
-                # failure. Fail closed on corrupt state, not open.
-                continue
-            if now - last_ts <= _CRON_STALE_SECONDS:
-                fresh = True
-                break
+        fresh = await asyncio.wait_for(_scan(), timeout=timeout)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         _log.warning("health._check_fleet_system_crons redis read failed: %s", exc)
         read_failed = True
-    finally:
-        if r is not None:
-            with contextlib.suppress(Exception):
-                await r.aclose()
     return fresh, read_failed
 
 
 async def _check_fleet_system_crons() -> CheckResult:
-    """Fleet-wide system-cron liveness — the sole readiness path (ADR 043 / FAR-1158).
+    """Fleet-wide system-cron liveness — background-plane advisory.
 
-    Deployment-scoped: readiness gates on ANY machine in the deployment
-    having a fresh ``fire_due_triggers`` heartbeat — a fleet-wide scheduler
-    death fails readiness, a single dead worker machine (or a backend pod on
-    a different node) does not. Heartbeat keys are enumerated with SCAN, never
-    KEYS (KEYS blocks Redis on large keyspaces).
+    Deployment-scoped: the check reads ANY machine in the deployment's
+    ``fire_due_triggers`` heartbeat — a single dead worker machine (or a
+    backend pod on a different node) does not fail it. Heartbeat keys are
+    enumerated with SCAN, never KEYS (KEYS blocks Redis on large keyspaces).
 
-    Determination contract (module docstring): a fresh heartbeat read resets
-    the probe counter; a confirmed-stale store (read succeeded, no fresh
-    heartbeat anywhere) and an unreadable store (undeterminable) both advance
-    the SAME counter — degraded during probe grace, ``unavailable`` after the
-    grace tier under the default ``SAQ_HARD_GATE=true``; boot grace reports
-    ok; ``SAQ_HARD_GATE=false`` is alert-only.
+    This is the system worker's liveness, and the system worker is
+    background-plane (scheduler/reconcile/crons), so its heartbeat is
+    ADVISORY for traffic readiness: a confirmed-stale or unreadable store
+    reports ``degraded`` (HTTP 200 — visible and alerted) and never
+    ``unavailable`` / 503. A routine system-worker rollout leaves the
+    heartbeat absent for tens of seconds; gating the Service's endpoints on
+    it turned a routine roll into an API outage. Boot grace still
+    reports ok; ``SAQ_HARD_GATE=false`` keeps the operator alert-only (ok).
     """
     global _consecutive_cron_stale_probes
     settings = get_settings()
@@ -1844,12 +1969,12 @@ async def _check_fleet_system_crons() -> CheckResult:
 
     _consecutive_cron_stale_probes += 1
     probes = _consecutive_cron_stale_probes
-    # SAQ_HARD_GATE=false: alert-only — never gates readiness (plan F7/F8).
-    return _stale_probe_result(
-        problem,
-        probes,
-        saq_hard_gate=settings.saq_hard_gate,
-        relaxed_event="health.system_cron_fleet_relaxed",
+    if not settings.saq_hard_gate:
+        _log.warning("health.system_cron_fleet_relaxed probes=%d %s", probes, problem)
+        return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
+    return CheckResult(
+        status="degraded",
+        detail=f"{problem} (advisory: system-cron liveness does not gate API readiness; {probes} consecutive probes)",
     )
 
 
@@ -1946,50 +2071,56 @@ async def evaluate_readiness() -> ReadinessResponse:
     stall still runs and records it before the handler reads the state.
     """
     lag_state: dict[str, float] = {"worst_ms": 0.0, "worst_start": 0.0, "worst_end": 0.0}
+    redis_holder = _ReadinessRedisHolder()
+    redis_token = _readiness_redis_holder.set(redis_holder)
     lag_stop = asyncio.Event()
     lag_task = asyncio.create_task(_track_event_loop_lag(lag_state, lag_stop))
     try:
-        (
-            db_check,
-            redis_check,
-            cp_check,
-            mig_check,
-            hyg_check,
-            saq_check,
-            cron_check,
-            dr_check,
-            srr_check,
-            sr_check,
-            hps_check,
-            rwr_check,
-            rms_check,
-            rhp_check,
-            drr_check,
-            lars_check,
-            schema_align_check,
-        ) = await asyncio.gather(
-            _check_database(),
-            _check_redis(),
-            _check_checkpointer(),
-            _check_migrations(),
-            _check_db_hygiene(),
-            _check_saq_workers(),
-            _check_system_crons(),
-            _check_dispatcher_reconcile(),
-            _check_stale_run_recovery(),
-            _check_slot_reconciliation(),
-            _check_hitl_park_sweep(),
-            _check_runner_workspace_reconcile(),
-            _check_runner_marker_sweep(),
-            _check_runner_health_probe(),
-            _check_decision_record_reconcile(),
-            _check_legacy_agent_return_sweep(),
-            _check_schema_alignment(),
-        )
+        try:
+            (
+                db_check,
+                redis_check,
+                cp_check,
+                mig_check,
+                hyg_check,
+                saq_check,
+                cron_check,
+                dr_check,
+                srr_check,
+                sr_check,
+                hps_check,
+                rwr_check,
+                rms_check,
+                rhp_check,
+                drr_check,
+                lars_check,
+                schema_align_check,
+            ) = await asyncio.gather(
+                _check_database(),
+                _check_redis(),
+                _check_checkpointer(),
+                _check_migrations(),
+                _check_db_hygiene(),
+                _check_saq_workers(),
+                _check_system_crons(),
+                _check_dispatcher_reconcile(),
+                _check_stale_run_recovery(),
+                _check_slot_reconciliation(),
+                _check_hitl_park_sweep(),
+                _check_runner_workspace_reconcile(),
+                _check_runner_marker_sweep(),
+                _check_runner_health_probe(),
+                _check_decision_record_reconcile(),
+                _check_legacy_agent_return_sweep(),
+                _check_schema_alignment(),
+            )
+        finally:
+            lag_stop.set()
+            with contextlib.suppress(asyncio.CancelledError):
+                await lag_task
     finally:
-        lag_stop.set()
-        with contextlib.suppress(asyncio.CancelledError):
-            await lag_task
+        _readiness_redis_holder.reset(redis_token)
+        await _close_health_redis(redis_holder.client)
     bg_check = _check_break_glass()
 
     # FAR-1439: worst event-loop scheduling delay observed while the probe
@@ -2166,6 +2297,49 @@ async def evaluate_readiness() -> ReadinessResponse:
     )
 
 
+def _clear_readiness_inflight(
+    loop: asyncio.AbstractEventLoop,
+    finished: asyncio.Future[ReadinessResponse],
+) -> None:
+    """Drop the finished shared evaluation for *loop* if it is still current.
+
+    Identity-checked so a stale task callback can never remove a newer
+    in-flight evaluation for the same loop.
+    """
+    if _readiness_inflight.get(loop) is finished:
+        del _readiness_inflight[loop]
+
+
+async def _evaluate_readiness_with_budget() -> ReadinessResponse:
+    return await asyncio.wait_for(
+        evaluate_readiness(),
+        timeout=_READINESS_EVALUATION_BUDGET_SECONDS,
+    )
+
+
+async def _coalesced_readiness() -> ReadinessResponse:
+    """Return readiness, coalescing concurrent /healthz/ready evaluations.
+
+    FAR-3483: overlapping pollers each run 17 sub-checks and ~13 fresh Redis
+    clients, so concurrent callers share ONE in-flight evaluation (never a
+    cached result — sequential probes must each evaluate so the
+    consecutive-probe escalation counters advance). Waiters await the shared
+    task through ``asyncio.shield`` so one cancelled waiter (client timeout)
+    never cancels the evaluation for the others; the done callback clears the
+    per-loop entry however the evaluation ends, so a failed or timed-out
+    evaluation is never reused and a later caller retries. The shared
+    evaluation is bounded by ``_READINESS_EVALUATION_BUDGET_SECONDS`` (below
+    the middleware timeout) and raises ``TimeoutError`` on exhaustion.
+    """
+    loop = asyncio.get_running_loop()
+    task = _readiness_inflight.get(loop)
+    if task is None or task.done():
+        task = asyncio.create_task(_evaluate_readiness_with_budget())
+        _readiness_inflight[loop] = task
+        task.add_done_callback(lambda _finished: _clear_readiness_inflight(loop, _finished))
+    return await asyncio.shield(task)
+
+
 @router.get("/healthz/ready")
 @handle_db_errors("health.readiness")
 async def readiness(response: Response) -> ReadinessResponse:
@@ -2176,7 +2350,21 @@ async def readiness(response: Response) -> ReadinessResponse:
     # every deploy gate key on. Deliberately NO docstring — FastAPI would
     # publish it as the OpenAPI operation description and stale
     # frontend/src/lib/api/schema.ts.
-    result = await evaluate_readiness()
+    try:
+        result = await _coalesced_readiness()
+    except TimeoutError:
+        _log.warning(
+            "health.readiness.evaluation_timeout",
+            extra={"budget_seconds": _READINESS_EVALUATION_BUDGET_SECONDS},
+        )
+        raise ProblemException(
+            ProblemType.GATEWAY_TIMEOUT,
+            detail=f"Readiness evaluation exceeded {_READINESS_EVALUATION_BUDGET_SECONDS:g}s budget",
+        ) from None
     if result.status == "unavailable":
         response.status_code = 503
+    else:
+        # FAR-3028: record the boot-to-first-ready span once the process first
+        # answers readiness 200 (idempotent per process).
+        boot_timing.emit_total(trigger="first_readiness")
     return result

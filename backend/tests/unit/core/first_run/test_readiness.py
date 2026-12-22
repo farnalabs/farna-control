@@ -288,8 +288,8 @@ async def test_a_completed_run_is_a_successful_run(db_session: AsyncSession, no_
 
 @pytest.mark.parametrize(
     "status",
-    ["failed", "cancelled", "eval_failed", "stalled", "budget_exceeded", "router_no_match", "cost_ceiling_exceeded", "compensation_failed", "rejected"],
-    ids=["failed", "cancelled", "eval-failed", "stalled", "budget-exceeded", "router-no-match", "cost-ceiling-exceeded", "compensation-failed", "rejected"],
+    ["failed", "cancelled", "check_failed", "stalled", "budget_exceeded", "router_no_match", "cost_ceiling_exceeded", "compensation_failed", "rejected"],
+    ids=["failed", "cancelled", "check-failed", "stalled", "budget-exceeded", "router-no-match", "cost-ceiling-exceeded", "compensation-failed", "rejected"],
 )
 async def test_non_successful_terminal_statuses_do_not_count(db_session: AsyncSession, no_side_facts: None, status: str) -> None:
     await _seed(db_session, _pipeline(), _run(status=status))

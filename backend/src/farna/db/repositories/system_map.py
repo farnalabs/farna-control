@@ -1676,11 +1676,11 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
                 "last_run_status": None,
                 "last_run_completed_at": row.last_completed_at,
             }
-        for row in queue_rows:
-            item = metrics.setdefault(row.pipeline_id, {})
-            depth = int(row.queue_depth or 0)
+        for queue_row in queue_rows:
+            item = metrics.setdefault(queue_row.pipeline_id, {})
+            depth = int(queue_row.queue_depth or 0)
             item["queue_depth"] = depth
-            limit = capacity.get(row.pipeline_id)
+            limit = capacity.get(queue_row.pipeline_id)
             item["capacity_pressure"] = (depth / limit) if limit else None
         return metrics
 

@@ -530,6 +530,54 @@ def test_list_users_with_search_and_role_filters(api: tuple[TestClient, AsyncMoc
     assert data["items"][0]["org_role"] == "runner"
 
 
+def _list_users_statements(session: AsyncMock) -> list[str]:
+    return [str(call.args[0]) for call in session.execute.call_args_list]
+
+
+def test_list_users_excludes_deactivated_memberships_by_default(api: tuple[TestClient, AsyncMock]) -> None:
+    client, session = api
+    account = _account()
+    membership = _membership(role="runner")
+    results = [_result(scalar=1), _result(rows=[(account, membership)])]
+
+    async def _execute(*_a: object, **_kw: object) -> MagicMock:
+        return results.pop(0) if len(results) > 1 else results[0]
+
+    session.execute = AsyncMock(side_effect=_execute)
+    resp = client.get("/api/v1/admin/users")
+
+    assert resp.status_code == 200
+    statements = _list_users_statements(session)
+    assert len(statements) == 2
+    for sql in statements:
+        assert "org_memberships.deactivated_at IS NULL" in sql
+
+
+def test_list_users_include_deactivated_omits_membership_filter(api: tuple[TestClient, AsyncMock]) -> None:
+    client, session = api
+    account = _account()
+    membership = _membership(role="runner", deactivated_at=_NOW)
+    results = [_result(scalar=1), _result(rows=[(account, membership)])]
+
+    async def _execute(*_a: object, **_kw: object) -> MagicMock:
+        return results.pop(0) if len(results) > 1 else results[0]
+
+    session.execute = AsyncMock(side_effect=_execute)
+    resp = client.get("/api/v1/admin/users", params={"include_deactivated": "true"})
+
+    assert resp.status_code == 200
+    assert resp.json()["items"][0]["is_active"] is False
+    statements = _list_users_statements(session)
+    assert len(statements) == 2
+    for sql in statements:
+        assert "deactivated_at IS NULL" not in sql
+
+
+def test_list_users_remains_admin_only_with_include_deactivated(viewer: TestClient) -> None:
+    resp = viewer.get("/api/v1/admin/users", params={"include_deactivated": "true"})
+    assert resp.status_code == 403
+
+
 def test_list_users_programming_error_501(api: tuple[TestClient, AsyncMock]) -> None:
     client, session = api
     session.execute = AsyncMock(side_effect=ProgrammingError("s", {}, Exception("x")))

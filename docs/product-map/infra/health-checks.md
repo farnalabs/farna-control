@@ -45,9 +45,11 @@ operator's `ALERT_CONTEXT` free text through one shared renderer (`core/alert_co
 FAR-1495 / FAR-1499). Liveness (`/healthz`) is advisory – it never flips readiness.
 Readiness (`/healthz/ready`) aggregates database, Redis, checkpointer schema, Alembic
 migration status, database hygiene (dead-tuple bloat + wraparound age, when the probe
-completes), worker/cron/scheduler liveness and returns 503 whenever any gate is
-unavailable. The AI agent can also be redirected to this infra-health surface via
-`feat-infra-health`.
+completes), worker/cron/scheduler liveness and returns 503 whenever any traffic-gating
+check is unavailable. The system queue worker and the `fire_due_triggers` cron heartbeat
+are background-plane: their absence reports `degraded` (HTTP 200) and never removes
+Service endpoints (FAR-3507). The AI agent can also be redirected to this infra-health
+surface via `feat-infra-health`.
 
 ## Behaviors
 
@@ -79,10 +81,10 @@ unavailable. The AI agent can also be redirected to this infra-health surface vi
       firing the readiness alert, because no hygiene reading was taken. Only a completed
       reading graded over a threshold gates.
       <!-- behaviour: health-checks-07 | tests: backend/tests/unit/api/test_health.py::test_timeout_reports_degraded_never_unavailable, backend/tests/unit/api/test_health.py::test_timeout_keeps_overall_ok_while_the_sub_check_stays_visible, backend/tests/unit/api/test_health.py::test_evaluate_readiness_does_not_degrade_on_a_timeout_alone, backend/tests/unit/api/test_health.py::test_crashed_probe_alone_leaves_aggregate_ok_with_visible_sub_check -->
-- [x] SAQ worker liveness check – a stopped worker pool for 4+ consecutive probe ticks 503s readiness (Plan F7)
-      <!-- behaviour: health-checks-08 | tests: backend/tests/unit/api/test_health.py::test_stale_four_probes_unavailable_when_gated, backend/tests/unit/api/test_health.py::test_dead_queue_escalates_to_unavailable -->
-- [x] System-cron liveness watchdog – fire_due_triggers missing 2x cadence 503s readiness (Plan F8)
-      <!-- behaviour: health-checks-09 | tests: backend/tests/unit/api/test_health.py::test_stale_heartbeat_escalates_to_unavailable, backend/tests/unit/api/test_health.py::test_no_heartbeat_anywhere_escalates_to_unavailable -->
+- [x] SAQ worker liveness check – a stopped runs-queue worker pool for 4+ consecutive probe ticks 503s readiness (Plan F7); a missing or unreadable system queue reports `degraded` (advisory, HTTP 200) and never 503s (FAR-3507)
+      <!-- behaviour: health-checks-08 | tests: backend/tests/unit/api/test_health.py::test_stale_four_probes_unavailable_when_gated, backend/tests/unit/api/test_health.py::test_dead_queue_escalates_to_unavailable, backend/tests/unit/api/test_health.py::test_missing_system_queue_stays_degraded_never_unavailable, backend/tests/unit/api/test_health.py::test_system_queue_read_failure_is_advisory, backend/tests/unit/api/test_health.py::test_live_runs_queue_resets_counter_after_system_advisory -->
+- [x] System-cron liveness watchdog – fire_due_triggers missing past 2x its cadence reports `degraded` (advisory, HTTP 200) and never 503s (FAR-3507)
+      <!-- behaviour: health-checks-09 | tests: backend/tests/unit/api/test_health.py::test_stale_heartbeat_degrades_never_unavailable, backend/tests/unit/api/test_health.py::test_no_heartbeat_anywhere_degrades_never_unavailable, backend/tests/unit/api/test_health.py::test_redis_read_error_degrades_never_unavailable -->
 - [x] Stale-run recovery sweep outcome – ADVISORY, never gates readiness: a missing or
       >15min-stale sweep reports `degraded` to alert operators while the app stays
       healthy (`_check_stale_run_recovery`, health.py)
@@ -91,8 +93,11 @@ unavailable. The AI agent can also be redirected to this infra-health surface vi
       system-cron cadence, so a single slow or missed tick alone never pages)
       is advisory (never flips readiness), `unavailable` past 5 minutes – the system
       worker's cron is silently dead and the fleet can no longer terminalize
-      stalled/never-dispatched runs – 503s readiness
-      <!-- behaviour: health-checks-11 | tests: backend/tests/unit/api/routes/test_health.py::test_single_slow_tick_is_not_stale, backend/tests/unit/api/routes/test_health.py::test_just_past_unavailable_tier_is_unavailable, backend/tests/unit/api/routes/test_health.py::test_long_stale_unavailable -->
+      stalled/never-dispatched runs – 503s readiness. The never-run tier reports `ok`
+      during the first 120s boot grace (first-boot warm-up, FAR-3482) and
+      `unavailable` after it; the >300s stale tier is NEVER graced (a present key is
+      a content reading, so it always gates)
+      <!-- behaviour: health-checks-11 | tests: backend/tests/unit/api/routes/test_health.py::test_single_slow_tick_is_not_stale, backend/tests/unit/api/routes/test_health.py::test_just_past_unavailable_tier_is_unavailable, backend/tests/unit/api/routes/test_health.py::test_long_stale_unavailable, backend/tests/unit/api/routes/test_health.py::test_missing_stats_inside_boot_grace_ok, backend/tests/unit/api/routes/test_health.py::test_missing_stats_outside_boot_grace_unavailable, backend/tests/unit/api/routes/test_health.py::test_stale_beyond_unavailable_inside_boot_grace_still_unavailable -->
 - [x] Dispatcher reconcile detail counters (FAR-1621) – `_format_reconcile_detail`
       renders the outcome counters on every tier, including the per-org
       bounded-failure family so an alert email can tell the cases apart without
@@ -110,22 +115,24 @@ unavailable. The AI agent can also be redirected to this infra-health surface vi
       `last_error=None` and carry their stage in the matching WARNING log line
       instead
       <!-- behaviour: health-checks-12 | tests: backend/tests/unit/api/routes/test_health.py::test_fresh_run_detail_surfaces_per_org_bounded_failure_counters, backend/tests/unit/api/routes/test_health.py::test_fresh_run_detail_defaults_the_per_org_counters_to_zero -->
-- [x] Fleet worker / fleet system-cron aggregation (worker process-group health, ADR 021)
-      <!-- behaviour: health-checks-13 | tests: backend/tests/unit/api/test_health.py::test_any_live_worker_on_each_queue_ok, backend/tests/unit/api/test_health.py::test_fresh_heartbeat_on_any_machine_ok, backend/tests/unit/api/test_health.py::test_fleet_outage_unavailable_on_any_process_group, backend/tests/unit/api/test_health.py::test_fleet_wide_cron_death_unavailable_on_any_process_group -->
+- [x] Fleet worker / fleet system-cron aggregation (deployment-scoped worker health, ADR 043; the system queue and cron heartbeat are degraded-advisory per FAR-3507)
+      <!-- behaviour: health-checks-13 | tests: backend/tests/unit/api/test_health.py::test_any_live_worker_on_each_queue_ok, backend/tests/unit/api/test_health.py::test_fresh_heartbeat_on_any_machine_ok, backend/tests/unit/api/test_health.py::test_fleet_outage_unavailable_on_any_process_group, backend/tests/unit/api/test_health.py::test_fleet_wide_cron_death_degrades_never_unavailable_on_any_process_group -->
 - [x] Break-glass watchdog exposure is advisory and never contributes to readiness
       <!-- behaviour: health-checks-14 | tests: backend/tests/unit/api/test_health.py::test_healthz_ready_break_glass_degraded_stays_advisory -->
 - [x] Per-check timeout limits, configurable via `modulo_health_*_timeout_seconds` settings
       <!-- behaviour: health-checks-15 | tests: backend/tests/unit/api/test_health.py::test_settings_defaults_apply, backend/tests/unit/api/test_health.py::test_per_check_timeout_falls_back_to_global, backend/tests/unit/api/test_health.py::test_per_check_timeout_override_wins, backend/tests/unit/api/test_health.py::test_database_check_times_out -->
 - [x] Overall status: `unavailable` if any gate is `unavailable`, `degraded` if any gate
       is `degraded`. Gates are `database`, `redis`, `checkpointer`, `migrations`,
-      `saq_workers`, `system_crons`, a COMPLETED `db_hygiene` reading, and
-      `dispatcher_reconcile` at its `unavailable` tier only. Advisory checks are listed
-      in the body but excluded from the aggregate: `break_glass`, `event_loop_lag`,
-      `stale_run_recovery`, `slot_reconciliation`, `hitl_park_sweep`,
+      `saq_workers` (the runs queue and undeterminable reads; the system queue is
+      degraded-advisory), a COMPLETED `db_hygiene` reading, and `dispatcher_reconcile` at
+      its `unavailable` tier only. `system_crons` and the system-queue arm of
+      `saq_workers` can report `degraded` but never `unavailable` (FAR-3507). Advisory
+      checks are listed in the body but excluded from the aggregate: `break_glass`,
+      `event_loop_lag`, `stale_run_recovery`, `slot_reconciliation`, `hitl_park_sweep`,
       `runner_workspace_reconcile`, `runner_marker_sweep`, `runner_health_probe`, the
       `degraded` tier of `dispatcher_reconcile`, and a database-hygiene probe that did
       not complete (FAR-1510). Source of truth: `evaluate_readiness` in health.py
-      <!-- behaviour: health-checks-16 | tests: backend/tests/unit/api/test_health.py::test_healthz_ready_all_ok, backend/tests/unit/api/test_health.py::test_healthz_ready_degraded_overall, backend/tests/unit/api/test_health.py::test_healthz_ready_unavailable_overall, backend/tests/unit/api/test_health.py::test_healthz_ready_dispatcher_degraded_stays_advisory, backend/tests/unit/api/test_health.py::test_hygiene_cannot_supply_the_503 -->
+      <!-- behaviour: health-checks-16 | tests: backend/tests/unit/api/test_health.py::test_healthz_ready_all_ok, backend/tests/unit/api/test_health.py::test_healthz_ready_degraded_overall, backend/tests/unit/api/test_health.py::test_healthz_ready_unavailable_overall, backend/tests/unit/api/test_health.py::test_healthz_ready_system_worker_lag_is_degraded_200, backend/tests/unit/api/test_health.py::test_healthz_ready_dispatcher_degraded_stays_advisory, backend/tests/unit/api/test_health.py::test_hygiene_cannot_supply_the_503 -->
 - [x] 503 status code when overall unavailable
       <!-- behaviour: health-checks-17 | tests: backend/tests/unit/api/test_health.py::test_healthz_ready_unavailable_overall -->
 - [x] Latency tracked per check

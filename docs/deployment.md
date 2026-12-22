@@ -522,10 +522,20 @@ Two runner processes against one Docker endpoint are therefore *observed correct
 end to end*, not merely correct by construction. A replica count spanning
 machines or engines is not - see "One Docker endpoint per deployment" below.
 
-**Why `saq-system` stays single.** `saq-system` is the single owner of the
-system cron schedule. Running a second system worker would put two schedulers
-on the same cron cadence. Scale the runner (`saq-runs`) to add execution
-capacity; keep exactly one `saq-system`.
+**Why `saq-system` runs two replicas (FAR-3338).** `saq-system` owns the
+system cron schedule, the dispatcher reconcile and the cross-org sweeps. The
+Helm chart runs two replicas with `maxSurge 1` / `maxUnavailable 0` so a rollout
+or a crash leaves a system worker serving. The single-writer guarantees are
+structural: every system cron is `unique=True` (SAQ dedupes on the fleet-wide
+`cron:<function>` key), `dispatcher_reconcile` takes a Redis single-flight
+lease (including the alternate nudge invoker), and startup cron reconciliation
+skips active/queued jobs atomically (FAR-3338). The per-loop safety table,
+evidence and the two-replica concurrency proof are in
+[`docs/operations/topology.md`](operations/topology.md). Do not add a
+non-unique system cron; the unit suite pins the unique-key invariant. The
+non-Helm (Compose all-in-one) stack still runs one `saq-system` process inside
+its supervisord container; a second system worker adds hot standby, not
+capacity for pipeline runs (scale `saq-runs` for that).
 
 **One Docker endpoint per deployment.** A deployment provisions workspaces
 against a single Docker endpoint (the local socket, or `FARNA_CONTROL_DOCKER_HOST`
@@ -708,16 +718,23 @@ no admin account unless you create one.
 docker compose -f deploy/compose/docker-compose.prod.yml up -d
 ```
 
-**3. Verify it can actually execute work.** The readiness probe reports one
-check per queue; both must be `ok`:
+**3. Verify it can actually execute work.** The readiness probe's `saq_workers`
+check reports live workers per queue. Both queues must be `ok` to run work, but
+only the `runs` queue gates API traffic (503 and Service-endpoint removal): a
+missing `system` queue worker or a stale `fire_due_triggers` heartbeat
+(`system_crons`) reports `degraded` (HTTP 200, advisory) so a routine system
+worker rollout never takes the API out of rotation (FAR-3507):
 
 ```bash
 curl -s http://localhost/healthz/ready | python -m json.tool
 # look for "saq_workers": { "status": "ok", ... }
 ```
 
-If `saq_workers` is not `ok`, no pipeline run, cron trigger or polling trigger
-will execute - see *What the single container runs* below.
+If the `runs` queue has no live worker, no pipeline run will execute and
+readiness turns 503 after the probe grace; if only the `system` queue is missing,
+the detail names the missing queue, readiness stays HTTP 200 `degraded`, and
+cron triggers and polling triggers wait for the system worker - see *What the
+single container runs* below.
 
 **3b. Verify a login actually works.** Readiness says nothing about accounts;
 a user-less stack is ready and still answers `401`.
@@ -876,8 +893,8 @@ The compose also constructs one URL the system worker needs:
 `FARNA_CONTROL_SYSTEM_DATABASE_URL` (`farna_control_system` + `FARNA_CONTROL_DB_PASSWORD` @ the
 bundled Postgres). `dispatcher_reconcile` and the other cross-org system
 crons fail closed without it, and `dispatcher_reconcile` gates
-`/healthz/ready` - so leaving it out gives an API that answers while
-readiness never becomes ready.
+`/healthz/ready` after the post-start warm-up grace - so leaving it out gives an API
+that can report ready briefly during warm-up, then remains non-ready.
 
 **Upgrading a database that already ran:** the `farna_control_system` role is
 created on the *first* boot, when the URL above did not exist yet, so it
@@ -998,13 +1015,33 @@ path. Farna Control's own managed deployment runs on Fly.io.
 | Rate limiting | Redis sliding window | Redis sliding window | All replicas share one sliding-window counter in Redis instead of each counting independently. |
 | Lock coordination | PG advisory locks | PG advisory locks | These work across replicas via PostgreSQL – no Redis needed for locks. |
 
-**The pattern:** every replica connects to the same Redis. SAQ runs one system worker that owns the triggers and queue, so each run and trigger executes exactly once no matter how many replicas are running.
+**The pattern:** every replica connects to the same Redis. SAQ runs the system worker that owns the triggers and queue; the Helm chart runs two `saq-system` replicas (hot standby, safe because every system cron is `unique=True`, `dispatcher_reconcile` holds a Redis single-flight lease, and startup reconcile preserves active/queued/due/retry registrations and atomically refreshes stale schedules — see [`docs/operations/topology.md`](operations/topology.md)), while the Compose all-in-one install runs one. Because the queue lives in shared Redis, each run and trigger executes exactly once no matter how many replicas are running.
 
 **The one exception** is PG advisory locks – they coordinate across any number of replicas via PostgreSQL itself, so locking patterns work regardless of replica count.
 
 ### Vertical scaling (bigger machine)
 
 Adding CPU/RAM to a single replica still requires Redis (`REDIS_URL` must always be set). The asyncio event loop handles many concurrent requests within one process. Uvicorn worker processes (configurable via `uvicorn --workers`) use multiple CPU cores on a single machine.
+
+### Capacity and minimum replicas
+
+Measured on a reference 16 vCPU host with `scripts/load_test_capacity.py`
+(real backend, Postgres 16, Redis, two replicas behind a round-robin load
+balancer, then one): a single backend replica sustains about **19 req/s** of a
+runs-list/pipelines-list read mix with zero errors; at the documented working
+load of **10 req/s at concurrency 10** one replica serves p95 ~125 ms and two
+replicas p95 ~96 ms, and two replicas reach about **36 req/s** error-free before
+the single uvicorn process per replica saturates (~1 core) and uvicorn's
+`--limit-concurrency 100` starts returning 503s. That gives roughly **10 req/s
+of planning capacity per replica**.
+
+Run at least **two backend replicas** behind a load balancer when continuous
+service through a lost replica or rolling deploy is required; the Helm chart
+defaults to two. Adding a third replica requires raising PostgreSQL
+`max_connections` (or adding a pooler): two replicas already reached 82 of the
+stock 100 connections under high concurrency. Full numbers, limiting-factor
+evidence, the API-key `last_used_at` lock finding and alerting thresholds are in
+[Capacity with one replica down](./operations/capacity.md).
 
 ### Configuration
 

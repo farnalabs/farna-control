@@ -373,6 +373,64 @@ def mask_secret_values_in_text(text: str) -> str:
     return masked
 
 
+def mask_config_value(value: Any, key: str | None = None) -> Any:
+    """Recursively mask a config_json value.
+
+    A string is masked when its key-path is sensitive (:func:`is_sensitive_key`)
+    OR its value matches a secret-VALUE pattern (:func:`mask_secret_values_in_text`).
+    Recursing through nested dicts and lists means a secret buried under a
+    ``headers`` / ``params`` / ``operations`` / ``<resource>`` / ``body`` /
+    ``base_url`` path (an embedded token) is masked too. Shared with the API
+    layer so core historical reads (release evidence) apply the same mask.
+    """
+    if isinstance(value, dict):
+        return {str(k): mask_config_value(v, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask_config_value(v, key) for v in value]
+    if isinstance(value, str):
+        if key is not None and is_sensitive_key(key):
+            return SENSITIVE_VALUE_MASK if value else value
+        return mask_secret_values_in_text(value)
+    return value
+
+
+def mask_config_json(config: dict[str, Any]) -> dict[str, Any]:
+    masked = mask_config_value(config)
+    return masked if isinstance(masked, dict) else {}
+
+
+def mask_binding_snapshot_payload(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Mask sensitive values in a rendered run binding snapshot payload.
+
+    The snapshot's ``binding_config`` carries configuration copied from live
+    rows at mint (model-backend ``default_params``, environment-profile
+    ``config_json``, connector type refs). Those source surfaces mask sensitive
+    keys through :func:`mask_config_json`; the historical run record, evidence
+    record and release-evidence digest must apply the same mask so a
+    viewer-level read cannot see a credential-like value the source surface
+    hides. The snapshot row itself is untouched — this masks only the rendered
+    payload.
+    """
+    if payload is None:
+        return None
+    raw_slots = payload.get("slots")
+    if not isinstance(raw_slots, list):
+        return dict(payload)
+    masked_slots: list[Any] = []
+    for slot in raw_slots:
+        if not isinstance(slot, dict):
+            masked_slots.append(slot)
+            continue
+        masked_slot = dict(slot)
+        raw_config = slot.get("binding_config")
+        if isinstance(raw_config, dict):
+            masked_slot["binding_config"] = mask_config_json(raw_config)
+        masked_slots.append(masked_slot)
+    masked_payload = dict(payload)
+    masked_payload["slots"] = masked_slots
+    return masked_payload
+
+
 def _close_marker_end(text: str, pattern: re.Pattern[str], close_off: int, close: str) -> int:
     """Return the index just past the COMPLETE close delimiter for *pattern*.
 

@@ -587,7 +587,7 @@ def test_workflow_ignores_longer_script_paths_and_comment_mentions(tmp_path):
     _write(
         tmp_path,
         rel,
-        "jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          python backend/scripts/real.py\n          pytest tests/unit/scripts/test_missing.py\n          # see dogfood/pipeline-scripts/merge-queue.py\n",
+        "jobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          python backend/scripts/real.py\n          pytest tests/unit/scripts/test_missing.py\n          # see the merge pipeline comment\n",
     )
     report = _report(tmp_path)
 
@@ -759,7 +759,7 @@ def test_workflow_mutation_diff_shell_comments_and_parent_script(tmp_path):
         rel,
         "jobs:\n  check:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: backend\n"
         "    steps:\n      - run: |\n"
-        "          # the merge queue treats only success as passing (dogfood/pipeline-scripts/merge-queue.py)\n"
+        "          # the merge pipeline treats only success as passing\n"
         "          # scripts/commented_out_missing.py is not a live command\n"
         "          uv run --no-build --no-sync python ../scripts/run_diff_mutation.py --budget-minutes 15\n",
     )

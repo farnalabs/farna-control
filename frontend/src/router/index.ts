@@ -1,4 +1,4 @@
-import { formatApiError } from '../lib/api/formatError'
+import { isChunkLoadError, noteRouterChunkHandling } from '../lib/chunkRecovery'
 import { decodeJwtPayload } from '../lib/jwt'
 import { createRouter, createWebHistory } from 'vue-router'
 import { getActivePinia } from 'pinia'
@@ -1217,9 +1217,6 @@ router.beforeEach(routeTierGuard)
  * own `afterEach` reset the counter, so `window.location.reload()` was
  * unreachable and the app stayed wedged for the life of the tab.
  */
-const CHUNK_LOAD_ERROR =
-  /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically|ChunkLoadError/i
-
 /** In-app retries before falling back to a hard document load. */
 const CHUNK_RETRY_LIMIT = 1
 
@@ -1314,13 +1311,17 @@ export function handleRouteChunkError(
   assign: (target: string) => void = (target) => window.location.assign(target),
 ): void {
   console.error('[router] navigation error:', err)
-  if (!CHUNK_LOAD_ERROR.test(formatApiError(err))) return
+  if (!isChunkLoadError(err)) return
 
   // No target means no navigation has started yet (the module is still
   // initialising, or the error came from outside a navigation); there is
-  // nothing to retry.
+  // nothing to retry. Leave it for the window-level chunk recovery.
   const target = _chunkRetryTarget
   if (!target) return
+
+  // Claim this chunk error so the window-level listener defers to the
+  // router's destination-aware retry/reload flow.
+  noteRouterChunkHandling()
 
   if (_chunkRetryCount < CHUNK_RETRY_LIMIT) {
     _chunkRetryCount += 1

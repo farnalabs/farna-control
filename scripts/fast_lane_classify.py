@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fast-lane classifier and guardrails for the merge-queue.
+"""Fast-lane classifier and guardrails for the merge pipeline.
 
 Classifies a PR's changed paths into class-A (test-infra only) or class-B
 (everything else). When a PR carries the ``fast-lane:test-infra`` label, the
@@ -727,7 +727,7 @@ def check_sha_pinning(
 def _build_parser() -> argparse.ArgumentParser:
     """Build the fast-lane classifier argument parser."""
     parser = argparse.ArgumentParser(
-        description="Fast-lane classifier and guardrails for the merge-queue.",
+        description="Fast-lane classifier and guardrails for the merge pipeline.",
     )
     parser.add_argument(
         "--pr-number",

@@ -1,0 +1,172 @@
+"""Architecture pins for structured validation evidence, bounded retry and the
+read-only diagnostic workflow.
+
+These are static workflow checks (CI never executes `.github/workflows/`
+itself), so a future edit cannot silently drop the evidence uploads, retry an
+assertion into green, or give the diagnostic workflow a privilege or a passing
+verdict.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+MERGE_VALIDATE = WORKFLOWS / "merge-validate.yml"
+MERGE_DIAGNOSE = WORKFLOWS / "merge-diagnose.yml"
+
+EVIDENCE_UPLOAD_JOBS = (
+    ("backend-unit", "train-evidence-backend-unit-shard-"),
+    ("backend-non-unit", "train-evidence-backend-non-unit"),
+    ("integration", "train-evidence-integration-shard-"),
+    ("tier1b", "train-evidence-tier1b"),
+    ("frontend", "train-evidence-frontend"),
+    ("frontend-unit-parity", "train-evidence-frontend-unit-parity"),
+    ("bdd", "train-evidence-bdd"),
+)
+
+
+def _load(path: Path) -> dict[str, Any]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict), f"{path.name} did not parse to a mapping"
+    return data
+
+
+def _steps(job: dict[str, Any]) -> list[dict[str, Any]]:
+    return [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+
+
+def _iter_uploads(job: dict[str, Any]) -> list[dict[str, Any]]:
+    return [step for step in _steps(job) if str(step.get("uses") or "").startswith("actions/upload-artifact@")]
+
+
+def test_every_test_job_always_uploads_sanitized_evidence() -> None:
+    """Each pytest/vitest shard job uploads train-evidence-* with if: always()."""
+    validate = _load(MERGE_VALIDATE)
+    violations: list[str] = []
+    for job_name, artifact_prefix in EVIDENCE_UPLOAD_JOBS:
+        job = validate.get("jobs", {}).get(job_name)
+        if not isinstance(job, dict):
+            violations.append(f"  merge-validate.yml: job {job_name!r} is missing")
+            continue
+        uploads = [step for step in _iter_uploads(job) if str((step.get("with") or {}).get("name") or "").startswith(artifact_prefix)]
+        if not uploads:
+            violations.append(f"  merge-validate.yml/{job_name}: no train-evidence upload ({artifact_prefix}*)")
+            continue
+        upload = uploads[0]
+        if upload.get("if") != "always()":
+            violations.append(f"  merge-validate.yml/{job_name}: evidence upload is not if: always() (got {upload.get('if')!r})")
+        if (upload.get("with") or {}).get("if-no-files-found") != "error":
+            violations.append(f"  merge-validate.yml/{job_name}: evidence upload must fail when its JSON is missing")
+        collects = [step for step in _steps(job) if "train_evidence.py collect" in (step.get("run") or "")]
+        if not collects:
+            violations.append(f"  merge-validate.yml/{job_name}: never calls train_evidence.py collect")
+            continue
+        if collects[0].get("if") != "always()":
+            violations.append(f"  merge-validate.yml/{job_name}: evidence collection is not if: always()")
+    assert not violations, "merge-validate.yml lost always-upload sanitized test evidence:\n" + "\n".join(violations)
+
+
+def test_unit_shard_junit_path_is_its_own_artifact() -> None:
+    """The unit shard must write its junit XML to the unit-shard path it reads."""
+    validate = _load(MERGE_VALIDATE)
+    job = validate.get("jobs", {}).get("backend-unit", {})
+    run = "\n".join(str(step.get("run") or "") for step in _steps(job))
+    violations: list[str] = []
+    if '--junitxml="${RUNNER_TEMP}/junit/unit-shard-${{ matrix.shard }}-attempt${attempt}.xml"' not in run:
+        violations.append("  merge-validate.yml/backend-unit: unit shard does not write --junitxml to the unit-shard path")
+    if "integration-shard-" in run:
+        violations.append("  merge-validate.yml/backend-unit: unit shard references the integration-shard junit path")
+    assert not violations, "the unit shard junit path is wrong (evidence/retry classification would be empty):\n" + "\n".join(violations)
+
+
+def test_retries_are_gated_on_proven_transient_infra_only() -> None:
+    """Both retrying shard jobs consult classify-retry; no unconditional retry."""
+    validate = _load(MERGE_VALIDATE)
+    violations: list[str] = []
+    for job_name in ("backend-unit", "integration"):
+        job = validate.get("jobs", {}).get(job_name)
+        if not isinstance(job, dict):
+            violations.append(f"  merge-validate.yml: job {job_name!r} is missing")
+            continue
+        run = "\n".join(str(step.get("run") or "") for step in _steps(job))
+        if "train_evidence.py classify-retry" not in run:
+            violations.append(f"  merge-validate.yml/{job_name}: retries without consulting train_evidence.py classify-retry")
+        if 'DECISION" = "retry"' not in run:
+            violations.append(f"  merge-validate.yml/{job_name}: does not gate the retry on the classify-retry decision")
+    assert not violations, "a merge-validate shard retries unconditionally (an assertion could be retried into green):\n" + "\n".join(violations)
+
+
+def test_diagnose_workflow_is_read_only_bounded_and_never_a_verdict() -> None:
+    """Diagnostics hold contents: read only, are bounded, and upload evidence."""
+    diagnose = _load(MERGE_DIAGNOSE)
+    violations: list[str] = []
+    workflow_perms = diagnose.get("permissions") or {}
+    if workflow_perms != {"contents": "read"}:
+        violations.append(f"  merge-diagnose.yml: workflow permissions must be contents: read only, got {workflow_perms!r}")
+    job = diagnose.get("jobs", {}).get("diagnose", {})
+    job_perms = job.get("permissions") or {}
+    if job_perms != {"contents": "read"}:
+        violations.append(f"  merge-diagnose.yml: diagnose job permissions must be contents: read only, got {job_perms!r}")
+    steps = _steps(job)
+    uploads = [step for step in _iter_uploads(job) if str((step.get("with") or {}).get("name") or "").startswith("train-evidence-diagnose-")]
+    if not uploads:
+        violations.append("  merge-diagnose.yml: no train-evidence-diagnose-* upload")
+    elif uploads[0].get("if") != "always()":
+        violations.append("  merge-diagnose.yml: diagnostic evidence upload is not if: always()")
+    run_text = "\n".join(str(step.get("run") or "") for step in steps)
+    diagnose_raw = MERGE_DIAGNOSE.read_text(encoding="utf-8")
+    for forbidden in ("gh pr merge", "gh pr comment", "gh issue", "statuses/", "pull-requests: write", "issues: write", "contents: write"):
+        if forbidden in diagnose_raw:
+            violations.append(f"  merge-diagnose.yml: carries forbidden write/verdict surface {forbidden!r}")
+    if "--maxfail=20" not in run_text and "--bail=20" not in run_text:
+        violations.append("  merge-diagnose.yml: no bounded maxfail/bail on the diagnostic reproduction")
+    if "Diagnostic" not in run_text:
+        violations.append("  merge-diagnose.yml: no diagnostic notice recorded")
+    diagnose_raw_check = MERGE_DIAGNOSE.read_text(encoding="utf-8")
+    if 'removeprefix("backend/")' not in diagnose_raw_check or 'removeprefix("frontend/")' not in diagnose_raw_check:
+        violations.append("  merge-diagnose.yml: does not strip the repo-root prefix before running from the package working directory")
+    if "always() && steps.select.outputs.frontend_count" not in diagnose_raw_check:
+        violations.append("  merge-diagnose.yml: frontend diagnostic steps are skipped after a failing backend reproduction")
+    if "candidate_sha" not in diagnose_raw_check or 'payload["subset"]' not in diagnose_raw_check:
+        violations.append("  merge-diagnose.yml: does not resolve the candidate by exact SHA or identify the reproduced subset")
+    assert not violations, "merge-diagnose.yml violated the read-only/bounded diagnostic contract:\n" + "\n".join(violations)
+
+
+def test_merge_diagnose_preserves_context_and_stays_read_only() -> None:
+    diagnose = _load(MERGE_DIAGNOSE)
+    on = diagnose.get("on") or diagnose.get(True) or {}
+    dispatch_inputs = (on.get("workflow_dispatch") or {}).get("inputs") or {}
+    expected_inputs = (
+        "batch_id",
+        "batch_prs",
+        "base_sha",
+        "composition_fingerprint",
+        "validation_result",
+        "triage_reliable",
+        "triage_conclusive",
+        "triage_reason",
+        "failed_jobs",
+        "triage_failing_files",
+        "source_run_url",
+        "revalidation_blocked",
+    )
+    violations: list[str] = []
+    for name in expected_inputs:
+        if name not in dispatch_inputs:
+            violations.append(f"  merge-diagnose.yml: missing repair-context input {name!r}")
+    raw = MERGE_DIAGNOSE.read_text(encoding="utf-8")
+    if '"repair_context"' not in raw:
+        violations.append("  merge-diagnose.yml: diagnostic subset does not record repair_context")
+    if "composition_fingerprint" not in raw:
+        violations.append("  merge-diagnose.yml: diagnostic subset does not bind the composition fingerprint")
+    if (diagnose.get("permissions") or {}) != {"contents": "read"}:
+        violations.append("  merge-diagnose.yml: must stay contents: read only")
+    for forbidden in ("contents: write", "pull-requests: write", "issues: write", "gh pr merge", "gh pr comment"):
+        if forbidden in raw:
+            violations.append(f"  merge-diagnose.yml: gained a write surface {forbidden!r}")
+    assert not violations, "merge-diagnose.yml no longer carries the bounded repair context:\n" + "\n".join(violations)

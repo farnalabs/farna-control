@@ -18,9 +18,11 @@ from farna.scim.schema import (
     PATCH_OP_SCHEMA_URN,
     READ_ONLY,
     READ_WRITE,
+    SCIM_STRING_MAX_LENGTH,
     TYPE_STRING,
     USER_SCHEMA,
     USER_SCHEMA_URN,
+    USERNAME_MAX_LENGTH,
     ScimAttribute,
     ScimSchema,
 )
@@ -268,3 +270,133 @@ def test_resource_request_rejects_a_blank_members_value() -> None:
     with pytest.raises(HTTPException) as exc_info:
         validate_resource_request(GROUP_SCHEMA, payload)
     _assert_error(exc_info, 400, INVALID_VALUE)
+
+
+@pytest.mark.parametrize(
+    ("schema", "payload"),
+    [
+        pytest.param(
+            USER_SCHEMA,
+            {"schemas": [USER_SCHEMA_URN], "userName": "x" * (USERNAME_MAX_LENGTH + 1)},
+            id="user-name",
+        ),
+        pytest.param(
+            USER_SCHEMA,
+            {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", "displayName": "x" * (SCIM_STRING_MAX_LENGTH + 1)},
+            id="user-display-name",
+        ),
+        pytest.param(
+            USER_SCHEMA,
+            {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", "name": {"givenName": "x" * (SCIM_STRING_MAX_LENGTH + 1)}},
+            id="name-part",
+        ),
+        pytest.param(
+            USER_SCHEMA,
+            {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", "emails": [{"value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}]},
+            id="email-value",
+        ),
+        pytest.param(
+            USER_SCHEMA,
+            {
+                "schemas": [USER_SCHEMA_URN],
+                "userName": "jane@example.com",
+                ENTERPRISE_USER_SCHEMA_URN: {"department": "x" * (SCIM_STRING_MAX_LENGTH + 1)},
+            },
+            id="enterprise-field",
+        ),
+        pytest.param(
+            USER_SCHEMA,
+            {
+                "schemas": [USER_SCHEMA_URN],
+                "userName": "jane@example.com",
+                ENTERPRISE_USER_SCHEMA_URN: {"manager": {"value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}},
+            },
+            id="manager-value",
+        ),
+        pytest.param(
+            GROUP_SCHEMA,
+            {"schemas": [GROUP_SCHEMA_URN], "displayName": "x" * (SCIM_STRING_MAX_LENGTH + 1)},
+            id="group-display-name",
+        ),
+    ],
+)
+def test_resource_request_rejects_overlong_string_attributes(schema: ScimSchema, payload: dict[str, object]) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        validate_resource_request(schema, payload)
+    detail = _assert_error(exc_info, 400, INVALID_VALUE)
+    assert "maximum length" in str(detail["detail"])
+
+
+def test_resource_request_accepts_user_name_at_the_column_length_bound() -> None:
+    user_name = "x" * USERNAME_MAX_LENGTH
+    assert validate_resource_request(USER_SCHEMA, {"schemas": [USER_SCHEMA_URN], "userName": user_name}) is None
+
+
+def test_resource_request_rejects_combined_name_parts_over_the_display_name_bound() -> None:
+    payload = {
+        "schemas": [USER_SCHEMA_URN],
+        "userName": "jane@example.com",
+        "name": {"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": "y" * SCIM_STRING_MAX_LENGTH},
+    }
+    with pytest.raises(HTTPException) as exc_info:
+        validate_resource_request(USER_SCHEMA, payload)
+    detail = _assert_error(exc_info, 400, INVALID_VALUE)
+    assert "maximum length" in str(detail["detail"])
+
+
+def test_resource_request_accepts_combined_name_at_the_display_name_bound() -> None:
+    payload = {
+        "schemas": [USER_SCHEMA_URN],
+        "userName": "jane@example.com",
+        "name": {"givenName": "x" * 127, "familyName": "y" * 127},
+    }
+    assert validate_resource_request(USER_SCHEMA, payload) is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param({"givenName": 1, "familyName": "y" * SCIM_STRING_MAX_LENGTH}, id="non-string-given"),
+        pytest.param({"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": 2}, id="non-string-family"),
+        pytest.param({"givenName": "", "familyName": "y" * SCIM_STRING_MAX_LENGTH}, id="empty-given"),
+        pytest.param({"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": ""}, id="empty-family"),
+    ],
+)
+def test_resource_request_combined_name_check_ignores_absent_or_non_string_parts(name: dict[str, object]) -> None:
+    payload: dict[str, object] = {"schemas": [USER_SCHEMA_URN], "userName": "jane@example.com", "name": name}
+    assert validate_resource_request(USER_SCHEMA, payload) is None
+
+
+def test_resource_request_accepts_string_attributes_at_the_length_bound() -> None:
+    value = "x" * SCIM_STRING_MAX_LENGTH
+    assert (
+        validate_resource_request(
+            USER_SCHEMA,
+            {
+                "schemas": [USER_SCHEMA_URN],
+                "userName": "jane@example.com",
+                "displayName": value,
+                "name": {"givenName": value},
+                "emails": [{"value": value}],
+                ENTERPRISE_USER_SCHEMA_URN: {"department": value, "manager": {"value": value}},
+            },
+        )
+        is None
+    )
+    assert validate_resource_request(GROUP_SCHEMA, {"schemas": [GROUP_SCHEMA_URN], "displayName": value}) is None
+
+
+def test_resource_request_length_validation_skips_absent_and_non_mapping_values() -> None:
+    assert (
+        validate_resource_request(
+            USER_SCHEMA,
+            {
+                "schemas": [USER_SCHEMA_URN],
+                "userName": "jane@example.com",
+                "displayName": None,
+                "name": "not-a-mapping",
+                "emails": ["not-a-mapping"],
+            },
+        )
+        is None
+    )

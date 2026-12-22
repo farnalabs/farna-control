@@ -177,10 +177,11 @@ services:
       # system worker (FAR-1509): `dispatcher_reconcile` builds its session
       # factory from this URL and FAILS CLOSED without it
       # (core/cron_helpers.py `_get_system_engine`), so the cron never runs and
-      # /healthz/ready reports it `unavailable` - which GATES readiness, i.e.
-      # the backend NEVER becomes ready (the same reason the Helm chart wires
-      # it, see deploy/helm/.../_helpers.tpl). Without it the deploy looks
-      # half-healthy: API up, workers up, readiness permanently 503.
+      # /healthz/ready reports it `unavailable` after the post-start warm-up
+      # grace - which GATES readiness, i.e. the backend becomes non-ready once
+      # that grace ends (the same reason the Helm chart wires it, see
+      # deploy/helm/.../_helpers.tpl). Without it the deploy looks
+      # half-healthy: API up, workers up, readiness 503 after the grace.
       # The password is FARNA_CONTROL_DB_PASSWORD on purpose: bootstrap_role parses
       # the password out of THIS url when it creates/alters the role, so the
       # role and the URL can never disagree (this is exactly what

@@ -218,6 +218,11 @@ class TestScimRouteDispatch:
                 new_callable=AsyncMock,
                 return_value={_USER_ID: True},
             ),
+            # FAR-3227: the list route resolves read-only groups and manager
+            # displayName for the whole page via ``_load_page_projection``.
+            # Stub them so the strict mock session does not reject the extra SELECTs.
+            patch("farna.api.routes.scim.scim_user_groups_map", new_callable=AsyncMock, return_value={}),
+            patch("farna.api.routes.scim.scim_user_manager_display_map", new_callable=AsyncMock, return_value={}),
         ):
             response = TestClient(app).get(
                 "/scim/v2/Users?filter=userName%20eq%20%22user@example.com%22&startIndex=2&count=1",
@@ -254,6 +259,10 @@ class TestScimRouteDispatch:
         with (
             patch("farna.api.routes.scim.scim_get_user", new_callable=AsyncMock, return_value=service),
             patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+            # FAR-3227: get_user resolves the read-only groups and manager
+            # displayName projection before rejecting a non-human row.
+            patch("farna.api.routes.scim.scim_user_groups_map", new_callable=AsyncMock, return_value={}),
+            patch("farna.api.routes.scim.scim_user_manager_display_map", new_callable=AsyncMock, return_value={}),
         ):
             response = TestClient(app).get(f"/scim/v2/Users/{_USER_ID}", headers={"Authorization": f"Bearer {_SCIM_TOKEN}"})
         assert response.status_code == 404

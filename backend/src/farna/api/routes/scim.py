@@ -25,12 +25,40 @@ membership in place (clearing the tombstone and updating identity fields while
 preserving its role) and answers 201, so the deactivated row is never replaced
 by a duplicate insert. A POST with a new ``externalId`` creates a distinct
 resource (201); a POST without one behaves as before.
+
+FAR-3228: lifecycle truth and pagination
+----------------------------------------
+A SCIM User resource exists in an organisation only while its ``OrgMembership``
+is live (``deactivated_at IS NULL``). A tombstoned membership (from DELETE or a
+PUT/PATCH ``active=false``) is not a SCIM resource for external reads:
+
+* GET a tombstoned user is 404 ``noTarget``;
+* LIST excludes tombstoned memberships, service principals and break-glass
+  accounts in the SQL predicate shared by the count and the page (before
+  OFFSET/LIMIT), so ``totalResults`` is exact, ``itemsPerPage`` is the number
+  actually returned, and a filter applies to the same live set only;
+* internal mutation lookups (PUT/PATCH/DELETE) still load the tombstoned
+  membership so PUT/PATCH ``active=true`` can revive it
+  (``reactivate_membership``) and DELETE can be idempotent. A revive never
+  writes the operator-only ``accounts.active`` ban and never touches a
+  break-glass account;
+* DELETE is idempotent: deleting a live membership tombstones it and returns
+  204; repeating DELETE on the already-tombstoned membership is a no-op 204
+  (no mutation, no success event). A 404 is returned only when the id is not a
+  human SCIM resource in the caller's organisation (unknown, foreign-org,
+  service principal or break-glass).
+
+Pagination follows RFC 7644: ``startIndex`` is 1-based, ``count`` is capped at
+100, the filter and exclusions are applied before paging, ``itemsPerPage`` is
+the number actually returned in this page, and ``totalResults`` is the true
+count of matching live resources. Groups list pagination obeys the same rules.
 """
 
 import logging
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -54,6 +82,7 @@ from farna.api.scim.patch import (
     GroupPatchTarget,
     apply_group_patch_operations,
     apply_user_patch_operations,
+    normalize_emails,
 )
 from farna.api.scim.validation import (
     find_attribute_value,
@@ -78,6 +107,8 @@ from farna.db.crud.last_admin_guard import (
 )
 from farna.db.crud.org_membership import get_membership_by_account_and_org, list_memberships_for_org
 from farna.db.crud.scim import (
+    ScimGroupRef,
+    ScimUserAttributes,
     scim_add_group_member,
     scim_create_group,
     scim_create_user,
@@ -91,19 +122,28 @@ from farna.db.crud.scim import (
     scim_list_group_members,
     scim_list_groups,
     scim_list_users,
+    scim_load_user_profile,
+    scim_refresh_user_timestamps,
     scim_remove_group_member,
     scim_revive_user,
+    scim_set_user_attributes,
     scim_set_user_external_id,
+    scim_stamp_user_timestamps,
     scim_update_group,
     scim_update_user,
     scim_user_active,
     scim_user_active_map,
+    scim_user_attributes_from_account,
+    scim_user_groups_map,
+    scim_user_manager_display_map,
 )
 from farna.db.crud.team import get_team_by_name
 from farna.db.models.account import Account
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org
 from farna.scim.schema import (
+    ENTERPRISE_USER_SCHEMA,
+    ENTERPRISE_USER_SCHEMA_URN,
     EXTERNAL_ID_MAX_LENGTH,
     GROUP_SCHEMA,
     LIST_RESPONSE_SCHEMA_URN,
@@ -116,6 +156,7 @@ from farna.scim.schema import (
     USER_SCHEMA,
     ScimSchema,
     assert_renderers,
+    bound_display_name,
     group_member_ref,
 )
 from farna.settings import Settings, get_settings
@@ -377,6 +418,9 @@ class _UserContext:
     base_url: str
     active: bool
     external_id: str | None
+    attributes: ScimUserAttributes
+    groups: tuple[ScimGroupRef, ...] = ()
+    manager_display_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,34 +439,148 @@ class _GroupContext:
 _OMIT: Final = object()
 
 
+def _datetime_attr(resource: object, attribute: str) -> datetime | None:
+    value = getattr(resource, attribute, None)
+    return value if isinstance(value, datetime) else None
+
+
+def _latest_datetime(*values: datetime | None) -> datetime | None:
+    """The latest of the supplied timestamps, ignoring absent (non-datetime) ones."""
+    latest: datetime | None = None
+    for value in values:
+        if value is not None and (latest is None or value > latest):
+            latest = value
+    return latest
+
+
 def _render_meta(schema: ScimSchema, base_url: str, resource: Account | Team) -> dict[str, object]:
-    """Render ``meta`` from the schema's own declared sub-attributes."""
+    """Render ``meta`` from the schema's own declared sub-attributes.
+
+    For a User resource created/lastModified are the latest of the
+    membership-stamped timestamps and the account timestamps: SCIM attribute
+    writes live on the membership row, while a userName/name write updates the
+    account row, and a PATCH may touch either. Both are populated on load or
+    re-stamped after a mutation so an expired ORM column is never lazy-loaded
+    on an autobegin-disabled AsyncSession. No entity tag is issued (version is
+    not rendered and ServiceProviderConfig reports etag unsupported).
+    """
+    created = _latest_datetime(
+        _datetime_attr(resource, "scim_created_at"),
+        _datetime_attr(resource, "created_at"),
+    )
+    updated = _latest_datetime(
+        _datetime_attr(resource, "scim_updated_at"),
+        _datetime_attr(resource, "updated_at"),
+    )
     values: dict[str, object] = {
         "resourceType": schema.resource_type,
-        "created": resource.created_at.isoformat() if resource.created_at else "",
-        "lastModified": resource.updated_at.isoformat() if resource.updated_at else "",
+        "created": created.isoformat() if created else "",
+        "lastModified": updated.isoformat() if updated else "",
         "location": f"{base_url}{schema.endpoint}/{resource.id}",
     }
     return {sub.name: values[sub.name] for sub in schema.find("meta").sub_attributes if sub.implemented}
 
 
-def _render_name(context: _UserContext) -> dict[str, str | None]:
-    """Render ``name``: the account stores one display name, split on spaces."""
+def _render_display_name(context: _UserContext) -> object:
+    """Render ``displayName``: stored value, else the account display name."""
+    if context.attributes.display_name is not None:
+        return context.attributes.display_name
     display_name = context.account.display_name
-    parts = (display_name or "").split(" ")
-    values: dict[str, str | None] = {
-        "formatted": display_name,
-        "givenName": parts[0] if display_name else "",
-        "familyName": " ".join(parts[1:]) if len(parts) > 1 else "",
+    return display_name if display_name is not None else _OMIT
+
+
+def _render_name(context: _UserContext) -> dict[str, object]:
+    """Render ``name`` from stored SCIM name parts, falling back to the account display name."""
+    attributes = context.attributes
+    stored = (
+        attributes.name_given,
+        attributes.name_middle,
+        attributes.name_family,
+        attributes.name_formatted,
+    )
+    if any(value is not None for value in stored):
+        given = attributes.name_given or ""
+        middle = attributes.name_middle
+        family = attributes.name_family or ""
+        formatted = attributes.name_formatted if attributes.name_formatted is not None else " ".join(part for part in (given, family) if part)
+    else:
+        display_name = context.account.display_name
+        parts = (display_name or "").split(" ")
+        given = parts[0] if display_name else ""
+        middle = None
+        family = " ".join(parts[1:]) if len(parts) > 1 else ""
+        formatted = display_name
+    values: dict[str, object] = {
+        "formatted": formatted,
+        "givenName": given,
+        "middleName": middle,
+        "familyName": family,
     }
-    return {sub.name: values[sub.name] for sub in context.schema.find("name").sub_attributes if sub.implemented}
+    return {sub.name: values.get(sub.name) for sub in context.schema.find("name").sub_attributes if sub.implemented}
 
 
 def _render_emails(context: _UserContext) -> list[dict[str, object]]:
-    """Render ``emails``: the single work/primary address derived from userName."""
-    values: dict[str, object] = {"value": context.account.email, "type": "work", "primary": True}
+    """Render ``emails``: the stored multi-valued list, else a primary work address from userName.
+
+    When the membership stores no email list, the single work/primary entry is
+    derived from the account email (the SCIM ``userName``), so the resource
+    always carries a primary email. Additional stored emails are echoed but are
+    not matched by the ``emails.value`` filter, which matches the account
+    ``userName`` email only.
+    """
     emails = context.schema.find("emails")
-    return [{sub.name: values[sub.name] for sub in emails.sub_attributes if sub.implemented}]
+    stored = context.attributes.emails
+    if stored:
+        rendered: list[dict[str, object]] = []
+        for entry in stored:
+            if not isinstance(entry, Mapping):
+                continue
+            entry_value = entry.get("value")
+            if not isinstance(entry_value, str) or not entry_value.strip():
+                continue
+            values: dict[str, object] = {
+                "value": entry_value,
+                "type": entry.get("type") or "work",
+                "primary": bool(entry.get("primary")),
+            }
+            rendered.append({sub.name: values.get(sub.name) for sub in emails.sub_attributes if sub.implemented})
+        if rendered:
+            return rendered
+    fallback: dict[str, object] = {"value": context.account.email, "type": "work", "primary": True}
+    return [{sub.name: fallback.get(sub.name) for sub in emails.sub_attributes if sub.implemented}]
+
+
+def _render_groups(context: _UserContext) -> list[dict[str, object]]:
+    """Render the read-only ``groups`` entries computed from team memberships."""
+    groups_attribute = context.schema.find("groups")
+    rendered: list[dict[str, object]] = []
+    for group in context.groups:
+        values: dict[str, object] = {
+            "value": str(group.team_id),
+            "$ref": f"{context.base_url}{GROUP_SCHEMA.endpoint}/{group.team_id}",
+            "display": group.display_name,
+        }
+        rendered.append({sub.name: values.get(sub.name) for sub in groups_attribute.sub_attributes if sub.implemented})
+    return rendered
+
+
+def _render_manager(context: _UserContext) -> object:
+    """Render the enterprise manager: ``{value}`` plus resolved displayName."""
+    value = context.attributes.manager_value
+    if value is None:
+        return _OMIT
+    manager: dict[str, object] = {"value": value}
+    if context.manager_display_name:
+        manager["displayName"] = context.manager_display_name
+    return manager
+
+
+def _optional_attribute(attribute: str) -> Callable[[Any], object]:
+    def _render(context: _UserContext) -> object:
+        value = getattr(context.attributes, attribute)
+        return value if value is not None else _OMIT
+
+    return _render
 
 
 #: One renderer per User attribute the registry marks implemented. The
@@ -434,9 +592,21 @@ _USER_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType(
         "externalId": lambda context: context.external_id if context.external_id is not None else _OMIT,
         "meta": lambda context: _render_meta(context.schema, context.base_url, context.account),
         "userName": lambda context: context.account.email,
+        "displayName": _render_display_name,
         "name": _render_name,
         "emails": _render_emails,
+        "groups": _render_groups,
         "active": lambda context: context.active,
+    }
+)
+
+_ENTERPRISE_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType(
+    {
+        "department": _optional_attribute("department"),
+        "division": _optional_attribute("division"),
+        "organization": _optional_attribute("organization"),
+        "employeeNumber": _optional_attribute("employee_number"),
+        "manager": _render_manager,
     }
 )
 
@@ -455,9 +625,24 @@ def _validate_renderer_coverage() -> None:
     """Fail loudly at import when a declared-implemented attribute has no renderer."""
     assert_renderers(USER_SCHEMA.attributes, _USER_VALUE_RENDERERS)
     assert_renderers(GROUP_SCHEMA.attributes, _GROUP_VALUE_RENDERERS)
+    assert_renderers(ENTERPRISE_USER_SCHEMA.attributes, _ENTERPRISE_VALUE_RENDERERS)
 
 
 _validate_renderer_coverage()
+
+
+def _render_enterprise_extension(context: _UserContext) -> dict[str, object]:
+    """Render the enterprise User extension from its implemented attributes."""
+    extension: dict[str, object] = {}
+    for attribute in ENTERPRISE_USER_SCHEMA.attributes:
+        renderer = _ENTERPRISE_VALUE_RENDERERS.get(attribute.name)
+        if renderer is None:
+            continue
+        value = renderer(context)
+        if value is _OMIT:
+            continue
+        extension[attribute.name] = value
+    return extension
 
 
 def _render_attributes(schema: ScimSchema, context: Any, renderers: Mapping[str, Callable[[Any], object]]) -> dict[str, object]:
@@ -491,6 +676,9 @@ def _user_to_scim(
     *,
     active: bool | None = None,
     external_id: str | None = None,
+    attributes: ScimUserAttributes | None = None,
+    groups: list[ScimGroupRef] | None = None,
+    manager_display_name: str | None = None,
 ) -> dict[str, object]:
     """Render a SCIM User resource from the schema registry.
 
@@ -514,8 +702,16 @@ def _user_to_scim(
         base_url=base_url,
         active=account.active if active is None else active,
         external_id=external_id,
+        attributes=scim_user_attributes_from_account(account) if attributes is None else attributes,
+        groups=tuple(groups or ()),
+        manager_display_name=manager_display_name,
     )
-    return _render_attributes(context.schema, context, _USER_VALUE_RENDERERS)
+    payload = _render_attributes(context.schema, context, _USER_VALUE_RENDERERS)
+    extension = _render_enterprise_extension(context)
+    if extension:
+        payload[ENTERPRISE_USER_SCHEMA_URN] = extension
+        payload["schemas"] = [context.schema.urn, ENTERPRISE_USER_SCHEMA_URN]
+    return payload
 
 
 def _group_to_scim(
@@ -546,6 +742,96 @@ def _get_base_url(settings: Settings) -> str:
     return url.rstrip("/")
 
 
+# ── SCIM User attribute payload helpers ──────────────────────────────
+
+
+def _str_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _enterprise_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return the enterprise extension object carried under its schema URN."""
+    extension = find_attribute_value(payload, ENTERPRISE_USER_SCHEMA_URN)
+    return extension if isinstance(extension, Mapping) else {}
+
+
+def _attributes_from_payload(payload: Mapping[str, Any]) -> ScimUserAttributes:
+    """Build the membership-scoped SCIM User attributes from a create/replace payload."""
+    name_value = find_attribute_value(payload, "name")
+    name = name_value if isinstance(name_value, Mapping) else {}
+    enterprise = _enterprise_payload(payload)
+    manager = find_attribute_value(enterprise, "manager")
+    manager_value = _str_or_none(find_attribute_value(manager, "value")) if isinstance(manager, Mapping) else None
+    raw_emails = find_attribute_value(payload, "emails")
+    email_entries = [entry for entry in raw_emails if isinstance(entry, Mapping)] if isinstance(raw_emails, list) else []
+    return ScimUserAttributes(
+        display_name=_str_or_none(find_attribute_value(payload, "displayName")),
+        name_given=_str_or_none(find_attribute_value(name, "givenName")),
+        name_middle=_str_or_none(find_attribute_value(name, "middleName")),
+        name_family=_str_or_none(find_attribute_value(name, "familyName")),
+        name_formatted=_str_or_none(find_attribute_value(name, "formatted")),
+        emails=normalize_emails(email_entries) or None,
+        department=_str_or_none(find_attribute_value(enterprise, "department")),
+        division=_str_or_none(find_attribute_value(enterprise, "division")),
+        organization=_str_or_none(find_attribute_value(enterprise, "organization")),
+        employee_number=_str_or_none(find_attribute_value(enterprise, "employeeNumber")),
+        manager_value=manager_value,
+    )
+
+
+def _account_display_name(attributes: ScimUserAttributes, user_name: str) -> str:
+    """The account-global display name derived from the SCIM displayName/name.
+
+    Every branch is bounded to the ``accounts.display_name`` column width; a
+    joined given/family name or a 320-character ``userName`` fallback is
+    truncated rather than left to fail as a database DataError.
+    """
+    if attributes.display_name:
+        return bound_display_name(attributes.display_name)
+    if attributes.name_formatted:
+        return bound_display_name(attributes.name_formatted)
+    parts = [part for part in (attributes.name_given, attributes.name_family) if part]
+    if parts:
+        return bound_display_name(" ".join(parts))
+    return bound_display_name(user_name)
+
+
+def _manager_display_from_map(manager_value: str | None, resolved: Mapping[str, str]) -> str | None:
+    """Resolve a stored manager value against the canonical-uuid display map."""
+    if not manager_value:
+        return None
+    try:
+        key = str(uuid.UUID(manager_value))
+    except ValueError:
+        return None
+    return resolved.get(key)
+
+
+async def _load_user_projection(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    account: Account,
+    attributes: ScimUserAttributes,
+) -> tuple[list[ScimGroupRef], str | None]:
+    """Resolve a single user's read-only groups and manager displayName."""
+    groups_map = await scim_user_groups_map(session, org_id, [account.id])
+    manager_map = await scim_user_manager_display_map(session, org_id, [attributes.manager_value])
+    return groups_map.get(account.id, []), _manager_display_from_map(attributes.manager_value, manager_map)
+
+
+async def _load_page_projection(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    accounts: list[Account],
+) -> tuple[dict[uuid.UUID, list[ScimGroupRef]], dict[str, str]]:
+    """Bulk-resolve read-only groups and manager displayNames for a page of users."""
+    account_ids = [account.id for account in accounts]
+    manager_values = [scim_user_attributes_from_account(account).manager_value for account in accounts]
+    groups_map = await scim_user_groups_map(session, org_id, account_ids)
+    manager_map = await scim_user_manager_display_map(session, org_id, manager_values)
+    return groups_map, manager_map
+
+
 # ── Request / Response models ────────────────────────────────────────
 
 
@@ -554,6 +840,7 @@ class ScimName(BaseModel):
 
     formatted: str | None = None
     givenName: str | None = None
+    middleName: str | None = None
     familyName: str | None = None
 
 
@@ -587,6 +874,7 @@ class ScimUserRequest(BaseModel):
 
     schemas: list[str]
     userName: str | None = None
+    displayName: str | None = None
     name: ScimName | None = None
     emails: list[ScimEmail] = Field(default_factory=list)
     active: bool = True
@@ -807,6 +1095,10 @@ async def list_users(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            # FAR-3228: scim_list_users applies the tombstone, service-principal
+            # and break-glass exclusions in the same SQL predicate as the count
+            # and the filter, BEFORE paging, so totalResults is exact and the
+            # page is never underfilled by post-paging filtering.
             accounts, total = await scim_list_users(
                 session,
                 principal.organisation_id,
@@ -814,25 +1106,20 @@ async def list_users(
                 start_index=start_index,
                 count=count,
             )
-            # FAR-1385 / FAR-3231: service principals and break-glass accounts
-            # are excluded from the SCIM user list. Neither is provisionable: a
-            # service principal has no human identity, and addressing a
-            # break-glass account would reach the destructive
-            # deactivate_break_glass branch. The RFC 7644 filter is applied
-            # server-side in scim_list_users, but this exclusion stays
-            # page-level and authoritative: the count is reduced by the number
-            # dropped from the page.
-            human_accounts = [a for a in accounts if not is_service_account(a) and not _is_break_glass(a)]
             # FAR-3228: resolve the membership-scoped ``active`` for the whole
             # page in one query (never one lookup per row) so the list projects
-            # the same state as a single GET or a mutation. The list-filtering
-            # and GET-after-delete policy is out of scope here; this
-            # only makes the active projection consistent. An account absent
-            # from the map (no membership) is inactive.
+            # the same state as a single GET or a mutation.
             active_by_account = await scim_user_active_map(
                 session,
                 principal.organisation_id,
-                [a.id for a in human_accounts],
+                [a.id for a in accounts],
+            )
+            # FAR-3227: read-only groups and manager displayName are resolved
+            # for the whole page in bulk queries, never one lookup per user.
+            groups_by_account, manager_display_by_id = await _load_page_projection(
+                session,
+                principal.organisation_id,
+                accounts,
             )
     except HTTPException:
         _log.warning("SCIM list_users: re-raising HTTPException")
@@ -865,21 +1152,26 @@ async def list_users(
         ) from None
 
     base_url = _get_base_url(settings)
-    excluded = len(accounts) - len(human_accounts)
+    resources: list[dict[str, object]] = []
+    for account in accounts:
+        attributes = scim_user_attributes_from_account(account)
+        resources.append(
+            _user_to_scim(
+                account,
+                base_url,
+                active=active_by_account.get(account.id, False),
+                external_id=_stored_external_id(account),
+                attributes=attributes,
+                groups=groups_by_account.get(account.id, []),
+                manager_display_name=_manager_display_from_map(attributes.manager_value, manager_display_by_id),
+            )
+        )
     return ScimListResponse(
         schemas=[LIST_RESPONSE_SCHEMA_URN],
-        totalResults=max(0, total - excluded),
-        itemsPerPage=count,
+        totalResults=total,
+        itemsPerPage=len(resources),
         startIndex=start_index,
-        Resources=[
-            _user_to_scim(
-                a,
-                base_url,
-                active=active_by_account.get(a.id, False),
-                external_id=_stored_external_id(a),
-            )
-            for a in human_accounts
-        ],
+        Resources=resources,
     )
 
 
@@ -890,15 +1182,8 @@ class _UserCreateOutcome:
     account: Account
     active: bool
     idempotent: bool
-
-
-def _user_display_name(req: ScimUserRequest, user_name: str) -> str:
-    """Derive the account display name from the SCIM ``name`` (or userName)."""
-    if req.name and req.name.formatted:
-        return req.name.formatted
-    if req.name and (req.name.givenName or req.name.familyName):
-        return " ".join(part for part in (req.name.givenName, req.name.familyName) if part)
-    return user_name
+    groups: tuple[ScimGroupRef, ...] = ()
+    manager_display_name: str | None = None
 
 
 async def _resolve_external_id_user(
@@ -929,6 +1214,7 @@ async def _revive_tombstoned_external_id_user(
     req: ScimUserRequest,
     existing: Account,
     user_name: str,
+    attributes: ScimUserAttributes,
 ) -> Account:
     """Revive the deactivated membership that already owns ``req.externalId``.
 
@@ -937,15 +1223,23 @@ async def _revive_tombstoned_external_id_user(
     account still returns the generic 409.
     """
     await _assert_user_create_allowed(session, request, org_id, user_name)
-    return await scim_revive_user(
+    account = await scim_revive_user(
         session,
         existing,
         org_id=org_id,
         email=user_name,
-        display_name=_user_display_name(req, user_name),
+        display_name=_account_display_name(attributes, user_name),
         active=req.active,
         external_id=req.externalId,
     )
+    membership = await scim_set_user_attributes(
+        session,
+        org_id=org_id,
+        account_id=account.id,
+        attributes=attributes,
+    )
+    scim_stamp_user_timestamps(account, membership)
+    return account
 
 
 async def _resolve_existing_user_for_create(
@@ -955,11 +1249,13 @@ async def _resolve_existing_user_for_create(
     req: ScimUserRequest,
     existing: Account,
     user_name: str,
+    attributes: ScimUserAttributes,
 ) -> _UserCreateOutcome:
     """Return the existing live User (idempotent) or revive its tombstone."""
     if await scim_user_active(session, org_id, existing.id):
+        await scim_load_user_profile(session, org_id, existing)
         return _UserCreateOutcome(account=existing, active=True, idempotent=True)
-    account = await _revive_tombstoned_external_id_user(session, request, org_id, req, existing, user_name)
+    account = await _revive_tombstoned_external_id_user(session, request, org_id, req, existing, user_name, attributes)
     active = await scim_user_active(session, org_id, account.id)
     return _UserCreateOutcome(account=account, active=active, idempotent=False)
 
@@ -970,6 +1266,7 @@ async def _create_new_scim_user(
     org_id: uuid.UUID,
     req: ScimUserRequest,
     user_name: str,
+    attributes: ScimUserAttributes,
 ) -> _UserCreateOutcome:
     """Create a new User after the collision guard, echoing its membership state."""
     await _assert_user_create_allowed(session, request, org_id, user_name)
@@ -977,10 +1274,17 @@ async def _create_new_scim_user(
         session,
         org_id=org_id,
         email=user_name,
-        display_name=_user_display_name(req, user_name),
+        display_name=_account_display_name(attributes, user_name),
         active=req.active,
         external_id=req.externalId,
     )
+    membership = await scim_set_user_attributes(
+        session,
+        org_id=org_id,
+        account_id=account.id,
+        attributes=attributes,
+    )
+    scim_stamp_user_timestamps(account, membership)
     active = await scim_user_active(session, org_id, account.id)
     return _UserCreateOutcome(account=account, active=active, idempotent=False)
 
@@ -991,6 +1295,7 @@ async def _create_or_resolve_user(
     org_id: uuid.UUID,
     req: ScimUserRequest,
     user_name: str,
+    attributes: ScimUserAttributes,
 ) -> _UserCreateOutcome:
     """Create or idempotently resolve a SCIM User, auditing a real create.
 
@@ -999,9 +1304,9 @@ async def _create_or_resolve_user(
     """
     existing = await _resolve_external_id_user(session, request, org_id, req.externalId, user_name)
     if existing is not None:
-        outcome = await _resolve_existing_user_for_create(session, request, org_id, req, existing, user_name)
+        outcome = await _resolve_existing_user_for_create(session, request, org_id, req, existing, user_name, attributes)
     else:
-        outcome = await _create_new_scim_user(session, request, org_id, req, user_name)
+        outcome = await _create_new_scim_user(session, request, org_id, req, user_name, attributes)
     if not outcome.idempotent:
         await append_machine_audit_event(
             session,
@@ -1012,7 +1317,15 @@ async def _create_or_resolve_user(
             resource_id=outcome.account.id,
             channel=_SCIM_AUDIT_CHANNEL,
         )
-    return outcome
+    effective_attributes = scim_user_attributes_from_account(outcome.account) if outcome.idempotent else attributes
+    groups, manager_display_name = await _load_user_projection(session, org_id, outcome.account, effective_attributes)
+    return _UserCreateOutcome(
+        account=outcome.account,
+        active=outcome.active,
+        idempotent=outcome.idempotent,
+        groups=tuple(groups),
+        manager_display_name=manager_display_name,
+    )
 
 
 # FAR-1472: SCIM user/group writes are the highest-tenancy-risk surface in the
@@ -1047,10 +1360,11 @@ async def create_user(
     payload = req.model_dump()
     validate_resource_request(USER_SCHEMA, payload)
     user_name = str(find_attribute_value(payload, "userName"))
+    attributes = _attributes_from_payload(payload)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            outcome = await _create_or_resolve_user(session, request, principal.organisation_id, req, user_name)
+            outcome = await _create_or_resolve_user(session, request, principal.organisation_id, req, user_name, attributes)
     except HTTPException:
         _log.warning("SCIM create_user: re-raising HTTPException")
         raise
@@ -1086,6 +1400,9 @@ async def create_user(
         _get_base_url(settings),
         active=outcome.active,
         external_id=req.externalId,
+        attributes=None if outcome.idempotent else attributes,
+        groups=list(outcome.groups),
+        manager_display_name=outcome.manager_display_name,
     )
 
 
@@ -1098,9 +1415,14 @@ async def get_user(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
     external_id: str | None = None
+    user_attributes: ScimUserAttributes | None = None
+    groups: list[ScimGroupRef] = []
+    manager_display_name: str | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            # FAR-3228: external GET is the live-resource lookup; a tombstoned
+            # membership is not a SCIM resource and resolves to 404 noTarget.
             account = await scim_get_user(session, principal.organisation_id, user_id)
             # FAR-3228: a GET must report the same membership-scoped ``active``
             # as a mutation, never the account-global ``accounts.active``
@@ -1108,7 +1430,25 @@ async def get_user(
             # missing account is 404 below, so its active value is irrelevant.
             if account is not None:
                 active = await scim_user_active(session, principal.organisation_id, user_id)
-                external_id = _stored_external_id(account)
+                if not active:
+                    # Defensive: the live-only lookup already excludes a
+                    # tombstoned membership; keep the route authoritative if a
+                    # lookup ever returns one.
+                    account = None
+                else:
+                    # Reject a service principal / break-glass account BEFORE
+                    # resolving the read-only projection, so the refusal never
+                    # does projection work for a principal that is not
+                    # SCIM-addressable (and never exposes it).
+                    account = _require_human_scim_user(account, user_id, request)
+                    external_id = _stored_external_id(account)
+                    user_attributes = scim_user_attributes_from_account(account)
+                    groups, manager_display_name = await _load_user_projection(
+                        session,
+                        principal.organisation_id,
+                        account,
+                        user_attributes,
+                    )
             else:
                 active = False
     except HTTPException:
@@ -1148,6 +1488,9 @@ async def get_user(
         _get_base_url(settings),
         active=active,
         external_id=external_id,
+        attributes=user_attributes,
+        groups=groups,
+        manager_display_name=manager_display_name,
     )
 
 
@@ -1178,18 +1521,23 @@ async def replace_user(
     payload = req.model_dump()
     validate_resource_request(USER_SCHEMA, payload)
     user_name = str(find_attribute_value(payload, "userName"))
+    attributes = _attributes_from_payload(payload)
     active: bool | None = None
+    groups: list[ScimGroupRef] = []
+    manager_display_name: str | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             bind_audit_resource(request, user_id)
-            account = await scim_get_user(session, principal.organisation_id, user_id)
+            # FAR-3228: PUT is an internal mutation lookup - it must find a
+            # tombstoned membership so active=true can revive it.
+            account = await scim_get_user(session, principal.organisation_id, user_id, include_deactivated=True)
             account = _require_human_scim_user(account, user_id, request)
 
             if not req.active:
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
             else:
-                display_name = req.name.formatted if req.name and req.name.formatted else user_name
+                display_name = _account_display_name(attributes, user_name)
                 account = await scim_update_user(
                     session,
                     account,
@@ -1206,8 +1554,21 @@ async def replace_user(
                 account_id=account.id,
                 external_id=req.externalId,
             )
+            membership = await scim_set_user_attributes(
+                session,
+                org_id=principal.organisation_id,
+                account_id=account.id,
+                attributes=attributes,
+            )
+            scim_stamp_user_timestamps(account, membership)
             # FAR-3229: echo the membership-scoped active state.
             active = await scim_user_active(session, principal.organisation_id, account.id)
+            groups, manager_display_name = await _load_user_projection(
+                session,
+                principal.organisation_id,
+                account,
+                attributes,
+            )
             await append_machine_audit_event(
                 session,
                 request=request,
@@ -1265,6 +1626,9 @@ async def replace_user(
         _get_base_url(settings),
         active=active,
         external_id=req.externalId,
+        attributes=attributes,
+        groups=groups,
+        manager_display_name=manager_display_name,
     )
 
 
@@ -1295,15 +1659,26 @@ async def patch_user(
     validate_patch_schemas(req.schemas)
     active: bool | None = None
     external_id: str | None = None
+    user_attributes: ScimUserAttributes | None = None
+    groups: list[ScimGroupRef] = []
+    manager_display_name: str | None = None
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             bind_audit_resource(request, user_id)
-            account = await scim_get_user(session, principal.organisation_id, user_id)
+            # FAR-3228: PATCH is an internal mutation lookup - it must find a
+            # tombstoned membership so active=true can revive it.
+            account = await scim_get_user(session, principal.organisation_id, user_id, include_deactivated=True)
             account = _require_human_scim_user(account, user_id, request)
             external_id = _stored_external_id(account)
 
-            outcome = apply_user_patch_operations(account, USER_SCHEMA, req.Operations)
+            outcome = apply_user_patch_operations(
+                account,
+                USER_SCHEMA,
+                req.Operations,
+                extensions=(ENTERPRISE_USER_SCHEMA,),
+            )
+            pending_attributes = scim_user_attributes_from_account(account)
             if outcome.deactivate_requested:
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
             elif outcome.activate_requested:
@@ -1325,6 +1700,31 @@ async def patch_user(
                     external_id=outcome.external_id,
                 )
                 external_id = outcome.external_id
+            if outcome.attributes_changed:
+                membership = await scim_set_user_attributes(
+                    session,
+                    org_id=principal.organisation_id,
+                    account_id=account.id,
+                    attributes=pending_attributes,
+                )
+                scim_stamp_user_timestamps(account, membership)
+            # Populate the onupdate account timestamps, then re-stamp the
+            # membership timestamps after whatever mutation ran (userName,
+            # externalId, active, inactive, or the SCIM attributes) so the
+            # response meta.lastModified advances and matches the next GET.
+            await session.refresh(account)
+            await scim_refresh_user_timestamps(
+                session,
+                org_id=principal.organisation_id,
+                account=account,
+            )
+            user_attributes = pending_attributes
+            groups, manager_display_name = await _load_user_projection(
+                session,
+                principal.organisation_id,
+                account,
+                user_attributes,
+            )
             # FAR-3229: echo the membership-scoped active state.
             active = await scim_user_active(session, principal.organisation_id, account.id)
             await append_machine_audit_event(
@@ -1385,6 +1785,9 @@ async def patch_user(
         _get_base_url(settings),
         active=active,
         external_id=external_id,
+        attributes=user_attributes,
+        groups=groups,
+        manager_display_name=manager_display_name,
     )
 
 
@@ -1422,31 +1825,40 @@ async def delete_user(
                     _MSG_NO_ACTIVE_ADMIN_EXISTS,
                 )
             bind_audit_resource(request, user_id)
-            account = await scim_get_user(session, principal.organisation_id, user_id)
+            # FAR-3228: DELETE is an internal mutation lookup that finds a
+            # tombstoned membership so a repeat DELETE can be an idempotent
+            # 204 no-op instead of disclosing it as a live resource. 404 is
+            # reserved for an id that is not a human SCIM resource here.
+            account = await scim_get_user(session, principal.organisation_id, user_id, include_deactivated=True)
             account = _require_human_scim_user(account, user_id, request)
-            await assert_not_last_admin(
-                session,
-                org_id=principal.organisation_id,
-                target_account_id=user_id,
-                target_role_after=None,
-                target_active_after=False,
-            )
-            deleted = await scim_delete_user_by_id(
-                session,
-                principal.organisation_id,
-                user_id,
-                caller_account_id=caller,
-            )
-            if deleted:
-                await append_machine_audit_event(
+            if getattr(account, "scim_membership_deactivated", False) is True:
+                # Already tombstoned: idempotent DELETE, no mutation and no
+                # success audit event (no state changed).
+                deleted = True
+            else:
+                await assert_not_last_admin(
                     session,
-                    request=request,
-                    organisation_id=principal.organisation_id,
-                    event_type="scim_user_deleted",
-                    resource_type="scim_user",
-                    resource_id=user_id,
-                    channel=_SCIM_AUDIT_CHANNEL,
+                    org_id=principal.organisation_id,
+                    target_account_id=user_id,
+                    target_role_after=None,
+                    target_active_after=False,
                 )
+                deleted = await scim_delete_user_by_id(
+                    session,
+                    principal.organisation_id,
+                    user_id,
+                    caller_account_id=caller,
+                )
+                if deleted:
+                    await append_machine_audit_event(
+                        session,
+                        request=request,
+                        organisation_id=principal.organisation_id,
+                        event_type="scim_user_deleted",
+                        resource_type="scim_user",
+                        resource_id=user_id,
+                        channel=_SCIM_AUDIT_CHANNEL,
+                    )
     except LastAdminLockoutError as exc:
         raise _scim_error(status.HTTP_409_CONFLICT, exc.reason) from None
     except LastAdminLockoutUnavailableError:
@@ -1557,7 +1969,7 @@ async def list_groups(
     return ScimListResponse(
         schemas=[LIST_RESPONSE_SCHEMA_URN],
         totalResults=total,
-        itemsPerPage=count,
+        itemsPerPage=len(resources),
         startIndex=start_index,
         Resources=resources,
     )

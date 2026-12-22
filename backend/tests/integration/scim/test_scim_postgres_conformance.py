@@ -495,7 +495,7 @@ async def test_list_users_sqlalchemy_error_maps_to_503(
 # ── membership-scoped ``active`` ─────────────────────────────────────
 
 
-async def test_put_active_false_echoes_false_and_get_reports_false(
+async def test_put_active_false_echoes_false_and_get_is_404(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -508,12 +508,12 @@ async def test_put_active_false_echoes_false_and_get_reports_false(
     assert put.json()["active"] is False
 
     get = await scim_client.get(f"/scim/v2/Users/{live_id}", headers=scim_headers())
-    assert get.status_code == 200, get.text
-    assert get.json()["active"] is False
+    assert get.status_code == 404, get.text
+    assert get.json()["scimType"] == "noTarget"
     assert await _membership_deactivated(db_engine, scim_seed.org_id, live_id) is True
 
 
-async def test_patch_active_false_echoes_false_and_get_reports_false(
+async def test_patch_active_false_echoes_false_and_get_is_404(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -525,8 +525,8 @@ async def test_patch_active_false_echoes_false_and_get_reports_false(
     assert patch.json()["active"] is False
 
     get = await scim_client.get(f"/scim/v2/Users/{live_id}", headers=scim_headers())
-    assert get.status_code == 200, get.text
-    assert get.json()["active"] is False
+    assert get.status_code == 404, get.text
+    assert get.json()["scimType"] == "noTarget"
     assert await _membership_deactivated(db_engine, scim_seed.org_id, live_id) is True
 
 

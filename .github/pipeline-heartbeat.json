@@ -4,11 +4,6 @@
   "_excluded": "pipeline-heartbeat.yml monitors this list and is deliberately not in it: a scheduler that has stopped firing cannot run the monitor that would report it, so self-monitoring can only ever raise a false alert on its own first run.",
   "pipelines": [
     {
-      "workflow": "merge-queue.yml",
-      "expected_max_silence_minutes": 300,
-      "note": "Merge queue fallback poller. Every 2 hours (:07); two intervals (240 min) plus an hour of slack."
-    },
-    {
       "workflow": "deploy-staleness-check.yml",
       "expected_max_silence_minutes": 180,
       "note": "Production staleness check. Hourly cron (:40); two intervals plus an hour of slack."
@@ -32,11 +27,6 @@
       "workflow": "pr-conflict-reconcile.yml",
       "expected_max_silence_minutes": 180,
       "note": "Conflicted-PR reconciler. Hourly cron (:17); two intervals plus an hour of slack."
-    },
-    {
-      "workflow": "merge-queue-watchdog.yml",
-      "expected_max_silence_minutes": 300,
-      "note": "Out-of-lock merge-queue sweep. Every 2 hours (:22); two intervals (240 min) plus an hour of slack."
     },
     {
       "workflow": "macos-staple-retry.yml",
@@ -159,6 +149,11 @@
       "note": "Weekly coexistence rehearsal of the previous and current release on one database (Monday 05:17). Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
     },
     {
+      "workflow": "kind-coexistence.yml",
+      "expected_max_silence_minutes": 11520,
+      "note": "Weekly kind/Helm coexistence rehearsal of the previous published release and the current checkout on one database (Monday 04:43). Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
+    },
+    {
       "workflow": "bombadil-nightly.yml",
       "expected_max_silence_minutes": 2940,
       "note": "FAR-3256 trial: nightly property-based UI fuzz of the read-only demo (04:30 UTC). Two intervals of 1440 min plus an hour of slack."
@@ -167,6 +162,11 @@
       "workflow": "native-runner-matrix.yml",
       "expected_max_silence_minutes": 11520,
       "note": "Weekly native runner matrix proof (Sunday 04:20) against a freshly built bundle. Also runs on workflow_dispatch (main only) and on push to main touching the proof or its product inputs (local provider, capacity gate, launcher, installer, MXC pin, runner image Dockerfile, bundle-release). Never on pull_request; only a schedule or workflow_dispatch run counts as evidence. Eight days so one skipped run is not an alert."
+    },
+    {
+      "workflow": "failure-injection-rehearsal.yml",
+      "expected_max_silence_minutes": 11520,
+      "note": "Weekly failure-injection rehearsal on the kind/Helm reference topology (Monday 05:47). Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
     }
   ]
 }

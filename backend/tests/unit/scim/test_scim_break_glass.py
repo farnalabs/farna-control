@@ -61,17 +61,26 @@ class TestBreakGlassReads:
             resp = client.get(f"/scim/v2/Users/{USER_ID}", headers=AUTH_HEADERS)
         assert resp.status_code == 404
 
-    def test_list_excludes_break_glass_from_the_page_and_count(self, scim_client: Callable[..., TestClient]) -> None:
+    def test_list_reports_the_query_live_set_and_count_truthfully(self, scim_client: Callable[..., TestClient]) -> None:
+        """FAR-3228: the route no longer post-filters the page or rewrites the count.
+
+        Break-glass exclusion is applied in ``scim_list_users``' SQL predicate
+        (both the count and the page), so the route reports the live set it is
+        given. The end-to-end exclusion is proven against real SQL in
+        ``tests/integration/scim/test_scim_postgres_conformance.py`` and the
+        real-session lifecycle suite.
+        """
         client = scim_client()
         human = make_user(id=USER_ID)
         with (
-            patch("farna.api.routes.scim.scim_list_users", return_value=([human, _BREAK_GLASS], 2)),
+            patch("farna.api.routes.scim.scim_list_users", return_value=([human], 1)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.get("/scim/v2/Users", headers=AUTH_HEADERS)
         assert resp.status_code == 200
         body = resp.json()
         assert body["totalResults"] == 1
+        assert body["itemsPerPage"] == 1
         assert [r["id"] for r in body["Resources"]] == [str(USER_ID)]
 
 

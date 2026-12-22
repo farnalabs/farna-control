@@ -167,6 +167,17 @@ class _FakeBegin:
         return False
 
 
+class _FakeResult:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def scalars(self) -> _FakeResult:
+        return self
+
+    def all(self) -> list[Any]:
+        return list(self._rows)
+
+
 class _FakeSession:
     def __init__(self, run: Any) -> None:
         self._run = run
@@ -182,6 +193,9 @@ class _FakeSession:
 
     async def get(self, _model: object, _run_id: object) -> Any:
         return self._run
+
+    async def execute(self, _statement: object) -> _FakeResult:
+        return _FakeResult([])
 
 
 class _FakeFactory:

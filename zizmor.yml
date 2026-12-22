@@ -46,6 +46,5 @@ rules:
   # template-injection (44 findings): genuine security class. Error-level
   # findings using attacker-controllable context (github.base_ref,
   # github.ref_name, github.event.inputs.*) in run: blocks are fixed in
-  # this PR. Two Low-severity findings remain -- `${{ env.branch_ref }}` in
-  # merge-queue.yml -- plus Info-level findings reading step outputs; both are
-  # lower risk and left visible.
+  # this PR. Info-level findings reading step outputs remain and are lower
+  # risk, left visible.

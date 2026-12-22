@@ -539,8 +539,8 @@ class TestDeriveCiFailureCoalesceKey:
         payload = {"branchName": "branch-x", "prNumber": 42, "failureDescription": "manual look"}
         assert ra.derive_ci_failure_coalesce_key(payload) is None
 
-    def test_merge_queue_payload_returns_none(self) -> None:
-        # merge-queue.yml dispatches merge-conflict / migration-collision bodies
+    def test_legacy_queue_payload_returns_none(self) -> None:
+        # The legacy queue dispatched merge-conflict / migration-collision bodies
         # with a repository + phase and NO prNumber — never coalesced.
         for payload in (
             {"repository": "farnalabs/modulo", "phase": "merge-conflict", "conflictPrs": "1 2", "runUrl": "u"},
