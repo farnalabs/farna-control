@@ -1406,6 +1406,13 @@ class ReleasePreflightChecker:
                 f"Could not query the latest signing-canary.yml run on main: {reason}; refusing a real signed release",
             )
 
+        latest = self._parse_latest_canary_run(name, stdout)
+        if isinstance(latest, PreflightCheckResult):
+            return latest
+        return self._evaluate_canary_run(name, latest)
+
+    @staticmethod
+    def _parse_latest_canary_run(name: str, stdout: str) -> PreflightCheckResult | dict[str, object]:
         try:
             runs = json.loads(stdout) if stdout.strip() else []
         except json.JSONDecodeError:
@@ -1428,6 +1435,10 @@ class ReleasePreflightChecker:
                 False,
                 "Could not read the latest signing-canary.yml run on main; refusing a real signed release",
             )
+        return latest
+
+    @staticmethod
+    def _evaluate_canary_run(name: str, latest: dict[str, object]) -> PreflightCheckResult:
         run_id = str(latest.get("databaseId", "") or "")
         status = str(latest.get("status") or "").lower()
         conclusion = latest.get("conclusion")

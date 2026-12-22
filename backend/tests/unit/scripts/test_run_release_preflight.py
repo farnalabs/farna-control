@@ -1473,7 +1473,7 @@ def test_run_all_checks_passes_for_alpha_when_release_secrets_present(tmp_path: 
             return 0, "treeoid123\n", ""
         return 0, "", ""
 
-    env = dict(_RELEASE_SECRETS_ENV) | {"GH_TOKEN": "token-123", "GITHUB_REPOSITORY": "farnalabs/modulo"}
+    env = dict(_RELEASE_SECRETS_ENV) | {"GH_TOKEN": "token-123", "GITHUB_REPOSITORY": "farnalabs/farna-control"}
     checker = ReleasePreflightChecker(mode="cut", version="0.1.0", repo_root=repo, env=env, run_cmd=fake_run)
     results = checker.run_all_checks()
 
