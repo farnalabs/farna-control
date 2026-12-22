@@ -157,6 +157,9 @@ jobs:
     #   workflow_contract  - a workflow file, the pipeline-heartbeat manifest,
     #                        or its checker changed, so the scheduled-workflow
     #                        manifest test has something to validate.
+    #   scim_frontdoor_e2e - a SCIM surface, shipped front-door, backend image
+    #                        or compose input changed, so the Docker-backed SCIM
+    #                        front-door end-to-end suite has something to prove.
     #
     # Every output is "true" for every event except pull_request (workflow
     # dispatch, post-merge dispatches, release dispatches ALWAYS run
@@ -178,6 +181,7 @@ jobs:
       e2e_route_methods: ${{ steps.detect.outputs.e2e_route_methods }}
       renovate: ${{ steps.detect.outputs.renovate }}
       workflow_contract: ${{ steps.detect.outputs.workflow_contract }}
+      scim_frontdoor_e2e: ${{ steps.detect.outputs.scim_frontdoor_e2e }}
     steps:
       - name: Detect changed paths
         id: detect
@@ -195,6 +199,7 @@ jobs:
               echo "e2e_route_methods=true"
               echo "renovate=true"
               echo "workflow_contract=true"
+              echo "scim_frontdoor_e2e=true"
             } >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -218,12 +223,15 @@ jobs:
           echo "Changed files (${COUNT}):"
           printf '%s\n' "$FILES" | sort -u | sed 's/^/  /'
           FRONTEND=false; BACKEND=true; E2E_ROUTE_METHODS=false; RENOVATE=false
-          WORKFLOW_CONTRACT=false
+          WORKFLOW_CONTRACT=false; SCIM_FRONTDOOR_E2E=false
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/|\.github/workflows/ci\.yml$)'; then
             FRONTEND=true
           fi
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/tests/e2e/|backend/src/farna/api/|scripts/run_check_e2e_route_methods\.py$|\.github/workflows/ci\.yml$|\.pre-commit-config\.yaml$)'; then
             E2E_ROUTE_METHODS=true
+          fi
+          if printf '%s\n' "$FILES" | grep -qE '^(backend/tests/e2e/scim_frontdoor/|backend/Dockerfile$|backend/entrypoint\.sh$|backend/src/farna/api/routes/scim\.py$|backend/src/farna/api/scim/|backend/src/farna/auth/scim_auth\.py$|backend/src/farna/api/main\.py$|backend/src/farna/settings\.py$|backend/src/farna/api/middleware/rate_limiter\.py$|deploy/nginx/|deploy/fly/nginx\.conf$|deploy/caddy/Caddyfile$|deploy/helm/farna-control/templates/frontend-nginx-configmap\.yaml$|frontend/Dockerfile\.prod$|docker-compose\.yml$|scripts/check_scim_frontdoor_parity\.py$|scripts/scim_frontdoor_e2e|\.github/workflows/ci\.yml$)'; then
+            SCIM_FRONTDOOR_E2E=true
           fi
           if printf '%s\n' "$FILES" | grep -qxE 'renovate\.json'; then
             RENOVATE=true
@@ -242,8 +250,9 @@ jobs:
             echo "e2e_route_methods=${E2E_ROUTE_METHODS}"
             echo "renovate=${RENOVATE}"
             echo "workflow_contract=${WORKFLOW_CONTRACT}"
+            echo "scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E}"
           } >> "$GITHUB_OUTPUT"
-          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE} workflow_contract=${WORKFLOW_CONTRACT}"
+          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE} workflow_contract=${WORKFLOW_CONTRACT} scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E}"
 
   renovate-config:
     name: Validate Renovate configuration
@@ -482,22 +491,8 @@ jobs:
             # never ships to production (`uv sync --no-dev` in the Dockerfile) and semgrep
             # pins `wcmatch~=8.3`, so the fixed 11.2 cannot be installed. Reviewed exception
             # documented in docs/security/dependency-policy.md (Approved CVE Override List).
-            #
-            # PYSEC-2026-4403/-4404/-4405/-4406: four advisories against orjson 3.13.0
-            # (key-cache hash-collision auth bypass, two serializer heap overflows and a
-            # released-memoryview use-after-free). No fixed release exists upstream: 3.13.0
-            # is both the newest version on PyPI and the advisories' `last_affected`. orjson
-            # is transitive (langgraph-sdk / langsmith / langgraph-checkpoint-postgres) and
-            # is not imported directly by farna-control. Unfixed upstream, so it is carried
-            # on the Approved CVE Override List (docs/security/dependency-policy.md) pending
-            # a patched release and suppressed here so the gate stays meaningful for every
-            # other package. Tracked in FAR-3143.
             uv run --no-build --no-sync pip-audit \
               --ignore-vuln GHSA-53pm-wgxf-c6qf \
-              --ignore-vuln PYSEC-2026-4403 \
-              --ignore-vuln PYSEC-2026-4404 \
-              --ignore-vuln PYSEC-2026-4405 \
-              --ignore-vuln PYSEC-2026-4406 \
               2>&1 | tee "$LOG"
             RC=${PIPESTATUS[0]}
             set -e
@@ -1053,6 +1048,47 @@ jobs:
           python-version: "3.12"
       - name: Check SCIM front-door parity
         run: python scripts/check_scim_frontdoor_parity.py
+
+  scim-frontdoor-e2e:
+    # FAR-3237: the parity job above is a static scan of the front-door configs;
+    # this job boots them. It starts the shipped root compose stack (Postgres,
+    # Redis and a backend image built from backend/Dockerfile) plus the shipped
+    # deploy/nginx/default.conf behind an nginx:alpine front door, then asserts
+    # over HTTP that SCIM requests reach the API (401/200/404/413/429 SCIM
+    # responses, never the SPA) while the SPA still serves client routes.
+    #
+    # Dedicated job, never folded into the unit/architecture job: it builds the
+    # backend image (~2 GB) and starts containers, so it is path-gated at STEP
+    # level (job-level skip would report a non-green "skipped" check on every
+    # unrelated PR). Non-PR events set every changes output true, so a main
+    # dispatch runs it. The 45-minute timeout covers a cold backend image build
+    # plus migrations and the test run.
+    needs: [current-head-gate, changes]
+    if: needs.current-head-gate.outputs.current == 'true'
+    name: SCIM front door end-to-end
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        if: needs.changes.outputs.scim_frontdoor_e2e == 'true'
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync backend dependencies
+        if: needs.changes.outputs.scim_frontdoor_e2e == 'true'
+        working-directory: backend
+        shell: bash
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: backend lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+      - name: Run the SCIM front-door end-to-end suite
+        if: needs.changes.outputs.scim_frontdoor_e2e == 'true'
+        working-directory: backend
+        shell: bash
+        run: uv run --no-build --no-sync pytest tests/e2e/scim_frontdoor -m e2e -q --tb=short --timeout=1800 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
 
   migration-heads-check:
     name: Check migration heads
@@ -1778,7 +1814,7 @@ jobs:
     # with no `if:`, so it runs - and can fail - on every pull_request and must
     # stay listed here. `sonarcloud` (FAR-2949) is PR-only and CAN fail on a
     # pull_request, so its failure must reach the Branch Fixer and it is listed.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -2139,7 +2175,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write

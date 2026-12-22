@@ -4,9 +4,9 @@
 ``FARNA_CONTROL_SYSTEM_DATABASE_URL`` and FAILS CLOSED without it
 (``core/cron_helpers.py::_get_system_engine`` raises BEFORE the try block that
 persists the heartbeat) — so no stats are ever written, ``/healthz/ready``
-reports ``dispatcher_reconcile has never run`` as ``unavailable``, and that
-tier GATES readiness with HTTP 503 (FAR-199): the API answers while the
-deployment never becomes ready.
+reports ``dispatcher_reconcile has never run`` as ``unavailable``, and after the
+post-start warm-up grace that tier GATES readiness with HTTP 503 (FAR-199): the
+API answers while the deployment is not ready.
 
 * ``saq-system`` runs the cron and needs the URL to authenticate.
 * ``backend`` needs it too: the entrypoint's ``bootstrap_role`` reconciles
@@ -54,7 +54,7 @@ def test_service_wires_the_system_database_url(service: str) -> None:
     assert value, (
         f"services.{service} in docker-compose.yml does not pass FARNA_CONTROL_SYSTEM_DATABASE_URL: "
         "the system worker's dispatcher_reconcile cron fails closed without it, so /healthz/ready "
-        "never reports ready (the API + workers can all be up and readiness stays 503) - see "
+        "stops reporting ready after the post-start warm-up grace (the API + workers can all be up and readiness stays 503) - see "
         "core/cron_helpers.py::_get_system_engine"
     )
     assert isinstance(value, str)

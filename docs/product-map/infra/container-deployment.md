@@ -117,8 +117,8 @@ route and no in-product UI, so it is tracked here rather than in the manifest
 - [x] The source-build stack wires `FARNA_CONTROL_SYSTEM_DATABASE_URL` into the
       backend and the system worker, authenticating as the `farna_control_system`
       (BYPASSRLS) role with the same password as the app role. Without it the
-      `dispatcher_reconcile` cron fails closed and `/healthz/ready` never
-      reports ready.
+      `dispatcher_reconcile` cron fails closed and `/healthz/ready` stops
+      reporting ready after the post-start warm-up grace.
       (`docker-compose.yml`; `test_root_compose_system_url.py::test_service_wires_the_system_database_url`).
       <!-- behaviour: container-deployment-05 | tests: backend/tests/architecture/test_root_compose_system_url.py::test_service_wires_the_system_database_url -->
 - [x] The production Compose file pulls the published all-in-one image pinned by

@@ -211,3 +211,33 @@ Feature: GitLab Issues Connector
     Given a GitLab connector with valid token
     When the GitLab API returns 429 on issues query
     Then the query result is an error with "GitLab API HTTP 429"
+
+  Scenario: Real connector forwards the pagination cursor as the page param
+    Given a real GitLab connector with a valid token
+    When I query GitLab resource "projects" on page "2" through the real connector
+    Then the result has records
+    And the result reports a next page cursor
+    And the GitLab request included page "2"
+
+  Scenario: Real connector health check reports a self-hosted instance version
+    Given a GitLab connector configured with base URL "https://gitlab.example.com/api/v4"
+    When I check the real GitLab connector health
+    Then the health result is ok
+    And the health result reports the GitLab version
+
+  Scenario: Real connector blocks a write when the token lacks the required scope
+    Given a real GitLab connector whose token declares scope "read_api"
+    When I write a GitLab file through the real connector
+    Then the result is an error containing "requires scope 'write_repository'"
+    And the GitLab write endpoint was not called
+
+  Scenario: Real connector retries a transient 502 before succeeding
+    Given a real GitLab connector with a valid token
+    When the GitLab API returns HTTP 502 once then succeeds
+    Then the result has records
+    And the GitLab request was attempted 2 times
+
+  Scenario: Real connector creates an issue
+    Given a real GitLab connector with a valid token
+    When I create a GitLab issue through the real connector
+    Then the write succeeds

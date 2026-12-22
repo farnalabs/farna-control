@@ -10406,7 +10406,7 @@ async def _fetch_reconcile_org_rows(
         Pipeline.node_timeout_seconds.label("pipeline_node_timeout_seconds"),
     )
     row_select = row_select.join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
-    row_select = include_soft_deleted(row_select)
+    row_select = include_soft_deleted(cast(Any, row_select))
     row_select = row_select.join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id, isouter=True)
     row_select = row_select.where(
         Run.organisation_id == org_id,

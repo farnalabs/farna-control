@@ -269,8 +269,12 @@ class TestModuloSamlAuthAudienceEnforcement:
     ENTITY_A = "urn:modulo:sp:org-a:provider-1"
     ENTITY_B = "urn:modulo:sp:org-b:provider-2"
 
-    def _handler(self, entity_id: str) -> ModuloSamlAuth:
-        return ModuloSamlAuth(entity_id=entity_id, acs_url="http://localhost", idp_metadata_xml=self.IDP_METADATA)
+    def _handler(self, entity_id: str, idp_metadata_xml: str | None = None) -> ModuloSamlAuth:
+        return ModuloSamlAuth(
+            entity_id=entity_id,
+            acs_url="http://localhost",
+            idp_metadata_xml=idp_metadata_xml or self.IDP_METADATA,
+        )
 
     def _process(self, handler: ModuloSamlAuth, xml: etree._Element) -> dict[str, Any]:
         b64 = _to_b64(xml)
@@ -298,6 +302,36 @@ class TestModuloSamlAuthAudienceEnforcement:
         xml = _build_saml_response(audience=self.ENTITY_A, add_audience_restriction=True)
         result = self._process(self._handler(self.ENTITY_A), xml)
         assert result["name_id"] == "user@example.com"
+
+    def test_unsigned_response_rejected(self) -> None:
+        """Signed vs unsigned responses fail closed: with NO signature stubbed
+        out, python3-saml runs its real signature validation against the IdP
+        certificate and refuses an unsigned response rather than authenticating
+        it. (A valid response with the signature check stubbed is accepted by
+        ``test_matching_audience_accepted``.)
+        """
+        metadata_with_cert = (
+            '<?xml version="1.0"?>'
+            '<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata"'
+            ' entityID="https://idp.example.com">'
+            '  <md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">'
+            '    <md:KeyDescriptor use="signing">'
+            '      <ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">'
+            "        <ds:X509Data><ds:X509Certificate>"
+            f"{_get_cert_b64()}"
+            "</ds:X509Certificate></ds:X509Data>"
+            "      </ds:KeyInfo>"
+            "    </md:KeyDescriptor>"
+            "    <md:SingleSignOnService"
+            '     Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"'
+            '     Location="https://idp.example.com/sso"/>'
+            "  </md:IDPSSODescriptor>"
+            "</md:EntityDescriptor>"
+        )
+        handler = self._handler(self.ENTITY_A, idp_metadata_xml=metadata_with_cert)
+        xml = _build_saml_response(audience=self.ENTITY_A, add_audience_restriction=True)
+        with pytest.raises(SamlAuthError, match="SAML response validation failed"):
+            handler.process_response(_to_b64(xml))
 
     def test_mismatched_audience_rejected(self) -> None:
         xml = _build_saml_response(audience=self.ENTITY_A, add_audience_restriction=True)

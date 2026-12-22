@@ -21,7 +21,7 @@ depends-on:
   - feat-library
   - feat-pipelines
   - feat-schemas
-status: partial
+status: covered
 ---
 
 # Library Collections
@@ -43,7 +43,7 @@ organisation can install, update and remove a shipped collection.
       (schemas, agents, pipelines), and writes a `CollectionInstall` provenance
       record with `status=installed`
       (`core/library_service/install.py`, `test_library_collection_lifecycle.py`)
-      <!-- behaviour: library-collections-01 | tests: backend/tests/integration/test_library_collection_lifecycle.py -->
+      <!-- behaviour: library-collections-01 | tests: backend/tests/integration/test_library_collection_lifecycle.py::test_full_install_verify_uninstall_round_trip, backend/tests/unit/api/test_library_collection.py::test_install_collection_success_builds_provenance -->
 - [x] Uninstall deletes unmodified entities (matching `collection_install_id`) and
       detaches provenance from modified entities (already-cleared
       `collection_install_id`); the `CollectionInstall` record itself is
@@ -52,27 +52,30 @@ organisation can install, update and remove a shipped collection.
       so a reinstall of the same collection is permitted afterwards (the
       uniqueness is a partial unique index on `(organisation_id, collection_id)`
       `WHERE deleted_at IS NULL`) (`core/library_service/uninstall.py`)
-      <!-- behaviour: library-collections-02 | tests: none -->
+      <!-- behaviour: library-collections-02 | tests: backend/tests/integration/test_library_collection_lifecycle.py::test_full_install_verify_uninstall_round_trip, backend/tests/integration/test_library_collection_lifecycle.py::test_uninstall_detaches_modified_entity, backend/tests/unit/library_service/test_uninstall.py::test_modified_entities_are_detached -->
 - [x] Re-install of the same version is idempotent: missing entities are
       re-added via `materialize_import` without duplicating existing ones
       (`test_library_collection_lifecycle.py`)
-      <!-- behaviour: library-collections-03 | tests: backend/tests/integration/test_library_collection_lifecycle.py -->
-- [x] `compute_runnable` is a pure read-time check: `True` when every
-      `connector_checklist` entry is `configured+bound` and the org has at least
-      one active model backend, `False` otherwise
-      (`core/library_service/runnability.py`)
-      <!-- behaviour: library-collections-04 | tests: none -->
+      <!-- behaviour: library-collections-03 | tests: backend/tests/integration/test_library_collection_lifecycle.py::test_reinstall_same_version_idempotent, backend/tests/unit/api/test_library_collection.py::test_install_returns_already_installed_for_the_same_version -->
+- [x] `compute_runnable` (the thin boolean view over `compute_readiness`) is a
+      pure read-time check: `True` only when the install is live (not
+      soft-deleted), every `connector_checklist` entry is `configured+bound`,
+      every install-scoped review tier is bound to a model backend (when a
+      mapping step was recorded), and - only when the installed pipeline graph
+      actually uses a model - the org has at least one active model backend;
+      `False` otherwise (`core/library_service/runnability.py`)
+      <!-- behaviour: library-collections-04 | tests: backend/tests/unit/library_service/test_runnability.py::test_live_install_with_model_backend_is_runnable, backend/tests/unit/library_service/test_runnability.py::test_unconfigured_connector_is_not_runnable, backend/tests/unit/library_service/test_runnability.py::test_no_model_backend_is_not_runnable, backend/tests/unit/library_service/test_runnability.py::test_soft_deleted_install_is_not_runnable -->
 - [x] Registry-sourced collections restrict agent
       tool/connector access until an operator explicitly grants access via
       `grant_collection_agents` (sets `agents_granted=True`, idempotent);
       non-registry (`source=local`) collections skip the gate and agents are
       immediately usable (`core/library_service/grant.py`)
-      <!-- behaviour: library-collections-05 | tests: none -->
+      <!-- behaviour: library-collections-05 | tests: backend/tests/unit/api/test_library_collection.py::test_grant_registry_sourced, backend/tests/unit/api/test_library_collection.py::test_grant_already_granted, backend/tests/unit/api/test_library_collection.py::test_grant_not_registry_sourced, backend/tests/unit/pipeline_engine/test_registry_gate.py::test_resolve_scope_gates_registry_not_granted_install, backend/tests/unit/pipeline_engine/test_registry_gate.py::test_resolve_scope_keeps_non_registry_install_connectors, backend/tests/integration/test_library_collection_lifecycle.py::test_grant_registry_collection_agents -->
 - [x] Each unique `connector_type_id` referenced by any agent in the collection
       gets a `connector_checklist` entry with `status=pending`; the runnability
       check verifies all entries are `configured+bound`
       (`core/library_service/install.py`)
-      <!-- behaviour: library-collections-06 | tests: none -->
+      <!-- behaviour: library-collections-06 | tests: backend/tests/unit/core/library_service/test_install_coverage.py::test_dedupes_by_type, backend/tests/unit/library_service/test_runnability.py::test_unconfigured_connector_is_not_runnable -->
 - [x] The install/uninstall/grant REST contract (`/api/v1/libraries/collections`):
       installing a published collection returns 201 with an `installed` install
       record + runnability verdict, a non-published collection is 400, an
@@ -102,7 +105,7 @@ organisation can install, update and remove a shipped collection.
       `notify_importers_of_update`
       (`api/routes/library.py` `create_collection_version_endpoint`,
       `core/library_service/__init__.py` `notify_importers_of_update`)
-      <!-- behaviour: library-collections-09 | tests: none -->
+      <!-- behaviour: library-collections-09 | tests: backend/tests/unit/api/test_library_collection.py::test_version_bump_creates_draft_linked_by_group, backend/tests/unit/api/test_library_collection.py::test_version_rejects_non_collection, backend/tests/unit/api/test_library_collection.py::test_version_rejects_cross_org_row, backend/tests/unit/api/test_library_collection.py::test_version_rejects_draft_collection, backend/tests/unit/api/test_library_collection.py::test_version_rejects_existing_draft_sibling, backend/tests/unit/api/test_library_collection.py::test_publish_back_propagates_update_notification -->
 - [x] Installed orgs preview and apply the upgrade (FAR-759, operator-initiated
       only - no auto-updates): `GET .../installs/{install_id}/update` reports
       `update_available` plus the current/available versions and the per-entity
@@ -124,14 +127,14 @@ organisation can install, update and remove a shipped collection.
       `detect_collection_update` / `upgrade_collection`,
       `test_collection_upgrade.py`, `test_collection_upgrade_service.py`,
       `test_install_snapshot.py`)
-      <!-- behaviour: library-collections-10 | tests: backend/tests/unit/library_service/test_collection_upgrade.py, backend/tests/unit/library_service/test_collection_upgrade_service.py, backend/tests/unit/library_service/test_install_snapshot.py -->
+      <!-- behaviour: library-collections-10 | tests: backend/tests/integration/test_library_collection_lifecycle.py::test_collection_upgrade_surfaces_delta_reconciles_and_preserves_modified, backend/tests/unit/library_service/test_collection_upgrade.py::test_added_and_removed_pins_are_reported, backend/tests/unit/library_service/test_collection_upgrade.py::test_added_agent_pin_marks_synthesized_pipeline_structural, backend/tests/unit/library_service/test_collection_upgrade.py::test_detect_404_on_unknown_install, backend/tests/unit/library_service/test_collection_upgrade.py::test_upgrade_conflict_when_no_update, backend/tests/unit/library_service/test_collection_upgrade_service.py::test_workflow_delta_reconciles_embedded_and_preserves_structural -->
 - [x] The collection detail view surfaces the FAR-759 flow: an update-available
       badge on the install row plus an Upgrade button whose failures render
       through the shared `ErrorAlert` (`collection-update-available` /
       `collection-upgrade` / `collection-upgrade-error`,
       `frontend/src/views/CollectionDetailView.vue`,
       `frontend/src/__tests__/CollectionDetailView.spec.ts`)
-      <!-- behaviour: library-collections-11 | tests: none -->
+      <!-- behaviour: library-collections-11 | tests: frontend/src/__tests__/CollectionDetailView.spec.ts::surfaces the update-available badge and Upgrade action on an install with a newer version, frontend/src/__tests__/CollectionDetailView.spec.ts::shows the upgrade error box when the upgrade API call fails -->
 
 ## Known Gaps
 
@@ -143,6 +146,19 @@ organisation can install, update and remove a shipped collection.
   themselves remain unit/integration-covered only (no E2E).
 
 ## QA History
+
+- 2026-12-21: **Improve Architecture product-map walk** - closed the entry's
+  remaining binding gaps against the behaviour-binding gate: bound the six
+  frozen behaviours (`library-collections-02`, `04`, `05`, `06`, `09`, `11`)
+  to their existing proving tests (unit, integration and the
+  `CollectionDetailView` update-available/upgrade-error specs) and cleared them
+  from the shrink-only baseline, and strengthened the three module-only
+  bindings (`01`, `03`, `10`) to named test nodes (weak bindings 234 -> 231,
+  bound behaviours 786 -> 792). Corrected the stale `library-collections-04`
+  prose: `compute_runnable` is a thin view over `compute_readiness` and checks
+  a live install, the connector checklist, any install-scoped tier->backend
+  mapping, and - only when the pipeline graph uses a model - an active model
+  backend. Derived status is now `covered`.
 
 - 2026-10-14: **Improve Architecture product-map walk** - closed the
   feature-graph gap left by FAR-759 (PR #1613): the collection
