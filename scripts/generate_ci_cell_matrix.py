@@ -3,8 +3,12 @@
 
 The matrix definition lives at ``backend/src/farna/ci_cell_matrix/matrix.yaml``
 and the base end-to-end cell is named in the pinned version manifest at
-``backend/src/farna/version_manifest/manifest.yaml``. This script renders the
-generated cells into the generated block in ``docs/ci-cell-matrix.md``.
+``backend/src/farna/version_manifest/manifest.yaml``. The committed reference
+pipeline definition at
+``backend/src/farna/ci_cell_matrix/pipeline_definition.yaml`` is executed in the
+base cell and in every single-seam-swap cell so the generated block records both
+cells and the ARCH-05 execution proof. This script renders the generated cells
+into the generated block in ``docs/ci-cell-matrix.md``.
 
 Usage::
 
@@ -12,9 +16,10 @@ Usage::
     python scripts/generate_ci_cell_matrix.py --write    # regenerate
 
 The check exits 0 only when the generated matrix passes the meta-check and the
-committed generated block equals a fresh render of the definition. A missing
-marker, a malformed definition or manifest, a meta-check failure or a hand-edited
-cell fails closed with exit 1.
+cell execution proof, and the committed generated block equals a fresh render of
+the definition. A missing marker, a malformed definition or manifest, a
+meta-check failure, a cell execution proof failure or a hand-edited cell fails
+closed with exit 1.
 """
 
 from __future__ import annotations
@@ -40,6 +45,15 @@ from farna.ci_cell_matrix import (
     load_definition,
     load_definition_file,
     meta_check_problems,
+)
+from farna.ci_cell_matrix.cell_execution import (
+    CellExecutionError,
+    CellExecutionRecord,
+    PipelineDefinition,
+    PipelineDefinitionError,
+    cell_execution_problems,
+    execute_matrix_cells,
+    load_pipeline_definition,
 )
 from farna.version_manifest import VersionManifest, VersionManifestError, load_manifest, load_manifest_file
 
@@ -88,6 +102,32 @@ def _render_swaps(matrix: CellMatrix) -> list[str]:
     return ["### Single-seam-swap cells", ""] + _render_table(["ID", "Swapped port", "Description"], rows)
 
 
+def _render_cell_executions(executions: Sequence[CellExecutionRecord]) -> list[str]:
+    base = next((record for record in executions if record.cell_class == "base"), None)
+    rows = []
+    for record in executions:
+        if record.cell_class == "base":
+            unchanged = "baseline"
+        elif base is not None and record.pipeline_definition_digest == base.pipeline_definition_digest:
+            unchanged = "yes (identical to " + base.cell_id + ")"
+        else:
+            unchanged = "no"
+        rows.append(
+            [
+                _cell(record.cell_id, "-"),
+                _cell(record.cell_class, "-"),
+                _cell("; ".join(f"{port}={level}" for port, level in record.assignment), "-"),
+                _cell(record.pipeline_definition_digest, "-"),
+                _cell(record.governance_envelope_digest, "-"),
+                _cell(unchanged, "-"),
+            ],
+        )
+    return ["### Cell execution proof", ""] + _render_table(
+        ["Cell ID", "Cell class", "Binding assignment", "Pipeline definition digest", "Governance-envelope digest", "Definition unchanged"],
+        rows,
+    )
+
+
 def _render_pairwise(matrix: CellMatrix) -> list[str]:
     rows = [
         [
@@ -125,10 +165,30 @@ def _render_negative_controls(matrix: CellMatrix) -> list[str]:
     return ["### Negative-control checks", ""] + _render_table(["ID", "Kind", "Description"], rows)
 
 
-def render_generated_block(matrix: CellMatrix) -> str:
+def _resolve_executions(
+    matrix: CellMatrix,
+    executions: Sequence[CellExecutionRecord] | None,
+    pipeline_definition: PipelineDefinition | None,
+) -> tuple[CellExecutionRecord, ...]:
+    if executions is not None:
+        return tuple(executions)
+    return execute_matrix_cells(matrix, pipeline_definition)
+
+
+def render_generated_block(
+    matrix: CellMatrix,
+    executions: Sequence[CellExecutionRecord] | None = None,
+    pipeline_definition: PipelineDefinition | None = None,
+) -> str:
     """Render the complete generated markdown block, markers included."""
+    resolved_executions = _resolve_executions(matrix, executions, pipeline_definition)
     lines: list[str] = [GENERATED_BEGIN, ""]
-    for renderer in (_render_base, _render_swaps, _render_pairwise, _render_live_parity, _render_negative_controls):
+    for renderer in (_render_base, _render_swaps):
+        lines.extend(renderer(matrix))
+        lines.append("")
+    lines.extend(_render_cell_executions(resolved_executions))
+    lines.append("")
+    for renderer in (_render_pairwise, _render_live_parity, _render_negative_controls):
         lines.extend(renderer(matrix))
         lines.append("")
     lines.append(GENERATED_END)
@@ -148,25 +208,43 @@ def extract_generated_block(docs_text: str) -> str:
     return docs_text[start : end + len(GENERATED_END)]
 
 
-def generated_block_problems(docs_text: str, matrix: CellMatrix) -> list[str]:
+def generated_block_problems(
+    docs_text: str,
+    matrix: CellMatrix,
+    executions: Sequence[CellExecutionRecord] | None = None,
+    pipeline_definition: PipelineDefinition | None = None,
+) -> list[str]:
     """Return drift problems for *docs_text* against *matrix*; empty means current."""
     try:
         current = extract_generated_block(docs_text)
     except MatrixDefinitionError as exc:
         return [str(exc)]
-    expected = render_generated_block(matrix)
+    try:
+        expected = render_generated_block(matrix, executions, pipeline_definition)
+    except (CellExecutionError, PipelineDefinitionError) as exc:
+        return [f"cell execution render failed: {exc}"]
     if current != expected:
         return ["docs/ci-cell-matrix.md generated cells are out of date with the matrix definition; regenerate with `python scripts/generate_ci_cell_matrix.py --write`"]
     return []
 
 
-def apply_generated_block(docs_text: str, matrix: CellMatrix) -> str:
+def apply_generated_block(
+    docs_text: str,
+    matrix: CellMatrix,
+    executions: Sequence[CellExecutionRecord] | None = None,
+    pipeline_definition: PipelineDefinition | None = None,
+) -> str:
     """Replace the generated block in *docs_text* with freshly rendered cells."""
     current = extract_generated_block(docs_text)
-    return docs_text.replace(current, render_generated_block(matrix), 1)
+    return docs_text.replace(current, render_generated_block(matrix, executions, pipeline_definition), 1)
 
 
-def check_document(docs_path: Path, matrix: CellMatrix) -> list[str]:
+def check_document(
+    docs_path: Path,
+    matrix: CellMatrix,
+    executions: Sequence[CellExecutionRecord] | None = None,
+    pipeline_definition: PipelineDefinition | None = None,
+) -> list[str]:
     """Return drift problems for *docs_path* against *matrix*."""
     # ``docs_path`` is the repo docs page or an operator-supplied CLI path
     # (--docs on this script), never user- or model-supplied, so this S8707
@@ -176,18 +254,23 @@ def check_document(docs_path: Path, matrix: CellMatrix) -> list[str]:
         docs_text = docs_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot read {docs_path}: {exc}"]
-    return generated_block_problems(docs_text, matrix)
+    return generated_block_problems(docs_text, matrix, executions, pipeline_definition)
 
 
-def write_document(docs_path: Path, matrix: CellMatrix) -> list[str]:
+def write_document(
+    docs_path: Path,
+    matrix: CellMatrix,
+    executions: Sequence[CellExecutionRecord] | None = None,
+    pipeline_definition: PipelineDefinition | None = None,
+) -> list[str]:
     """Rewrite the generated block in *docs_path*; return problems instead on failure."""
     try:
         docs_text = docs_path.read_text(encoding="utf-8")  # NOSONAR pythonsecurity:S8707
     except OSError as exc:
         return [f"cannot read {docs_path}: {exc}"]
     try:
-        updated = apply_generated_block(docs_text, matrix)
-    except MatrixDefinitionError as exc:
+        updated = apply_generated_block(docs_text, matrix, executions, pipeline_definition)
+    except (MatrixDefinitionError, CellExecutionError, PipelineDefinitionError) as exc:
         return [str(exc)]
     try:
         docs_path.write_text(updated, encoding="utf-8")  # NOSONAR pythonsecurity:S8707
@@ -206,13 +289,31 @@ def load_generated_matrix(
     return definition, manifest, build_matrix(definition, manifest)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _cell_execution_check_problems(matrix: CellMatrix) -> tuple[tuple[CellExecutionRecord, ...] | None, list[str]]:
+    try:
+        pipeline_definition = load_pipeline_definition()
+        executions = execute_matrix_cells(matrix, pipeline_definition)
+    except (CellExecutionError, PipelineDefinitionError) as exc:
+        return None, [f"cell execution failed: {exc}"]
+    return executions, cell_execution_problems(executions, matrix, pipeline_definition)
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Generate and drift-check the conformance CI cell matrix.")
     parser.add_argument("--write", action="store_true", help="Rewrite the generated cells in the docs page instead of checking them.")
     parser.add_argument("--manifest", type=Path, default=None, help="Version manifest path; defaults to the packaged manifest.")
     parser.add_argument("--definition", type=Path, default=None, help="Matrix definition path; defaults to the packaged definition.")
     parser.add_argument("--docs", type=Path, default=DOCS_PATH, help="Documentation page holding the generated block.")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def _report_problems(problems: Sequence[str]) -> None:
+    for problem in problems:
+        print(f"FAILED: {problem}", file=sys.stderr)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
 
     try:
         definition, manifest, matrix = load_generated_matrix(args.manifest, args.definition)
@@ -222,23 +323,25 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     problems = meta_check_problems(matrix, definition, manifest)
     if problems:
-        for problem in problems:
-            print(f"FAILED: {problem}", file=sys.stderr)
+        _report_problems(problems)
+        return 1
+
+    executions, execution_problems = _cell_execution_check_problems(matrix)
+    if execution_problems or executions is None:
+        _report_problems(execution_problems)
         return 1
 
     if args.write:
-        problems = write_document(args.docs, matrix)
+        problems = write_document(args.docs, matrix, executions)
         if problems:
-            for problem in problems:
-                print(f"FAILED: {problem}", file=sys.stderr)
+            _report_problems(problems)
             return 1
         print(f"Regenerated CI cell matrix in {args.docs}", file=sys.stderr)
         return 0
 
-    problems = check_document(args.docs, matrix)
+    problems = check_document(args.docs, matrix, executions)
     if problems:
-        for problem in problems:
-            print(f"FAILED: {problem}", file=sys.stderr)
+        _report_problems(problems)
         return 1
     print("CI cell matrix is current", file=sys.stderr)
     return 0
