@@ -1,0 +1,295 @@
+# SCIM 2.0 conformance matrix
+
+Readable companion view of [conformance-matrix.yaml](conformance-matrix.yaml).
+Keep both files in sync; the architecture guard `backend/tests/architecture/test_scim_conformance_matrix.py`
+checks that the matrix, its cited tests and this companion agree.
+
+## Status legend
+
+- `implemented`: The requirement is implemented and exercised by the cited tests.
+- `partial`: The requirement works for the documented scope, with a known gap named below.
+- `not_supported`: The capability is deliberately not implemented or advertised.
+
+## Summary by standard
+
+| Standard | implemented | partial | not_supported | total |
+|---|---:|---:|---:|---:|
+| RFC 7643 | 2 | 2 | 0 | 4 |
+| RFC 7644 | 10 | 1 | 7 | 18 |
+| Deployment | 1 | 1 | 0 | 2 |
+| **Total** | 13 | 4 | 7 | 24 |
+
+## Non-goals
+
+- `bulk` (`rfc7644-bulk`): No /Bulk endpoint; bulk.supported is false.
+- `sorting` (`rfc7644-sorting`): No sortBy or sortOrder support; sort.supported is false.
+- `etag` (`rfc7644-etag`): No ETag, meta.version or conditional request handling; etag.supported is false.
+- `me` (`rfc7644-me`): No /Me authenticated-subject alias.
+- `search` (`rfc7644-search`): No POST /.search endpoint.
+- `password-change` (`rfc7644-change-password`): changePassword.supported is false and SCIM never writes a local password.
+- `per-tenant-tokens` (`rfc7644-per-tenant-tokens`): One shared boot-configured bearer targets one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
+
+## Known gaps
+
+- `emails-filter-secondary` (`rfc7644-filtering`): Additional stored emails are echoed on the User resource, but emails.value filters only the primary account email.
+- `manager-ref-not-echoed` (`rfc7643-extension`): The enterprise manager echoes value and a resolved displayName, but manager.$ref is not echoed.
+- `mixed-case-keys-not-remapped` (`rfc7643-attributes`): Mixed-case attribute keys are honoured case-insensitively, but write payloads are not rewritten to canonical attribute-name case.
+- `single-port-spa-fallback` (`deployment-native-single-port`): On the native single-port installer, an unmatched /scim path falls through to the SPA fallback when SCIM is disabled.
+
+## RFC 7643
+
+### rfc7643-resource-schemas (implemented)
+
+- **Section:** RFC 7643 §4.1-§4.2, §7
+- **Requirement:** User and Group resource schemas are published from the shared registry, with unimplemented attributes omitted.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_schema_registry.py::test_registry_lists_every_schema`
+  - `backend/tests/unit/scim/test_scim_discovery.py::TestSchemasList::test_returns_scim_list_response_with_all_registry_schemas`
+  - `backend/tests/unit/scim/test_scim_discovery.py::TestResourceTypes::test_list_returns_user_and_group_with_endpoints_schemas_and_meta`
+  - `backend/tests/unit/scim/test_scim_discovery.py::TestDiscoveryWalk::test_service_provider_config_resource_types_then_schemas`
+- **Note:** Schemas advertise User, Group and the EnterpriseUser extension from farna.scim.schema; schema and resource-type discovery are registry-derived.
+
+### rfc7643-attributes (partial)
+
+- **Section:** RFC 7643 §2.2, §3.1, §4.1-§4.2
+- **Requirement:** Core User and Group attributes, common attributes, attribute types and mutability rules are honoured.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_schema_registry.py::test_user_schema_declares_the_core_attribute_flags`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_echoes_all_persisted_attributes_and_extension`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_create_persists_and_echoes_every_user_attribute`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestInputValidation::test_create_user_read_only_attribute_is_ignored`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_case_varied_attribute_names_round_trip_on_create_and_replace`
+- **Note:** Core attributes, readOnly handling and case-insensitive attribute lookup are implemented; known gap: mixed-case attribute keys are not remapped to canonical keys on write.
+
+### rfc7643-extension (partial)
+
+- **Section:** RFC 7643 §4.3
+- **Requirement:** Enterprise User extension attributes and manager reference are supported.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_schema_registry.py::test_enterprise_extension_declares_the_supported_subset`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_echoes_all_persisted_attributes_and_extension`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_manager_omits_display_name_when_unresolved_and_never_echoes_ref`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_round_trips_attributes_and_extension_paths`
+- **Note:** department, division, organization, employeeNumber, manager.value and a resolved manager.displayName are stored and echoed; known gap: manager.$ref is not echoed.
+
+### rfc7643-meta (implemented)
+
+- **Section:** RFC 7643 §3.1
+- **Requirement:** Resource meta attributes carry resourceType, created, lastModified and location truthfully.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_echoes_all_persisted_attributes_and_extension`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_meta_block_is_accurate_and_carries_no_version`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_advances_last_modified_and_matches_follow_up_get`
+  - `backend/tests/unit/scim/test_scim_discovery.py::TestSchemasList::test_each_schema_document_is_an_rfc_7643_schema_resource`
+- **Note:** meta carries resourceType, created, lastModified and location; meta.version is omitted because ETags are not supported.
+
+
+## RFC 7644
+
+### rfc7644-discovery (implemented)
+
+- **Section:** RFC 7644 §4
+- **Requirement:** ServiceProviderConfig, /Schemas and /ResourceTypes discovery documents describe the implemented capabilities.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_discovery.py::TestDiscoveryWalk::test_service_provider_config_resource_types_then_schemas`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestServiceProviderConfig::test_capability_document_declares_unsupported_features`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestServiceProviderConfig::test_service_provider_config_returns_patch_supported`
+  - `backend/tests/unit/scim/test_scim_discovery.py::TestSchemasList::test_publishes_registry_attributes_and_omits_unimplemented_ones`
+- **Note:** Discovery advertises patch and filter with maxResults 100, and truthfully marks bulk, sort, etag and changePassword unsupported.
+
+### rfc7644-authentication (implemented)
+
+- **Section:** RFC 7644 §2
+- **Requirement:** Bearer-token authentication, plan gating, token strength, failed-auth lockout and rate limiting are enforced.
+- **Proving tests:**
+  - `backend/tests/unit/auth/test_scim_auth.py::TestGetScimPrincipal::test_valid_token_with_default_org_id`
+  - `backend/tests/unit/auth/test_scim_auth.py::TestScimTokenStrength::test_weak_tokens_are_identified`
+  - `backend/tests/unit/auth/test_scim_auth.py::TestScimBootGuard::test_enabled_surface_refuses_a_weak_token`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestAuthenticationErrors::test_missing_token_is_a_scim_error_with_challenge`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestPlanGate::test_plan_gate_is_a_scim_error_not_a_problem_body`
+  - `backend/tests/unit/api/test_rate_limiter_scim.py::TestScimPathAndBuckets::test_ceiling_exhaustion_returns_scim_429_with_retry_after`
+- **Note:** One shared boot-configured bearer targets an explicit organisation; token strength, failed-auth backoff and 429 Retry-After are enforced.
+
+### rfc7644-filtering (partial)
+
+- **Section:** RFC 7644 §3.4.2.2
+- **Requirement:** The SCIM filter grammar is parsed and evaluated for the supported User and Group attributes.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_filter.py::TestAcceptedGrammar::test_user_filter_parses`
+  - `backend/tests/unit/scim/test_scim_filter.py::TestRejectedGrammar::test_malformed_filter_raises`
+  - `backend/tests/unit/scim/test_scim_filter.py::TestUserFilterSemantics::test_user_filter_matches`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestFilterValidation::test_bad_user_filter_is_invalid_filter`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_emails_filter_matches_the_primary_account_email`
+- **Note:** eq, ne, co, sw, ew and pr combined with and, or, not and parentheses are evaluated on the allowed attributes, and unsupported grammar is 400 invalidFilter; known gap: emails.value filters only the primary account email although additional stored emails are echoed.
+
+### rfc7644-sorting (not_supported)
+
+- **Section:** RFC 7644 §3.4.2.3
+- **Requirement:** Sorting query parameters (sortBy, sortOrder).
+- **Proving tests:** none (capability is not supported)
+- **Note:** sort.supported is false; sortBy and sortOrder are not implemented.
+
+### rfc7644-pagination (implemented)
+
+- **Section:** RFC 7644 §3.4.2.4
+- **Requirement:** startIndex/count pagination and truthful ListResponse totals.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestListUsers::test_list_users_returns_scim_list_response`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestPaginationEdgeCases::test_second_page_returns_empty`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_list_users_pagination_totals_and_exclusions_are_truthful`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted`
+  - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions`
+  - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count`
+- **Note:** count is bounded 1..100, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging.
+
+### rfc7644-create (implemented)
+
+- **Section:** RFC 7644 §3.3
+- **Requirement:** Create Users and Groups, including externalId persistence and idempotent re-create.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestCreateUser::test_returns_201`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestCreateUser::test_create_user_with_existing_external_id_returns_existing_resource`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestCreateGroup::test_returns_201`
+  - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_user_create_is_idempotent_on_external_id`
+  - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_group_external_id_persists_is_idempotent_filtered_and_patchable`
+- **Note:** POST creates 201, a duplicate live userName or displayName is 409 uniqueness, and a repeated externalId returns 200 with the existing resource.
+
+### rfc7644-read (implemented)
+
+- **Section:** RFC 7644 §3.4.1
+- **Requirement:** Read a known resource and list Users and Groups.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestGetUser::test_returns_200`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestGetUser::test_tombstoned_membership_get_is_404_no_target`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestGetGroup::test_returns_200`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_then_get_is_404_no_target_and_list_excludes`
+  - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_delete_then_get_404_list_excludes_filter_never_resurrects_and_repeat_delete_is_idempotent`
+- **Note:** GET returns a resource for a live membership and 404 noTarget for unknown, tombstoned, service or break-glass ids; list returns a SCIM ListResponse.
+
+### rfc7644-replace (implemented)
+
+- **Section:** RFC 7644 §3.5.1
+- **Requirement:** PUT replaces writable attributes on Users and Groups.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestReplaceUser::test_returns_200`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestReplaceGroup::test_returns_200`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_replace_replaces_and_clears_absent_attributes`
+  - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_put_active_false_echoes_false_and_get_is_404`
+  - `backend/tests/unit/scim/test_scim_validation.py::test_resource_request_ignores_read_only_attributes_on_create_or_replace`
+- **Note:** PUT replaces writable attributes, clears absent externalId and stored attributes, revives on active=true and deprovisions on active=false.
+
+### rfc7644-patch (implemented)
+
+- **Section:** RFC 7644 §3.5.2
+- **Requirement:** PATCH operation grammar, path parsing and application for Users and Groups.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_path_grammar_resolves_value_filter`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_operation_names_are_case_insensitive`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_http_recorded_okta_name_patch_applies_and_renders`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_http_recorded_entra_capitalised_replace_deactivates`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_http_unknown_path_is_400_invalid_path`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_round_trips_attributes_and_extension_paths`
+  - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_group_valid_members_persist_viewer_and_echo_only_persisted`
+- **Note:** add, replace and remove are case-insensitive, value filters and schema URN prefixes are parsed, and unknown or read-only paths return 400 invalidPath or mutability.
+
+### rfc7644-delete (implemented)
+
+- **Section:** RFC 7644 §3.6
+- **Requirement:** DELETE and lifecycle truth for deactivate, reactivate and delete.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_then_get_is_404_no_target_and_list_excludes`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_repeat_delete_is_an_idempotent_204_without_a_second_mutation`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_active_false_marks_the_user_gone_from_get_and_list`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_active_true_revives_a_tombstoned_membership`
+  - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_revive_never_lifts_an_operator_ban`
+- **Note:** DELETE tombstones the membership with 204 and repeat DELETE is idempotent; active=false and active=true are membership-scoped and never lift an operator ban.
+
+### rfc7644-bulk (not_supported)
+
+- **Section:** RFC 7644 §3.7
+- **Requirement:** Bulk operations (/Bulk).
+- **Proving tests:** none (capability is not supported)
+- **Note:** No /Bulk endpoint; bulk.supported is false.
+
+### rfc7644-etag (not_supported)
+
+- **Section:** RFC 7644 §3.14
+- **Requirement:** Resource versioning with ETag and conditional requests.
+- **Proving tests:** none (capability is not supported)
+- **Note:** No ETag, If-Match or If-None-Match handling; etag.supported is false and meta.version is omitted.
+
+### rfc7644-errors (implemented)
+
+- **Section:** RFC 7644 §3.12
+- **Requirement:** Every SCIM failure uses the SCIM error envelope with a string status and scimType where applicable.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestErrorRenderer::test_status_is_a_string_and_the_schema_is_the_error_urn`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestRouteFailures::test_unknown_user_is_404_no_target`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestRouteFailures::test_duplicate_user_is_409_uniqueness`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestRouteFailures::test_unsupported_patch_operation_is_400_invalid_syntax`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestRateLimitMapping::test_a_429_carries_retry_after_and_the_scim_envelope`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestLastAdminGuardErrorMapping::test_last_admin_lockout_returns_409_with_guard_reason`
+- **Note:** Errors use the urn:ietf:params:scim:api:messages:2.0:Error envelope with a string status and scimType where applicable, including auth, validation, uniqueness, PATCH and rate-limit failures.
+
+### rfc7644-media-types (implemented)
+
+- **Section:** RFC 7644 §3.1, §8.1
+- **Requirement:** SCIM uses application/scim+json for responses and accepts JSON request bodies.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestSuccessfulResponsesUseTheScimMediaType::test_discovery_200`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestSuccessfulResponsesUseTheScimMediaType::test_create_201`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestRequestContentTypesAccepted::test_accepts_scim_json_body`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestErrorRenderer::test_response_carries_the_media_type`
+- **Note:** Success and error responses use application/scim+json; application/scim+json and application/json request bodies are accepted.
+
+### rfc7644-me (not_supported)
+
+- **Section:** RFC 7644 §3.11
+- **Requirement:** /Me authenticated-subject alias.
+- **Proving tests:** none (capability is not supported)
+- **Note:** No /Me alias; SCIM authenticates as an organisation-scoped machine principal, not an individual user.
+
+### rfc7644-search (not_supported)
+
+- **Section:** RFC 7644 §3.4.3
+- **Requirement:** Querying resources using HTTP POST (/.search).
+- **Proving tests:** none (capability is not supported)
+- **Note:** No POST /.search endpoint; filtering is available only through GET query parameters.
+
+### rfc7644-change-password (not_supported)
+
+- **Section:** RFC 7644 §4 (changePassword capability)
+- **Requirement:** Password change capability.
+- **Proving tests:** none (capability is not supported)
+- **Note:** changePassword.supported is false; SCIM never writes a local password.
+
+### rfc7644-per-tenant-tokens (not_supported)
+
+- **Section:** RFC 7644 §6
+- **Requirement:** Per-tenant token isolation for multi-tenant deployments.
+- **Proving tests:** none (capability is not supported)
+- **Note:** Authentication is one shared boot-configured bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
+
+
+## Deployment
+
+### deployment-frontdoor-routing (implemented)
+
+- **Section:** Deployment front door (RFC 7644 §3.2)
+- **Requirement:** Shipped reverse proxies route /scim and /scim/ to the API instead of the SPA.
+- **Proving tests:**
+  - `backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_current_tree_passes`
+  - `backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_registry_covers_every_real_front_door`
+  - `backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_present_when_enabled`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestSurfaceLevelErrors::test_unknown_scim_path_is_a_scim_404`
+- **Note:** Every shipped nginx and Caddy front door routes the bare /scim path and the /scim/ subtree to the backend with a dedicated rate-limit zone and body cap. The compose-backed front-door e2e (FAR-3237) is not present on this stacked branch; this row cites the parity gate and router tests that are present.
+
+### deployment-native-single-port (partial)
+
+- **Section:** Deployment front door (native single-port installer)
+- **Requirement:** An unmatched /scim path does not fall through to the SPA when SCIM is disabled.
+- **Proving tests:**
+  - `backend/tests/unit/api/test_spa_static_files_405.py::test_spa_deep_link_still_serves_index_html_for_get`
+  - `backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_absent_by_default`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestSurfaceLevelErrors::test_unknown_scim_path_is_problem_details_when_feature_off`
+- **Note:** Shipped reverse proxies route /scim to the API, but on the native single-port installer the SCIM router is absent by default when disabled and an unmatched /scim path can be served by the SPA fallback index.html.

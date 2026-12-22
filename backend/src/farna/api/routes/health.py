@@ -70,6 +70,7 @@ import contextlib
 import json
 import logging
 import os
+import threading
 import time
 from collections.abc import AsyncIterator, Iterable
 from contextvars import ContextVar
@@ -82,7 +83,7 @@ from weakref import WeakKeyDictionary
 import redis.asyncio as aioredis
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy import text
@@ -91,6 +92,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import get_or_create_engine
+from farna.api.middleware.query_param_strictness import _contracts_for
 from farna.api.models.problem import ProblemException, ProblemType
 from farna.core import boot_timing
 from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_reason
@@ -408,6 +410,64 @@ class ReadinessResponse(BaseModel):
 # never awaited on another.
 _READINESS_EVALUATION_BUDGET_SECONDS = 10.0
 _readiness_inflight: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Task[ReadinessResponse]] = WeakKeyDictionary()
+
+
+#: FAR-3492: the API's closed-query-parameter contract index is built from
+#: ``app.openapi()`` on the FIRST ``/api/v1/...`` request. Building the full
+#: OpenAPI document is synchronous CPU work (measured 8-18s on a cold API
+#: process) and the middleware ran it on the event loop, stalling every request
+#: for seconds — the first API request to a freshly Ready pod timed out the 5s
+#: client in the node-drain rehearsal. Warm the index once in a worker thread
+#: before readiness reports Ready, so traffic never hits the cold build.
+class _ApiContractWarmState:
+    """Per-app background warm-up state for the API contract index."""
+
+    __slots__ = ("done",)
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+
+
+_api_contract_warm_lock = threading.Lock()
+_api_contract_warm_states: WeakKeyDictionary[Any, _ApiContractWarmState] = WeakKeyDictionary()
+
+
+def _build_api_contract_index(app: Any) -> None:
+    """Populate the OpenAPI document and query-contract index (BLOCKING)."""
+    with _api_contract_warm_lock:
+        _contracts_for(app)
+
+
+def _start_api_contract_warm_thread(app: Any, state: _ApiContractWarmState) -> threading.Thread:
+    def _run() -> None:
+        try:
+            _build_api_contract_index(app)
+        except Exception:
+            _log.warning("health.api_contract_warm_failed", exc_info=True)
+        finally:
+            state.done.set()
+
+    thread = threading.Thread(target=_run, name="api-contract-warm", daemon=True)
+    thread.start()
+    return thread
+
+
+def _api_contract_warm_ready(app: Any) -> bool:
+    """Whether *app*'s API contract index is built; starts one background build.
+
+    Returns immediately (never blocks the event loop or the readiness request):
+    the first readiness probe starts the build in a daemon thread and answers
+    503 until the thread completes, so the pod is not Ready until its first
+    ``/api/v1/...`` request can run without the synchronous schema build.
+    """
+    if app is None:
+        return True
+    state = _api_contract_warm_states.get(app)
+    if state is None:
+        state = _ApiContractWarmState()
+        _api_contract_warm_states[app] = state
+        _start_api_contract_warm_thread(app, state)
+    return state.done.is_set()
 
 
 def _check_break_glass() -> CheckResult:
@@ -2494,7 +2554,7 @@ async def _coalesced_readiness() -> ReadinessResponse:
 
 @router.get("/healthz/ready")
 @handle_db_errors("health.readiness")
-async def readiness(response: Response) -> ReadinessResponse:
+async def readiness(response: Response, request: Request) -> ReadinessResponse:
     # Thin HTTP wrapper over evaluate_readiness (FAR-1446): the degradation
     # semantics live in the shared implementation (also called by the
     # health_readiness_alert system cron); this wrapper only maps the
@@ -2513,10 +2573,22 @@ async def readiness(response: Response) -> ReadinessResponse:
             ProblemType.GATEWAY_TIMEOUT,
             detail=f"Readiness evaluation exceeded {_READINESS_EVALUATION_BUDGET_SECONDS:g}s budget",
         ) from None
+    if result.status != "unavailable":
+        # FAR-3492: the first /api/v1/... request on a fresh process builds
+        # the OpenAPI query-contract index; keep the pod not-Ready (503) until
+        # that one-time background build has completed, so traffic never
+        # hits the synchronous build on the event loop.
+        if not _api_contract_warm_ready(getattr(request, "app", None)):
+            checks = dict(result.checks)
+            checks["api_contract_warm"] = CheckResult(
+                status="unavailable",
+                detail="API contract index is still building; this pod is not ready for its first API request",
+            )
+            result = result.model_copy(update={"status": "unavailable", "checks": checks})
+        else:
+            # FAR-3028: record the boot-to-first-ready span once the process
+            # first answers readiness 200 (idempotent per process).
+            boot_timing.emit_total(trigger="first_readiness")
     if result.status == "unavailable":
         response.status_code = 503
-    else:
-        # FAR-3028: record the boot-to-first-ready span once the process first
-        # answers readiness 200 (idempotent per process).
-        boot_timing.emit_total(trigger="first_readiness")
     return result

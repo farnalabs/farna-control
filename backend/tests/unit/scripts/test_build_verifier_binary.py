@@ -47,7 +47,7 @@ CHECKSUM_SCRIPT = REPO_ROOT / "scripts" / "verify_release_checksums.sh"
 EXPECTED_TARGETS = [
     ("ubuntu-24.04", "linux", "x86_64"),
     ("ubuntu-24.04-arm", "linux", "arm64"),
-    ("macos-14", "macos", "arm64"),
+    ("macos-15", "macos", "arm64"),
     ("macos-15-intel", "macos", "x64"),
     ("windows-latest", "windows", "x64"),
 ]

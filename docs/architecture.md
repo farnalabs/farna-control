@@ -1274,7 +1274,12 @@ record page and first-run receipt) and the signed evidence-pack run record — r
 frozen slot values from the immutable `run_binding_snapshots` rows only, never from a live
 adapter, binding or configuration row, and never mint a snapshot on a read path; a legacy run
 with no minted snapshot renders a null snapshot on the run record and omits the field from
-the signed record.
+the signed record. The rendered snapshot also carries its snapshot-level identity (owning
+run id, mint timestamp and a derived canonical snapshot digest) and per-field provenance for
+those identity facts; the run record, first-run receipt and signed evidence-pack record
+render the same identity and provenance, the digest is sealed over the masked rendered
+snapshot bytes (and resealed after evidence redaction), and offline verification confirms
+the signed snapshot identity and provenance match the run record (SNAP-05).
 
 Operator controls remain live and fail closed: model-backend deactivation
 (`status != "active"`) and recorded health errors block a minted run at graph validation,
@@ -1297,9 +1302,19 @@ canonical governance-envelope diff, per-field provenance table, fault battery,
 edge battery, wire fixtures (the kit's captured-wire component; the low-risk
 tracker/source-host bindings supply explicitly synthetic reference wire fixtures
 with provenance, not recorded live captures), redaction and credential checks and
-negative controls. The redaction and credential component rejects a credential leaked into an
+negative controls. The canonical governance-envelope diff asserts in every
+adapter run that the adapter's envelope equals the port's contract-reference
+envelope (the base-cell envelope for that port) field by field: schema, event
+identifiers, names, types and causal identifiers, policy decisions, audit
+events, provenance labels, identifiers, causal order and redaction markers.
+The only normalization is applied when an envelope is built: supplied event names
+are sorted into canonical contract order with deterministic
+`<port>:event:<ordinal>` identifiers and causal links; the diff itself does not
+sort, deduplicate or omit anything, so any real difference is reported as a
+path-qualified diagnostic. The redaction and credential component rejects a credential leaked into an
 event field or error message; negative controls inject each CONF-02 violation,
-require a named diagnostic for each and are themselves mutation-tested so a kit
+including a renamed event, a dropped causal identifier and reordered causal
+records, require a named diagnostic for each and are themselves mutation-tested so a kit
 component that cannot fail is detected. Each result records
 the kit contract version, port contract version, adapter digest and manifest
 digest. The execution-environment conformance projection derives its manifest,
@@ -1412,18 +1427,25 @@ captured-wire fixture, and it reuses the reference capability set, governance
 events, provenance table, fault battery and edge battery. The alternate binding
 is validated by the versioned conformance kit before use, and each node is
 resolved through its selected binding's capability probe and binding decision;
-the contract-reference bindings do not invoke a live adapter. The generated
-block in `docs/ci-cell-matrix.md` records both cells with their binding
-assignment, the unchanged pipeline definition digest, the governance-envelope
-digest computed from the selected bindings' governance envelopes and whether the
-definition matches the base cell. The execution proof rejects a swap cell whose
-pipeline definition or governance-envelope digest does not match the base cell
-or its assigned bindings, whose binding swap moves no binding or a non-swapped
-port, whose pipeline node outcomes do not match the executed definition and
-bindings, or whose cell is missing. The proof covers a reference-derived
-alternate contract-reference fixture and does not claim an independently
-implemented alternate adapter. The pairwise, live parity and negative-control
-cell executions remain separate deliveries.
+the contract-reference bindings do not invoke a live adapter. Each cell's
+canonical governance envelope preserves every used port's canonical envelope
+exactly, keyed by port in closed-port order, with no sorting, deduplication,
+field merging or omission; the cell composition wrapper carries the schema
+`farna.cell-governance-envelope/1.0` while each used port's envelope keeps the
+canonical `farna.governance-envelope/1.0` schema. The generated block in `docs/ci-cell-matrix.md`
+records both cells with their binding assignment, the unchanged pipeline
+definition digest, the cell governance-envelope digest and the canonical
+governance-envelope diff between the base cell and each single-seam-swap cell
+(empty when identical), and whether the definition matches the base cell. The
+execution proof rejects a swap cell whose pipeline definition, canonical
+governance-envelope diff or governance-envelope digest does not match the base
+cell or its assigned bindings (reporting the path-qualified diff diagnostics),
+whose binding swap moves no binding or a non-swapped port, whose pipeline node
+outcomes do not match the executed definition and bindings, or whose cell is
+missing. The proof covers a reference-derived alternate contract-reference
+fixture and does not claim an independently implemented alternate adapter. The
+pairwise, live parity and negative-control cell executions remain separate
+deliveries.
 
 ### Detection-only hooks and projected rules
 

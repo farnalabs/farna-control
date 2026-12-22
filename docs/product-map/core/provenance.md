@@ -6,6 +6,9 @@ code:
   - backend/src/farna/core/capability_manifest/provenance.py
   - backend/src/farna/core/capability_manifest/errors.py
   - backend/src/farna/core/capability_manifest/__init__.py
+  - backend/src/farna/core/conformance_kit/contracts.py
+  - backend/src/farna/core/conformance_kit/checks.py
+  - backend/src/farna/ci_cell_matrix/cell_execution.py
   - backend/src/farna/core/run_field_provenance.py
   - backend/src/farna/core/evidence_pack/run_record.py
   - backend/src/farna/api/routes/runs.py
@@ -16,6 +19,8 @@ code:
 unit-tests:
   - backend/tests/unit/core/capability_manifest/test_provenance.py
   - backend/tests/unit/core/capability_manifest/test_provenance_conformance.py
+  - backend/tests/unit/core/conformance_kit/test_kit_runner.py
+  - backend/tests/unit/test_ci_cell_matrix_cell_execution.py
   - backend/tests/unit/core/test_run_field_provenance.py
   - backend/tests/unit/api/test_runs_endpoint.py
   - backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py
@@ -59,12 +64,15 @@ redacted field with the redaction sentinel but keeps its class and qualifier.
       <!-- behaviour: provenance-06 | tests: backend/tests/unit/core/test_run_field_provenance.py::test_table_carries_every_class_with_its_qualifier, backend/tests/unit/api/test_runs_endpoint.py::test_run_detail_carries_every_field_provenance_class_with_qualifier, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_signed_record_carries_every_provenance_class_and_qualifier, frontend/src/__tests__/RunFieldProvenance.spec.ts::renders observed derived reported and unavailable distinctly with qualifiers, frontend/src/__tests__/RunDetailFieldProvenance.spec.ts::renders each provenance class distinctly with its qualifier, frontend/src/__tests__/components/FirstRunWizardResultScreen.spec.ts::renders each provenance class distinctly on the receipt with its qualifier -->
 - [x] The run-record API response, the run record interface and the signed evidence-pack run record carry the same per-field provenance table; redacting a pack keeps each class and qualifier while replacing the value of any redacted field
       <!-- behaviour: provenance-07 | tests: backend/tests/unit/api/test_runs_endpoint.py::test_run_detail_field_provenance_round_trips_through_the_response_model, backend/tests/unit/core/evidence_pack/test_evidence_pack_redaction.py::test_redacted_run_record_preserves_provenance_metadata_and_redacts_values, backend/tests/integration/test_evidence_pack_run_record_e2e.py::test_real_run_record_verifies_offline_and_tampering_fails -->
+- [x] The canonical governance envelope (schema, event names and types, policy decisions, audit events, provenance labels, identifiers, causal order and redaction markers) is diffed exactly and its canonical governance-envelope diff between the base cell and each single-seam-swap cell is empty; every conformance-kit adapter run asserts the diff, only supplied event-name order is normalized at envelope build time, and a fake that emits a renamed event, drops a causal identifier or reorders causal records fails the diff
+      <!-- behaviour: provenance-08 | tests: backend/tests/unit/core/conformance_kit/test_kit_runner.py::test_canonical_governance_envelope_diff_compares_every_field_without_normalizing, backend/tests/unit/core/conformance_kit/test_kit_runner.py::test_build_governance_envelope_normalizes_only_event_declaration_order, backend/tests/unit/core/conformance_kit/test_kit_runner.py::test_every_registered_port_reference_adapter_passes_kit, backend/tests/unit/test_ci_cell_matrix_cell_execution.py::test_canonical_cell_governance_envelope_preserves_port_attribution_and_field_order, backend/tests/unit/test_ci_cell_matrix_cell_execution.py::test_cell_execution_proof_rejects_renamed_event_dropped_causal_identifier_and_reordered_causal_records -->
 
 ## Known Gaps
 
-- Governance-envelope equality across bindings (PROV-02) and optional capability deltas (PROV-05) are tracked by their own tickets.
+- Optional capability deltas (PROV-05) are tracked by their own ticket.
 
 ## QA History
 
 - 2026-12-16: Added per-field provenance record schema, collapsed-record validation and adapter-owned fact minting with unit and conformance proofs.
 - 2026-12-19: Carried observed, derived, reported and unavailable provenance classes with their method, author or reason through the run API, run record interface, first-run receipt and signed evidence record, with contract round-trip and interface proofs.
+- 2026-12-22: Added the canonical governance envelope and its field-exact canonical diff, asserted across the base cell and every single-seam-swap cell and in every conformance-kit adapter run, with the renamed-event, dropped-causal-identifier and reordered-causal-records negative controls and explicit normalization documented.

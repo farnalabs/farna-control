@@ -13,6 +13,7 @@ from farna.core.conformance_kit.checks import (
     check_negative_controls,
     check_provenance_table,
     check_redaction_and_credentials,
+    governance_envelope_diff,
     validate_provenance_record,
 )
 from farna.core.conformance_kit.contracts import (
@@ -107,6 +108,7 @@ __all__ = [
     "contract_reference_envelope",
     "evaluate_component",
     "get_registration",
+    "governance_envelope_diff",
     "has_current_passing_result",
     "proof_reference_for_registration",
     "proof_reference_from_kit_result",

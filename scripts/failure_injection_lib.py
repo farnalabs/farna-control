@@ -66,15 +66,23 @@ Inside the documented contract:
   connector's documented fail_open on_unknown mode (possible duplicate); a
   connector or graph that opted into suppression (idempotency header,
   fail_closed, or a retry policy that forbids re-execution) must not duplicate
-  it.
+  it. A graceful worker replacement keeps the runs queue's SAQ worker heartbeat
+  continuous: a replacement saq-runner pod is Ready only once its own heartbeat
+  is registered in Redis, the outgoing worker refreshes its heartbeat until it
+  exits, and maxSurge 1 / maxUnavailable 0 keeps the old worker until then, so
+  /healthz/ready does not return 503 for the saq_workers runs queue during the
+  replacement.
 - A graceful backend pod replacement or node drain with two replicas, the
   chart's PodDisruptionBudget (minAvailable 1), maxSurge 1 / maxUnavailable 0
   and preStop / termination grace keeps at least one backend replica serving
-  with zero server 5xx and zero client-visible transport errors. The exception
-  is a request already in flight to a pod that is hard-killed (SIGKILL): that
-  connection may reset, the Service must serve subsequent requests from a
-  ready replica, the server must not return 5xx, and no committed state may be
-  lost.
+  with zero server 5xx, zero readiness 503/timeouts and zero client-visible
+  transport errors. A newly Ready backend pod serves its first request within
+  the 5s client timeout: the one-time API contract index (OpenAPI schema +
+  closed-query-parameter map) is built before readiness reports Ready, never on
+  the event loop during the first request. The exception is a request already
+  in flight to a pod that is hard-killed (SIGKILL): that connection may reset,
+  the Service must serve subsequent requests from a ready replica, the server
+  must not return 5xx, and no committed state may be lost.
 - A database failure during a migration leaves the schema at the last committed
   revision K: the migration chain is one transaction (unless an explicitly
   annotated autocommit migration is in the chain). The previous release keeps
@@ -175,6 +183,7 @@ class RequestMeasurement:
         conn_errors = sum(1 for s in window if s.code == 0)
         ready_ok = sum(1 for s in window if s.ready_code is not None and 200 <= s.ready_code < 300)
         ready_5xx = sum(1 for s in window if s.ready_code is not None and 500 <= s.ready_code < 600)
+        ready_connection_errors = sum(1 for s in window if s.ready_code == 0)
         return {
             "total": len(window),
             "ok": ok,
@@ -184,6 +193,7 @@ class RequestMeasurement:
             "statuses": self.statuses(after=after),
             "ready_ok": ready_ok,
             "ready_5xx": ready_5xx,
+            "ready_connection_errors": ready_connection_errors,
             "ready_statuses": self.ready_statuses(after=after),
         }
 
@@ -663,6 +673,11 @@ def _worker_graceful_stop_findings(facts: dict[str, Any]) -> tuple[bool, list[st
     defects += _boolean_defect(facts, "handback_observed", "the draining worker did not hand the in-flight run back")
     defects += _boolean_defect(facts, "recovered_within_window", "the run did not complete within the observation window after the graceful stop")
     defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the graceful worker stop")
+    requests = _require(facts, "requests")
+    if int(_require(requests, "ready_5xx")) > 0:
+        defects.append(f"backend readiness returned {requests['ready_5xx']} HTTP 5xx response(s) during the graceful worker replacement")
+    if int(_require(requests, "ready_connection_errors")) > 0:
+        defects.append(f"backend readiness probe saw {requests['ready_connection_errors']} transport error(s) during the graceful worker replacement")
     handback_seconds = _require(facts, "handback_seconds")
     if handback_seconds is None or float(handback_seconds) > GRACEFUL_HANDBACK_CEILING_SECONDS:
         defects.append(f"handback took {handback_seconds!r}s, beyond the {GRACEFUL_HANDBACK_CEILING_SECONDS:.0f}s graceful stop window")
@@ -721,6 +736,10 @@ def _node_drain_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[s
         defects.append(f"service returned {requests['http_5xx']} HTTP 5xx response(s) during the graceful node drain")
     if int(_require(requests, "connection_errors")) > 0:
         defects.append(f"service request loop saw {requests['connection_errors']} connection error(s) during the graceful node drain")
+    if int(_require(requests, "ready_5xx")) > 0:
+        defects.append(f"backend readiness returned {requests['ready_5xx']} HTTP 5xx response(s) during the graceful node drain")
+    if int(_require(requests, "ready_connection_errors")) > 0:
+        defects.append(f"backend readiness probe saw {requests['ready_connection_errors']} transport error(s) during the graceful node drain")
     return True, defects, []
 
 

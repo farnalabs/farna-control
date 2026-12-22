@@ -62,6 +62,13 @@ def _make_settings() -> Settings:
     )
 
 
+@pytest.fixture(autouse=True)
+def _api_contract_warm_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3492: readiness is gated on a background OpenAPI build; these route
+    tests exercise the check aggregation, not that unrelated one-time build."""
+    monkeypatch.setattr(health_mod, "_api_contract_warm_ready", lambda _app: True)
+
+
 @pytest.fixture
 def client() -> Generator[TestClient, None, None]:
     app.dependency_overrides.clear()
