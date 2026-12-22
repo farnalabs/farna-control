@@ -10,14 +10,14 @@
   "conflict_retries": {
     "1797976404-daba4ef1::4583": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1797976404-daba4ef1",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "sGpDv2O82f\",\"part\":{\"id\":\"prt_29fe6dcb1001Mr0Hn3i1kBfR1S\",\"messageID\":\"msg_29fe6d572001DZMFUNKuzzwxyg\",\"sessionID\":\"ses_d6019c622ffeVa8KsGpDv2O82f\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797979038069,\"sessionID\":\"ses_d6019c622ffeVa8KsGpDv2O82f\",\"part\":{\"id\":\"prt_29fe6df0c001iICKlqV3hl34vW\",\"messageID\":\"msg_29fe6d572001DZMFUNKuzzwxyg\",\"sessionID\":\"ses_d6019c622ffeVa8KsGpDv2O82f\",\"type\":\"text\",\"text\":\"Resolved conflict in `backend/src/farna/core/housekeeping.py` by preserving both the seeded runner profile exemptions (Docker + named Kubernetes) and the PR's shared reference collection across pipelines, composite templates, and snapshots.\\n\\nQuick gates passed: no conflict markers, `git diff --check`, `py_compile`, and Ruff lint/format check.\",\"time\":{\"start\":1797979037452,\"end\":1797979038023}}}\n{\"type\":\"step_finish\",\"timestamp\":1797979038069,\"sessionID\":\"ses_d6019c622ffeVa8KsGpDv2O82f\",\"part\":{\"id\":\"prt_29fe6e14b001GPXP7LlBeqwakj\",\"reason\":\"stop\",\"messageID\":\"msg_29fe6d572001DZMFUNKuzzwxyg\",\"sessionID\":\"ses_d6019c622ffeVa8KsGpDv2O82f\",\"type\":\"step-finish\",\"tokens\":{\"total\":37752,\"input\":1257,\"output\":74,\"reasoning\":69,\"cache\":{\"write\":0,\"read\":36352}},\"cost\":0.000383406}}\n"
+        "agent_stdout": "\":\"ses_d6014d711ffeHmZo27c1EPhkVd\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797979385950,\"sessionID\":\"ses_d6014d711ffeHmZo27c1EPhkVd\",\"part\":{\"id\":\"prt_29fec2deb001QI708nrllwAVCP\",\"messageID\":\"msg_29fec20e1001ngSmFj5R5nchtw\",\"sessionID\":\"ses_d6014d711ffeHmZo27c1EPhkVd\",\"type\":\"text\",\"text\":\"Resolved the conflict in `backend/src/farna/core/housekeeping.py` by combining:\\n\\n- Seeded runner profile exemptions (all `runner_docker` rows plus the seeded named `kubernetes` profile).\\n- The PR's shared `collect_environment_profile_references` scan across pipelines, composite templates, and snapshots.\\n\\nQuick gates on the changed file passed: no conflict markers, `git diff --check`, `py_compile`, and Ruff lint/format check. No git state was changed.\",\"time\":{\"start\":1797979385323,\"end\":1797979385885}}}\n{\"type\":\"step_finish\",\"timestamp\":1797979385950,\"sessionID\":\"ses_d6014d711ffeHmZo27c1EPhkVd\",\"part\":{\"id\":\"prt_29fec30210017p0xuXiG2zU3AS\",\"reason\":\"stop\",\"messageID\":\"msg_29fec20e1001ngSmFj5R5nchtw\",\"sessionID\":\"ses_d6014d711ffeHmZo27c1EPhkVd\",\"type\":\"step-finish\",\"tokens\":{\"total\":40555,\"input\":192,\"output\":104,\"reasoning\":67,\"cache\":{\"write\":0,\"read\":40192}},\"cost\":0.000251976}}\n"
       },
       "forbidden_paths": [],
-      "last_failure_at": "2026-12-22T22:37:19Z",
+      "last_failure_at": "2026-12-22T22:43:06Z",
       "last_reason": "conflict_failed_quick_gate",
       "pr_number": 4583,
       "quick_gate": {
@@ -303,6 +303,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T22:38:23Z",
+  "updated_at": "2026-12-22T22:43:06Z",
   "version": 1
 }
