@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "04bad15dd333d3c903393380136d74868681be36",
-  "batch_head_sha": "599a11035df6f24e0b0b9076fd91c3ac0bcf99a3",
+  "batch_head_sha": "d4a503ae3077c0129be22dd36594ee1b1a7c82bf",
   "batch_id": "1797931828-301ffd06",
   "branch": "batch/1797931828-301ffd06",
-  "checkpointed_at": "2026-12-22T09:31:42Z",
+  "checkpointed_at": "2026-12-22T09:31:45Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 7,
       "pr_number": 4566
+    },
+    {
+      "checkpointed_at": "2026-12-22T09:31:45Z",
+      "head_sha": "d4a503ae3077c0129be22dd36594ee1b1a7c82bf",
+      "included_count": 2,
+      "pending_count": 6,
+      "pr_number": 4575
     }
   ],
   "created_at": "2026-12-22T09:30:28Z",
@@ -183,13 +190,7 @@
       ],
       "number": 4566,
       "title": "feat(FAR-3414): resolve model class at mint with fail-closed and declared fallback"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3360-reference-stack",
       "head_sha": "3657bb6eff3375b8eac09a563f816c26764b2af0",
@@ -203,7 +204,13 @@
       ],
       "number": 4575,
       "title": "feat(FAR-3360): ship reference-stack tuple and generated supported-stack tables"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3536-readiness-db-loop",
       "head_sha": "27b76d1d69aa70fafe74a02face796767781fd00",
@@ -286,6 +293,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-22T09:31:42Z",
+  "updated_at": "2026-12-22T09:31:45Z",
   "version": 1
 }
