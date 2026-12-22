@@ -99,13 +99,8 @@ _PREFIX_LEN = 8
 _SECRET_LEN = 32  # url-safe base64 chars
 _MK_PREFIX = "mk_"
 
-# FAR-3498: internal per-run sandbox keys are named ``run:<run_id>:node:<node_id>``.
-# The LIKE shape is shared with ``list_api_keys`` so the internal naming format and
-# the listing filter cannot drift apart. These keys are lifecycle credentials for a
-# sandbox run, not user-managed API keys, and are hidden from the user-facing list
-# (including an orphaned row whose run deletion nulled ``run_id``).
 _RUN_API_KEY_NAME_TEMPLATE = "run:{run_id}:node:{node_id}"
-_RUN_API_KEY_NAME_LIKE = "run:%:node:%"
+_RUN_API_KEY_NAME_LIKE = "run:________-____-____-____-____________:node:%"
 
 # FAR-620: caller-scope axis. 'org' = org-level caller (historical default,
 # covers org-wide AND team-scoped AND per-run keys); 'user' = per-user key
@@ -736,14 +731,6 @@ async def list_api_keys(
     Joins with Account to include the owning account's kind (human/service),
     display name, and email (for human accounts) so admins can see which
     persona each key is linked to.
-
-    Internal run-scoped sandbox keys (``run:<run_id>:node:<node_id>``, minted
-    per sandbox dispatch with role ``runner`` and revoked at run finalization)
-    are excluded from this user-facing listing. Both the ``run_id`` linkage and
-    the internal name shape are filtered, so an expired or orphaned internal key
-    (its run deleted, ``run_id`` nulled by ``ON DELETE SET NULL``) never
-    surfaces. Their own lifecycle queries (validation, revocation, the
-    compensating sweep, node tool-scope resolution) are unaffected.
     """
     from farna.db.models.account import Account
 
