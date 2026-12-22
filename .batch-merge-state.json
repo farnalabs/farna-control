@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "f8d412fd23d8261726242aa243ab694fc2721e37",
-  "batch_head_sha": "f8d412fd23d8261726242aa243ab694fc2721e37",
+  "batch_head_sha": "900c92cd8d1582c114f39e48abcea6e113e80b06",
   "batch_id": "1797913347-0c198298",
   "branch": "batch/1797913347-0c198298",
   "checkpointed_at": "2026-12-22T04:22:42Z",
@@ -143,12 +143,7 @@
       "title": "fix(FAR-3490): seed runner profiles only for registered engines and make first-run setup actionable"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "improve-arch-1797860381",
       "head_sha": "05bcc16624eb481e60a0ca2655cce4cb5b171bf8",
@@ -161,7 +156,13 @@
       ],
       "number": 4563,
       "title": "improve: bind library collections product-map behaviours"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3414-model-class-mint",
       "head_sha": "0091b5473b645897fc9b711badcaf76ea3acede6",
@@ -252,6 +253,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T04:22:46Z",
+  "updated_at": "2026-12-22T04:26:26Z",
   "version": 1
 }
