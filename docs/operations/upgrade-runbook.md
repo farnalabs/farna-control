@@ -638,7 +638,8 @@ determine whether this API can serve requests:
 
 | Check | During a worker rollout | Gates traffic (can 503)? |
 |---|---|---|
-| `database`, `redis`, `checkpointer`, `migrations`, `db_hygiene` | normal | yes (`migrations`/`db_hygiene` degrade only; they never 503) |
+| `database`, `checkpointer`, `migrations`, `db_hygiene` | normal | yes (`migrations`/`db_hygiene` degrade only; they never 503) |
+| `redis` (PING) | normal | no - reports `degraded` (HTTP 200) when unreachable, never `unavailable` |
 | `saq_workers` - `runs` queue | new runner registers before the old worker's SAQ stats entry expires in the normal case | yes, per the ADR 043 determination contract |
 | `saq_workers` - `system` queue | missing while the single `saq-system` pod is replaced | no - reports `degraded` (HTTP 200), never `unavailable` |
 | `system_crons` (`fire_due_triggers` heartbeat) | stale until the new system worker's first cron tick | no - reports `degraded` (HTTP 200), never `unavailable` |
@@ -689,6 +690,75 @@ a rolling (overlapping) system-worker replacement, tracked as FAR-3338 / PR
 it changes system-worker concurrency semantics. `dispatcher_reconcile` still
 gates at its 5-minute unavailable tier (FAR-199), so a system-worker outage
 longer than five minutes still turns readiness unavailable.
+
+### Readiness during a Redis outage and restart (FAR-3491)
+
+Redis is a single shared dependency, so an unreachable or freshly-restarted
+Redis is observed by every backend replica at the same moment. Readiness
+separates a **confirmed-bad** reading from an **undeterminable** one for every
+Redis-backed check:
+
+| Check | Redis unreachable (read fails) | Redis reachable, empty / missing | Gates traffic (can 503)? |
+|---|---|---|---|
+| `redis` (PING) | `degraded` | `ok` once reachable | no |
+| `saq_workers` - `runs` queue | `degraded` for the first 300s of a sustained outage (never advances the confirmed-empty probe counter), then `unavailable` | `degraded` inside the Redis store-restart grace, then the normal confirmed-empty probe grace (4 probes) | yes - confirmed-empty, or a sustained (300s) store outage |
+| `dispatcher_reconcile` | `ok` (fail-open) | present-but-stale past 300s gates; a missing key reports `degraded` inside the store-restart grace and `unavailable` (never-run) after it | yes - stale / never-run outside the grace |
+| `saq_workers` - `system` queue, `system_crons` | `degraded` | `degraded` | no (FAR-3507) |
+| advisory sweeps | `ok` (fail-open) | `degraded` on a missing/stale key after warm-up | no |
+
+The rule applies the ADR 072 principle (a normal transient state reports
+`degraded` and stays ready): a shared-dependency blip that makes every
+replica report the same failure must not remove every Service endpoint, because
+that turns a short dependency outage into an API outage that outlasts it. An
+unreachable Redis is **undeterminable** about the deployment — it is not
+evidence the worker pool is dead — so the `runs` queue's read failure reports
+`degraded` and never advances the confirmed-empty probe counter
+(`confirmed-empty` still fails closed after its grace tier, because the store
+answered). The ADR 043 Decision 3 bounded fail-open is kept: once the store
+outage has been sustained for 300s (`_UNDETERMINABLE_STORE_OUTAGE_SECONDS`) the
+check reports `unavailable` (503). The grace is time-based rather than the
+shared 4-probe counter because per-request pollers (the launcher, the rehearsal
+client) age 4 probes in seconds; the ADR text in `devtools` should be amended
+to describe the sustained-outage window. The fault stays loud: `redis` is
+`degraded`, the aggregate is `degraded`, and the `health_readiness_alert` cron
+alerts on sustained degradation.
+
+A volatile Redis restart also wipes the liveness keys the checks read (the SAQ
+`worker_info` heartbeat zset and the `dispatcher_reconcile` stats key). A read
+can therefore succeed and be empty/missing until the workers re-register or
+the next system-cron tick rewrites the key. The **store-restart grace**
+(`_REDIS_RESTART_GRACE_SECONDS` = 240s, keyed on the Redis server's own
+`uptime_in_seconds`) treats an empty/missing reading in that window as lost
+metadata (`degraded`, non-gating) instead of confirmed-empty / never-run. The
+240s window is longer than both repopulation cadences (SAQ `worker_info` 89s,
+`dispatcher_reconcile` 60s cron tick) and the worst healthy reconcile
+inter-stamp gap (the 95s inner budget plus one 60s tick = 155s, bounded at
+179s with the 119s maximum budget), so the keys have a full cadence to return
+before the grace closes; after it, an empty queue or missing stats key gates
+again. A present-but-stale `dispatcher_reconcile` reading is never
+graced — it is content.
+
+Measured on the targeted `redis-restart` kind rehearsal (FAR-3140 harness,
+`--cases redis-restart`, 2026-12-22, two backend replicas, volatile single-instance
+Redis):
+
+| Metric | Before FAR-3491 | After FAR-3491 |
+|---|---|---|
+| Redis restored | 3.862s | 1.72s |
+| Readiness HTTP 503 samples | 201 (request loop) | 0 |
+| Service endpoints | 2 -> 0 at 27.2s -> 2 at ~52.7s | 2 throughout |
+| Client connection errors | 13 | 0 |
+| HTTP 5xx | 0 | 0 |
+| Readiness 200 restored | 52.0s | n/a — never left 200 (first 200 after injection 0.01s) |
+
+Volatile Redis keys are still reset by the restart (45 keys before; 0-30 observed after, depending on sampling instant) and committed Postgres state was
+intact in both runs. Queue durability and availability across a Redis failure
+still require customer-operated Redis HA/persistence (Sentinel/Cluster with AOF
+or equivalent); this change stops the API traffic gate from amplifying a brief
+Redis blip into a Service-wide outage. The aggregate readiness body remains
+`degraded` while the SAQ heartbeat and reconcile stats keys repopulate (bounded
+by the 89s / 60s cadences), returning to `ok` once they are back; traffic is
+served throughout.
 
 ## Compose (single server)
 
