@@ -1116,6 +1116,154 @@ def step_github_batch_commit_sha(ctx):
     assert result.get("object", {}).get("sha"), f"Expected a commit sha in {result}"
 
 
+# ---------------------------------------------------------------------------
+# connectors/github_connector.feature — real-connector scenarios (FAR-239)
+# ---------------------------------------------------------------------------
+
+_GITHUB_REAL_API = "https://api.github.com"
+
+
+@given("a real GitHub connector with a valid token")
+def step_real_github_connector(ctx):
+    from farna.connectors.github import GitHubConnector
+
+    ctx["connector"] = GitHubConnector(token="ghp_test_token")
+    ctx["github_base_url"] = _GITHUB_REAL_API
+    ctx["connector_type"] = "github"
+    ctx["query_error"] = None
+
+
+@given(parsers.parse('a GitHub connector configured with base URL "{base_url}"'))
+def step_real_github_connector_base_url(base_url, ctx):
+    from farna.connectors.github import GitHubConnector
+
+    ctx["connector"] = GitHubConnector(token="ghp_test_token", base_url=base_url)
+    ctx["github_base_url"] = base_url.rstrip("/")
+    ctx["connector_type"] = "github"
+    ctx["query_error"] = None
+
+
+@when(parsers.parse('I query GitHub resource "{resource}" through the real connector'))
+def step_real_github_query(ctx, resource):
+    import asyncio
+
+    import httpx
+    import respx
+
+    from farna.connectors.base import ConnectorQuery
+
+    repos = [{"id": 1, "full_name": "owner/repo", "name": "repo"}]
+    link_header = '<https://api.github.com/user/repos?page=2&per_page=5>; rel="next"'
+    with respx.mock:
+        route = respx.get(f"{ctx['github_base_url']}/user/repos").mock(
+            return_value=httpx.Response(200, json=repos, headers={"Link": link_header}),
+        )
+        try:
+            ctx["query_result"] = asyncio.run(ctx["connector"].query(ConnectorQuery(resource=resource, limit=5)))
+            ctx["query_error"] = None
+            ctx["requested_url"] = str(route.calls.last.request.url)
+        except Exception as exc:
+            ctx["query_result"] = None
+            ctx["query_error"] = str(exc)
+
+
+@when("the GitHub API returns HTTP 502 once then succeeds")
+def step_real_github_retry_502(ctx):
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    import httpx
+    import respx
+
+    from farna.connectors.base import ConnectorQuery
+
+    with respx.mock:
+        route = respx.get(f"{ctx['github_base_url']}/user/repos")
+        route.mock(
+            side_effect=[
+                httpx.Response(502, text="Bad Gateway"),
+                httpx.Response(200, json=[{"id": 1, "full_name": "owner/repo"}]),
+            ],
+        )
+        with patch("farna.connectors.github.asyncio.sleep", new=AsyncMock()):
+            try:
+                ctx["query_result"] = asyncio.run(ctx["connector"].query(ConnectorQuery(resource="repos", limit=5)))
+                ctx["query_error"] = None
+            except Exception as exc:
+                ctx["query_result"] = None
+                ctx["query_error"] = str(exc)
+        ctx["github_retry_attempts"] = route.call_count
+
+
+@when(parsers.parse('the GitHub user probe declares classic scopes "{scopes}"'))
+def step_real_github_user_probe_scopes(ctx, scopes):
+    import asyncio
+
+    import httpx
+    import respx
+
+    with respx.mock:
+        respx.get(f"{ctx['github_base_url']}/user").mock(
+            return_value=httpx.Response(200, json={"login": "octocat"}, headers={"X-OAuth-Scopes": scopes}),
+        )
+        try:
+            ctx["health_result"] = asyncio.run(ctx["connector"].health_check())
+        except Exception as exc:
+            ctx["health_result"] = None
+            ctx["query_error"] = str(exc)
+
+
+@when("I create a GitHub pull request through the real connector")
+def step_real_github_create_pr(ctx):
+    import asyncio
+
+    import httpx
+    import respx
+
+    from farna.connectors.base import ConnectorPayload
+
+    with respx.mock:
+        respx.post(f"{ctx['github_base_url']}/repos/owner/repo/pulls").mock(
+            return_value=httpx.Response(
+                201,
+                json={"number": 7, "html_url": "https://github.com/owner/repo/pull/7"},
+            ),
+        )
+        try:
+            ctx["write_result"] = asyncio.run(
+                ctx["connector"].write(
+                    ConnectorPayload(
+                        resource="pr",
+                        data={"repo": "owner/repo", "title": "Add feature", "head": "feature", "base": "main"},
+                    ),
+                ),
+            )
+            ctx["query_error"] = None
+        except Exception as exc:
+            ctx["write_result"] = None
+            ctx["query_error"] = str(exc)
+
+
+@then(parsers.parse('the GitHub request was sent to "{url}"'))
+def step_github_request_sent_to(url, ctx):
+    requested = ctx.get("requested_url")
+    assert requested is not None, "No GitHub request was recorded"
+    assert requested.split("?", 1)[0] == url, f"Expected request to {url}, got {requested}"
+
+
+@then(parsers.parse("the GitHub request was attempted {count:d} times"))
+def step_github_request_attempts(count, ctx):
+    attempts = ctx.get("github_retry_attempts")
+    assert attempts == count, f"Expected {count} GitHub attempts, got {attempts}"
+
+
+@then(parsers.parse("the created GitHub pull request has number {number:d}"))
+def step_created_github_pr_number(number, ctx):
+    result = ctx.get("write_result")
+    assert result is not None, "No GitHub pull request write result"
+    assert result.get("number") == number, f"Expected PR number {number}, got {result}"
+
+
 # ============================================================================
 # connectors/jira_connector.feature  —  34 scenarios
 # ============================================================================
@@ -3665,6 +3813,209 @@ def step_query_result_is_error_with(message, ctx):
 
     assert ctx["query_error"] is not None, f"Expected error '{message}' but query succeeded"
     assert message in ctx["query_error"], f"Expected '{message}' in error but got: {ctx['query_error']}"
+
+
+# ---------------------------------------------------------------------------
+# connectors/gitlab_issues.feature — real-connector scenarios (FAR-239)
+# ---------------------------------------------------------------------------
+
+_GITLAB_REAL_API = "https://gitlab.com/api/v4"
+
+
+def _gitlab_instance_root(api: str) -> str:
+    return api.split("/api/", 1)[0]
+
+
+@given("a real GitLab connector with a valid token")
+def step_real_gitlab_connector(ctx):
+    from farna.connectors.gitlab import GitLabConnector
+
+    ctx["connector"] = GitLabConnector(token="glpat_test_token")
+    ctx["gitlab_api"] = _GITLAB_REAL_API
+    ctx["connector_type"] = "gitlab"
+    ctx["query_error"] = None
+
+
+@given(parsers.parse('a GitLab connector configured with base URL "{base_url}"'))
+def step_real_gitlab_connector_base_url(base_url, ctx):
+    from farna.connectors.gitlab import GitLabConnector
+
+    ctx["connector"] = GitLabConnector(token="glpat_test_token", base_url=base_url)
+    ctx["gitlab_api"] = base_url.rstrip("/")
+    ctx["connector_type"] = "gitlab"
+    ctx["query_error"] = None
+
+
+@given(parsers.parse('a real GitLab connector whose token declares scope "{scope}"'))
+def step_real_gitlab_connector_scope(ctx, scope):
+    from farna.connectors.gitlab import GitLabConnector
+
+    ctx["connector"] = GitLabConnector(token="glpat_test_token")
+    ctx["gitlab_api"] = _GITLAB_REAL_API
+    ctx["gitlab_declared_scope"] = scope
+    ctx["connector_type"] = "gitlab"
+    ctx["query_error"] = None
+
+
+@when(parsers.parse('I query GitLab resource "{resource}" on page "{page}" through the real connector'))
+def step_real_gitlab_query_page(ctx, resource, page):
+    import asyncio
+
+    import httpx
+    import respx
+
+    from farna.connectors.base import ConnectorQuery
+
+    with respx.mock:
+        route = respx.get(f"{ctx['gitlab_api']}/{resource}").mock(
+            return_value=httpx.Response(
+                200,
+                json=[{"id": 1, "name": "proj-a"}],
+                headers={"X-Next-Page": "3"},
+            ),
+        )
+        try:
+            ctx["query_result"] = asyncio.run(
+                ctx["connector"].query(ConnectorQuery(resource=resource, cursor=page)),
+            )
+            ctx["query_error"] = None
+            ctx["requested_url"] = str(route.calls.last.request.url)
+        except Exception as exc:
+            ctx["query_result"] = None
+            ctx["query_error"] = str(exc)
+
+
+@then(parsers.parse('the GitLab request included page "{page}"'))
+def step_gitlab_request_included_page(page, ctx):
+    requested = ctx.get("requested_url")
+    assert requested is not None, "No GitLab request was recorded"
+    assert f"page={page}" in requested, f"Expected page={page} in request URL, got {requested}"
+
+
+@when("I check the real GitLab connector health")
+def step_real_gitlab_health(ctx):
+    import asyncio
+
+    import httpx
+    import respx
+
+    api = ctx["gitlab_api"]
+    token_info = f"{_gitlab_instance_root(api)}/oauth/token/info"
+    with respx.mock:
+        respx.get(f"{api}/user").mock(return_value=httpx.Response(200, json={"username": "selfhosted"}))
+        respx.get(f"{api}/projects").mock(return_value=httpx.Response(200, json=[{"id": 1}]))
+        respx.get(f"{api}/version").mock(return_value=httpx.Response(200, json={"version": "17.5.0"}))
+        respx.get(token_info).mock(
+            return_value=httpx.Response(200, json={"scope": ["read_api", "write_repository", "api"]}),
+        )
+        try:
+            ctx["health_result"] = asyncio.run(ctx["connector"].health_check())
+        except Exception as exc:
+            ctx["health_result"] = None
+            ctx["query_error"] = str(exc)
+
+
+@when("I write a GitLab file through the real connector")
+def step_real_gitlab_write_file(ctx):
+    import asyncio
+
+    import httpx
+    import respx
+
+    from farna.connectors.base import ConnectorPayload
+
+    api = ctx["gitlab_api"]
+    token_info = f"{_gitlab_instance_root(api)}/oauth/token/info"
+    with respx.mock:
+        respx.get(token_info).mock(
+            return_value=httpx.Response(200, json={"scope": [ctx["gitlab_declared_scope"]]}),
+        )
+        try:
+            ctx["write_result"] = asyncio.run(
+                ctx["connector"].write(
+                    ConnectorPayload(
+                        resource="file",
+                        data={
+                            "project": "group/project",
+                            "path": "src/main.py",
+                            "content": "print('hello')",
+                            "message": "Update file",
+                        },
+                    ),
+                ),
+            )
+            ctx["query_error"] = None
+        except Exception as exc:
+            ctx["write_result"] = None
+            ctx["query_error"] = str(exc)
+        ctx["gitlab_write_endpoint_called"] = any(call.request.method == "PUT" for call in respx.calls)
+
+
+@then("the GitLab write endpoint was not called")
+def step_gitlab_write_endpoint_not_called(ctx):
+    assert ctx.get("gitlab_write_endpoint_called") is False, "Expected the write endpoint not to be called"
+
+
+@when("the GitLab API returns HTTP 502 once then succeeds")
+def step_real_gitlab_retry_502(ctx):
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    import httpx
+    import respx
+
+    from farna.connectors.base import ConnectorQuery
+
+    with respx.mock:
+        route = respx.get(f"{ctx['gitlab_api']}/projects")
+        route.mock(
+            side_effect=[
+                httpx.Response(502, text="Bad Gateway"),
+                httpx.Response(200, json=[{"id": 1}]),
+            ],
+        )
+        with patch("farna.connectors.gitlab.asyncio.sleep", new=AsyncMock()):
+            try:
+                ctx["query_result"] = asyncio.run(ctx["connector"].query(ConnectorQuery(resource="projects")))
+                ctx["query_error"] = None
+            except Exception as exc:
+                ctx["query_result"] = None
+                ctx["query_error"] = str(exc)
+        ctx["gitlab_retry_attempts"] = route.call_count
+
+
+@then(parsers.parse("the GitLab request was attempted {count:d} times"))
+def step_gitlab_request_attempts(count, ctx):
+    attempts = ctx.get("gitlab_retry_attempts")
+    assert attempts == count, f"Expected {count} GitLab attempts, got {attempts}"
+
+
+@when("I create a GitLab issue through the real connector")
+def step_real_gitlab_create_issue(ctx):
+    import asyncio
+
+    import httpx
+    import respx
+
+    from farna.connectors.base import ConnectorPayload
+
+    with respx.mock:
+        respx.post(f"{ctx['gitlab_api']}/projects/group%2Fproject/issues").mock(
+            return_value=httpx.Response(
+                201,
+                json={"id": 100, "iid": 50, "title": "New bug", "state": "opened"},
+            ),
+        )
+        try:
+            ctx["write_result"] = asyncio.run(
+                ctx["connector"].write(
+                    ConnectorPayload(resource="issue", data={"project": "group/project", "title": "New bug"}),
+                ),
+            )
+            ctx["query_error"] = None
+        except Exception as exc:
+            ctx["write_result"] = None
+            ctx["query_error"] = str(exc)
 
 
 # ============================================================================

@@ -2878,6 +2878,36 @@ elements:
       - testid: admin-model-backends-presets-error
         type: element
         dynamic_testid: false
+      - testid: admin-model-backends-action-menu
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-menu-edit
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-menu-delete
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-dialog
+        type: element
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-retry
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-empty
+        type: element
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-table
+        type: element
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-prev
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-next
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-close
+        type: button
+        dynamic_testid: false
     /admin/my-profile:
       - testid: lock-icon
         type: element
@@ -3492,6 +3522,9 @@ elements:
         dynamic_testid: false
       - testid: admin-users-add-user
         type: button
+        dynamic_testid: false
+      - testid: admin-users-show-deactivated
+        type: input
         dynamic_testid: false
       - testid: admin-users-previous
         type: button
@@ -8573,6 +8606,8 @@ features:
         description: Model backend management and setup
         status: covered
         behaviours:
+            # Model Backends table actions (FAR-3497)
+            - "[x] The /admin/model-backends table shows a Pipelines count column populated by a batched pipeline_count in the model-backends list response (no per-row pipeline-references requests), opens a backend's paginated pipeline-reference list in a dialog from its non-zero count, and puts Edit and Delete in the shared row action menu while preserving the delete confirmation and accessible labels (frontend/src/views/AdminModelBackendsView.vue, frontend/src/__tests__/AdminModelBackendsView.spec.ts, backend/src/farna/api/routes/model_backends.py, backend/tests/unit/api/test_model_backends_endpoint.py)"
             # Per-agent runner bindings (FAR-592 / D6)
             - "[x] A per-agent runner binding resolves one decrypted Model Backend credential field host-side at provision time, keyed by a named target env var and sealed into the per-run egress broker token — the job container receives only the opaque token, never the provider credential (agent_runner_bindings, org-scoped, UNIQUE per org+agent+target; RESTRICT FK blocks deleting a bound backend at the DB level while the CRUD pre-delete inventory reports 'in use by N agents')"
             - "[x] Save-time validation: target_env_var must match [A-Za-z_][A-Za-z0-9_]*, be unique per agent, and never target a Farna Control-reserved var (RESERVED_ENV_VARS + FARNA_CONTROL_/GIT_ prefixes, tested constant); source_field must be a known credential field of the referenced backend's provider; the backend must be visible to the org"
@@ -8991,6 +9026,7 @@ features:
             - "[x] Team management supports creating teams, adding members, and setting roles"
             - "[x] Role-based access control enforces permissions across endpoints"
             - "[x] User invitations work with email-based enrollment"
+            - "[x] The admin user list filters deactivated org memberships server-side: GET /api/v1/admin/users takes include_deactivated (default false) so deactivated memberships are hidden unless requested, with the filter applied to the total, pagination, search and role filters; the /admin/users Show Deactivated checkbox toggles the parameter, starts unchecked, resets to page one on change, and the route stays admin-only (backend/src/farna/api/routes/admin.py, backend/tests/unit/api/test_admin_coverage_gaps.py, backend/tests/integration/test_per_org_deactivation.py, frontend/src/views/AdminUsersView.vue, frontend/src/__tests__/AdminUsersView.spec.ts)"
             - "[x] Team-level resource scoping and cross-team data isolation ship end to end: a team cannot see or enumerate another team's team-scoped pipelines (404 / omitted counts, no 'N hidden' enumeration leak), cross-team connector binding is refused as connector_team_mismatch, team-scoped pipeline visibility + view-as-team admin flows are enforced, and RBAC roles (admin/operator/runner/viewer) gate team surfaces (backend/src/farna/core/team_visibility.py, backend/src/farna/auth/team_rbac.py; cross_team_isolation.feature / team_pipeline_visibility.feature / view_as_team.feature, test_team_visibility.py)"
             - "[x] DB team RLS covers every team-scoped table (FAR-1514): lifecycle_maps, check_datasets and check_suites joined the five 0124 tables — the migration drops their org-ONLY rls_org_isolation policy and creates the shared rls_team_isolation policy carrying the full visibility matrix (organisation_id = current org AND (visibility='org' OR visibility IS NULL OR owner_team_id IS NULL OR owner_team_id IN my team_memberships OR org_role='admin' OR app.execution_context='true')) — Postgres ORs permissive policies, so an org-only policy sitting beside a team policy made the team policy dead weight (the cross-team leak 0124 fixed); the org check stays an AND gate so the execution-context escape hatch only widens the team-visibility clause WITHIN the org, never across orgs; background machinery (executor, cron, SAQ suite-run dispatch, housekeeping, seed) sets app.execution_context='true' (set_rls_execution_context) so team-private rows stay readable to background work, and the FAR-1515 team-scope seams team_blind_org_scope / pipeline_team_scope_team_blind widen on the request path for the duration of a scoped gate check then restore the caller's context, so user-facing list/read paths stay team-filtered; the four core-table resolvers (connectors / model_backends / environment_profiles / library_primitives) remain INTENTIONALLY unwired from route dependencies because their DB RLS alone 404s a non-member before any handler code runs (wiring them would add a redundant second transaction + membership query per request); data safety is policy-DDL only, existence-guarded for idempotent upgrade, Postgres-only (migration 0287_team_rls_lifecycle_checks, docs/product-map/teams/teams.md, backend/tests/integration/test_rls_isolation.py, backend/tests/unit/db/test_migration_team_visibility_rls.py, backend/tests/architecture/test_team_scope_wiring.py)"
         deferrals:

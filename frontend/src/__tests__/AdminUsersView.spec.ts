@@ -706,6 +706,52 @@ describe('AdminUsersView', () => {
     )
   })
 
+  it('shows the Show Deactivated checkbox unchecked and requests active memberships by default', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const checkbox = wrapper.find('[data-testid="admin-users-show-deactivated"]')
+    expect(checkbox.exists()).toBe(true)
+    expect((checkbox.element as HTMLInputElement).checked).toBe(false)
+    expect(wrapper.text()).toContain('Show Deactivated')
+    expect(mockGet).toHaveBeenCalledWith(
+      '/api/v1/admin/users?page=1&page_size=50&include_deactivated=false',
+    )
+  })
+
+  it('refetches including deactivated users and resets to page one when checked', async () => {
+    mockGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/v1/admin/users?')) {
+        return Promise.resolve({ ...USERS_RESPONSE, total: 120 })
+      }
+      if (path.startsWith('/api/v1/admin/users/invitations')) {
+        return Promise.resolve({ items: [], total: 0, page: 1, page_size: 100 })
+      }
+      throw new Error(`unexpected GET ${path}`)
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    await wrapper.find('[data-testid="admin-users-next"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(mockGet).toHaveBeenCalledWith(
+      '/api/v1/admin/users?page=2&page_size=50&include_deactivated=false',
+    )
+
+    await wrapper.find('[data-testid="admin-users-show-deactivated"]').setValue(true)
+    await flushPromises()
+    await nextTick()
+
+    expect(mockGet).toHaveBeenCalledWith(
+      '/api/v1/admin/users?page=1&page_size=50&include_deactivated=true',
+    )
+    const checkbox = wrapper.find('[data-testid="admin-users-show-deactivated"]')
+    expect((checkbox.element as HTMLInputElement).checked).toBe(true)
+  })
+
   it('shows the inactive badge for deactivated accounts', async () => {
     mockGet.mockResolvedValue({
       items: [{ ...USERS_RESPONSE.items[0], is_active: false }],
