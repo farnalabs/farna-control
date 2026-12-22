@@ -2489,14 +2489,7 @@ def _runs_queue_name() -> str:
 
 
 def _system_queue_name() -> str:
-    """System worker queue — single-sourced from ``takeover_redispatch``.
-
-    Matches ``health._configured_queues`` (``runs_queue.replace("runs",
-    "system")``) so the readiness gate checks the queues the workers actually
-    listen on. ``takeover_redispatch`` enqueues the reconcile nudge onto this
-    same queue, so the derivation lives there and is imported here rather than
-    duplicated.
-    """
+    """System worker queue — single-sourced from ``takeover_redispatch``."""
     from farna.core.takeover_redispatch import system_queue_name
 
     return system_queue_name(get_settings().saq_runs_queue)
@@ -3450,6 +3443,18 @@ async def _start_system_worker(
         await worker.queue.connect()
         await reconcile_cron_registrations(cast(RedisQueue, worker.queue), worker.cron_jobs)
         await worker.start()
+        # SAQ's Worker.start installs its own SIGTERM handler (self.event.set)
+        # over aiohttp's graceful-exit handler, so when SIGTERM stops the
+        # worker the web app keeps serving forever and the process only dies
+        # at the kubelet/supervisor grace-period SIGKILL (180s in Helm —
+        # the real-image roll rehearsal measured the system worker stuck for
+        # the full grace period). Raise aiohttp's GracefulExit once the worker
+        # has drained so run_app tears the web app down and the process exits
+        # cleanly. A startup failure raises out of worker.start() instead and
+        # takes the except path below (non-zero exit, never a graceful exit).
+        from aiohttp.web import GracefulExit
+
+        raise GracefulExit
     except asyncio.CancelledError:
         raise
     except Exception as exc:

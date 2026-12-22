@@ -43,7 +43,7 @@ unit-tests:
   - backend/tests/unit/api/test_webhooks_endpoint.py
   - backend/tests/unit/api/test_admin_system_audit.py
   - backend/tests/unit/core/test_background_audit_wiring.py
-  - backend/tests/unit/core/eval_engine/test_execute_suite_run.py
+  - backend/tests/unit/core/check_engine/test_execute_check_suite_run.py
   - backend/tests/unit/db/crud/test_pipeline_graph_updated_audit.py
   - backend/tests/unit/db/test_seed_users.py
   - backend/tests/unit/cli/test_users_cli.py
@@ -277,9 +277,9 @@ guarded against tampering at both the ORM and the database layer.
       `core/saq_worker.py`, `db/seed.py`, `cli/users.py`,
       `core/check_engine/execute_suite_run.py`, `test_background_audit.py`,
       `test_background_audit_wiring.py`, `test_background_audit_coverage.py`,
-      `test_seed_users.py`, `test_execute_suite_run.py`,
+      `test_seed_users.py`, `test_execute_check_suite_run.py`,
       `test_users_cli.py`)
-      <!-- behaviour: audit-trail-15 | tests: backend/tests/architecture/test_background_audit_coverage.py, backend/tests/unit/audit_logger/test_background_audit.py, backend/tests/unit/core/test_background_audit_wiring.py, backend/tests/unit/db/test_seed_users.py, backend/tests/unit/core/eval_engine/test_execute_suite_run.py, backend/tests/unit/cli/test_users_cli.py -->
+      <!-- behaviour: audit-trail-15 | tests: backend/tests/architecture/test_background_audit_coverage.py, backend/tests/unit/audit_logger/test_background_audit.py, backend/tests/unit/core/test_background_audit_wiring.py, backend/tests/unit/db/test_seed_users.py, backend/tests/unit/core/check_engine/test_execute_check_suite_run.py, backend/tests/unit/cli/test_users_cli.py -->
 - [x] The durable org-lifecycle ledger has a system-admin read surface
       (FAR-1538): `GET /api/v1/admin/system-audit` lists the org-independent
       `system_audit_events` records read-only with offset pagination and

@@ -481,7 +481,13 @@ def test_create_org_user_binds_target_org_rls(api: tuple[TestClient, AsyncMock],
 
 
 def _license_data() -> SimpleNamespace:
-    return SimpleNamespace(tier="pro", features=["f1"], expires_at="2026-01-01T00:00:00+00:00", org_id=str(_TARGET_ORG_ID))
+    return SimpleNamespace(
+        tier="pro",
+        features=["f1"],
+        expires_at="2026-01-01T00:00:00+00:00",
+        org_id=str(_TARGET_ORG_ID),
+        starts_at=None,
+    )
 
 
 def test_get_org_license_from_org_key(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
