@@ -904,7 +904,13 @@ async def _seed_system_schemas(settings: Settings) -> None:
 
 
 async def _seed_environment_profiles(settings: Settings) -> None:
-    """Seed the shipped "Bundled Runner (Docker)" EnvironmentProfile for the default org.
+    """Seed the shipped runner EnvironmentProfile(s) for the tenant org's registered providers.
+
+    Provider-conditional: delegates to ``seed_bundled_runner_profile``,
+    which seeds only the shipped template for each runner provider the hub
+    actually registers (Bundled Runner (Docker) when a Docker endpoint passes
+    the FAR-1038 TLS gate, Kubernetes Runner when Kubernetes is enabled with
+    its SDK) and seeds nothing when no runner provider is registered.
 
     FAR-2803: this used to create a legacy ``modulo-dev`` ``local_docker`` row, and
     two defects meant it never landed on a fresh install:
@@ -1211,8 +1217,9 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     # Seed system schemas for all existing organisations (idempotent).
     await _boot_seed("system_schemas", _seed_system_schemas(settings))
 
-    # Seed the shipped "Bundled Runner (Docker)" EnvironmentProfile for the
-    # tenant org (FAR-2803: same template the org-creation hook seeds).
+    # Seed the shipped runner EnvironmentProfile(s) for the tenant org's
+    # registered runner providers (FAR-2803: same provider-conditional seeding
+    # the org-creation hook performs).
     await _boot_seed("environment_profiles", _seed_environment_profiles(settings))
 
     # Seed the tier catalog and feature flag definitions (idempotent).

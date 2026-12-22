@@ -2557,7 +2557,6 @@ const { loading, error, load: loadRun } = useDataFetch<RunFetchResult>(
   },
   { immediate: true },
 )
-
 onUnmounted(() => {
   stopPolling()
   runEventStream.stop()

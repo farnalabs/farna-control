@@ -2067,6 +2067,17 @@ async def run_bundled_runner_node(
         if gate_result is not None:
             return gate_result
 
+        # FLOOR-01: enforce the control-plane policy decision recorded at run
+        # mint against the read-only baked policy bundle BEFORE any workspace
+        # or job starts. Absence or disagreement fails closed.
+        from farna.core.bundled_runner.policy_gate import enforce_runner_dispatch_policy
+
+        await enforce_runner_dispatch_policy(
+            session_factory=session_factory,
+            org_id=org_uuid,
+            run_id=run_id,
+        )
+
         run_context: dict[str, Any] = state.get("run_context") or {}
         raw_input: Any = run_context.get("input", {})
         from farna.core.capability_scope import filter_run_context_scope
