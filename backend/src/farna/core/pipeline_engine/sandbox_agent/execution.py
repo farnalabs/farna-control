@@ -72,7 +72,7 @@ from farna.core.pipeline_engine.node_sandbox_commands import (
     _build_no_output_message,
     _build_sandbox_envs,
     _emit_script_span_event,
-    _exec_inject_agent_bundle_grant,
+    _exec_issue_agent_bundle_bootstrap,
     _exec_issue_run_credential_for_sandbox,
     _exec_store_script_lease,
     _SandboxExecContext,
@@ -1388,6 +1388,7 @@ class _SandboxDispatchState:
     bridge_server: Any = None
     gh_guard_install_status: str | None = None
     script_lease_claimed: bool = False
+    agent_bundle_bootstrap: Any = None
     stall_reason: str | None = None
     drain_fn: Any = None
     drift_results: list[Any] = field(default_factory=list)
@@ -1941,11 +1942,15 @@ async def _sandbox_prepare_exec_environment(
         if _issued_credential is not None:
             sandbox_envs["FARNA_CONTROL_API_KEY"] = _issued_credential.secret
             sandbox_envs[RUN_CREDENTIAL_PROVENANCE_ENV] = _issued_credential.provenance
-        await _exec_inject_agent_bundle_grant(
+        bootstrap = await _exec_issue_agent_bundle_bootstrap(
             _exec_ctx,
-            sandbox_envs,
             agent_version_id=agent_version_id,
         )
+        _state.agent_bundle_bootstrap = bootstrap
+        if bootstrap is not None:
+            from farna.core.agent_bundle_grants import AGENT_BUNDLE_PATH_ENV
+
+            sandbox_envs[AGENT_BUNDLE_PATH_ENV] = bootstrap.bundle_path
         assert_no_provider_credentials_in_container(environment=sandbox_envs)
     finally:
         _state.script_lease_claimed = _script_lease_claimed
@@ -2302,6 +2307,16 @@ async def _sandbox_exec_command(
     _cmd_start_bound = min(sandbox_timeout, 120)
     _exec_process: Any = None
     _dispatch_provider = _provider_seams._require_dispatch_provider(_state.dispatch_provider)
+    _bundle_bootstrap = getattr(_state, "agent_bundle_bootstrap", None)
+    if _bundle_bootstrap is not None:
+        from farna.core.agent_bundle_grants import run_agent_bundle_bootstrap_fetch
+
+        await run_agent_bundle_bootstrap_fetch(
+            _dispatch_provider,
+            _state.sandbox_id or "",
+            _bundle_bootstrap,
+            timeout_seconds=min(120.0, float(sandbox_timeout)),
+        )
     # FAR-1470: E2B/Docker/Kubernetes use bash, not sh — ``sh`` on the sandbox
     # image is dash, which has no ``pipefail`` and aborted any
     # ``set -euo pipefail`` agent command. bash -c (NOT -lc) matches today's env

@@ -611,11 +611,12 @@ class TestIssuerRouteAndWiringBranches:
             await agent_bundles.get_agent_version_bundle(_VER, credentials=None, factory=lambda: None)
         assert denied_403.value.status_code == 403
 
-    async def test_node_sandbox_injection_helper_delegates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_node_sandbox_bootstrap_helper_delegates(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from farna.core.pipeline_engine import node_sandbox_commands as commands
 
-        injected = AsyncMock()
-        monkeypatch.setattr("farna.core.agent_bundle_grants.inject_agent_bundle_grant_env", injected)
+        sentinel = object()
+        prepare = AsyncMock(return_value=sentinel)
+        monkeypatch.setattr("farna.core.agent_bundle_grants.prepare_agent_bundle_bootstrap", prepare)
         ctx = commands._SandboxExecContext(
             session_factory=lambda: None,
             org_id=str(_ORG),
@@ -626,10 +627,10 @@ class TestIssuerRouteAndWiringBranches:
             provider="e2b",
             attempt_key="run:r:node:n:1",
         )
-        env: dict[str, str] = {}
-        await commands._exec_inject_agent_bundle_grant(ctx, env, agent_version_id=str(_VER))
-        injected.assert_awaited_once()
-        assert injected.await_args.kwargs["agent_version_id"] == str(_VER)
+        result = await commands._exec_issue_agent_bundle_bootstrap(ctx, agent_version_id=str(_VER))
+        assert result is sentinel
+        prepare.assert_awaited_once()
+        assert prepare.await_args.kwargs["agent_version_id"] == str(_VER)
 
     async def test_dispatch_marker_clear_logs_revoke_failure(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from farna.core.pipeline_engine import node_sandbox_commands as commands
@@ -648,6 +649,10 @@ class TestIssuerRouteAndWiringBranches:
         )
         await commands._exec_clear_dispatch_marker(ctx)
         monkeypatch.setattr("farna.core.agent_bundle_grants.revoke_agent_bundle_grants_for_attempt_with_factory", AsyncMock(side_effect=asyncio.CancelledError))
+        with pytest.raises(asyncio.CancelledError):
+            await commands._exec_clear_dispatch_marker(ctx)
+        monkeypatch.setattr(commands, "_sandbox_clear_dispatch_marker", AsyncMock(side_effect=asyncio.CancelledError))
+        monkeypatch.setattr("farna.core.agent_bundle_grants.revoke_agent_bundle_grants_for_attempt_with_factory", AsyncMock(return_value=1))
         with pytest.raises(asyncio.CancelledError):
             await commands._exec_clear_dispatch_marker(ctx)
 

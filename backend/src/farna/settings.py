@@ -340,6 +340,7 @@ class Settings(BaseSettings):
     # Empty falls back to ``public_url`` (with a loopback rewrite to
     # host.docker.internal for local Docker workspaces).
     egress_broker_url: str = Field("", validation_alias="FARNA_CONTROL_EGRESS_BROKER_URL")
+    agent_bundle_control_url: str = Field("", validation_alias="FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL")
     # Browser-facing frontend base URL for post-login redirects (SSO) and
     # MCP OAuth authorize links.  In the standard self-host topology nginx
     # serves the SPA and the API on one origin, so ``public_url`` is

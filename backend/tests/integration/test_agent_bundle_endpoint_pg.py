@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.auth.api_key import create_api_key
 from farna.auth.jwt import create_access_token
@@ -41,7 +41,7 @@ def _factory(engine: AsyncEngine) -> async_sessionmaker:
 
 @pytest_asyncio.fixture
 async def bundle_client(db_url: str, app_engine: AsyncEngine) -> AsyncGenerator[AsyncClient, None]:
-    from farna.api.dependencies import _get_engine, get_plan_context, get_shared_session_factory
+    from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_shared_session_factory
     from farna.api.main import app
     from farna.settings import Settings, get_settings
 
@@ -55,9 +55,15 @@ async def bundle_client(db_url: str, app_engine: AsyncEngine) -> AsyncGenerator[
         admin_password="",
     )
     factory = _factory(app_engine)
+
+    async def _override_db_session() -> AsyncGenerator[AsyncSession, None]:
+        async with factory() as session:
+            yield session
+
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[_get_engine] = lambda: app_engine
     app.dependency_overrides[get_shared_session_factory] = lambda: factory
+    app.dependency_overrides[get_db_session] = _override_db_session
     app.dependency_overrides[get_plan_context] = lambda: None
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test", timeout=30.0) as client:
@@ -253,6 +259,32 @@ async def test_bundle_endpoint_refuses_pin_mismatch_draft_and_bad_digest(
     assert digest_refused.status_code == 403
     assert "bundle_digest_mismatch" in digest_refused.text
     assert bad_text
+
+
+async def test_cancel_endpoint_revokes_bundle_grant_immediately(
+    bundle_client: AsyncClient,
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+) -> None:
+    org_id = await seed_org(db_engine)
+    account_id = await seed_account(db_engine, org_id)
+    agent_id = await seed_agent(db_engine, org_id, account_id)
+    version_id, _, bundle_digest = await seed_bundle_version(db_engine, org_id, agent_id)
+    _, run_id = await _seed_running(db_engine, org_id=org_id, account_id=account_id, version_id=version_id, bundle_digest=bundle_digest)
+    issued = await _mint(app_engine, org_id=org_id, run_id=run_id, version_id=version_id, attempt_id=attempt_key_for(run_id))
+    before = await bundle_client.get(f"/api/v1/agent-versions/{version_id}/bundle", headers={"Authorization": f"Bearer {issued.secret}"})
+    assert before.status_code == 200
+
+    cancelled = await bundle_client.post(f"/api/v1/runs/{run_id}/cancel", headers={"Authorization": f"Bearer {_jwt(org_id, account_id)}"})
+    assert cancelled.status_code == 202, cancelled.text
+
+    after = await bundle_client.get(f"/api/v1/agent-versions/{version_id}/bundle", headers={"Authorization": f"Bearer {issued.secret}"})
+    assert after.status_code == 401
+    assert "grant_revoked" in after.text
+    async with db_engine.connect() as conn:
+        row = (await conn.execute(text("SELECT revoked_at, revoked_reason FROM agent_bundle_grants WHERE id = :gid"), {"gid": str(issued.grant_id)})).one()
+    assert row[0] is not None
+    assert row[1] == "run_teardown"
 
 
 async def test_bundle_endpoint_refuses_revoked_inactive_attempt_and_other_tenant(

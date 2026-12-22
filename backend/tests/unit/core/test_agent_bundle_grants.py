@@ -1,26 +1,42 @@
-"""FAR-3521 - unit coverage for bundle grant tokens, TTL, URL and env injection."""
+"""FAR-3521 - unit coverage for bundle grants, isolated bootstrap fetch and URL resolution."""
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import threading
 import uuid
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from farna.core.agent_bundle_grants import (
+    AGENT_BUNDLE_DIGEST_ENV,
+    AGENT_BUNDLE_PATH_ENV,
     AGENT_BUNDLE_TOKEN_ENV,
+    AGENT_BUNDLE_VERSION_ENV,
+    BOOTSTRAP_FETCH_SCRIPT,
     CONTROL_URL_ENV,
+    AgentBundleBootstrap,
     AgentBundleGrantError,
     IssuedAgentBundleGrant,
+    _kill_bootstrap_process,
+    _revoke_live_grants_in_session,
     active_dispatch_attempt_key,
     bundle_token_prefix,
     compute_agent_bundle_grant_ttl_seconds,
     generate_bundle_token,
     hash_bundle_token,
-    inject_agent_bundle_grant_env,
+    prepare_agent_bundle_bootstrap,
     resolve_agent_bundle_control_url,
+    run_agent_bundle_bootstrap_fetch,
 )
 from farna.core.credential_issuer import ModuloCredentialIssuer
 from farna.db.runner_binding_constraints import is_reserved_env_var
@@ -46,13 +62,37 @@ def _grant() -> IssuedAgentBundleGrant:
     )
 
 
-def _patch_public_url(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+def _bootstrap() -> AgentBundleBootstrap:
+    grant = _grant()
+    fetch_env = {
+        CONTROL_URL_ENV: "https://control.example.test",
+        AGENT_BUNDLE_TOKEN_ENV: grant.secret,
+        AGENT_BUNDLE_VERSION_ENV: str(grant.agent_version_id),
+        AGENT_BUNDLE_DIGEST_ENV: grant.bundle_digest,
+        AGENT_BUNDLE_PATH_ENV: "/home/user/.farna/agent-bundle.json",
+        "PATH": "/usr/bin",
+    }
+    return AgentBundleBootstrap(grant=grant, fetch_env=fetch_env)
+
+
+def _patch_urls(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    public: str = "http://localhost:8000",
+    bundle_url: str = "",
+    egress_url: str = "",
+) -> None:
     import farna.settings as settings_module
 
-    monkeypatch.setattr(settings_module, "get_settings", lambda: SimpleNamespace(public_url=url))
+    settings = SimpleNamespace(public_url=public, agent_bundle_control_url=bundle_url, egress_broker_url=egress_url)
+    monkeypatch.setattr(settings_module, "get_settings", lambda: settings)
     import farna.core.runtime_config.key_bridge as key_bridge
 
-    monkeypatch.setattr(key_bridge, "get_public_url", lambda _settings: url)
+    monkeypatch.setattr(key_bridge, "get_public_url", lambda _settings: public)
+
+
+def _patch_public_url(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    _patch_urls(monkeypatch, public=url)
 
 
 class TestBundleTokens:
@@ -69,9 +109,12 @@ class TestBundleTokens:
         for value in ("mk_abc", "abg_short", "abg_" + "a" * 31, "abg_" + "a" * 33, "abg_" + "a" * 31 + "!"):
             assert bundle_token_prefix(value) is None
 
-    def test_issued_grant_repr_hides_secret(self) -> None:
+    def test_issued_grant_and_bootstrap_repr_hide_secrets(self) -> None:
         issued = _grant()
         assert "abg_secret_token" not in repr(issued)
+        bootstrap = _bootstrap()
+        assert "abg_secret_token" not in repr(bootstrap)
+        assert "abg_secret_token" not in repr(bootstrap.grant)
 
 
 class TestActiveAttempt:
@@ -106,6 +149,27 @@ class TestControlUrl:
         for provider in ("e2b", "kubernetes", None):
             with pytest.raises(AgentBundleGrantError, match="agent_bundle_control_url_unreachable"):
                 resolve_agent_bundle_control_url(provider)
+
+    def test_e2b_uses_explicit_runner_reachable_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_urls(monkeypatch, public="http://localhost:8000", bundle_url="https://bundle.control.internal")
+        assert resolve_agent_bundle_control_url("e2b") == "https://bundle.control.internal"
+
+    def test_kubernetes_uses_explicit_private_service_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_urls(monkeypatch, public="http://localhost:8000", bundle_url="http://farna-control.default.svc.cluster.local:8000")
+        assert resolve_agent_bundle_control_url("kubernetes") == "http://farna-control.default.svc.cluster.local:8000"
+
+    def test_kubernetes_refuses_loopback_explicit_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_urls(monkeypatch, bundle_url="http://127.0.0.1:8000")
+        with pytest.raises(AgentBundleGrantError, match="agent_bundle_control_url_unreachable"):
+            resolve_agent_bundle_control_url("kubernetes")
+
+    def test_egress_broker_url_is_a_container_reachable_fallback(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_urls(monkeypatch, public="http://localhost:8000", egress_url="https://egress.control.internal/")
+        assert resolve_agent_bundle_control_url("e2b") == "https://egress.control.internal"
+
+    def test_docker_explicit_host_route_is_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_urls(monkeypatch, bundle_url="http://192.168.1.20:8000")
+        assert resolve_agent_bundle_control_url("runner_docker") == "http://192.168.1.20:8000"
 
     def test_url_with_credentials_or_bad_scheme_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for url, code in (
@@ -148,7 +212,7 @@ class TestGrantTtl:
             compute_agent_bundle_grant_ttl_seconds(node_timeout_seconds=60, run_started_at=None, run_created_at=None, max_duration_seconds=3600, now=naive_now)
 
 
-class TestIssuerAndInjection:
+class TestIssuerAndBootstrap:
     async def test_issuer_refuses_without_session_factory(self) -> None:
         with pytest.raises(AgentBundleGrantError, match="agent_bundle_grant_context_missing"):
             await ModuloCredentialIssuer().issue_agent_bundle_grant(
@@ -177,10 +241,8 @@ class TestIssuerAndInjection:
                 sandbox_timeout=300,
             )
 
-    async def test_injection_skips_unpinned_legacy_nodes(self) -> None:
-        env: dict[str, str] = {}
-        result = await inject_agent_bundle_grant_env(
-            env,
+    async def test_bootstrap_skips_unpinned_legacy_nodes(self) -> None:
+        result = await prepare_agent_bundle_bootstrap(
             session_factory=lambda: None,
             org_id=str(_ORG_ID),
             run_id=str(_RUN_ID),
@@ -191,16 +253,13 @@ class TestIssuerAndInjection:
             provider_type="e2b",
         )
         assert result is None
-        assert not env
 
-    async def test_injection_sets_reserved_env_vars_for_a_pinned_node(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_prepare_bootstrap_returns_fetch_channel_not_harness_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_public_url(monkeypatch, "https://control.example.test")
         issued = _grant()
         issuer = SimpleNamespace(issue_agent_bundle_grant=AsyncMock(return_value=issued))
         monkeypatch.setattr("farna.core.credential_issuer.default_credential_issuer", lambda: issuer)
-        env = {AGENT_BUNDLE_TOKEN_ENV: "node-supplied", CONTROL_URL_ENV: "node-supplied"}
-        result = await inject_agent_bundle_grant_env(
-            env,
+        result = await prepare_agent_bundle_bootstrap(
             session_factory=lambda: None,
             org_id=str(_ORG_ID),
             run_id=str(_RUN_ID),
@@ -210,16 +269,20 @@ class TestIssuerAndInjection:
             sandbox_timeout=300,
             provider_type="e2b",
         )
-        assert result is issued
-        assert env[AGENT_BUNDLE_TOKEN_ENV] == "abg_secret_token"
-        assert env[CONTROL_URL_ENV] == "https://control.example.test"
+        assert result is not None
+        assert result.grant is issued
+        assert result.fetch_env[AGENT_BUNDLE_TOKEN_ENV] == "abg_secret_token"
+        assert result.fetch_env[CONTROL_URL_ENV] == "https://control.example.test"
+        assert result.fetch_env[AGENT_BUNDLE_VERSION_ENV] == str(_VERSION_ID)
+        assert result.fetch_env[AGENT_BUNDLE_DIGEST_ENV] == "a" * 64
+        assert result.fetch_env[AGENT_BUNDLE_PATH_ENV] == result.bundle_path
+        assert "abg_secret_token" not in repr(result)
         assert issuer.issue_agent_bundle_grant.await_args.kwargs["attempt_id"] == "run:r:node:n:1"
 
-    async def test_injection_refuses_pinned_node_without_session_factory(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_prepare_bootstrap_refuses_pinned_node_without_session_factory(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_public_url(monkeypatch, "https://control.example.test")
         with pytest.raises(AgentBundleGrantError, match="agent_bundle_grant_context_missing"):
-            await inject_agent_bundle_grant_env(
-                {},
+            await prepare_agent_bundle_bootstrap(
                 session_factory=None,
                 org_id=str(_ORG_ID),
                 run_id=str(_RUN_ID),
@@ -231,9 +294,220 @@ class TestIssuerAndInjection:
             )
 
     def test_bundle_env_names_are_reserved(self) -> None:
-        assert is_reserved_env_var(AGENT_BUNDLE_TOKEN_ENV)
-        assert is_reserved_env_var(CONTROL_URL_ENV)
+        for name in (AGENT_BUNDLE_TOKEN_ENV, CONTROL_URL_ENV, AGENT_BUNDLE_VERSION_ENV, AGENT_BUNDLE_DIGEST_ENV, AGENT_BUNDLE_PATH_ENV):
+            assert is_reserved_env_var(name)
 
+    async def test_run_bootstrap_fetch_uses_env_only_and_maps_for_local_provider(self) -> None:
+        bootstrap = _bootstrap()
+        recorded: dict[str, object] = {}
+
+        class _Process:
+            exit_code = 0
+            error = None
+
+            @property
+            def chunks(self):
+                async def _gen():
+                    yield SimpleNamespace(data="")
+                    yield SimpleNamespace(data="ok")
+
+                return _gen()
+
+        class _Provider:
+            def map_sandbox_env(self, provider_ref: str, environment: dict[str, str]) -> dict[str, str]:
+                recorded["mapped_for"] = provider_ref
+                return {**environment, AGENT_BUNDLE_PATH_ENV: "/mapped/agent-bundle.json"}
+
+            async def exec_command_stream(self, provider_ref: str, command: list[str], *, environment: dict[str, str] | None = None):
+                recorded["command"] = list(command)
+                recorded["environment"] = dict(environment or {})
+                return _Process()
+
+        await run_agent_bundle_bootstrap_fetch(_Provider(), "sbx-1", bootstrap)
+        command = recorded["command"]
+        environment = recorded["environment"]
+        joined = " ".join(command)
+        assert "abg_secret_token" not in joined
+        assert environment[AGENT_BUNDLE_TOKEN_ENV] == "abg_secret_token"
+        assert recorded["mapped_for"] == "sbx-1"
+        assert environment[AGENT_BUNDLE_PATH_ENV] == "/mapped/agent-bundle.json"
+        assert command[:2] == ["python3", "-c"]
+
+    async def test_run_bootstrap_fetch_failure_branches(self) -> None:
+        bootstrap = _bootstrap()
+
+        class _ErrorProcess:
+            exit_code = 0
+            error = "stream exploded"
+
+            @property
+            def chunks(self):
+                async def _gen():
+                    return
+                    yield None
+
+                return _gen()
+
+        class _Provider:
+            def __init__(self, process=None, *, raise_error=None):
+                self._process = process
+                self._raise_error = raise_error
+
+            async def exec_command_stream(self, provider_ref: str, command: list[str], *, environment: dict[str, str] | None = None):
+                if self._raise_error is not None:
+                    raise self._raise_error
+                return self._process
+
+        with pytest.raises(AgentBundleGrantError, match="agent_bundle_bootstrap_failed"):
+            await run_agent_bundle_bootstrap_fetch(_Provider(_ErrorProcess()), "sbx", bootstrap)
+        with pytest.raises(AgentBundleGrantError, match="agent_bundle_bootstrap_failed"):
+            await run_agent_bundle_bootstrap_fetch(_Provider(raise_error=RuntimeError("spawn failed")), "sbx", bootstrap)
+        with pytest.raises(asyncio.CancelledError):
+            await run_agent_bundle_bootstrap_fetch(_Provider(raise_error=asyncio.CancelledError()), "sbx", bootstrap)
+
+        class _ExitProcess:
+            exit_code = 3
+            error = None
+
+            @property
+            def chunks(self):
+                async def _gen():
+                    yield SimpleNamespace(data="agent_bundle_bootstrap: fetch_failed abg_secret_token")
+
+                return _gen()
+
+        with pytest.raises(AgentBundleGrantError) as exit_exc:
+            await run_agent_bundle_bootstrap_fetch(_Provider(_ExitProcess()), "sbx", bootstrap)
+        assert "exit 3" in str(exit_exc.value)
+        assert "abg_secret_token" not in str(exit_exc.value)
+        no_token_bootstrap = AgentBundleBootstrap(
+            grant=bootstrap.grant,
+            fetch_env={**bootstrap.fetch_env, AGENT_BUNDLE_TOKEN_ENV: ""},
+        )
+        with pytest.raises(AgentBundleGrantError, match="exit 3"):
+            await run_agent_bundle_bootstrap_fetch(_Provider(_ExitProcess()), "sbx", no_token_bootstrap)
+
+        class _TimeoutProcess:
+            exit_code = None
+            error = None
+            killed = False
+
+            @property
+            def chunks(self):
+                async def _gen():
+                    await asyncio.sleep(5)
+                    yield SimpleNamespace(data="late")
+
+                return _gen()
+
+            async def kill(self) -> None:
+                self.killed = True
+
+        timeout_process = _TimeoutProcess()
+        with pytest.raises(AgentBundleGrantError, match="agent_bundle_bootstrap_timeout"):
+            await run_agent_bundle_bootstrap_fetch(_Provider(timeout_process), "sbx", bootstrap, timeout_seconds=0.01)
+        assert timeout_process.killed
+
+        class _CancelProcess:
+            exit_code = None
+            error = None
+            killed = False
+
+            @property
+            def chunks(self):
+                async def _gen():
+                    raise asyncio.CancelledError
+                    yield None
+
+                return _gen()
+
+            async def kill(self) -> None:
+                self.killed = True
+
+        cancel_process = _CancelProcess()
+        with pytest.raises(asyncio.CancelledError):
+            await run_agent_bundle_bootstrap_fetch(_Provider(cancel_process), "sbx", bootstrap)
+        assert cancel_process.killed
+
+
+class _BundleHandler(BaseHTTPRequestHandler):
+    body = b"{}"
+    status = 200
+
+    def do_GET(self) -> None:
+        if "Bearer good-token" not in self.headers.get("Authorization", ""):
+            self.send_response(401)
+            self.end_headers()
+            return
+        self.send_response(self.status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *_args: object) -> None:
+        return
+
+
+def _serve_bundle(body: bytes, *, status: int = 200) -> tuple[ThreadingHTTPServer, int]:
+    handler = type("_Handler", (_BundleHandler,), {"body": body, "status": status})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, server.server_port
+
+
+def test_bootstrap_fetch_script_writes_verified_bundle_without_token_leak(tmp_path) -> None:
+    body = json.dumps({"schemaVersion": 1, "agentVersionId": "v1"}).encode("utf-8")
+    digest = hashlib.sha256(body).hexdigest()
+    server, port = _serve_bundle(body)
+    target = tmp_path / "nested" / "agent-bundle.json"
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        CONTROL_URL_ENV: f"http://127.0.0.1:{port}",
+        AGENT_BUNDLE_TOKEN_ENV: "good-token",
+        AGENT_BUNDLE_VERSION_ENV: "v1",
+        AGENT_BUNDLE_DIGEST_ENV: digest,
+        AGENT_BUNDLE_PATH_ENV: str(target),
+    }
+    try:
+        completed = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env=env, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script and local fixture server
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert completed.returncode == 0
+    assert target.read_bytes() == body
+    assert "good-token" not in target.read_text(encoding="utf-8")
+    assert "good-token" not in completed.stdout
+    assert "good-token" not in completed.stderr
+
+    server, port = _serve_bundle(body)
+    env = {**env, CONTROL_URL_ENV: f"http://127.0.0.1:{port}", AGENT_BUNDLE_DIGEST_ENV: "0" * 64, AGENT_BUNDLE_PATH_ENV: str(tmp_path / "wrong.json")}
+    try:
+        mismatch = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env=env, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script and local fixture server
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert mismatch.returncode == 2
+    assert "digest_mismatch" in mismatch.stderr
+    assert "good-token" not in mismatch.stderr
+    assert not (tmp_path / "wrong.json").exists()
+
+    missing = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env={"PATH": os.environ.get("PATH", "")}, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script
+    assert missing.returncode == 2
+    assert "missing_config" in missing.stderr
+
+    server, port = _serve_bundle(body, status=500)
+    env = {**env, CONTROL_URL_ENV: f"http://127.0.0.1:{port}", AGENT_BUNDLE_DIGEST_ENV: digest, AGENT_BUNDLE_PATH_ENV: str(tmp_path / "badstatus.json")}
+    try:
+        bad_status = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env=env, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script and local fixture server
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert bad_status.returncode == 2
+    assert not (tmp_path / "badstatus.json").exists()
+
+
+class TestDispatchMarkerTeardown:
     async def test_dispatch_marker_clear_revokes_attempt_grant(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from farna.core.pipeline_engine import node_sandbox_commands as commands
 
@@ -256,3 +530,73 @@ class TestIssuerAndInjection:
         revoke.assert_awaited_once()
         assert revoke.await_args.kwargs["attempt_id"] == "run:r:node:n:1"
         assert revoke.await_args.kwargs["reason"] == "node_completed"
+
+    async def test_marker_clear_failure_still_revokes_grant_and_reraises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.pipeline_engine import node_sandbox_commands as commands
+
+        clear = AsyncMock(side_effect=RuntimeError("marker clear failed"))
+        revoke = AsyncMock(return_value=1)
+        monkeypatch.setattr(commands, "_sandbox_clear_dispatch_marker", clear)
+        monkeypatch.setattr("farna.core.agent_bundle_grants.revoke_agent_bundle_grants_for_attempt_with_factory", revoke)
+        ctx = commands._SandboxExecContext(
+            session_factory=lambda: None,
+            org_id=str(_ORG_ID),
+            run_id=str(_RUN_ID),
+            node_id=str(_NODE_ID),
+            claim_lease="claim-token",
+            sandbox_timeout=300,
+            provider="e2b",
+            attempt_key="run:r:node:n:1",
+        )
+        with pytest.raises(RuntimeError, match="marker clear failed"):
+            await commands._exec_clear_dispatch_marker(ctx)
+        revoke.assert_awaited_once()
+
+    async def test_marker_clear_failure_wins_over_cancelled_revoke(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.pipeline_engine import node_sandbox_commands as commands
+
+        monkeypatch.setattr(commands, "_sandbox_clear_dispatch_marker", AsyncMock(side_effect=RuntimeError("marker clear failed")))
+        revoke = AsyncMock(side_effect=asyncio.CancelledError)
+        monkeypatch.setattr("farna.core.agent_bundle_grants.revoke_agent_bundle_grants_for_attempt_with_factory", revoke)
+        ctx = commands._SandboxExecContext(
+            session_factory=lambda: None,
+            org_id=str(_ORG_ID),
+            run_id=str(_RUN_ID),
+            node_id=str(_NODE_ID),
+            claim_lease="claim-token",
+            sandbox_timeout=300,
+            provider="e2b",
+            attempt_key="run:r:node:n:1",
+        )
+        with pytest.raises(RuntimeError, match="marker clear failed"):
+            await commands._exec_clear_dispatch_marker(ctx)
+        revoke.assert_awaited_once()
+
+    async def test_revoke_live_grants_rejects_unknown_reason(self) -> None:
+        from farna.core.agent_bundle_grants import AgentBundleGrantError as _Err
+
+        class _Session:
+            async def execute(self, _stmt):
+                raise _Err("agent_bundle_unexpected")
+
+        with pytest.raises(ValueError, match="unknown agent bundle grant revocation reason"):
+            await _revoke_live_grants_in_session(_Session(), org_id=_ORG_ID, run_id=_RUN_ID, node_id=_NODE_ID, reason="bad")
+
+    async def test_kill_bootstrap_process_handles_missing_kill_and_errors(self) -> None:
+        class _NoKill:
+            pass
+
+        await _kill_bootstrap_process(_NoKill())
+
+        class _RaisingKill:
+            async def kill(self) -> None:
+                raise RuntimeError("kill failed")
+
+        await _kill_bootstrap_process(_RaisingKill())
+
+        class _CancellingKill:
+            async def kill(self) -> None:
+                raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await _kill_bootstrap_process(_CancellingKill())

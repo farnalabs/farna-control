@@ -1515,10 +1515,9 @@ async def _resolve_sandbox_envs_with_script_setup(
     if issued is not None:
         sandbox_envs["FARNA_CONTROL_API_KEY"] = issued.secret
         sandbox_envs[RUN_CREDENTIAL_PROVENANCE_ENV] = issued.provenance
-    from farna.core.agent_bundle_grants import inject_agent_bundle_grant_env
+    from farna.core.agent_bundle_grants import AGENT_BUNDLE_PATH_ENV, prepare_agent_bundle_bootstrap
 
-    await inject_agent_bundle_grant_env(
-        sandbox_envs,
+    bootstrap = await prepare_agent_bundle_bootstrap(
         session_factory=session_factory,
         org_id=org_id,
         run_id=run_id,
@@ -1528,6 +1527,9 @@ async def _resolve_sandbox_envs_with_script_setup(
         sandbox_timeout=sandbox_timeout,
         provider_type=provider,
     )
+    state["_agent_bundle_bootstrap"] = bootstrap
+    if bootstrap is not None:
+        sandbox_envs[AGENT_BUNDLE_PATH_ENV] = bootstrap.bundle_path
     assert_no_provider_credentials_in_container(environment=sandbox_envs)
 
     return sandbox_envs, script_lease_claimed
@@ -2238,6 +2240,16 @@ async def run_bundled_runner_node(
             sandbox_mode=sandbox_mode,
         )
         stream_broker = _run_broker_for(run_id)
+        bootstrap = state.get("_agent_bundle_bootstrap")
+        if bootstrap is not None:
+            from farna.core.agent_bundle_grants import run_agent_bundle_bootstrap_fetch
+
+            await run_agent_bundle_bootstrap_fetch(
+                provider,
+                provider_ref,
+                bootstrap,
+                timeout_seconds=min(120.0, float(sandbox_timeout)),
+            )
 
         start_time = time.monotonic()
         exec_process = await provider.exec_command_stream(

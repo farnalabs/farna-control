@@ -48,12 +48,67 @@ BUNDLE_TOKEN_SECRET_LEN = 32
 _BUNDLE_TOKEN_RE = re.compile(r"^abg_[A-Za-z0-9_-]{32}$")
 CONTROL_URL_ENV = "FARNA_CONTROL_URL"
 AGENT_BUNDLE_TOKEN_ENV = "FARNA_CONTROL_AGENT_BUNDLE_TOKEN"
+AGENT_BUNDLE_VERSION_ENV = "FARNA_CONTROL_AGENT_BUNDLE_VERSION_ID"
+AGENT_BUNDLE_DIGEST_ENV = "FARNA_CONTROL_AGENT_BUNDLE_DIGEST"
+AGENT_BUNDLE_PATH_ENV = "FARNA_CONTROL_AGENT_BUNDLE_PATH"
+AGENT_BUNDLE_STAGED_PATH = "/home/user/.farna/agent-bundle.json"
+AGENT_BUNDLE_MAX_BYTES = 2 * 1024 * 1024
 AGENT_BUNDLE_GRANT_NODE_MARGIN_SECONDS = 60
 AGENT_BUNDLE_GRANT_MAX_TTL_SECONDS = 86400
 _ACTIVE_DISPATCH_STATES = frozenset({"dispatching", "script_executing"})
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _DOCKER_PROVIDERS = frozenset({"runner_docker", "docker", "local_docker"})
 _CONTAINER_PROVIDERS = frozenset({"e2b", "kubernetes", ""})
+
+BOOTSTRAP_FETCH_SCRIPT = """
+import hashlib
+import os
+import sys
+import urllib.request
+from pathlib import Path
+
+MAX_BYTES = 2 * 1024 * 1024
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _fail(code):
+    sys.stderr.write("agent_bundle_bootstrap: " + code + "\\n")
+    sys.exit(2)
+
+
+base = os.environ.get("FARNA_CONTROL_URL", "").rstrip("/")
+token = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_TOKEN", "")
+version_id = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_VERSION_ID", "")
+expected_digest = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_DIGEST", "")
+bundle_path = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_PATH", "/home/user/.farna/agent-bundle.json")
+if not base or not token or not version_id or len(expected_digest) != 64:
+    _fail("missing_config")
+request = urllib.request.Request(
+    base + "/api/v1/agent-versions/" + version_id + "/bundle",
+    headers={"Authorization": "Bearer " + token},
+    method="GET",
+)
+try:
+    with urllib.request.build_opener(_NoRedirect()).open(request, timeout=30) as response:
+        if response.status != 200:
+            _fail("http_status")
+        data = response.read(MAX_BYTES + 1)
+except Exception:
+    _fail("fetch_failed")
+if len(data) > MAX_BYTES:
+    _fail("too_large")
+if hashlib.sha256(data).hexdigest() != expected_digest:
+    _fail("digest_mismatch")
+target = Path(bundle_path)
+target.parent.mkdir(parents=True, exist_ok=True)
+tmp = target.with_suffix(target.suffix + ".tmp")
+tmp.write_bytes(data)
+os.replace(tmp, target)
+"""
 
 
 class AgentBundleGrantError(RuntimeError):
@@ -88,6 +143,19 @@ class IssuedAgentBundleGrant:
     audience: str
     expires_at: datetime
     secret: str = field(repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class AgentBundleBootstrap:
+    """Fetch-only channel env plus the non-secret staged bundle path.
+
+    The token-bearing env is handed ONLY to the isolated bootstrap fetch
+    subprocess; it is never added to the harness environment.
+    """
+
+    grant: IssuedAgentBundleGrant
+    fetch_env: dict[str, str] = field(repr=False)
+    bundle_path: str = AGENT_BUNDLE_STAGED_PATH
 
 
 @dataclass(frozen=True)
@@ -156,9 +224,12 @@ def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:
     from farna.core.runtime_config.key_bridge import get_public_url
     from farna.settings import get_settings
 
-    raw = str(get_public_url(get_settings()) or "").strip()
+    settings = get_settings()
+    explicit = str(getattr(settings, "agent_bundle_control_url", "") or "").strip()
+    egress = str(getattr(settings, "egress_broker_url", "") or "").strip()
+    raw = explicit or egress or str(get_public_url(settings) or "").strip()
     if not raw:
-        raise AgentBundleGrantError("agent_bundle_control_url_missing", "FARNA_CONTROL_PUBLIC_URL is not configured")
+        raise AgentBundleGrantError("agent_bundle_control_url_missing", "FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL or FARNA_CONTROL_PUBLIC_URL is not configured")
     parsed = urlsplit(raw)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise AgentBundleGrantError("agent_bundle_control_url_invalid", "control URL must be http or https with a host")
@@ -171,7 +242,10 @@ def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:
             netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
             raw = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
         elif provider != "local":
-            raise AgentBundleGrantError("agent_bundle_control_url_unreachable", f"loopback control URL is unreachable from provider {provider or 'e2b'}")
+            raise AgentBundleGrantError(
+                "agent_bundle_control_url_unreachable",
+                f"loopback control URL is unreachable from provider {provider or 'e2b'}; set FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL to a container-reachable URL",
+            )
     return raw.rstrip("/")
 
 
@@ -664,8 +738,7 @@ async def revoke_agent_bundle_grant_sweep(
     return {"scanned": scanned, "revoked": revoked, "errors": errors}
 
 
-async def inject_agent_bundle_grant_env(
-    sandbox_envs: dict[str, str],
+async def prepare_agent_bundle_bootstrap(
     *,
     session_factory: Callable[..., Any] | None,
     org_id: str,
@@ -675,12 +748,11 @@ async def inject_agent_bundle_grant_env(
     agent_version_id: str | None,
     sandbox_timeout: int,
     provider_type: str | None,
-) -> IssuedAgentBundleGrant | None:
-    """Mint the dedicated grant and inject reserved env vars for a pinned node.
+) -> AgentBundleBootstrap | None:
+    """Mint the grant and return the isolated fetch channel for a pinned node.
 
-    Returns ``None`` for legacy (unpinned) nodes so existing dispatch behaviour
-    is unchanged.  A pinned node mints fail-closed: any failure raises and the
-    node never starts.
+    Returns ``None`` for legacy (unpinned) nodes. A pinned node mints
+    fail-closed and never puts the fetch token or URL into the harness env.
     """
     if not agent_version_id:
         return None
@@ -700,6 +772,78 @@ async def inject_agent_bundle_grant_env(
         sandbox_timeout=sandbox_timeout,
     )
     issued = cast("IssuedAgentBundleGrant", issue_result)
-    sandbox_envs[CONTROL_URL_ENV] = control_url
-    sandbox_envs[AGENT_BUNDLE_TOKEN_ENV] = issued.secret
-    return issued
+    fetch_env = {
+        CONTROL_URL_ENV: control_url,
+        AGENT_BUNDLE_TOKEN_ENV: issued.secret,
+        AGENT_BUNDLE_VERSION_ENV: str(issued.agent_version_id),
+        AGENT_BUNDLE_DIGEST_ENV: issued.bundle_digest,
+        AGENT_BUNDLE_PATH_ENV: AGENT_BUNDLE_STAGED_PATH,
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME": "/home/user",
+    }
+    return AgentBundleBootstrap(grant=issued, fetch_env=fetch_env, bundle_path=AGENT_BUNDLE_STAGED_PATH)
+
+
+async def _kill_bootstrap_process(process: Any) -> None:
+    kill = getattr(process, "kill", None)
+    if not callable(kill):
+        return
+    try:
+        await kill()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("agent_bundle_grant.bootstrap_kill_failed", exc_info=True)
+
+
+async def run_agent_bundle_bootstrap_fetch(
+    provider: Any,
+    provider_ref: str,
+    bootstrap: AgentBundleBootstrap,
+    *,
+    timeout_seconds: float = 120.0,
+) -> None:
+    """Run the isolated bundle fetch subprocess with the fetch-only env.
+
+    The harness command runs separately with the sanitised env that excludes
+    the token, URL and fetch-only variables.
+    """
+    fetch_env = dict(bootstrap.fetch_env)
+    mapper = getattr(provider, "map_sandbox_env", None)
+    if callable(mapper):
+        fetch_env = mapper(provider_ref, fetch_env)
+    try:
+        process = await provider.exec_command_stream(
+            provider_ref,
+            ["python3", "-c", BOOTSTRAP_FETCH_SCRIPT],
+            environment=fetch_env,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        raise AgentBundleGrantError("agent_bundle_bootstrap_failed", type(exc).__name__) from exc
+    chunks: list[str] = []
+
+    async def _drain() -> None:
+        async for chunk in process.chunks:
+            data = getattr(chunk, "data", "") or ""
+            if data:
+                chunks.append(str(data))
+
+    try:
+        await asyncio.wait_for(_drain(), timeout=timeout_seconds)
+    except TimeoutError:
+        await _kill_bootstrap_process(process)
+        raise AgentBundleGrantError("agent_bundle_bootstrap_timeout", "bootstrap fetch timed out") from None
+    except asyncio.CancelledError:
+        await _kill_bootstrap_process(process)
+        raise
+    if getattr(process, "error", None):
+        raise AgentBundleGrantError("agent_bundle_bootstrap_failed", str(process.error)[:200])
+    exit_code = getattr(process, "exit_code", None)
+    if exit_code != 0:
+        tail = "".join(chunks)[-200:]
+        token = bootstrap.fetch_env.get(AGENT_BUNDLE_TOKEN_ENV, "")
+        if token:
+            tail = tail.replace(token, "[redacted]")
+        raise AgentBundleGrantError("agent_bundle_bootstrap_failed", f"exit {exit_code}: {tail}")
