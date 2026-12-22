@@ -251,6 +251,14 @@ saqRunner:
     tag: "${STUB_TAG}"
     pullPolicy: IfNotPresent
   command: ["python", "/stub/serve.py", "9000"]
+  readinessProbe:
+    httpGet:
+      path: /healthz/worker
+      port: 9000
+    initialDelaySeconds: 1
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 3
 saqSystem:
   replicaCount: 1
   image:
@@ -258,6 +266,14 @@ saqSystem:
     tag: "${STUB_TAG}"
     pullPolicy: IfNotPresent
   command: ["python", "/stub/serve.py", "8081"]
+  readinessProbe:
+    httpGet:
+      path: /healthz/worker
+      port: 8081
+    initialDelaySeconds: 1
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 3
 migration:
   enabled: true
   hookDeletePolicy: "before-hook-creation"

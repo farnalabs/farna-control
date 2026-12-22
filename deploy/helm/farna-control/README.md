@@ -986,7 +986,7 @@ kubectl delete namespace farna-control  # If namespace.create=true
 - [x] **Kubernetes restore rehearsal (kind, 2026-12-22):** `scripts/helm-snapshot-rehearsal.sh`
   on a kind cluster with a real Postgres 16 fixture and the backend image:
   the migration Job log showed `Pre-upgrade snapshot verified:
-  /backups/pre-upgrade-dump-0.4.10-20261222-185128` before
+  /backups/pre-upgrade-dump-0.4.10-20261222-203325` before
   `=== Migration Job: alembic upgrade heads ===`; the snapshot manifest recorded
   the pre-migration schema `0388_detection_only_outputs`; the upgrade reached
   `0389_policy_decisions`; and a one-off `farna-control restore` pod returned
