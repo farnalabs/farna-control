@@ -9199,11 +9199,10 @@ async def dispatcher_reconcile() -> dict[str, Any]:
         holding an org-level concurrency slot that no human will ever release.
 
     On match: verify the Redis read once via the shared ``q.job()`` job-absent
-    gate (the pre-enqueue re-check reuses that read; a live job skips the
-    row), then a normal ``queue.enqueue()`` with a FRESH ``key_suffix`` so
-    SAQ's key-based dedupe never suppresses the recovery enqueue. NO
-    SAQ-internal structures (``saq:abort:*``, incomplete zset, queued/active
-    lists) are read or written — the atomic claim UPDATE
+    gate (a live job skips the row), then a normal ``queue.enqueue()`` with a
+    FRESH ``key_suffix`` so SAQ's key-based dedupe never suppresses the
+    recovery enqueue. NO SAQ-internal structures (``saq:abort:*``, incomplete
+    zset, queued/active lists) are read or written — the atomic claim UPDATE
     (``claim_run_async``) is the real at-most-once dedupe.
 
     Re-dispatch type (discriminator): awaiting_human/claimed/hitl_parked ->
@@ -10398,7 +10397,15 @@ def _row_is_capacity_defer_candidate(row: Any) -> bool:
 
 
 class _ReconcileCapacityCache:
-    """Per-org active-run count cache for the reconcile row loop."""
+    """Per-org active-run count cache for the reconcile row loop.
+
+    Counts are a snapshot refreshed for a pipeline after a row of that
+    pipeline terminalises in this pass. A count that would defer is confirmed
+    against an authoritative count that excludes the row itself, so neither a
+    row that became active after the select nor an external terminalisation
+    can self-count or falsely defer; a stale-low count is bounded by
+    ``dispatch_run``'s own capacity gate.
+    """
 
     def __init__(self, session: AsyncSession, rows: Sequence[Any]) -> None:
         self._session = session
@@ -11228,19 +11235,14 @@ async def _read_reconcile_job(
     job_key: str,
     description: str,
     summary: dict[str, Any],
-    *,
-    cached_read: tuple[Any, bool] | None = None,
 ) -> tuple[Any, bool]:
     """Read the run's SAQ job; ``(job, True)`` when the read succeeded.
 
-    ``description`` only tags the log/error text. ``cached_read`` reuses an
-    earlier successful read of the same key without another Redis round trip.
-    On a Redis failure the error is ingested and ``(None, False)`` returned —
-    fail-safe: NEVER act on an unreadable Redis. Extracted unchanged from
-    ``_reconcile_one_row`` (complexity bound).
+    ``description`` only tags the log/error text. On a Redis failure the error
+    is ingested and ``(None, False)`` returned — fail-safe: NEVER act on an
+    unreadable Redis. Extracted unchanged from ``_reconcile_one_row``
+    (complexity bound).
     """
-    if cached_read is not None:
-        return cached_read
     try:
         return await q.job(job_key), True
     except asyncio.CancelledError:
@@ -12238,8 +12240,8 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
 
     Handles the nodeless zombie (via ``_reconcile_nodeless_repair``), FAR-873
     early-detect, B3 enqueue-failed branch, F6a resume guard, the FAR-1728
-    guardrail-override resume self-heal, capacity check, the job-absent check,
-    and the re-dispatch decision for a single row.
+    guardrail-override resume self-heal, the job-absent check, the capacity
+    check, and the re-dispatch decision for a single row.
     ``summary`` and ``terminalized_run_ids`` are mutated in place.
 
     FAR-1740: *nodeless_window* is the row's PER-PIPELINE window (derived by the
@@ -12351,7 +12353,6 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
     if job is not None:
         summary["skipped"] += 1  # job still exists — nothing to repair
         return enqueue_failed_redispatched
-    first_job_read = (job, ok)
 
     # F6a auto-approve guard + durable resume payload (B1-reconcile) — see
     # ``_resolve_hitl_resume_or_skip``.
@@ -12381,23 +12382,7 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
     # NO SAQ-internal eviction (B2): a version-pinned DEL/ZREM/LREM of
     # saq:abort:*/incomplete/queued/active is TOCTOU-unsafe across machines
     # and can permanently strand a job. The atomic claim UPDATE is the real
-    # dedupe — a second worker claiming the same run loses. The pre-enqueue
-    # re-check reuses the first read instead of another Redis round trip.
-    job, ok = await _read_reconcile_job(
-        session,
-        q,
-        org_id,
-        row,
-        job_key,
-        "re-check",
-        summary,
-        cached_read=first_job_read,
-    )
-    if not ok:
-        return enqueue_failed_redispatched
-    if job is not None:
-        summary["skipped"] += 1
-        return enqueue_failed_redispatched
+    # dedupe — a second worker claiming the same run loses.
 
     resume_identity_result = await _reconcile_resume_identity_arm(
         session,
@@ -12522,6 +12507,11 @@ async def _capacity_defer_pending_run(
         return False
     if capacity_cache is not None:
         active = await capacity_cache.active_for(row.pipeline_id)
+        if active >= max_concurrent:
+            # The snapshot count can include this row if it became active after
+            # the row select and can lag an external terminalisation; confirm
+            # with an authoritative count that excludes this row.
+            active = await count_active_runs_for_pipeline(session, row.pipeline_id, include_pending=False, exclude_run_id=row.id)
     else:
         active = await count_active_runs_for_pipeline(session, row.pipeline_id, include_pending=False, exclude_run_id=row.id)
     if active < max_concurrent:
@@ -12535,7 +12525,11 @@ async def _capacity_defer_pending_run(
     # a webhook-burst orphan is recovered instead of
     # terminal-failed at the 300s window. Idempotent —
     # an already-marked run is not re-marked each tick.
-    await session.execute(text("UPDATE runs SET error_code = :code WHERE id = :rid AND error_code IS DISTINCT FROM :code").bindparams(code=ERROR_CODE_PIPELINE_CAPACITY, rid=row.id))
+    result = await session.execute(text("UPDATE runs SET error_code = :code WHERE id = :rid AND status = 'pending' AND error_code IS DISTINCT FROM :code").bindparams(code=ERROR_CODE_PIPELINE_CAPACITY, rid=row.id))
+    if int(getattr(result, "rowcount", 0) or 0) <= 0:
+        status_result = await session.execute(text("SELECT status FROM runs WHERE id = :rid").bindparams(rid=row.id))
+        if status_result.scalar_one_or_none() != "pending":
+            return False
     summary["capacity_deferred"] += 1
     return True
 

@@ -62,6 +62,7 @@ def _classify_statement(stmt: Any, params: dict[str, Any]) -> str:
       clear_dispatch_marker ``_clear_previous_attempt_marker``
       dispatch_failed      ``_fail_run_dispatch_failed`` (enqueue-failed TTL backstop)
       capacity_mark        ``_capacity_defer_pending_run``'s marking UPDATE
+      capacity_status      ``_capacity_defer_pending_run``'s guarded-marker status read
       claim_cap            ``_terminalize_claim_cap_exhausted``
       mid_graph_wedge      ``_terminalize_mid_graph_wedges``
       aged_nodeless        ``_terminalize_aged_nodeless_zombies``' router SELECT (FAR-1329)
@@ -110,6 +111,8 @@ def _classify_statement(stmt: Any, params: dict[str, Any]) -> str:
     bindparams = getattr(stmt, "_bindparams", {})
     if not keys and {"rid", "code"} <= set(bindparams) and bindparams["code"].value == ERROR_CODE_PIPELINE_CAPACITY:
         return "capacity_mark"
+    if not keys and set(bindparams) == {"rid"} and "SELECT status FROM runs" in raw:
+        return "capacity_status"
     raise AssertionError(f"Unrouted raw-SQL statement: {raw[:160]!r} params={params!r}")
 
 
@@ -175,14 +178,20 @@ class _MockSession:
             return self._results.pop(0)
         if kind in {"set_config", "orm_write"}:
             return MagicMock()
+        if kind == "capacity_status":
+            r.scalar_one_or_none.return_value = "pending"
+            return r
+        if kind == "capacity_mark":
+            r.all.return_value = []
+            r.rowcount = 1
+            return r
         # Statement rows. Keyed on the operation identity; a test wanting a
         # terminalizer to collect N rows configures terminalizer_rows under
-        # its key. The marker/capacity-mark/backstop kinds historically fell
-        # in the old "UPDATE runs SET" branch with dispatch_failed's
-        # (empty-by-default) rows — the mapping preserves that.
+        # its key. The marker/backstop kinds historically fell in the old
+        # "UPDATE runs SET" branch with dispatch_failed's (empty-by-default)
+        # rows — the mapping preserves that.
         rows_key = {
             "clear_dispatch_marker": "dispatch_failed",
-            "capacity_mark": "dispatch_failed",
             "dispatch_failed": "dispatch_failed",
             "claim_cap": "claim_cap_exhausted",
             "mid_graph_wedge": "no_progress",

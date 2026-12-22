@@ -96,6 +96,12 @@ class _ReconcileSession:
         if "outputs_absent" in rendered:
             result.all.return_value = list(self._rows)
             return result
+        if "SELECT status FROM runs" in rendered:
+            result.scalar_one_or_none.return_value = "pending"
+            return result
+        if rendered.lstrip().upper().startswith("UPDATE"):
+            result.rowcount = 1
+            return result
         if isinstance(stmt, Select) and stmt.column_descriptions:
             entity = stmt.column_descriptions[0]["entity"]
             if entity is Pipeline:
@@ -337,7 +343,7 @@ async def test_reconcile_capacity_cache_refreshes_after_same_pipeline_terminaliz
         patch.object(ch, "_re_enqueue_run", reenqueue),
         patch.object(ch, "_fail_node_deadline_run", new_callable=AsyncMock, return_value=True),
         patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new_callable=AsyncMock),
-        patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, side_effect=[1, 0]) as per_pipeline,
+        patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, side_effect=[1, 1, 0]) as per_pipeline,
         patch("farna.db.crud.run.count_active_runs_by_pipeline", new_callable=AsyncMock) as batched,
     ):
         await ch._reconcile_org(
@@ -357,7 +363,7 @@ async def test_reconcile_capacity_cache_refreshes_after_same_pipeline_terminaliz
     assert summary["repaired"] == 1
     assert terminalized == [(terminalizing.id, ORG)]
     assert reenqueue.await_count == 1
-    assert per_pipeline.await_count == 2
+    assert per_pipeline.await_count == 3
     batched.assert_not_awaited()
 
 
@@ -376,20 +382,130 @@ async def test_capacity_defer_snapshot_at_capacity_marks_run_without_pipeline_se
     pipeline_id = uuid.uuid4()
     row = _pending_row(pipeline_id, pipeline_max_concurrent_runs=2)
     session = MagicMock()
-    session.execute = AsyncMock(return_value=MagicMock())
+    update_result = MagicMock()
+    update_result.rowcount = 1
+    session.execute = AsyncMock(return_value=update_result)
     cache = MagicMock()
     cache.active_for = AsyncMock(return_value=2)
     summary: dict[str, Any] = {"capacity_deferred": 0}
 
-    with patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock) as per_row_count:
+    with patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, return_value=2) as per_row_count:
         deferred = await ch._capacity_defer_pending_run(session, row, summary, capacity_cache=cache)
 
     assert deferred is True
     assert summary["capacity_deferred"] == 1
     cache.active_for.assert_awaited_once_with(pipeline_id)
-    per_row_count.assert_not_awaited()
+    per_row_count.assert_awaited_once_with(session, pipeline_id, include_pending=False, exclude_run_id=row.id)
     statement = session.execute.await_args.args[0]
-    assert "UPDATE runs SET error_code" in str(statement)
+    rendered = str(statement)
+    assert "UPDATE runs SET error_code" in rendered
+    assert "status = 'pending'" in rendered
+    assert "error_code IS DISTINCT FROM" in rendered
+    assert statement.compile().params["rid"] == row.id
+
+
+async def test_capacity_defer_cached_row_that_became_running_is_not_self_counted() -> None:
+    pipeline_id = uuid.uuid4()
+    row = _pending_row(pipeline_id, pipeline_max_concurrent_runs=1)
+    session = MagicMock()
+    session.execute = AsyncMock()
+    cache = MagicMock()
+    cache.active_for = AsyncMock(return_value=1)
+    summary: dict[str, Any] = {"capacity_deferred": 0}
+
+    with patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, return_value=0) as per_row_count:
+        deferred = await ch._capacity_defer_pending_run(session, row, summary, capacity_cache=cache)
+
+    assert deferred is False
+    assert summary["capacity_deferred"] == 0
+    per_row_count.assert_awaited_once_with(session, pipeline_id, include_pending=False, exclude_run_id=row.id)
+    session.execute.assert_not_awaited()
+
+
+async def test_capacity_defer_guarded_update_reports_no_deferral_when_row_left_pending() -> None:
+    pipeline_id = uuid.uuid4()
+    row = _pending_row(pipeline_id, pipeline_max_concurrent_runs=1)
+    update_result = MagicMock()
+    update_result.rowcount = 0
+    status_result = MagicMock()
+    status_result.scalar_one_or_none.return_value = "running"
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=[update_result, status_result])
+    cache = MagicMock()
+    cache.active_for = AsyncMock(return_value=1)
+    summary: dict[str, Any] = {"capacity_deferred": 0}
+
+    with patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, return_value=1):
+        deferred = await ch._capacity_defer_pending_run(session, row, summary, capacity_cache=cache)
+
+    assert deferred is False
+    assert summary["capacity_deferred"] == 0
+    assert session.execute.await_count == 2
+    status_statement = session.execute.await_args_list[1].args[0]
+    assert "SELECT status FROM runs" in str(status_statement)
+    assert status_statement.compile().params["rid"] == row.id
+
+
+async def test_capacity_defer_guarded_update_keeps_already_marked_pending_idempotent() -> None:
+    pipeline_id = uuid.uuid4()
+    row = _pending_row(pipeline_id, pipeline_max_concurrent_runs=1)
+    update_result = MagicMock()
+    update_result.rowcount = 0
+    status_result = MagicMock()
+    status_result.scalar_one_or_none.return_value = "pending"
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=[update_result, status_result])
+    cache = MagicMock()
+    cache.active_for = AsyncMock(return_value=1)
+    summary: dict[str, Any] = {"capacity_deferred": 0}
+
+    with patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, return_value=1):
+        deferred = await ch._capacity_defer_pending_run(session, row, summary, capacity_cache=cache)
+
+    assert deferred is True
+    assert summary["capacity_deferred"] == 1
+    assert session.execute.await_count == 2
+
+
+async def test_reconcile_pass_does_not_defer_pending_snapshot_row_that_became_running() -> None:
+    pipeline_id = uuid.uuid4()
+    row = _pending_row(pipeline_id, pipeline_max_concurrent_runs=1)
+    session = _ReconcileSession([row])
+    q = MagicMock()
+    q.name = "runs"
+    q.job = AsyncMock(return_value=None)
+    summary = ch._dispatcher_summary()
+    reenqueue = AsyncMock(return_value=("enqueued", "new-job"))
+
+    async def _count(_session: Any, _pipeline_id: uuid.UUID, include_pending: bool, exclude_run_id: uuid.UUID | None = None) -> int:
+        assert include_pending is False
+        return 0 if exclude_run_id == row.id else 1
+
+    with (
+        patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+        patch.object(ch, "_BATCH_TERMINALIZER_SPECS", ()),
+        patch.object(ch, "_re_enqueue_run", reenqueue),
+        patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new_callable=AsyncMock),
+        patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, side_effect=_count),
+    ):
+        await ch._reconcile_org(
+            factory=MagicMock(return_value=session),
+            q=q,
+            redis_client=MagicMock(),
+            org_id=ORG,
+            re_dispatch_predicate=ch.text("1 = 1"),
+            tuning=_tuning(),
+            enqueue_failed_redispatched=0,
+            summary=summary,
+            terminalized_run_ids=[],
+            limits=ch._ReconcileOrgLimits(),
+        )
+
+    assert summary["capacity_deferred"] == 0
+    assert summary["repaired"] == 1
+    reenqueue.assert_awaited_once()
+    assert q.job.await_count == 1
+    assert not [str(stmt) for stmt in session.executed if "SET error_code = :code" in str(stmt)]
 
 
 async def test_capacity_defer_fallback_reads_pipeline_and_per_row_count() -> None:
