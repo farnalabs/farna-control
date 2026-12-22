@@ -4894,6 +4894,30 @@ async def count_active_runs_for_pipeline(
     )
 
 
+async def count_active_runs_by_pipeline(
+    session: AsyncSession,
+    pipeline_ids: Iterable[uuid.UUID],
+) -> dict[uuid.UUID, int]:
+    ids = sorted(set(pipeline_ids))
+    if not ids:
+        return {}
+    stmt = (
+        select(Run.pipeline_id, func.count())
+        .select_from(Run)
+        .where(
+            Run.pipeline_id.in_(ids),
+            Run.status.in_(sorted(PIPELINE_CAPACITY_STATUSES)),
+            Run.cancellation_requested.is_(False),
+        )
+        .group_by(Run.pipeline_id)
+    )
+    result = await session.execute(stmt)
+    counts: dict[uuid.UUID, int] = {}
+    for pipeline_id, count in result.all():
+        counts[pipeline_id] = int(count)
+    return counts
+
+
 async def count_active_runs_for_org(
     session: AsyncSession,
     org_id: uuid.UUID,
