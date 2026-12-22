@@ -182,6 +182,14 @@ services:
     # disables BuildKit's cross-service cache reuse). Keep `command:` — without
     # it this service would inherit the image's CMD and start a second API.
     image: farna-control-backend:latest
+    # FAR-3543: default TWO runs workers. Compose scales the service with
+    # `deploy.replicas`, defaulting to the same SAQ_RUNS_WORKER_COUNT=2 the
+    # native launcher uses. Set SAQ_RUNS_WORKER_COUNT=1 in .env to keep a
+    # single runs worker. Every replica consumes the shared `runs` queue
+    # independently; SAQ's atomic dequeue plus the at-most-once run claim stop
+    # two workers ever executing one run (FAR-3278 proves the shape).
+    deploy:
+      replicas: ${SAQ_RUNS_WORKER_COUNT:-2}
     # FAR-2808: same failure class as `backend` (see above). A dead runs worker
     # accepts no pipeline work while /healthz/ready still serves, so nothing
     # restarted it: the stack looked up and executed nothing.
@@ -198,6 +206,19 @@ services:
       db:
         condition: service_healthy
     environment:
+      # FAR-3543: same runs-worker count as `deploy.replicas` above, so each
+      # worker splits the deployment-wide local-agent concurrency total
+      # (FARNA_CONTROL_MAX_LOCAL_CONCURRENCY) instead of each taking the whole
+      # total. The launcher supplies the matching per-worker index on native.
+      SAQ_RUNS_WORKER_COUNT: ${SAQ_RUNS_WORKER_COUNT:-2}
+      # FAR-3543 / FAR-1644 connection budget: the bundled Postgres accepts 100
+      # connections. Two runs workers + one system worker at the default
+      # 20-connection pool = 60, plus the API's 30-connection pool ceiling
+      # (20 + 10 overflow) = 90 <= 100, leaving headroom for the system cron
+      # engine pool (30 ceiling, ~1 real connection). Settings' 65 default is
+      # sized for Fly's 300-connection Postgres and would exceed this budget;
+      # raise only with a matching Postgres max_connections override.
+      SAQ_WORKER_DB_POOL_SIZE: ${SAQ_WORKER_DB_POOL_SIZE:-20}
       DATABASE_URL: postgresql+asyncpg://farna_control_app:${POSTGRES_PASSWORD:-changeme}@db:5432/farna_control
       FARNA_CONTROL_DB: postgres
       SECRET_KEY: farna-docker-compose-secret-key-32bytes!
@@ -248,6 +269,11 @@ services:
       db:
         condition: service_healthy
     environment:
+      # FAR-3543 / FAR-1644: keep the system worker on the same 20-connection
+      # pool as the two runs workers (see `saq-runner` for the 2 x 20 + 20 +
+      # 30 API = 90 <= 100 budget). Settings' 65 default is for Fly's larger
+      # Postgres tier.
+      SAQ_WORKER_DB_POOL_SIZE: ${SAQ_WORKER_DB_POOL_SIZE:-20}
       DATABASE_URL: postgresql+asyncpg://farna_control_app:${POSTGRES_PASSWORD:-changeme}@db:5432/farna_control
       # Required: dispatcher_reconcile (and the other cross-org system crons)
       # build their session factory from this URL and FAIL CLOSED without it

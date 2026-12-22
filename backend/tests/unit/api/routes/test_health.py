@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import Response
@@ -642,6 +642,51 @@ class TestDispatcherReconcileBootGrace:
         assert result.detail is not None
         assert "scanned=3" in result.detail
         assert "boot grace" not in result.detail
+
+
+class TestDispatcherReconcileRedisRestartGrace:
+    """FAR-3491: a Redis restart wipes the reconcile stats key; absent inside
+    the store-restart grace is degraded (non-gating), a present-but-stale
+    reading still gates, and past the grace a missing key gates again."""
+
+    async def _run_check(self, *, blob: bytes | None, within_grace: bool) -> Any:
+        fake = _FakeStatsRedis(blob=blob)
+        with (
+            patch.object(health_mod, "_START_TIME", datetime.now(UTC) - timedelta(hours=1)),
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=within_grace)),
+        ):
+            return await _check_dispatcher_reconcile()
+
+    @pytest.mark.asyncio
+    async def test_missing_stats_inside_redis_restart_grace_degrades_without_gating(self) -> None:
+        result = await self._run_check(blob=None, within_grace=True)
+        assert result.status == "degraded"
+        assert result.detail is not None
+        assert "Redis restarted" in result.detail
+        assert "not gating API readiness" in result.detail
+
+    @pytest.mark.asyncio
+    async def test_missing_stats_past_redis_restart_grace_still_gates(self) -> None:
+        result = await self._run_check(blob=None, within_grace=False)
+        assert result.status == "unavailable"
+        assert result.detail is not None
+        assert "has never run" in result.detail
+
+    @pytest.mark.asyncio
+    async def test_present_but_stale_stats_are_never_graced(self) -> None:
+        stale = _fresh_payload(last_run_at=(datetime.now(UTC) - timedelta(seconds=360)).isoformat())
+        result = await self._run_check(blob=stale.encode(), within_grace=True)
+        assert result.status == "unavailable"
+        assert result.detail is not None
+        assert "stale" in result.detail
+        assert "Redis restarted" not in result.detail
+
+    @pytest.mark.asyncio
+    async def test_fresh_stats_ok_inside_redis_restart_grace(self) -> None:
+        result = await self._run_check(blob=_fresh_payload().encode(), within_grace=True)
+        assert result.status == "ok"
 
 
 def _srr_payload(**overrides: Any) -> str:
