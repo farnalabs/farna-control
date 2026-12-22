@@ -1,5 +1,5 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "d63cd003e7ce23da9de95806ef12550e73625dca",
   "batch_head_sha": "1cf4f8b2166e335751cf0aee04df6cca77fc0260",
   "batch_id": "1797952524-7bed6842",
@@ -15,104 +15,9 @@
       "pr_number": 4545
     }
   ],
-  "conflict_retries": {
-    "1797952524-7bed6842::4626": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1797952524-7bed6842",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "pe\":\"step_start\",\"timestamp\":1797953199834,\"sessionID\":\"ses_d61a3fdcaffeMt0Kb0EnnvKmje\",\"part\":{\"id\":\"prt_29e5c9ed2001ksax5Qm8Pc5g5x\",\"messageID\":\"msg_29e5c985a00102D3u1PufWB55w\",\"sessionID\":\"ses_d61a3fdcaffeMt0Kb0EnnvKmje\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797953200620,\"sessionID\":\"ses_d61a3fdcaffeMt0Kb0EnnvKmje\",\"part\":{\"id\":\"prt_29e5ca0ec001T0mt74gWdcK60i\",\"messageID\":\"msg_29e5c985a00102D3u1PufWB55w\",\"sessionID\":\"ses_d61a3fdcaffeMt0Kb0EnnvKmje\",\"type\":\"text\",\"text\":\"Resolved `docs/product-map/unbound-behaviours.md` by combining both branches' totals: 837 of 1041 ticked behaviours, 453 node bindings (HEAD +5, PR +1). No conflict markers remain and `git diff --check` passes. No Python/JSON/YAML files were modified by this resolution.\",\"time\":{\"start\":1797953200364,\"end\":1797953200567}}}\n{\"type\":\"step_finish\",\"timestamp\":1797953200621,\"sessionID\":\"ses_d61a3fdcaffeMt0Kb0EnnvKmje\",\"part\":{\"id\":\"prt_29e5ca1bb001yclSqFe25mnckL\",\"reason\":\"stop\",\"messageID\":\"msg_29e5c985a00102D3u1PufWB55w\",\"sessionID\":\"ses_d61a3fdcaffeMt0Kb0EnnvKmje\",\"type\":\"step-finish\",\"tokens\":{\"total\":55395,\"input\":1571,\"output\":72,\"reasoning\":64,\"cache\":{\"write\":0,\"read\":53688}},\"cost\":0.000478314}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-22T15:26:51Z",
-      "last_reason": "conflict_failed_quick_gate",
-      "pr_number": 4626,
-      "quick_gate": {
-        "changed_paths": [
-          "backend/src/farna/api/routes/audit.py",
-          "backend/src/farna/api/routes/runs.py",
-          "backend/src/farna/binding_snapshot/historical.py",
-          "backend/src/farna/binding_snapshot/schema.py",
-          "backend/src/farna/binding_snapshot_identity.py",
-          "backend/src/farna/canonical_json.py",
-          "backend/src/farna/core/binding_snapshot_render.py",
-          "backend/src/farna/core/evidence_pack/canonical.py",
-          "backend/src/farna/core/evidence_pack/redaction.py",
-          "backend/src/farna/core/evidence_pack/run_record.py",
-          "backend/src/farna/core/release_evidence/collect.py",
-          "backend/tests/integration/test_evidence_pack_run_record_e2e.py",
-          "backend/tests/unit/api/test_runs_endpoint.py",
-          "backend/tests/unit/core/binding_snapshot/test_binding_snapshot_historical.py",
-          "backend/tests/unit/core/binding_snapshot/test_binding_snapshot_identity.py",
-          "backend/tests/unit/core/evidence_pack/test_evidence_pack.py",
-          "backend/tests/unit/core/evidence_pack/test_evidence_pack_redaction.py",
-          "backend/tests/unit/core/evidence_pack/test_run_record_route_helper.py",
-          "backend/tests/unit/core/release_evidence/test_collect.py",
-          "docs/architecture.md",
-          "docs/offline-verifiable-evidence.md",
-          "docs/product-map/core/run-binding-snapshot.md",
-          "docs/product-map/unbound-behaviours.md",
-          "frontend/src/__tests__/RunBindingSnapshot.spec.ts",
-          "frontend/src/__tests__/RunDetailBindingSnapshot.spec.ts",
-          "frontend/src/__tests__/components/FirstRunWizardResultScreen.spec.ts",
-          "frontend/src/components/runs/RunBindingSnapshot.vue",
-          "frontend/src/lib/api/schema.ts",
-          "frontend/src/locales/en-US.js",
-          "frontend/src/manifest.yaml"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 246\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
-            "name": "python_syntax",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_check",
-            "status": "passed"
-          },
-          {
-            "name": "ruff_format",
-            "status": "passed"
-          },
-          {
-            "name": "yaml_parse",
-            "status": "passed"
-          },
-          {
-            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
-            "name": "frontend_eslint",
-            "status": "skipped"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 246\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
-            "name": "python_syntax"
-          }
-        ],
-        "ok": false,
-        "skipped": [
-          "frontend_eslint"
-        ],
-        "warnings": [
-          {
-            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
-            "name": "eslint_unavailable"
-          }
-        ]
-      },
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "5935e61f-4fb0-4548-a636-cf9692a6e4ed",
   "created_at": "2026-12-22T15:15:25Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-22T15:27:43Z",
   "excluded": [
     {
       "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
@@ -203,6 +108,12 @@
       "number": 4629,
       "reason": "not approved",
       "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
+    },
+    {
+      "head_sha": "a2e4ba346ac4e86827bba3569ddf5269a7d7f140",
+      "number": 4626,
+      "reason": "PR head changed before compose",
+      "title": "feat(FAR-3415): include snapshot identity and provenance in receipt and evidence chain"
     }
   ],
   "included": [
@@ -224,24 +135,10 @@
     "batch_size": 2,
     "max_batch_size": 8
   },
-  "pending_prs": [
-    {
-      "head_ref": "dist/far-3415-snapshot-receipt-evidence",
-      "head_sha": "a2e4ba346ac4e86827bba3569ddf5269a7d7f140",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: none",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4626,
-      "title": "feat(FAR-3415): include snapshot identity and provenance in receipt and evidence chain"
-    }
-  ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-22T15:26:53Z",
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 51095850419,
+  "updated_at": "2026-12-22T15:28:14Z",
+  "validation_pr_number": 4630,
   "version": 1
 }
