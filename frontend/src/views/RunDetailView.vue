@@ -167,12 +167,13 @@
         :stale="isHeartbeatStale(heartbeatAge)"
       />
 
+      <RunBindingSnapshotCard v-if="run.binding_snapshot" :snapshot="run.binding_snapshot" class="mb-6 mt-4" data-testid="run-detail-binding-snapshot" />
+
       <!-- FAR-3410: per-field provenance classes for the run record. -->
       <BaseCard v-if="fieldProvenance.length > 0" padding="lg" class="mb-6" data-testid="run-detail-field-provenance">
         <CardHeader heading-level="h2" :title="$t('components.RunFieldProvenance.title')" />
         <RunFieldProvenance :records="fieldProvenance" />
       </BaseCard>
-      <RunBindingSnapshotCard v-if="run.binding_snapshot" :snapshot="run.binding_snapshot" class="mb-6 mt-4" data-testid="run-detail-binding-snapshot" />
       <!-- Live cost + tokens so far (non-terminal runs only) -->
       <div v-if="liveCostPresent" data-testid="run-detail-live-cost" class="mt-2 mb-4 text-xs text-muted-foreground">
         <span class="font-medium text-foreground">{{ $t('views.RunDetailView.cost_so_far') }}:</span>
