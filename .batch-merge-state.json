@@ -15,6 +15,23 @@
       "pr_number": 4551
     }
   ],
+  "conflict_retries": {
+    "1797897802-21dda7f2::4555": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1797897802-21dda7f2",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": ",\"part\":{\"type\":\"tool\",\"tool\":\"bash\",\"callID\":\"call_93419f55087c467ca66cde02\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"cd /tmp/batch-merge-conflict-uu6zq2l9/repo && git show $(git merge-base HEAD refs/remotes/origin/pr/4555):backend/tests/integration/test_contract_roundtrip.py | grep -n -C 8 'healthz/ready' | head -80\"},\"output\":\"(no output)\",\"metadata\":{\"output\":\"(no output)\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-conflict-uu6zq2l9/repo && git show $(git merge-base HEAD refs/remotes/origin/pr/4555):backend/tests/integration/test_contract_roundtrip.py | grep -n -C 8 'healthz/ready' | head -80\",\"time\":{\"start\":1797898070775,\"end\":1797898070846}},\"id\":\"prt_29b136999001EsmA6YmP3lXPeu\",\"sessionID\":\"ses_d64ed39d0ffe6dhJFXaGMObX9d\",\"messageID\":\"msg_29b1351a2001E2JJQOObJVkrsl\"}}\n{\"type\":\"step_finish\",\"timestamp\":1797898070892,\"sessionID\":\"ses_d64ed39d0ffe6dhJFXaGMObX9d\",\"part\":{\"id\":\"prt_29b136b47001uzULQsgLrQC9eu\",\"reason\":\"tool-calls\",\"messageID\":\"msg_29b1351a2001E2JJQOObJVkrsl\",\"sessionID\":\"ses_d64ed39d0ffe6dhJFXaGMObX9d\",\"type\":\"step-finish\",\"tokens\":{\"total\":59174,\"input\":702,\"output\":273,\"reasoning\":599,\"cache\":{\"write\":0,\"read\":57600}},\"cost\":0.0008013}}\n"
+      },
+      "forbidden_paths": [],
+      "last_failure_at": "2026-12-22T00:07:51Z",
+      "last_reason": "conflict_unresolved",
+      "pr_number": 4555,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "created_at": "2026-12-22T00:03:23Z",
   "dispatched_at": null,
   "excluded": [
@@ -294,6 +311,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T00:03:46Z",
+  "updated_at": "2026-12-22T00:07:51Z",
   "version": 1
 }
