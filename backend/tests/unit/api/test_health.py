@@ -1089,6 +1089,18 @@ class TestRedisRestartGrace:
     async def test_uptime_returns_none_on_read_failure(self) -> None:
         assert await self._uptime(_FakeInfoRedis(fail=True)) is None
 
+    async def test_uptime_propagates_cancellation(self) -> None:
+        class _CancellingRedis(_FakeInfoRedis):
+            async def info(self, _section: str) -> Any:
+                raise asyncio.CancelledError
+
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=_CancellingRedis()),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await _redis_uptime_seconds(_make_settings())
+
     async def test_uptime_returns_none_on_unusable_payload(self) -> None:
         assert await self._uptime(_FakeInfoRedis("not-a-dict")) is None
         assert await self._uptime(_FakeInfoRedis({})) is None
@@ -1398,6 +1410,36 @@ class TestCheckSaqWorkersPerQueue:
             results = [await _check_fleet_saq_workers() for _ in range(5)]
         assert [r.status for r in results] == ["degraded"] * 5
         assert "Redis restarted" in results[-1].detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_undeterminable_in_boot_grace_reports_ok_without_counter(self, reset_stale_probes: None) -> None:
+        """An undeterminable read inside the boot grace is ok and never
+        advances the gating counter, matching the confirmed-empty boot grace."""
+        import farna.api.routes.health as health_mod
+
+        with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
+            result = await self._run_read_error()
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "boot grace" in result.detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_confirmed_empty_inside_redis_restart_grace_hard_gate_false_is_alert_only(self, reset_stale_probes: None) -> None:
+        """SAQ_HARD_GATE=false keeps its alert-only relaxation inside the
+        Redis store-restart grace (ok + warning, never a 503)."""
+        import farna.api.routes.health as health_mod
+
+        settings = _make_settings().model_copy(update={"saq_hard_gate": False})
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.api.routes.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=True)),
+        ):
+            result = await _check_fleet_saq_workers()
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "SAQ_HARD_GATE=false" in result.detail
         assert health_mod._consecutive_stale_probes == 0
 
     async def test_confirmed_empty_outside_redis_restart_grace_still_escalates(self, reset_stale_probes: None) -> None:
