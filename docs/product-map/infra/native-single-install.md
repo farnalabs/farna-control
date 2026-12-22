@@ -318,8 +318,7 @@ curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?versi
       timeouts and hygiene thresholds, token/session and stream timeouts, auth
       throttling and observability) and drops every other inherited variable,
       including secrets and `FARNA_CONTROL_FIRST_RUN_SETUP`
-      (`scripts/windows/modulo-launcher.c`;
-      `test_env_contract.py::test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env`,
+      (`test_env_contract.py::test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env`,
       `test_native_shim_env_contract.py::test_shim_extractors_find_the_shipped_names`).
       <!-- behaviour: native-single-install-29 | tests: backend/tests/unit/launcher/test_env_contract.py::test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env, backend/tests/unit/launcher/test_native_shim_env_contract.py::test_shim_extractors_find_the_shipped_names -->
 - [x] The Windows Inno Setup installer copies the bundle launcher, creates
