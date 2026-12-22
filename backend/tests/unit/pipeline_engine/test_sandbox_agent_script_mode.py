@@ -956,7 +956,24 @@ async def test_sandbox_mint_helper_falls_back_to_first_active_admin():
     no_account_result.fetchone.return_value = None
     admin_result = MagicMock()
     admin_result.fetchone.return_value = (str(_admin_id),)
-    session.execute = AsyncMock(side_effect=[no_account_result, admin_result])
+
+    def _route(stmt: Any, *_args: Any, **_kwargs: Any) -> Any:
+        sql = " ".join(str(stmt).split())
+        if "org_api_keys" in sql:
+            empty = MagicMock()
+            empty.scalars.return_value.all.return_value = []
+            return empty
+        if "JOIN org_memberships" in sql:
+            return admin_result
+        if "FROM org_memberships" in sql:
+            live = MagicMock()
+            live.one_or_none.return_value = ("operator", "human")
+            return live
+        if "FROM runs" in sql or "from runs" in sql:
+            return no_account_result
+        return no_account_result
+
+    session.execute = AsyncMock(side_effect=_route)
     factory = MagicMock(return_value=session)
 
     with (
@@ -1005,6 +1022,32 @@ async def test_llm_mode_injects_run_api_key():
     envs = sandbox.commands.run.call_args.kwargs["envs"]
     assert envs["FARNA_CONTROL_API_KEY"] == _FAKE_RUN_KEY
     assert envs["FARNA_CONTROL_CREDENTIAL_PROVENANCE"] == "self_minted"
+
+
+async def test_revoked_key_denies_broker_token_mint_before_sandbox_command():
+    """KEYS-04: the E2B dispatch seam refuses a new broker token when the run's
+    key state denies minting, and no agent command runs."""
+    from farna.core.egress_broker import EgressTokenMintDeniedError
+
+    node_def = _script_node_def()
+    fn = make_sandbox_agent_fn(node_def, session_factory=_run_api_key_session_factory())
+    sandbox = _script_sandbox_mock()
+    calls: list[dict[str, Any]] = []
+
+    async def _deny(**kwargs: Any) -> None:
+        calls.append(kwargs)
+        raise EgressTokenMintDeniedError("key_revoked")
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution.assert_run_broker_token_mintable", new=_deny),
+        pytest.raises(ScriptFailedError),
+    ):
+        await fn(_run_state_with_run_id())
+
+    assert calls
+    assert calls[0]["run_id"] == _RUN_ID
+    sandbox.commands.run.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

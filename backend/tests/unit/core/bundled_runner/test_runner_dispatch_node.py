@@ -24,6 +24,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Self
 from unittest.mock import AsyncMock
 
 import pytest
@@ -275,8 +276,19 @@ _DEFAULT_DECISION = object()
 
 def _session_cm(decision: object = _DEFAULT_DECISION):
     record = _policy_decision_record() if decision is _DEFAULT_DECISION else decision
+
+    def _result_for(stmt: object, *_args: object, **_kwargs: object) -> SimpleNamespace:
+        sql = " ".join(str(stmt).split())
+        if "FROM org_api_keys" in sql:
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=list))
+        if "SELECT runs.account_id" in sql:
+            return SimpleNamespace(scalar_one_or_none=lambda: None)
+        if "FROM org_memberships" in sql:
+            return SimpleNamespace(one_or_none=lambda: ("operator", "human"))
+        return SimpleNamespace(scalar_one_or_none=lambda: record)
+
     session = SimpleNamespace(
-        execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: record)),
+        execute=AsyncMock(side_effect=_result_for),
         begin=lambda: _NullTx(),
         in_transaction=lambda: True,
         get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="sqlite")),

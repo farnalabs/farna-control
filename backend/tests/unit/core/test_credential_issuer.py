@@ -31,19 +31,51 @@ _ACCOUNT_ID = uuid.UUID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
 _FAKE_KEY = "mk_fake_run_key"
 
 
+def _query_result(
+    *,
+    fetchone: Any = None,
+    one_or_none: Any = None,
+    scalar_one_or_none: Any = None,
+    scalars_rows: list[Any] | None = None,
+) -> MagicMock:
+    result = MagicMock()
+    result.fetchone.return_value = fetchone
+    result.one_or_none.return_value = one_or_none
+    result.scalar_one_or_none.return_value = scalar_one_or_none
+    scalars = MagicMock()
+    scalars.all.return_value = list(scalars_rows or [])
+    result.scalars.return_value = scalars
+    return result
+
+
 def _session_factory(account_rows: list[Any] | None = None):
-    """Session factory whose ``execute`` yields the given account rows in order."""
+    """Session factory whose ``execute`` routes the issuer's DB reads.
+
+    Routes the account-resolution SELECTs (the raw ``runs``/admin fallback
+    queries) through *account_rows*; the KEYS-04 token-mint gate sees no linked
+    run keys and a live owner membership, so minting is allowed.
+    """
     session = configure_rls_preamble(AsyncMock())
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
     session.begin = MagicMock(return_value=session)
-    rows = account_rows if account_rows is not None else [(str(_ACCOUNT_ID),)]
-    results = []
-    for row in rows:
-        result = MagicMock()
-        result.fetchone.return_value = row
-        results.append(result)
-    session.execute = AsyncMock(side_effect=results)
+    pending_rows = list(account_rows if account_rows is not None else [(str(_ACCOUNT_ID),)])
+
+    async def _execute(stmt: Any, params: Any = None) -> Any:
+        sql = " ".join(str(stmt).split())
+        if "FROM org_api_keys" in sql:
+            return _query_result(scalars_rows=[])
+        if "JOIN org_memberships" in sql:
+            return _query_result(fetchone=pending_rows.pop(0) if pending_rows else None)
+        if "SELECT runs.account_id" in sql:
+            return _query_result(scalar_one_or_none=None)
+        if "FROM org_memberships" in sql:
+            return _query_result(one_or_none=("operator", "human"))
+        if "FROM runs" in sql or "from runs" in sql:
+            return _query_result(fetchone=pending_rows.pop(0) if pending_rows else None)
+        return _query_result()
+
+    session.execute = AsyncMock(side_effect=_execute)
     return session, MagicMock(return_value=session)
 
 
@@ -155,7 +187,8 @@ class TestModuloCredentialIssuer:
         assert str(issued.run_id) == _RUN_ID
         assert issued.node_id == "n1"
         assert captured["account_id"] == _ACCOUNT_ID
-        assert session.execute.await_count == 1
+        # account resolve + linked-key gate + owner-state read
+        assert session.execute.await_count == 3
 
     async def test_issue_falls_back_to_first_active_admin(self) -> None:
         admin_id = uuid.UUID("bbbbbbbb-cccc-dddd-eeee-ffff00000001")
@@ -192,6 +225,44 @@ class TestModuloCredentialIssuer:
         ):
             issued = await ModuloCredentialIssuer().issue_for_run(session_factory=factory, org_id=_ORG_ID, run_id=_RUN_ID, node_id="n1", sandbox_timeout=300)
         assert issued is None
+
+    async def test_issue_denied_when_run_key_mint_demand_is_revoked(self) -> None:
+        _session, factory = _session_factory()
+        mint = AsyncMock(return_value=(MagicMock(), _FAKE_KEY))
+        with (
+            patch("farna.auth.api_key.run_token_mint_denial", new=AsyncMock(return_value="key_revoked")),
+            patch("farna.auth.api_key.mint_run_api_key", new=mint),
+            patch("farna.db.crud.run.get_run_api_key_ttl_seconds", new=AsyncMock(return_value=1800)),
+        ):
+            issued = await ModuloCredentialIssuer().issue_for_run(
+                session_factory=factory,
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                node_id="n1",
+                sandbox_timeout=300,
+            )
+
+        assert issued is None
+        assert mint.await_count == 0
+
+    async def test_issue_denied_when_owner_state_is_revoked(self) -> None:
+        _session, factory = _session_factory()
+        mint = AsyncMock(return_value=(MagicMock(), _FAKE_KEY))
+        with (
+            patch("farna.auth.api_key.run_token_mint_denial", new=AsyncMock(return_value="owner_state_revoked")),
+            patch("farna.auth.api_key.mint_run_api_key", new=mint),
+            patch("farna.db.crud.run.get_run_api_key_ttl_seconds", new=AsyncMock(return_value=1800)),
+        ):
+            issued = await ModuloCredentialIssuer().issue_for_run(
+                session_factory=factory,
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                node_id="n1",
+                sandbox_timeout=300,
+            )
+
+        assert issued is None
+        assert mint.await_count == 0
 
     async def test_revoke_for_run_delegates_to_revoke_run_api_key(self) -> None:
         run_id = uuid.UUID(_RUN_ID)

@@ -143,6 +143,13 @@ class _RetentionResult:
     def scalar_one_or_none(self) -> _FakeRunRow | None:
         return self._row
 
+    def scalars(self) -> SimpleNamespace:
+        # KEYS-04 token-mint gate: no run-linked API keys in this fixture.
+        return SimpleNamespace(all=list)
+
+    def one_or_none(self) -> None:
+        return None
+
     def all(self) -> list[Any]:
         # The batched run_node_outputs SELECT serves the fake's captured
         # marker rows (B2b: markers live ONLY on the new table now).

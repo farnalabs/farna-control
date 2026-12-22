@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 from farna.core.agent_event_evidence import _event_part
 from farna.core.check_engine import CheckEngine
-from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV
+from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV, assert_run_broker_token_mintable
 from farna.core.egress_broker import assert_no_provider_credentials_in_container
 from farna.core.guardrails.loop_intercept import LoopInterceptConfig
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
@@ -1884,6 +1884,13 @@ async def _sandbox_prepare_exec_environment(
         # FARNA_CONTROL_* vars, so update() below is the sanctioned override.
         # Resolved runner bindings stay host-side on the egress broker; the
         # container environment receives only the per-run broker token.
+        # KEYS-04: a revoked run credential (or a revoked owner state / grant
+        # state) denies a new broker token BEFORE any token is issued.
+        await assert_run_broker_token_mintable(
+            session_factory=_exec_ctx.session_factory,
+            org_id=org_id,
+            run_id=run_id,
+        )
         sandbox_envs = _build_sandbox_envs(
             run_id=run_id,
             pipeline_id=pipeline_id,

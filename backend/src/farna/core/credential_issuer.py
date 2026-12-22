@@ -200,6 +200,28 @@ class ModuloCredentialIssuer:
                 account_id = await self._resolve_account_id(session, run_uuid, org_uuid)
                 if account_id is None:
                     return None
+                # KEYS-04: immediate revocation gate before any token is issued.
+                # A run whose linked key was revoked (or whose owner state /
+                # grant state is revoked) cannot mint a replacement credential.
+                from farna.auth.api_key import run_token_mint_denial
+
+                denial = await run_token_mint_denial(
+                    session,
+                    org_id=org_uuid,
+                    run_id=run_uuid,
+                    owner_account_id=account_id,
+                )
+                if denial is not None:
+                    _log.warning(
+                        "credential_issuer.modulo_mint_denied",
+                        extra={
+                            "run_id": str(run_id),
+                            "node_id": node_id,
+                            "org_id": str(org_id),
+                            "reason": denial,
+                        },
+                    )
+                    return None
                 minted = await mint_run_api_key(
                     session,
                     org_id=org_uuid,
@@ -276,6 +298,36 @@ class ModuloCredentialIssuer:
             "provenance": self.provenance,
             "provenance_kind": PROVENANCE_KIND_ATTESTED,
         }
+
+
+async def assert_run_broker_token_mintable(
+    *,
+    session_factory: Callable[..., Any] | None,
+    org_id: str | uuid.UUID,
+    run_id: str | uuid.UUID,
+) -> None:
+    """Refuse to mint a new broker token when the run's key state denies it (KEYS-04).
+
+    Invoked at every async dispatch seam BEFORE ``build_container_egress_env``
+    mints the per-run token. A security-revoked run key (or a revoked owner
+    state or grant state) denies the mint — fail closed — and no token is
+    issued. With no session context (``session_factory is None``) dispatch has
+    no DB-backed key state to consult and the gate is a no-op.
+
+    Lives here (not in ``core.egress_broker``) so the egress broker module keeps
+    its dependency-light import graph — runtime providers import the broker and
+    the connectors layer must not transitively import the auth layer.
+    """
+    from farna.auth.api_key import async_run_token_mint_denial
+    from farna.core.egress_broker import EgressTokenMintDeniedError
+
+    denial = await async_run_token_mint_denial(session_factory=session_factory, org_id=org_id, run_id=run_id)
+    if denial is not None:
+        _log.warning(
+            "egress_broker.token_mint_denied",
+            extra={"run_id": str(run_id), "org_id": str(org_id), "reason": denial},
+        )
+        raise EgressTokenMintDeniedError(denial)
 
 
 def default_credential_issuer() -> CredentialIssuer:
