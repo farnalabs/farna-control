@@ -14,6 +14,7 @@ from farna.ci_cell_matrix import CellMatrix, MatrixCell, build_matrix, load_defi
 from farna.ci_cell_matrix import cell_execution as cell_execution_module
 from farna.ci_cell_matrix.cell_execution import (
     ALTERNATE_BINDING_PREFIX,
+    CELL_GOVERNANCE_ENVELOPE_SCHEMA,
     CellExecutionError,
     PipelineDefinitionError,
     canonical_governance_envelope_diff,
@@ -27,7 +28,7 @@ from farna.ci_cell_matrix.cell_execution import (
     validate_pipeline_definition_data,
 )
 from farna.core.capability_manifest import Port, load_capability_manifest, port_contract
-from farna.core.conformance_kit import GOVERNANCE_ENVELOPE_SCHEMA, KitComponent, contract_reference_adapter
+from farna.core.conformance_kit import KitComponent, contract_reference_adapter
 from farna.version_manifest import load_manifest
 
 for _parent in Path(__file__).resolve().parents:
@@ -329,7 +330,7 @@ def test_cell_execution_proof_rejects_mismatched_swap_and_base_records() -> None
         return [replace(swap, **changes) if record.cell_id == "swap-tracker" else record for record in records]
 
     envelope_problems = cell_execution_problems(_mutate_swap(governance_envelope_digest="sha256:" + "0" * 64), matrix, definition)
-    assert any("governance-envelope diff is not empty" in problem for problem in envelope_problems)
+    assert any("recorded envelope digest" in problem for problem in envelope_problems)
     assert any("recorded a governance-envelope digest that does not match its selected bindings" in problem for problem in envelope_problems)
 
     outcomes_problems = cell_execution_problems(_mutate_swap(node_outcomes=()), matrix, definition)
@@ -465,7 +466,7 @@ def test_canonical_cell_governance_envelope_preserves_port_attribution_and_field
     assert base.governance_envelope == swap.governance_envelope
     assert cell_governance_envelope_digest(base.governance_envelope) == base.governance_envelope_digest
     canonical = base.governance_envelope.to_canonical()
-    assert canonical["schema"] == GOVERNANCE_ENVELOPE_SCHEMA
+    assert canonical["schema"] == CELL_GOVERNANCE_ENVELOPE_SCHEMA
     assert tuple(entry["port"] for entry in canonical["ports"]) == tuple(port.value for port in Port)
     tracker_index = _tracker_port_index()
     tracker_envelope = base.governance_envelope.ports[tracker_index].envelope
@@ -493,9 +494,13 @@ def test_canonical_cell_governance_envelope_preserves_port_attribution_and_field
     assert cell_governance_envelope_digest(mutated_markers) != base.governance_envelope_digest
 
 
-def test_cell_governance_envelope_requires_a_used_port() -> None:
+def test_cell_governance_envelope_requires_used_ports_in_closed_port_order() -> None:
     with pytest.raises(CellExecutionError, match="requires at least one used port"):
         cell_execution_module._cell_governance_envelope({}, ())
+    with pytest.raises(CellExecutionError, match="must be unique and in closed-port order"):
+        cell_execution_module._cell_governance_envelope({}, (Port.TRACKER.value, Port.AGENT_RUNTIME.value))
+    with pytest.raises(CellExecutionError, match="must be unique and in closed-port order"):
+        cell_execution_module._cell_governance_envelope({}, (Port.TRACKER.value, Port.TRACKER.value))
 
 
 def test_cell_execution_proof_rejects_renamed_event_dropped_causal_identifier_and_reordered_causal_records() -> None:

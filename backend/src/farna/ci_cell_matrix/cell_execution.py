@@ -51,7 +51,6 @@ from farna.core.capability_manifest import (
     run_capability_probe,
 )
 from farna.core.conformance_kit import (
-    GOVERNANCE_ENVELOPE_SCHEMA,
     AdapterUnderTest,
     GovernanceEnvelope,
     WireFixture,
@@ -69,6 +68,7 @@ from farna.ports import CapabilityProbeResult as PortCapabilityProbeResult
 PIPELINE_DEFINITION_FILE: Final[str] = "pipeline_definition.yaml"
 PIPELINE_SCHEMA_VERSION: Final[int] = 1
 ALTERNATE_BINDING_PREFIX: Final[str] = "alternate-contract-reference"
+CELL_GOVERNANCE_ENVELOPE_SCHEMA: Final[str] = "farna.cell-governance-envelope/1.0"
 
 
 class PipelineDefinitionError(ValueError):
@@ -147,12 +147,12 @@ class PortGovernanceEnvelope:
 class CellGovernanceEnvelope:
     """Canonical governance envelope for a cell, keyed by every used port.
 
-    Composition is exact: each used port keeps its own canonical envelope in
-    closed-port order and no field is sorted, deduplicated, merged or omitted.
-    A difference in any field of any used port's envelope is therefore a real
-    difference the canonical diff records. The only normalization in the system
-    happens when a per-port envelope is built from governance event names (see
-    ``build_governance_envelope``).
+    Composition is exact: each used port keeps its own canonical envelope in the
+    caller-supplied closed-port order and no field is sorted, deduplicated,
+    merged or omitted. A difference in any field of any used port's envelope is
+    therefore a real difference the canonical diff records. The only
+    normalization in the system happens when a per-port envelope is built from
+    governance event names (see ``build_governance_envelope``).
     """
 
     schema: str
@@ -449,8 +449,11 @@ def _cell_governance_envelope(
     """Compose the exact canonical envelope of a cell from its selected bindings."""
     if not used_ports:
         raise CellExecutionError("cell governance envelope requires at least one used port")
+    ordered_ports = tuple(port.value for port in Port if port.value in used_ports)
+    if tuple(used_ports) != ordered_ports:
+        raise CellExecutionError("cell governance envelope used ports must be unique and in closed-port order")
     return CellGovernanceEnvelope(
-        schema=GOVERNANCE_ENVELOPE_SCHEMA,
+        schema=CELL_GOVERNANCE_ENVELOPE_SCHEMA,
         ports=tuple(PortGovernanceEnvelope(port=port, envelope=bindings_by_port[port].governance_envelope) for port in used_ports),
     )
 
@@ -694,18 +697,15 @@ def _swap_governance_envelope_problems(
     cell: MatrixCell,
     base_record: CellExecutionRecord,
 ) -> list[str]:
+    problems: list[str] = []
     envelope_diff = canonical_governance_envelope_diff(base_record.governance_envelope, record.governance_envelope)
-    digest_changed = record.governance_envelope_digest != base_record.governance_envelope_digest
-    if not envelope_diff and not digest_changed:
-        return []
-    details: list[str] = []
     if envelope_diff:
-        details.append("; ".join(envelope_diff))
-    if digest_changed:
-        details.append(
-            f"recorded envelope digest {record.governance_envelope_digest} differs from base cell {base_record.cell_id!r} envelope digest {base_record.governance_envelope_digest}",
+        problems.append(f"swap cell {cell.id!r} governance-envelope diff is not empty: {'; '.join(envelope_diff)}")
+    if record.governance_envelope_digest != base_record.governance_envelope_digest:
+        problems.append(
+            f"swap cell {cell.id!r} recorded envelope digest {record.governance_envelope_digest} differs from base cell {base_record.cell_id!r} envelope digest {base_record.governance_envelope_digest}",
         )
-    return [f"swap cell {cell.id!r} governance-envelope diff is not empty: {'; '.join(details)}"]
+    return problems
 
 
 def _swap_binding_problems(record: CellExecutionRecord, cell: MatrixCell, swapped_port: str, base_record: CellExecutionRecord) -> list[str]:
@@ -766,6 +766,7 @@ def cell_execution_problems(
 
 __all__ = [
     "ALTERNATE_BINDING_PREFIX",
+    "CELL_GOVERNANCE_ENVELOPE_SCHEMA",
     "PIPELINE_DEFINITION_FILE",
     "PIPELINE_SCHEMA_VERSION",
     "CellBinding",

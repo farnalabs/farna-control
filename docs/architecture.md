@@ -1304,8 +1304,8 @@ identifiers, names, types and causal identifiers, policy decisions, audit
 events, provenance labels, identifiers, causal order and redaction markers.
 The only normalization is applied when an envelope is built: supplied event names
 are sorted into canonical contract order with deterministic
-`<port>:event:<ordinal>` identifiers and causal links; the diff itself sorts,
-deduplicates and omits nothing, so any real difference is reported as a
+`<port>:event:<ordinal>` identifiers and causal links; the diff itself does not
+sort, deduplicate or omit anything, so any real difference is reported as a
 path-qualified diagnostic. The redaction and credential component rejects a credential leaked into an
 event field or error message; negative controls inject each CONF-02 violation,
 including a renamed event, a dropped causal identifier and reordered causal
@@ -1425,7 +1425,9 @@ resolved through its selected binding's capability probe and binding decision;
 the contract-reference bindings do not invoke a live adapter. Each cell's
 canonical governance envelope preserves every used port's canonical envelope
 exactly, keyed by port in closed-port order, with no sorting, deduplication,
-field merging or omission. The generated block in `docs/ci-cell-matrix.md`
+field merging or omission; the cell composition wrapper carries the schema
+`farna.cell-governance-envelope/1.0` while each used port's envelope keeps the
+canonical `farna.governance-envelope/1.0` schema. The generated block in `docs/ci-cell-matrix.md`
 records both cells with their binding assignment, the unchanged pipeline
 definition digest, the cell governance-envelope digest and the canonical
 governance-envelope diff between the base cell and each single-seam-swap cell
