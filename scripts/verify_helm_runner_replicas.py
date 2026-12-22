@@ -16,6 +16,7 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ DRIVER_SCRIPT = SCRIPTS_DIR / "helm_runner_replicas_driver.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from helm_runner_replicas_driver import EvidenceError, validate_evidence
+from helm_runner_replicas_driver import EVIDENCE_PREFIX, EvidenceError, validate_evidence
 
 POSTGRES_IMAGE = "postgres:16-alpine"
 REDIS_IMAGE = "redis:8-alpine"
@@ -398,10 +399,65 @@ class RunnerReplicaHarness:
             self.phases.append({"phase": name, "elapsed_seconds": elapsed})
             print(f"phase: {name} ({elapsed:.1f}s)", flush=True)
 
+    def _kind_node_container_ids(self) -> list[str]:
+        proc = self.command(
+            "docker-list-kind-cluster-containers",
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=io.x-k8s.kind.cluster={self.cluster}",
+                "--format",
+                "{{.ID}}",
+            ],
+            timeout=60,
+        )
+        return [line.strip() for line in proc.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
+
+    def _kind_node_created_at(self, container_ids: list[str]) -> list[datetime]:
+        proc = self.command(
+            "docker-inspect-kind-cluster-containers",
+            ["docker", "inspect", "--format", "{{.Created}}", *container_ids],
+            timeout=60,
+        )
+        lines = [line.strip() for line in proc.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
+        if len(lines) != len(container_ids):
+            raise HarnessError(f"docker inspect returned {len(lines)} creation timestamps for {len(container_ids)} kind cluster {self.cluster!r} containers")
+        created: list[datetime] = []
+        for line in lines:
+            try:
+                timestamp = datetime.fromisoformat(line)
+            except ValueError as exc:
+                raise HarnessError(f"invalid container creation timestamp {line!r} for kind cluster {self.cluster!r}") from exc
+            if timestamp.tzinfo is None:
+                raise HarnessError(f"container creation timestamp {line!r} for kind cluster {self.cluster!r} has no timezone")
+            created.append(timestamp)
+        return created
+
+    def _claim_failed_create(self, attempt_started: datetime) -> bool:
+        container_ids = self._kind_node_container_ids()
+        if not container_ids:
+            return False
+        created = self._kind_node_created_at(container_ids)
+        if any(created_at < attempt_started for created_at in created):
+            raise HarnessError(f"kind cluster {self.cluster!r} has node containers predating this create attempt; refusing to delete a foreign cluster")
+        return True
+
     def create_cluster(self) -> None:
-        self.cluster_owned = True
+        attempt_started = datetime.now(UTC)
         with self.phase("cluster-create"):
-            self.command("kind-create-cluster", ["kind", "create", "cluster", "--name", self.cluster, "--wait", "180s"], timeout=300)
+            try:
+                self.command("kind-create-cluster", ["kind", "create", "cluster", "--name", self.cluster, "--wait", "180s"], timeout=300)
+            except (HarnessError, OSError) as exc:
+                try:
+                    owns_cluster = self._claim_failed_create(attempt_started)
+                except (HarnessError, OSError) as ownership_exc:
+                    raise HarnessError(f"kind cluster {self.cluster!r} ownership could not be proven after create failure; refusing to delete it: {ownership_exc}; create error: {exc}") from ownership_exc
+                if owns_cluster:
+                    self.cluster_owned = True
+                raise
+            self.cluster_owned = True
             for namespace in (APP_NAMESPACE, DIND_NAMESPACE):
                 self.kube(f"create-namespace-{namespace}", "create", "namespace", namespace, timeout=60)
             self.kube("wait-coredns", "-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=120s", timeout=180)
@@ -582,10 +638,9 @@ class RunnerReplicaHarness:
             timeout=600,
         )
         stdout = proc.stdout.decode("utf-8", errors="replace")
-        prefix = "HELM_RUNNER_REPLICA_EVIDENCE "
         for line in reversed(stdout.splitlines()):
-            if line.startswith(prefix):
-                return json.loads(line[len(prefix) :])
+            if line.startswith(EVIDENCE_PREFIX):
+                return json.loads(line[len(EVIDENCE_PREFIX) :])
         raise HarnessError(f"driver produced no evidence line\nstdout:\n{stdout[-4000:]}\nstderr:\n{proc.stderr.decode('utf-8', errors='replace')[-4000:]}")
 
     def collect_diagnostics(self) -> str:

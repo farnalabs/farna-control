@@ -74,6 +74,12 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
         _require(len(labels) == int(creates[run_id]), f"run {run_id} recorded {len(labels)} machine-id labels for {creates[run_id]} container creates")
         _require(all(label == expected_machine_id for label in labels), f"run {run_id} workspace label was not {expected_machine_id!r}: {labels!r}")
     _require(evidence["workspace_machine_ids"] == [expected_machine_id], f"workspace machine identities were {evidence['workspace_machine_ids']!r}, expected [{expected_machine_id!r}]")
+    list_errors = evidence.get("workspace_sampling_list_errors")
+    _require(isinstance(list_errors, list), f"workspace_sampling_list_errors is not a list: {list_errors!r}")
+    _require(not list_errors, f"workspace container list errors occurred: {list_errors}")
+    inspect_errors = evidence.get("workspace_inspection_errors")
+    _require(isinstance(inspect_errors, list), f"workspace_inspection_errors is not a list: {inspect_errors!r}")
+    _require(not inspect_errors, f"workspace container inspect errors occurred: {inspect_errors}")
     _require(int(evidence["remaining_workspace_containers"]) == 0, f"workspace containers remained after completion: {evidence['remaining_workspace_containers']}")
 
 
@@ -686,7 +692,7 @@ def main() -> int:
     os.environ.setdefault("SAQ_RUN_RETRIES", "20")
     os.environ.setdefault("SAQ_RETRY_DELAY", "2")
     os.environ.setdefault("SAQ_RUN_TIMEOUT", "600")
-    os.environ.setdefault("SAQ_WORKER_CONCURRENCY", "2")
+    os.environ.setdefault("SAQ_WORKER_CONCURRENCY", "3")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     try:

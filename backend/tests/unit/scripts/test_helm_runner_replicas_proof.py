@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +63,8 @@ def _valid_evidence() -> dict[str, Any]:
         "expected_machine_id": EXPECTED_MACHINE_ID,
         "workspace_machine_ids_by_run": {run_id: [EXPECTED_MACHINE_ID] for run_id in RUN_IDS},
         "workspace_machine_ids": [EXPECTED_MACHINE_ID],
+        "workspace_sampling_list_errors": [],
+        "workspace_inspection_errors": [],
         "workspace_images": ["bash:5.2"],
         "initial_worker_ids": ["worker-a", "worker-b"],
         "initial_worker_stats_members": ["runs:a:worker-a", "runs:b:worker-b"],
@@ -109,6 +112,8 @@ def test_valid_two_runner_evidence_passes() -> None:
         ("workspace_networks_by_run", {RUN_IDS[0]: [WORKSPACE_NETWORK]}),
         ("expected_machine_id", ""),
         ("workspace_machine_ids", [EXPECTED_MACHINE_ID, "other-pod"]),
+        ("workspace_sampling_list_errors", ["container list failed"]),
+        ("workspace_inspection_errors", ["container inspect failed"]),
         ("remaining_workspace_containers", 1),
     ],
     ids=(
@@ -135,6 +140,8 @@ def test_valid_two_runner_evidence_passes() -> None:
         "workspace-network-unobserved-for-run",
         "empty-expected-machine-id",
         "workspace-machine-ids-multiple",
+        "workspace-container-list-errors",
+        "workspace-container-inspect-errors",
         "workspace-containers-remain",
     ),
 )
@@ -295,17 +302,68 @@ def test_preflight_refuses_existing_cluster_and_allows_absent(monkeypatch: pytes
     assert preflight_cluster_name("new-cluster") is None
 
 
-def test_failed_create_still_owns_cluster_and_teardown_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
-    harness = RunnerReplicaHarness(cluster="owned-cluster", context="kind-owned-cluster")
-    calls: list[tuple[str, list[str]]] = []
-
+def _docker_command_fake(
+    calls: list[tuple[str, list[str]]],
+    *,
+    container_ids: list[str] | None = None,
+    created: list[str] | None = None,
+    ps_error: bool = False,
+    inspect_error: bool = False,
+) -> Callable[..., subprocess.CompletedProcess[bytes]]:
     def fake_command(name: str, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         calls.append((name, argv))
         if name == "kind-create-cluster":
             raise HarnessError("kind create timed out")
+        if argv[:2] == ["docker", "ps"]:
+            if ps_error:
+                raise HarnessError("docker ps failed")
+            output = "".join(f"{line}\n" for line in container_ids or [])
+            return subprocess.CompletedProcess(argv, 0, output.encode("utf-8"), b"")
+        if argv[:2] == ["docker", "inspect"]:
+            if inspect_error:
+                raise HarnessError("docker inspect failed")
+            output = "".join(f"{line}\n" for line in created or [])
+            return subprocess.CompletedProcess(argv, 0, output.encode("utf-8"), b"")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    return fake_command
+
+
+def test_successful_create_owns_cluster_and_creates_namespaces(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="new-cluster", context="kind-new-cluster")
+    calls: list[tuple[str, list[str]]] = []
+
+    def fake_command(name: str, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append((name, argv))
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
     monkeypatch.setattr(harness, "command", fake_command)
+    harness.create_cluster()
+    assert harness.cluster_owned is True
+    assert [name for name, _ in calls] == [
+        "kind-create-cluster",
+        f"create-namespace-{APP_NAMESPACE}",
+        f"create-namespace-{DIND_NAMESPACE}",
+        "wait-coredns",
+    ]
+
+
+def test_failed_create_without_node_containers_does_not_own_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="absent-cluster", context="kind-absent-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(harness, "command", _docker_command_fake(calls))
+    with pytest.raises(HarnessError, match="kind create timed out"):
+        harness.create_cluster()
+    assert harness.cluster_owned is False
+    assert harness.teardown() == "not-created"
+    assert not any(name == "kind-delete-cluster" for name, _ in calls)
+
+
+def test_failed_create_with_new_node_containers_owns_cluster_and_teardown_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="owned-cluster", context="kind-owned-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    fake = _docker_command_fake(calls, container_ids=["new-node"], created=["2999-01-01T00:00:00Z"])
+    monkeypatch.setattr(harness, "command", fake)
     monkeypatch.setattr(proof, "_list_kind_clusters", lambda: set())
     with pytest.raises(HarnessError, match="kind create timed out"):
         harness.create_cluster()
@@ -315,20 +373,67 @@ def test_failed_create_still_owns_cluster_and_teardown_deletes(monkeypatch: pyte
     assert "owned-cluster" in calls[-1][1]
 
 
-def test_timed_out_create_still_attempts_delete_and_raises_on_survivor(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_failed_create_with_foreign_node_containers_refuses_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="foreign-cluster", context="kind-foreign-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    fake = _docker_command_fake(calls, container_ids=["old-node"], created=["2000-01-01T00:00:00Z"])
+    monkeypatch.setattr(harness, "command", fake)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: set())
+    with pytest.raises(HarnessError, match="refusing to delete") as exc_info:
+        harness.create_cluster()
+    assert "foreign-cluster" in str(exc_info.value)
+    assert harness.cluster_owned is False
+    assert harness.teardown() == "not-created"
+    assert not any(name == "kind-delete-cluster" for name, _ in calls)
+    list_call = next(argv for name, argv in calls if name == "docker-list-kind-cluster-containers")
+    assert "label=io.x-k8s.kind.cluster=foreign-cluster" in list_call
+    inspect_call = next(argv for name, argv in calls if name == "docker-inspect-kind-cluster-containers")
+    assert inspect_call[:4] == ["docker", "inspect", "--format", "{{.Created}}"]
+    assert inspect_call[4:] == ["old-node"]
+
+
+@pytest.mark.parametrize("failure", ["ps", "inspect"])
+def test_failed_create_with_docker_inspection_error_refuses_delete(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    harness = RunnerReplicaHarness(cluster="unverified-cluster", context="kind-unverified-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    fake = _docker_command_fake(
+        calls,
+        container_ids=["node"],
+        created=["2999-01-01T00:00:00Z"],
+        ps_error=failure == "ps",
+        inspect_error=failure == "inspect",
+    )
+    monkeypatch.setattr(harness, "command", fake)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: set())
+    with pytest.raises(HarnessError, match="refusing to delete") as exc_info:
+        harness.create_cluster()
+    assert "unverified-cluster" in str(exc_info.value)
+    assert harness.cluster_owned is False
+    assert harness.teardown() == "not-created"
+    assert not any(name == "kind-delete-cluster" for name, _ in calls)
+
+
+def test_failed_create_with_invalid_container_timestamp_refuses_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="bad-time-cluster", context="kind-bad-time-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    fake = _docker_command_fake(calls, container_ids=["node"], created=["not-a-timestamp"])
+    monkeypatch.setattr(harness, "command", fake)
+    with pytest.raises(HarnessError, match="refusing to delete") as exc_info:
+        harness.create_cluster()
+    assert "bad-time-cluster" in str(exc_info.value)
+    assert harness.cluster_owned is False
+    assert not any(name == "kind-delete-cluster" for name, _ in calls)
+
+
+def test_timed_out_create_with_new_node_containers_attempts_delete_and_raises_on_survivor(monkeypatch: pytest.MonkeyPatch) -> None:
     harness = RunnerReplicaHarness(cluster="owned-survivor", context="kind-owned-survivor")
     calls: list[tuple[str, list[str]]] = []
-
-    def fake_command(name: str, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        calls.append((name, argv))
-        if name == "kind-create-cluster":
-            raise HarnessError("kind create timed out")
-        return subprocess.CompletedProcess(argv, 0, b"", b"")
-
-    monkeypatch.setattr(harness, "command", fake_command)
+    fake = _docker_command_fake(calls, container_ids=["new-node"], created=["2999-01-01T00:00:00Z"])
+    monkeypatch.setattr(harness, "command", fake)
     monkeypatch.setattr(proof, "_list_kind_clusters", lambda: {"owned-survivor"})
     with pytest.raises(HarnessError, match="kind create timed out"):
         harness.create_cluster()
+    assert harness.cluster_owned is True
     with pytest.raises(HarnessError, match="still exists"):
         harness.teardown()
     assert calls[-1][0] == "kind-delete-cluster"
