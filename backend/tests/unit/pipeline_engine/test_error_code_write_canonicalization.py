@@ -70,6 +70,18 @@ def test_exception_error_code_uses_the_concrete_sandbox_subclass_code() -> None:
         assert exception_error_code(exc) == expected
 
 
+def test_exception_error_code_uses_an_instance_error_code_first() -> None:
+    class _PlainError(Exception):
+        pass
+
+    exc = _PlainError("boom")
+    exc.error_code = "executor_stalled"
+    assert exception_error_code(exc) == "agent.stall"
+
+    exc.error_code = "some_unregistered_code"
+    assert exception_error_code(exc) == "harness.executor_failed"
+
+
 async def test_update_run_status_persists_canonical_codes(
     sqlite_runs_engine,
 ) -> None:
@@ -126,11 +138,23 @@ async def test_transition_run_canonicalises_the_bound_code() -> None:
     assert captured[0]["error_code"] == "agent.stall"
     assert captured[0]["error_detail"] == "went silent"
 
+    ok = await transition_run(
+        _Session(),  # type: ignore[arg-type]
+        uuid.uuid4(),
+        uuid.uuid4(),
+        target_status="failed",
+        error_code=None,
+        error_detail="no code",
+    )
+    assert ok is False
+    assert captured[1]["error_code"] is None
+    assert captured[1]["error_detail"] == "no code"
+
 
 async def test_cancel_run_canonicalises_its_error_code() -> None:
     from farna.db.crud.run import cancel_run
 
-    captured: dict[str, Any] = {}
+    captured: list[dict[str, Any]] = []
 
     class _Result:
         def fetchone(self) -> None:
@@ -138,7 +162,7 @@ async def test_cancel_run_canonicalises_its_error_code() -> None:
 
     class _Session:
         async def execute(self, _stmt: object, params: dict[str, Any] | None = None) -> _Result:
-            captured.update(params or {})
+            captured.append(dict(params or {}))
             return _Result()
 
     result = await cancel_run(
@@ -147,7 +171,15 @@ async def test_cancel_run_canonicalises_its_error_code() -> None:
         error_code="check_blocked",
     )
     assert result is None
-    assert captured["error_code"] == "check.blocked"
+    assert captured[0]["error_code"] == "check.blocked"
+
+    result = await cancel_run(
+        _Session(),  # type: ignore[arg-type]
+        uuid.uuid4(),
+        error_code="org_capacity_limited",
+    )
+    assert result is None
+    assert captured[1]["error_code"] == "org_capacity_limited"
 
 
 async def test_fail_run_terminal_writes_canonical_code_and_keeps_raw_class_in_detail() -> None:
