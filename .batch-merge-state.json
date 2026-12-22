@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "0167c89d693b7bcf32e54f52b58d3fbcff64ea0d",
-  "batch_head_sha": "339a7c731ae64618ea6e8cd7720deb69661008cc",
+  "batch_head_sha": "04ec8159e4ed585a858c31c5e5e55f0933bbb718",
   "batch_id": "1797944429-2f124fa0",
   "branch": "batch/1797944429-2f124fa0",
   "checkpointed_at": "2026-12-22T13:00:54Z",
@@ -204,9 +204,18 @@
       "group_total": 2,
       "partial": false,
       "sha": "339a7c731ae64618ea6e8cd7720deb69661008cc"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 2,
+      "group_key": "job:Validation: new issues gate (SonarCloud)",
+      "group_total": 2,
+      "partial": false,
+      "sha": "04ec8159e4ed585a858c31c5e5e55f0933bbb718"
     }
   ],
-  "repair_commit": "339a7c731ae64618ea6e8cd7720deb69661008cc",
+  "repair_commit": "04ec8159e4ed585a858c31c5e5e55f0933bbb718",
   "repair_progress": {
     "groups": [
       {
@@ -227,64 +236,13 @@
       }
     ],
     "groups_done": [
-      "job:Validation: backend non-unit suites"
+      "job:Validation: backend non-unit suites",
+      "job:Validation: new issues gate (SonarCloud)"
     ],
     "run_id": 51063920220
   },
-  "repair_retries": {
-    "51063920220::job:Validation: new issues gate (SonarCloud)": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": ":{\"id\":\"prt_29df14508001YrJjmEBpWjpz48\",\"messageID\":\"msg_29df13d64001SFr0fm6WQoEBLu\",\"sessionID\":\"ses_d620fb230ffezrI4rixgtNKEGP\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797946165176,\"sessionID\":\"ses_d620fb230ffezrI4rixgtNKEGP\",\"part\":{\"id\":\"prt_29df1450b001uSp55Efj7hpsn1\",\"messageID\":\"msg_29df13d64001SFr0fm6WQoEBLu\",\"sessionID\":\"ses_d620fb230ffezrI4rixgtNKEGP\",\"type\":\"text\",\"text\":\"Fixed the SonarCloud cognitive-complexity finding (python:S3776) in `backend/src/farna/launcher/entry.py:1242` by extracting the worker-count clamping and worker-name logic into module-level helpers, preserving PR #4621 behaviour.\\n\\nQuick gates: `git diff --check` and `py_compile` passed; ruff not installed (skipped). Changes left uncommitted in the working tree.\",\"time\":{\"start\":1797946164491,\"end\":1797946165099}}}\n{\"type\":\"step_finish\",\"timestamp\":1797946165176,\"sessionID\":\"ses_d620fb230ffezrI4rixgtNKEGP\",\"part\":{\"id\":\"prt_29df1476e001BMi8cHf6Awfk0X\",\"reason\":\"stop\",\"messageID\":\"msg_29df13d64001SFr0fm6WQoEBLu\",\"sessionID\":\"ses_d620fb230ffezrI4rixgtNKEGP\",\"type\":\"step-finish\",\"tokens\":{\"total\":43817,\"input\":975,\"output\":89,\"reasoning\":1,\"cache\":{\"write\":0,\"read\":42752}},\"cost\":0.000328506}}\n",
-        "quick_gate_failure": "- ruff_check: PERF401 Use a list comprehension to create a transformed list\n    --> backend/src/farna/launcher/entry.py:1323:9\n     |\n1321 |     child_defs: list[tuple[str, list[str], Callable[[dict[str, str]], dict[str, str]]]] = []\n1322 |     for index in range(runs_worker_count):\n1323 |         child_defs.append((_saq_runs_worker_name(index), runs_argv, _runs_child_env(index)))\n     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n1324 |     child_defs.append((\"saq-system\", system_argv, _system_child_env))\n     |\nhelp: Replace for loop with list comprehension\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled."
-      },
-      "forbidden_paths": [],
-      "group_key": "job:Validation: new issues gate (SonarCloud)",
-      "last_failure_at": "2026-12-22T13:29:27Z",
-      "last_reason": "repair_failed_quick_gate",
-      "quick_gate": {
-        "changed_paths": [
-          "backend/src/farna/launcher/entry.py"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "name": "python_syntax",
-            "status": "passed"
-          },
-          {
-            "detail": "PERF401 Use a list comprehension to create a transformed list\n    --> backend/src/farna/launcher/entry.py:1323:9\n     |\n1321 |     child_defs: list[tuple[str, list[str], Callable[[dict[str, str]], dict[str, str]]]] = []\n1322 |     for index in range(runs_worker_count):\n1323 |         child_defs.append((_saq_runs_worker_name(index), runs_argv, _runs_child_env(index)))\n     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n1324 |     child_defs.append((\"saq-system\", system_argv, _system_child_env))\n     |\nhelp: Replace for loop with list comprehension\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_check",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_format",
-            "status": "passed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "PERF401 Use a list comprehension to create a transformed list\n    --> backend/src/farna/launcher/entry.py:1323:9\n     |\n1321 |     child_defs: list[tuple[str, list[str], Callable[[dict[str, str]], dict[str, str]]]] = []\n1322 |     for index in range(runs_worker_count):\n1323 |         child_defs.append((_saq_runs_worker_name(index), runs_argv, _runs_child_env(index)))\n     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n1324 |     child_defs.append((\"saq-system\", system_argv, _system_child_env))\n     |\nhelp: Replace for loop with list comprehension\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_check"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
-      "run_id": 51063920220,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
-  },
   "run_id": 51063920220,
-  "updated_at": "2026-12-22T13:29:30Z",
+  "updated_at": "2026-12-22T13:36:07Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4622,
   "version": 1
