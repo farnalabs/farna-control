@@ -1552,6 +1552,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-ci-cell-matrix](core/ci-cell-matrix.md) => PRD N/A
 - [feat-core-reference-stack-tuples](core/reference-stack-tuples.md) => PRD N/A
 - [feat-core-run-binding-snapshot](core/run-binding-snapshot.md) => PRD N/A
+- [feat-core-tracker-source-host-bindings](core/tracker-source-host-bindings.md) => PRD N/A
 
 ### Environments
 - [feat-environments](environments/environments.md) => PRD N/A

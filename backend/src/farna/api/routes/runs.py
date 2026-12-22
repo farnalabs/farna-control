@@ -56,6 +56,7 @@ from farna.api.services.run_application import ManualRunCommand, create_manual_r
 from farna.api.team_scope import enforce_run_start_team_gate, resolve_trigger_run_team_scope
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
+from farna.binding_snapshot import CapabilityDeltaRecord
 from farna.binding_snapshot.historical import (
     binding_snapshot_payload,
     load_run_binding_snapshot_in_session,
@@ -139,6 +140,7 @@ from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import CANCEL_REASON_USER_REQUESTED, TERMINAL_STATUSES, Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -441,6 +443,51 @@ async def _do_get_workspace_inputs(
     except Exception:
         _log.warning(
             "runs.workspace_inputs_unavailable",
+            extra={"run_id": str(run_id)},
+            exc_info=True,
+        )
+        return None
+
+
+def _capability_delta_display_rows(rows: list[RunBindingSnapshot]) -> list[dict[str, str]]:
+    """Render the run's recorded binding capability deltas as display rows."""
+    display_rows: list[dict[str, str]] = []
+    for row in sorted(rows, key=lambda item: str(item.slot)):
+        raw_deltas = row.capability_deltas if isinstance(row.capability_deltas, list) else []
+        display_rows.extend(CapabilityDeltaRecord.model_validate(raw_delta).display_row() for raw_delta in raw_deltas)
+    return display_rows
+
+
+async def _do_get_capability_deltas(
+    factory: async_sessionmaker[AsyncSession],
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+) -> list[dict[str, str]] | None:
+    """Load the run binding snapshot capability deltas for display on the run record.
+
+    Returns None when the run predates the binding snapshot or the best-effort
+    read fails; a snapshot with no deltas returns an empty list.
+    """
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            rows = list(
+                (
+                    await session.execute(
+                        select(RunBindingSnapshot).where(RunBindingSnapshot.run_id == run_id).order_by(RunBindingSnapshot.slot.asc()),
+                    )
+                )
+                .scalars()
+                .all(),
+            )
+        if not rows:
+            return None
+        return _capability_delta_display_rows(rows)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "runs.capability_deltas_unavailable",
             extra={"run_id": str(run_id)},
             exc_info=True,
         )
@@ -1278,6 +1325,7 @@ class RunResponse(BaseModel):
     # ``0``, never the run number. Additive/nullable: existing consumers are
     # unaffected.
     snapshot_version: int | None = None
+    capability_deltas: list[dict[str, str]] | None = None
     error_detail: str | None = None
     error_code: str | None = None
     # FAR-1233 cancellation transparency: WHY this run was cancelled (one of
@@ -1505,6 +1553,7 @@ class _RunDisplayContext:
     work_item_refs: list[dict[str, Any]] | None = None
     child_runs: list[dict[str, Any]] | None = None
     capacity: dict[str, Any] | None = None
+    capability_deltas: list[dict[str, str]] | None = None
 
 
 def _resolve_token_consumption(run: Any) -> dict[str, Any] | None:
@@ -1649,6 +1698,7 @@ def _build_run_response(
         langgraph_thread_id=run.langgraph_thread_id,
         snapshot_id=snapshot_id,
         snapshot_version=snapshot_version,
+        capability_deltas=ctx.capability_deltas,
         error_detail=error_detail,
         error_code=error_code,
         # FAR-1233: both columns are genuinely ``str | None`` on the row, so the
@@ -2140,6 +2190,7 @@ async def get_run_status(
         otlp_endpoint = await _do_get_otel_endpoint(factory, principal.organisation_id)
         trigger_actor, capacity, child_runs = await _run_with_retry(lambda: _do_get_run_observability(factory, principal, run))
         workspace_inputs = await _run_with_retry(lambda: _do_get_workspace_inputs(factory, principal, run_id))
+        capability_deltas = await _run_with_retry(lambda: _do_get_capability_deltas(factory, principal, run_id))
         deadline_triage = await _run_with_retry(
             lambda: _do_get_deadline_triage(
                 factory,
@@ -2199,6 +2250,7 @@ async def get_run_status(
             work_item_refs=run.work_item_refs,
             child_runs=child_runs,
             capacity=capacity,
+            capability_deltas=capability_deltas,
         ),
         gate_fired=gate_fired,
         workspace_inputs=workspace_inputs,

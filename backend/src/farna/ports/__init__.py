@@ -93,6 +93,23 @@ class BindingRefusedError(RuntimeError):
 
 def binding_refusal_message(decision: BindingDecision) -> str:
     """Build the operator-facing refusal sentence for an ineligible binding."""
+    if decision.port == SLOT_EXECUTION_ENVIRONMENT:
+        return _execution_environment_refusal_message(decision)
+    if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY:
+        missing = ", ".join(decision.missing_required)
+        return f"This {decision.port} binding does not provide required capabilities: {missing}."
+    if decision.refusal_code == REFUSAL_PORT_MISMATCH:
+        return f"This {decision.port} binding did not match the {decision.port} port."
+    if decision.refusal_code == REFUSAL_CONTRACT_VERSION_MISMATCH:
+        return f"This {decision.port} binding uses an incompatible contract version."
+    if decision.refusal_code == REFUSAL_PROBE_FAILED:
+        return f"The {decision.port} capability probe failed."
+    if decision.refusal_code == REFUSAL_UNDECLARED_CAPABILITY:
+        return f"The {decision.port} capability probe reported undeclared capabilities."
+    return f"This {decision.port} binding cannot satisfy the required capabilities."
+
+
+def _execution_environment_refusal_message(decision: BindingDecision) -> str:
     if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY:
         missing = ", ".join(decision.missing_required)
         return f"This execution environment does not provide required capabilities: {missing}."

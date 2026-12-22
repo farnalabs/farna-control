@@ -607,7 +607,7 @@ def test_model_endpoint_capabilities_intersect_mixed_bound_providers() -> None:
     assert "completion.structured" in {delta.capability for delta in model_slot.capability_deltas}
 
 
-def test_unbound_run_records_honest_deltas_without_claimed_capabilities() -> None:
+def test_default_run_records_honest_unbound_deltas_for_every_unbound_slot() -> None:
     snapshots = build_slot_snapshots()
     for snapshot in snapshots:
         assert snapshot.adapter_identifier == f"unbound:{snapshot.slot}"

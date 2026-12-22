@@ -11,7 +11,7 @@ import re
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -2397,6 +2397,7 @@ class CreateRunOptions(TypedDict, total=False):
     run_group_id: uuid.UUID | None
     run_group_kind: str | None
     thread_id: str | None
+    connector_binding_resolver: Callable[[tuple[dict[str, Any], ...]], tuple[Any | None, Any | None]] | None
 
 
 @dataclass(frozen=True)
@@ -2432,6 +2433,7 @@ class _CreateRunOptionsView:
     run_group_id: uuid.UUID | None
     run_group_kind: str | None
     thread_id: str | None
+    connector_binding_resolver: Callable[[tuple[dict[str, Any], ...]], tuple[Any | None, Any | None]] | None
 
 
 def _read_create_run_options(options: CreateRunOptions) -> _CreateRunOptionsView:
@@ -2458,6 +2460,7 @@ def _read_create_run_options(options: CreateRunOptions) -> _CreateRunOptionsView
         run_group_id=options.get("run_group_id"),
         run_group_kind=options.get("run_group_kind"),
         thread_id=options.get("thread_id"),
+        connector_binding_resolver=options.get("connector_binding_resolver"),
     )
 
 
@@ -2570,6 +2573,7 @@ async def create_run(
         model_backend_pins_json=model_backend_pins_json,
         environment_profile_id=environment_profile_id,
         variant_config_snapshot=opts.variant_config_snapshot,
+        connector_binding_resolver=opts.connector_binding_resolver,
     )
     await _finalise_created_run(
         session,

@@ -757,6 +757,68 @@ def test_generator_write_document_reports_write_error(tmp_path: Path, monkeypatc
     assert "cannot write" in problems[0]
 
 
+def test_manifest_names_beta_proof_tracker_and_source_host_bindings() -> None:
+    manifest = load_manifest()
+    bindings = {binding.port: binding for binding in manifest.bindings}
+    assert set(bindings) == {"tracker", "source_host"}
+    assert bindings["tracker"].adapter == "linear"
+    assert bindings["tracker"].role == "beta_proof"
+    assert bindings["tracker"].contract_version == "1.0"
+    assert bindings["source_host"].adapter == "github"
+    assert bindings["source_host"].role == "beta_proof"
+    assert bindings["source_host"].contract_version == "1.0"
+    capabilities = {entry.port: entry for entry in manifest.capabilities}
+    assert capabilities["tracker"].status == "supported"
+    assert capabilities["source_host"].status == "supported"
+
+
+def test_manifest_requires_beta_proof_tracker_and_source_host_bindings() -> None:
+    data = _manifest_data()
+    data["bindings"] = [binding for binding in data["bindings"] if binding["port"] != "source_host"]
+
+    with pytest.raises(VersionManifestError, match="must name the Beta proof binding"):
+        validate_manifest_data(data)
+
+
+def test_binding_validation_rejects_blank_unknown_duplicate_and_unmatched_entries() -> None:
+    data = _manifest_data()
+    data["bindings"][0]["port"] = " "
+    with pytest.raises(VersionManifestError, match="must record a port"):
+        validate_manifest_data(data)
+
+    data = _manifest_data()
+    data["bindings"][0]["adapter"] = " "
+    with pytest.raises(VersionManifestError, match="must record an adapter"):
+        validate_manifest_data(data)
+
+    data = _manifest_data()
+    data["bindings"][0]["contract_version"] = " "
+    with pytest.raises(VersionManifestError, match="must record a contract version"):
+        validate_manifest_data(data)
+
+    data = _manifest_data()
+    data["bindings"][0]["port"] = "mystery_port"
+    with pytest.raises(VersionManifestError, match="names unknown port"):
+        validate_manifest_data(data)
+
+    data = _manifest_data()
+    data["bindings"].append(dict(data["bindings"][0]))
+    with pytest.raises(VersionManifestError, match="duplicates a binding"):
+        validate_manifest_data(data)
+
+
+def test_generated_block_renders_beta_proof_bindings_and_capability_delta() -> None:
+    manifest = load_manifest()
+    rendered = render_generated_block(manifest)
+
+    assert "### Beta proof bindings" in rendered
+    assert "| beta_proof | tracker | linear | 1.0 |" in rendered
+    assert "| beta_proof | source_host | github | 1.0 |" in rendered
+    assert "| tracker | linear | work_item.list | optional |" in rendered
+    assert "conformance-kit:tracker:" in rendered
+    assert "conformance-kit:source_host:" in rendered
+
+
 def _write_manifest(data: dict[str, Any], tmp_path: Path) -> Path:
     path = tmp_path / "manifest.yaml"
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
