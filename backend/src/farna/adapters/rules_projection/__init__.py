@@ -415,7 +415,7 @@ def _document_spec(file: RuleSourceFile) -> _DocumentSpec | None:
     data, body = _parse_frontmatter(path, file.content)
     kind = _frontmatter_text(data, "kind", path)
     if kind != expected_kind:
-        raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} must declare kind {expected_kind!r}, got {kind!r}")
+        raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} must declare kind {expected_kind!r}, got {_masked_text(kind)!r}")
     document_id = _frontmatter_text(data, "id", path)
     if not _is_safe_document_id(document_id):
         raise RulesProjectionInputError(
@@ -486,7 +486,7 @@ def _render_documents(specs: tuple[_DocumentSpec, ...]) -> tuple[CompiledRuleDoc
         guidance_ids = [spec.document_id for spec in always_guidance]
         if len(guidance_ids) != len(set(guidance_ids)):
             duplicate_id = next(guidance_id for guidance_id in guidance_ids if guidance_ids.count(guidance_id) > 1)
-            raise RulesProjectionInputError(f"rule source declares duplicate always-guidance id {duplicate_id!r}")
+            raise RulesProjectionInputError(f"rule source declares duplicate always-guidance id {_masked_text(duplicate_id)!r}")
         documents.append(_agents_document(always_guidance))
     documents.sort(key=lambda document: document.target_path)
     return tuple(documents)
@@ -736,7 +736,11 @@ class RulesProjectionAdapter:
             source_digests=source_digests,
             documents=documents,
         )
-        return replace(artefact, digest=compiled_artefact_digest(artefact))
+        artefact = replace(artefact, digest=compiled_artefact_digest(artefact))
+        credential_paths = _credential_paths_from_artefact(artefact)
+        if credential_paths:
+            raise RulesProjectionCredentialError(paths=credential_paths)
+        return artefact
 
     def pin_compiled_digest(self, artefact: CompiledRuleArtefact | Mapping[str, Any]) -> PinnedRuleDigest:
         """Pin the canonical digest of a compiled rule artefact."""
