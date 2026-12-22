@@ -289,12 +289,19 @@ def test_detect_drift_names_all_four_states() -> None:
     with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
         adapter.detect_drift(None, replace(compiled, stack_tuple="typescript-pnpm-vitest"))
     masked_stack = 'password: "two words"'
-    with pytest.raises(RulesProjectionUnsupportedStackError) as drift_stack_info:
+    with pytest.raises(RulesProjectionCredentialError) as drift_stack_info:
         adapter.detect_drift(None, replace(compiled, stack_tuple=masked_stack))
     assert "two words" not in str(drift_stack_info.value)
-    with pytest.raises(RulesProjectionUnsupportedStackError) as project_stack_info:
+    with pytest.raises(RulesProjectionCredentialError) as project_stack_info:
         adapter.project_rules(replace(compiled, stack_tuple=masked_stack))
     assert "two words" not in str(project_stack_info.value)
+    placeholder_stack = "password: <placeholder>"
+    with pytest.raises(RulesProjectionUnsupportedStackError) as drift_placeholder:
+        adapter.detect_drift(None, replace(compiled, stack_tuple=placeholder_stack))
+    assert "<placeholder>" not in str(drift_placeholder.value)
+    with pytest.raises(RulesProjectionUnsupportedStackError) as project_placeholder:
+        adapter.project_rules(replace(compiled, stack_tuple=placeholder_stack))
+    assert "<placeholder>" not in str(project_placeholder.value)
 
 
 def test_typescript_stack_projection_is_refused_with_named_error() -> None:
@@ -362,12 +369,18 @@ def test_sensitive_assignment_in_rule_source_path_is_masked_in_error() -> None:
     with pytest.raises(RulesProjectionCredentialError) as two_assignment_info:
         adapter.compile_rules(two_assignment_source)
     assert "secondsecret" not in str(two_assignment_info.value)
+    multiline_path = 'x/password: "line1\nline2secret".md'
+    multiline_source = clean_reference_source()
+    multiline_source[multiline_path] = "---\nkind: rule\nid: multiline\ndisplayName: Multiline\n---\n\nSafe body.\n"
+    with pytest.raises(RulesProjectionCredentialError) as multiline_info:
+        adapter.compile_rules(multiline_source)
+    assert "line2secret" not in str(multiline_info.value)
 
 
 def test_malformed_yaml_error_does_not_echo_a_sensitive_value() -> None:
     adapter = _adapter()
     source = {
-        ".farna/resources/rules/broken.md": '---\nkind: rule\nid: broken\ndisplayName: Broken\npassword: "supersecretword\n---\nbody',
+        ".farna/resources/rules/broken.md": '---\nkind: rule\nid: broken\ndisplayName: "supersecretword\n---\nbody',
     }
     with pytest.raises(RulesProjectionInputError) as exc_info:
         adapter.compile_rules(source)
@@ -381,7 +394,7 @@ def test_malformed_yaml_error_does_not_echo_a_sensitive_value() -> None:
 def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
     adapter = _adapter()
     source = {
-        ".farna/resources/rules/plural.md": "---\nkind: rule\nid: plural\ndisplayName: Plural\nkeys: [one, two]\ncredentials: none\ntokens: [alpha, beta]\n---\n\nSafe body.\n",
+        ".farna/resources/rules/plural.md": '---\nkind: rule\nid: plural\ndisplayName: Plural\nkeys: [one, two]\ncredentials: none\ntokens: [alpha, beta]\npasswords: "two words"\nsecrets: true\n---\n\nSafe body.\n',
     }
     assert "plural" in {document.document_id for document in adapter.compile_rules(source).documents}
 
@@ -588,10 +601,7 @@ def test_clean_rule_source_with_benign_token_prose_is_projected() -> None:
     url_projection = adapter.project_rules(adapter.compile_rules(url_source))
     assert ".farna-rules/url.md" in [file.path for file in url_projection.files]
     prose_source = _rule_source_with_body(
-        "Credentials: decrypted values never enter state. Permission keys: name a key carefully.\n"
-        "Bearer redacted and Bearer $GITHUB_TOKEN and Bearer {{token}}.\n"
-        'password: decrypted. password: "two words".\n'
-        'api_key: <your-key>. api_key: $API_KEY. api_key: redacted. api_key: tombstone. api_key: "". api_key: ••••••.',
+        'Credentials: decrypted values never enter state. Permission keys: name a key carefully.\nBearer redacted and Bearer $GITHUB_TOKEN and Bearer {{token}}.\napi_key: <your-key>. api_key: $API_KEY. api_key: redacted. api_key: tombstone. api_key: "". api_key: ••••••.',
         rule_id="prose",
     )
     prose_projection = adapter.project_rules(adapter.compile_rules(prose_source))
@@ -629,11 +639,30 @@ def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() 
         plural_secret = _rule_source_with_body(f"{key}: hunter2", rule_id=f"{key}-secret")
         with pytest.raises(RulesProjectionCredentialError):
             adapter.compile_rules(plural_secret)
+    symbol_plural = _rule_source_with_body("tokens: abc-def", rule_id="symbol-plural")
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.compile_rules(symbol_plural)
+    for body in ("Set api_key: secretword in the config.", "Set password: letmein in the config."):
+        body_secret = _rule_source_with_body(body, rule_id="body-secret")
+        with pytest.raises(RulesProjectionCredentialError):
+            adapter.compile_rules(body_secret)
     plural_frontmatter = {
         ".farna/resources/rules/pluralsecret.md": "---\nkind: rule\nid: pluralsecret\ndisplayName: Pluralsecret\ntokens: hunter2\n---\n\nSafe body.\n",
     }
     with pytest.raises(RulesProjectionCredentialError):
         adapter.compile_rules(plural_frontmatter)
+    for name, body in (
+        ("block-list", "tokens:\n  - hunter2"),
+        ("block-scalar", "tokens: |\n  hunter2"),
+        ("block-mapping", "credentials:\n  value: correcthorsebatterystaple"),
+        ("scalar-continuation", "api_key:\n  secretword"),
+        ("container-list", "api_key:\n  - one\n  - two"),
+    ):
+        block_frontmatter = {
+            f".farna/resources/rules/{name}.md": f"---\nkind: rule\nid: {name}\ndisplayName: {name}\n{body}\n---\n\nSafe body.\n",
+        }
+        with pytest.raises(RulesProjectionCredentialError):
+            adapter.compile_rules(block_frontmatter)
     list_frontmatter = {
         ".farna/resources/rules/listfront.md": "---\nkind: rule\nid: listfront\ndisplayName: Listfront\napi_key: [one, two]\n---\n\nSafe body.\n",
     }
