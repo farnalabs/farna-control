@@ -726,3 +726,65 @@ async def test_legacy_snapshot_detail_agent_pins_null(
     )
     assert detail.status_code == 200, detail.text
     assert detail.json()["agent_pins_json"] is None
+
+
+async def test_from_template_rejects_invalid_agent_version_pins(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+) -> None:
+    from farna.db.models.library_primitive import LibraryPrimitive
+
+    org_id = await _seed_org(db_engine)
+    account_id = await _seed_account(db_engine, org_id)
+    headers = _auth_headers(org_id, account_id)
+    agent_id = await _seed_agent(db_engine, org_id, account_id)
+    draft_id = await _seed_agent_version(db_engine, org_id, agent_id, version_no=1, status="draft")
+    archived_id = await _seed_agent_version(db_engine, org_id, agent_id, version_no=2, status="archived")
+    harness_id = await _seed_agent_version(db_engine, org_id, agent_id, version_no=3)
+    inline_id = await _seed_agent_version(
+        db_engine,
+        org_id,
+        agent_id,
+        version_no=4,
+        kind="inline_llm",
+        harness=None,
+        model_class=None,
+        resolved_json={"requiredEnvironmentCapabilities": []},
+        required_environment_capabilities=[],
+    )
+
+    org_b = await _seed_org(db_engine)
+    account_b = await _seed_account(db_engine, org_b)
+    agent_b = await _seed_agent(db_engine, org_b, account_b)
+    foreign_id = await _seed_agent_version(db_engine, org_b, agent_b, version_no=1)
+
+    cases = [
+        {"id": NODE_ID, "node_type": "sandbox_agent", "position": {"x": 0, "y": 0}, "template_id": "opencode", "agent_prompt": "do work", "agent_commands": ["opencode run"], "agent_version_id": str(draft_id)},
+        {"id": NODE_ID, "node_type": "sandbox_agent", "position": {"x": 0, "y": 0}, "template_id": "opencode", "agent_prompt": "do work", "agent_commands": ["opencode run"], "agent_version_id": str(archived_id)},
+        {"id": NODE_ID, "node_type": "sandbox_agent", "position": {"x": 0, "y": 0}, "template_id": "opencode", "agent_prompt": "do work", "agent_commands": ["opencode run"], "agent_version_id": str(foreign_id)},
+        {"id": NODE_ID, "node_type": "sandbox_agent", "position": {"x": 0, "y": 0}, "template_id": "opencode", "agent_prompt": "do work", "agent_commands": ["opencode run"], "agent_version_id": str(uuid.uuid4())},
+        {"id": NODE_ID, "node_type": "sandbox_agent", "position": {"x": 0, "y": 0}, "template_id": "opencode", "agent_prompt": "do work", "agent_commands": ["opencode run"], "agent_version_id": str(inline_id)},
+        {"id": NODE_ID, "node_type": "agent", "position": {"x": 0, "y": 0}, "agent_id": str(agent_id), "agent_version_id": str(harness_id)},
+        {"id": NODE_ID, "node_type": "manual", "position": {"x": 0, "y": 0}, "label": "m", "output_schema_json": {"type": "object"}, "agent_version_id": str(harness_id)},
+    ]
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    for index, node in enumerate(cases):
+        primitive_id = uuid.uuid4()
+        async with factory() as session:
+            primitive = LibraryPrimitive(
+                id=primitive_id,
+                organisation_id=org_id,
+                source="local",
+                primitive_type="pipeline_template",
+                name=f"Pinned Template {index}",
+                slug=f"pinned-template-{primitive_id.hex}",
+                author="pins-test",
+                version="1.0.0",
+                content_json={"agents": [], "graph_nodes": [node], "edges": []},
+                account_id=account_id,
+            )
+            session.add(primitive)
+            await session.commit()
+        resp = await integration_client.post(f"/api/v1/pipelines/from-template/{primitive_id}", headers=headers, timeout=30.0)
+        assert resp.status_code == 422, resp.text
+        assert "agent_version" in resp.text
