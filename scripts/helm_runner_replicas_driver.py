@@ -33,6 +33,8 @@ ORPHAN_AGE_SECONDS = 600
 FOREIGN_MACHINE_ID = "foreign-deployment-machine"
 ORPHAN_CONTAINER_PREFIX = "helm-runner-orphan-"
 FOREIGN_CONTAINER_PREFIX = "helm-runner-foreign-"
+PROXY_DENIED_PROBE_PATH = "/networks"
+PROXY_DENIED_EXPECTED_STATUS = 403
 
 
 class EvidenceError(AssertionError):
@@ -91,6 +93,10 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     _require(isinstance(inspect_errors, list), f"workspace_inspection_errors is not a list: {inspect_errors!r}")
     _require(not inspect_errors, f"workspace container inspect errors occurred: {inspect_errors}")
     _require(int(evidence["remaining_workspace_containers"]) == 0, f"workspace containers remained after completion: {evidence['remaining_workspace_containers']}")
+    denied_path = evidence.get("socket_proxy_denied_path")
+    _require(denied_path == PROXY_DENIED_PROBE_PATH, f"denied proxy probe path was {denied_path!r}, expected {PROXY_DENIED_PROBE_PATH!r}")
+    denied_status = evidence.get("socket_proxy_denied_status")
+    _require(denied_status == PROXY_DENIED_EXPECTED_STATUS, f"denied proxy probe GET {PROXY_DENIED_PROBE_PATH} returned {denied_status!r}, expected {PROXY_DENIED_EXPECTED_STATUS}")
 
 
 def validate_orphan_evidence(evidence: dict[str, Any]) -> None:
@@ -620,6 +626,27 @@ async def container_exists(docker: Any, container_id: str) -> bool:
     return True
 
 
+def _proxy_http_base(docker_host: str) -> str:
+    if not docker_host.startswith("tcp://"):
+        raise EvidenceError(f"denied proxy probe requires a tcp:// Docker endpoint, got {docker_host!r}")
+    return "http://" + docker_host[len("tcp://") :]
+
+
+async def probe_denied_proxy_path(docker_host: str, path: str = PROXY_DENIED_PROBE_PATH, *, timeout_seconds: float = 10.0) -> int:
+    import aiohttp
+
+    base = _proxy_http_base(docker_host)
+    try:
+        async with (
+            aiohttp.ClientSession() as session,
+            session.get(f"{base}{path}", timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as response,
+        ):
+            await response.read()
+            return int(response.status)
+    except (aiohttp.ClientError, TimeoutError) as exc:
+        raise EvidenceError(f"denied proxy probe GET {path} failed: {type(exc).__name__}: {exc}") from exc
+
+
 async def _count_labelled_containers(docker: Any, run_ids: list[str]) -> int:
     total = 0
     for run_id in run_ids:
@@ -781,6 +808,7 @@ async def run_proof() -> dict[str, Any]:
     docker_host = _docker_host()
     workspace_network = _workspace_network()
     expected_machine_id = _expected_machine_id()
+    denied_proxy_status = await probe_denied_proxy_path(docker_host)
 
     redis_client = await open_redis(redis_url)
     initial_ids, initial_raw = await worker_ids_from_stats(redis_client)
@@ -866,6 +894,8 @@ async def run_proof() -> dict[str, Any]:
         "job_worker_ids": sorted(attribution.job_worker_ids),
         "job_attributed_runs": sorted(attribution.runs_attributed),
         "attribution_samples": attribution.samples,
+        "socket_proxy_denied_path": PROXY_DENIED_PROBE_PATH,
+        "socket_proxy_denied_status": denied_proxy_status,
     }
     try:
         validate_evidence(evidence)
@@ -885,6 +915,8 @@ async def run_proof() -> dict[str, Any]:
                 "peak_concurrent_workspace_containers",
                 "reset_capacity_attempts",
                 "reset_error_codes",
+                "socket_proxy_denied_path",
+                "socket_proxy_denied_status",
             )
         }
         print(f"evidence summary: {json.dumps(summary, sort_keys=True, default=list)}", file=sys.stderr)

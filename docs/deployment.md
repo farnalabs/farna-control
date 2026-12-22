@@ -494,8 +494,9 @@ least 1, so a total below the worker count yields one per worker — lower
   `kubernetes.io/hostname`, real backend/frontend images, real Postgres and
   Redis, and a test-only privileged Docker-in-Docker engine paired with the
   digest-pinned filtered `docker-socket-proxy` in the same pod. The engine
-  listens only on a Unix socket; the proxy exposes only the compose allowlist
-  (containers, exec, images, events, ping/version/info) under the supported
+  listens only on a Unix socket; the proxy runs the compose allowlist
+  (containers, exec, images, ping/version/info) plus `EVENTS=1` for the proof's
+  container-create observer with no other widening, under the supported
   `docker-socket-proxy:2375` name, with no insecure-endpoint allowance on the
   chart workloads. Four runs are queued behind an org cap of 2. Observed on
   dev-1 2026-12-22: cluster has three nodes, the two runner pods are Running and
@@ -508,6 +509,9 @@ least 1, so a total below the worker count yields one per worker — lower
   and every container create carried the expected
   `FARNA_CONTROL_RUNNER_MACHINE_ID` label value `helm-replica-proof`; zero
   dispatch markers and zero workspace containers remained after completion.
+  A denied `GET /networks` through the proof proxy returned HTTP 403 (recorded
+  as `socket_proxy_denied_status` in the evidence), proving the proxy filter is
+  active rather than an open passthrough.
   An old orphan container carrying that shared machine-id label and a foreign
   machine-id container were then injected from a runner pod: the deployed
   `saq-system` reconciler destroyed the shared-machine-id orphan (the Redis

@@ -17,12 +17,15 @@ from helm_runner_replicas_driver import (
     FOREIGN_MACHINE_ID,
     MACHINE_LABEL,
     ORPHAN_AGE_SECONDS,
+    PROXY_DENIED_EXPECTED_STATUS,
+    PROXY_DENIED_PROBE_PATH,
     RECONCILER_STATS_KEY,
     RUN_LABEL,
     EvidenceError,
     cleanup_injected_containers,
     inject_orphan_containers,
     observe_and_cleanup_orphans,
+    probe_denied_proxy_path,
     validate_evidence,
     validate_orphan_evidence,
     wait_for_workspace_cleanup,
@@ -44,6 +47,7 @@ from verify_helm_runner_replicas import (
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "helm-runner-replicas.yml"
+RUNNER_COMPOSE = REPO_ROOT / "deploy" / "compose" / "runner.yml"
 RUN_IDS = (
     "11111111-1111-1111-1111-111111111111",
     "22222222-2222-2222-2222-222222222222",
@@ -90,6 +94,8 @@ def _valid_evidence() -> dict[str, Any]:
         "job_worker_ids": ["worker-a", "worker-b"],
         "job_attributed_runs": list(RUN_IDS),
         "attribution_samples": 20,
+        "socket_proxy_denied_path": PROXY_DENIED_PROBE_PATH,
+        "socket_proxy_denied_status": PROXY_DENIED_EXPECTED_STATUS,
     }
 
 
@@ -132,6 +138,9 @@ def test_valid_two_runner_evidence_passes() -> None:
         ("workspace_sampling_list_errors", ["container list failed"]),
         ("workspace_inspection_errors", ["container inspect failed"]),
         ("remaining_workspace_containers", 1),
+        ("socket_proxy_denied_status", 200),
+        ("socket_proxy_denied_status", "403"),
+        ("socket_proxy_denied_path", "/volumes"),
     ],
     ids=(
         "statuses-not-complete",
@@ -160,6 +169,9 @@ def test_valid_two_runner_evidence_passes() -> None:
         "workspace-container-list-errors",
         "workspace-container-inspect-errors",
         "workspace-containers-remain",
+        "proxy-denied-status-not-403",
+        "proxy-denied-status-wrong-type",
+        "proxy-denied-path-mismatch",
     ),
 )
 def test_broken_contract_dimension_is_rejected(key: str, value: Any) -> None:
@@ -297,10 +309,11 @@ def test_dind_manifest_runs_a_privileged_engine_behind_a_filtered_socket_proxy()
     proxy = containers["socket-proxy"]
     proxy_env = {entry["name"]: entry["value"] for entry in proxy["env"]}
     assert proxy_env["SOCKET_PATH"] == "/shared/docker.sock"
-    for key in ("CONTAINERS", "EXEC", "IMAGES", "PING", "VERSION", "INFO", "POST", "EVENTS", "DISABLE_IPV6"):
+    for key in ("CONTAINERS", "EXEC", "IMAGES", "PING", "VERSION", "INFO", "POST", "EVENTS"):
         assert proxy_env[key] == "1"
     for key in ("ALLOW_ARCHIVE", "ALLOW_CHANGES", "ALLOW_EXPORT", "ALLOW_LOGS", "ALLOW_TOP"):
         assert proxy_env[key] == "0"
+    assert "DISABLE_IPV6" not in proxy_env
     assert proxy["ports"][0]["containerPort"] == 2375
     proxy_mounts = {mount["name"]: mount for mount in proxy["volumeMounts"]}
     assert proxy_mounts["docker-socket"]["readOnly"] is True
@@ -317,6 +330,95 @@ def test_dind_manifest_runs_a_privileged_engine_behind_a_filtered_socket_proxy()
     assert alias_service["spec"]["externalName"] == f"docker-socket-proxy.{DIND_NAMESPACE}.svc.cluster.local"
     assert "hostNetwork" not in pod_spec
     assert "hostPort" not in proxy["ports"][0]
+
+
+def _compose_proxy_env() -> dict[str, str]:
+    compose = yaml.safe_load(RUNNER_COMPOSE.read_text(encoding="utf-8"))
+    env = compose["services"]["docker-socket-proxy"]["environment"]
+    return {str(key): str(value) for key, value in env.items()}
+
+
+def _proof_proxy_env() -> dict[str, str]:
+    docs = [doc for doc in yaml.safe_load_all(render_dind_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE)) if isinstance(doc, dict)]
+    deployment = next(doc for doc in docs if doc.get("kind") == "Deployment")
+    containers = {container["name"]: container for container in deployment["spec"]["template"]["spec"]["containers"]}
+    return {entry["name"]: entry["value"] for entry in containers["socket-proxy"]["env"]}
+
+
+def test_proof_socket_proxy_env_matches_compose_allowlist_plus_events_observer() -> None:
+    compose_env = _compose_proxy_env()
+    proof_env = _proof_proxy_env()
+    expected_compose_keys = {
+        "CONTAINERS",
+        "EXEC",
+        "IMAGES",
+        "PING",
+        "VERSION",
+        "INFO",
+        "POST",
+        "ALLOW_ARCHIVE",
+        "ALLOW_EXPORT",
+        "ALLOW_LOGS",
+        "ALLOW_TOP",
+        "ALLOW_CHANGES",
+        "LOG_LEVEL",
+    }
+    assert set(compose_env) == expected_compose_keys
+    assert "EVENTS" not in compose_env
+    assert "SOCKET_PATH" not in compose_env
+    assert set(proof_env) == expected_compose_keys | {"EVENTS", "SOCKET_PATH"}
+    assert {key: proof_env[key] for key in compose_env} == compose_env
+    assert proof_env["EVENTS"] == "1"
+    assert proof_env["SOCKET_PATH"] == "/shared/docker.sock"
+    assert "ALLOW_CHANGE" not in proof_env
+    assert "DISABLE_IPV6" not in proof_env
+
+
+async def _start_status_server(status_line: str, seen: list[str]) -> tuple[asyncio.Server, int]:
+    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request_line = await reader.readline()
+        seen.append(request_line.decode("utf-8", errors="replace").split(" ")[1])
+        while True:
+            line = await reader.readline()
+            if line in (b"\r\n", b"\n", b""):
+                break
+        writer.write(f"HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    assert server.sockets is not None
+    port = int(server.sockets[0].getsockname()[1])
+    return server, port
+
+
+def test_probe_denied_proxy_path_reports_the_observed_status() -> None:
+    async def run() -> tuple[int, int, list[str]]:
+        seen: list[str] = []
+        denied_server, denied_port = await _start_status_server("403 Forbidden", seen)
+        try:
+            denied_status = await probe_denied_proxy_path(f"tcp://127.0.0.1:{denied_port}", PROXY_DENIED_PROBE_PATH)
+        finally:
+            denied_server.close()
+            await denied_server.wait_closed()
+        ok_server, ok_port = await _start_status_server("200 OK", [])
+        try:
+            ok_status = await probe_denied_proxy_path(f"tcp://127.0.0.1:{ok_port}", PROXY_DENIED_PROBE_PATH)
+        finally:
+            ok_server.close()
+            await ok_server.wait_closed()
+        return denied_status, ok_status, seen
+
+    denied_status, ok_status, seen = asyncio.run(run())
+    assert denied_status == PROXY_DENIED_EXPECTED_STATUS
+    assert ok_status == 200
+    assert seen == [PROXY_DENIED_PROBE_PATH]
+
+
+def test_probe_denied_proxy_path_rejects_non_tcp_endpoint() -> None:
+    with pytest.raises(EvidenceError, match="tcp://"):
+        asyncio.run(probe_denied_proxy_path("unix:///var/run/docker.sock"))
 
 
 def test_dependency_manifest_runs_postgres_and_redis_without_host_ports() -> None:

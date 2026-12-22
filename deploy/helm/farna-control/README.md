@@ -137,10 +137,11 @@ Requirements and tradeoffs:
   `DOCKER_CERT_PATH` plus the client certificates mounted into the pods). The
   filtered `docker-socket-proxy` topology in `deploy/compose/runner.yml` is the
   supported private-bridge model, and the kind proof runs the two runner
-  replicas behind a filtered `docker-socket-proxy` endpoint whose only
-  reachable Docker API surface is the compose allowlist (containers, exec,
-  images, events, ping/version/info); the raw engine listens only on a Unix
-  socket shared with that proxy. `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT=1`
+  replicas behind a filtered `docker-socket-proxy` endpoint configured with the
+  compose allowlist (containers, exec, images, ping/version/info) plus
+  `EVENTS=1` for the proof's container-create observer, with no other widening.
+  The raw engine listens only on a Unix socket shared with that proxy.
+  `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT=1`
   exists only for a trusted test bridge and must not be used on an exposed
   endpoint.
 - Set the same `FARNA_CONTROL_RUNNER_MACHINE_ID` on all three workloads. The
@@ -761,6 +762,8 @@ The proof asserts from observed state:
   every recorded container-create label equals the expected deployment identity
   `helm-replica-proof`, and none remain after completion;
 - no dispatch marker remains once the runs are terminal;
+- a denied Docker API call (`GET /networks`) through the proof proxy returns
+  HTTP 403 and is recorded in the evidence, proving the proxy filter is active;
 - the injected orphan carrying the deployment machine-id label and an expired
   creation marker is destroyed by the deployed `saq-system` reconciler (the
   Redis reconciler stats record the sweep and its destroyed orphan), the
@@ -768,9 +771,11 @@ The proof asserts from observed state:
   after cleanup.
 
 The engine is never exposed over cleartext TCP; the filtered
-`docker-socket-proxy` container allows only the compose allowlist (containers,
-exec, images, events, ping/version/info) with archive/change/export/logs/top
-denied. The test fixture is a throwaway kind cluster and this is a test
+`docker-socket-proxy` container runs the compose allowlist (containers, exec,
+images, ping/version/info) plus `EVENTS=1` for the proof's container-create
+observer, with no other widening; archive/change/export/logs/top are denied
+(`ALLOW_*` = 0) and a denied `GET /networks` probe through the proof proxy
+returns HTTP 403. The test fixture is a throwaway kind cluster and this is a test
 topology, never a chart default; production operators must use a TLS-protected
 remote engine or the same private filtered socket proxy pattern.
 
@@ -783,7 +788,8 @@ scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-ev
 What this proof does and does not establish:
 
 - **Proved:** two Helm-managed runner pod replicas on two distinct kind nodes,
-  one shared filtered Docker socket proxy in front of one engine, one `runs`
+  one shared filtered Docker socket proxy in front of one engine, an active
+  proxy filter (a denied `GET /networks` returns HTTP 403), one `runs`
   queue, the org capacity cap holding across both replicas, at-most-once
   workspace provisioning, workspace network isolation and cleanup, the
   capacity-retry path recovering all runs to `complete`, and the deployed
@@ -976,10 +982,12 @@ kubectl delete namespace farna-control  # If namespace.create=true
   chart's pod anti-affinity, real backend/frontend images built from the
   checkout, real Postgres and Redis, and a test-only privileged
   Docker-in-Docker engine behind the digest-pinned filtered
-  `docker-socket-proxy` (engine on a Unix socket only; proxy allowlists
-  containers/exec/images/events/ping/version/info and denies
-  archive/change/export/logs/top; workloads use `tcp://docker-socket-proxy:2375`
-  with no insecure-endpoint allowance). Both runner worker identities
+  `docker-socket-proxy` (engine on a Unix socket only; proxy runs the compose
+  allowlist for containers/exec/images/ping/version/info plus `EVENTS=1` for
+  the proof's container-create observer, with no other widening, and denies
+  archive/change/export/logs/top; a denied `GET /networks` through the proxy
+  returned HTTP 403; workloads use `tcp://docker-socket-proxy:2375` with no
+  insecure-endpoint allowance). Both runner worker identities
   registered and consumed jobs; peak live dispatch markers was 2 and peak
   concurrent workspace containers was 2 (the org cap); each of the four runs
   had one workspace container create and one completed attempt and reached

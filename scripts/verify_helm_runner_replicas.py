@@ -146,8 +146,6 @@ spec:
               value: "1"
             - name: EVENTS
               value: "1"
-            - name: DISABLE_IPV6
-              value: "1"
             - name: ALLOW_ARCHIVE
               value: "0"
             - name: ALLOW_CHANGES
@@ -947,6 +945,8 @@ def _write_evidence(evidence_dir: Path, matrix: dict[str, Any], harness: RunnerR
         "workspace_networks_by_run",
         "expected_machine_id",
         "workspace_machine_ids_by_run",
+        "socket_proxy_denied_path",
+        "socket_proxy_denied_status",
     )
     lines.extend(f"{key}: {json.dumps(evidence[key], sort_keys=True)}" for key in keys if key in evidence)
     lines.extend(f"{key}: {json.dumps(matrix[key], sort_keys=True)}" for key in ("cluster_nodes", "runner_pod_nodes", "system_pods", "orphan_recovery") if key in matrix)
