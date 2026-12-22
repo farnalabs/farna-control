@@ -142,7 +142,7 @@ describe('RunBindingSnapshot', () => {
       snapshot_identity_provenance: { snapshot_digest: {} },
       slots: [
         {
-          ...snapshot.slots[0],
+          ...snapshot.slots[1],
           model_identity_provenance: { model_requested_classes: {} },
         },
       ],
