@@ -17,6 +17,7 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.soft_delete import include_soft_deleted
 from farna.util import validate_workspace_network
+from farna.util.uuid import canonical_uuid_text
 
 
 class EnvironmentProfileInUseError(IntegrityError):
@@ -328,15 +329,7 @@ async def apply_bundled_runner_template(session: AsyncSession, profile_id: uuid.
 
 def _canonical_reference_id(value: Any) -> str:
     """Canonical UUID spelling for reference keys; preserve unparseable text."""
-    if isinstance(value, uuid.UUID):
-        return str(value)
-    text = str(value).strip()
-    if not text:
-        return ""
-    try:
-        return str(uuid.UUID(text))
-    except (AttributeError, TypeError, ValueError):
-        return text
+    return canonical_uuid_text(value) or ""
 
 
 def _node_environment_profile_ids(node: Any) -> set[str]:
@@ -352,7 +345,7 @@ def _node_environment_profile_ids(node: Any) -> set[str]:
     return refs
 
 
-async def collect_environment_profile_references(
+async def collect_environment_profile_references(  # NOSONAR S3776 - one documented reference scan across pipelines, templates and snapshots
     session: AsyncSession,
     org_id: uuid.UUID,
 ) -> dict[str, list[str]]:
@@ -375,9 +368,9 @@ async def collect_environment_profile_references(
             )
         )
     ).all()
-    for row in pipeline_rows:
+    for pipeline_row in pipeline_rows:
         try:
-            pipeline_id, profile_id, graph_nodes = row[0], row[1], row[2]
+            pipeline_id, profile_id, graph_nodes = pipeline_row[0], pipeline_row[1], pipeline_row[2]
         except (TypeError, KeyError, IndexError):
             continue
         _add(profile_id, f"pipeline:{pipeline_id}")

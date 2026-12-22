@@ -1022,7 +1022,7 @@ async def _load_profiles_for_pins(
     return {str(row.id): row for row in rows}
 
 
-async def _build_environment_profile_pins(
+async def _build_environment_profile_pins(  # NOSONAR S3776 - one documented snapshot pin builder contract
     session: AsyncSession,
     pipeline: Pipeline,
     nodes: list[dict[str, Any]],

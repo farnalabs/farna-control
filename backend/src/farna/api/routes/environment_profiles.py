@@ -417,7 +417,7 @@ async def get_profile(
     return _to_response(profile)
 
 
-async def _assert_scope_change_keeps_bindings_eligible(
+async def _assert_scope_change_keeps_bindings_eligible(  # NOSONAR S3776 - one documented scope-change binding eligibility contract
     session: AsyncSession,
     *,
     profile_id: uuid.UUID,
