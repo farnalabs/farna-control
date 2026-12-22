@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "54083d39e1464e5cbdf3038c392469afd5c5ee6f",
-  "batch_head_sha": "a48d99cb56509e585f773a1b6986467a2889cfd1",
+  "batch_head_sha": "308a51f90fd301835b7d2d242ac847a70cde7e17",
   "batch_id": "1797907880-dd3ed4b7",
   "branch": "batch/1797907880-dd3ed4b7",
   "checkpointed_at": "2026-12-22T02:51:31Z",
@@ -187,13 +187,7 @@
       ],
       "number": 4555,
       "title": "fix(FAR-3483) [partial]: coalesce concurrent readiness evaluations with bounded single-flight"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3413-snapshot-reads",
       "head_sha": "68465fbb6ac057121796aadef50d36dcf492e67a",
@@ -208,7 +202,13 @@
       ],
       "number": 4565,
       "title": "feat(FAR-3413): resolve historical reads from the run binding snapshot"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "improve-arch-1797860381",
       "head_sha": "fc6a0b12194f6bbcedcfefd0d697202d08dda05b",
@@ -283,6 +283,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T02:56:20Z",
+  "updated_at": "2026-12-22T03:02:17Z",
   "version": 1
 }
