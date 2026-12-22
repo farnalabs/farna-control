@@ -410,7 +410,7 @@ async def seed_modulo_user(session: Any, org: Any, entry: str) -> None:
 
     result = await session.execute(select(Account).where(Account.email == email))
     existing_account = result.scalar_one_or_none()
-    pw_hash = pw_part if pw_part.startswith("$2") else hash_password(pw_part)
+    pw_hash = pw_part if pw_part.startswith("$2") else await asyncio.to_thread(hash_password, pw_part)
 
     if existing_account is not None and (not existing_account.password_hash or not existing_account.password_hash.startswith("$2")):
         await rehash_existing_user(session, org, existing_account, email, pw_hash)

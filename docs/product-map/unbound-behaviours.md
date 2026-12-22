@@ -10,8 +10,8 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 812 of 1022 ticked behaviours (425 node, 155 feature, 232 module strength).
-Weak bindings (module-only): 232. This count is ratcheted shrink-only in the baseline.
+Bound today: 819 of 1023 ticked behaviours (435 node, 155 feature, 229 module strength).
+Weak bindings (module-only): 229. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
 
@@ -365,23 +365,6 @@ Derived status: `partial`
 - `support-diagnostics-10` - Kubernetes / Helm needs no extra install: the same module runs inside the
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-## docs/product-map/library/library-collections.md
-
-Derived status: `partial`
-
-- `library-collections-02` - Uninstall deletes unmodified entities (matching `collection_install_id`) and
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-04` - `compute_runnable` is a pure read-time check: `True` when every
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-05` - Registry-sourced collections restrict agent
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-06` - Each unique `connector_type_id` referenced by any agent in the collection
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-09` - Collection authors cut a new version via
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-11` - The collection detail view surfaces the FAR-759 flow: an update-available
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-
 ## docs/product-map/monitor/evidence.md
 
 Derived status: `partial`
@@ -596,7 +579,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 425  Feature: 155  Module (weak): 232
+Node: 435  Feature: 155  Module (weak): 229
 
 ### Weak (module-only) bindings
 
@@ -779,12 +762,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/api/test_library_primitive_masking.py
 - `library-09` - Library collections (FAR-760): a `library_collection` primitive can be created as a
   - refs: backend/tests/unit/api/test_library_collection.py
-- `library-collections-01` - Install resolves manifest pins to visible org primitives, materializes
-  - refs: backend/tests/integration/test_library_collection_lifecycle.py
-- `library-collections-03` - Re-install of the same version is idempotent: missing entities are
-  - refs: backend/tests/integration/test_library_collection_lifecycle.py
-- `library-collections-10` - Installed orgs preview and apply the upgrade (FAR-759, operator-initiated
-  - refs: backend/tests/unit/library_service/test_collection_upgrade.py, backend/tests/unit/library_service/test_collection_upgrade_service.py, backend/tests/unit/library_service/test_install_snapshot.py
 - `license-01` - The license trust anchor is explicit and fails closed (FAR-2091). The
   - refs: backend/tests/unit/core/test_license_anchor.py, backend/tests/unit/api/test_admin_license.py
 - `license-07` - Caller-scoped plan bootstrap: GET `/api/v1/plan` answers 200 for ANY

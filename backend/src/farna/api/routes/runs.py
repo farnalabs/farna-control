@@ -1679,8 +1679,6 @@ def _build_run_response(
         # shared serializer (FAR-1565) so this surface can never hand-roll its
         # own copy or drift from the others.
         **run_provenance_fields(run),
-        # FAR-3410 / PROV-04: the per-field provenance table, built from the
-        # stored run row so the API and signed evidence carry the same records.
         field_provenance=build_run_field_provenance(run),
         binding_snapshot=binding_snapshot,
         trigger_id=ctx.trigger_id if ctx.trigger_id is not None else getattr(run, "trigger_id", None),
