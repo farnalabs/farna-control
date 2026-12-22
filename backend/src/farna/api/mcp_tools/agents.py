@@ -444,10 +444,10 @@ async def list_feature_flags() -> dict[str, Any]:
         from farna.core.feature_flags import (
             FeatureFlagRegistry,
             feature_overrides_from_settings,
+            has_valid_configured_license_key,
             resolve_effective_license,
             resolve_flag_for_plan,
         )
-        from farna.core.license import get_license, verify_license_key
         from farna.db.crud.organisation import get_organisation
 
         settings = get_settings()
@@ -457,21 +457,8 @@ async def list_feature_flags() -> dict[str, Any]:
             org = await get_organisation(s, org_id)
             plan_ctx = await resolve_plan_context(settings, s, org)
             org_settings = getattr(org, "settings_json", None)
-            org_key = org_settings.get("license_key") if isinstance(org_settings, dict) else None
-            # is_valid is the OUTCOME of the one canonical session-free ladder
-            # (core.feature_flags.resolve_effective_license: verified org key,
-            # then the in-memory licence, then the verified env key) — the same
-            # walk this tool's tier resolves through, so a future rung change
-            # cannot make the two disagree. FAR-1849 replaces the inline
-            # three-rung OR that duplicated it; a disjunction over the same
-            # verified rungs gives an identical answer in every case.
             license_valid = resolve_effective_license(settings, org) is not None
-            # has_license_key is NOT the ladder and must not be unified with
-            # it: it mirrors the REST route's registry input — each configured
-            # key source counts only after canonical verification. It answers
-            # "is a valid key configured", where is_valid answers "did the
-            # effective ladder resolve one".
-            has_key = verify_license_key(getattr(settings, "license_key", "") or "") is not None or get_license() is not None or verify_license_key(str(org_key)) is not None
+            has_key = has_valid_configured_license_key(settings, org)
             registry = await FeatureFlagRegistry.from_db(s, plan_ctx.tier(), has_license_key=has_key)
 
             # Best-effort overlay of the org's per-flag overrides (same
