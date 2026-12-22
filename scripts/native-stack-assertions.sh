@@ -61,11 +61,11 @@ ns_log() { printf '[%s %s] %s\n' "${NS_LOG_TAG}" "$(date -u +%H:%M:%S)" "$*"; }
 ns_with_timeout() {
   local seconds="$1"
   shift
-  if command -v timeout >/dev/null 2>&1; then
-    timeout --kill-after=10 "${seconds}" "$@"
-  else
-    "$@"
+  if ! command -v timeout >/dev/null 2>&1; then
+    printf '[%s] ERROR: the timeout utility is required for bounded commands but is not on PATH\n' "${NS_LOG_TAG}" >&2
+    return 127
   fi
+  timeout --kill-after=10 "${seconds}" "$@"
 }
 
 # The CLI's own detached handshake waits up to 300s

@@ -79,12 +79,17 @@ def _validate_override_value(key: str, value: str) -> None:
         )
     if key == "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY":
         try:
-            int(value)
+            parsed = int(value)
         except ValueError:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Override value for '{key}' must be an integer, got {value!r}",
             ) from None
+        if parsed < 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Override value for '{key}' must be at least 1, got {value!r}",
+            )
 
 
 def _build_response(store: RuntimeConfigStore) -> dict[str, Any]:

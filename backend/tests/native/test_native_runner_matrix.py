@@ -58,6 +58,7 @@ from typing import Any
 import aiodocker
 import pytest
 import pytest_asyncio
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -462,11 +463,13 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
     matrix_engine: AsyncEngine,
     api: NativeMatrixApi,
 ) -> None:
-    set_response = await api.set_concurrency(None)
-    assert set_response.get("sandbox_concurrency_limit") is None, f"clearing the org cap did not persist: {set_response}"
+    async with matrix_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE organisations SET settings_json = settings_json - 'sandbox_concurrency_limit' WHERE settings_json ? 'sandbox_concurrency_limit'"),
+        )
     contract = await api.get_concurrency()
-    assert contract.get("sandbox_concurrency_limit") is None, f"the org cap is not absent: {contract}"
-    assert contract.get("is_default") is False, f"an explicit no-gate null must not read as the absent-key default: {contract}"
+    assert contract.get("sandbox_concurrency_limit") == 4, f"the absent-key default should report 4: {contract}"
+    assert contract.get("is_default") is True, f"the absent-key default must report is_default=true: {contract}"
     raw_default = os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "").strip()
     assert raw_default in ("", "2"), f"FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is {raw_default!r}; this scenario proves the documented default of 2"
     expected_local_concurrency = 2

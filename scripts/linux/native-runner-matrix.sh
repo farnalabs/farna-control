@@ -73,7 +73,7 @@ TARBALL_DIR="$(dirname -- "${TARBALL}")"
 for required in RELEASE_MANIFEST.json RELEASE_MANIFEST.json.sig; do
   [[ -f "${TARBALL_DIR}/${required}" ]] || { printf 'missing %s beside the tarball\n' "${required}" >&2; exit 2; }
 done
-for tool in python3 openssl curl tar gzip sha256sum jq bwrap; do
+for tool in python3 openssl curl tar gzip sha256sum jq bwrap timeout script; do
   command -v "${tool}" >/dev/null 2>&1 || { printf 'required tool missing: %s\n' "${tool}" >&2; exit 2; }
 done
 if [[ "${NATIVE_MATRIX_REQUIRE_DOCKER:-1}" == "1" ]]; then
@@ -163,8 +163,12 @@ log "stack ready api=${BASE} data_dir=${DATA_DIR} install_root=${INSTALL_ROOT}"
 
 # --- 3. seed an admin --------------------------------------------------------
 log "step 3: farna-control users add"
-# The generated password is passed only on argv and never printed.
-ns_with_timeout 60 "${CLI}" users add "${ADMIN_EMAIL}" --admin --password "${ADMIN_PASSWORD}" >/dev/null || fail "users add failed"
+# The generated password is never passed on argv: it is fed twice through a pty
+# to the CLI's hidden confirmation prompt by script(1).
+# shellcheck disable=SC2016 # expanded by script's child sh, not this shell
+printf '%s\n%s\n' "${ADMIN_PASSWORD}" "${ADMIN_PASSWORD}" | \
+  ns_with_timeout 60 env NS_CLI="${CLI}" NS_EMAIL="${ADMIN_EMAIL}" \
+  script -q -e -c '"$NS_CLI" users add "$NS_EMAIL" --admin' /dev/null >/dev/null || fail "users add failed"
 
 # --- 4. run the matrix suite against the installed app -----------------------
 log "step 4: native runner matrix suite"

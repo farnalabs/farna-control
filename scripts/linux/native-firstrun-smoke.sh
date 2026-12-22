@@ -77,7 +77,7 @@ TARBALL_DIR="$(dirname -- "${TARBALL}")"
 for required in RELEASE_MANIFEST.json RELEASE_MANIFEST.json.sig; do
   [[ -f "${TARBALL_DIR}/${required}" ]] || { printf 'missing %s beside the tarball\n' "${required}" >&2; exit 2; }
 done
-for tool in python3 openssl curl tar gzip sha256sum; do
+for tool in python3 openssl curl tar gzip sha256sum timeout; do
   command -v "${tool}" >/dev/null 2>&1 || { printf 'required tool missing: %s\n' "${tool}" >&2; exit 2; }
 done
 

@@ -470,7 +470,7 @@ rather than containers.
     12-minute stranded-redispatch TTL, up to ~17 minutes). The test asserts the
     parked and re-claimed records and the completed end state, not the cron
     invocation;
-  - with the org cap absent (explicit `null`; the default flag
+  - with the org cap absent (key removed; the default flag
     `RUNNER_CAPACITY_GATE_ENABLED=false`) the org gate is OFF - the sampled live
     dispatch-marker population reached 4 with no capacity denial or park, and
     every run's `claim_count` stayed 1 (no re-claim) - while the local provider's

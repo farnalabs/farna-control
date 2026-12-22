@@ -509,7 +509,7 @@ observations:
     slower backstop (5-minute sweep, 12-minute stranded-redispatch TTL, so up
     to ~17 minutes). The test asserts the parked and re-claimed records and the
     completed end state; it does not observe the cron invocation.
-- **Org cap absent (explicit `null`, flag off):** the org gate is OFF - the
+- **Org cap absent (key removed, flag off):** the org gate is OFF - the
   sampled live dispatch-marker population reached 4, no capacity denial or park
   was recorded, and no run recorded a `capacity.org` reset. Every run's
   `claim_count` stayed 1 (product record: no run was re-claimed). Real execution
