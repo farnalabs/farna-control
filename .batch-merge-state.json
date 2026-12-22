@@ -183,6 +183,37 @@
       "title": "test(FAR-3175) [partial]: type SettingsTriggersView.spec.ts"
     }
   ],
+  "failed_at": "2026-12-22T08:59:09Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 157488055254,
+      "name": "Validation: frontend e2e slices"
+    },
+    {
+      "conclusion": "failure",
+      "id": 157505559608,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 157488055254,
+        "name": "Validation: frontend e2e slices"
+      },
+      {
+        "conclusion": "failure",
+        "id": 157505559608,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51011309127
+  },
   "included": [
     {
       "head_ref": "improve-arch-1797860381",
@@ -236,7 +267,7 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     51003659685
   ],
@@ -254,7 +285,8 @@
   ],
   "repair_commit": "eda56b979d3ea3feb9c0ed57e979d005fb4e8bd4",
   "run_id": 51011309127,
-  "updated_at": "2026-12-22T08:31:19Z",
+  "updated_at": "2026-12-22T08:59:09Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4614,
   "version": 1
 }
