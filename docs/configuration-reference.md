@@ -546,10 +546,12 @@ built from the protected ref. It runs **post-merge only**: on push to `main`
 touching the workflow, proof scripts/tests or product inputs the matrix
 exercises; on the weekly schedule; and on manual `workflow_dispatch` on `main`.
 It never runs on `pull_request`, and the `bundle` job that receives the signing
-secret is gated to `refs/heads/main`. The smoke installs through the trusted
-checked-out `scripts/install.sh --from-file` (never an installer extracted from
-the tarball), so the signed manifest is verified against the repo's trusted
-key.
+secret is gated to `refs/heads/main`. A manual `workflow_dispatch` from any
+other ref is rejected by a standalone `dispatch-guard` job, so the run fails
+instead of concluding success with the bundle and matrix jobs skipped. The
+smoke installs through the trusted checked-out `scripts/install.sh --from-file`
+(never an installer extracted from the tarball), so the signed manifest is
+verified against the repo's trusted key.
 
 ---
 

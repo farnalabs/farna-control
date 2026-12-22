@@ -8,9 +8,11 @@ broken engine.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -73,6 +75,30 @@ class _FakeEngineDocker:
         self.events = _FakeEvents()
 
 
+def test_read_composed_env_parses_dotenv_and_normalises_the_admin_url(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "config.env").write_text(
+        '# comment\nDATABASE_ADMIN_URL="postgresql://owner:secret@localhost:5432/farna_control"\nUNQUOTED=value\n',
+        encoding="utf-8",
+    )
+    config = NativeMatrixConfig(
+        base_url="http://127.0.0.1:1",
+        data_dir=data_dir,
+        install_root=tmp_path / "root",
+        admin_email="matrix@example.test",
+        admin_password="secret",
+    )
+    assert config.database_admin_url == "postgresql+asyncpg://owner:secret@localhost:5432/farna_control"
+    assert _native_matrix.read_composed_env(data_dir)["UNQUOTED"] == "value"
+
+
+def test_read_composed_env_raises_when_config_is_missing(tmp_path: Path) -> None:
+    data_dir = tmp_path / "missing"
+    with pytest.raises(_native_matrix.NativeMatrixError, match="cannot read the install's composed config"):
+        _native_matrix.read_composed_env(data_dir)
+
+
 async def test_container_absent_returns_true_only_for_docker_404() -> None:
     absent = _FakeDocker(DockerError(404, "No such container"))
     assert await container_absent(absent, "cid", deadline_seconds=1.0) is True
@@ -83,6 +109,28 @@ async def test_container_absent_returns_true_only_for_docker_404() -> None:
 
     with pytest.raises(ConnectionError):
         await container_absent(_FakeDocker(ConnectionError("engine gone")), "cid", deadline_seconds=1.0)
+
+
+async def test_docker_observer_parses_live_containers_with_the_reconciler_label_reader() -> None:
+    run_id = uuid.uuid4()
+    container = SimpleNamespace(_container={"Labels": {_native_matrix.RUN_LABEL_KEY: str(run_id)}})
+    listed = asyncio.Event()
+
+    class _Containers:
+        async def list(self, *, filters: str = "") -> list[object]:
+            listed.set()
+            return [container]
+
+    docker = SimpleNamespace(containers=_Containers())
+    observer = DockerEngineObserver(docker, poll_seconds=30.0)
+    task = asyncio.create_task(observer._sample_containers())
+    try:
+        await asyncio.wait_for(listed.wait(), timeout=5.0)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    assert observer.samples == [frozenset({str(run_id)})]
 
 
 async def test_docker_observer_surfaces_a_container_list_failure_from_stop() -> None:

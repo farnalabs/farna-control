@@ -96,15 +96,13 @@ def _get_hub() -> RuntimeProviderHub:
     Runner/Docker endpoint variable is set — adding the key post-deployment
     (or setting its runtime override) and rebuilding the hub is enough to
     switch from local to sandboxed execution.
-    """
-    from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import get_settings
 
-    settings = get_settings()
-    # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable — the runtime
-    # override wins over the boot-time Settings value on each fresh hub.
-    concurrency = override_int_or("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", settings.max_local_concurrency)
-    return build_hub(max_local_concurrency=concurrency)
+    FAR-1135: ``build_hub`` resolves ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``
+    through the ONE resolver (``resolve_max_local_concurrency``) on every fresh
+    hub, so this route cannot disagree with any other production builder about
+    the local-sandbox limit or its shared semaphore.
+    """
+    return build_hub()
 
 
 # Provider_type request validation derives from the model's PROVIDER_TYPES

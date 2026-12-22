@@ -1077,6 +1077,122 @@ class TestSupportsAndEnv:
         monkeypatch.setattr("farna.settings.get_settings", _settings_unavailable)
         assert resolve_max_local_concurrency() == 2
 
+    def test_resolve_precedence_override_env_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from farna.core.runtime_config.store import get_runtime_config_store
+        from farna.core.runtime_provider.local import resolve_max_local_concurrency
+
+        store = get_runtime_config_store()
+        store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=7))
+        try:
+            assert resolve_max_local_concurrency() == 7
+            monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "6")
+            assert resolve_max_local_concurrency() == 6
+            store.set_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "5")
+            assert resolve_max_local_concurrency() == 5
+        finally:
+            store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+
+    def test_resolve_invalid_override_falls_through_to_next_rung(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+        from types import SimpleNamespace
+
+        from farna.core.runtime_config.store import get_runtime_config_store
+        from farna.core.runtime_provider.local import resolve_max_local_concurrency
+
+        store = get_runtime_config_store()
+        store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=7))
+        try:
+            store.set_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "lots")
+            with caplog.at_level(logging.WARNING, logger="farna.core.runtime_provider.local"):
+                assert resolve_max_local_concurrency() == 7
+            assert any("runtime override" in record.getMessage() for record in caplog.records)
+            monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "6")
+            assert resolve_max_local_concurrency() == 6
+            store.set_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "0")
+            assert resolve_max_local_concurrency() == 6
+        finally:
+            store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+
+    def test_resolve_invalid_env_falls_through_to_settings_or_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from farna.core.runtime_config.store import get_runtime_config_store
+        from farna.core.runtime_provider.local import resolve_max_local_concurrency
+
+        store = get_runtime_config_store()
+        store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+        try:
+            monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "nope")
+            monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=7))
+            assert resolve_max_local_concurrency() == 7
+
+            monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=0))
+            assert resolve_max_local_concurrency() == 2
+
+            def _settings_down() -> object:
+                raise RuntimeError("settings unavailable")
+
+            monkeypatch.setattr("farna.settings.get_settings", _settings_down)
+            assert resolve_max_local_concurrency() == 2
+        finally:
+            store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+
+    async def test_production_builders_share_the_resolved_limit_and_semaphore(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+        from typing import cast
+
+        from farna.api.routes.environment_profiles import _get_hub
+        from farna.core.bundled_runner.runner_dispatch import _build_dispatch_hub_provider
+        from farna.core.runtime_config.store import get_runtime_config_store
+        from farna.core.runtime_provider import build_hub
+        from farna.core.runtime_provider.hub import RuntimeProviderHub
+        from farna.core.runtime_provider.local import _process_concurrency_semaphore, resolve_max_local_concurrency
+
+        for env_name in (
+            "FARNA_CONTROL_E2B_API_KEY",
+            "FARNA_CONTROL_DOCKER_HOST",
+            "DOCKER_HOST",
+            "FARNA_CONTROL_KUBERNETES_ENABLED",
+        ):
+            monkeypatch.delenv(env_name, raising=False)
+        monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+        monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(max_local_concurrency=7))
+        store = get_runtime_config_store()
+        store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+        store.set_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "not-a-number")
+        hubs: list[RuntimeProviderHub] = []
+        try:
+            assert resolve_max_local_concurrency() == 7
+            hub = build_hub()
+            hubs.append(hub)
+            route_hub = _get_hub()
+            hubs.append(route_hub)
+            dispatch_hub, dispatch_provider = await _build_dispatch_hub_provider(SimpleNamespace(provider_type="local"))
+            hubs.append(dispatch_hub)
+            providers = [
+                cast(LocalRuntimeProvider, hub.get("local")),
+                cast(LocalRuntimeProvider, route_hub.get("local")),
+                cast(LocalRuntimeProvider, dispatch_provider),
+                create_local_provider_from_env(),
+            ]
+            assert [provider._max_concurrency for provider in providers] == [7, 7, 7, 7]
+            semaphores = {id(_process_concurrency_semaphore(provider._max_concurrency)) for provider in providers}
+            assert len(semaphores) == 1
+        finally:
+            store.clear_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
+            for created_hub in hubs:
+                await created_hub.aclose()
+
 
 class TestPathRewriteEdges:
     def test_boundary_and_bare_home_reference(self, tmp_path: Path) -> None:

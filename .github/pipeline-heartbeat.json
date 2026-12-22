@@ -161,7 +161,7 @@
     {
       "workflow": "native-runner-matrix.yml",
       "expected_max_silence_minutes": 11520,
-      "note": "Weekly native runner matrix proof (Sunday 04:20) against a freshly built bundle. Also runs on workflow_dispatch (main only) and on push to main touching the proof or its product inputs (local provider, capacity gate, launcher, installer, MXC pin, runner image Dockerfile, bundle-release). Never on pull_request; only a schedule or workflow_dispatch run counts as evidence. Eight days so one skipped run is not an alert."
+      "note": "Weekly native runner matrix proof (Sunday 04:20) against a freshly built bundle. Also runs on workflow_dispatch (main only; a non-main dispatch fails the standalone dispatch-guard job instead of concluding success with the bundle and matrix jobs skipped) and on push to main touching the proof or its product inputs (local provider + its concurrency resolver, runtime config store and key bridge, settings, environment-profile route, runner dispatch, capacity gate, launcher, installer, MXC pin, runner image Dockerfile, bundle-release). Never on pull_request; only a schedule or workflow_dispatch run counts as evidence. Eight days so one skipped run is not an alert."
     },
     {
       "workflow": "failure-injection-rehearsal.yml",

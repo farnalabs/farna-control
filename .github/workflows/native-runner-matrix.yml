@@ -27,8 +27,10 @@ name: "Native: runner matrix proof (local MXC + Docker under one org cap)"
 # When it runs (post-merge / scheduled only — never on pull_request):
 #   * schedule - the documented weekly schedule builds main's bundle and runs
 #     the matrix (consistent with the native release smoke pattern);
-#   * workflow_dispatch - on demand, on refs/heads/main only (the bundle job
-#     carries the manifest signing secret and is gated to main);
+#   * workflow_dispatch - on demand, on refs/heads/main only: the standalone
+#     dispatch-guard job FAILS a dispatch from any other ref so a branch
+#     dispatch cannot conclude SUCCESS having skipped the bundle and matrix
+#     jobs;
 #   * push - ONLY `branches: [main]`, when the proof's own inputs or the
 #     product inputs it exercises change, so a regression is caught after merge
 #     and by the weekly schedule (not pre-merge on a PR branch).
@@ -36,7 +38,8 @@ name: "Native: runner matrix proof (local MXC + Docker under one org cap)"
 # The bundle job receives BUNDLE_MANIFEST_SIGNING_KEY and the reusable
 # workflow's write/attestation permissions. It is therefore restricted to
 # `refs/heads/main`: a branch-controlled ref must never run branch code with
-# the signing key or those permissions.
+# the signing key or those permissions. The dispatch-guard job enforces the
+# same rule loudly on a manual dispatch.
 #
 # Every matrix assertion fails the job; there is no warning-only path.
 
@@ -56,7 +59,13 @@ on:
       - "backend/tests/native/**"
       # Product inputs the native matrix proof exercises.
       - "backend/src/farna/core/runtime_provider/local.py"
+      - "backend/src/farna/core/runtime_provider/__init__.py"
       - "backend/src/farna/core/runtime_provider/process_sandbox.py"
+      - "backend/src/farna/core/runtime_config/store.py"
+      - "backend/src/farna/core/runtime_config/key_bridge.py"
+      - "backend/src/farna/settings.py"
+      - "backend/src/farna/api/routes/environment_profiles.py"
+      - "backend/src/farna/core/bundled_runner/runner_dispatch.py"
       - "backend/src/farna/core/runner_capacity.py"
       - "backend/src/farna/launcher/entry.py"
       - "deploy/mxc/PIN.json"
@@ -74,6 +83,30 @@ permissions:
   contents: read
 
 jobs:
+  # FAR-3494: a manual dispatch from a non-main ref skips the bundle job (gated
+  # to refs/heads/main because it receives the manifest signing key) and the
+  # matrix job that needs it, concluding SUCCESS having proved nothing (the
+  # FAR-2152 class). Reject that dispatch loudly. Deliberately standalone: a
+  # `needs` edge would make the scheduled/push jobs skip when this job is
+  # skipped.
+  dispatch-guard:
+    name: Reject a non-main workflow_dispatch (FAR-3494)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (the guard script lives in the repo)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require the dispatch ref to be refs/heads/main
+        env:
+          DISPATCH_REF: ${{ github.ref }}
+        run: python3 .github/scripts/native_runner_matrix_dispatch_guard.py
+
   runner-image:
     name: Resolve the published Bundled Runner image digest
     runs-on: ubuntu-24.04
@@ -116,8 +149,9 @@ jobs:
     # The bundle build runs scripts from `ref` and receives
     # BUNDLE_MANIFEST_SIGNING_KEY; restrict it to main-controlled refs so a
     # branch-controlled ref can never run branch code with the signing key.
-    # (A workflow_dispatch on a feature branch skips this job, and the matrix
-    # job that needs it is skipped too.)
+    # A non-main workflow_dispatch is rejected loudly by the dispatch-guard job
+    # (so it concludes failed, never a green run that skipped this job and the
+    # matrix job that needs it).
     if: github.ref == 'refs/heads/main'
     # bundle-release.yml declares contents: write, actions: read,
     # attestations: write and id-token: write on its publish/verify jobs.

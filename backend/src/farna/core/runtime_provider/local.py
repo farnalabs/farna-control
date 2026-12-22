@@ -18,8 +18,10 @@ MXC's process backends share the host kernel: this is an OS *process* sandbox,
 **not a VM boundary**. Docker and E2B remain the recommended default tiers for
 untrusted agent code.
 
-Concurrency is capped by an ``asyncio.Semaphore`` (default 2) configurable
-via ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``. The semaphore is shared by every
+Concurrency is capped by an ``asyncio.Semaphore`` (default 2) configured via
+the runtime-config override, else ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``, else
+Settings (resolved in that order by
+:func:`resolve_max_local_concurrency`). The semaphore is shared by every
 :class:`LocalRuntimeProvider` instance on the same event loop: each dispatch
 resolves its own provider (a fresh hub, per-provision disposal), so a
 per-instance semaphore would bound a single dispatch only instead of the
@@ -100,36 +102,49 @@ _METADATA_EXTRA_ENV_PREFIX = "farna.sandbox.env."
 _PROCESS_CONCURRENCY_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]] = weakref.WeakKeyDictionary()
 
 
-def resolve_max_local_concurrency() -> int:
-    """Resolve the effective local concurrency limit from override > env > settings.
+def _positive_concurrency(source: str, raw: object) -> int | None:
+    """Parse one concurrency source value as a positive int, or None when unusable."""
+    if raw is None:
+        return None
+    try:
+        value = int(str(raw))
+    except (TypeError, ValueError):
+        value = 0
+    if value < 1:
+        _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value %r from %s, ignoring it", raw, source)
+        return None
+    return value
 
-    The ONE resolver every production builder uses (``build_hub``, the
-    environment-profile route, ``runner_dispatch`` and
-    :func:`create_local_provider_from_env`) so they all pass the SAME limit to
-    :class:`LocalRuntimeProvider` and therefore share one semaphore per event
-    loop. An unparseable or non-positive value falls back to the default 2.
+
+def resolve_max_local_concurrency() -> int:
+    """Resolve the effective local concurrency limit: override > env > Settings > default 2.
+
+    The ONE resolver every production builder uses (``build_hub`` /
+    ``create_default_hub``, the environment-profile route, ``runner_dispatch``
+    and :func:`create_local_provider_from_env`) so they all pass the SAME limit
+    to :class:`LocalRuntimeProvider` and therefore share one semaphore per event
+    loop. Each rung is tried in precedence order: the runtime-config override,
+    then ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``, then the Settings value. An
+    unparseable or non-positive value at any rung is logged and ignored so
+    resolution falls through to the next rung; when no rung yields a positive
+    integer the default 2 applies.
     """
-    from farna.core.runtime_config.key_bridge import override_or
+    from farna.core.runtime_config.key_bridge import get_override
     from farna.settings import get_settings
 
-    env_raw = os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY")
-    if env_raw is not None:
-        fallback_raw = env_raw
-    else:
-        try:
-            fallback_raw = str(get_settings().max_local_concurrency)
-        except Exception:
-            fallback_raw = "2"
-    raw = override_or("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", fallback_raw)
+    resolved = _positive_concurrency("runtime override", get_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY"))
+    if resolved is not None:
+        return resolved
+    resolved = _positive_concurrency("environment", os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY"))
+    if resolved is not None:
+        return resolved
     try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value '%s', falling back to 2", raw)
+        settings_value: object = get_settings().max_local_concurrency
+    except Exception as exc:
+        _log.warning("Could not read max_local_concurrency from settings (%s); falling back to 2", exc)
         return 2
-    if value < 1:
-        _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value '%s' (< 1), falling back to 2", raw)
-        return 2
-    return value
+    resolved = _positive_concurrency("settings", settings_value)
+    return resolved if resolved is not None else 2
 
 
 def _process_concurrency_semaphore(max_concurrency: int) -> asyncio.Semaphore:

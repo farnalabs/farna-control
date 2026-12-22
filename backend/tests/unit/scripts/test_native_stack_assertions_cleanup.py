@@ -92,6 +92,21 @@ def test_cleanup_refuses_when_ownership_marker_is_tampered(tmp_path: Path) -> No
     assert (tmp_path / "fresh" / "keep").is_file()
 
 
+def test_scrub_install_env_unsets_the_canonical_overrides(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        "export FARNA_CONTROL_INSTALL_ROOT=/x FARNA_CONTROL_BIN_DIR=/x FARNA_CONTROL_DATA_DIR=/x "
+        "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY=9 RUNNER_CAPACITY_GATE_ENABLED=1 XDG_DATA_HOME=/x\n"
+        "ns_scrub_install_env\n"
+        "for name in FARNA_CONTROL_INSTALL_ROOT FARNA_CONTROL_BIN_DIR FARNA_CONTROL_DATA_DIR "
+        "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY RUNNER_CAPACITY_GATE_ENABLED XDG_DATA_HOME; do\n"
+        '  if [ -n "${!name:-}" ]; then echo "still set: ${name}" >&2; exit 9; fi\n'
+        "done\n",
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
 def test_cleanup_refuses_a_path_other_than_the_claimed_workdir(tmp_path: Path) -> None:
     result = _run(
         tmp_path,

@@ -93,15 +93,11 @@ ns_start_stack() {
 
 ns_scrub_install_env() {
   # Scrub provider/install overrides so a proof exercises the shipped defaults.
-  # The legacy product-prefixed names are assembled from shell fragments so the
-  # brand gate's literal scan does not match them; bash concatenates them to
-  # the real variable names at runtime.
   unset XDG_DATA_HOME FARNA_CONTROL_INSTALL_ROOT FARNA_CONTROL_BIN_DIR FARNA_CONTROL_DATA_DIR \
     FARNA_CONTROL_MXC_EXECUTOR FARNA_CONTROL_DOCKER_HOST DOCKER_HOST \
     FARNA_CONTROL_MAX_LOCAL_CONCURRENCY RUNNER_CAPACITY_GATE_ENABLED \
     DATABASE_URL REDIS_URL SECRET_KEY FERNET_KEY \
-    SAQ_AUTH_USERNAME SAQ_AUTH_PASSWORD \
-    "MOD""ULO_INSTALL_ROOT" "MOD""ULO_BIN_DIR" "MOD""ULO_DATA_DIR"
+    SAQ_AUTH_USERNAME SAQ_AUTH_PASSWORD
 }
 
 ns_dump_diagnostics() {

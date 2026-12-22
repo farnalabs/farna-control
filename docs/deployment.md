@@ -490,10 +490,14 @@ rather than containers.
 
   It runs in `.github/workflows/native-runner-matrix.yml` **post-merge only**:
   on push to `main` touching the workflow, proof scripts/tests or product inputs
-  (local provider, capacity gate, process sandbox, launcher, installer, MXC pin,
-  runner Dockerfile, bundle-release), on the weekly schedule, and on manual
-  `workflow_dispatch` on `main`. It never runs on `pull_request`; the bundle job
-  receiving the signing secret is gated to `refs/heads/main`. The native
+  (local provider and its concurrency resolver, runtime config store and key
+  bridge, settings, environment-profile route, runner dispatch, capacity gate,
+  process sandbox, launcher, installer, MXC pin, runner Dockerfile,
+  bundle-release), on the weekly schedule, and on manual `workflow_dispatch` on
+  `main`. It never runs on `pull_request`; the bundle job receiving the signing
+  secret is gated to `refs/heads/main`, and a standalone `dispatch-guard` job
+  fails any manual dispatch from another ref instead of letting it conclude
+  success with the bundle and matrix jobs skipped. The native
   supervisor still runs one `saq-runs` worker set; multiple executor workers on
   native remain out of scope.
 - The capacity gate admits at most `sandbox_concurrency_limit` concurrent

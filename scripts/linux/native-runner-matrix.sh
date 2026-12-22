@@ -33,7 +33,6 @@
 # Environment knobs:
 #   NATIVE_MATRIX_WORKDIR        work dir (default: a fresh mktemp -d); a
 #                                supplied path must not already exist
-#   NATIVE_MATRIX_TEST_COMMAND   the command run from backend/ to execute the suite
 #   NATIVE_MATRIX_REQUIRE_DOCKER 1 (default) refuses to run without a Docker CLI
 #   NATIVE_MATRIX_KEEP_RUNNING   1 skips the final stop (debugging only; keeps the workdir)
 #   NATIVE_MATRIX_TRUSTED_INSTALLER  the trusted install.sh that verifies the
@@ -174,14 +173,9 @@ export FARNA_NATIVE_MATRIX_DATA_DIR="${DATA_DIR}"
 export FARNA_NATIVE_MATRIX_INSTALL_ROOT="${INSTALL_ROOT}"
 export FARNA_NATIVE_MATRIX_ADMIN_EMAIL="${ADMIN_EMAIL}"
 export FARNA_NATIVE_MATRIX_ADMIN_PASSWORD="${ADMIN_PASSWORD}"
-DEFAULT_TEST_COMMAND="uv run --no-build --no-sync pytest tests/native/test_native_runner_matrix.py --tb=short -q --timeout=900 -o log_cli=true --log-cli-level=INFO -W error::pytest.PytestUnraisableExceptionWarning --disable-warnings"
-TEST_COMMAND="${NATIVE_MATRIX_TEST_COMMAND:-${DEFAULT_TEST_COMMAND}}"
 (
   cd -- "${REPO_ROOT}/backend"
-  # The command is an operator-supplied string (default: the documented pytest
-  # invocation); eval is how a single env-provided command with flags is run.
-  # shellcheck disable=SC2294
-  eval "${TEST_COMMAND}"
+  uv run --no-build --no-sync pytest tests/native/test_native_runner_matrix.py --tb=short -q --timeout=900 -o log_cli=true --log-cli-level=INFO -W error::pytest.PytestUnraisableExceptionWarning --disable-warnings
 ) || fail "native runner matrix suite failed"
 
 # --- 5. stop -----------------------------------------------------------------

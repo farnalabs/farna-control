@@ -386,20 +386,15 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
     naming the slot and requirement, which this dispatch seam surfaces as the
     typed :class:`SandboxDispatchUnboundError` (never a silent fallback).
     The fresh hub is disposed before raising so a refused dispatch leaks no
-    provider client.
+    provider client. FAR-1135: ``build_hub`` resolves the hot-reloadable
+    ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`` through the ONE resolver, so this
+    builder shares the same local-sandbox limit and semaphore as every other
+    production builder.
     """
     from farna.composition_root.selection import select_execution_environment_provider
-    from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import get_settings
 
-    settings = get_settings()
-    # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable.
-    concurrency = override_int_or(
-        "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY",
-        int(getattr(settings, "max_local_concurrency", 2) or 2),
-    )
     try:
-        hub = build_hub(max_local_concurrency=concurrency)
+        hub = build_hub()
     except ProviderNotConfiguredError as exc:
         raise SandboxDispatchUnboundError(str(exc)) from exc
     try:

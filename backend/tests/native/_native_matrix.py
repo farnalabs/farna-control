@@ -38,10 +38,13 @@ from typing import Any
 
 import httpx
 from aiodocker.exceptions import DockerError
+from dotenv import dotenv_values
 
+from farna.core.bundled_runner.runner_reconciler import _DockerWorkspaceSource
 from farna.core.runtime_provider.local import WORKSPACE_DIR_PREFIX
 from farna.core.runtime_provider.process_sandbox import MXC_PROBE_CONTAINER_PREFIX
 from farna.core.workspace_labels import RUN_ID as RUN_LABEL_KEY
+from farna.db.url_utils import fix_database_url
 
 #: ``runs`` statuses that mean the run will make no further progress.
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "rejected", "superseded"})
@@ -57,28 +60,36 @@ class NativeMatrixError(AssertionError):
 
 
 def read_composed_env(data_dir: Path) -> dict[str, str]:
-    """Parse the launcher-written ``config.env`` (dotenv) from the data dir."""
+    """Parse the launcher-written ``config.env`` (dotenv) from the data dir.
+
+    Parsed with python-dotenv (the parser the product's dotenv read uses)
+    rather than a hand-rolled splitter, with interpolation off so a literal
+    value is returned unchanged. Unlike the CLI's private evidence reader this
+    raises when the file is unreadable: a missing composed config is a matrix
+    precondition failure, not "no key configured".
+    """
     path = data_dir / "config.env"
     try:
-        text = path.read_text(encoding="utf-8")
+        with path.open(encoding="utf-8") as stream:
+            parsed = dotenv_values(stream=stream, interpolate=False)
     except OSError as exc:
         raise NativeMatrixError(f"cannot read the install's composed config at {path}: {exc}") from exc
-    values: dict[str, str] = {}
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        values[key.strip()] = value.strip().strip('"').strip("'")
-    return values
+    return {key: value for key, value in parsed.items() if value is not None}
 
 
 def _asyncpg_sqlalchemy_url(url: str) -> str:
-    if url.startswith("postgresql+asyncpg://"):
-        return url
-    if url.startswith("postgresql://"):
-        return "postgresql+asyncpg://" + url[len("postgresql://") :]
-    return url
+    """Normalise the installed DB URL to the asyncpg SQLAlchemy scheme.
+
+    The shared boot normaliser (``farna.db.url_utils.fix_database_url``) owns
+    the legacy ``postgres://`` rewrite. The remaining ``postgresql://`` to
+    ``postgresql+asyncpg://`` step stays local because no public product helper
+    exposes it (``farna.cli.backup._as_asyncpg_url`` is private, Click-coupled
+    and rewrites a legacy database name).
+    """
+    fixed = fix_database_url(url)
+    if fixed.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + fixed[len("postgresql://") :]
+    return fixed
 
 
 @dataclass(frozen=True)
@@ -766,16 +777,6 @@ class DockerEventRecord:
     ts: float
 
 
-def _container_labels(container: Any) -> dict[str, str]:
-    raw = getattr(container, "_container", None)
-    labels: dict[str, str] = {}
-    if isinstance(raw, dict):
-        labels = raw.get("Labels") or {}
-    if not labels:
-        labels = getattr(container, "Labels", None) or {}
-    return labels
-
-
 class DockerEngineObserver:
     """Records workspace container events and live-container samples by run id."""
 
@@ -853,7 +854,11 @@ class DockerEngineObserver:
         filters = json.dumps({"label": [RUN_LABEL_KEY]})
         while not self._stopped:
             containers = await self._docker.containers.list(filters=filters)
-            live = frozenset(run_id for container in containers for run_id in (_container_labels(container).get(RUN_LABEL_KEY),) if run_id)
+            now = time.time()
+            # Same label/identity parse the product's workspace-orphan reconciler
+            # uses (current + legacy run-id keys), so a container the observer
+            # counts is one the reconciler would recognise.
+            live = frozenset(entry.run_id for container in containers for entry in (_DockerWorkspaceSource._parse_container(container, now),) if entry is not None)
             self.samples.append(live)
             await asyncio.sleep(self._poll_seconds)
 
