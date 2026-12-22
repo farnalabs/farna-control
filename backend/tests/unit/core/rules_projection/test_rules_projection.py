@@ -295,6 +295,15 @@ def test_detect_drift_names_all_four_states() -> None:
     with pytest.raises(RulesProjectionCredentialError) as project_stack_info:
         adapter.project_rules(replace(compiled, stack_tuple=masked_stack))
     assert "two words" not in str(project_stack_info.value)
+    spaced_stack = '"database url": hunter2'
+    with pytest.raises(RulesProjectionCredentialError) as spaced_drift:
+        adapter.detect_drift(None, replace(compiled, stack_tuple=spaced_stack))
+    assert "hunter2" not in str(spaced_drift.value)
+    with pytest.raises(RulesProjectionCredentialError) as spaced_project:
+        adapter.project_rules(replace(compiled, stack_tuple=spaced_stack))
+    assert "hunter2" not in str(spaced_project.value)
+    spaced_probe = build_rules_projection_adapter(stack_tuple=spaced_stack).probe()
+    assert "hunter2" not in spaced_probe.detail
     placeholder_stack = "password: <placeholder>"
     with pytest.raises(RulesProjectionUnsupportedStackError) as drift_placeholder:
         adapter.detect_drift(None, replace(compiled, stack_tuple=placeholder_stack))
@@ -394,7 +403,7 @@ def test_malformed_yaml_error_does_not_echo_a_sensitive_value() -> None:
 def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
     adapter = _adapter()
     source = {
-        ".farna/resources/rules/plural.md": '---\nkind: rule\nid: plural\ndisplayName: Plural\nkeys: [one, two]\ncredentials: none\ntokens: [alpha, beta]\npasswords: "two words"\nsecrets: true\n---\n\nSafe body.\n',
+        ".farna/resources/rules/plural.md": '---\nkind: rule\nid: plural\ndisplayName: Plural\nkeys: [one, two]\ncredentials: none\ntokens: [alpha, beta]\npasswords: "two words"\nsecrets: null\n---\n\nSafe body.\n',
     }
     assert "plural" in {document.document_id for document in adapter.compile_rules(source).documents}
 
@@ -642,10 +651,19 @@ def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() 
     symbol_plural = _rule_source_with_body("tokens: abc-def", rule_id="symbol-plural")
     with pytest.raises(RulesProjectionCredentialError):
         adapter.compile_rules(symbol_plural)
-    for body in ("Set api_key: secretword in the config.", "Set password: letmein in the config."):
+    for body in (
+        "Set api_key: secretword in the config.",
+        "Set password: letmein in the config.",
+        "database url: hunter2",
+        '"database url": hunter2',
+        "password:\n  hunter2",
+    ):
         body_secret = _rule_source_with_body(body, rule_id="body-secret")
-        with pytest.raises(RulesProjectionCredentialError):
+        with pytest.raises(RulesProjectionCredentialError) as body_secret_info:
             adapter.compile_rules(body_secret)
+        assert "hunter2" not in str(body_secret_info.value)
+        assert "secretword" not in str(body_secret_info.value)
+        assert "letmein" not in str(body_secret_info.value)
     plural_frontmatter = {
         ".farna/resources/rules/pluralsecret.md": "---\nkind: rule\nid: pluralsecret\ndisplayName: Pluralsecret\ntokens: hunter2\n---\n\nSafe body.\n",
     }
@@ -657,6 +675,13 @@ def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() 
         ("block-mapping", "credentials:\n  value: correcthorsebatterystaple"),
         ("scalar-continuation", "api_key:\n  secretword"),
         ("container-list", "api_key:\n  - one\n  - two"),
+        ("numeric-scalar", "api_key:\n  12345678"),
+        ("boolean-scalar", "password:\n  true"),
+        ("numeric-list", "tokens:\n  - 12345678"),
+        ("escaped-key-scalar", '"\\u0061\\u0070\\u0069\\u005f\\u006b\\u0065\\u0079": secretword'),
+        ("escaped-key-container", '"\\u0061\\u0070\\u0069\\u005f\\u006b\\u0065\\u0079":\n  - one'),
+        ("escaped-key-number", '"\\u0061\\u0070\\u0069\\u005f\\u006b\\u0065\\u0079":\n  12345678'),
+        ("escaped-plural-number", '"\\u0074\\u006f\\u006b\\u0065\\u006e\\u0073":\n  - 12345678'),
     ):
         block_frontmatter = {
             f".farna/resources/rules/{name}.md": f"---\nkind: rule\nid: {name}\ndisplayName: {name}\n{body}\n---\n\nSafe body.\n",

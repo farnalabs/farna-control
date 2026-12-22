@@ -27,7 +27,7 @@ from typing import Any, Final
 import yaml
 
 from farna.core.capability_manifest import CapabilityManifest, Port, load_capability_manifest
-from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, is_sensitive_key, mask_secret_values_in_text
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, mask_secret_values_in_text
 from farna.detection_only import (
     DETECTION_ONLY_LABEL,
     DetectionOnlyOutput,
@@ -63,7 +63,7 @@ _FRONTMATTER_DELIMITER: Final[str] = "---"
 _GUIDANCE_LOAD_VALUES: Final[frozenset[str]] = frozenset({"always", "scoped"})
 _SAFE_DOCUMENT_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SENSITIVE_ASSIGNMENT_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?i)(?P<key>\"?[A-Za-z_][A-Za-z0-9_.\-]*\"?)\s*[:=]\s*(?P<value>\"[^\"]*\"|'[^']*'|\S+)",
+    r"(?i)(?P<key>\"?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}\"?)\s*[:=]\s*(?P<value>\"[^\"]*\"|'[^']*'|\S+)",
 )
 _BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?i)\bBearer\s+([^\s\"'}]+)")
 _PLACEHOLDER_CONNECTION_PATTERN: Final[re.Pattern[str]] = re.compile(
@@ -72,6 +72,50 @@ _PLACEHOLDER_CONNECTION_PATTERN: Final[re.Pattern[str]] = re.compile(
 _BENIGN_BEARER_MAX_LENGTH: Final[int] = 16
 _PLACEHOLDER_BEARER_VALUES: Final[frozenset[str]] = frozenset({"redacted", "tombstone"})
 _PROSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keys", "credentials", "secrets", "tokens", "passwords"})
+_CREDENTIAL_ASSIGNMENT_KEY_EXACT: Final[frozenset[str]] = frozenset(
+    {
+        "key",
+        "keys",
+        "token",
+        "tokens",
+        "secret",
+        "secrets",
+        "password",
+        "passwords",
+        "passwd",
+        "credential",
+        "credentials",
+        "apikey",
+        "database_url",
+    },
+)
+_CREDENTIAL_ASSIGNMENT_KEY_SUFFIXES: Final[tuple[str, ...]] = (
+    "_key",
+    "_token",
+    "_secret",
+    "_password",
+    "_passwd",
+    "_credential",
+    "_credentials",
+    "_keys",
+    "_tokens",
+    "_secrets",
+    "_passwords",
+    "_database_url",
+)
+
+
+def _is_sensitive_assignment_key(key: str) -> bool:
+    normalized = key.lower().replace("-", "_").replace(" ", "_")
+    if normalized in _CREDENTIAL_ASSIGNMENT_KEY_EXACT:
+        return True
+    return normalized.endswith(_CREDENTIAL_ASSIGNMENT_KEY_SUFFIXES)
+
+
+def _is_plural_sensitive_key(normalized_key: str) -> bool:
+    return normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS or normalized_key.endswith("s")
+
+
 _SAFE_RULE_TARGET_PREFIX: Final[str] = ".farna-rules/"
 _SAFE_GUIDANCE_TARGET_PREFIX: Final[str] = ".farna-guidance/"
 _AGENTS_TARGET_PATH: Final[str] = "AGENTS.md"
@@ -256,7 +300,7 @@ def _masked_text(text: str) -> str:
     last = 0
     for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(masked):
         key = match.group("key").strip("\"'")
-        if not is_sensitive_key(key):
+        if not _is_sensitive_assignment_key(key):
             continue
         value_start = match.start("value")
         if value_start < last:
@@ -346,20 +390,19 @@ def _looks_like_assignment_secret(value: str) -> bool:
 
 
 def _has_sensitive_assignment(text: str) -> bool:
-    for line in text.splitlines():
-        for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(line):
-            key = match.group("key").strip("\"'")
-            normalized_key = key.lower().replace("-", "_").replace(" ", "_")
-            if not is_sensitive_key(key):
-                continue
-            value = match.group("value")
-            if _is_placeholder_assignment_value(value):
-                continue
-            if normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS:
-                if _looks_like_assignment_secret(value):
-                    return True
-                continue
-            return True
+    for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(text):
+        key = match.group("key").strip("\"'")
+        normalized_key = key.lower().replace("-", "_").replace(" ", "_")
+        if not _is_sensitive_assignment_key(key):
+            continue
+        value = match.group("value")
+        if _is_placeholder_assignment_value(value):
+            continue
+        if _is_plural_sensitive_key(normalized_key):
+            if _looks_like_assignment_secret(value):
+                return True
+            continue
+        return True
     return False
 
 
@@ -372,6 +415,8 @@ def _has_credential(text: str) -> bool:
 def _contains_assignment_secret(value: Any) -> bool:
     if isinstance(value, str):
         return not _is_placeholder_assignment_value(value) and _looks_like_assignment_secret(value)
+    if isinstance(value, (bool, int, float)):
+        return True
     if isinstance(value, Mapping):
         return any(_contains_assignment_secret(item) for item in value.values())
     if isinstance(value, (list, tuple, set, frozenset)):
@@ -384,16 +429,19 @@ def _credential_in_value(value: Any) -> bool:
         return _has_credential(value)
     if isinstance(value, Mapping):
         for key, item in value.items():
-            if isinstance(key, str) and is_sensitive_key(key):
+            if isinstance(key, str) and _is_sensitive_assignment_key(key):
                 normalized_key = key.lower().replace("-", "_").replace(" ", "_")
-                if normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS:
+                if _is_plural_sensitive_key(normalized_key):
                     if _contains_assignment_secret(item):
                         return True
-                else:
-                    if isinstance(item, str) and not _is_placeholder_assignment_value(item):
+                elif isinstance(item, str):
+                    if not _is_placeholder_assignment_value(item):
                         return True
-                    if isinstance(item, (Mapping, list, tuple, set, frozenset)) and bool(item):
+                elif isinstance(item, (Mapping, list, tuple, set, frozenset)):
+                    if bool(item):
                         return True
+                elif item is not None:
+                    return True
             if _credential_in_value(key) or _credential_in_value(item):
                 return True
         return False
