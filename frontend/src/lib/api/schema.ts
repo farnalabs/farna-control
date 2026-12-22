@@ -11045,8 +11045,11 @@ export interface paths {
          *     recorded with provenance, or a decline result with a named reason the
          *     wizard shows before stopping. The probe never guesses and never claims
          *     support for a repository outside the named stack tuple. Requires the
-         *     operator-level ``pipeline.create`` permission because it reads fixed
-         *     configuration file names from an operator-supplied path.
+         *     operator-level ``pipeline.create`` permission and fails closed when
+         *     ``FARNA_CONTROL_REPOSITORY_PROBE_ROOT`` is not configured, declining with
+         *     ``repository_path_not_allowed`` instead of reading an operator-supplied
+         *     path outside a containment root. A decline is audited as ``denied`` with
+         *     its reason code so a refusal is never recorded as a success.
          */
         post: operations["probe_repository_endpoint_api_v1_onboarding_repository_probe_post"];
         delete?: never;
