@@ -76,7 +76,7 @@ from farna.core.notifier import (
     EVENT_TRIGGER_DEACTIVATED,
     EVENT_TRIGGER_STREAK_ALERT,
 )
-from farna.core.pipeline_engine.error_codes import resolve_known_error_code
+from farna.core.pipeline_engine.error_codes import canonicalize_error_code_for_write
 from farna.db.crud.notifications import create_notification
 from farna.db.models.notification import Notification
 
@@ -536,8 +536,8 @@ def canonicalize_error_payload(payload: dict[str, Any]) -> dict[str, Any]:
     raw = payload.get("error_code")
     if not isinstance(raw, str) or not raw:
         return payload
-    canonical = resolve_known_error_code(raw)
-    if canonical is None or canonical == raw:
+    canonical = canonicalize_error_code_for_write(raw)
+    if canonical == raw:
         return payload
     return {**payload, "error_code": canonical}
 

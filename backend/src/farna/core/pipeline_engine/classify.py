@@ -369,7 +369,8 @@ def matches_benign_signature(
 ) -> bool:
     """True when the run's (error_code, error_detail) matches a configured signature.
 
-    Exact code match + case-insensitive substring detail match; an empty
+    Canonicalized code match (every known spelling of the same canonical code
+    matches) + case-insensitive substring detail match; an empty
     ``error_detail_contains`` matches any detail. An empty/absent error code
     never matches (there is nothing to key on), and no signatures = no match.
     """

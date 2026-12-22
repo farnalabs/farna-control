@@ -1415,12 +1415,14 @@ def resolve_known_error_code(code: str | None) -> str | None:
     return stripped
 
 
-_WRITE_CODE_RE = re.compile(r"^[a-z0-9_]+(?:\.[a-z0-9_]+)*$")
+_EXCEPTION_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _looks_like_exception_class(code: str) -> bool:
     """True when *code* is shaped like a raw Python exception class name."""
-    return not _WRITE_CODE_RE.fullmatch(code)
+    if not _EXCEPTION_CLASS_RE.fullmatch(code):
+        return False
+    return any(ch.isupper() for ch in code) and any(ch.islower() for ch in code)
 
 
 def exception_error_code(exc: BaseException) -> str:

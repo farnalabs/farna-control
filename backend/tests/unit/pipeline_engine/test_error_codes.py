@@ -1180,6 +1180,8 @@ def test_canonicalize_error_code_for_write_passes_plain_unknown_literals():
     assert canonicalize_error_code_for_write("harness.executor_failed") == "harness.executor_failed"
     assert canonicalize_error_code_for_write("some_legacy_literal") == "some_legacy_literal"
     assert canonicalize_error_code_for_write("sandbox.spawn") == "sandbox.spawn"
+    assert canonicalize_error_code_for_write("E_TIMEOUT") == "E_TIMEOUT"
+    assert canonicalize_error_code_for_write("some-mystery-code") == "some-mystery-code"
 
 
 def test_canonicalize_error_for_write_covers_no_code_clean_and_blank_inputs():
