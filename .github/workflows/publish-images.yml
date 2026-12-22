@@ -305,12 +305,12 @@ jobs:
           timeout 300 docker pull postgres:16-alpine >/dev/null
           timeout 300 docker pull redis:8-alpine >/dev/null
           timeout 30 docker network create "$NETWORK" >/dev/null
-          timeout 120 docker run -d --name "$PG" --network "$NETWORK" \
+          timeout 120 docker run -d --name "$PG" --network "$NETWORK" --network-alias postgres \
             -e POSTGRES_DB=farna_control \
             -e POSTGRES_USER=farna_control \
             -e POSTGRES_PASSWORD="$DB_PASSWORD" \
             postgres:16-alpine >/dev/null
-          timeout 120 docker run -d --name "$REDIS" --network "$NETWORK" \
+          timeout 120 docker run -d --name "$REDIS" --network "$NETWORK" --network-alias redis \
             redis:8-alpine >/dev/null
 
           echo "Waiting for disposable Postgres and Redis..."

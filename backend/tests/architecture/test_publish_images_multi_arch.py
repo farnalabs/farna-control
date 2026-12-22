@@ -150,6 +150,8 @@ def test_all_in_one_boot_smoke_uses_the_normal_entrypoint_and_bounded_cleanup() 
         violations.append("  boot smoke does not poll the bundled nginx /healthz endpoint")
     if "postgres:16-alpine" not in run or "redis:8-alpine" not in run:
         violations.append("  boot smoke does not provide disposable Postgres and Redis for the all-in-one stack")
+    if "--network-alias postgres" not in commands or "--network-alias redis" not in commands:
+        violations.append("  boot smoke does not alias its disposable dependencies as postgres and redis; the all-in-one URLs cannot resolve")
     if "Migrations complete." not in run or "Starting supervisord..." not in run:
         violations.append("  boot smoke does not verify the entrypoint completed migrations and started supervisord")
     if "exit 1" not in run:
