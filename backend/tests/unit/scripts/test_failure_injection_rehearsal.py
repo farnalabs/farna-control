@@ -160,7 +160,7 @@ def test_contract_boundary_defines_inside_outside_and_defect() -> None:
 
 def test_parse_args_defaults_to_all_cases_and_accepts_a_filter(tmp_path: Path) -> None:
     default = parse_args(["--evidence-dir", str(tmp_path)])
-    assert default.cases == ""
+    assert not default.cases
     filtered = parse_args(["--evidence-dir", str(tmp_path), "--cases", "node-drain"])
     assert filtered.cases == "node-drain"
 
