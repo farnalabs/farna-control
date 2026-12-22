@@ -1393,12 +1393,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "rotation_in_progress": False,
         "last_rotation_result": None,
     },
-    "/healthz/ready": {
-        "status": "ok",
-        "version": "1.0.0",
-        "uptime_seconds": 0,
-        "checks": {},
-    },
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.
     "/api/v1/deployment/drain": {"active": False},
