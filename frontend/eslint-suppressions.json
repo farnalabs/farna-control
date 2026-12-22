@@ -84,11 +84,6 @@
       "count": 3
     }
   },
-  "src/__tests__/HitlReviewCard.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 28
-    }
-  },
   "src/__tests__/LibraryView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 4
