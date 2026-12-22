@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "c4d6fadd20fbe1f7481a1404d47b3e43fc1c6ff8",
-  "batch_head_sha": "c4d6fadd20fbe1f7481a1404d47b3e43fc1c6ff8",
+  "batch_head_sha": "6f7a51be7c92755940ca03c51ce8aab58fa04900",
   "batch_id": "1797897802-21dda7f2",
   "branch": "batch/1797897802-21dda7f2",
-  "checkpointed_at": "2026-12-22T00:03:37Z",
+  "checkpointed_at": "2026-12-22T00:03:43Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-22T00:03:43Z",
+      "head_sha": "6f7a51be7c92755940ca03c51ce8aab58fa04900",
+      "included_count": 1,
+      "pending_count": 7,
+      "pr_number": 4551
+    }
+  ],
   "created_at": "2026-12-22T00:03:23Z",
   "dispatched_at": null,
   "excluded": [
@@ -179,12 +187,7 @@
       "title": "test(FAR-3252): raise ssrf mutation floor on the weekly measurement"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "renovate/debian",
       "head_sha": "edaa7fe0e532727cbf80ce05658ba00ef12a02b1",
@@ -193,7 +196,13 @@
       ],
       "number": 4551,
       "title": "chore(deps): update debian docker digest to db311a2"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3483-first-boot-readiness-stalls",
       "head_sha": "10b49b666daeb307657baf3a3df6ab0b7ada7629",
@@ -285,6 +294,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-22T00:03:37Z",
+  "updated_at": "2026-12-22T00:03:43Z",
   "version": 1
 }
