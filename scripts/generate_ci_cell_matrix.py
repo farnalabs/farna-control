@@ -51,6 +51,7 @@ from farna.ci_cell_matrix.cell_execution import (
     CellExecutionRecord,
     PipelineDefinition,
     PipelineDefinitionError,
+    canonical_governance_envelope_diff,
     cell_execution_problems,
     execute_matrix_cells,
     load_pipeline_definition,
@@ -102,6 +103,17 @@ def _render_swaps(matrix: CellMatrix) -> list[str]:
     return ["### Single-seam-swap cells", ""] + _render_table(["ID", "Swapped port", "Description"], rows)
 
 
+def _render_envelope_diff(record: CellExecutionRecord, base: CellExecutionRecord | None) -> str:
+    if record.cell_class == "base":
+        return "baseline"
+    if base is None:
+        return "no base cell"
+    diff = canonical_governance_envelope_diff(base.governance_envelope, record.governance_envelope)
+    if not diff:
+        return "empty (identical to " + base.cell_id + ")"
+    return "not empty: " + "; ".join(diff)
+
+
 def _render_cell_executions(executions: Sequence[CellExecutionRecord]) -> list[str]:
     base = next((record for record in executions if record.cell_class == "base"), None)
     rows = []
@@ -119,11 +131,20 @@ def _render_cell_executions(executions: Sequence[CellExecutionRecord]) -> list[s
                 _cell("; ".join(f"{port}={level}" for port, level in record.assignment), "-"),
                 _cell(record.pipeline_definition_digest, "-"),
                 _cell(record.governance_envelope_digest, "-"),
+                _cell(_render_envelope_diff(record, base), "-"),
                 _cell(unchanged, "-"),
             ],
         )
     return ["### Cell execution proof", ""] + _render_table(
-        ["Cell ID", "Cell class", "Binding assignment", "Pipeline definition digest", "Governance-envelope digest", "Definition unchanged"],
+        [
+            "Cell ID",
+            "Cell class",
+            "Binding assignment",
+            "Pipeline definition digest",
+            "Governance-envelope digest",
+            "Canonical governance-envelope diff",
+            "Definition unchanged",
+        ],
         rows,
     )
 

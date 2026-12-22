@@ -22,7 +22,10 @@ status: covered
 
 The versioned conformance kit runs one component list against every adapter under
 test, real or fault-injecting fake: capability probe, canonical governance-envelope
-diff, per-field provenance table, fault battery, edge battery, wire fixtures
+diff (field-exact comparison of schema, event identifiers, names, types and causal
+identifiers, policy decisions, audit events, provenance labels, identifiers, causal
+order and redaction markers against the port contract-reference envelope; only
+supplied event-name order is normalized at envelope build time), per-field provenance table, fault battery, edge battery, wire fixtures
 (the kit's captured-wire component; the tracker and source-host bindings supply
 explicitly synthetic reference wire fixtures with provenance, not recorded live
 captures), redaction and credential checks and negative controls. The execution-environment projection derives its

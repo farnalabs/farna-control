@@ -14,10 +14,13 @@ from farna.ci_cell_matrix import CellMatrix, MatrixCell, build_matrix, load_defi
 from farna.ci_cell_matrix import cell_execution as cell_execution_module
 from farna.ci_cell_matrix.cell_execution import (
     ALTERNATE_BINDING_PREFIX,
+    CELL_GOVERNANCE_ENVELOPE_SCHEMA,
     CellExecutionError,
     PipelineDefinitionError,
+    canonical_governance_envelope_diff,
     cell_binding_assignment,
     cell_execution_problems,
+    cell_governance_envelope_digest,
     execute_cell,
     execute_matrix_cells,
     load_pipeline_definition,
@@ -271,6 +274,7 @@ def test_cell_execution_runs_the_identical_definition_unchanged_in_base_and_ever
         swap_bindings = dict(swap_record.bindings)
         assert swap_record.pipeline_definition_digest == base.pipeline_definition_digest
         assert swap_record.governance_envelope_digest == base.governance_envelope_digest
+        assert not canonical_governance_envelope_diff(base.governance_envelope, swap_record.governance_envelope)
         assert swap_bindings[port.value] == f"{ALTERNATE_BINDING_PREFIX}:{port.value}"
         for other in Port:
             if other is port:
@@ -326,7 +330,7 @@ def test_cell_execution_proof_rejects_mismatched_swap_and_base_records() -> None
         return [replace(swap, **changes) if record.cell_id == "swap-tracker" else record for record in records]
 
     envelope_problems = cell_execution_problems(_mutate_swap(governance_envelope_digest="sha256:" + "0" * 64), matrix, definition)
-    assert any("governance-envelope diff is not empty" in problem for problem in envelope_problems)
+    assert any("recorded envelope digest" in problem for problem in envelope_problems)
     assert any("recorded a governance-envelope digest that does not match its selected bindings" in problem for problem in envelope_problems)
 
     outcomes_problems = cell_execution_problems(_mutate_swap(node_outcomes=()), matrix, definition)
@@ -426,3 +430,122 @@ def test_cell_execution_proof_rejects_definition_id_mismatch_and_missing_base_ce
     swap_records = [record for record in records if record.cell_class != "base"]
     no_base_problems = cell_execution_problems(swap_records, swap_only, definition)
     assert any("requires exactly one base cell, found 0" in problem for problem in no_base_problems)
+
+
+def _tracker_port_index() -> int:
+    return tuple(port.value for port in Port).index(Port.TRACKER.value)
+
+
+def _mutated_swap_envelope_records(
+    records: list,
+    *,
+    tracker_envelope: Any,
+    governance_envelope_digest: str | None = None,
+) -> list:
+    swap = next(record for record in records if record.cell_id == "swap-tracker")
+    tracker_index = _tracker_port_index()
+    ports = tuple(replace(entry, envelope=tracker_envelope) if index == tracker_index else entry for index, entry in enumerate(swap.governance_envelope.ports))
+    envelope = replace(swap.governance_envelope, ports=ports)
+    changes: dict[str, Any] = {"governance_envelope": envelope}
+    if governance_envelope_digest is not None:
+        changes["governance_envelope_digest"] = governance_envelope_digest
+    mutated = replace(swap, **changes)
+    return [mutated if record.cell_id == "swap-tracker" else record for record in records]
+
+
+def test_canonical_cell_governance_envelope_preserves_port_attribution_and_field_order() -> None:
+    records, _definition = _swap_records()
+    base = next(record for record in records if record.cell_class == "base")
+    swap = next(record for record in records if record.cell_id == "swap-tracker")
+
+    assert base.governance_envelope == swap.governance_envelope
+    assert cell_governance_envelope_digest(base.governance_envelope) == base.governance_envelope_digest
+    canonical = base.governance_envelope.to_canonical()
+    assert canonical["schema"] == CELL_GOVERNANCE_ENVELOPE_SCHEMA
+    assert tuple(entry["port"] for entry in canonical["ports"]) == tuple(port.value for port in Port)
+    tracker_index = _tracker_port_index()
+    tracker_envelope = base.governance_envelope.ports[tracker_index].envelope
+    duplicated_markers = replace(
+        tracker_envelope,
+        redaction_markers=(*tracker_envelope.redaction_markers, tracker_envelope.redaction_markers[0]),
+    )
+    mutated_markers = replace(
+        base.governance_envelope,
+        ports=tuple(replace(entry, envelope=duplicated_markers) if index == tracker_index else entry for index, entry in enumerate(base.governance_envelope.ports)),
+    )
+    mutated_schema = replace(base.governance_envelope, schema="farna.governance-envelope/9.9")
+    mutated_port = replace(
+        base.governance_envelope,
+        ports=tuple(replace(entry, port="drifted_port") if index == tracker_index else entry for index, entry in enumerate(base.governance_envelope.ports)),
+    )
+
+    marker_diff = canonical_governance_envelope_diff(base.governance_envelope, mutated_markers)
+    schema_diff = canonical_governance_envelope_diff(base.governance_envelope, mutated_schema)
+    port_diff = canonical_governance_envelope_diff(base.governance_envelope, mutated_port)
+
+    assert any(f"ports[{tracker_index}].envelope.redaction_markers" in diagnostic for diagnostic in marker_diff)
+    assert any(diagnostic.startswith("schema: expected") for diagnostic in schema_diff)
+    assert any(f"ports[{tracker_index}].port" in diagnostic for diagnostic in port_diff)
+    assert cell_governance_envelope_digest(mutated_markers) != base.governance_envelope_digest
+
+
+def test_cell_governance_envelope_requires_used_ports_in_closed_port_order() -> None:
+    with pytest.raises(CellExecutionError, match="requires at least one used port"):
+        cell_execution_module._cell_governance_envelope({}, ())
+    with pytest.raises(CellExecutionError, match="must be unique and in closed-port order"):
+        cell_execution_module._cell_governance_envelope({}, (Port.TRACKER.value, Port.AGENT_RUNTIME.value))
+    with pytest.raises(CellExecutionError, match="must be unique and in closed-port order"):
+        cell_execution_module._cell_governance_envelope({}, (Port.TRACKER.value, Port.TRACKER.value))
+
+
+def test_cell_execution_proof_rejects_renamed_event_dropped_causal_identifier_and_reordered_causal_records() -> None:
+    matrix = _generated_matrix()
+    records, definition = _swap_records()
+    swap = next(record for record in records if record.cell_id == "swap-tracker")
+    tracker_index = _tracker_port_index()
+    tracker = swap.governance_envelope.ports[tracker_index].envelope
+    events = tracker.events
+    cases = (
+        (
+            "renamed",
+            replace(tracker, events=(replace(events[0], name="tracker.event.renamed"), *events[1:])),
+            f"ports[{tracker_index}].envelope.events[0].name",
+        ),
+        (
+            "dropped",
+            replace(tracker, events=(events[0], replace(events[1], causal_identifier=None), *events[2:])),
+            f"ports[{tracker_index}].envelope.events[1].causal_identifier",
+        ),
+        (
+            "reordered",
+            replace(tracker, events=(events[1], events[0], *events[2:])),
+            f"ports[{tracker_index}].envelope.events[0].identifier",
+        ),
+    )
+    for label, mutated_tracker, expected_fragment in cases:
+        mutated_records = _mutated_swap_envelope_records(records, tracker_envelope=mutated_tracker)
+        problems = cell_execution_problems(mutated_records, matrix, definition)
+        assert any("governance-envelope diff is not empty" in problem for problem in problems), label
+        assert any(expected_fragment in problem for problem in problems), label
+        assert any("recorded a governance envelope that does not match its selected bindings" in problem for problem in problems), label
+
+
+def test_cell_execution_proof_rejects_envelope_diff_even_when_digest_matches_base() -> None:
+    matrix = _generated_matrix()
+    records, definition = _swap_records()
+    base = next(record for record in records if record.cell_class == "base")
+    swap = next(record for record in records if record.cell_id == "swap-tracker")
+    tracker_index = _tracker_port_index()
+    tracker = swap.governance_envelope.ports[tracker_index].envelope
+    mutated_tracker = replace(tracker, policy_decisions=("allow",))
+    mutated_records = _mutated_swap_envelope_records(
+        records,
+        tracker_envelope=mutated_tracker,
+        governance_envelope_digest=base.governance_envelope_digest,
+    )
+
+    problems = cell_execution_problems(mutated_records, matrix, definition)
+
+    assert any(f"ports[{tracker_index}].envelope.policy_decisions" in problem for problem in problems)
+    assert any("governance-envelope diff is not empty" in problem for problem in problems)
+    assert any("recorded a governance envelope that does not match its selected bindings" in problem for problem in problems)
