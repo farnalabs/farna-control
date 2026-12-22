@@ -121,7 +121,7 @@ The chart does NOT deploy Postgres by default. Farna Control requires **two dist
 | Role | Purpose | Used by |
 |------|---------|---------|
 | `farna_control_app` | Restricted runtime role — DML only, no superuser, no BYPASSRLS | `DATABASE_URL` (backend, SAQ workers) |
-| `modulo` | Admin/superuser role — migrations, role bootstrap, DDL | `DATABASE_ADMIN_URL` (entrypoint only) |
+| `modulo` | Admin/superuser role — migrations, role bootstrap, DDL, pre-upgrade snapshot | `DATABASE_ADMIN_URL` (entrypoint and migration Job) |
 
 The `farna_control_app` role is **created automatically** by `bootstrap_role` on startup — the operator only needs to provision the admin role with sufficient privileges (superuser or CREATEROLE + CREATEDB). A third role, `farna_control_system` (LOGIN, BYPASSRLS — see `postgres.systemUsername`), is created by the same bootstrap with the shared password; the chart wires it into `FARNA_CONTROL_SYSTEM_DATABASE_URL`, without which the `dispatcher_reconcile` system cron refuses to run and backend readiness becomes 503 after the post-start warm-up grace.
 
@@ -576,7 +576,11 @@ migration Job, not by backend or worker pods, and it uses the database owner
 connection (`DATABASE_ADMIN_URL`) rather than the NOBYPASSRLS application role.
 The disk guard requires at least `max(2 GiB, 1.25 x pg_database_size)` free plus
 the bytes of retained snapshots; retention keeps the two newest verified dumps
-plus the newest dump of the database's current schema (at most three). The PVC
+plus the newest dump of the database's current schema (at most three).
+`storageClass` and `accessModes` are immutable after the claim is created, and
+increasing `size` needs a StorageClass that allows expansion; to change any of
+them, create a replacement claim and set `migration.snapshot.existingClaim`.
+The PVC
 is separate from Postgres and has `helm.sh/resource-policy: keep`, so it survives
 `helm rollback` and `helm uninstall` until an operator deletes it. The chart
 creates that claim as a pre-install / pre-upgrade hook at weight -20 only while
@@ -601,9 +605,12 @@ half of the recovery.
   the owner role (`DATABASE_ADMIN_URL`), never the NOBYPASSRLS application role.
 - It is written to the snapshot PVC (`<fullname>-snapshots`, or
   `migration.snapshot.existingClaim`) at `migration.snapshot.mountPath`
-  (`/backups`). This is a separate PVC from the database, so restoring does not
-  depend on the database volume. The Job log prints the verified path, e.g.
-  `Pre-upgrade snapshot verified: /backups/pre-upgrade-dump-0.4.10-20261222-101500`.
+  (  `/backups`). This is a separate PVC from the database, so restoring does not
+  depend on the database volume. The Job log prints the verified path while it
+  runs, e.g.
+  `Pre-upgrade snapshot verified: /backups/pre-upgrade-dump-0.4.10-20261222-101500`;
+  on a failed migration the default `migration.hookDeletePolicy` deletes the
+  Job (`hook-failed`), so list the claim with the recovery pod in step 1 below.
 - Each snapshot directory contains `database.sql`, `manifest.json` and
   `backup-info.json`. Retention keeps the two newest verified snapshots plus the
   newest snapshot of the database's current schema (at most three).
@@ -630,10 +637,56 @@ In the commands below, `<fullname>` is the chart's fullname: `<release>` when
 the release name contains `farna-control` (for example a release named
 `farna-control`), otherwise `<release>-farna-control`.
 
-1. **Find the snapshot and the target revision.** Read the failed migration Job
-   log for the snapshot path (`kubectl -n <namespace> logs job/<fullname>-migrate`,
-   or list the claim from a one-off pod). Find the last healthy revision with
-   `helm history <release> -n <namespace>`.
+1. **Find the snapshot and the target revision.** The migration Job log prints
+   the verified path while it runs, but the default `migration.hookDeletePolicy`
+   includes `hook-failed`, so Helm deletes a failed Job and its log. List the
+   snapshot claim instead (the directory is named
+   `pre-upgrade-dump-<version>-<timestamp>`):
+
+   ```bash
+   kubectl -n <namespace> apply -f - <<'YAML'
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: farna-snapshot-list
+   spec:
+     restartPolicy: Never
+     automountServiceAccountToken: false
+     securityContext:
+       runAsNonRoot: true
+       runAsUser: 1000
+       runAsGroup: 1000
+       fsGroup: 1000
+       seccompProfile:
+         type: RuntimeDefault
+     containers:
+       - name: list
+         image: ghcr.io/farnalabs/farna-control/backend:<release-version>
+         command: ["sh", "-c", "ls -1 /backups/pre-upgrade-dump-*"]
+         securityContext:
+           allowPrivilegeEscalation: false
+           readOnlyRootFilesystem: true
+           capabilities:
+             drop: ["ALL"]
+         volumeMounts:
+           - name: snapshots
+             mountPath: /backups
+           - name: tmp
+             mountPath: /tmp
+     volumes:
+       - name: snapshots
+         persistentVolumeClaim:
+           claimName: <fullname>-snapshots
+       - name: tmp
+         emptyDir: {}
+   YAML
+   kubectl -n <namespace> wait --for=jsonpath='{.status.phase}'=Succeeded pod/farna-snapshot-list --timeout=5m
+   kubectl -n <namespace> logs farna-snapshot-list
+   kubectl -n <namespace> delete pod farna-snapshot-list
+   ```
+
+   If the claim name is `migration.snapshot.existingClaim`, mount that claim
+   instead. Find the last healthy revision with `helm history <release> -n <namespace>`.
 
 2. **Stop every writer.** A restore drops and recreates the `public` schema, so
    no pod may be writing while it runs. Scale the release's workloads to zero
@@ -667,6 +720,8 @@ the release name contains `farna-control` (for example a release named
        runAsUser: 1000
        runAsGroup: 1000
        fsGroup: 1000
+       seccompProfile:
+         type: RuntimeDefault
      containers:
        - name: restore
          image: ghcr.io/farnalabs/farna-control/backend:<release-version>
@@ -678,9 +733,29 @@ the release name contains `farna-control` (for example a release named
            - --verify-target-schema
            - --safety-dump-dir
            - /tmp
-         envFrom:
-           - secretRef:
-               name: <fullname>-secrets
+         env:
+           - name: FARNA_CONTROL_DB
+             value: "postgres"
+           - name: DATABASE_ADMIN_URL
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: DATABASE_ADMIN_URL
+           - name: DATABASE_URL
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: DATABASE_URL
+           - name: SECRET_KEY
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: SECRET_KEY
+           - name: FERNET_KEY
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: FERNET_KEY
          securityContext:
            allowPrivilegeEscalation: false
            readOnlyRootFilesystem: true
@@ -703,12 +778,13 @@ the release name contains `farna-control` (for example a release named
    kubectl -n <namespace> delete pod farna-snapshot-restore
    ```
 
-   The pod's `envFrom` supplies `DATABASE_ADMIN_URL` and `DATABASE_URL` (the
-   Secret keys the chart already creates). `--verify-target-schema` accepts a
-   target the failed upgrade migrated past the snapshot. The restore takes a
-   pre-restore safety dump into `/tmp` and leaves the application stopped. If
-   the claim name is `migration.snapshot.existingClaim`, mount that claim
-   instead.
+   The pod takes only the Secret keys `farna-control restore` needs: the two
+   database URLs plus `SECRET_KEY` and `FERNET_KEY` for the settings loader and
+   credential check. It never mounts the whole application Secret.
+   `--verify-target-schema` accepts a target the failed upgrade migrated past
+   the snapshot. The restore takes a pre-restore safety dump into `/tmp` and
+   leaves the application stopped. If the claim name is
+   `migration.snapshot.existingClaim`, mount that claim instead.
 
 4. **Return to the previous release.** Roll the release back to the revision
    that owns the restored schema (or scale the still-current release back up if

@@ -313,6 +313,8 @@ spec:
     runAsUser: 1000
     runAsGroup: 1000
     fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
   containers:
     - name: seed
       image: ${BACKEND_IMAGE}
@@ -369,6 +371,8 @@ spec:
     runAsUser: 1000
     runAsGroup: 1000
     fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
   containers:
     - name: probe
       image: ${STUB_IMAGE}
@@ -422,6 +426,8 @@ spec:
     runAsUser: 1000
     runAsGroup: 1000
     fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
   containers:
     - name: restore
       image: ${BACKEND_IMAGE}
@@ -437,9 +443,26 @@ spec:
       env:
         - name: FARNA_CONTROL_DB
           value: "postgres"
-      envFrom:
-        - secretRef:
-            name: ${release}-farna-control-secrets
+        - name: DATABASE_ADMIN_URL
+          valueFrom:
+            secretKeyRef:
+              name: ${release}-farna-control-secrets
+              key: DATABASE_ADMIN_URL
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: ${release}-farna-control-secrets
+              key: DATABASE_URL
+        - name: SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: ${release}-farna-control-secrets
+              key: SECRET_KEY
+        - name: FERNET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: ${release}-farna-control-secrets
+              key: FERNET_KEY
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true

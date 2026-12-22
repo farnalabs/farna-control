@@ -650,9 +650,12 @@ migration:
     existingClaim: ""
     # Size of the chart-created claim. Must fit max(2 GiB, 1.25 x database) plus
     # the retained snapshots; a too-small claim fails the Job at the disk guard
-    # (nothing is migrated).
+    # (nothing is migrated). Increasing it later needs a StorageClass that
+    # allows volume expansion.
     size: 10Gi
     # StorageClass for the chart-created claim. Empty uses the cluster default.
+    # storageClass and accessModes are immutable after the claim exists: to
+    # change them, create a replacement claim and set existingClaim.
     storageClass: ""
     accessModes:
       - ReadWriteOnce

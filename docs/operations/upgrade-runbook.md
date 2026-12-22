@@ -607,13 +607,16 @@ own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 8. **If the migration fails**, follow
    [the abort state](#the-exact-abort-state-for-a-failed-migration). The
    migration Job fails and the new backend pod does not roll (or is not Ready);
-   the old pod normally keeps serving, and the database is at K. If the snapshot
-   Job failed before Alembic, use the printed snapshot path and follow the chart
-   README's controller-managed recovery: scale writers to zero, restore from
-   the snapshot PVC with a one-off restore pod, then `helm rollback` and verify.
-   `helm rollback` alone is not data recovery: it reverts Kubernetes objects
-   only. Fix forward with a corrected release when the schema is valid, or use
-   the snapshot/off-cluster dump when data or schema is corrupt.
+   the old pod normally keeps serving, and the database is at K. If the
+   migration failed after the snapshot, the default hook delete policy removes
+   the failed Job; list the snapshot PVC with the one-off pod in the chart
+   README and follow its controller-managed recovery: scale writers to zero,
+   restore from the snapshot PVC with a one-off restore pod, then `helm
+   rollback` and verify. If the snapshot itself could not be taken, there is no
+   in-cluster recovery point: use the off-cluster dump. `helm rollback` alone
+   is not data recovery: it reverts Kubernetes objects only. Fix forward with a
+   corrected release when the schema is valid, or restore when data or schema
+   is corrupt.
 
 ### Measured failure-injection reference (Helm)
 
