@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "d63cd003e7ce23da9de95806ef12550e73625dca",
-  "batch_head_sha": "d63cd003e7ce23da9de95806ef12550e73625dca",
+  "batch_head_sha": "1cf4f8b2166e335751cf0aee04df6cca77fc0260",
   "batch_id": "1797952524-7bed6842",
   "branch": "batch/1797952524-7bed6842",
-  "checkpointed_at": "2026-12-22T15:15:37Z",
+  "checkpointed_at": "2026-12-22T15:15:42Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-22T15:15:42Z",
+      "head_sha": "1cf4f8b2166e335751cf0aee04df6cca77fc0260",
+      "included_count": 1,
+      "pending_count": 1,
+      "pr_number": 4545
+    }
+  ],
   "created_at": "2026-12-22T15:15:25Z",
   "dispatched_at": null,
   "excluded": [
@@ -101,12 +109,7 @@
       "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3238-conformance-matrix",
       "head_sha": "c7d9a0a4f6d2595e614370d72d98af0ea1662570",
@@ -119,7 +122,13 @@
       ],
       "number": 4545,
       "title": "test(FAR-3238): SCIM conformance matrix, defect re-pin and guard"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3415-snapshot-receipt-evidence",
       "head_sha": "a2e4ba346ac4e86827bba3569ddf5269a7d7f140",
@@ -137,6 +146,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-22T15:15:37Z",
+  "updated_at": "2026-12-22T15:15:42Z",
   "version": 1
 }
