@@ -9,18 +9,20 @@
   "compose_checkpoints": [],
   "conflict_retries": {
     "1797970225-5cf769a9::4532": {
-      "agent_returncode": 124,
-      "attempts": 1,
+      "agent_returncode": 0,
+      "attempts": 2,
       "batch_id": "1797970225-5cf769a9",
       "diagnostics": {
-        "agent_stderr": "agent timed out after 900s",
-        "agent_stdout": ""
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": ":\\n\\n- `.github/pipeline-heartbeat.json`: kept both heartbeat entries.\\n- `backend/src/farna/core/runtime_provider/__init__.py`: kept HEAD's provider registration helpers and PR's nullable `build_hub` default.\\n- `backend/src/farna/core/runtime_provider/local.py`: kept PR's single `resolve_max_local_concurrency()` resolver and applied HEAD's per-worker `effective_local_concurrency` split inside it.\\n- `backend/tests/architecture/test_workflow_structure.py`: kept HEAD's newer file, which already includes the PR's one-line assertion change.\\n- `docs/configuration-reference.md`: merged both concurrency descriptions.\\n\\nQuick gates passed: no conflict markers, `git diff --check`, `py_compile`, and JSON parse. Ruff was unavailable. No git state changed.\",\"time\":{\"start\":1797971544010,\"end\":1797971544760}}}\n{\"type\":\"step_finish\",\"timestamp\":1797971544816,\"sessionID\":\"ses_d608cdbd5ffeZlE5MBPlYfrho0\",\"part\":{\"id\":\"prt_29f748abb001XwYyQhX53lN8kp\",\"reason\":\"stop\",\"messageID\":\"msg_29f747720001EUTNu6mefhKTkF\",\"sessionID\":\"ses_d608cdbd5ffeZlE5MBPlYfrho0\",\"type\":\"step-finish\",\"tokens\":{\"total\":73676,\"input\":1634,\"output\":179,\"reasoning\":311,\"cache\":{\"write\":0,\"read\":71552}},\"cost\":0.000753756}}\n"
       },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-22T20:26:35Z",
-      "last_reason": "conflict_agent_timeout",
+      "forbidden_paths": [
+        ".github/pipeline-heartbeat.json"
+      ],
+      "last_failure_at": "2026-12-22T20:32:24Z",
+      "last_reason": "conflict_forbidden_paths",
       "pr_number": 4532,
-      "timed_out": true,
+      "timed_out": false,
       "timeout_seconds": 900.0
     }
   },
@@ -171,6 +173,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T20:27:28Z",
+  "updated_at": "2026-12-22T20:32:24Z",
   "version": 1
 }
