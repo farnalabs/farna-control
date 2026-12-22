@@ -25,8 +25,8 @@ HITL reviews (`hitl_review_config` on a pipeline edge, PRD §5/§7.x/§8.8) are 
 Field-level, on an edge with a non-null `hitl_review_config`:
 - `human_only: true → false`.
 - `required_team_id` changed to `null` or to any different team ID.
-- `condition` changed at all – regardless of `human_only` (verified: `node_runner.py:5822`'s `_hitl_review` evaluates `condition`/`eval_condition` before `human_only` is ever consulted).
-- `eval_condition` changed at all – same reasoning.
+- `condition` changed at all – regardless of `human_only` (verified: `core/pipeline_engine/node_hitl.py:1345`'s `_hitl_review` evaluates `condition`/`check_condition` before `human_only` is ever consulted).
+- `check_condition` changed at all – same reasoning.
 
 `claim_expiry_minutes` is deliberately NOT a weakening-capable field: a shorter expiry is stricter, not weaker. On expiry the claim is reset and the run returns to `awaiting_human` (`expiry_job.py`) – it never releases the gate or auto-approves the run, so a decrease cannot reduce the HITL control's effect (review finding on §1; verified against `expiry_job.py` / `pipeline_execution.py` resume semantics).
 
@@ -88,7 +88,7 @@ Inline confirmation, server-reject-and-explain naming affected edges. The fronte
 - New-edge-omitted-key test.
 - Deep-copy invariant test.
 - Topology-bypass test.
-- `condition`/`eval_condition` weakening test on a `human_only: false` edge.
+- `condition`/`check_condition` weakening test on a `human_only: false` edge.
 - MCP always-denied test: runtime test (MCP-authenticated weakening attempt denied regardless of MCP scope) plus a `.semgrep/` rule asserting the `caller_type` argument at the MCP call site is the literal `"mcp"`, not a variable.
 - Diff-before-privilege-check-is-applied ordering test.
 - Guard-runs-before-delete test for both guarded functions, under the row lock.

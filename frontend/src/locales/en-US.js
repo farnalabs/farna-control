@@ -5896,6 +5896,7 @@ export default {
       },
       "AssistantChat": {
         "ask_assistant": "Ask Assistant...",
+        "chat_input": "Chat input",
         "no_slash_commands": "No matching commands",
         "delete_confirm": "Delete this session?",
         "intro_text": "Hi! I'm your Farna Control assistant. I can help you build pipelines, run evaluations, manage your workspace, and answer questions about your data. What would you like help with?",
@@ -5933,15 +5934,16 @@ export default {
       },
       "AssistantOnlyView": {
         "assistant_title": "Assistant",
-        "assistant_only_mode": "Assistant Only Mode",
-        "banner": "This is a chat-only view. Assistant can answer questions, but cannot navigate or interact with the app.",
         "return_home": "Return home",
         "no_conversation_yet": "No conversation yet",
         "new_conversation": "New conversation",
         "start_new": "Start a new conversation",
         "assistant_unavailable": "Assistant is unavailable",
-        "assistant_unavailable_desc": "Assistant Only mode is not enabled for your workspace. Enable dev mode to use it.",
-        "assistant_role_required_desc": "Using the assistant needs the runner role or higher. Ask an organization admin to change your role."
+        "assistant_unavailable_desc": "This page is unreleased. It is available only when developer mode is enabled on the instance.",
+        "assistant_check_failed_desc": "The assistant's access could not be checked. Try again or reload the page.",
+        "assistant_feature_disabled_desc": "The assistant is turned off for this instance. A system administrator can change assistant access on the Features page.",
+        "assistant_role_required_desc": "Using the assistant needs the runner role or higher. Ask an organization admin to change your role.",
+        "retry": "Try again"
       }
     },
     "SsoProviderForm": {

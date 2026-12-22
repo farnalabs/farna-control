@@ -1,4 +1,32 @@
 schema_version: 1
+reference_stack:
+  id: beta-reference-stack
+  name: Beta reference stack
+  version: "1.0.0"
+  stack_tuple: python-uv-pytest
+  bindings:
+    - port: agent_runtime
+      adapter: "contract-reference:agent_runtime"
+    - port: model_endpoint
+      adapter: "contract-reference:model_endpoint"
+    - port: execution_environment
+      adapter: "contract-reference:execution_environment"
+    - port: rules_projection
+      adapter: "contract-reference:rules_projection"
+    - port: policy_decision
+      adapter: "contract-reference:policy_decision"
+    - port: policy_enforcement
+      adapter: "contract-reference:policy_enforcement"
+    - port: tracker
+      adapter: "contract-reference:tracker"
+    - port: source_host
+      adapter: "contract-reference:source_host"
+proof_cells:
+  - id: beta-reference-stack-base
+    kind: base_end_to_end
+    stack: python-uv-pytest
+    status: not_run
+    note: "The base end-to-end proof cell has no recorded passing execution yet; its execution proof ships with STACK-04 and is recorded here only once it passes."
 ci_matrix:
   base_cell:
     id: beta-reference-stack-base
@@ -11,16 +39,16 @@ supported_stacks:
     milestone: Beta
     status: not_yet_supported
     versions:
-      language: null
-      toolchain: null
-      package_manager: null
-      test: null
-      lint: null
-    support_window: null
+      language: "3.12.4"
+      toolchain: "0.11.13"
+      package_manager: "0.11.13"
+      test: "9.1.1"
+      lint: "0.17.8"
+    support_window: "Python 3.12 through 3.14 (backend/pyproject.toml requires-python >=3.12,<3.15)"
     repository_probe: null
     declined_outcome: null
-    proof_cell: null
-    pending_reason: "Exact tuple versions, support-window wording and a passing end-to-end proof cell are not recorded yet; the release ticket that ships the tuple records them before it is listed as supported."
+    proof_cell: beta-reference-stack-base
+    pending_reason: "Exact versions and the Python 3.12-3.14 support window are recorded from the repository pins; the repository probe outcome, declined outcome and a passing base end-to-end proof cell are not recorded yet, so the tuple is not listed as supported."
   - id: typescript-pnpm-vitest
     name: TypeScript with pnpm and vitest
     milestone: v1

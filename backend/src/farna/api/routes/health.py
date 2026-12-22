@@ -11,7 +11,23 @@ correctly-serving backend could never become Ready and the kubelet killed it
 on the liveness probe. There is exactly ONE path — no process-role
 (``FLY_PROCESS_GROUP``) routing, no platform env var for identity.
 
-Determination contract (bounded fail-open, ADR 043 Decision 3):
+Traffic-gating split (applying the ADR 072 principle — a normal
+rolling-upgrade state reports ``degraded`` and stays ready; removing traffic
+endpoints is the orchestrator's job, not this check's):
+
+- The ``runs`` queue (pipeline execution) and an undeterminable queue read
+  for it GATE API traffic via the determination contract below.
+- The ``system`` queue and the ``fire_due_triggers`` system-cron heartbeat
+  are background-plane liveness. A missing system worker reports
+  ``degraded`` (HTTP 200 — visible in the body and alerted) and NEVER
+  ``unavailable`` / 503. A routine Deployment roll replaces the single
+  system worker for tens of seconds to minutes; gating the Service's
+  endpoints on it turned every routine roll into an API outage (the real-image
+  roll rehearsal: 196s with zero live system workers → 55 503s and 6 connection errors in
+  the real-image roll rehearsal).
+
+Determination contract (bounded fail-open, ADR 043 Decision 3) for the
+traffic-gating checks:
 
 - confirmed non-empty (live workers / a fresh heartbeat read successfully)
   → ``ok``; the consecutive-probe counter resets.
@@ -65,6 +81,7 @@ from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_rea
 from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_dispatcher_reconcile_stats
 from farna.core.health_alerts import report_event_loop_stall_attribution
 from farna.core.ssrf import pinned_async_client
+from farna.core.takeover_redispatch import system_queue_name
 from farna.db.migration_guard import DivergenceCheckResult, check_migration_divergence
 from farna.migration_gate import CHECKPOINTER_MIGRATION_VERSION
 from farna.schema_release.db_reader import SchemaReadError, resolve_release_identity_async
@@ -1148,12 +1165,11 @@ async def _check_schema_alignment() -> CheckResult:
     )
 
 
-def _configured_queues() -> list[str]:
+def _configured_queues(settings: Settings | None = None) -> list[str]:
     """PREFIX-AWARE queue names for this environment (runs + system)."""
-    settings = get_settings()
-    runs_queue = settings.saq_runs_queue
-    system_queue = runs_queue.replace("runs", "system") if "runs" in runs_queue else "system"
-    return [runs_queue, system_queue]
+    resolved = settings if settings is not None else get_settings()
+    runs_queue = resolved.saq_runs_queue
+    return [runs_queue, system_queue_name(runs_queue)]
 
 
 def _hostname_from_worker_blob(blob: bytes | str) -> str | None:
@@ -1179,7 +1195,7 @@ def _hostnames_from_worker_blobs(raw: Iterable[bytes | str | None]) -> set[str]:
     return hostnames
 
 
-async def _live_worker_hostnames(queue_name: str) -> set[str]:
+async def _live_worker_hostnames(queue_name: str, settings: Settings | None = None) -> set[str]:
     """Read live worker hostnames for *queue_name* from SAQ worker metadata.
 
     Live = a ``saq:{queue}:stats`` zset entry whose expiry score is in the
@@ -1199,11 +1215,11 @@ async def _live_worker_hostnames(queue_name: str) -> set[str]:
     raised error as undeterminable (bounded fail-open) instead of letting it
     masquerade as a dead queue (ADR 043 Decision 3).
     """
-    settings = get_settings()
-    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
+    resolved = settings if settings is not None else get_settings()
+    timeout = _per_check_timeout(resolved, "health_redis_timeout_seconds")
 
     async def _probe() -> set[str]:
-        async with _health_redis(settings) as r:
+        async with _health_redis(resolved) as r:
             stats_key = f"saq:{queue_name}:stats"
             now_ms = int(time.time() * 1000)
             member_keys = await r.zrangebyscore(stats_key, now_ms, "+inf")
@@ -1229,7 +1245,7 @@ def _in_fleet_boot_grace() -> bool:
     return _uptime_seconds() < _FLEET_BOOT_GRACE_SECONDS
 
 
-async def _collect_fleet_queues() -> tuple[dict[str, set[str]], list[str]]:
+async def _collect_fleet_queues(settings: Settings) -> tuple[dict[str, set[str]], list[str]]:
     """Gather live worker hostnames per configured SAQ queue.
 
     A queue-config read failure is recorded as the ``<queue-config>`` sentinel;
@@ -1240,7 +1256,7 @@ async def _collect_fleet_queues() -> tuple[dict[str, set[str]], list[str]]:
     live_by_queue: dict[str, set[str]] = {}
     failed_queues: list[str] = []
     try:
-        queues = _configured_queues()
+        queues = _configured_queues(settings)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -1250,7 +1266,7 @@ async def _collect_fleet_queues() -> tuple[dict[str, set[str]], list[str]]:
 
     async def _read_queue(qname: str) -> tuple[str, set[str], bool]:
         try:
-            return qname, await _live_worker_hostnames(qname), True
+            return qname, await _live_worker_hostnames(qname, settings), True
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1310,24 +1326,47 @@ def _stale_probe_result(
 async def _check_fleet_saq_workers() -> CheckResult:
     """Fleet-wide SAQ worker gate — the sole readiness path (ADR 043 / FAR-1158).
 
-    Deployment-scoped: ANY live worker on EACH configured queue covers
-    readiness, wherever in the deployment it runs — there is no co-location
-    requirement and no process-role routing. Determination contract (module
+    Deployment-scoped: ANY live worker on the gating queue covers readiness,
+    wherever in the deployment it runs — there is no co-location requirement
+    and no process-role routing. The ``runs`` queue (pipeline execution) and
+    an undeterminable read for it follow the determination contract (module
     docstring): confirmed non-empty resets the probe counter; a confirmed-
-    empty queue forces the failed-closed path even when a sibling queue's
-    read failed; undeterminable shares the same counter (bounded fail-open);
-    boot grace reports ok without advancing the counter; and
+    empty gating queue forces the failed-closed path even when a sibling
+    queue's read failed; undeterminable shares the same counter (bounded
+    fail-open); boot grace reports ok without advancing the counter; and
     ``SAQ_HARD_GATE=false`` is the operator's alert-only relaxation.
+
+    The ``system`` queue is background-plane liveness: a missing
+    or unreadable system queue reports ``degraded`` (HTTP 200) and never
+    ``unavailable`` / 503, and does not advance the gating probe counter.
+    A routine rollout replaces the system worker for tens of seconds to
+    minutes, and gating API endpoints on it turned every roll into a 503
+    and endpoint-removal outage.
     """
     global _consecutive_stale_probes
     settings = get_settings()
 
-    live_by_queue, failed_queues = await _collect_fleet_queues()
+    live_by_queue, failed_queues = await _collect_fleet_queues(settings)
+    system_queue = system_queue_name(settings.saq_runs_queue)
 
     empty_queues = sorted(qname for qname, live in live_by_queue.items() if not live)
-    if not empty_queues and not failed_queues:
+    gating_empty = [qname for qname in empty_queues if qname != system_queue]
+    gating_failed = [qname for qname in failed_queues if qname != system_queue]
+    advisory_queues = sorted([qname for qname in empty_queues if qname == system_queue] + [qname for qname in failed_queues if qname == system_queue])
+
+    if not gating_empty and not gating_failed:
+        if not advisory_queues:
+            _consecutive_stale_probes = 0
+            return CheckResult(status="ok", detail=f"saq workers live on all queues (fleet: {live_by_queue})")
+        # The gating queue is healthy; a prior gating failure is over.
         _consecutive_stale_probes = 0
-        return CheckResult(status="ok", detail=f"saq workers live on all queues (fleet: {live_by_queue})")
+        problem = _saq_fleet_problem(empty_queues, failed_queues, live_by_queue)
+        if _in_fleet_boot_grace():
+            return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
+        return CheckResult(
+            status="degraded",
+            detail=f"{problem} (advisory: system queue does not gate API readiness)",
+        )
 
     problem = _saq_fleet_problem(empty_queues, failed_queues, live_by_queue)
 
@@ -1897,20 +1936,21 @@ async def _read_cron_heartbeat_freshness(settings: Settings) -> tuple[bool, bool
 
 
 async def _check_fleet_system_crons() -> CheckResult:
-    """Fleet-wide system-cron liveness — the sole readiness path (ADR 043 / FAR-1158).
+    """Fleet-wide system-cron liveness — background-plane advisory.
 
-    Deployment-scoped: readiness gates on ANY machine in the deployment
-    having a fresh ``fire_due_triggers`` heartbeat — a fleet-wide scheduler
-    death fails readiness, a single dead worker machine (or a backend pod on
-    a different node) does not. Heartbeat keys are enumerated with SCAN, never
-    KEYS (KEYS blocks Redis on large keyspaces).
+    Deployment-scoped: the check reads ANY machine in the deployment's
+    ``fire_due_triggers`` heartbeat — a single dead worker machine (or a
+    backend pod on a different node) does not fail it. Heartbeat keys are
+    enumerated with SCAN, never KEYS (KEYS blocks Redis on large keyspaces).
 
-    Determination contract (module docstring): a fresh heartbeat read resets
-    the probe counter; a confirmed-stale store (read succeeded, no fresh
-    heartbeat anywhere) and an unreadable store (undeterminable) both advance
-    the SAME counter — degraded during probe grace, ``unavailable`` after the
-    grace tier under the default ``SAQ_HARD_GATE=true``; boot grace reports
-    ok; ``SAQ_HARD_GATE=false`` is alert-only.
+    This is the system worker's liveness, and the system worker is
+    background-plane (scheduler/reconcile/crons), so its heartbeat is
+    ADVISORY for traffic readiness: a confirmed-stale or unreadable store
+    reports ``degraded`` (HTTP 200 — visible and alerted) and never
+    ``unavailable`` / 503. A routine system-worker rollout leaves the
+    heartbeat absent for tens of seconds; gating the Service's endpoints on
+    it turned a routine roll into an API outage. Boot grace still
+    reports ok; ``SAQ_HARD_GATE=false`` keeps the operator alert-only (ok).
     """
     global _consecutive_cron_stale_probes
     settings = get_settings()
@@ -1929,12 +1969,12 @@ async def _check_fleet_system_crons() -> CheckResult:
 
     _consecutive_cron_stale_probes += 1
     probes = _consecutive_cron_stale_probes
-    # SAQ_HARD_GATE=false: alert-only — never gates readiness (plan F7/F8).
-    return _stale_probe_result(
-        problem,
-        probes,
-        saq_hard_gate=settings.saq_hard_gate,
-        relaxed_event="health.system_cron_fleet_relaxed",
+    if not settings.saq_hard_gate:
+        _log.warning("health.system_cron_fleet_relaxed probes=%d %s", probes, problem)
+        return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
+    return CheckResult(
+        status="degraded",
+        detail=f"{problem} (advisory: system-cron liveness does not gate API readiness; {probes} consecutive probes)",
     )
 
 

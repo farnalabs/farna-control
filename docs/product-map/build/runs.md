@@ -86,7 +86,7 @@ A non-terminal run is in exactly one class: `queued` (`pending`), `in_flight`
 (`running`, `claimed`), `recovering` (`unknown`, holds its slot but is not fresh
 work) or `parked` (`awaiting_human`, `hitl_parked`). A terminal status has no
 outgoing transition except a declared `reopens_terminal` operator-recovery edge
-(only `failed` / `eval_failed` may be re-opened, and only back into `running` /
+(only `failed` / `check_failed` may be re-opened, and only back into `running` /
 `pending`); every non-terminal status has at least one.
 
 Every entry into execution is capacity-admitted against the pipeline's
@@ -261,7 +261,7 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       value, a missing/non-string `error_code`, a non-string detail, or any key
       outside the accepted pair is a 422 (a typo'd key must never silently widen
       a signature to match any detail); `null` clears the config. At
-      terminalization a countable failure (`failed` / `eval_failed` / `stalled` /
+      terminalization a countable failure (`failed` / `check_failed` / `stalled` /
       `compensation_failed`) whose `(error_code, error_detail)` matches a
       signature classifies `benign` (reason `benign_outcome`) INSTEAD of
       `no_delivery` – checked only in that branch, so `excluded` / `delivered` /

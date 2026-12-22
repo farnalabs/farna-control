@@ -33,8 +33,18 @@ Navigation and browser-driving tools (including navigate, go_back, get_url, get_
 click, fill, select, press, extract, and wait) remain unavailable at every tier, and calls for
 removed tools fail with an SSE `event: error` frame on the HTTP 200 stream instead of
 executing.
-The `/assistant` page is a single-conversation chat surface with a New conversation action
-and no session tabs, history drawer, skills or context-source management UI. The admin surface
+The `/assistant` page is a single-conversation chat surface with the chat body, message input
+and a New conversation action only: no session tabs, history drawer, skills or context-source
+management UI, and the shared chat component offers no slash-command menu in assistant-only
+mode. The route carries `feature_flag: assistant` (a disabled flag redirects to the locked
+page) and `visibility: unreleased` (dev mode required). The page also runs a fail-closed access
+check before it renders or requests any session: the `runner` org role, a loaded plan whose
+assistant feature flag and dev-mode visibility hold, and the capability endpoint's chat
+capability. It waits on a loading state until the plan and capability checks settle (both
+bounded by a timeout); a failed or malformed check shows the unavailable state with a Try
+again action, and a policy refusal shows the unavailable state naming the cause, with no chat
+input, New conversation control or session request. The backend remains the enforcement point
+for every capability. The admin surface
 (`/api/v1/admin/assistant`, `/admin/assistant`, `/settings/assistant`) manages org-level
 assistant config (provider, model, system prompt, access list, and optional organisation-scoped
 `model_backend_id`),
