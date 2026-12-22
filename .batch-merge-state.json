@@ -1,5 +1,163 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-22T18:06:13Z",
+  "attempt": 0,
+  "base_sha": "1cf4f8b2166e335751cf0aee04df6cca77fc0260",
+  "batch_head_sha": "1cf4f8b2166e335751cf0aee04df6cca77fc0260",
+  "batch_id": "1797962845-3095df1b",
+  "branch": "batch/1797962845-3095df1b",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-22T18:07:26Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
+      "number": 4532,
+      "reason": "hold label: cant-autofix",
+      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
+    },
+    {
+      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
+      "number": 4547,
+      "reason": "hold label: cant-autofix",
+      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
+    },
+    {
+      "head_sha": "edbef7bc2e0279cc26acdf73dca4ef92d950d00e",
+      "number": 4553,
+      "reason": "base is not main",
+      "title": "docs(FAR-3240): draft SCIM provisioning, IdP setup guides and security answer bank"
+    },
+    {
+      "head_sha": "28f9e317431ac325379a511690aa45697ef05df6",
+      "number": 4554,
+      "reason": "base is not main",
+      "title": "docs(FAR-3241): correct SCIM product map, manifest and entitlement description"
+    },
+    {
+      "head_sha": "5397a588751cafe297e1b13785f12133fb606952",
+      "number": 4581,
+      "reason": "hold label: cant-autofix",
+      "title": "feat(FAR-3364): add repository probe with loud decline"
+    },
+    {
+      "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
+      "number": 4583,
+      "reason": "hold label: cant-autofix",
+      "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
+    },
+    {
+      "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
+      "number": 4584,
+      "reason": "base is not main",
+      "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
+    },
+    {
+      "head_sha": "0ffc8058f50567bc2f9708c5f36bcf4754bf468b",
+      "number": 4585,
+      "reason": "not approved",
+      "title": "fix(FAR-3537): pass operator FARNA_CONTROL_* settings through the Windows launcher"
+    },
+    {
+      "head_sha": "fb41a8af04ed70361d6daa8251430d21d1a5abae",
+      "number": 4604,
+      "reason": "base is not main",
+      "title": "feat(FAR-3515): per-node and composite runner selector"
+    },
+    {
+      "head_sha": "87d95c5de07262d0af2d54972078ef345eef7a3b",
+      "number": 4605,
+      "reason": "base is not main",
+      "title": "feat(FAR-3516): backfill existing agents as published v1"
+    },
+    {
+      "head_sha": "96ea25b039d5fbba3e1f9625a74280afe1080d19",
+      "number": 4606,
+      "reason": "base is not main",
+      "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
+    },
+    {
+      "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
+      "number": 4623,
+      "reason": "base is not main",
+      "title": "feat(FAR-3518): agent and snippet API surfaces, publish/export, permissions and audit"
+    },
+    {
+      "head_sha": "18a368ef6f946eca9405bff4ce5ccd8ef6d22d73",
+      "number": 4624,
+      "reason": "base is not main",
+      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
+    },
+    {
+      "head_sha": "baffe229c548bc789f4f5cc890efbef05b69fc05",
+      "number": 4633,
+      "reason": "not approved",
+      "title": "fix(FAR-3492): warm the API contract before readiness and keep a worker heartbeat continuous across a replacement"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
+    {
+      "head_ref": "dist/far-3415-snapshot-receipt-evidence",
+      "head_sha": "57090125d7775c6aba72e7a9c02ce943647347d3",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4626,
+      "title": "feat(FAR-3415): include snapshot identity and provenance in receipt and evidence chain"
+    },
+    {
+      "head_ref": "dist/far-3408-governance-envelope",
+      "head_sha": "dbf76027f5d7a00f44f6b79ed13ce98bfa05f0a9",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4628,
+      "title": "feat(FAR-3408): define canonical governance-envelope diff across cells and kit"
+    },
+    {
+      "head_ref": "dist/far-3420-key-rotation-revocation",
+      "head_sha": "dcb580a2290a4f827e712867cde461f36ea0b61a",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4629,
+      "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
+    },
+    {
+      "head_ref": "deliver/far-3547-macos-runner",
+      "head_sha": "8dce95172c068ab4a25fa3cebe26e0e20602b699",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci"
+      ],
+      "number": 4631,
+      "title": "fix(FAR-3547): use macos-15 for verifier arm64 build"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-22T18:07:26Z",
   "version": 1
 }
