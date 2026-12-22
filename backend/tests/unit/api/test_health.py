@@ -1536,7 +1536,8 @@ class TestCheckSaqWorkersPerQueue:
         """Resolving the queue list can itself fail (bad config): readiness
         must not crash — the failed read is classified undeterminable, names
         the ``<queue-config>`` sentinel, and still escalates after the probe
-        grace because it is not a transient Redis read failure."""
+        grace (even inside a Redis restart grace) because it is not a
+        transient Redis read failure."""
         import farna.api.routes.health as health_mod
 
         settings = _make_settings()
@@ -1547,7 +1548,7 @@ class TestCheckSaqWorkersPerQueue:
                 "farna.api.routes.health._configured_queues",
                 side_effect=RuntimeError("queue config exploded"),
             ),
-            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=False)),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=True)),
         ):
             for _ in range(3):
                 statuses.append((await _check_saq_workers()).status)

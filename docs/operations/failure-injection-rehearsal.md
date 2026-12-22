@@ -290,7 +290,7 @@ The fix (documented under "Readiness during a Redis outage and restart" in
 undeterminable (`degraded` and never advancing the confirmed-empty probe
 counter; it escalates to `unavailable` only once the store outage has been
 sustained for 300s, keeping the ADR 043 bounded fail-open), keeps
-confirmed-empty gating, and adds a 120s store-restart grace keyed on Redis's
+confirmed-empty gating, and adds a 240s store-restart grace keyed on Redis's
 own uptime so an empty/missing liveness key after a restart is degraded
 (non-gating) rather than confirmed-empty/never-run. A brief Redis
 restart no longer removes any Service endpoint. Volatile Redis keys still reset

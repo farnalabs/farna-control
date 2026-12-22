@@ -638,7 +638,8 @@ determine whether this API can serve requests:
 
 | Check | During a worker rollout | Gates traffic (can 503)? |
 |---|---|---|
-| `database`, `redis`, `checkpointer`, `migrations`, `db_hygiene` | normal | yes (`migrations`/`db_hygiene` degrade only; they never 503) |
+| `database`, `checkpointer`, `migrations`, `db_hygiene` | normal | yes (`migrations`/`db_hygiene` degrade only; they never 503) |
+| `redis` (PING) | normal | no - reports `degraded` (HTTP 200) when unreachable, never `unavailable` |
 | `saq_workers` - `runs` queue | new runner registers before the old worker's SAQ stats entry expires in the normal case | yes, per the ADR 043 determination contract |
 | `saq_workers` - `system` queue | missing while the single `saq-system` pod is replaced | no - reports `degraded` (HTTP 200), never `unavailable` |
 | `system_crons` (`fire_due_triggers` heartbeat) | stale until the new system worker's first cron tick | no - reports `degraded` (HTTP 200), never `unavailable` |
@@ -726,13 +727,15 @@ A volatile Redis restart also wipes the liveness keys the checks read (the SAQ
 `worker_info` heartbeat zset and the `dispatcher_reconcile` stats key). A read
 can therefore succeed and be empty/missing until the workers re-register or
 the next system-cron tick rewrites the key. The **store-restart grace**
-(`_REDIS_RESTART_GRACE_SECONDS` = 120s, keyed on the Redis server's own
+(`_REDIS_RESTART_GRACE_SECONDS` = 240s, keyed on the Redis server's own
 `uptime_in_seconds`) treats an empty/missing reading in that window as lost
 metadata (`degraded`, non-gating) instead of confirmed-empty / never-run. The
-120s window is longer than both repopulation cadences (SAQ `worker_info` 89s,
-`dispatcher_reconcile` 60s cron tick), so the keys have a full cadence to
-return before the grace closes; after it, an empty queue or missing stats key
-gates again. A present-but-stale `dispatcher_reconcile` reading is never
+240s window is longer than both repopulation cadences (SAQ `worker_info` 89s,
+`dispatcher_reconcile` 60s cron tick) and the worst healthy reconcile
+inter-stamp gap (the 95s inner budget plus one 60s tick = 155s, bounded at
+179s with the 119s maximum budget), so the keys have a full cadence to return
+before the grace closes; after it, an empty queue or missing stats key gates
+again. A present-but-stale `dispatcher_reconcile` reading is never
 graced — it is content.
 
 Measured on the targeted `redis-restart` kind rehearsal (FAR-3140 harness,

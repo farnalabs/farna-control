@@ -142,7 +142,6 @@ _consecutive_cron_stale_probes: int = 0
 _FLEET_BOOT_GRACE_SECONDS = 120
 _UNDETERMINABLE_STORE_OUTAGE_SECONDS = 300
 _undeterminable_store_since: float | None = None
-_REDIS_RESTART_GRACE_SECONDS = _FLEET_BOOT_GRACE_SECONDS
 
 # ADR 072 / ADR 043 Decision 3: schema/release skew is reported degraded and
 # never gates readiness. An UNREADABLE database release identity is a distinct
@@ -177,6 +176,7 @@ _consecutive_schema_alignment_unreadable_probes: int = 0
 # stalled/never-dispatched runs), which MUST block readiness.
 _RECONCILE_STALE_SECONDS = 3 * DISPATCHER_RECONCILE_TICK_SECONDS  # 180s (3x cadence, same as runner_health_probe)
 _RECONCILE_UNAVAILABLE_SECONDS = 300
+_REDIS_RESTART_GRACE_SECONDS = max(_FLEET_BOOT_GRACE_SECONDS, _RECONCILE_STALE_SECONDS + DISPATCHER_RECONCILE_TICK_SECONDS)
 
 # stale_run_recovery (D1): the legacy sweep runs every 5 min on the system
 # worker and persists its outcome to this Redis key (saq_worker wraps the sweep
@@ -515,13 +515,16 @@ async def _redis_uptime_seconds(settings: Settings) -> float | None:
         _log.warning("health._redis_uptime_seconds read failed: %s", exc)
         return None
     if not isinstance(info, dict):
+        _log.warning("health._redis_uptime_seconds unusable INFO payload")
         return None
     raw = info.get("uptime_in_seconds")
     if not isinstance(raw, (int, float, str)):
+        _log.warning("health._redis_uptime_seconds missing uptime_in_seconds")
         return None
     try:
         return float(raw)
     except ValueError:
+        _log.warning("health._redis_uptime_seconds non-numeric uptime_in_seconds")
         return None
 
 
@@ -1490,7 +1493,7 @@ async def _check_fleet_saq_workers() -> CheckResult:
     if _in_fleet_boot_grace():
         return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
 
-    if await _redis_within_restart_grace(settings):
+    if "<queue-config>" not in gating_failed and await _redis_within_restart_grace(settings):
         if not settings.saq_hard_gate:
             _log.warning("health.saq_workers_fleet_relaxed %s", problem)
             return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
