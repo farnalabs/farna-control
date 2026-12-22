@@ -10,7 +10,7 @@ Downgrade
 Drops the column. Pin data written after this migration is lost.
 
 Revision ID: 0389_node_environment_profile_pins
-Revises: 0387_scim_user_attributes
+Revises: 0388_detection_only_outputs
 Create Date: 2026-12-21
 """
 
