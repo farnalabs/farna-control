@@ -8,18 +8,20 @@ on the run record API, in the first-run receipt and inside the signed evidence
 pack's ``run-record.json``, so the receipt and the signed artefact identify the
 exact minted snapshot and match the run record.
 
-The digest is recomputed over the FINAL rendered slot bytes whenever the payload
-is sealed (after the config mask, and again after evidence redaction). A
-published surface therefore never hashes a raw credential-bearing value, and an
-auditor can recompute the built-in digest from the signed run record alone.
+The renderer builds the unsealed payload, masks it, and seals the identity
+digest once over the FINAL rendered slot bytes (and reseals it after evidence
+redaction). A rendered surface therefore never hashes a raw credential-bearing
+value, and an auditor can recompute the published digest from the signed run
+record alone.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Mapping
 from typing import Any
+
+from farna.canonical_json import canonical_json_bytes
 
 __all__ = [
     "REASON_MINTED_AT_UNAVAILABLE",
@@ -59,12 +61,7 @@ def compute_binding_snapshot_digest(payload: Mapping[str, Any]) -> str:
         "minted_at": identity.get("minted_at"),
         "slots": slots,
     }
-    # Same canonical JSON form as the evidence-pack manifest encoder (sorted
-    # keys, compact separators, literal UTF-8), inlined here so this leaf module
-    # does not pull in the evidence-pack package (which imports the binding
-    # snapshot package and would form a cycle).
-    encoded = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+    return "sha256:" + hashlib.sha256(canonical_json_bytes(content)).hexdigest()
 
 
 def snapshot_identity_provenance(identity: Mapping[str, Any]) -> dict[str, dict[str, str]]:

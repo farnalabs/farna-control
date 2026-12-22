@@ -147,16 +147,38 @@ describe('RunBindingSnapshot', () => {
         },
       ],
     } as unknown as BindingSnapshot
-    const sparseWrapper = mount(RunBindingSnapshot, { props: { snapshot: sparse } })
-    expect(sparseWrapper.find('[data-testid="run-binding-snapshot-provenance"]').exists()).toBe(false)
+    const classlessWrapper = mount(RunBindingSnapshot, { props: { snapshot: sparse } })
+    expect(classlessWrapper.find('[data-testid="run-binding-snapshot-provenance"]').exists()).toBe(false)
 
     const withoutMaps = {
       schema_version: '1',
       snapshot_identity: { snapshot_digest: 'sha256:' + 'f'.repeat(64) },
-      slots: [{ ...snapshot.slots[0], model_identity_provenance: undefined }],
+      snapshot_identity_provenance: undefined,
+      slots: [{ ...snapshot.slots[1], model_identity_provenance: undefined }],
     } as unknown as BindingSnapshot
     const withoutMapsWrapper = mount(RunBindingSnapshot, { props: { snapshot: withoutMaps } })
     expect(withoutMapsWrapper.find('[data-testid="run-binding-snapshot-provenance"]').exists()).toBe(false)
+  })
+
+  it('shows only snapshot and model endpoint provenance on a full eight-slot record', () => {
+    const otherSlots = ['tracker', 'source_host', 'agent_runtime'].map(slot => ({
+      ...snapshot.slots[0],
+      slot,
+      model_identity_provenance: {
+        model_requested_classes: { provenance_class: 'unavailable', reason: 'slot is not the model endpoint binding' },
+        model_requested_identities: { provenance_class: 'unavailable', reason: 'slot is not the model endpoint binding' },
+        model_served_identities: { provenance_class: 'unavailable', reason: 'slot is not the model endpoint binding' },
+        model_identity_origins: { provenance_class: 'unavailable', reason: 'slot is not the model endpoint binding' },
+      },
+    }))
+    const fullSnapshot: BindingSnapshot = { ...snapshot, slots: [...snapshot.slots, ...otherSlots] }
+
+    const wrapper = mount(RunBindingSnapshot, { props: { snapshot: fullSnapshot } })
+
+    const provenance = wrapper.find('[data-testid="run-binding-snapshot-provenance"]')
+    expect(provenance.findAll('[data-testid="run-field-provenance-row"]')).toHaveLength(7)
+    expect(provenance.text()).not.toContain('slot is not the model endpoint binding')
+    expect(provenance.text()).toContain('model_endpoint.model_requested_classes')
   })
 
   it('renders served model identities when the snapshot records them', () => {

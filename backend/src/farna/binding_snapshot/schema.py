@@ -154,10 +154,7 @@ class SlotBindingSnapshot:
     model_identity_origins: tuple[str, ...]
     model_identity_provenance: Mapping[str, SnapshotProvenance]
     binding_config: Mapping[str, Any] = field(default_factory=dict)
-    # Mint-row identity metadata read by ``from_record`` for the historical
-    # snapshot-level identity (SNAP-05). Never part of the slot content schema
-    # (``to_record``) so a freshly built slot and a rebuilt row are equal in
-    # their contract fields.
+    # Mint-row identity metadata read by from_record for SNAP-05; never emitted by to_record.
     snapshot_run_id: str | None = field(default=None, compare=False, repr=False)
     snapshot_minted_at: str | None = field(default=None, compare=False, repr=False)
 

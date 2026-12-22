@@ -81,8 +81,30 @@ async def load_run_binding_snapshots_in_session(
     return snapshots_by_run
 
 
+def binding_snapshot_content(snapshots: Sequence[SlotBindingSnapshot] | None) -> dict[str, Any] | None:
+    """Build the ordered slot records with row-derived identity and provenance (unsealed).
+
+    Returns ``None`` when the run has no minted snapshot. Callers that render a
+    surface must mask this payload and then seal it exactly once
+    (:func:`farna.core.binding_snapshot_render.render_binding_snapshot_payload`),
+    so the digest is derived over masked bytes and no raw credential-bearing
+    value is ever hashed for a rendered surface.
+    """
+    if snapshots is None:
+        return None
+    ordered = tuple(sorted(snapshots, key=lambda snapshot: _SLOT_ORDER[snapshot.slot]))
+    validate_complete_slot_set(ordered)
+    identity = _snapshot_identity_values(ordered)
+    return {
+        "schema_version": BINDING_SNAPSHOT_SCHEMA_VERSION,
+        "snapshot_identity": identity,
+        "snapshot_identity_provenance": snapshot_identity_provenance(identity),
+        "slots": [snapshot.to_record() for snapshot in ordered],
+    }
+
+
 def binding_snapshot_payload(snapshots: Sequence[SlotBindingSnapshot] | None) -> dict[str, Any] | None:
-    """Render the snapshot values for a historical read (no live lookups).
+    """Render the unmasked snapshot values for a historical read (no live lookups).
 
     Returns ``None`` when the run has no minted snapshot. The slot records are
     ordered by the closed slot vocabulary so the payload is deterministic across
@@ -90,18 +112,7 @@ def binding_snapshot_payload(snapshots: Sequence[SlotBindingSnapshot] | None) ->
     snapshot-level identity (owning run id, mint timestamp and derived content
     digest) and its per-field provenance sit alongside the slot records.
     """
-    if snapshots is None:
-        return None
-    ordered = tuple(sorted(snapshots, key=lambda snapshot: _SLOT_ORDER[snapshot.slot]))
-    validate_complete_slot_set(ordered)
-    identity = _snapshot_identity_values(ordered)
-    payload: dict[str, Any] = {
-        "schema_version": BINDING_SNAPSHOT_SCHEMA_VERSION,
-        "snapshot_identity": identity,
-        "snapshot_identity_provenance": snapshot_identity_provenance(identity),
-        "slots": [snapshot.to_record() for snapshot in ordered],
-    }
-    return seal_binding_snapshot_payload(payload)
+    return seal_binding_snapshot_payload(binding_snapshot_content(snapshots))
 
 
 def _snapshot_identity_values(snapshots: Sequence[SlotBindingSnapshot]) -> dict[str, Any]:
@@ -119,6 +130,7 @@ def _snapshot_identity_values(snapshots: Sequence[SlotBindingSnapshot]) -> dict[
 
 
 __all__ = [
+    "binding_snapshot_content",
     "binding_snapshot_payload",
     "load_run_binding_snapshot_in_session",
     "load_run_binding_snapshots_in_session",

@@ -102,7 +102,9 @@ recompute it from the signed `run-record.json`. Sensitive values in that frozen
 binding configuration are rendered through the same config mask as the source
 surfaces (never raw credentials), and the signed artefact carries the same
 snapshot identity and provenance the run record API and receipt render, so the
-two can be compared offline. Raw node outputs and telemetry are deliberately
+two can be compared offline (a `redact=true` pack reseals the digest over the
+redacted snapshot bytes while keeping the identity fields and provenance
+classes). Raw node outputs and telemetry are deliberately
 excluded: they are large, potentially sensitive, and already represented in the
 run's audit events.
 

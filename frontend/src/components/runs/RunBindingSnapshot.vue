@@ -104,6 +104,9 @@ const provenanceRecords = computed<FieldProvenanceRecord[]>(() => {
     if (record) records.push(record)
   }
   for (const slot of props.snapshot.slots) {
+    // Only the model_endpoint slot carries real model identity provenance; the
+    // other slots' structural placeholder entries are contract noise here.
+    if (slot.slot !== 'model_endpoint') continue
     for (const [field, provenance] of Object.entries(slot.model_identity_provenance ?? {})) {
       const record = toProvenanceRecord(`${slot.slot}.${field}`, provenance)
       if (record) records.push(record)

@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from farna.binding_snapshot.historical import binding_snapshot_payload
+from farna.binding_snapshot.historical import binding_snapshot_content
 from farna.binding_snapshot.schema import SlotBindingSnapshot
 from farna.binding_snapshot_identity import seal_binding_snapshot_payload
 from farna.core.secret_patterns import mask_binding_snapshot_payload
@@ -23,4 +23,4 @@ __all__ = ["render_binding_snapshot_payload"]
 
 def render_binding_snapshot_payload(snapshots: Sequence[SlotBindingSnapshot] | None) -> dict[str, Any] | None:
     """Render the masked historical snapshot payload with its sealed identity."""
-    return seal_binding_snapshot_payload(mask_binding_snapshot_payload(binding_snapshot_payload(snapshots)))
+    return seal_binding_snapshot_payload(mask_binding_snapshot_payload(binding_snapshot_content(snapshots)))
