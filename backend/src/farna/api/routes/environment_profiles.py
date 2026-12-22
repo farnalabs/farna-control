@@ -703,7 +703,7 @@ async def update_profile(
                 updates=updates,
             )
             await _revalidate_local_profile_update(session, profile_id=profile_id, updates=updates)
-            secret_use_fields = {"provider_type", "image_ref", "config_json", "network_policy", "initialisation_strategy", "secret_refs", "secret_refs_json"}
+            secret_use_fields = {"provider_type", "image_ref", "config_json", "network_policy", "initialisation_strategy", "persistence_policy", "workspace_inputs", "max_node_seconds", "secret_refs", "secret_refs_json"}
             if any(field in updates for field in secret_use_fields):
                 current_profile = await get_environment_profile(session, profile_id)
                 if current_profile is not None:
@@ -717,6 +717,9 @@ async def update_profile(
                             "initialisation_strategy",
                             "capabilities_json",
                             "secret_refs_json",
+                            "persistence_policy",
+                            "workspace_inputs",
+                            "max_node_seconds",
                         )
                     }
                     merged_profile["id"] = profile_id
@@ -875,6 +878,9 @@ async def restore_profile(
                         "initialisation_strategy",
                         "capabilities_json",
                         "secret_refs_json",
+                        "persistence_policy",
+                        "workspace_inputs",
+                        "max_node_seconds",
                     )
                 }
                 restored_payload["id"] = profile_id

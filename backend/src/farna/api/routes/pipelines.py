@@ -5040,7 +5040,7 @@ async def update_pipeline_endpoint(
             has_graph=has_graph,
             threshold_change=threshold_change,
             new_threshold=new_threshold,
-            cli_apply=_is_cli_apply_request(request),
+            cli_apply=_is_cli_apply_request(request) or bool(getattr(principal, "via_api_key", False)),
         )
     except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied) as exc:
         await _handle_graph_write_denials(

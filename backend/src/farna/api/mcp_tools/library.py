@@ -93,7 +93,12 @@ from farna.core.library_service.preflight import (
 from farna.core.library_service.primitive_types import PRIMITIVE_TYPES
 from farna.core.library_service.runnability import Readiness, compute_readiness
 from farna.core.mcp.scope_validator import MCPAuthorizationError
-from farna.core.secret_use import SecretUseActor, SecretUseDenied
+from farna.core.secret_use import (
+    SecretUseActor,
+    SecretUseDenied,
+    enforce_library_primitive_secret_use,
+    record_library_primitive_stamps,
+)
 from farna.core.team_visibility import extract_connector_bindings, install_visible_to_viewer
 from farna.db.models.team import Team
 
@@ -124,7 +129,28 @@ async def copy_library_primitive(
             primitive = await get_primitive(s, org_id, pid)
             if primitive is not None and primitive.primitive_type == "lifecycle_map":
                 _require_mcp_internal_lifecycle_map_access()
+            if primitive is not None:
+                from farna.api.mcp_tools._farna_agents import secret_use_actor_from_mcp
+
+                await enforce_library_primitive_secret_use(
+                    s,
+                    actor=secret_use_actor_from_mcp(),
+                    org_id=org_id,
+                    resource_id=None,
+                    incoming_content=primitive.content_json,
+                    stored_content=None,
+                    operation="mcp.copy_library_primitive",
+                    copy_or_import=True,
+                )
             result = await library_copy_to_adapt(s, org_id, pid, via_mcp=False)
+            await record_library_primitive_stamps(
+                s,
+                org_id=org_id,
+                resource_id=result.id,
+                content=result.content_json,
+            )
+        except SecretUseDenied as exc:
+            return {"error": "secret_use_required", "detail": exc.detail}
         except LookupError:
             return {"error": "not_found", "primitive_id": primitive_id}
         except AirGapIntegrationImportError as exc:

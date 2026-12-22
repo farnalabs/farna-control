@@ -38,6 +38,7 @@ from farna.core.prompt_optimizer import (
     PromptOptimizer,
 )
 from farna.core.schema_registry.rendering import SchemaProfile
+from farna.core.secret_use import actor_from_principal, enforce_agent_row_secret_use
 from farna.core.secrets_backend import create_secrets_backend
 from farna.db.crud.agent import (
     add_prompt_version,
@@ -758,6 +759,13 @@ async def _write_agent_patch(
                     schema_id=updates["parameter_schema_id"],
                     org_id=principal.organisation_id,
                 )
+            await enforce_agent_row_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                agent_id=agent_id,
+                updates=updates,
+            )
             updated = await update_agent(session, agent_id, updates)
             if updated is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_NOT_FOUND)

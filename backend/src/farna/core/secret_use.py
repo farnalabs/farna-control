@@ -42,6 +42,7 @@ SURFACE_PIPELINE_NODE_ENV_VAR = "pipeline_node_env_var"
 SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR = "composite_template_node_env_var"
 SURFACE_ENVIRONMENT_PROFILE_SECRET_REF = "environment_profile_secret_ref"
 SURFACE_SNIPPET_VERSION_BODY = "snippet_version_body"
+SURFACE_LIBRARY_PRIMITIVE_CONTENT = "library_primitive_content"
 
 SECRET_USE_DENIED_EVENT = "secret_use_denied"
 SECRET_RESOLVED_EVENT = "secret_resolved"
@@ -203,6 +204,10 @@ def agent_delivery_digest(chain_versions: Sequence[Any], children_by_version: Ma
         children = children_by_version.get(version_id) if isinstance(version_id, uuid.UUID) else None
         mcp_rows = getattr(children, "mcp_servers", None) or []
         mcp_ids = sorted(str(_row_get(row, "mcp_server_id", "")) for row in mcp_rows if (_row_get(row, "mode", None) or "include") != "remove")
+        snippet_rows = getattr(children, "snippets", None) or []
+        snippet_ids = sorted(str(_row_get(row, "snippet_version_id", "")) for row in snippet_rows if (_row_get(row, "mode", None) or "include") != "remove")
+        file_rows = getattr(children, "files", None) or []
+        file_digests = sorted(f"{_row_get(row, 'path', '')}:{_row_get(row, 'sha256', '')}" for row in file_rows if (_row_get(row, "mode", None) or "include") != "remove")
         items.append(
             {
                 "id": str(getattr(version, "id", "")),
@@ -215,6 +220,9 @@ def agent_delivery_digest(chain_versions: Sequence[Any], children_by_version: Ma
                 "permissions_json": getattr(version, "permissions_json", None) or {},
                 "required_environment_capabilities": list(getattr(version, "required_environment_capabilities", None) or []),
                 "mcp_server_ids": mcp_ids,
+                "snippet_version_ids": snippet_ids,
+                "file_digests": file_digests,
+                "prompt_template": getattr(version, "prompt_template", None),
             }
         )
     return _canonical_digest({"surface": SURFACE_AGENT_VERSION_SECRET_REF, "chain": items})
@@ -237,6 +245,9 @@ def profile_delivery_payload(profile: Any) -> dict[str, Any] | None:
         "config_json": field("config_json", {}) or {},
         "network_policy": field("network_policy"),
         "initialisation_strategy": field("initialisation_strategy"),
+        "persistence_policy": field("persistence_policy"),
+        "workspace_inputs": field("workspace_inputs", None),
+        "max_node_seconds": field("max_node_seconds", None),
     }
 
 
@@ -247,21 +258,11 @@ def profile_delivery_digest(profile: Any) -> str:
 
 def graph_node_delivery_digest(node: Mapping[str, Any], *, effective_profile: Any, effective_profile_id: Any) -> str:
     """Hash the delivery context of one pipeline/composite graph node."""
-    return _canonical_digest(
-        {
-            "node_type": node.get("node_type"),
-            "agent_id": str(node.get("agent_id") or ""),
-            "agent_commands": node.get("agent_commands"),
-            "script_command": node.get("script_command"),
-            "model_class": node.get("model_class"),
-            "environment_profile_id": str(effective_profile_id or ""),
-            "environment_profile": profile_delivery_payload(effective_profile),
-            "egress_policy": node.get("egress_policy"),
-            "egress_allowlist": node.get("egress_allowlist"),
-            "read_only": node.get("read_only"),
-            "git_credentials": node.get("git_credentials"),
-        }
-    )
+    payload = {str(key): value for key, value in node.items() if key not in {"position", "label", "description"}}
+    payload["agent_id"] = str(node.get("agent_id") or "")
+    payload["environment_profile_id"] = str(effective_profile_id or "")
+    payload["environment_profile"] = profile_delivery_payload(effective_profile)
+    return _canonical_digest(payload)
 
 
 def _normalise_profile_id(value: Any) -> uuid.UUID | None:
@@ -520,10 +521,8 @@ async def enforce_secret_use(
     if actor_has_secret_use(actor):
         return
     stamps: set[tuple[str, str]] = set()
-    if resource_id is not None and not (is_new_resource or copy_or_import or never_grandfather):
-        assert actor is not None
-        if actor.organisation_id is not None:
-            stamps = await _load_stamps(session, org_id=actor.organisation_id, surface=surface, resource_id=resource_id)
+    if resource_id is not None and not (is_new_resource or copy_or_import or never_grandfather) and actor is not None and actor.organisation_id is not None:
+        stamps = await _load_stamps(session, org_id=actor.organisation_id, surface=surface, resource_id=resource_id)
     if always_required_reason is not None:
         reason: str | None = always_required_reason
     else:
@@ -715,55 +714,106 @@ async def record_graph_secret_ref_stamps(
     )
 
 
+async def _agent_version_secret_keys(session: AsyncSession, *, org_id: uuid.UUID, version_id: uuid.UUID) -> set[str]:
+    from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
+
+    seen: set[uuid.UUID] = set()
+    cursor: uuid.UUID | None = version_id
+    keys: set[str] = set()
+    versions: list[AgentVersion] = []
+    while cursor is not None and cursor not in seen:
+        seen.add(cursor)
+        row = (await session.execute(select(AgentVersion).where(AgentVersion.id == cursor, AgentVersion.organisation_id == org_id))).scalar_one_or_none()
+        if row is None:
+            break
+        versions.append(row)
+        parent = row.parent_version_id
+        cursor = parent if isinstance(parent, uuid.UUID) else None
+    if not versions:
+        return keys
+    refs = (
+        (
+            await session.execute(
+                select(AgentVersionSecretRef).where(
+                    AgentVersionSecretRef.organisation_id == org_id,
+                    AgentVersionSecretRef.agent_version_id.in_([v.id for v in versions]),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for ref_row in refs:
+        if (ref_row.mode or "include") == "remove" or ref_row.secret_key is None:
+            continue
+        key = extract_secret_reference_key(ref_row.secret_key)
+        if key is not None:
+            keys.add(key)
+    return keys
+
+
 async def _dependent_graph_secret_keys(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     profile_id: uuid.UUID,
 ) -> set[str]:
-    """Collect env_vars secret keys on graph nodes that inherit *profile_id*."""
+    """Collect secret keys on graphs that inherit *profile_id*."""
     from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.pipeline import Pipeline
 
     keys: set[str] = set()
-    pipelines = (await session.execute(select(Pipeline.id, Pipeline.graph_nodes_json, Pipeline.environment_profile_id).where(Pipeline.organisation_id == org_id))).all()
-    for _pipeline_id, nodes, default_profile_id in pipelines:
+    templates = {row.id: row.sub_pipeline_graph_json for row in (await session.execute(select(CompositeTemplate).where(CompositeTemplate.organisation_id == org_id))).scalars().all()}
+
+    def _collect_from_nodes(nodes: Any, *, inherited_profile: uuid.UUID | None) -> None:
         if not isinstance(nodes, list):
-            continue
-        pid_text = str(profile_id)
+            return
         for node in nodes:
             if not isinstance(node, Mapping):
                 continue
+            explicit = _normalise_profile_id(node.get("environment_profile_id"))
+            effective = explicit if explicit is not None else inherited_profile
             env = node.get("env_vars")
-            if not isinstance(env, Mapping):
+            if effective == profile_id and isinstance(env, Mapping):
+                for value in env.values():
+                    key = extract_secret_reference_key(value)
+                    if key is not None:
+                        keys.add(key)
+            if effective == profile_id:
+                template_ref = node.get("composite_ref") or node.get("composite_template_id")
+                template_id = _normalise_profile_id(template_ref)
+                if template_id is not None and template_id in templates:
+                    _collect_from_nodes(templates[template_id].get("nodes") if isinstance(templates[template_id], Mapping) else None, inherited_profile=profile_id)
+
+    rows = (
+        await session.execute(
+            select(
+                Pipeline.graph_nodes_json,
+                Pipeline.environment_profile_id,
+            ).where(Pipeline.organisation_id == org_id)
+        )
+    ).all()
+    for nodes, default_profile_id in rows:
+        default_profile = _normalise_profile_id(default_profile_id)
+        _collect_from_nodes(nodes, inherited_profile=default_profile)
+        if not isinstance(nodes, list):
+            continue
+        for node in nodes:
+            if not isinstance(node, Mapping):
                 continue
-            node_profile = _normalise_profile_id(node.get("environment_profile_id"))
-            effective = node_profile if node_profile is not None else _normalise_profile_id(default_profile_id)
-            if effective is None or str(effective) != pid_text:
+            explicit = _normalise_profile_id(node.get("environment_profile_id"))
+            effective = explicit if explicit is not None else default_profile
+            if effective != profile_id:
                 continue
-            for value in env.values():
-                key = extract_secret_reference_key(value)
-                if key is not None:
-                    keys.add(key)
-    templates = (await session.execute(select(CompositeTemplate.sub_pipeline_graph_json).where(CompositeTemplate.organisation_id == org_id))).scalars().all()
-    for graph in templates:
+            raw_version = node.get("agent_version_id")
+            version_id = _normalise_profile_id(raw_version)
+            if version_id is not None:
+                keys.update(await _agent_version_secret_keys(session, org_id=org_id, version_id=version_id))
+
+    for graph in templates.values():
         if not isinstance(graph, Mapping):
             continue
-        nodes = graph.get("nodes")
-        if not isinstance(nodes, list):
-            continue
-        for node in nodes:
-            if not isinstance(node, Mapping):
-                continue
-            if str(_normalise_profile_id(node.get("environment_profile_id"))) != str(profile_id):
-                continue
-            env = node.get("env_vars")
-            if not isinstance(env, Mapping):
-                continue
-            for value in env.values():
-                key = extract_secret_reference_key(value)
-                if key is not None:
-                    keys.add(key)
+        _collect_from_nodes(graph.get("nodes"), inherited_profile=None)
     return keys
 
 
@@ -852,6 +902,192 @@ async def enforce_environment_profile_secret_use(
         bindings=incoming,
     )
     return incoming
+
+
+def _iter_content_node_lists(content: Any) -> list[tuple[str, list[Any]]]:
+    """Return ``(scope, nodes)`` pairs for node lists embedded in library content."""
+    if not isinstance(content, Mapping):
+        return []
+    pairs: list[tuple[str, list[Any]]] = []
+    candidates = (
+        ("nodes", content.get("nodes")),
+        ("graph_nodes_json", content.get("graph_nodes_json")),
+        ("graph_nodes", content.get("graph_nodes")),
+    )
+    for scope, value in candidates:
+        if isinstance(value, list):
+            pairs.append((scope, value))
+    pipeline = content.get("pipeline")
+    if isinstance(pipeline, Mapping) and isinstance(pipeline.get("graph_nodes_json"), list):
+        pairs.append(("pipeline.graph_nodes_json", list(pipeline["graph_nodes_json"])))
+    bundle = content.get("bundle")
+    if isinstance(bundle, Mapping):
+        bundle_pipeline = bundle.get("pipeline")
+        if isinstance(bundle_pipeline, Mapping) and isinstance(bundle_pipeline.get("graph_nodes_json"), list):
+            pairs.append(("bundle.pipeline.graph_nodes_json", list(bundle_pipeline["graph_nodes_json"])))
+    return pairs
+
+
+def library_primitive_secret_bindings(content: Any) -> set[SecretBinding]:
+    """Collect exact secret references from a library primitive's content graphs."""
+    bindings: set[SecretBinding] = set()
+    for scope, nodes in _iter_content_node_lists(content):
+        for node in nodes:
+            if not isinstance(node, Mapping):
+                continue
+            env = node.get("env_vars")
+            if not isinstance(env, Mapping):
+                continue
+            node_id = str(node.get("id") or "")
+            digest = _canonical_digest({"surface": SURFACE_LIBRARY_PRIMITIVE_CONTENT, "scope": scope, "node": dict(node)})
+            for env_key, value in env.items():
+                key = extract_secret_reference_key(value)
+                if key is None:
+                    continue
+                bindings.add(
+                    SecretBinding(
+                        surface=SURFACE_LIBRARY_PRIMITIVE_CONTENT,
+                        target=f"{scope}:{node_id}:{env_key}",
+                        secret_key=key,
+                        node_id=node_id or None,
+                        delivery_digest=digest,
+                    )
+                )
+    return bindings
+
+
+async def enforce_library_primitive_secret_use(
+    session: AsyncSession,
+    *,
+    actor: SecretUseActor | None,
+    org_id: uuid.UUID,
+    resource_id: uuid.UUID | None,
+    incoming_content: Any,
+    stored_content: Any,
+    operation: str,
+    is_new_resource: bool = False,
+    copy_or_import: bool = False,
+) -> set[SecretBinding]:
+    """Enforce ``secret.use`` for library primitive content graphs."""
+    incoming = library_primitive_secret_bindings(incoming_content)
+    stored = set() if stored_content is None else library_primitive_secret_bindings(stored_content)
+    await enforce_secret_use(
+        session,
+        actor=actor,
+        surface=SURFACE_LIBRARY_PRIMITIVE_CONTENT,
+        operation=operation,
+        resource_type="library_primitive",
+        resource_id=resource_id,
+        incoming=incoming,
+        stored=stored,
+        is_new_resource=is_new_resource,
+        copy_or_import=copy_or_import,
+    )
+    if resource_id is not None and (incoming or stored):
+        await record_secret_ref_stamps(
+            session,
+            org_id=org_id,
+            surface=SURFACE_LIBRARY_PRIMITIVE_CONTENT,
+            resource_id=resource_id,
+            bindings=incoming,
+        )
+    return incoming
+
+
+async def record_library_primitive_stamps(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    resource_id: uuid.UUID | None,
+    content: Any,
+) -> None:
+    """Record stamps for a newly created library primitive's content refs."""
+    if resource_id is None:
+        return
+    bindings = library_primitive_secret_bindings(content)
+    if not bindings:
+        return
+    await record_secret_ref_stamps(
+        session,
+        org_id=org_id,
+        surface=SURFACE_LIBRARY_PRIMITIVE_CONTENT,
+        resource_id=resource_id,
+        bindings=bindings,
+    )
+
+
+_AGENT_DELIVERY_UPDATE_FIELDS = frozenset(
+    {
+        "agent_commands",
+        "prompt_template",
+        "model_backend_id",
+        "parameter_schema_id",
+        "token_budget",
+        "template_id",
+        "connector_type_refs",
+        "schema_profile",
+    }
+)
+
+
+def _node_with_agent_updates(node: Mapping[str, Any], updates: Mapping[str, Any]) -> dict[str, Any]:
+    updated = dict(node)
+    for field in ("agent_commands", "prompt_template", "model_backend_id", "parameter_schema_id", "token_budget"):
+        if field in updates and updates[field] is not None:
+            updated[field] = updates[field]
+    if "schema_profile" in updates and updates["schema_profile"] is not None and "schema_profile" not in updated:
+        updated["schema_profile"] = updates["schema_profile"]
+    return updated
+
+
+async def enforce_agent_row_secret_use(
+    session: AsyncSession,
+    *,
+    actor: SecretUseActor | None,
+    org_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    updates: Mapping[str, Any],
+) -> None:
+    """Gate a bound legacy Agent-row delivery-context change against graph secret refs."""
+    if not any(updates.get(field) is not None for field in _AGENT_DELIVERY_UPDATE_FIELDS):
+        return
+    from farna.db.models.pipeline import Pipeline
+
+    rows = (
+        await session.execute(
+            select(Pipeline.id, Pipeline.graph_nodes_json, Pipeline.environment_profile_id).where(
+                Pipeline.organisation_id == org_id,
+            )
+        )
+    ).all()
+    agent_text = str(agent_id)
+    for pipeline_id, nodes, default_profile_id in rows:
+        if not isinstance(nodes, list):
+            continue
+        incoming_nodes: list[Any] = []
+        matched = False
+        for node in nodes:
+            if isinstance(node, Mapping) and str(node.get("agent_id") or "") == agent_text:
+                incoming_nodes.append(_node_with_agent_updates(node, updates))
+                matched = True
+            else:
+                incoming_nodes.append(node)
+        if not matched:
+            continue
+        await enforce_graph_secret_use(
+            session,
+            actor=actor,
+            org_id=org_id,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            resource_id=pipeline_id,
+            incoming_nodes=incoming_nodes,
+            stored_nodes=nodes,
+            pipeline_default_profile_id=default_profile_id,
+            stored_pipeline_default_profile_id=default_profile_id,
+            operation="agent.update",
+            resource_type="agent",
+            audit_context={"agent_id": agent_text, "pipeline_id": str(pipeline_id)},
+        )
 
 
 async def enforce_snippet_secret_use(

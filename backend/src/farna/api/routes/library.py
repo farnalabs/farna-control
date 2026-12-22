@@ -112,7 +112,9 @@ from farna.core.secret_use import (
     SURFACE_PIPELINE_NODE_ENV_VAR,
     actor_from_principal,
     enforce_graph_secret_use,
+    enforce_library_primitive_secret_use,
     record_graph_secret_ref_stamps,
+    record_library_primitive_stamps,
 )
 from farna.core.team_visibility import extract_connector_bindings, install_visible_to_viewer
 from farna.core.workflow_import_export import (
@@ -1176,6 +1178,16 @@ async def create_library_primitive_endpoint(
                 # as-is, and a submitted mask sentinel is never persisted.
                 write_content = dict(write_content)
                 write_content["nodes"] = resolve_and_reject_mask_sentinels(list(write_content["nodes"]), None)
+            await enforce_library_primitive_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                resource_id=None,
+                incoming_content=write_content,
+                stored_content=None,
+                operation="library.create_primitive",
+                is_new_resource=True,
+            )
             prim = await create_library_primitive(
                 session,
                 org_id=principal.organisation_id,
@@ -1200,6 +1212,12 @@ async def create_library_primitive_endpoint(
                 visibility=req.visibility,
                 account_id=principal.account_id,
                 tier=req.tier,
+            )
+            await record_library_primitive_stamps(
+                session,
+                org_id=principal.organisation_id,
+                resource_id=prim.id,
+                content=write_content,
             )
     except IntegrityError:
         _log.exception("library.create_library_primitive_endpoint")
@@ -1265,7 +1283,19 @@ async def update_library_primitive_endpoint(
                         list(updates["content_json"]["nodes"]),
                         [n for n in (existing.content_json or {}).get("nodes", []) if isinstance(n, dict)],
                     )
+            if "content_json" in updates and existing is not None:
+                await enforce_library_primitive_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    org_id=principal.organisation_id,
+                    resource_id=existing.id,
+                    incoming_content=updates["content_json"],
+                    stored_content=existing.content_json,
+                    operation="library.update_primitive",
+                )
             prim = await update_library_primitive(session, primitive_id, updates)
+            if prim is not None:
+                await session.refresh(prim)
     except IntegrityError:
         _log.exception("library.update_library_primitive_endpoint")
         raise _conflict_error() from None
@@ -1399,6 +1429,20 @@ async def copy_to_adapt_endpoint(
                         detail=air_gap_refusal,
                     )
 
+        async with session.begin():
+            await _set_rls_context(session, principal)
+            source_primitive = await get_library_primitive(session, primitive_id)
+            if source_primitive is not None:
+                await enforce_library_primitive_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    org_id=principal.organisation_id,
+                    resource_id=None,
+                    incoming_content=source_primitive.content_json,
+                    stored_content=None,
+                    operation="library.copy_to_adapt",
+                    copy_or_import=True,
+                )
         result = await copy_to_adapt(
             session,
             principal.organisation_id,
@@ -1408,6 +1452,14 @@ async def copy_to_adapt_endpoint(
             org_role=principal.org_role,
             via_mcp=False,
         )
+        async with session.begin():
+            await _set_rls_context(session, principal)
+            await record_library_primitive_stamps(
+                session,
+                org_id=principal.organisation_id,
+                resource_id=result.id,
+                content=result.content_json,
+            )
     except AirGapIntegrationImportError as exc:
         # Raised by the service guard when a built-in integration (no DB row, so
         # the pre-transaction check above cannot see it) is imported in air-gap

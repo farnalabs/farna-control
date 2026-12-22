@@ -123,6 +123,50 @@ BEGIN
 END $$;
 """
 
+_STAMP_LIBRARY_PRIMITIVE_CONTENT_SQL = """
+DO $$
+DECLARE
+    rec RECORD;
+    scope_rec RECORD;
+    node JSONB;
+    env RECORD;
+    vault_key TEXT;
+    scopes JSONB;
+BEGIN
+    FOR rec IN
+        SELECT id, organisation_id, content_json::jsonb AS content_json
+        FROM public.library_primitives
+        WHERE content_json IS NOT NULL
+          AND jsonb_typeof(content_json::jsonb) = 'object'
+    LOOP
+        scopes := jsonb_build_array(
+            jsonb_build_object('scope', 'nodes', 'nodes', rec.content_json->'nodes'),
+            jsonb_build_object('scope', 'graph_nodes_json', 'nodes', rec.content_json->'graph_nodes_json'),
+            jsonb_build_object('scope', 'graph_nodes', 'nodes', rec.content_json->'graph_nodes'),
+            jsonb_build_object('scope', 'pipeline.graph_nodes_json', 'nodes', rec.content_json->'pipeline'->'graph_nodes_json'),
+            jsonb_build_object('scope', 'bundle.pipeline.graph_nodes_json', 'nodes', rec.content_json->'bundle'->'pipeline'->'graph_nodes_json')
+        );
+        FOR scope_rec IN SELECT value->>'scope' AS scope, value->'nodes' AS nodes FROM jsonb_array_elements(scopes) LOOP
+            IF jsonb_typeof(scope_rec.nodes) = 'array' THEN
+                FOR node IN SELECT value FROM jsonb_array_elements(scope_rec.nodes) LOOP
+                    IF jsonb_typeof(node) = 'object' AND jsonb_typeof(node->'env_vars') = 'object' THEN
+                        FOR env IN SELECT key, value FROM jsonb_each_text(node->'env_vars') LOOP
+                            IF env.value ~ '^\\s*\\{\\{\\s*secrets\\.[A-Za-z0-9_.:-]+\\s*\\}\\}\\s*$' THEN
+                                vault_key := substring(env.value FROM '\\{\\{\\s*secrets\\.([A-Za-z0-9_.:-]+)\\s*\\}\\}');
+                                INSERT INTO public.secret_ref_grandfathers (organisation_id, surface, resource_id, target, secret_key)
+                                VALUES (rec.organisation_id, 'library_primitive_content', rec.id, scope_rec.scope || ':' || coalesce(node->>'id', '') || ':' || env.key, vault_key)
+                                ON CONFLICT (organisation_id, surface, resource_id, target, secret_key) DO NOTHING;
+                            END IF;
+                        END LOOP;
+                    END IF;
+                END LOOP;
+            END IF;
+        END LOOP;
+    END LOOP;
+END $$;
+"""
+
+
 _STAMP_ENV_PROFILE_SECRET_REFS_SQL = """
 DO $$
 DECLARE
@@ -170,6 +214,99 @@ BEGIN
     END LOOP;
 END $$;
 """
+
+
+def _backfill_existing_operator_key_audit(bind: sa.Connection) -> None:
+    """Append an audited ``secret_use_key_granted`` event per pre-existing operator key."""
+    import json
+    import uuid
+    from datetime import UTC, datetime
+
+    from farna.core.audit_logger.hashing import compute_event_hash
+
+    rows = bind.execute(  # migration-gate: data-only
+        sa.text("SELECT id, organisation_id, name, role, lookup_prefix, grants FROM public.org_api_keys WHERE revoked_at IS NULL AND ((role IN ('operator', 'admin') AND grants IS NULL) OR (grants IS NOT NULL AND position('secret.use' in grants) > 0)) ORDER BY organisation_id, created_at, id")
+    ).fetchall()
+    by_org: dict[str, list[sa.Row[tuple[object, ...]]]] = {}
+    for row in rows:
+        by_org.setdefault(str(row[1]), []).append(row)
+    for org_id, keys in by_org.items():
+        existing_rows = bind.execute(  # migration-gate: data-only
+            sa.text("SELECT resource_id FROM public.audit_events WHERE organisation_id = :org AND event_type = 'secret_use_key_granted'"),
+            {"org": org_id},
+        ).fetchall()
+        existing_ids = {str(item[0]) for item in existing_rows if item[0] is not None}
+        head = bind.execute(  # migration-gate: data-only
+            sa.text("SELECT last_event_hash, last_event_id, event_count FROM public.audit_chain_heads WHERE organisation_id = :org FOR UPDATE"),
+            {"org": org_id},
+        ).fetchone()
+        if head is None:
+            bind.execute(  # migration-gate: data-only
+                sa.text("INSERT INTO public.audit_chain_heads (id, organisation_id, last_event_hash, last_event_id, event_count) VALUES (:id, :org, '', NULL, 0)"),
+                {"id": str(uuid.uuid4()), "org": org_id},
+            )
+            prev_hash: str | None = None
+            event_count = 0
+        else:
+            prev_hash = head[0] or None
+            event_count = int(head[2] or 0)
+        changed = False
+        last_event_id = head[1] if head is not None else None
+        for key in keys:
+            key_id = str(key[0])
+            if key_id in existing_ids:
+                continue
+            created_at = datetime.now(UTC)
+            event_id = uuid.uuid4()
+            grants = None
+            if key[5] is not None:
+                grants = sorted(part for part in str(key[5]).split() if part)
+            payload = {
+                "key_id": key_id,
+                "name": key[2],
+                "role": key[3],
+                "lookup_prefix": f"mk_{key[4]}****",
+                "grants": grants,
+                "secret_use_granted": True,
+                "backfilled_by_migration": "0395_secret_use_grandfather",
+                "decision": "existing operator key gains secret.use on deploy",
+            }
+            event_hash = compute_event_hash(
+                event_type="secret_use_key_granted",
+                actor_user_id=None,
+                resource_type="api_key",
+                resource_id=key_id,
+                payload_json=payload,
+                request_id=None,
+                previous_hash=prev_hash,
+                event_id=str(event_id),
+                organisation_id=org_id,
+                created_at=created_at.isoformat(),
+            )
+            bind.execute(  # migration-gate: data-only
+                sa.text(
+                    "INSERT INTO public.audit_events "
+                    "(id, organisation_id, event_type, account_id, resource_type, resource_id, payload_json, request_id, previous_hash, created_at, updated_at) "
+                    "VALUES (:id, :org, 'secret_use_key_granted', NULL, 'api_key', :rid, CAST(:payload AS jsonb), NULL, :prev, :created, :created)"
+                ),
+                {
+                    "id": str(event_id),
+                    "org": org_id,
+                    "rid": key_id,
+                    "payload": json.dumps(payload, sort_keys=True),
+                    "prev": prev_hash,
+                    "created": created_at,
+                },
+            )
+            prev_hash = event_hash
+            event_count += 1
+            last_event_id = event_id
+            changed = True
+        if changed:
+            bind.execute(  # migration-gate: data-only
+                sa.text("UPDATE public.audit_chain_heads SET last_event_hash = :hash, last_event_id = :event_id, event_count = :count WHERE organisation_id = :org"),
+                {"hash": prev_hash or "", "event_id": str(last_event_id), "count": event_count, "org": org_id},
+            )
 
 
 def _grant() -> None:
@@ -231,6 +368,9 @@ def upgrade() -> None:
     op.execute(_STAMP_ENV_PROFILE_SECRET_REFS_SQL)
     # migration-gate: additive-sql
     op.execute(_STAMP_SNIPPET_VERSION_REFS_SQL)
+    # migration-gate: additive-sql
+    op.execute(_STAMP_LIBRARY_PRIMITIVE_CONTENT_SQL)
+    _backfill_existing_operator_key_audit(op.get_bind())
 
 
 def downgrade() -> None:

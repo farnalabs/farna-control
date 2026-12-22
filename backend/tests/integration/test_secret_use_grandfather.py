@@ -29,8 +29,10 @@ from farna.core.secret_use import (
 )
 from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
+from farna.db.models.api_key import OrgApiKey
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.environment_profile import EnvironmentProfile
+from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.snippet import Snippet, SnippetVersion
 from tests.integration.conftest import _create_database, _drop_database, _with_database
@@ -47,6 +49,9 @@ _TEMPLATE_ID = uuid.UUID("00000000-0000-0000-0000-00000000d006")
 _PROFILE_ID = uuid.UUID("00000000-0000-0000-0000-00000000d007")
 _SNIPPET_ID = uuid.UUID("00000000-0000-0000-0000-00000000d008")
 _SNIPPET_VERSION_ID = uuid.UUID("00000000-0000-0000-0000-00000000d009")
+_PRIMITIVE_ID = uuid.UUID("00000000-0000-0000-0000-00000000d00a")
+_OPERATOR_KEY_ID = uuid.UUID("00000000-0000-0000-0000-00000000d00b")
+_RESTRICTED_KEY_ID = uuid.UUID("00000000-0000-0000-0000-00000000d00c")
 
 
 def _alembic_config(database_url: str) -> Config:
@@ -187,6 +192,47 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                     config_json={},
                 )
             )
+            session.add(
+                LibraryPrimitive(
+                    id=_PRIMITIVE_ID,
+                    organisation_id=_ORG_ID,
+                    source="local",
+                    primitive_type="pipeline_template",
+                    name="Grandfather Template",
+                    slug="grandfather-template",
+                    author="tester",
+                    version="1.0",
+                    tags=[],
+                    content_json={"graph_nodes_json": [{"id": "lib-node", "env_vars": {"K": "{{ secrets.LIBRARY_KEY }}"}}]},
+                    visibility="org",
+                    account_id=_ACCOUNT_ID,
+                )
+            )
+            session.add(
+                OrgApiKey(
+                    id=_OPERATOR_KEY_ID,
+                    organisation_id=_ORG_ID,
+                    name="existing-operator-key",
+                    lookup_prefix="opkey001",
+                    hashed_secret="a" * 64,
+                    role="operator",
+                    account_id=_ACCOUNT_ID,
+                    expires_at=__import__("datetime").datetime(2030, 1, 1, tzinfo=__import__("datetime").UTC),
+                )
+            )
+            session.add(
+                OrgApiKey(
+                    id=_RESTRICTED_KEY_ID,
+                    organisation_id=_ORG_ID,
+                    name="existing-restricted-key",
+                    lookup_prefix="restr001",
+                    hashed_secret="b" * 64,
+                    role="operator",
+                    account_id=_ACCOUNT_ID,
+                    grants="pipeline.list",
+                    expires_at=__import__("datetime").datetime(2030, 1, 1, tzinfo=__import__("datetime").UTC),
+                )
+            )
             await session.commit()
     finally:
         await engine.dispose()
@@ -209,7 +255,22 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
             (SURFACE_COMPOSITE_TEMPLATE_NODE_ENV_VAR, str(_TEMPLATE_ID), "node-t:API_KEY", "TEMPLATE_KEY"),
             (SURFACE_ENVIRONMENT_PROFILE_SECRET_REF, str(_PROFILE_ID), "PROFILE_KEY", "PROFILE_KEY"),
             (SURFACE_SNIPPET_VERSION_BODY, str(_SNIPPET_VERSION_ID), "body:SNIPPET_KEY", "SNIPPET_KEY"),
+            ("library_primitive_content", str(_PRIMITIVE_ID), "graph_nodes_json:lib-node:K", "LIBRARY_KEY"),
         }
+
+        async with engine.connect() as conn:
+            audit_rows = (
+                await conn.execute(
+                    text("SELECT resource_id::text, payload_json FROM audit_events WHERE organisation_id = :org AND event_type = 'secret_use_key_granted'"),
+                    {"org": str(_ORG_ID)},
+                )
+            ).all()
+        assert len(audit_rows) == 1
+        assert audit_rows[0][0] == str(_OPERATOR_KEY_ID)
+        audit_payload = audit_rows[0][1]
+        assert audit_payload["secret_use_granted"] is True
+        assert audit_payload["grants"] is None
+        assert audit_payload["backfilled_by_migration"] == "0395_secret_use_grandfather"
 
         other_org = uuid.uuid4()
         async with engine.begin() as conn:
@@ -228,7 +289,7 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                 await conn.execute(text("SET LOCAL ROLE farna_control_app"))
                 await conn.execute(text("SELECT set_config('app.organisation_id', :org, true)"), {"org": str(_ORG_ID)})
                 visible = (await conn.execute(text("SELECT count(*) FROM secret_ref_grandfathers"))).scalar_one()
-                assert visible == 5
+                assert visible == 6
             async with conn.begin():
                 await conn.execute(text("SET LOCAL ROLE farna_control_app"))
                 await conn.execute(text("SELECT set_config('app.organisation_id', :org, true)"), {"org": str(other_org)})

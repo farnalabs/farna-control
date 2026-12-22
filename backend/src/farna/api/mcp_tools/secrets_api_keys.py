@@ -496,9 +496,7 @@ async def _mint_api_key_txn(
         await _enforce_api_key_mint_cap(s, account_id, org_id, role)
         if grants is not None:
             try:
-                from farna.api.mcp_tools._patch_surface import _ctx_key_grants_val
-
-                await enforce_grants_mint_cap_for(s, account_id, org_id, grants, caller_grants=_ctx_key_grants_val())
+                await enforce_grants_mint_cap_for(s, account_id, org_id, grants, caller_grants=caller_grants)
             except FastAPIHTTPException as exc:
                 if exc.status_code == 422:
                     return {"error": "validation_error", "status": 422, "detail": str(exc.detail)}
