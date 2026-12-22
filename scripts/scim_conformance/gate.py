@@ -117,6 +117,8 @@ REQUIRED_DISCOVERY_CHECKS = (
 )
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_ROOT = REPO_ROOT / "backend"
+SCIM_USERS_PATH = "/Users"
+SCIM_GROUPS_PATH = "/Groups"
 
 
 def _emit(message: str) -> None:
@@ -326,7 +328,7 @@ def _delete_resource(scim: PoliteSCIMClient, model: Any, resource_id: str) -> st
     return "deleted"
 
 
-def run_synthetic_cycle(
+def run_synthetic_cycle(  # NOSONAR python:S3776: this ordered conformance scenario is intentionally kept as one auditable cycle
     *,
     base_url: str,
     token: str,
@@ -581,13 +583,13 @@ def run_synthetic_cycle(
             body = _assert_scim_error(response, 404, expected_scim_type="noTarget")
             return {"status": body.get("status"), "scimType": body.get("scimType")}
 
-        step("deleted_group_is_404", lambda: assert_deleted("/Groups", group_id))
+        step("deleted_group_is_404", lambda: assert_deleted(SCIM_GROUPS_PATH, group_id))
         step("delete_user_1", lambda: _delete_resource(scim, user_enterprise, user1_id))
         created_ids["user1"] = None
-        step("deleted_user_1_is_404", lambda: assert_deleted("/Users", user1_id))
+        step("deleted_user_1_is_404", lambda: assert_deleted(SCIM_USERS_PATH, user1_id))
         step("delete_user_2", lambda: _delete_resource(scim, user_enterprise, user2_id))
         created_ids["user2"] = None
-        step("deleted_user_2_is_404", lambda: assert_deleted("/Users", user2_id))
+        step("deleted_user_2_is_404", lambda: assert_deleted(SCIM_USERS_PATH, user2_id))
 
         def deleted_excluded_from_list(ids: dict[str, str]) -> dict[str, int]:
             counts: dict[str, int] = {}
@@ -622,7 +624,7 @@ def run_synthetic_cycle(
             response = raw(
                 http,
                 "POST",
-                "/Users",
+                SCIM_USERS_PATH,
                 content=json.dumps(payload).encode("utf-8"),
                 headers={"Content-Type": SCIM_MEDIA_TYPE},
             )
@@ -632,14 +634,14 @@ def run_synthetic_cycle(
         step("scim_error_missing_required_400", missing_required_error)
 
         def unauthenticated_error() -> dict[str, Any]:
-            response = raw(anon_http, "GET", "/Users")
+            response = raw(anon_http, "GET", SCIM_USERS_PATH)
             body = _assert_scim_error(response, 401, require_www_authenticate=True)
             return {"status": body.get("status")}
 
         step("unauthenticated_scim_401", unauthenticated_error)
 
         def successful_list_envelope() -> dict[str, Any]:
-            response = raw(http, "GET", "/Users")
+            response = raw(http, "GET", SCIM_USERS_PATH)
             body = _assert_list_response(response)
             return {"totalResults": body.get("totalResults")}
 
@@ -833,14 +835,37 @@ def _report_payload(outcome: GateOutcome, *, mode: str, base_url: str) -> dict[s
     }
 
 
+def _allowed_report_roots() -> tuple[Path, ...]:
+    roots = [REPO_ROOT.resolve(), Path(tempfile.gettempdir()).resolve()]
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if runner_temp:
+        roots.append(Path(runner_temp).resolve())
+    return tuple(roots)
+
+
+def _is_within(root: Path, resolved: Path) -> bool:
+    try:
+        resolved.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_report_path(raw: str | Path) -> Path:
+    resolved = Path(raw).expanduser().resolve()
+    if not any(_is_within(root, resolved) for root in _allowed_report_roots()):
+        raise ValueError(f"report path {str(raw)!r} resolves outside the permitted report roots")
+    return resolved
+
+
 def _write_report(path_text: str | None, payload: Mapping[str, Any]) -> int:
     if not path_text:
         return 0
     try:
-        path = Path(path_text)
+        path = _safe_report_path(path_text)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         _emit(f"error: cannot write report {path_text}: {exc}")
         return 2
     _emit(f"report written to {path_text}")
