@@ -1535,6 +1535,30 @@ elements:
       - testid: first-run-wizard-receipt-run-id
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-repository-check
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-commands
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-decline
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-decline-reason
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-pass
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-path
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-probe
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-receipt-provenance
         type: element
         dynamic_testid: false
