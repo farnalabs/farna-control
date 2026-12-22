@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sqlalchemy import Select
 
 from farna.core import cron_helpers as ch
+from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.db.models.pipeline import Pipeline
 
 ORG = uuid.uuid4()
@@ -275,6 +276,82 @@ async def test_reconcile_capacity_cache_multiple_pipelines_batches_once() -> Non
     assert first == 3
     assert second == 1
     batch.assert_awaited_once_with(session, tuple(sorted({first_pipeline, second_pipeline})))
+
+
+async def test_reconcile_capacity_cache_invalidates_mutated_pipeline() -> None:
+    pipeline_id = uuid.uuid4()
+    session = MagicMock()
+    cache = ch._ReconcileCapacityCache(session, [_candidate_row(pipeline_id)])
+    cache.invalidate(pipeline_id)
+
+    with patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, side_effect=[1, 0]) as count:
+        before = await cache.active_for(pipeline_id)
+        unchanged = await cache.active_for(pipeline_id)
+        cache.invalidate(pipeline_id)
+        after = await cache.active_for(pipeline_id)
+
+    assert before == 1
+    assert unchanged == 1
+    assert after == 0
+    assert count.await_count == 2
+
+
+def _terminalizing_node_started_row(pipeline_id: uuid.UUID) -> SimpleNamespace:
+    now = datetime.now(UTC)
+    row = _pending_row(pipeline_id, pipeline_max_concurrent_runs=1)
+    row.status = "running"
+    row.dispatcher = "saq"
+    row.dispatch_phase = PHASE_FIRST_NODE_DISPATCHED
+    row.heartbeat_at = now - timedelta(minutes=30)
+    row.dispatch_phase_entered_at = now - timedelta(hours=3)
+    row.node_token_usage = None
+    row.outputs_absent = True
+    row.checkpoints_absent = True
+    row.guardrail_override_resume_pending = False
+    return row
+
+
+async def test_reconcile_capacity_cache_refreshes_after_same_pipeline_terminalization() -> None:
+    pipeline_id = uuid.uuid4()
+    first = _pending_row(pipeline_id, pipeline_max_concurrent_runs=1)
+    terminalizing = _terminalizing_node_started_row(pipeline_id)
+    third = _pending_row(pipeline_id, pipeline_max_concurrent_runs=1)
+    session = _ReconcileSession([first, terminalizing, third])
+    q = MagicMock()
+    q.name = "runs"
+    q.job = AsyncMock(return_value=None)
+    summary = ch._dispatcher_summary()
+    terminalized: list[tuple[uuid.UUID, uuid.UUID]] = []
+    reenqueue = AsyncMock(return_value=("enqueued", "new-job"))
+
+    with (
+        patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+        patch.object(ch, "_BATCH_TERMINALIZER_SPECS", ()),
+        patch.object(ch, "_re_enqueue_run", reenqueue),
+        patch.object(ch, "_fail_node_deadline_run", new_callable=AsyncMock, return_value=True),
+        patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new_callable=AsyncMock),
+        patch("farna.db.crud.run.count_active_runs_for_pipeline", new_callable=AsyncMock, side_effect=[1, 0]) as per_pipeline,
+        patch("farna.db.crud.run.count_active_runs_by_pipeline", new_callable=AsyncMock) as batched,
+    ):
+        await ch._reconcile_org(
+            factory=MagicMock(return_value=session),
+            q=q,
+            redis_client=MagicMock(),
+            org_id=ORG,
+            re_dispatch_predicate=ch.text("1 = 1"),
+            tuning=_tuning(),
+            enqueue_failed_redispatched=0,
+            summary=summary,
+            terminalized_run_ids=terminalized,
+            limits=ch._ReconcileOrgLimits(),
+        )
+
+    assert summary["capacity_deferred"] == 1
+    assert summary["repaired"] == 1
+    assert terminalized == [(terminalizing.id, ORG)]
+    assert reenqueue.await_count == 1
+    assert per_pipeline.await_count == 2
+    batched.assert_not_awaited()
 
 
 async def test_capacity_defer_missing_snapshot_value_treats_pipeline_as_absent() -> None:

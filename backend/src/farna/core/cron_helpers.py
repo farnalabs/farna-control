@@ -10408,25 +10408,35 @@ class _ReconcileCapacityCache:
                 pipeline_ids.add(row.pipeline_id)
         self._pipeline_ids: tuple[uuid.UUID, ...] = tuple(sorted(pipeline_ids))
         self._counts: dict[uuid.UUID, int] | None = None
+        self._stale: set[uuid.UUID] = set()
+
+    def invalidate(self, pipeline_id: uuid.UUID) -> None:
+        if self._counts is not None:
+            self._stale.add(pipeline_id)
 
     async def active_for(self, pipeline_id: uuid.UUID) -> int:
         if self._counts is None:
             self._counts = await self._load_counts()
+        elif pipeline_id in self._stale:
+            self._counts[pipeline_id] = await self._count_pipeline(pipeline_id)
+            self._stale.discard(pipeline_id)
         return self._counts.get(pipeline_id, 0)
+
+    async def _count_pipeline(self, pipeline_id: uuid.UUID) -> int:
+        from farna.db.crud.run import count_active_runs_for_pipeline
+
+        return await count_active_runs_for_pipeline(
+            self._session,
+            pipeline_id,
+            include_pending=False,
+        )
 
     async def _load_counts(self) -> dict[uuid.UUID, int]:
         if not self._pipeline_ids:
             return {}
         if len(self._pipeline_ids) == 1:
-            from farna.db.crud.run import count_active_runs_for_pipeline
-
             pipeline_id = self._pipeline_ids[0]
-            count = await count_active_runs_for_pipeline(
-                self._session,
-                pipeline_id,
-                include_pending=False,
-            )
-            return {pipeline_id: count}
+            return {pipeline_id: await self._count_pipeline(pipeline_id)}
         from farna.db.crud.run import count_active_runs_by_pipeline
 
         return await count_active_runs_by_pipeline(self._session, self._pipeline_ids)
@@ -10477,6 +10487,7 @@ async def _execute_reconcile_org_row_loop(
             floor_minutes=tuning.nodeless_window,
             row_window_minutes=row_nodeless_window,
         )
+        terminalized_before_row = len(terminalized_run_ids)
         enqueue_failed_redispatched = await _reconcile_one_row(
             session,
             q,
@@ -10492,6 +10503,8 @@ async def _execute_reconcile_org_row_loop(
             stale_window=tuning.stale_window,
             capacity_cache=capacity_cache,
         )
+        if len(terminalized_run_ids) > terminalized_before_row:
+            capacity_cache.invalidate(row.pipeline_id)
         slowest_row_seconds = max(slowest_row_seconds, time.monotonic() - row_started)
 
     summary["row_loop_slowest_row_ms"] = max(

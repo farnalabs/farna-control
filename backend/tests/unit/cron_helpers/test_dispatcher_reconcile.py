@@ -1674,7 +1674,7 @@ class TestNoSaqEvictionRedispatch:
         redis_client.delete.assert_not_called()
         redis_client.zrem.assert_not_called()
         redis_client.lrem.assert_not_called()
-        # The original deterministic key was re-checked before enqueue.
+        # The deterministic key was read through the job-absent gate before enqueue.
         q.job.assert_awaited_with(f"run:{RUN_EVICTED}")
         reenqueue.assert_awaited_once()
         assert reenqueue.await_args.args[0] == "runs"
