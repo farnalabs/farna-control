@@ -595,6 +595,33 @@ def test_trigger_run_rate_limit_conflict_returns_429(client: TestClient) -> None
     assert resp.json()["detail"] == "Rate limit exceeded for this pipeline"
 
 
+def test_trigger_run_model_class_not_served_surfaces_named_problem_code(client: TestClient) -> None:
+    """A mint-time unserved model-class refusal reaches REST with its named code."""
+    from farna.core.model_class_registry import ModelClassNotServedError
+    from farna.model_class_resolution import MODEL_CLASS_NOT_SERVED_ERROR_CODE
+
+    pipeline = _make_pipeline()
+    refusal = ModelClassNotServedError("sandbox_agent node 'n1': model endpoint gateway 'registry' does not serve model class 'builder' and the class declares no 'fallback' — run refused pre-dispatch with no substitution (model_endpoint.model_class_not_served)")
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            side_effect=refusal,
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+
+    assert resp.status_code == 422
+    body = resp.json()
+    assert body["code"] == MODEL_CLASS_NOT_SERVED_ERROR_CODE
+    assert "builder" in body["detail"]
+    assert "model endpoint gateway" in body["detail"]
+
+
 # ---------------------------------------------------------------------------
 # POST /api/v1/runs — unauthenticated
 # ---------------------------------------------------------------------------
@@ -984,6 +1011,32 @@ def test_run_response_serializes_error_detail(client: TestClient) -> None:
     body = resp.json()
     assert body["error_detail"] == "LLM provider returned 429 Too Many Requests"
     assert body["error_code"] == "harness.unknown"
+
+
+def test_run_response_exposes_binding_capability_deltas(client: TestClient) -> None:
+    run = _make_run(status="complete")
+    deltas = [
+        {
+            "port": "tracker",
+            "contract_version": "1.0",
+            "adapter_identifier": "linear",
+            "adapter_version": "1",
+            "capability": "work_item.list",
+            "requirement": "optional",
+            "reason": "not_declared",
+            "effect": "run proceeds without work-item listing",
+            "reference": "binding_snapshot.tracker:linear",
+        },
+    ]
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs._do_get_capability_deltas", AsyncMock(return_value=deltas)),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    assert resp.json()["capability_deltas"] == deltas
 
 
 def test_run_response_error_detail_none_when_run_succeeded(client: TestClient) -> None:

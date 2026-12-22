@@ -44,7 +44,7 @@ farna-control release-evidence build \
   run is referenced by `run_id`, `run_number`, `status` and `record_sha256` (the
   digest of its `run-record.json` bytes), plus the refs that tied it to the
   release.
-- **Evaluations** — the `eval_results` recorded against those runs, with their
+- **Checks** — the `check_results` recorded against those runs, with their
   outcome (`pass` / `fail` / `error`).
 - **Skipped checks** — every seam-scoped guardrail coverage statement on each run
   whose state is not `enforced`, with the product's recorded reason.
@@ -101,10 +101,10 @@ might expect is genuinely **not recorded**, the manifest says so in
 |---|---|
 | Ticket ids and commits in the range | Yes, from git. |
 | Runs that served the tickets, with the digest of their signed run record | Yes, from `runs` / `run-record.json`. |
-| Eval outcomes that ran | Yes, from `eval_results`. |
+| Check outcomes that ran | Yes, from `check_results`. |
 | Guardrail seams that were not enforced | Yes, from `runs.seam_coverage_json`, with the recorded reason. |
 | Licence-gate waivers, owner and expiry | Yes, from `licence_gate_waivers`. |
-| Per-run eval **coverage** / skipped-eval counts | **No** — the product persists executed outcomes, not a coverage denominator. Reported as `eval_coverage`. |
+| Per-run check **coverage** / skipped-check counts | **No** — the product persists executed outcomes, not a coverage denominator. Reported as `check_coverage`. |
 | Code-host CI check results or skipped tests | **No** — they live in the code host, not Farna Control. Reported as `ci_checks`. |
 | Seam coverage on a legacy run (column NULL) | **No** — reported per run as a `seam_coverage` gap. |
 | Signer authorship when no signer email is supplied | **No** — reported as `signer_authorship`. |

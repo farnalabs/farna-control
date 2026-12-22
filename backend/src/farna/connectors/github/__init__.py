@@ -1201,6 +1201,29 @@ class GitHubConnector(ConnectorBase):
         return self._result(records, response, total=len(records), next_cursor=links.get("next"))
 
     @redacting
+    async def create_branch(self, owner_repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
+        """Create a branch ref pointing at the commit resolved from *from_ref*."""
+        validated_repo = _validate_owner_repo(owner_repo, "branch")
+        branch_name = branch.strip() if isinstance(branch, str) else ""
+        if not branch_name:
+            raise ValueError("GitHub branch creation requires a non-empty 'branch' name")
+        source_ref = from_ref.strip() if isinstance(from_ref, str) and from_ref.strip() else "main"
+        base_sha = await self._resolve_commit_sha(validated_repo, source_ref, "branch")
+        response = await self._call_api(
+            "POST",
+            f"/repos/{validated_repo}/git/refs",
+            json={"ref": self._ref_to_git_ref(branch_name), "sha": base_sha},
+        )
+        return self._parse_json_object(response)
+
+    @redacting
+    async def get_repository(self, owner_repo: str) -> dict[str, Any]:
+        """Read one repository's metadata by ``owner/name``."""
+        validated_repo = _validate_owner_repo(owner_repo, "repo")
+        response = await self._call_api("GET", f"/repos/{validated_repo}")
+        return self._parse_json_object(response)
+
+    @redacting
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         handlers: dict[str, Callable[[ConnectorQuery], Awaitable[ConnectorResult]]] = {
             "repos": self._query_repos,

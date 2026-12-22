@@ -51,16 +51,22 @@ async function triggerDeleteFlow(wrapper: ReturnType<typeof mountChat>) {
 }
 
 describe('AssistantChat assistantOnly prop', () => {
-  it('does NOT auto-create a new session after deleting the last session in assistant-only mode', async () => {
+  it('offers no delete command in assistant-only mode so no session is deleted or created', async () => {
     const store = useAssistantStore()
     store.activeSessionId = 'session-1'
     store.sessions = []
     const createSpy = vi.spyOn(store, 'createSession').mockResolvedValue(null as never)
     const loadSpy = vi.spyOn(store, 'loadSession').mockResolvedValue(undefined as never)
+    const deleteSpy = vi.spyOn(store, 'deleteSession').mockResolvedValue(undefined as never)
 
     const wrapper = mountChat(true)
-    await triggerDeleteFlow(wrapper)
+    await wrapper.find('.assistant-input').setValue('/delete')
+    await wrapper.find('.assistant-input').trigger('input')
+    await wrapper.find('.assistant-input').trigger('keydown', { key: 'Enter' })
 
+    expect(wrapper.find('.assistant-slash-menu').exists()).toBe(false)
+    expect(wrapper.find('.assistant-delete-confirm').exists()).toBe(false)
+    expect(deleteSpy).not.toHaveBeenCalled()
     expect(createSpy).not.toHaveBeenCalled()
     expect(loadSpy).not.toHaveBeenCalled()
   })
@@ -220,6 +226,8 @@ describe('AssistantChat sending', () => {
     const { useAssistantStream } = await import('@/composables/useAssistantStream')
     void useAssistantStream
     await wrapper.find('.assistant-input').setValue('Hello Assistant')
+    expect(wrapper.find('[data-testid="assistant-chat-input"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="assistant-chat-send"]').exists()).toBe(true)
     await wrapper.find('button[aria-label="Send message"]').trigger('click')
     expect(sendSpy).toHaveBeenCalledWith('Hello Assistant')
     expect((wrapper.find('.assistant-input').element as HTMLTextAreaElement).value).toBe('')
@@ -261,6 +269,25 @@ describe('AssistantChat sending', () => {
     const wrapper = mountChat(false)
     await wrapper.find('.assistant-copy-btn').trigger('click')
     expect(writeText).toHaveBeenCalledWith('copy me')
+  })
+})
+
+describe('AssistantChat slash commands in assistant-only mode', () => {
+  it('does not offer the slash command menu and sends the text as a chat message', async () => {
+    const store = useAssistantStore()
+    store.activeSessionId = 'session-1'
+    const sendSpy = vi.spyOn(store, 'sendMessage').mockResolvedValue(undefined as never)
+    const wrapper = mountChat(true)
+
+    await wrapper.find('.assistant-input').setValue('/delete')
+    await wrapper.find('.assistant-input').trigger('input')
+
+    expect(wrapper.find('.assistant-slash-menu').exists()).toBe(false)
+    expect(wrapper.find('.assistant-delete-confirm').exists()).toBe(false)
+
+    await wrapper.find('.assistant-input').trigger('keydown', { key: 'Enter' })
+    expect(sendSpy).toHaveBeenCalledWith('/delete')
+    expect(wrapper.find('.assistant-delete-confirm').exists()).toBe(false)
   })
 })
 

@@ -309,6 +309,12 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "get",
         "operation_id": "get_air_gap_readiness_api_v1_admin_air_gap_readiness_get",
     },
+    {
+        "path": "/api/v1/runs/{run_id}",
+        "method": "get",
+        "operation_id": "get_run_status_api_v1_runs__run_id__get",
+        "seed": "run",
+    },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
     # create in the fresh org before the call.
@@ -628,11 +634,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_evidence_endpoint_api_v1_evidence__evidence_id__get",
     },
-    {
-        "path": "/api/v1/runs/{run_id}",
-        "method": "get",
-        "operation_id": "get_run_status_api_v1_runs__run_id__get",
-    },
+    # ``/api/v1/runs/{run_id}`` is a LIVE sample (``SAMPLED_ROUTES``) after
+    # merging main, so it must not also appear here - the two sample sets are
+    # disjoint (``test_the_two_sample_sets_are_not_conflated``). Its wire shape
+    # (``capability_deltas`` + FAR-3413's ``binding_snapshot``) is pinned by the
+    # shared ``SAMPLE_PAYLOADS`` entry, which is validated for both sample sets.
     {
         # ADR 070 §4 changed this route (the check results are a run child
         # reached by the run id).
@@ -1278,7 +1284,7 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
     },
-    # The Eval -> Check rename sweep (FAR-3306/FAR-3307) changed these handlers
+    # The check rename sweep (FAR-3306/FAR-3307) changed these handlers
     # (renamed modules, identifiers and route paths), so the ratchet requires a
     # deterministic round-trip case for each. They are contract-only samples:
     # the wire shapes are pinned against ``SAMPLE_PAYLOADS`` and the generated
@@ -1344,6 +1350,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/assistant/sessions/{session_id}/stream",
         "method": "post",
         "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/license",
+        "method": "get",
+        "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
     },
 )
 
@@ -1812,6 +1823,19 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "status": "pending",
         "pipeline_id": "00000000-0000-0000-0000-000000000011",
         "langgraph_thread_id": "contract-roundtrip-thread",
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "declared degraded mode",
+                "effect": "work-item listing is unavailable",
+                "reference": "binding_snapshot.tracker:linear",
+            },
+        ],
         "child_runs_cost_usd": "0.000000",
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
@@ -2858,7 +2882,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
     },
-    # Deterministic response samples for the Eval -> Check rename sweep
+    # Deterministic response samples for the check rename sweep
     # (FAR-3306/FAR-3307). Every required wire key the OpenAPI schema and the
     # generated frontend type mark non-optional is present.
     "/api/v1/agents/{agent_id}/prompts": [],
@@ -5086,7 +5110,7 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "admin_invitation",
     },
-    # The Eval -> Check rename sweep (FAR-3306/FAR-3307) changed these DELETE
+    # The check rename sweep (FAR-3306/FAR-3307) changed these DELETE
     # handlers; each answers 204 with no body, so they are shaped ``empty``
     # cases and the live case seeds the row through the same real API first.
     {

@@ -31,7 +31,7 @@ Verified properties:
 
 | Capability | Without Farnalabs |
 |---|---|
-| Community tier, pipelines, runs, connectors, evals, HITL, audit | Kept. No license is required. |
+| Community tier, pipelines, runs, connectors, checks, HITL, audit | Kept. No license is required. |
 | Source, local patches, your own fork | Kept. Build from your fork at any time. |
 | A released version after its Change Date | Apache-2.0, per `LICENSE`. |
 | Team tier (SSO, team RBAC, audit viewer) | Not automatic. It needs a license key signed by an anchor you trust. Recoverable by issuing your own key: see [The Team license trust anchor](#the-team-license-trust-anchor). |

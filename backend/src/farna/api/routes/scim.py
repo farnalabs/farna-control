@@ -56,7 +56,7 @@ count of matching live resources. Groups list pagination obeys the same rules.
 
 import logging
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
@@ -72,7 +72,13 @@ from farna.api.constants import MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
-from farna.api.scim.errors import SCIM_TYPE_INVALID_FILTER, SCIM_TYPE_NO_TARGET, ScimJSONResponse, scim_error_body
+from farna.api.scim.errors import (
+    SCIM_TYPE_INVALID_FILTER,
+    SCIM_TYPE_INVALID_VALUE,
+    SCIM_TYPE_NO_TARGET,
+    ScimJSONResponse,
+    scim_error_body,
+)
 from farna.api.scim.filter import (
     ScimFilterError,
     parse_group_filter,
@@ -285,20 +291,51 @@ def _require_human_scim_user(account: Account | None, user_id: uuid.UUID, reques
     return account
 
 
-def _skip_undisclosable_member(user: Account | None) -> bool:
-    """True when a group member reference must be skipped.
+def _invalid_group_member_error(value: str) -> HTTPException:
+    """The one 400 ``invalidValue`` every rejected SCIM group member returns.
 
-    Mirrors the existing foreign-org skip: a service principal or a break-glass
-    account is not added to a SCIM group. The reference is simply not applied —
-    the group mutation succeeds for its other members, exactly as for a
-    foreign-org id.
+    The detail names the offending client-supplied value and nothing about why
+    it was refused, so a break-glass or service-principal member is
+    indistinguishable from an unknown or foreign one.
     """
-    if user is None:
-        return True
-    if is_service_account(user) or _is_break_glass(user):
-        _log.warning("SCIM group member reference not applied: principal is not provisionable")
-        return True
-    return False
+    return _scim_error(
+        status.HTTP_400_BAD_REQUEST,
+        f"Invalid member value '{value}'",
+        SCIM_TYPE_INVALID_VALUE,
+    )
+
+
+async def _resolve_group_member_ids(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    member_values: Sequence[str],
+) -> list[uuid.UUID]:
+    """Strictly resolve every requested SCIM group member ref in *org_id*.
+
+    FAR-3230: the single member-resolution path shared by group create, replace
+    and PATCH add. A ref is accepted only when it is a valid UUID for a live
+    human account whose membership in the caller's organisation is live
+    (non-tombstoned), and that is neither a service principal nor break-glass.
+    Every requested ref is validated BEFORE any caller mutates the group, so a
+    mixed valid/invalid request adds none and answers 400 ``invalidValue``.
+
+    Duplicates are collapsed preserving first-seen order. The role is always
+    the CRUD default (``viewer``); no caller supplies one.
+    """
+    resolved: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    for raw_value in member_values:
+        try:
+            member_id = uuid.UUID(raw_value)
+        except (ValueError, AttributeError, TypeError):
+            raise _invalid_group_member_error(raw_value) from None
+        user = await scim_get_user(session, org_id, member_id)
+        if user is None or is_service_account(user) or _is_break_glass(user):
+            raise _invalid_group_member_error(raw_value)
+        if member_id not in seen:
+            seen.add(member_id)
+            resolved.append(member_id)
+    return resolved
 
 
 async def _assert_user_create_allowed(
@@ -2010,36 +2047,13 @@ async def _resolve_group_creator_id(session: AsyncSession, org_id: uuid.UUID) ->
     return first_account.id
 
 
-async def _add_scim_group_members(
-    session: AsyncSession,
-    org_id: uuid.UUID,
-    team_id: uuid.UUID,
-    member_refs: list[ScimMemberRef],
-) -> None:
-    """Apply a create-group member list, skipping malformed/undisclosable refs."""
-    for member_ref in member_refs:
-        try:
-            uid = uuid.UUID(member_ref.value)
-        except ValueError:
-            continue
-        user = await scim_get_user(session, org_id, uid)
-        if _skip_undisclosable_member(user):
-            continue
-        await scim_add_group_member(
-            session,
-            org_id=org_id,
-            team_id=team_id,
-            user_id=uid,
-        )
-
-
 async def _create_new_scim_group(
     session: AsyncSession,
     request: Request,
     org_id: uuid.UUID,
     req: ScimGroupRequest,
     display_name: str,
-) -> Team:
+) -> tuple[Team, list[uuid.UUID]]:
     """Create a new Group after the displayName guard and audit it."""
     existing = await get_team_by_name(session, org_id, display_name)
     if existing is not None:
@@ -2047,6 +2061,11 @@ async def _create_new_scim_group(
             status.HTTP_409_CONFLICT,
             f"Group with displayName {display_name} already exists",
         )
+    member_ids = await _resolve_group_member_ids(
+        session,
+        org_id,
+        [ref.value for ref in req.members],
+    )
     creator_id = await _resolve_group_creator_id(session, org_id)
     team = await scim_create_group(
         session,
@@ -2055,7 +2074,13 @@ async def _create_new_scim_group(
         account_id=creator_id,
         external_id=req.externalId,
     )
-    await _add_scim_group_members(session, org_id, team.id, req.members)
+    for member_id in member_ids:
+        await scim_add_group_member(
+            session,
+            org_id=org_id,
+            team_id=team.id,
+            user_id=member_id,
+        )
     await append_machine_audit_event(
         session,
         request=request,
@@ -2065,7 +2090,7 @@ async def _create_new_scim_group(
         resource_id=team.id,
         channel=_SCIM_AUDIT_CHANNEL,
     )
-    return team
+    return team, list(member_ids)
 
 
 async def _create_or_resolve_group(
@@ -2084,8 +2109,8 @@ async def _create_or_resolve_group(
             idempotent=True,
             member_ids=[membership.account_id for membership in memberships],
         )
-    team = await _create_new_scim_group(session, request, org_id, req, display_name)
-    return _GroupCreateOutcome(team=team, idempotent=False, member_ids=[])
+    team, member_ids = await _create_new_scim_group(session, request, org_id, req, display_name)
+    return _GroupCreateOutcome(team=team, idempotent=False, member_ids=member_ids)
 
 
 # Group membership drives org role assignment via the provider's group
@@ -2156,9 +2181,7 @@ async def create_group(
     base_url = _get_base_url(settings)
     if outcome.idempotent:
         response.status_code = status.HTTP_200_OK
-        members = [group_member_ref(str(member_id), base_url) for member_id in outcome.member_ids]
-    else:
-        members = [group_member_ref(str(m.value), base_url) for m in req.members]
+    members = [group_member_ref(str(member_id), base_url) for member_id in outcome.member_ids]
     return _group_to_scim(outcome.team, members, base_url, external_id=req.externalId)
 
 
@@ -2246,6 +2269,11 @@ async def replace_group(
             if group is None:
                 raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
 
+            member_ids = await _resolve_group_member_ids(
+                session,
+                principal.organisation_id,
+                [ref.value for ref in req.members],
+            )
             await scim_update_group(
                 session,
                 group,
@@ -2258,19 +2286,13 @@ async def replace_group(
             for em in existing_members:
                 await scim_remove_group_member(session, group.id, em.account_id)
 
-            for member_ref in req.members:
-                try:
-                    uid = uuid.UUID(member_ref.value)
-                except ValueError:
-                    continue
-                user = await scim_get_user(session, principal.organisation_id, uid)
-                if not _skip_undisclosable_member(user):
-                    await scim_add_group_member(
-                        session,
-                        org_id=principal.organisation_id,
-                        team_id=group.id,
-                        user_id=uid,
-                    )
+            for member_id in member_ids:
+                await scim_add_group_member(
+                    session,
+                    org_id=principal.organisation_id,
+                    team_id=group.id,
+                    user_id=member_id,
+                )
             await append_machine_audit_event(
                 session,
                 request=request,
@@ -2311,7 +2333,7 @@ async def replace_group(
         ) from None
 
     base_url = _get_base_url(settings)
-    members = [group_member_ref(str(m.value), base_url) for m in req.members]
+    members = [group_member_ref(str(member_id), base_url) for member_id in member_ids]
     return _group_to_scim(group, members, base_url, external_id=req.externalId)
 
 
@@ -2368,15 +2390,16 @@ async def patch_group(
                 memberships = await scim_list_group_members(session, group.id)
                 return [membership.account_id for membership in memberships]
 
+            async def _resolve_members(raw_values: Sequence[str]) -> list[uuid.UUID]:
+                return await _resolve_group_member_ids(session, principal.organisation_id, raw_values)
+
             async def _add_member(user_id: uuid.UUID) -> None:
-                user = await scim_get_user(session, principal.organisation_id, user_id)
-                if not _skip_undisclosable_member(user):
-                    await scim_add_group_member(
-                        session,
-                        org_id=principal.organisation_id,
-                        team_id=group.id,
-                        user_id=user_id,
-                    )
+                await scim_add_group_member(
+                    session,
+                    org_id=principal.organisation_id,
+                    team_id=group.id,
+                    user_id=user_id,
+                )
 
             async def _remove_member(user_id: uuid.UUID) -> None:
                 await scim_remove_group_member(session, group.id, user_id)
@@ -2388,6 +2411,7 @@ async def patch_group(
                     add_member=_add_member,
                     remove_member=_remove_member,
                     set_external_id=_set_external_id,
+                    resolve_members=_resolve_members,
                 ),
                 GROUP_SCHEMA,
                 req.Operations,

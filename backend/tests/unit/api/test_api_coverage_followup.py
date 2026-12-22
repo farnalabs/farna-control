@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Generator, Sequence
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -182,15 +182,22 @@ class TestScimCoverage:
                 rows = await scim_route.scim_list_group_members(session, group.id)
                 return [row.account_id for row in rows]
 
+            async def _resolve_members(raw_values: Sequence[str]) -> list[uuid.UUID]:
+                resolved: list[uuid.UUID] = []
+                for raw_value in raw_values:
+                    user_id = uuid.UUID(raw_value)
+                    user = await scim_route.scim_get_user(session, _ORG_ID, user_id)
+                    if user is not None:
+                        resolved.append(user_id)
+                return resolved
+
             async def _add_member(user_id: uuid.UUID) -> None:
-                user = await scim_route.scim_get_user(session, _ORG_ID, user_id)
-                if not scim_route._skip_undisclosable_member(user):
-                    await scim_route.scim_add_group_member(
-                        session,
-                        org_id=_ORG_ID,
-                        team_id=group.id,
-                        user_id=user_id,
-                    )
+                await scim_route.scim_add_group_member(
+                    session,
+                    org_id=_ORG_ID,
+                    team_id=group.id,
+                    user_id=user_id,
+                )
 
             async def _remove_member(user_id: uuid.UUID) -> None:
                 await scim_route.scim_remove_group_member(session, group.id, user_id)
@@ -200,6 +207,7 @@ class TestScimCoverage:
                 list_member_ids=_list_member_ids,
                 add_member=_add_member,
                 remove_member=_remove_member,
+                resolve_members=_resolve_members,
             )
             await apply_group_patch_operations(
                 target,
@@ -224,7 +232,9 @@ class TestScimCoverage:
         update_group.assert_awaited_once_with(session, group, name="Renamed")
         remove_member.assert_any_await(session, group.id, other_id)
         remove_member.assert_any_await(session, group.id, _USER_ID)
-        get_user.assert_awaited_once_with(session, _ORG_ID, other_id)
+        get_user.assert_any_await(session, _ORG_ID, _USER_ID)
+        get_user.assert_any_await(session, _ORG_ID, other_id)
+        assert get_user.await_count == 2
         add_member.assert_awaited_once_with(session, org_id=_ORG_ID, team_id=group.id, user_id=other_id)
         list_members.assert_awaited()
 
