@@ -769,10 +769,20 @@ default. While off, its router is not mounted: the `/scim/v2/...` routes do not
 exist and the paths are absent from `/openapi.json`. Every shipped front door
 (this bundle's nginx, the Fly and Helm front doors, and the Caddy configuration)
 now routes both the bare `/scim` path and the `/scim/` subtree to the backend,
-but the router stays unmounted until
-`FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is still not offered in a
-normal deployment. It is planned for Beta; turning it on before then is an
-explicit opt-in for development and validation only.
+with a dedicated SCIM rate-limit zone and a 2 MB body cap (the nginx family
+answers the bare `/scim` with a relative `308` redirect to `/scim/`), but the
+router stays unmounted until `FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is
+still not offered in a normal deployment. It is planned for Beta; turning it on
+before then is an explicit opt-in for development and validation only. The
+`scim` feature flag is granted by the Team-tier `identity` entitlement; a plan
+without it answers HTTP `402` with the SCIM error envelope.
+
+The surface is self-hosted and single-organisation only: one shared bearer token
+targets one explicitly configured organisation, there is no multi-tenant or
+shared deployment, and per-tenant tokens are not built. See the DRAFT
+[SCIM operator guide](./scim/provisioning.md) and
+[conformance matrix](./scim/conformance-matrix.md) for the operator guide,
+capability status and known gaps.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
@@ -780,7 +790,7 @@ explicit opt-in for development and validation only.
 | `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Boot-only:** an admin runtime-config override is rejected, and rotating it is an environment change plus a restart. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | When SCIM is enabled | – | The organisation SCIM provisions into. **Required when `FARNA_CONTROL_SCIM_ENABLED=true`:** there is no first-org fallback, and an enabled request with this unset fails closed with `SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into`. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_ENABLED` | No | `true` | Enable the dedicated `/scim` rate limit and failed-auth lockout. |
-| `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential); a request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns 429. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential); a request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns `429` with `Retry-After` and the SCIM error envelope. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Sliding window, in seconds, for the request ceiling. |
 | `FARNA_CONTROL_SCIM_AUTH_MAX_FAILURES` | No | `10` | Failed authentications per identity within the failure window before a lockout starts. The identity is the presented token and the source IP, tracked separately. A global ceiling (see below) also applies across every identity. |
 | `FARNA_CONTROL_SCIM_AUTH_FAILURE_WINDOW_SECONDS` | No | `60` | Window over which failures are counted for the lockout. |
@@ -833,13 +843,97 @@ identity provider out; it still consumes the request ceiling. The bypass grants
 nothing new: an attacker who knows the valid token already has the credential.
 
 An exhausted bucket or an active lockout returns HTTP `429` with a `Retry-After`
-header and a JSON problem body. The request ceiling uses the shared Redis
-registry, like the auth limiter. When Redis is **not configured**, the ceiling
-is disabled and a warning is logged as the middleware is constructed; when Redis
-is configured but unreachable at request time, each check fails open with its
-own per-request warning rather than returning a 500. The failed-auth lockout
-stays active per process and does not need Redis (a multi-machine deployment
-keeps one counter per process).
+header and the SCIM error envelope (`Content-Type: application/scim+json`,
+`scimType: tooMany`), not an application Problem Details body. The request
+ceiling uses the shared Redis registry, like the auth limiter. When Redis is
+**not configured**, the ceiling is disabled and a warning is logged as the
+middleware is constructed; when Redis is configured but unreachable at request
+time, each check fails open with its own per-request warning rather than
+returning a 500. The failed-auth lockout stays active per process and does not
+need Redis (a multi-machine deployment keeps one counter per process).
+
+### SCIM endpoints, media type and errors
+
+The router lives under `/scim/v2`: `ServiceProviderConfig`, `Schemas` and
+`Schemas/{schema_id}`, `ResourceTypes` and `ResourceTypes/{resource_type_id}`,
+`Users` and `Users/{user_id}` (GET, POST, PUT, PATCH, DELETE), and `Groups` and
+`Groups/{group_id}` (GET, POST, PUT, PATCH, DELETE). Discovery is not anonymous:
+every endpoint requires the bearer token.
+
+Successful responses and every error use `Content-Type: application/scim+json`.
+Request bodies sent as `application/scim+json` or `application/json` are
+accepted; a non-JSON body is rejected. Errors use the RFC 7644 error document
+`schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"]`, a string `status`, a
+`detail`, and `scimType` where a keyword applies (`invalidFilter`,
+`invalidPath`, `invalidSyntax`, `invalidValue`, `mutability`, `noTarget`,
+`tooMany`, `uniqueness`). `401` carries `WWW-Authenticate: Bearer` and `429`
+carries `Retry-After`. `ServiceProviderConfig` advertises `patch` and `filter`
+supported (`maxResults` `100`) and `bulk`, `sort`, `etag` and `changePassword`
+unsupported.
+
+Authentication and plan gates are SCIM errors: missing or invalid token `401`;
+`FARNA_CONTROL_SCIM_TOKEN` unset `501`; missing or malformed
+`FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` `500`; a plan without the `scim` feature
+`402`.
+
+### SCIM lifecycle, `externalId` and supported attributes
+
+`externalId` is persisted per organisation on the org membership (Users) and the
+team (Groups), echoed when present, omitted when null, writable through POST, PUT
+and PATCH, and filterable. A POST carrying an existing live `externalId` returns
+`200` with the existing resource; a POST whose `externalId` matches a tombstoned
+user membership revives that membership and returns `201`; a new `externalId`
+creates a distinct resource (`201`). A duplicate live `userName` or `displayName`
+is `409` with `scimType: uniqueness`.
+
+A SCIM User resource exists for the organisation only while its org membership
+is live. `DELETE /scim/v2/Users/{id}` tombstones the membership (`204`); a repeat
+DELETE is an idempotent `204`; `PATCH` or `PUT` with `active=false` deprovisions
+the same way. A tombstoned user returns `404` (`noTarget`) on GET and is excluded
+from lists and filters; `active=true` revives it. Deactivation and reactivation
+are membership-scoped: they never write the account-global `accounts.active` flag
+and never lift an operator ban. Break-glass accounts are excluded from SCIM
+reads and lists (`404`) and cannot be modified. `DELETE /scim/v2/Groups/{id}`
+removes the group (team).
+
+Filters accept `eq`, `ne`, `co`, `sw`, `ew` and `pr` combined with `and`, `or`,
+`not` and parentheses, case-insensitively. Filterable User attributes are
+`userName`, `displayName`, `emails.value`, `active`, `externalId` and `id`;
+Group attributes are `displayName`, `externalId` and `id`. Malformed or
+unsupported filters return `400` with `scimType: invalidFilter`. PATCH accepts
+`add`, `replace` and `remove` case-insensitively, including sub-attribute paths
+and value filters, and rejects unknown or read-only paths with `400`
+(`invalidPath` or `mutability`) and unsupported verbs with `invalidSyntax`.
+Pagination uses 1-based `startIndex` and `count` bounded 1 to 100 (default 20),
+with exact `totalResults`.
+
+Supported User attributes: `userName`, `name` (`formatted`, `givenName`,
+`middleName`, `familyName`), `displayName`, `active`, `emails` (`value`, `type`,
+`primary`), read-only `groups`, `id`, `externalId`, and `meta` (`resourceType`,
+`created`, `lastModified`, `location`; no `version`). Enterprise extension
+attributes: `department`, `division`, `organization`, `employeeNumber` and
+`manager` (`value` plus a resolved `displayName` when the manager is a member;
+`$ref` is not echoed). Group attributes: `displayName`, `members` (`value`,
+`$ref`, `type`), `externalId` and `meta`. Group member references must be live
+human users in the target organisation (never break-glass or service accounts);
+a new team membership is created with the role `viewer`.
+
+### SCIM non-goals and known gaps
+
+Not supported and advertised as such in `ServiceProviderConfig`: bulk
+(`/Bulk`), sorting, ETag and conditional requests (`If-Match`/`If-None-Match`,
+`meta.version`), `/Me`, `POST /.search`, password change, and per-tenant tokens.
+
+Known gaps:
+
+- Additional stored emails are echoed on the User resource, but `emails.value`
+  filters only the primary account email.
+- The enterprise manager echoes `value` and a resolved `displayName`, but
+  `manager.$ref` is not echoed.
+- Mixed-case attribute keys are honoured case-insensitively, but write payloads
+  are not rewritten to canonical attribute-name case.
+- On the native single-port installer, an unmatched `/scim` path falls through
+  to the SPA fallback when SCIM is disabled.
 
 ---
 
