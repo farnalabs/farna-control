@@ -12519,10 +12519,10 @@ async def _capacity_defer_pending_run(
     # a webhook-burst orphan is recovered instead of
     # terminal-failed at the 300s window. Idempotent —
     # an already-marked run is not re-marked each tick.
-    result = await session.execute(text("UPDATE runs SET error_code = :code WHERE id = :rid AND status = 'pending' AND error_code IS DISTINCT FROM :code").bindparams(code=ERROR_CODE_PIPELINE_CAPACITY, rid=row.id))
+    result = await session.execute(text("UPDATE runs SET error_code = :code WHERE id = :rid AND status = 'pending' AND dispatched_at IS NULL AND admission_deferred_at IS NULL AND error_code IS DISTINCT FROM :code").bindparams(code=ERROR_CODE_PIPELINE_CAPACITY, rid=row.id))
     if int(getattr(result, "rowcount", 0) or 0) <= 0:
-        status_result = await session.execute(text("SELECT status FROM runs WHERE id = :rid").bindparams(rid=row.id))
-        if status_result.scalar_one_or_none() != "pending":
+        status_result = await session.execute(text("SELECT status FROM runs WHERE id = :rid AND status = 'pending' AND dispatched_at IS NULL AND admission_deferred_at IS NULL").bindparams(rid=row.id))
+        if status_result.scalar_one_or_none() is None:
             summary["skipped"] += 1
             return "skipped"
     summary["capacity_deferred"] += 1

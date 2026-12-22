@@ -398,6 +398,8 @@ async def test_capacity_defer_snapshot_at_capacity_marks_run_without_pipeline_se
     rendered = str(statement)
     assert "UPDATE runs SET error_code" in rendered
     assert "status = 'pending'" in rendered
+    assert "dispatched_at IS NULL" in rendered
+    assert "admission_deferred_at IS NULL" in rendered
     assert "error_code IS DISTINCT FROM" in rendered
     assert statement.compile().params["rid"] == row.id
 
@@ -426,7 +428,7 @@ async def test_capacity_defer_guarded_update_reports_no_deferral_when_row_left_p
     update_result = MagicMock()
     update_result.rowcount = 0
     status_result = MagicMock()
-    status_result.scalar_one_or_none.return_value = "running"
+    status_result.scalar_one_or_none.return_value = None
     session = MagicMock()
     session.execute = AsyncMock(side_effect=[update_result, status_result])
     cache = MagicMock()
@@ -441,7 +443,11 @@ async def test_capacity_defer_guarded_update_reports_no_deferral_when_row_left_p
     assert summary["skipped"] == 1
     assert session.execute.await_count == 2
     status_statement = session.execute.await_args_list[1].args[0]
-    assert "SELECT status FROM runs" in str(status_statement)
+    status_rendered = str(status_statement)
+    assert "SELECT status FROM runs" in status_rendered
+    assert "status = 'pending'" in status_rendered
+    assert "dispatched_at IS NULL" in status_rendered
+    assert "admission_deferred_at IS NULL" in status_rendered
     assert status_statement.compile().params["rid"] == row.id
 
 
@@ -470,7 +476,7 @@ async def test_capacity_defer_guarded_update_keeps_already_marked_pending_idempo
 async def test_reconcile_pass_skips_pending_snapshot_row_that_left_pending() -> None:
     pipeline_id = uuid.uuid4()
     row = _pending_row(pipeline_id, pipeline_max_concurrent_runs=1)
-    session = _ReconcileSession([row], marker_rowcount=0, status_value="running")
+    session = _ReconcileSession([row], marker_rowcount=0, status_value=None)
     q = MagicMock()
     q.name = "runs"
     q.job = AsyncMock(return_value=None)
@@ -503,8 +509,8 @@ async def test_reconcile_pass_skips_pending_snapshot_row_that_left_pending() -> 
     reenqueue.assert_not_awaited()
     assert q.job.await_count == 1
     executed = [str(stmt) for stmt in session.executed]
-    assert any("SET error_code = :code" in sql and "status = 'pending'" in sql for sql in executed)
-    assert any("SELECT status FROM runs" in sql for sql in executed)
+    assert any("SET error_code = :code" in sql and "status = 'pending'" in sql and "dispatched_at IS NULL" in sql and "admission_deferred_at IS NULL" in sql for sql in executed)
+    assert any("SELECT status FROM runs" in sql and "admission_deferred_at IS NULL" in sql for sql in executed)
 
 
 async def test_capacity_defer_fallback_reads_pipeline_and_per_row_count() -> None:
