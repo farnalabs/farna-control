@@ -69,7 +69,6 @@
     <p
       v-if="statusMessage"
       class="mt-3 text-xs text-success-text"
-      role="status"
       aria-live="polite"
       data-testid="runner-workspace-status"
     >

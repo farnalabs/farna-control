@@ -77,7 +77,7 @@ def _profile(config_json: dict[str, Any]) -> SimpleNamespace:
         provider_type="runner_docker",
         config_json=config_json,
         capabilities_json=[],
-        image_ref="modulo-runner:opencode@sha256:" + "0" * 64,
+        image_ref="runner:latest@sha256:" + "0" * 64,
         network_policy="outbound",
         persistence_policy="ephemeral",
         organisation_id=_ORG,
