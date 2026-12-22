@@ -43,7 +43,7 @@ from urllib.parse import quote_plus
 
 from farna.db.url_utils import APP_ROLE, OWNER_ROLE, derive_system_database_url
 from farna.launcher.entry import APP_DB_NAME
-from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV
+from farna.launcher.env_contract import FIRST_RUN_SETUP_ENV, LOCAL_WORKSPACE_DIR_ENV
 from farna.launcher.evidence_key import (
     EVIDENCE_SIGNING_KEY_FILE_ENV,
     EVIDENCE_SIGNING_KEY_FILENAME,
@@ -146,6 +146,7 @@ _RUNTIME_KEY_NAMES: tuple[str, ...] = (
     EVIDENCE_SIGNING_KEY_FILE_ENV,
     LICENSE_KEY_ENV,
     LICENSE_PUBLIC_KEY_ENV,
+    LOCAL_WORKSPACE_DIR_ENV,
     # The native bundle is the single-user install, so it turns the browser
     # first-run setup route ON (FAR-3080/FAR-3082). The default install boots
     # with no human account and the installer leads the operator to the browser,

@@ -25,6 +25,7 @@ import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -44,6 +45,7 @@ from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.air_gap import air_gap_provider_type_filter
 from farna.core.audit_coverage import audited
+from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.bundled_runner import template_drift_status
 from farna.core.bundled_runner.health_probe import (
     PER_CONTAINER_CPU,
@@ -54,6 +56,18 @@ from farna.core.bundled_runner.health_probe import (
     strip_state_for_row,
 )
 from farna.core.runtime_provider import configured_runner_providers
+from farna.core.runtime_provider.process_sandbox import local_runner_status
+from farna.core.workspace_allowlist import (
+    RunnerWorkspaceFolder,
+    WorkspaceFolderAlreadyAllowedError,
+    add_runner_workspace_folder,
+    list_runner_workspace_folders,
+    remove_runner_workspace_folder,
+)
+from farna.core.workspace_paths import (
+    WorkspacePathValidationError,
+    default_workspace_path,
+)
 from farna.db.crud.environment_profile import (
     apply_bundled_runner_template,
     list_environment_profiles,
@@ -73,6 +87,7 @@ _log = logging.getLogger(__name__)
 
 _CODE_RUNNERS_STATUS = "runners.status"
 _CODE_RUNNERS_APPLY_TEMPLATE = "runners.apply_template"
+_CODE_RUNNERS_WORKSPACES = "runners.workspaces"
 
 #: qa F17: the preflight states are a closed contract — Literal types pin
 #: the wire shape AND the frontend derives its switches from the same union.
@@ -533,3 +548,189 @@ async def apply_template(
             detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND + " (or not a seeded template row)",
         )
     return _apply_response(profile)
+
+
+# ---------------------------------------------------------------------------
+# Host workspace folder allowlist for the built-in runner
+# ---------------------------------------------------------------------------
+
+#: Read/capability gate: operators (the floor that configures/run pipelines)
+#: can inspect the allowlist and runner readiness; the admin Runners page also
+#: satisfies it. Mutation reuses the admin-only ``runners.status`` key (the
+#: dedicated runners namespace key already classified admin) rather than
+#: inventing a near-colliding permission name.
+_WORKSPACE_READ_PERMISSION = "environment_profile.test"
+_WORKSPACE_MANAGE_PERMISSION = "runners.status"
+
+
+class WorkspaceFolderResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    path: str
+    read_only: bool
+    is_default: bool
+    created_at: str | None = None
+
+
+class WorkspaceFolderCreateRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1024)
+    name: str | None = Field(None, max_length=255)
+    read_only: bool = False
+
+
+class RunnerWorkspaceCapabilityResponse(BaseModel):
+    """Runner readiness + workspace-selection capability for onboarding."""
+
+    allowlist_enforced: bool = True
+    local_runner_available: bool
+    local_runner_state: str
+    default_workspace_path: str
+    default_workspace_exists: bool
+    local_supports_read_only: bool = False
+    docker_supports_read_only: bool = True
+    docker_engine_configured: bool
+    workspace_selection_field: str = "config_json.workspace_folder_id"
+
+
+class RunnerWorkspaceFoldersResponse(BaseModel):
+    folders: list[WorkspaceFolderResponse]
+    capability: RunnerWorkspaceCapabilityResponse
+
+
+def _workspace_folder_response(folder: RunnerWorkspaceFolder) -> WorkspaceFolderResponse:
+    return WorkspaceFolderResponse(
+        id=folder.id,
+        name=folder.name,
+        path=folder.path,
+        read_only=folder.read_only,
+        is_default=folder.is_default,
+        created_at=folder.created_at,
+    )
+
+
+async def _runner_workspace_capability() -> RunnerWorkspaceCapabilityResponse:
+    """Build the onboarding capability read (local runner readiness + default)."""
+    local_status = await local_runner_status(use_cache=True)
+    default_path = str(default_workspace_path())
+    default_exists = await asyncio.to_thread(Path(default_path).is_dir)
+    docker_configured, _providers = await asyncio.to_thread(_engine_gate_snapshot)
+    return RunnerWorkspaceCapabilityResponse(
+        local_runner_available=local_status.state == "available",
+        local_runner_state=local_status.state,
+        default_workspace_path=default_path,
+        default_workspace_exists=default_exists,
+        docker_engine_configured=docker_configured,
+    )
+
+
+@router.get("/workspaces")
+@handle_db_errors(_CODE_RUNNERS_WORKSPACES)
+async def list_runner_workspace_folders_route(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_READ_PERMISSION)],
+) -> RunnerWorkspaceFoldersResponse:
+    """List the organisation's allowlisted host workspace folders + capability."""
+    try:
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            folders = await list_runner_workspace_folders(session, principal.organisation_id)
+    except WorkspacePathValidationError as exc:
+        _log.exception(_CODE_RUNNERS_WORKSPACES)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Default workspace folder configuration is invalid: {exc}") from exc
+    except LookupError as exc:
+        _log.exception(_CODE_RUNNERS_WORKSPACES)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found.") from exc
+    capability = await _runner_workspace_capability()
+    return RunnerWorkspaceFoldersResponse(
+        folders=[_workspace_folder_response(folder) for folder in folders],
+        capability=capability,
+    )
+
+
+@router.get("/workspaces/capability")
+async def get_runner_workspace_capability(
+    _principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_READ_PERMISSION)],
+) -> RunnerWorkspaceCapabilityResponse:
+    """Runner readiness + default workspace path for onboarding/capability checks."""
+    return await _runner_workspace_capability()
+
+
+@router.post("/workspaces", status_code=status.HTTP_201_CREATED)
+@handle_db_errors(_CODE_RUNNERS_WORKSPACES)
+async def add_runner_workspace_folder_route(
+    req: WorkspaceFolderCreateRequest,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_MANAGE_PERMISSION)],
+) -> WorkspaceFolderResponse:
+    """Add one canonical host folder to the runner workspace allowlist (admin)."""
+    try:
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            folder = await add_runner_workspace_folder(
+                session,
+                principal.organisation_id,
+                path=req.path,
+                name=req.name,
+                read_only=req.read_only,
+            )
+    except WorkspacePathValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except WorkspaceFolderAlreadyAllowedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found.") from exc
+    await append_audit_event_isolated(
+        session,
+        principal,
+        resource_type="runner_workspace_folder",
+        resource_id=folder.id,
+        event_type="runner_workspace_folder_added",
+        payload={
+            "name": folder.name,
+            "path": folder.path,
+            "read_only": folder.read_only,
+            "is_default": folder.is_default,
+        },
+        log_key="runners.workspace_folder_added_audit_failed",
+    )
+    return _workspace_folder_response(folder)
+
+
+@router.delete("/workspaces/{folder_id}")
+@handle_db_errors(_CODE_RUNNERS_WORKSPACES)
+async def remove_runner_workspace_folder_route(
+    folder_id: uuid.UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_MANAGE_PERMISSION)],
+) -> WorkspaceFolderResponse:
+    """Remove one folder from the runner workspace allowlist (admin).
+
+    Only the allowlist entry is removed; the host folder and its contents are
+    never deleted.
+    """
+    try:
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            removed = await remove_runner_workspace_folder(session, principal.organisation_id, folder_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found.") from exc
+    if removed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace folder not found in the allowlist.")
+    await append_audit_event_isolated(
+        session,
+        principal,
+        resource_type="runner_workspace_folder",
+        resource_id=removed.id,
+        event_type="runner_workspace_folder_removed",
+        payload={
+            "name": removed.name,
+            "path": removed.path,
+            "read_only": removed.read_only,
+            "is_default": removed.is_default,
+        },
+        log_key="runners.workspace_folder_removed_audit_failed",
+    )
+    return _workspace_folder_response(removed)

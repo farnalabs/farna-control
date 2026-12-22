@@ -1,0 +1,97 @@
+"""Local runner selected-host-workspace safety tests (FAR-3546)."""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+
+import anyio
+import pytest
+
+from farna.core.runtime_provider import (
+    ExecResult,
+    ProviderCapabilityUnsupportedError,
+    RuntimeProviderError,
+    WorkspaceSpec,
+)
+from farna.core.runtime_provider.local import LocalRuntimeProvider, LocalWorkspaceProvisioningError
+from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
+
+
+@pytest.fixture
+def provider(tmp_path: Path) -> LocalRuntimeProvider:
+    return LocalRuntimeProvider(max_concurrency=2, sandbox=make_fake_sandbox(tmp_path))
+
+
+def _spec(**overrides: object) -> WorkspaceSpec:
+    fields: dict[str, object] = {
+        "environment_profile_id": uuid.uuid4(),
+        "organisation_id": uuid.uuid4(),
+        "timeout_seconds": 30,
+    }
+    fields.update(overrides)
+    return WorkspaceSpec(**fields)  # type: ignore[arg-type]
+
+
+async def test_host_folder_is_used_as_workspace_and_never_deleted(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    marker = folder / "keep.txt"
+    marker.write_text("host data", encoding="utf-8")
+
+    ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
+    assert provider._workspaces[ref] == str(folder.resolve())
+    assert ref in provider._host_workspaces
+
+    await provider.write_file(ref, "created-by-run.txt", b"live on host")
+    assert (folder / "created-by-run.txt").read_bytes() == b"live on host"
+
+    await provider.destroy_workspace(ref)
+    assert folder.is_dir()
+    assert marker.read_text(encoding="utf-8") == "host data"
+    assert (folder / "created-by-run.txt").read_bytes() == b"live on host"
+    assert ref not in provider._workspaces
+    assert ref not in provider._host_workspaces
+
+
+async def test_ephemeral_workspace_is_still_deleted(provider: LocalRuntimeProvider) -> None:
+    ref = await provider.create_workspace(_spec())
+    workspace_dir = Path(provider._workspaces[ref])
+    assert await anyio.Path(workspace_dir).is_dir()
+    await provider.destroy_workspace(ref)
+    assert not await anyio.Path(workspace_dir).exists()
+
+
+async def test_failed_clone_never_deletes_selected_host_folder(provider: LocalRuntimeProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    marker = folder / "keep.txt"
+    marker.write_text("host data", encoding="utf-8")
+
+    async def _failed_clone(*_args: object, **_kwargs: object) -> ExecResult:
+        return ExecResult(exit_code=1, stdout="", stderr="clone refused", duration_ms=1)
+
+    monkeypatch.setattr(provider, "_run_in_sandbox", _failed_clone)
+    with pytest.raises(LocalWorkspaceProvisioningError):
+        await provider.create_workspace(_spec(host_workspace_path=str(folder), repo_url="https://example.invalid/repo.git"))
+
+    assert folder.is_dir()
+    assert marker.read_text(encoding="utf-8") == "host data"
+    assert not provider._workspaces
+
+
+async def test_read_only_selection_is_refused_on_local_tier(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    folder = tmp_path / "host-workspace"
+    folder.mkdir()
+    with pytest.raises(ProviderCapabilityUnsupportedError, match="read-only"):
+        await provider.create_workspace(_spec(host_workspace_path=str(folder), host_workspace_read_only=True))
+
+
+async def test_filesystem_root_selection_is_refused(provider: LocalRuntimeProvider) -> None:
+    with pytest.raises(RuntimeProviderError, match="workspace_path_root_forbidden"):
+        await provider.create_workspace(_spec(host_workspace_path="/"))
+
+
+async def test_missing_host_folder_is_refused(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    with pytest.raises(RuntimeProviderError, match="workspace_path_not_found"):
+        await provider.create_workspace(_spec(host_workspace_path=str(tmp_path / "missing")))

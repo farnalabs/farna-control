@@ -80,6 +80,8 @@ DATA_DIR_ENV: Final = "FARNA_CONTROL_DATA_DIR"
 SUPERVISED_PARENT_ENV: Final = "FARNA_CONTROL_SUPERVISED_PARENT"
 #: Path of the legacy ``/usr/local/bin/modulo`` shim the installer renames aside.
 LEGACY_SHIM_PATH_ENV: Final = "FARNA_CONTROL_LEGACY_SHIM_PATH"
+#: Host directory the built-in local runner may use as a workspace.
+LOCAL_WORKSPACE_DIR_ENV: Final = "FARNA_CONTROL_LOCAL_WORKSPACE_DIR"
 
 
 def candidate_names(canonical: str) -> tuple[str, ...]:

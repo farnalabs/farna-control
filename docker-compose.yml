@@ -135,6 +135,8 @@ services:
       # Team licence: set BOTH in .env (empty means Community).
       FARNA_CONTROL_LICENSE_KEY: ${FARNA_CONTROL_LICENSE_KEY:-}
       FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
+      # FAR-3546: default host workspace folder mounted below.
+      FARNA_CONTROL_LOCAL_WORKSPACE_DIR: /var/lib/farna/workspace
       # The DB capacity monitor (FAR-1882) auto-detects capacity from the
       # Postgres data volume by default. Mount it read-only at
       # DB_CAPACITY_PATH (the default, stated here so mount and setting cannot
@@ -157,6 +159,11 @@ services:
       # in-process, so it costs nothing at boot. Removing it would serve an
       # empty manifest, which changes product behaviour.
       - ./frontend/src/manifest.yaml:/app/manifest.yaml
+      # FAR-3546: empty host workspace folder the built-in runner may use.
+      # Create it writable by the container user (uid 10001) before `up`, or
+      # run `mkdir -p workspace && chmod 0777 workspace` for a dev stack. See
+      # docs/operations/runner-workspace-allowlist.md.
+      - ./workspace:/var/lib/farna/workspace
       # Read-only: the monitor only statvfs()es it. If the container user
       # cannot traverse the mount the probe fails open (capacity "none", stop
       # inert) rather than erroring - set DB_CAPACITY_BYTES to override.
@@ -232,6 +239,8 @@ services:
       # Team licence: set BOTH in .env (empty means Community).
       FARNA_CONTROL_LICENSE_KEY: ${FARNA_CONTROL_LICENSE_KEY:-}
       FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
+      # FAR-3546: default host workspace folder mounted below.
+      FARNA_CONTROL_LOCAL_WORKSPACE_DIR: /var/lib/farna/workspace
       # DB capacity monitor (FAR-1882). This worker EXECUTES runs, and two
       # run-creation paths run inside that execution: agent-signal child runs
       # (executor._fire_agent_signals -> trigger_engine.agent_signal) and
@@ -243,6 +252,8 @@ services:
     volumes:
       # No `./backend/src` bind mount by default — see the backend service's
       # comment (FAR-2785). Add `-f docker-compose.dev.yml` for live editing.
+      # FAR-3546: empty host workspace folder the built-in runner may use.
+      - ./workspace:/var/lib/farna/workspace
       # Read-only: the monitor only statvfs()es it. If the container user
       # cannot traverse the mount the probe fails open (capacity "none", stop
       # inert) rather than erroring - set DB_CAPACITY_BYTES to override.
@@ -294,12 +305,15 @@ services:
       FARNA_CONTROL_LICENSE_PUBLIC_KEY: ${FARNA_CONTROL_LICENSE_PUBLIC_KEY:-}
       SAQ_AUTH_USERNAME: admin
       SAQ_AUTH_PASSWORD: farna
+      FARNA_CONTROL_LOCAL_WORKSPACE_DIR: /var/lib/farna/workspace
       DB_CAPACITY_PATH: /var/lib/farna/db-volume
     ports:
       - "127.0.0.1:8081:8081"
     volumes:
       # No `./backend/src` bind mount by default — see the backend service's
       # comment (FAR-2785). Add `-f docker-compose.dev.yml` for live editing.
+      # FAR-3546: empty host workspace folder the built-in runner may use.
+      - ./workspace:/var/lib/farna/workspace
       # Cron/polling triggers create their runs in THIS process
       # (cron_helpers.fire_cron_trigger / _run_poll_fire / _create_ongoing_runs
       # all call crud.run.create_run), which is where the 98% hard-stop is
