@@ -62,12 +62,14 @@ credential.
 - [x] A security-revoked run key — or a revoked owner state or grant state —
       denies a new broker token BEFORE any token is minted (fail closed), while
       a run-teardown-seal revocation still allows a recovered run to rotate;
-      every async dispatch seam gates minting on the run's live key state
-      <!-- behaviour: egress-broker-05 | tests: backend/tests/unit/core/test_egress_broker.py::test_assert_run_broker_token_mintable_denies_revoked_key_before_mint, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_key_cannot_mint_broker_token_and_historical_snapshot_is_unchanged, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_owner_state_and_grant_deny_broker_token_minting -->
+      every async dispatch seam gates minting on the run's live key state and
+      propagates the typed `egress.broker_token_denied` denial before any
+      script or LLM command runs
+      <!-- behaviour: egress-broker-05 | tests: backend/tests/unit/core/test_egress_broker.py::test_assert_run_broker_token_mintable_denies_revoked_key_before_mint, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_key_cannot_mint_broker_token_and_historical_snapshot_is_unchanged, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_owner_state_and_grant_deny_broker_token_minting, backend/tests/unit/pipeline_engine/test_sandbox_agent_script_mode.py::test_revoked_key_denies_broker_token_mint_before_sandbox_command, backend/tests/unit/pipeline_engine/test_sandbox_agent_script_mode.py::test_revoked_key_denies_broker_token_mint_before_llm_sandbox_command -->
 - [ ] Full model-egress mediation (all endpoints, endpoint profiles and general
       egress) — deferred to EGRESS-02 / EGRESS-03 / EGRESS-04.
       <!-- behaviour: egress-broker-04 | tests: -->
 
 ## QA History
 
-- 2026-12-22: Added the KEYS-04 key-state gate before broker token minting: every async dispatch seam validates the run's live key state (revoked key / revoked owner state / revoked grant state) and denies minting before any token is issued. Added unit and real-Postgres integration proofs (including the denied token-minting negative case and historical snapshot invariance).
+- 2026-12-22: Added the KEYS-04 key-state gate before broker token minting: every async dispatch seam validates the run's live key state (revoked key / revoked owner state / revoked grant state) and denies minting before any token is issued. The E2B dispatch seam propagates the typed `EgressTokenMintDeniedError` as `egress.broker_token_denied` before any script or LLM command runs (never a `ScriptFailedError` or retryable `sandbox.no_output_json`). Added unit and real-Postgres integration proofs (including the denied token-minting negative case and historical snapshot invariance).

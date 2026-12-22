@@ -394,6 +394,12 @@ async def test_persist_failure_never_blocks_the_raise():
 
     class _BoomSession(_RetentionSession):
         async def execute(self, stmt: object, params: dict | None = None) -> _RetentionResult:
+            statement = str(stmt)
+            # Let the KEYS-04 token-mint gate read the (empty) key state so the
+            # node reaches the retention write; this test injects the failure
+            # into the RETENTION path, not into the gate.
+            if "org_api_keys" in statement or "runs.account_id" in statement:
+                return await super().execute(stmt, params)
             raise RuntimeError("db down")
 
     def _boom_factory() -> _BoomSession:

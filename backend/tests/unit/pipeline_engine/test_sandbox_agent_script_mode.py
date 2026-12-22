@@ -1025,9 +1025,9 @@ async def test_llm_mode_injects_run_api_key():
 
 
 async def test_revoked_key_denies_broker_token_mint_before_sandbox_command():
-    """KEYS-04: the E2B dispatch seam refuses a new broker token when the run's
-    key state denies minting, and no agent command runs."""
-    from farna.core.egress_broker import EgressTokenMintDeniedError
+    """KEYS-04: the E2B script-mode dispatch seam propagates the typed mint
+    denial with its named code, and no agent command runs."""
+    from farna.core.egress_broker import ERROR_CODE_TOKEN_DENIED, EgressTokenMintDeniedError
 
     node_def = _script_node_def()
     fn = make_sandbox_agent_fn(node_def, session_factory=_run_api_key_session_factory())
@@ -1041,10 +1041,48 @@ async def test_revoked_key_denies_broker_token_mint_before_sandbox_command():
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.pipeline_engine.sandbox_agent.execution.assert_run_broker_token_mintable", new=_deny),
-        pytest.raises(ScriptFailedError),
+        pytest.raises(EgressTokenMintDeniedError) as exc_info,
     ):
         await fn(_run_state_with_run_id())
 
+    assert exc_info.value.error_code == ERROR_CODE_TOKEN_DENIED
+    assert exc_info.value.reason == "key_revoked"
+    assert calls
+    assert calls[0]["run_id"] == _RUN_ID
+    sandbox.commands.run.assert_not_called()
+
+
+async def test_revoked_key_denies_broker_token_mint_before_llm_sandbox_command():
+    """KEYS-04: the E2B LLM-mode dispatch seam propagates the typed mint denial
+    before any LLM command runs (never retryable ``sandbox.no_output_json``)."""
+    from farna.core.egress_broker import ERROR_CODE_TOKEN_DENIED, EgressTokenMintDeniedError
+
+    node_def: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "mode": "llm",
+        "agent_commands": ["opencode run --auto --format json < /home/user/prompt.md"],
+        "agent_prompt": "Do the thing",
+    }
+    fn = make_sandbox_agent_fn(node_def, session_factory=_run_api_key_session_factory())
+    sandbox = _script_sandbox_mock()
+    calls: list[dict[str, Any]] = []
+
+    async def _deny(**kwargs: Any) -> None:
+        calls.append(kwargs)
+        raise EgressTokenMintDeniedError("key_revoked")
+
+    with (
+        patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
+        patch("farna.core.pipeline_engine.sandbox_agent.execution.assert_run_broker_token_mintable", new=_deny),
+        pytest.raises(EgressTokenMintDeniedError) as exc_info,
+    ):
+        await fn(_run_state_with_run_id())
+
+    assert exc_info.value.error_code == ERROR_CODE_TOKEN_DENIED
+    assert exc_info.value.reason == "key_revoked"
     assert calls
     assert calls[0]["run_id"] == _RUN_ID
     sandbox.commands.run.assert_not_called()

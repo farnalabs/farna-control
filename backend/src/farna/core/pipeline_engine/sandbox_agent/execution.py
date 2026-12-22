@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 from farna.core.agent_event_evidence import _event_part
 from farna.core.check_engine import CheckEngine
 from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV, assert_run_broker_token_mintable
-from farna.core.egress_broker import assert_no_provider_credentials_in_container
+from farna.core.egress_broker import EgressTokenMintDeniedError, assert_no_provider_credentials_in_container
 from farna.core.guardrails.loop_intercept import LoopInterceptConfig
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.event_broker import RunEventBroker, get_registry
@@ -2539,6 +2539,15 @@ async def _sandbox_apply_policy_and_exec(
             # must propagate as a RETRYABLE SupersededNodeError — never be
             # swallowed into a post-claim script failure. Raising here lets
             # the outer handler re-raise it to the executor's retry path.
+            raise
+        except EgressTokenMintDeniedError:
+            # KEYS-04: a revoked run key (or revoked owner state / grant state)
+            # refuses a new broker token and run credential BEFORE any agent
+            # command runs. Propagate the typed fail-closed denial so the
+            # executor records its named ``egress.broker_token_denied`` code —
+            # never fold it into a generic command failure that would surface
+            # as a terminal ``script.failed`` or a retryable
+            # ``sandbox.no_output_json``.
             raise
         except Exception as _cee:
             _log.exception(
