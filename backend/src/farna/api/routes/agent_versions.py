@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission_any_credential
+from farna.api.pagination_params import invalid_cursor_http_exception
 from farna.api.routes._agent_api_errors import handle_agent_errors
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
@@ -44,6 +45,7 @@ router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
 _PERMISSION_LIST = "agent.list"
 _PERMISSION_UPDATE = "agent.update"
 _PERMISSION_PUBLISH = "agent.publish"
+_PERMISSION_EXPORT = "agent.export"
 
 
 class AgentVersionSnippetSpec(BaseModel):
@@ -55,19 +57,22 @@ class AgentVersionSnippetSpec(BaseModel):
 
 class AgentVersionFileSpec(BaseModel):
     path: str = Field(min_length=1)
-    content: str
+    mode: Literal["include", "override", "remove"] = "include"
+    content: str | None = None
     sha256: str | None = None
 
 
 class AgentVersionMcpServerSpec(BaseModel):
     mcp_server_id: uuid.UUID
+    mode: Literal["include", "override", "repin", "remove"] = "include"
     tools_hash: str | None = None
     allowed_tools: list[str] | None = None
 
 
 class AgentVersionSecretRefSpec(BaseModel):
     env_var: str = Field(min_length=1, max_length=255)
-    secret_key: str = Field(min_length=1)
+    mode: Literal["include", "override", "remove"] = "include"
+    secret_key: str | None = None
     purpose: str | None = Field(default=None, max_length=255)
 
 
@@ -94,7 +99,6 @@ class AgentVersionCreate(BaseModel):
     files: list[AgentVersionFileSpec] = Field(default_factory=list)
     mcp_servers: list[AgentVersionMcpServerSpec] = Field(default_factory=list)
     secret_refs: list[AgentVersionSecretRefSpec] = Field(default_factory=list)
-    source: str | None = None
 
 
 class AgentVersionUpdate(BaseModel):
@@ -130,19 +134,22 @@ class AgentVersionSnippetResponse(BaseModel):
 
 class AgentVersionFileResponse(BaseModel):
     path: str
-    content: str
-    sha256: str
+    mode: str = "include"
+    content: str | None = None
+    sha256: str | None = None
 
 
 class AgentVersionMcpServerResponse(BaseModel):
     mcp_server_id: uuid.UUID
+    mode: str = "include"
     tools_hash: str | None = None
     allowed_tools: list[str] | None = None
 
 
 class AgentVersionSecretRefResponse(BaseModel):
     env_var: str
-    secret_key: str
+    mode: str = "include"
+    secret_key: str | None = None
     purpose: str | None = None
 
 
@@ -170,7 +177,6 @@ class AgentVersionResponse(BaseModel):
     permissions_json: dict[str, Any] = Field(default_factory=dict)
     resolved_json: dict[str, Any] | None = None
     resolved_digest: str | None = None
-    bundle_text: str | None = None
     bundle_digest: str | None = None
     source: str = "authored"
     created_by: uuid.UUID | None = None
@@ -238,7 +244,6 @@ def _version_response(version: AgentVersion, children: AgentVersionChildren) -> 
         permissions_json=dict(version.permissions_json or {}),
         resolved_json=resolved,
         resolved_digest=version.resolved_digest,
-        bundle_text=version.bundle_text,
         bundle_digest=version.bundle_digest,
         source=version.source,
         created_by=version.created_by,
@@ -255,10 +260,11 @@ def _version_response(version: AgentVersion, children: AgentVersionChildren) -> 
             )
             for row in children.snippets
         ],
-        files=[AgentVersionFileResponse(path=row.path, content=row.content, sha256=row.sha256) for row in children.files],
+        files=[AgentVersionFileResponse(path=row.path, mode=row.mode or "include", content=row.content, sha256=row.sha256) for row in children.files],
         mcp_servers=[
             AgentVersionMcpServerResponse(
                 mcp_server_id=row.mcp_server_id,
+                mode=row.mode or "include",
                 tools_hash=row.tools_hash,
                 allowed_tools=list(row.allowed_tools_json) if row.allowed_tools_json is not None else None,
             )
@@ -292,14 +298,20 @@ async def list_agent_versions_endpoint(
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         await _require_agent(session, agent_id, org_id=principal.organisation_id)
-        page = await list_agent_versions(
-            session,
-            org_id=principal.organisation_id,
-            agent_id=agent_id,
-            status=status_filter,
-            cursor=cursor,
-            limit=limit,
-        )
+        try:
+            page = await list_agent_versions(
+                session,
+                org_id=principal.organisation_id,
+                agent_id=agent_id,
+                status=status_filter,
+                cursor=cursor,
+                limit=limit,
+            )
+        except ValueError as exc:
+            mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=cursor is not None)
+            if mapped_cursor_error is None:
+                raise
+            raise mapped_cursor_error from None
         children = await children_for_versions(
             session,
             org_id=principal.organisation_id,
@@ -479,7 +491,7 @@ async def export_agent_version_endpoint(
     version: str | None = Query(default=None),
     export_format: str = Query(default="farna", alias="format"),
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_EXPORT),
 ) -> AgentExportResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)

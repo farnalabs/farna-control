@@ -496,6 +496,15 @@ async def list_agents_endpoint(
     )
 
 
+def _is_duplicate_agent_slug_error(exc: IntegrityError) -> bool:
+    orig = exc.orig
+    constraint = getattr(orig, "constraint_name", None) or ""
+    detail = f"{exc} {constraint} {orig}".lower()
+    if "uq_agents_org_slug_live" in detail:
+        return True
+    return "unique" in detail and "agents" in detail and "slug" in detail
+
+
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
@@ -561,8 +570,13 @@ async def create_agent_endpoint(
             agent.slug = req.slug
             await session.flush()
             await session.refresh(agent)
-    except IntegrityError:
+    except IntegrityError as exc:
         _log.exception(_CODE_AGENTS_CREATE_AGENT_ENDPOINT)
+        if _is_duplicate_agent_slug_error(exc):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"An agent with slug '{req.slug}' already exists in this organisation",
+            ) from None
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Referenced schema version or model backend not found. Verify the IDs are correct.",

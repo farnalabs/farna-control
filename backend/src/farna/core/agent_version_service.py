@@ -57,6 +57,9 @@ from farna.db.crud.parameter_schema import get_owned_schema
 from farna.db.crud.snippet import get_snippet, get_snippet_version_by_id
 from farna.db.models.agent import AGENT_KINDS, Agent
 from farna.db.models.agent_version import (
+    AGENT_VERSION_FILE_MODES,
+    AGENT_VERSION_MCP_MODES,
+    AGENT_VERSION_SECRET_REF_MODES,
     AGENT_VERSION_SNIPPET_MODES,
     AGENT_VERSION_SOURCES,
     AgentVersion,
@@ -283,12 +286,7 @@ async def _clean_scalar_payload(
         cleaned["required_environment_capabilities"] = _validate_capabilities(payload["required_environment_capabilities"])
     if "permissions_json" in payload:
         cleaned["permissions_json"] = _validate_permissions(payload["permissions_json"])
-    if "source" in payload:
-        source = payload["source"]
-        if source not in AGENT_VERSION_SOURCES:
-            raise _validation("source is invalid")
-        cleaned["source"] = source
-    unknown = set(payload) - set(_SCALAR_FIELDS) - {"source", "snippets", "files", "mcp_servers", "secret_refs"}
+    unknown = set(payload) - set(_SCALAR_FIELDS) - {"snippets", "files", "mcp_servers", "secret_refs"}
     if unknown:
         raise _validation(f"Unsupported agent version fields: {sorted(unknown)}")
     return cleaned
@@ -439,7 +437,9 @@ def _validate_file_rows(rows: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
     seen: set[str] = set()
     for raw in rows:
         path = raw.get("path")
-        content = raw.get("content")
+        mode = raw.get("mode") or "include"
+        if mode not in AGENT_VERSION_FILE_MODES:
+            raise _validation("file mode is invalid")
         try:
             validated_path = validate_agent_file_path(path)
         except AgentCompositionError as exc:
@@ -448,12 +448,15 @@ def _validate_file_rows(rows: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
         if key in seen:
             raise _validation(f"file path {validated_path} is declared more than once")
         seen.add(key)
-        normalised = _normalise_file_text(content, validated_path)
+        if mode == "remove":
+            cleaned.append({"path": validated_path, "mode": "remove", "content": None, "sha256": None})
+            continue
+        normalised = _normalise_file_text(raw.get("content"), validated_path)
         digest = hashlib.sha256(normalised.encode("utf-8")).hexdigest()
         declared = raw.get("sha256")
         if declared is not None and declared != digest:
             raise _validation(f"file {validated_path} content does not match its declared sha256")
-        cleaned.append({"path": validated_path, "content": normalised, "sha256": digest})
+        cleaned.append({"path": validated_path, "mode": mode, "content": normalised, "sha256": digest})
     return cleaned
 
 
@@ -466,6 +469,9 @@ async def _validate_mcp_rows(
     cleaned: list[dict[str, Any]] = []
     seen: set[uuid.UUID] = set()
     for raw in rows:
+        mode = raw.get("mode") or "include"
+        if mode not in AGENT_VERSION_MCP_MODES:
+            raise _validation("MCP server mode is invalid")
         try:
             server_id = uuid.UUID(str(raw.get("mcp_server_id")))
         except (TypeError, ValueError):
@@ -473,6 +479,16 @@ async def _validate_mcp_rows(
         if server_id in seen:
             raise _validation(f"MCP server {server_id} is referenced more than once")
         seen.add(server_id)
+        if mode == "remove":
+            cleaned.append(
+                {
+                    "mcp_server_id": server_id,
+                    "mode": "remove",
+                    "tools_hash": None,
+                    "allowed_tools_json": None,
+                }
+            )
+            continue
         server = (await session.execute(select(McpServer).where(McpServer.id == server_id, McpServer.organisation_id == org_id))).scalar_one_or_none()
         if server is None:
             raise _validation("mcp_server_id references an MCP server that does not exist in this organisation")
@@ -490,6 +506,7 @@ async def _validate_mcp_rows(
         cleaned.append(
             {
                 "mcp_server_id": server_id,
+                "mode": mode,
                 "tools_hash": tools_hash,
                 "allowed_tools_json": allowed_tools,
             }
@@ -506,6 +523,9 @@ def _validate_secret_ref_rows(
     seen: set[str] = set()
     existing = existing_by_env or {}
     for raw in rows:
+        mode = raw.get("mode") or "include"
+        if mode not in AGENT_VERSION_SECRET_REF_MODES:
+            raise _validation("secret reference mode is invalid")
         raw_env_var = raw.get("env_var")
         if not isinstance(raw_env_var, str):
             raise _validation("secret reference env_var must be a string")
@@ -516,6 +536,9 @@ def _validate_secret_ref_rows(
         if env_var in seen:
             raise _validation(f"secret reference env_var {env_var} is declared more than once")
         seen.add(env_var)
+        if mode == "remove":
+            cleaned.append({"env_var": env_var, "mode": "remove", "secret_key": None, "purpose": None})
+            continue
         raw_secret_key = raw.get("secret_key")
         if raw_secret_key == _MASK:
             stored = existing.get(env_var)
@@ -532,7 +555,7 @@ def _validate_secret_ref_rows(
         purpose = raw.get("purpose")
         if purpose is not None and (not isinstance(purpose, str) or len(purpose) > 255):
             raise _validation("secret reference purpose must be at most 255 characters")
-        cleaned.append({"env_var": env_var, "secret_key": secret_key, "purpose": purpose})
+        cleaned.append({"env_var": env_var, "mode": mode, "secret_key": secret_key, "purpose": purpose})
     return cleaned
 
 
@@ -559,7 +582,7 @@ async def _prepare_children(
     if "secret_refs" in payload:
         existing_map = {}
         if existing_children is not None:
-            existing_map = {row.env_var: row.secret_key for row in existing_children.secret_refs}
+            existing_map = {row.env_var: row.secret_key for row in existing_children.secret_refs if row.secret_key is not None}
         prepared["secret_refs"] = _validate_secret_ref_rows(
             list(payload["secret_refs"] or []),
             existing_by_env=existing_map,
@@ -630,26 +653,6 @@ async def _emit_version_events(
                 "parent_version_id": str(version.parent_version_id),
             },
         )
-    if "mcp_servers" in cleaned:
-        await _audit(
-            session,
-            org_id=org_id,
-            actor_user_id=actor_user_id,
-            event_type="agent_mcp_bound",
-            resource_type="agent_version",
-            resource_id=version.id,
-            payload={"agent_version_id": str(version.id), "mcp_server_ids": payload["mcp_server_ids"]},
-        )
-    if "secret_refs" in cleaned:
-        await _audit(
-            session,
-            org_id=org_id,
-            actor_user_id=actor_user_id,
-            event_type="agent_secret_ref_bound",
-            resource_type="agent_version",
-            resource_id=version.id,
-            payload={"agent_version_id": str(version.id), "env_vars": payload["secret_ref_env_vars"]},
-        )
     if "permissions_json" in cleaned:
         permissions = cleaned["permissions_json"]
         await _audit(
@@ -666,12 +669,67 @@ async def _emit_version_events(
         )
 
 
-def _mark_child_presence(cleaned: dict[str, Any], prepared: Mapping[str, list[dict[str, Any]]]) -> dict[str, Any]:
-    marker = dict(cleaned)
-    for key in ("mcp_servers", "secret_refs"):
-        if key in prepared:
-            marker[key] = []
-    return marker
+async def _emit_child_binding_events(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_user_id: uuid.UUID | None,
+    version: AgentVersion,
+    existing_children: AgentVersionChildren | None,
+    prepared: Mapping[str, list[dict[str, Any]]],
+) -> None:
+    if "mcp_servers" in prepared:
+        old_ids = {str(row.mcp_server_id) for row in existing_children.mcp_servers if row.mode != "remove"} if existing_children is not None else set()
+        new_bound = {str(row["mcp_server_id"]) for row in prepared["mcp_servers"] if row.get("mode") != "remove"}
+        explicit_removed = {str(row["mcp_server_id"]) for row in prepared["mcp_servers"] if row.get("mode") == "remove"}
+        added = sorted(new_bound - old_ids)
+        removed = sorted((old_ids - new_bound) | explicit_removed)
+        if added:
+            await _audit(
+                session,
+                org_id=org_id,
+                actor_user_id=actor_user_id,
+                event_type="agent_mcp_bound",
+                resource_type="agent_version",
+                resource_id=version.id,
+                payload={"agent_version_id": str(version.id), "mcp_server_ids": added},
+            )
+        if removed:
+            await _audit(
+                session,
+                org_id=org_id,
+                actor_user_id=actor_user_id,
+                event_type="agent_mcp_unbound",
+                resource_type="agent_version",
+                resource_id=version.id,
+                payload={"agent_version_id": str(version.id), "mcp_server_ids": removed},
+            )
+    if "secret_refs" in prepared:
+        old_envs = {row.env_var for row in existing_children.secret_refs if row.mode != "remove"} if existing_children is not None else set()
+        new_bound_envs = {row["env_var"] for row in prepared["secret_refs"] if row.get("mode") != "remove"}
+        explicit_removed_envs = {row["env_var"] for row in prepared["secret_refs"] if row.get("mode") == "remove"}
+        added_envs = sorted(new_bound_envs - old_envs)
+        removed_envs = sorted((old_envs - new_bound_envs) | explicit_removed_envs)
+        if added_envs:
+            await _audit(
+                session,
+                org_id=org_id,
+                actor_user_id=actor_user_id,
+                event_type="agent_secret_ref_bound",
+                resource_type="agent_version",
+                resource_id=version.id,
+                payload={"agent_version_id": str(version.id), "env_vars": added_envs},
+            )
+        if removed_envs:
+            await _audit(
+                session,
+                org_id=org_id,
+                actor_user_id=actor_user_id,
+                event_type="agent_secret_ref_unbound",
+                resource_type="agent_version",
+                resource_id=version.id,
+                payload={"agent_version_id": str(version.id), "env_vars": removed_envs},
+            )
 
 
 async def create_draft_version_service(
@@ -681,6 +739,7 @@ async def create_draft_version_service(
     account_id: uuid.UUID | None,
     agent_id: uuid.UUID,
     payload: Mapping[str, Any],
+    source: str = "authored",
 ) -> tuple[AgentVersion, AgentVersionChildren]:
     """Create a new draft agent version with validated composition children."""
     agent = await lock_agent(session, agent_id, org_id=org_id)
@@ -703,7 +762,9 @@ async def create_draft_version_service(
     cleaned.setdefault("schema_profile", None)
     cleaned.setdefault("required_environment_capabilities", [])
     cleaned.setdefault("permissions_json", {})
-    cleaned.setdefault("source", "authored")
+    if source not in AGENT_VERSION_SOURCES:
+        raise _validation("source is invalid")
+    cleaned["source"] = source
     parent_id = cleaned.get("parent_version_id")
     prepared = await _prepare_children(session, org_id=org_id, parent_version_id=parent_id, payload=payload)
     version_no = await next_version_no(session, org_id=org_id, agent_id=agent_id)
@@ -728,7 +789,15 @@ async def create_draft_version_service(
         org_id=org_id,
         actor_user_id=account_id,
         version=created,
-        cleaned={**_mark_child_presence(cleaned, prepared), "_created": True},
+        cleaned={**cleaned, "_created": True},
+        prepared=prepared,
+    )
+    await _emit_child_binding_events(
+        session,
+        org_id=org_id,
+        actor_user_id=account_id,
+        version=created,
+        existing_children=None,
         prepared=prepared,
     )
     children = await children_for_version(session, org_id=org_id, version_id=created.id)
@@ -781,7 +850,15 @@ async def update_draft_version_service(
         org_id=org_id,
         actor_user_id=account_id,
         version=version,
-        cleaned=_mark_child_presence(cleaned, prepared),
+        cleaned=cleaned,
+        prepared=prepared,
+    )
+    await _emit_child_binding_events(
+        session,
+        org_id=org_id,
+        actor_user_id=account_id,
+        version=version,
+        existing_children=existing_children,
         prepared=prepared,
     )
     children = await children_for_version(session, org_id=org_id, version_id=version.id)
@@ -869,7 +946,8 @@ async def _mcp_inputs_from_rows(
     ids: set[uuid.UUID] = set()
     for children in chain_children.values():
         for row in children.mcp_servers:
-            ids.add(row.mcp_server_id)
+            if row.mode != "remove":
+                ids.add(row.mcp_server_id)
     if not ids:
         return {}
     servers = (await session.execute(select(McpServer).where(McpServer.id.in_(ids), McpServer.organisation_id == org_id))).scalars().all()
@@ -913,9 +991,12 @@ def _snippet_operations(rows: list[AgentVersionSnippet]) -> tuple[SnippetOperati
 def _file_operations(children: AgentVersionChildren, inherited_paths: set[str]) -> tuple[FileOperation, ...]:
     operations: list[FileOperation] = []
     for row in children.files:
+        if row.mode == "remove":
+            operations.append(FileOperation(path=row.path, mode="remove"))
+            continue
         key = row.path.lower()
-        mode = "override" if key in inherited_paths else "include"
-        operations.append(FileOperation(path=row.path, mode=mode, content=row.content, sha256=row.sha256))
+        mode = "override" if key in inherited_paths or row.mode == "override" else "include"
+        operations.append(FileOperation(path=row.path, mode=mode, content=row.content or "", sha256=row.sha256))
     return tuple(operations)
 
 
@@ -926,8 +1007,11 @@ def _mcp_operations(
 ) -> tuple[McpOperation, ...]:
     operations: list[McpOperation] = []
     for row in children.mcp_servers:
+        if row.mode == "remove":
+            operations.append(McpOperation(mode="remove", mcp_server_id=str(row.mcp_server_id), server=None))
+            continue
         server = servers[row.mcp_server_id]
-        mode = "repin" if row.mcp_server_id in inherited_ids else "include"
+        mode = "repin" if row.mcp_server_id in inherited_ids or row.mode in ("override", "repin") else "include"
         operations.append(
             McpOperation(
                 mode=mode,
@@ -946,12 +1030,15 @@ def _secret_ref_operations(
 ) -> tuple[SecretRefOperation, ...]:
     operations: list[SecretRefOperation] = []
     for row in children.secret_refs:
-        mode = "override" if row.env_var in inherited_envs else "include"
+        if row.mode == "remove":
+            operations.append(SecretRefOperation(mode="remove", env_var=row.env_var))
+            continue
+        mode = "override" if row.env_var in inherited_envs or row.mode == "override" else "include"
         operations.append(
             SecretRefOperation(
                 mode=mode,
                 env_var=row.env_var,
-                secret_key=row.secret_key,
+                secret_key=row.secret_key or "",
                 purpose=row.purpose,
             )
         )
@@ -997,9 +1084,22 @@ async def _build_resolver_inputs(
             permissions=dict(row.permissions_json) if row.permissions_json else None,
             required_environment_capabilities=tuple(row.required_environment_capabilities or []),
         )
-        inherited_paths.update(item.path.lower() for item in children.files)
-        inherited_mcp.update(item.mcp_server_id for item in children.mcp_servers)
-        inherited_envs.update(item.env_var for item in children.secret_refs)
+        for file_item in children.files:
+            key = file_item.path.lower()
+            if file_item.mode == "remove":
+                inherited_paths.discard(key)
+            else:
+                inherited_paths.add(key)
+        for mcp_item in children.mcp_servers:
+            if mcp_item.mode == "remove":
+                inherited_mcp.discard(mcp_item.mcp_server_id)
+            else:
+                inherited_mcp.add(mcp_item.mcp_server_id)
+        for ref_item in children.secret_refs:
+            if ref_item.mode == "remove":
+                inherited_envs.discard(ref_item.env_var)
+            else:
+                inherited_envs.add(ref_item.env_var)
     current = inputs[str(version.id)]
     ancestors = {key: value for key, value in inputs.items() if key != str(version.id)}
     return current, ancestors, snippets, servers
@@ -1014,6 +1114,8 @@ async def _validate_secret_vault_refs(
     keys: set[str] = set()
     for children in chain_children.values():
         for row in children.secret_refs:
+            if row.mode == "remove" or row.secret_key is None:
+                continue
             keys.add(row.secret_key.removeprefix("secretref://"))
     if not keys:
         return
@@ -1030,6 +1132,8 @@ async def _pin_mcp_hashes(
     servers: Mapping[uuid.UUID, McpServer],
 ) -> None:
     for row in children.mcp_servers:
+        if row.mode == "remove":
+            continue
         if row.tools_hash is None:
             row.tools_hash = servers[row.mcp_server_id].tools_hash
     await session.flush()
@@ -1168,6 +1272,16 @@ async def publish_agent_version_service(
         preview=False,
     )
     await _pin_mcp_hashes(session, children=children, servers=servers)
+    if version.kind == "harness":
+        resolved_harness = resolution.resolved_json.get("harness")
+        if not isinstance(resolved_harness, str) or not resolved_harness:
+            raise _validation("agent_harness_missing: resolved harness agent version has no harness target")
+        version.harness = resolved_harness
+    resolved_model = resolution.resolved_json.get("model")
+    if version.model_class is None and isinstance(resolved_model, Mapping):
+        resolved_model_class = resolved_model.get("modelClass")
+        if isinstance(resolved_model_class, str) and resolved_model_class:
+            version.model_class = resolved_model_class
     version.resolved_json = resolution.resolved_json
     version.resolved_digest = resolution.resolved_digest
     version.bundle_text = resolution.bundle_text
@@ -1341,8 +1455,8 @@ async def export_agent_version_service(
     }
 
 
-def _mask_secret_reference(value: str) -> str:
-    return _MASK
+def _mask_secret_reference(value: str | None) -> str | None:
+    return _MASK if value is not None else None
 
 
 def _mask_resolved_json_dict(resolved: dict[str, Any]) -> dict[str, Any]:
@@ -1350,9 +1464,9 @@ def _mask_resolved_json_dict(resolved: dict[str, Any]) -> dict[str, Any]:
     if isinstance(refs, list):
         for entry in refs:
             if isinstance(entry, dict):
-                if "vaultKey" in entry:
+                if "vaultKey" in entry and entry["vaultKey"] is not None:
                     entry["vaultKey"] = _mask_secret_reference(str(entry["vaultKey"]))
-                if "reference" in entry:
+                if "reference" in entry and entry["reference"] is not None:
                     entry["reference"] = _mask_secret_reference(str(entry["reference"]))
     return resolved
 
@@ -1368,6 +1482,7 @@ def mask_version_artifacts(
     secret_rows = [
         {
             "env_var": row.env_var,
+            "mode": row.mode or "include",
             "secret_key": _mask_secret_reference(row.secret_key),
             "purpose": row.purpose,
         }

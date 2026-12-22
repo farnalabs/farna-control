@@ -244,7 +244,7 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     "list_agent_versions": ToolRequirement("agent.list"),
     "get_agent_version": ToolRequirement("agent.list"),
     "preview_agent_version": ToolRequirement("agent.list"),
-    "export_agent_version": ToolRequirement("agent.list"),
+    "export_agent_version": ToolRequirement("agent.export"),
     "create_agent_version": ToolRequirement("agent.update"),
     "update_agent_version": ToolRequirement("agent.update"),
     "publish_agent_version": ToolRequirement("agent.publish"),

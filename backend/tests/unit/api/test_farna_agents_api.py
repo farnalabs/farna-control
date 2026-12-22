@@ -274,7 +274,7 @@ def test_agent_versions_publish_preview_export_api(api: tuple[TestClient, AsyncE
     assert create_resp.status_code == 201, create_resp.text
     version = create_resp.json()
     assert version["status"] == "draft"
-    assert version["secret_refs"] == [{"env_var": "SERVICE_KEY", "secret_key": "\u2022" * 6, "purpose": "model"}]
+    assert version["secret_refs"] == [{"env_var": "SERVICE_KEY", "mode": "include", "secret_key": "\u2022" * 6, "purpose": "model"}]
     assert version["secret_refs"][0]["env_var"] == "SERVICE_KEY"
     versions = client.get(f"/api/v1/agents/{agent_id}/versions", params={"status": "draft"}).json()
     assert versions["total"] == 1
@@ -315,8 +315,10 @@ def test_agent_versions_publish_preview_export_api(api: tuple[TestClient, AsyncE
     assert published["status"] == "published"
     assert published["resolved_digest"] == preview["resolved_digest"]
     assert published["bundle_digest"] == preview["bundle_digest"]
-    assert published["bundle_text"] is not None
-    assert "SERVICE_KEY" not in published["bundle_text"]
+    assert "bundle_text" not in published
+    assert "bundle_text" not in client.get(f"/api/v1/agents/{agent_id}/versions/{version['id']}").json()
+    assert "bundle_text" not in client.get(f"/api/v1/agents/{agent_id}/versions").json()["items"][0]
+    assert "bundle_text" not in preview
     agent_after = client.get(f"/api/v1/agents/{agent_id}").json()
     assert agent_after["current_version_id"] == version["id"]
     assert client.post(f"/api/v1/agents/{agent_id}/versions/{version['id']}/publish").status_code == 409
@@ -404,3 +406,153 @@ def test_agent_api_error_helper_fallback() -> None:
     mapped = domain_error_to_http(ValueError("unexpected"))
     assert isinstance(mapped, HTTPException)
     assert mapped.status_code == 500
+
+
+def test_duplicate_agent_slug_returns_clear_409(api: tuple[TestClient, AsyncEngine, Any]) -> None:
+    client, engine, _factory = api
+    schema_id, backend_id = _seed_schema_and_backend(engine)
+    body = {
+        "name": "Duplicate Slug Agent",
+        "description": "First",
+        "kind": "harness",
+        "slug": "dupe-slug",
+        "input_schema_id": str(schema_id),
+        "output_schema_id": str(schema_id),
+        "prompt_template": "Prompt",
+        "model_backend_id": str(backend_id),
+        "required_environment_capabilities": [],
+        "template_id": None,
+    }
+    first = client.post("/api/v1/agents", json=body)
+    assert first.status_code == 201, first.text
+    second = client.post("/api/v1/agents", json=body)
+    assert second.status_code == 409, second.text
+    detail = second.json().get("detail")
+    assert isinstance(detail, str)
+    assert "slug" in detail
+    assert "dupe-slug" in detail
+
+
+def test_agent_version_source_and_cursor_contract(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    client, engine, _factory = api
+    agent = _create_harness_agent(client, engine)
+    agent_id = agent["id"]
+    for source in ("migration", "library", "import", "authored"):
+        rejected = client.post(
+            f"/api/v1/agents/{agent_id}/versions",
+            json=_version_payload(source=source),
+        )
+        assert rejected.status_code == 422, rejected.text
+    draft = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload()).json()
+    cursor_agent = client.get(f"/api/v1/agents/{agent_id}/versions", params={"cursor": "notacursor"})
+    assert cursor_agent.status_code == 422, cursor_agent.text
+    assert cursor_agent.json()["code"] == "invalid_cursor"
+    snippet = client.post(
+        "/api/v1/snippets",
+        json={"name": "Cursor Snippet", "slug": "cursor-snippet", "kind": "role", "body": "Body."},
+    ).json()
+    cursor_snippets = client.get("/api/v1/snippets", params={"cursor": "notacursor"})
+    assert cursor_snippets.status_code == 422, cursor_snippets.text
+    assert cursor_snippets.json()["code"] == "invalid_cursor"
+    cursor_versions = client.get(f"/api/v1/snippets/{snippet['id']}/versions", params={"cursor": "notacursor"})
+    assert cursor_versions.status_code == 422, cursor_versions.text
+    assert cursor_versions.json()["code"] == "invalid_cursor"
+    assert draft["status"] == "draft"
+
+
+def test_rest_permission_denials_audited_and_export_runner_refused(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    import asyncio
+
+    client, engine, factory = api
+
+    async def _events() -> list[AuditEvent]:
+        async with factory() as session, session.begin():
+            result = await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == ORG_ID, AuditEvent.event_type == "permission_denied"))
+            return list(result.scalars().all())
+
+    agent = _create_harness_agent(client, engine)
+    agent_id = agent["id"]
+    snippet = client.post(
+        "/api/v1/snippets",
+        json={"name": "Denied Snippet", "slug": "denied-snippet", "kind": "role", "body": "Body."},
+    ).json()
+    draft = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload()).json()
+    published = client.post(f"/api/v1/agents/{agent_id}/versions/{draft['id']}/publish")
+    assert published.status_code == 200, published.text
+
+    grant_denied = TenantPrincipal(
+        username="grantless",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="viewer",
+        key_grants=frozenset(),
+    )
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: grant_denied
+    denied_snippet = client.get(f"/api/v1/snippets/{snippet['id']}")
+    assert denied_snippet.status_code == 403, denied_snippet.text
+    denied_versions = client.get(f"/api/v1/agents/{agent_id}/versions")
+    assert denied_versions.status_code == 403, denied_versions.text
+
+    runner = TenantPrincipal(
+        username="runner",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="runner",
+    )
+    app.dependency_overrides[get_current_tenant_user] = lambda: runner
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: runner
+    denied_export = client.get(f"/api/v1/agents/{agent_id}/export")
+    assert denied_export.status_code == 403, denied_export.text
+
+    viewer = TenantPrincipal(
+        username="viewer",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="viewer",
+    )
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: viewer
+    readable = client.get(f"/api/v1/agents/{agent_id}/versions/{draft['id']}")
+    assert readable.status_code == 200, readable.text
+    assert "bundle_text" not in readable.json()
+    listed = client.get(f"/api/v1/agents/{agent_id}/versions")
+    assert listed.status_code == 200, listed.text
+    assert "bundle_text" not in listed.json()["items"][0]
+
+    events = asyncio.run(_events())
+    assert len(events) >= 3
+    permissions = {event.payload_json.get("permission") for event in events}
+    assert {"snippet.list", "agent.list", "agent.export"} <= permissions
+    snippet_denial = next(event for event in events if event.payload_json.get("permission") == "snippet.list")
+    assert snippet_denial.account_id == ACCOUNT_ID
+    assert snippet_denial.payload_json["surface"] == "rest"
+    assert snippet_denial.payload_json["resource_id"] == snippet["id"]
+    assert snippet_denial.resource_id == uuid.UUID(snippet["id"])
+    export_denial = next(event for event in events if event.payload_json.get("permission") == "agent.export")
+    assert export_denial.payload_json["resource_id"] == agent_id
+
+
+def test_non_cursor_value_errors_still_map_to_500(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    client, engine, _factory = api
+    agent = _create_harness_agent(client, engine)
+    with patch("farna.api.routes.snippets.list_snippets", new=AsyncMock(side_effect=ValueError("boom"))):
+        assert client.get("/api/v1/snippets", params={"cursor": "x"}).status_code == 500
+    with patch("farna.api.routes.agent_versions.list_agent_versions", new=AsyncMock(side_effect=ValueError("boom"))):
+        assert client.get(f"/api/v1/agents/{agent['id']}/versions", params={"cursor": "x"}).status_code == 500
+    with patch("farna.api.routes.snippets.list_snippet_versions", new=AsyncMock(side_effect=ValueError("boom"))):
+        snippet = client.post(
+            "/api/v1/snippets",
+            json={"name": "Boom", "slug": "boom-snippet", "kind": "role", "body": "Body."},
+        ).json()
+        assert client.get(f"/api/v1/snippets/{snippet['id']}/versions", params={"cursor": "x"}).status_code == 500
+
+
+def test_duplicate_slug_helper_recognises_named_constraint() -> None:
+    from farna.api.routes.agents import _is_duplicate_agent_slug_error
+
+    class _Orig:
+        constraint_name = "uq_agents_org_slug_live"
+
+    exc = type("_Integrity", (), {"orig": _Orig(), "__str__": lambda self: "duplicate key"})()
+    assert _is_duplicate_agent_slug_error(exc) is True
+    generic = type("_Integrity", (), {"orig": None, "__str__": lambda self: "foreign key violation"})()
+    assert _is_duplicate_agent_slug_error(generic) is False

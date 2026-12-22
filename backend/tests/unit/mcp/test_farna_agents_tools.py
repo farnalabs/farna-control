@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -17,11 +18,14 @@ from farna.api.mcp_tools import farna_agent_versions, farna_snippets
 from farna.api.mcp_tools.agents import create_agent, list_agents
 from farna.core import agent_version_service
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.db.models.audit_event import AuditEvent
 from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
     ORG_ID,
     create_test_engine,
     seed_agent,
+    seed_mcp_server,
+    seed_secret,
     session_factory,
 )
 
@@ -213,6 +217,7 @@ async def test_agent_version_tools_end_to_end(engine: AsyncEngine, mcp_env: Any,
     assert (await farna_agent_versions.list_agent_versions(str(uuid.uuid4())))["error"] == "not_found"
     fetched = await farna_agent_versions.get_agent_version(harness_agent["id"], version["id"])
     assert fetched["id"] == version["id"]
+    assert "bundle_text" not in fetched
     assert (await farna_agent_versions.get_agent_version("bad", version["id"]))["error"] == "invalid_id"
     assert (await farna_agent_versions.get_agent_version(harness_agent["id"], "bad"))["error"] == "invalid_id"
     assert (await farna_agent_versions.get_agent_version(harness_agent["id"], str(uuid.uuid4())))["error"] == "not_found"
@@ -230,6 +235,7 @@ async def test_agent_version_tools_end_to_end(engine: AsyncEngine, mcp_env: Any,
     assert (await farna_agent_versions.preview_agent_version(harness_agent["id"], str(uuid.uuid4())))["error"] == "not_found"
     published = await farna_agent_versions.publish_agent_version(harness_agent["id"], version["id"])
     assert published["status"] == "published"
+    assert "bundle_text" not in published
     assert published["resolved_digest"] == preview["resolved_digest"]
     assert (await farna_agent_versions.publish_agent_version("bad", version["id"]))["error"] == "invalid_id"
     assert (await farna_agent_versions.publish_agent_version(harness_agent["id"], "bad"))["error"] == "invalid_id"
@@ -262,3 +268,111 @@ async def test_agent_version_tools_errors_and_auth_branches(mcp_env: Any) -> Non
             assert (await farna_agent_versions.list_agent_versions("00000000-0000-0000-0000-000000000001"))["error"] == "server_error"
     with patch.object(farna_agent_versions, "db_get_agent_version", side_effect=RuntimeError("boom")):
         assert (await farna_agent_versions.get_agent_version("00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"))["error"] == "server_error"
+
+
+async def test_mcp_source_rejection_cursor_errors_and_kind_pagination(mcp_env: Any, registry: None) -> None:
+    factory = mcp_env
+    async with factory() as session, session.begin():
+        await seed_agent(session, name="Filter One", slug="filter-one")
+        await seed_agent(session, name="Filter Two", slug="filter-two")
+    first_page = await list_agents(kind="harness", limit=1)
+    assert len(first_page["data"]) == 1
+    assert first_page["has_more"] is True
+    assert first_page["next_cursor"]
+    second_page = await list_agents(kind="harness", cursor=first_page["next_cursor"], limit=1)
+    assert len(second_page["data"]) == 1
+    assert second_page["data"][0]["id"] != first_page["data"][0]["id"]
+    assert (await list_agents(kind="harness", cursor="notacursor"))["error"] == "validation_failed"
+
+    all_snippets = await farna_snippets.create_snippet(name="Cursor", slug="cursor-tool", kind="role", snippet_body="Body.")
+    assert (await farna_snippets.list_snippets(cursor="notacursor"))["error"] == "validation_failed"
+    assert (await farna_snippets.list_snippet_versions(all_snippets["id"], cursor="notacursor"))["error"] == "validation_failed"
+
+    listed = await list_agents(kind="harness", limit=1)
+    agent_id = listed["data"][0]["id"]
+    assert (await farna_agent_versions.list_agent_versions(agent_id, cursor="notacursor"))["error"] == "validation_failed"
+    for source in ("migration", "library", "import", "authored"):
+        rejected = await farna_agent_versions.create_agent_version(
+            agent_id,
+            {
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "permissions_json": {"read": "allow"},
+                "required_environment_capabilities": ["harness:opencodev1"],
+                "source": source,
+            },
+        )
+        assert rejected["error"] == "validation_failed"
+    draft = await farna_agent_versions.create_agent_version(
+        agent_id,
+        {
+            "harness": "opencodev1",
+            "model_class": "builder",
+            "permissions_json": {"read": "allow"},
+            "required_environment_capabilities": ["harness:opencodev1"],
+        },
+    )
+    update_source = await farna_agent_versions.update_agent_version(
+        agent_id,
+        draft["id"],
+        {"source": "migration"},
+    )
+    assert update_source["error"] == "validation_failed"
+
+
+async def test_mcp_remove_modes_and_denial_audit(mcp_env: Any, registry: None) -> None:
+    factory = mcp_env
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session, name="Remove Agent", slug="remove-agent")
+        server = await seed_mcp_server(session, tools_hash=_M_TOOLS_HASH)
+        await seed_secret(session, "OPENAI_KEY")
+    definition = {
+        "harness": "opencodev1",
+        "model_class": "builder",
+        "permissions_json": {"read": "allow"},
+        "required_environment_capabilities": ["harness:opencodev1"],
+        "files": [{"path": "skill/review/SKILL.md", "content": "---\nkind: skill\nid: review\ndescription: Reviews\n---\n\nBody.\n"}],
+        "mcp_servers": [{"mcp_server_id": str(server.id), "tools_hash": _M_TOOLS_HASH}],
+        "secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
+    }
+    parent = await farna_agent_versions.create_agent_version(str(agent.id), definition)
+    published_parent = await farna_agent_versions.publish_agent_version(str(agent.id), parent["id"])
+    assert published_parent["status"] == "published"
+    child = await farna_agent_versions.create_agent_version(
+        str(agent.id),
+        {
+            "parent_version_id": parent["id"],
+            "permissions_json": {"read": "allow"},
+            "required_environment_capabilities": ["harness:opencodev1"],
+            "files": [{"path": "skill/review/SKILL.md", "mode": "remove"}],
+            "mcp_servers": [{"mcp_server_id": str(server.id), "mode": "remove"}],
+            "secret_refs": [{"env_var": "OPENAI_API_KEY", "mode": "remove"}],
+        },
+    )
+    assert child["files"][0]["mode"] == "remove"
+    preview = await farna_agent_versions.preview_agent_version(str(agent.id), child["id"])
+    assert not preview["resolved_json"]["files"]
+    assert not preview["resolved_json"]["mcpServers"]
+    assert not preview["resolved_json"]["secretRefs"]
+    published_child = await farna_agent_versions.publish_agent_version(str(agent.id), child["id"])
+    assert published_child["status"] == "published"
+
+    async with factory() as session, session.begin():
+        unbound_mcp = (await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == ORG_ID, AuditEvent.event_type == "agent_mcp_unbound"))).scalars().all()
+        unbound_secret = (await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == ORG_ID, AuditEvent.event_type == "agent_secret_ref_unbound"))).scalars().all()
+    assert len(unbound_mcp) == 1
+    assert len(unbound_secret) == 1
+
+    with (
+        patch("farna.api.mcp_server._check_agent_tool_scope", side_effect=MCPAuthorizationError("denied")),
+        patch("farna.core.audit_coverage._shared_session_factory", return_value=factory),
+    ):
+        denied = await farna_snippets.list_snippets()
+    assert denied["error"] == "insufficient_scope"
+    async with factory() as session, session.begin():
+        denials = (await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == ORG_ID, AuditEvent.event_type == "permission_denied"))).scalars().all()
+    assert len(denials) == 1
+    assert denials[0].payload_json["tool"] == "list_snippets"
+    assert denials[0].payload_json["permission"] == "snippet.list"
+    assert denials[0].payload_json["surface"] == "mcp"
+    assert denials[0].account_id == ACCOUNT_ID

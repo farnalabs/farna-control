@@ -611,7 +611,7 @@ async def test_draft_edit_mask_roundtrip_and_child_replacement(engine: AsyncEngi
             ),
         )
         masked_rows = mask_version_artifacts(draft, children)[1]
-        assert masked_rows == [{"env_var": "OPENAI_API_KEY", "secret_key": "\u2022" * 6, "purpose": None}]
+        assert masked_rows == [{"env_var": "OPENAI_API_KEY", "mode": "include", "secret_key": "\u2022" * 6, "purpose": None}]
         updated, updated_children = await update_draft_version_service(
             session,
             org_id=ORG_ID,
@@ -1192,10 +1192,27 @@ async def test_service_validation_branches(engine: AsyncEngine, registry: None) 
                 parameter_schema_id=None,
                 model_backend_id=None,
                 parent_version_id=None,
-                source="import",
             ),
         )
-        assert base_draft.source == "import"
+        assert base_draft.source == "authored"
+        for public_source in ("authored", "migration", "library", "import"):
+            with pytest.raises(AgentValidationError):
+                await create_draft_version_service(
+                    session,
+                    org_id=ORG_ID,
+                    account_id=ACCOUNT_ID,
+                    agent_id=agent.id,
+                    payload=_version_payload(source=public_source),
+                )
+        trusted_source_draft, _ = await create_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            payload=_version_payload(),
+            source="migration",
+        )
+        assert trusted_source_draft.source == "migration"
         with pytest.raises(AgentValidationError):
             await update_draft_version_service(
                 session,
@@ -1833,3 +1850,250 @@ async def test_extra_branch_paths(engine: AsyncEngine, registry: None) -> None:
         )
         assert archived_old.status == "archived"
         assert archive_agent.current_version_id == second.id
+
+
+async def test_child_inherits_harness_and_model_class_on_publish(engine: AsyncEngine, registry: None) -> None:
+    factory = session_factory(engine)
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session)
+        root, _ = await create_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            payload=_version_payload(),
+        )
+        await publish_agent_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            version_id=root.id,
+        )
+        child, _ = await create_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            payload={
+                "parent_version_id": str(root.id),
+                "permissions_json": {"read": "allow"},
+                "required_environment_capabilities": ["harness:opencodev1"],
+            },
+        )
+        assert child.harness is None
+        assert child.model_class is None
+        published = await publish_agent_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            version_id=child.id,
+        )
+        assert published.status == "published"
+        assert published.harness == "opencodev1"
+        assert published.model_class == "builder"
+
+
+async def test_remove_modes_for_files_mcp_and_secret_refs(engine: AsyncEngine, registry: None) -> None:
+    factory = session_factory(engine)
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session)
+        server = await seed_mcp_server(session, tools_hash=TOOLS_HASH)
+        await seed_secret(session, "OPENAI_KEY")
+        parent, _ = await create_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            payload=_version_payload(
+                files=[{"path": "skill/review/SKILL.md", "content": "---\nkind: skill\nid: review\ndescription: Reviews\n---\n\nBody.\n"}],
+                mcp_servers=[{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
+                secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
+            ),
+        )
+        await publish_agent_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            version_id=parent.id,
+        )
+        child, children = await create_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            payload=_version_payload(
+                parent_version_id=str(parent.id),
+                files=[{"path": "skill/review/SKILL.md", "mode": "remove"}],
+                mcp_servers=[{"mcp_server_id": str(server.id), "mode": "remove"}],
+                secret_refs=[{"env_var": "OPENAI_API_KEY", "mode": "remove"}],
+            ),
+        )
+        assert children.files[0].mode == "remove"
+        assert children.files[0].content is None
+        assert children.files[0].sha256 is None
+        assert children.mcp_servers[0].mode == "remove"
+        assert children.secret_refs[0].mode == "remove"
+        assert children.secret_refs[0].secret_key is None
+        preview = await preview_agent_version_service(session, org_id=ORG_ID, agent_id=agent.id, version_id=child.id)
+        assert not preview.resolved_json["files"]
+        assert not preview.resolved_json["mcpServers"]
+        assert not preview.resolved_json["secretRefs"]
+        published = await publish_agent_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            version_id=child.id,
+        )
+        assert published.status == "published"
+        mcp_unbound = await audit_events_for(session, event_type="agent_mcp_unbound")
+        secret_unbound = await audit_events_for(session, event_type="agent_secret_ref_unbound")
+        assert len(mcp_unbound) == 1
+        assert mcp_unbound[0].payload_json["mcp_server_ids"] == [str(server.id)]
+        assert len(secret_unbound) == 1
+        assert secret_unbound[0].payload_json["env_vars"] == ["OPENAI_API_KEY"]
+        assert preview.resolved_json["harness"] == "opencodev1"
+
+
+async def test_update_draft_emits_unbound_and_additions_only(engine: AsyncEngine, registry: None) -> None:
+    factory = session_factory(engine)
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session)
+        server = await seed_mcp_server(session, tools_hash=TOOLS_HASH)
+        await seed_secret(session, "OPENAI_KEY")
+        draft, _ = await create_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            payload=_version_payload(
+                mcp_servers=[{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
+                secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
+            ),
+        )
+        assert len(await audit_events_for(session, event_type="agent_mcp_bound")) == 1
+        assert len(await audit_events_for(session, event_type="agent_secret_ref_bound")) == 1
+        await update_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            version_id=draft.id,
+            payload={
+                "mcp_servers": [{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
+                "secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "\u2022" * 6}],
+            },
+        )
+        assert len(await audit_events_for(session, event_type="agent_mcp_bound")) == 1
+        assert len(await audit_events_for(session, event_type="agent_secret_ref_bound")) == 1
+        await update_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            version_id=draft.id,
+            payload={"mcp_servers": [], "secret_refs": []},
+        )
+        assert len(await audit_events_for(session, event_type="agent_mcp_unbound")) == 1
+        assert len(await audit_events_for(session, event_type="agent_secret_ref_unbound")) == 1
+        assert len(await audit_events_for(session, event_type="agent_mcp_bound")) == 1
+        assert len(await audit_events_for(session, event_type="agent_secret_ref_bound")) == 1
+        await update_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            version_id=draft.id,
+            payload={
+                "mcp_servers": [{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
+                "secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
+            },
+        )
+        assert len(await audit_events_for(session, event_type="agent_mcp_bound")) == 2
+        assert len(await audit_events_for(session, event_type="agent_secret_ref_bound")) == 2
+
+
+async def test_remove_mode_validation_errors(engine: AsyncEngine, registry: None) -> None:
+    factory = session_factory(engine)
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session)
+        server = await seed_mcp_server(session, tools_hash=TOOLS_HASH)
+        with pytest.raises(AgentValidationError):
+            await create_draft_version_service(
+                session,
+                org_id=ORG_ID,
+                account_id=ACCOUNT_ID,
+                agent_id=agent.id,
+                payload=_version_payload(files=[{"path": "command/run.md", "mode": "bogus", "content": "x"}]),
+            )
+        with pytest.raises(AgentValidationError):
+            await create_draft_version_service(
+                session,
+                org_id=ORG_ID,
+                account_id=ACCOUNT_ID,
+                agent_id=agent.id,
+                payload=_version_payload(mcp_servers=[{"mcp_server_id": str(server.id), "mode": "bogus"}]),
+            )
+        with pytest.raises(AgentValidationError):
+            await create_draft_version_service(
+                session,
+                org_id=ORG_ID,
+                account_id=ACCOUNT_ID,
+                agent_id=agent.id,
+                payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "mode": "bogus", "secret_key": "secretref://KEY"}]),
+            )
+
+
+async def test_internal_source_argument_rejects_unknown_value(engine: AsyncEngine, registry: None) -> None:
+    factory = session_factory(engine)
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session)
+        with pytest.raises(AgentValidationError):
+            await create_draft_version_service(
+                session,
+                org_id=ORG_ID,
+                account_id=ACCOUNT_ID,
+                agent_id=agent.id,
+                payload=_version_payload(),
+                source="bogus",
+            )
+
+
+async def test_list_agents_by_kind_offset_page_and_missing_parent(engine: AsyncEngine, registry: None) -> None:
+    from farna.core.agent_version_service import _effective_model_class, _inherited_snippet_version_id
+    from farna.db.crud.agent_query import list_agents_by_kind
+    from farna.db.models.agent_version import AgentVersion
+
+    factory = session_factory(engine)
+    async with factory() as session, session.begin():
+        await seed_agent(session, name="P1", slug="p1")
+        await seed_agent(session, name="P2", slug="p2")
+        await seed_agent(session, name="P3", slug="p3")
+        page2 = await list_agents_by_kind(session, org_id=ORG_ID, kind="harness", page=2, page_size=1)
+        assert page2.total == 3
+        assert len(page2.items) == 1
+        assert (
+            await _inherited_snippet_version_id(
+                session,
+                org_id=ORG_ID,
+                parent_version_id=uuid.uuid4(),
+                target_key="role",
+            )
+            is None
+        )
+        orphan = AgentVersion(
+            id=uuid.uuid4(),
+            organisation_id=ORG_ID,
+            agent_id=uuid.uuid4(),
+            version_no=1,
+            status="draft",
+            kind="harness",
+            parent_version_id=uuid.uuid4(),
+            required_environment_capabilities=[],
+            permissions_json={},
+        )
+        with pytest.raises(AgentValidationError):
+            _effective_model_class(orphan, {})

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission_any_credential
+from farna.api.pagination_params import invalid_cursor_http_exception
 from farna.api.routes._agent_api_errors import handle_agent_errors
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
@@ -158,15 +159,21 @@ async def list_snippets_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
-        page = await list_snippets(
-            session,
-            org_id=principal.organisation_id,
-            folder_id=folder_id,
-            tag_name=tag,
-            search=search,
-            cursor=cursor,
-            limit=limit,
-        )
+        try:
+            page = await list_snippets(
+                session,
+                org_id=principal.organisation_id,
+                folder_id=folder_id,
+                tag_name=tag,
+                search=search,
+                cursor=cursor,
+                limit=limit,
+            )
+        except ValueError as exc:
+            mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=cursor is not None)
+            if mapped_cursor_error is None:
+                raise
+            raise mapped_cursor_error from None
         ids = [item.id for item in page.items]
         tags = await tags_for_snippets(session, org_id=principal.organisation_id, snippet_ids=ids)
         latest = await latest_versions_for_snippets(session, org_id=principal.organisation_id, snippet_ids=ids)
@@ -296,13 +303,19 @@ async def list_snippet_versions_endpoint(
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         await get_snippet_or_404(session, snippet_id, org_id=principal.organisation_id)
-        page = await list_snippet_versions(
-            session,
-            org_id=principal.organisation_id,
-            snippet_id=snippet_id,
-            cursor=cursor,
-            limit=limit,
-        )
+        try:
+            page = await list_snippet_versions(
+                session,
+                org_id=principal.organisation_id,
+                snippet_id=snippet_id,
+                cursor=cursor,
+                limit=limit,
+            )
+        except ValueError as exc:
+            mapped_cursor_error = invalid_cursor_http_exception(exc, cursor_supplied=cursor is not None)
+            if mapped_cursor_error is None:
+                raise
+            raise mapped_cursor_error from None
     return SnippetVersionListResponse(
         items=[SnippetVersionResponse.model_validate(item) for item in page.items],
         total=page.total,

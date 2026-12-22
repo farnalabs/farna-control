@@ -118,9 +118,16 @@ async def test_publish_persists_artifacts_enforces_immutability_and_audits(
             "model_class": "builder",
             "permissions_json": {"read": "allow"},
             "required_environment_capabilities": ["harness:opencodev1"],
+            "files": [
+                {
+                    "path": "skill/review/SKILL.md",
+                    "content": "---\nkind: skill\nid: review\ndescription: Reviews\n---\n\nRead the diff.\n",
+                }
+            ],
         },
     )
     assert created.status_code == 201, created.text
+    assert created.json()["files"][0]["mode"] == "include"
     version_id = created.json()["id"]
     published = await agents_client.post(f"/api/v1/agents/{agent_id}/versions/{version_id}/publish", headers=headers)
     assert published.status_code == 200, published.text
@@ -128,7 +135,7 @@ async def test_publish_persists_artifacts_enforces_immutability_and_audits(
     assert body["status"] == "published"
     assert len(body["resolved_digest"]) == 64
     assert body["bundle_digest"] is not None
-    assert body["bundle_text"] is not None
+    assert "bundle_text" not in body
 
     async with db_engine.connect() as conn:
         row = (
@@ -155,10 +162,9 @@ async def test_publish_persists_artifacts_enforces_immutability_and_audits(
         headers=headers,
         json={
             "parent_version_id": version_id,
-            "harness": "opencodev1",
-            "model_class": "builder",
             "permissions_json": {"read": "allow"},
             "required_environment_capabilities": ["harness:opencodev1"],
+            "files": [{"path": "skill/review/SKILL.md", "mode": "remove"}],
         },
     )
     assert child.status_code == 201, child.text
@@ -167,6 +173,11 @@ async def test_publish_persists_artifacts_enforces_immutability_and_audits(
     assert parent_archive.status_code == 409
     child_publish = await agents_client.post(f"/api/v1/agents/{agent_id}/versions/{child_id}/publish", headers=headers)
     assert child_publish.status_code == 200, child_publish.text
+    child_body = child_publish.json()
+    assert child_body["harness"] == "opencodev1"
+    assert child_body["model_class"] == "builder"
+    assert child_body["files"][0]["mode"] == "remove"
+    assert not child_body["resolved_json"]["files"]
     child_archive = await agents_client.post(f"/api/v1/agents/{agent_id}/versions/{child_id}/archive", headers=headers)
     assert child_archive.status_code == 200
     export = await agents_client.get(f"/api/v1/agents/{agent_id}/export", headers=headers, params={"version": version_id})

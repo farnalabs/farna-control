@@ -209,6 +209,7 @@ PERMISSIONS: dict[str, str] = {
     "agent.delete": "operator",
     "agent.list": "viewer",
     "agent.publish": "operator",
+    "agent.export": "operator",
     # snippets
     "snippet.list": "viewer",
     "snippet.manage": "operator",

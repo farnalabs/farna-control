@@ -73,7 +73,6 @@ def _agent_version_dict(version: AgentVersion, children: AgentVersionChildren) -
         "permissions_json": dict(version.permissions_json or {}),
         "resolved_json": resolved,
         "resolved_digest": version.resolved_digest,
-        "bundle_text": version.bundle_text,
         "bundle_digest": version.bundle_digest,
         "source": version.source,
         "created_by": str(version.created_by) if version.created_by else None,
@@ -90,10 +89,11 @@ def _agent_version_dict(version: AgentVersion, children: AgentVersionChildren) -
             }
             for row in children.snippets
         ],
-        "files": [{"path": row.path, "content": row.content, "sha256": row.sha256} for row in children.files],
+        "files": [{"path": row.path, "mode": row.mode or "include", "content": row.content, "sha256": row.sha256} for row in children.files],
         "mcp_servers": [
             {
                 "mcp_server_id": str(row.mcp_server_id),
+                "mode": row.mode or "include",
                 "tools_hash": row.tools_hash,
                 "allowed_tools": list(row.allowed_tools_json) if row.allowed_tools_json is not None else None,
             }

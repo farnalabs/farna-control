@@ -248,7 +248,7 @@ async def list_agents(
             else:
                 from farna.db.crud.agent_query import list_agents_by_kind
 
-                result = await list_agents_by_kind(s, org_id=org_id, kind=kind, page=1, page_size=lim)
+                result = await list_agents_by_kind(s, org_id=org_id, kind=kind, page=1, page_size=lim, cursor=cursor)
 
         return {
             "data": [_agent_item(a) for a in result.items],
@@ -258,6 +258,8 @@ async def list_agents(
         }
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
+    except ValueError as exc:
+        return {"error": "validation_failed", "detail": str(exc)}
     except ProgrammingError:
         _log.exception("list_agents failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}

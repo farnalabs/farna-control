@@ -12856,24 +12856,33 @@ export interface components {
             mcp_servers?: components["schemas"]["AgentVersionMcpServerSpec"][];
             /** Secret Refs */
             secret_refs?: components["schemas"]["AgentVersionSecretRefSpec"][];
-            /** Source */
-            source?: string | null;
         };
         /** AgentVersionFileResponse */
         AgentVersionFileResponse: {
             /** Path */
             path: string;
+            /**
+             * Mode
+             * @default include
+             */
+            mode: string;
             /** Content */
-            content: string;
+            content?: string | null;
             /** Sha256 */
-            sha256: string;
+            sha256?: string | null;
         };
         /** AgentVersionFileSpec */
         AgentVersionFileSpec: {
             /** Path */
             path: string;
+            /**
+             * Mode
+             * @default include
+             * @enum {string}
+             */
+            mode: "include" | "override" | "remove";
             /** Content */
-            content: string;
+            content?: string | null;
             /** Sha256 */
             sha256?: string | null;
         };
@@ -12898,6 +12907,11 @@ export interface components {
              * Format: uuid
              */
             mcp_server_id: string;
+            /**
+             * Mode
+             * @default include
+             */
+            mode: string;
             /** Tools Hash */
             tools_hash?: string | null;
             /** Allowed Tools */
@@ -12910,6 +12924,12 @@ export interface components {
              * Format: uuid
              */
             mcp_server_id: string;
+            /**
+             * Mode
+             * @default include
+             * @enum {string}
+             */
+            mode: "include" | "override" | "repin" | "remove";
             /** Tools Hash */
             tools_hash?: string | null;
             /** Allowed Tools */
@@ -12991,8 +13011,6 @@ export interface components {
             } | null;
             /** Resolved Digest */
             resolved_digest?: string | null;
-            /** Bundle Text */
-            bundle_text?: string | null;
             /** Bundle Digest */
             bundle_digest?: string | null;
             /**
@@ -13029,8 +13047,13 @@ export interface components {
         AgentVersionSecretRefResponse: {
             /** Env Var */
             env_var: string;
+            /**
+             * Mode
+             * @default include
+             */
+            mode: string;
             /** Secret Key */
-            secret_key: string;
+            secret_key?: string | null;
             /** Purpose */
             purpose?: string | null;
         };
@@ -13038,8 +13061,14 @@ export interface components {
         AgentVersionSecretRefSpec: {
             /** Env Var */
             env_var: string;
+            /**
+             * Mode
+             * @default include
+             * @enum {string}
+             */
+            mode: "include" | "override" | "remove";
             /** Secret Key */
-            secret_key: string;
+            secret_key?: string | null;
             /** Purpose */
             purpose?: string | null;
         };
