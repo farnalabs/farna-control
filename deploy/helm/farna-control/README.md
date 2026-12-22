@@ -599,7 +599,7 @@ half of the recovery.
 - The migration Job takes it before `alembic upgrade heads` on every upgrade,
   only when a migration is pending and the database is not pristine. It runs as
   the owner role (`DATABASE_ADMIN_URL`), never the NOBYPASSRLS application role.
-- It is written to the snapshot PVC (`<release>-farna-control-snapshots`, or
+- It is written to the snapshot PVC (`<fullname>-snapshots`, or
   `migration.snapshot.existingClaim`) at `migration.snapshot.mountPath`
   (`/backups`). This is a separate PVC from the database, so restoring does not
   depend on the database volume. The Job log prints the verified path, e.g.
@@ -626,8 +626,12 @@ half of the recovery.
 
 **Order: stop writers, restore the snapshot, roll back (or scale up), verify.**
 
+In the commands below, `<fullname>` is the chart's fullname: `<release>` when
+the release name contains `farna-control` (for example a release named
+`farna-control`), otherwise `<release>-farna-control`.
+
 1. **Find the snapshot and the target revision.** Read the failed migration Job
-   log for the snapshot path (`kubectl -n <namespace> logs job/<release>-farna-control-migrate`,
+   log for the snapshot path (`kubectl -n <namespace> logs job/<fullname>-migrate`,
    or list the claim from a one-off pod). Find the last healthy revision with
    `helm history <release> -n <namespace>`.
 
@@ -676,7 +680,7 @@ half of the recovery.
            - /tmp
          envFrom:
            - secretRef:
-               name: <release>-farna-control-secrets
+               name: <fullname>-secrets
          securityContext:
            allowPrivilegeEscalation: false
            readOnlyRootFilesystem: true
@@ -690,7 +694,7 @@ half of the recovery.
      volumes:
        - name: snapshots
          persistentVolumeClaim:
-           claimName: <release>-farna-control-snapshots
+           claimName: <fullname>-snapshots
        - name: tmp
          emptyDir: {}
    YAML
@@ -722,10 +726,10 @@ half of the recovery.
    Ready, and the API reports the previous version and healthy readiness:
 
    ```bash
-   kubectl -n <namespace> exec deploy/<release>-farna-control-backend -- \
+   kubectl -n <namespace> exec deploy/<fullname>-backend -- \
      python -c 'import os, psycopg; c=psycopg.connect(os.environ["DATABASE_ADMIN_URL"].replace("postgresql+asyncpg://","postgresql://")); print(c.execute("select version_num from alembic_version").fetchall())'
-   kubectl -n <namespace> rollout status deploy/<release>-farna-control-backend --timeout=10m
-   kubectl -n <namespace> port-forward svc/<release>-farna-control-backend 8000:8000 &
+   kubectl -n <namespace> rollout status deploy/<fullname>-backend --timeout=10m
+   kubectl -n <namespace> port-forward svc/<fullname>-backend 8000:8000 &
    curl -s http://127.0.0.1:8000/healthz/ready | python -m json.tool
    curl -s http://127.0.0.1:8000/api/v1/deployment | python -m json.tool
    ```
