@@ -106,6 +106,9 @@ _PREFIX_LEN = 8
 _SECRET_LEN = 32  # url-safe base64 chars
 _MK_PREFIX = "mk_"
 
+_RUN_API_KEY_NAME_TEMPLATE = "run:{run_id}:node:{node_id}"
+_RUN_API_KEY_NAME_LIKE = "run:________-____-____-____-____________:node:%"
+
 # FAR-620: caller-scope axis. 'org' = org-level caller (historical default,
 # covers org-wide AND team-scoped AND per-run keys); 'user' = per-user key
 # that acts as its creator's identity. IMMUTABLE post-mint.
@@ -499,7 +502,7 @@ async def mint_run_api_key(
         key, full_key = await create_api_key(
             session,
             org_id=org_id,
-            name=f"run:{run_id}:node:{node_id}",
+            name=_RUN_API_KEY_NAME_TEMPLATE.format(run_id=run_id, node_id=node_id),
             role="runner",
             account_id=account_id,
             expires_at=datetime.now(UTC) + timedelta(seconds=ttl_seconds),
@@ -904,7 +907,15 @@ async def list_api_keys(
     """
     from farna.db.models.account import Account
 
-    stmt = select(OrgApiKey, Account.kind, Account.display_name, Account.email).join(Account, Account.id == OrgApiKey.account_id).where(OrgApiKey.organisation_id == org_id)
+    stmt = (
+        select(OrgApiKey, Account.kind, Account.display_name, Account.email)
+        .join(Account, Account.id == OrgApiKey.account_id)
+        .where(
+            OrgApiKey.organisation_id == org_id,
+            OrgApiKey.run_id.is_(None),
+            ~OrgApiKey.name.like(_RUN_API_KEY_NAME_LIKE),
+        )
+    )
     if not include_revoked:
         stmt = stmt.where(OrgApiKey.revoked_at.is_(None))
     stmt = stmt.order_by(OrgApiKey.created_at.desc())
