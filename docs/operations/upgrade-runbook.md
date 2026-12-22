@@ -744,14 +744,14 @@ Redis):
 
 | Metric | Before FAR-3491 | After FAR-3491 |
 |---|---|---|
-| Redis restored | 3.862s | 3.935s |
+| Redis restored | 3.862s | 1.72s |
 | Readiness HTTP 503 samples | 201 (request loop) | 0 |
 | Service endpoints | 2 -> 0 at 27.2s -> 2 at ~52.7s | 2 throughout |
 | Client connection errors | 13 | 0 |
 | HTTP 5xx | 0 | 0 |
-| Readiness 200 restored | 52.0s | n/a — never left 200 (first 200 after injection 0.03s) |
+| Readiness 200 restored | 52.0s | n/a — never left 200 (first 200 after injection 0.01s) |
 
-Volatile Redis keys still reset (45 -> 30) and committed Postgres state was
+Volatile Redis keys are still reset by the restart (45 keys before; 0-30 observed after, depending on sampling instant) and committed Postgres state was
 intact in both runs. Queue durability and availability across a Redis failure
 still require customer-operated Redis HA/persistence (Sentinel/Cluster with AOF
 or equivalent); this change stops the API traffic gate from amplifying a brief
