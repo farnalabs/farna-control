@@ -332,6 +332,35 @@ def test_credential_seeded_rule_source_is_refused_and_never_projected(credential
         adapter.compile_rules(source, stack_tuple="typescript-pnpm-vitest")
 
 
+def test_sensitive_assignment_in_rule_source_path_is_masked_in_error() -> None:
+    adapter = _adapter()
+    path = ".farna/resources/rules/api_key=secretword.md"
+    source = clean_reference_source()
+    source[path] = "---\nkind: rule\nid: safe-path\ndisplayName: Safe path\n---\n\nSafe body.\n"
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.compile_rules(source)
+    assert "secretword" not in str(exc_info.value)
+    assert all("secretword" not in offending for offending in exc_info.value.paths)
+
+
+def test_malformed_yaml_error_does_not_echo_a_sensitive_value() -> None:
+    adapter = _adapter()
+    source = {
+        ".farna/resources/rules/broken.md": '---\nkind: rule\nid: broken\ndisplayName: Broken\npassword: "supersecretword\n---\nbody',
+    }
+    with pytest.raises(RulesProjectionInputError) as exc_info:
+        adapter.compile_rules(source)
+    assert "supersecretword" not in str(exc_info.value)
+
+
+def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
+    adapter = _adapter()
+    source = {
+        ".farna/resources/rules/plural.md": "---\nkind: rule\nid: plural\ndisplayName: Plural\nkeys: [one, two]\ncredentials: none\ntokens: [alpha, beta]\n---\n\nSafe body.\n",
+    }
+    assert "plural" in {document.document_id for document in adapter.compile_rules(source).documents}
+
+
 def test_credential_shaped_rule_source_path_is_refused_without_leaking_it() -> None:
     adapter = _adapter()
     credential = _CREDENTIAL_SHAPES[0]

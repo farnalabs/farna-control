@@ -112,7 +112,7 @@ class RulesProjectionCredentialError(RulesProjectionAdapterError):
     error_code = "rules_projection.credential_detected"
 
     def __init__(self, *, paths: tuple[str, ...]) -> None:
-        self.paths = tuple(mask_secret_values_in_text(path) for path in paths)
+        self.paths = tuple(_masked_text(path) for path in paths)
         rendered = ", ".join(self.paths) if self.paths else "<unknown>"
         super().__init__(f"rule material contains credential-shaped values and was refused; offending path(s): {rendered}")
 
@@ -251,7 +251,18 @@ def _digest_text(text: str) -> str:
 
 
 def _masked_text(text: str) -> str:
-    return mask_secret_values_in_text(text)
+    masked = mask_secret_values_in_text(text)
+    parts: list[str] = []
+    last = 0
+    for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(masked):
+        key = match.group("key").strip("\"'")
+        if not is_sensitive_key(key):
+            continue
+        parts.append(masked[last : match.start("value")])
+        parts.append(SENSITIVE_VALUE_MASK)
+        last = match.end("value")
+    parts.append(masked[last:])
+    return "".join(parts)
 
 
 def _canonical_json(value: Any) -> str:
@@ -358,10 +369,12 @@ def _credential_in_value(value: Any) -> bool:
     if isinstance(value, Mapping):
         for key, item in value.items():
             if isinstance(key, str) and is_sensitive_key(key):
-                if isinstance(item, str) and not _is_placeholder_assignment_value(item):
-                    return True
-                if isinstance(item, (Mapping, list, tuple, set, frozenset)) and bool(item):
-                    return True
+                normalized_key = key.lower().replace("-", "_").replace(" ", "_")
+                if normalized_key not in _PROSE_PLURAL_SENSITIVE_KEYS:
+                    if isinstance(item, str) and not _is_placeholder_assignment_value(item):
+                        return True
+                    if isinstance(item, (Mapping, list, tuple, set, frozenset)) and bool(item):
+                        return True
             if _credential_in_value(key) or _credential_in_value(item):
                 return True
         return False
@@ -475,7 +488,7 @@ def _parse_frontmatter(path: str, content: str) -> tuple[dict[str, Any], str]:
     try:
         parsed = yaml.safe_load(raw_frontmatter)
     except yaml.YAMLError as exc:
-        raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} frontmatter is not valid YAML: {exc}") from exc
+        raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} frontmatter is not valid YAML ({type(exc).__name__})") from exc
     if not isinstance(parsed, Mapping):
         raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} frontmatter must be a mapping")
     return {str(key): value for key, value in parsed.items()}, body
