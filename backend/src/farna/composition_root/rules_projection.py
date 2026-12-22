@@ -14,6 +14,7 @@ from typing import Any
 from farna.adapters.rules_projection import (
     RULES_PROJECTION_CONTRACT_VERSION,
     RulesProjectionAdapter,
+    RulesProjectionUnsupportedStackError,
 )
 from farna.composition_root._binding import require_port_binding
 from farna.core.capability_manifest import CapabilityManifest, Port, load_capability_manifest
@@ -31,6 +32,12 @@ from farna.reference_bindings import (
 )
 
 BETA_RULES_PROJECTION_BINDING_NAME = BETA_RULES_PROJECTION_BINDING
+
+
+def _require_supported_stack_tuple(stack_tuple: str) -> None:
+    probe = build_rules_projection_adapter(stack_tuple=stack_tuple).probe()
+    if not probe.succeeded:
+        raise RulesProjectionUnsupportedStackError(probe.detail or f"rules projection does not support stack tuple {stack_tuple!r}")
 
 
 def build_rules_projection_adapter(
@@ -56,6 +63,7 @@ def rules_projection_capability_manifest(
     adapter_digest: str | None = None,
 ) -> CapabilityManifest:
     """Build the closed capability manifest for the rules-projection adapter."""
+    _require_supported_stack_tuple(stack_tuple)
     return build_rules_projection_adapter(
         stack_tuple=stack_tuple,
         adapter_version=adapter_version,
@@ -76,6 +84,7 @@ def register_rules_projection_adapter(
     adapter_digest: str | None = None,
 ) -> AdapterRegistration:
     """Register the rules-projection adapter through the conformance kit gate."""
+    _require_supported_stack_tuple(stack_tuple)
     return register_adapter(
         registry,
         rules_projection_capability_manifest(

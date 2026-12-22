@@ -355,14 +355,20 @@ def test_yaml_escaped_credential_in_frontmatter_is_refused_without_leaking() -> 
     wrong_kind_source = {
         ".farna/resources/rules/escaped-kind.md": f'---\nkind: "{escaped}"\nid: escaped-kind\ndisplayName: X\n---\n\nSafe body.\n',
     }
-    with pytest.raises(RulesProjectionInputError) as kind_info:
+    with pytest.raises(RulesProjectionCredentialError) as kind_info:
         adapter.compile_rules(wrong_kind_source)
     assert credential not in str(kind_info.value)
+    unused_key_source = {
+        ".farna/resources/rules/unused.md": f'---\nkind: rule\nid: unused\ndisplayName: Unused\nnotes: "{escaped}"\n---\n\nSafe body.\n',
+    }
+    with pytest.raises(RulesProjectionCredentialError) as unused_info:
+        adapter.compile_rules(unused_key_source)
+    assert credential not in str(unused_info.value)
     duplicate_source = {
         ".farna/resources/guidance/a.md": f'---\nkind: guidance\nid: "{escaped}"\ndisplayName: A\nload: always\n---\nbody',
         ".farna/resources/guidance/b.md": f'---\nkind: guidance\nid: "{escaped}"\ndisplayName: B\nload: always\n---\nbody',
     }
-    with pytest.raises(RulesProjectionInputError) as duplicate_info:
+    with pytest.raises(RulesProjectionCredentialError) as duplicate_info:
         adapter.compile_rules(duplicate_source)
     assert credential not in str(duplicate_info.value)
 

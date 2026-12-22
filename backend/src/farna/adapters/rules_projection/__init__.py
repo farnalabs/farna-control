@@ -284,6 +284,16 @@ def _has_credential(text: str) -> bool:
     return mask_secret_values_in_text(text) != text
 
 
+def _credential_in_value(value: Any) -> bool:
+    if isinstance(value, str):
+        return _has_credential(value)
+    if isinstance(value, Mapping):
+        return any(_credential_in_value(key) or _credential_in_value(item) for key, item in value.items())
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_credential_in_value(item) for item in value)
+    return False
+
+
 def _credential_paths_from_files(files: Iterable[RuleSourceFile]) -> tuple[str, ...]:
     return tuple(file.path for file in files if _has_credential(file.path) or _has_credential(file.content))
 
@@ -413,6 +423,8 @@ def _document_spec(file: RuleSourceFile) -> _DocumentSpec | None:
     else:
         return None
     data, body = _parse_frontmatter(path, file.content)
+    if _credential_in_value(data):
+        raise RulesProjectionCredentialError(paths=(path,))
     kind = _frontmatter_text(data, "kind", path)
     if kind != expected_kind:
         raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} must declare kind {expected_kind!r}, got {_masked_text(kind)!r}")
