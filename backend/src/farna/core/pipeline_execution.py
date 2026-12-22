@@ -68,7 +68,7 @@ from farna.core.pipeline_engine.error_codes import (
     canonicalize_error_for_write,
 )
 from farna.db.background import background_session
-from farna.db.crud.run import get_run
+from farna.db.crud.run import CAPACITY_MARKERS, get_run
 from farna.db.models.run_attempt import (
     ATTEMPT_TERMINAL_REASON_COMPLETED,
     ATTEMPT_TERMINAL_REASON_DEADLINE,
@@ -1697,10 +1697,12 @@ async def fail_run_terminal(
     # other DB failure — propagates to the caller (fail visibly; see docstring).
     # FAR-3057: canonicalise at the writer boundary so a legacy spelling or raw
     # exception class name can never persist as the stored code; a raw class
-    # name is retained in error_detail.
-    canonical_code, canonical_detail = canonicalize_error_for_write(error_code, error_detail)
-    error_code = canonical_code or error_code
-    error_detail = canonical_detail if canonical_detail is not None else error_detail
+    # name is retained in error_detail. Capacity markers remain raw scheduling
+    # state, matching the shared update_run_status/transition_run boundary.
+    if error_code not in CAPACITY_MARKERS:
+        canonical_code, canonical_detail = canonicalize_error_for_write(error_code, error_detail)
+        error_code = canonical_code or error_code
+        error_detail = canonical_detail if canonical_detail is not None else error_detail
     async with aeng.connect() as c, c.begin():
         # FAR-1601: bound FIRST, before the terminal write takes the lock.
         await _bound_hot_runs_row_lock(c)

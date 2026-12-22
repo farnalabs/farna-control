@@ -113,6 +113,23 @@ class TestQueryAnalytics(AuthContext):
         assert params.group_by.value == "day"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_class_shaped_error_code_uses_write_fallback(
+        self,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        canned = {
+            "group_by": "day",
+            "dimension": "error_code",
+            "date_from": "2026-08-01T00:00:00+00:00",
+            "date_to": "2026-08-07T23:59:59+00:00",
+            "buckets": [],
+        }
+        with service_stub("run_analytics_query", return_value=canned) as mock_run:
+            await query_analytics(dimension="error_code", error_code="SomeMysteryError", group_by="day")
+        params = mock_run.await_args.kwargs["params"]
+        assert params.error_code == "harness.executor_failed"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     async def test_trigger_id_dimension_is_accepted_and_carried_in_deep_link(
         self,
         mock_validate_auth: AsyncMock,

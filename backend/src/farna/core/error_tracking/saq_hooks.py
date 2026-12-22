@@ -40,7 +40,7 @@ _log = logging.getLogger(__name__)
 # error_code is a code-owned constant — validated before it is inlined into
 # the raw SQL so no caller can smuggle SQL through it). Dots are allowed for
 # the canonical dotted taxonomy codes.
-_MARKER_ERROR_CODE_RE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)*")
+_MARKER_ERROR_CODE_RE = re.compile(r"(?=.{1,64}$)[a-z_][a-z0-9_]*(?:\.[a-z0-9_]+)*")
 
 # ``_mark_run_failed``'s SQL template. __ERROR_CODE__ / __TERMINAL_LIST__ /
 # __CLAIM_FENCE__ are substituted with code-owned constants only (see the

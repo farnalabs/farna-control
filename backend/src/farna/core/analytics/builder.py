@@ -256,12 +256,36 @@ _DIMENSION_LABELS: dict[AnalyticsDimension, Any] = {
 }
 
 
+def _raw_exception_class_code_predicate() -> Any:
+    """SQL predicate mirroring ``_looks_like_exception_class`` for raw rows.
+
+    The word "class-shaped" means an identifier with at least one uppercase
+    and one lowercase ASCII letter and no obvious delimiter — the historical
+    raw exception class names (``ValueError``, ``SomeMysteryError``) that
+    :func:`map_legacy_code` maps to the ``harness.executor_failed`` fallback.
+    """
+    col = RunDailyFact.error_code
+    return sa.and_(
+        col.is_not(None),
+        sa.func.lower(col) != col,
+        sa.func.upper(col) != col,
+        col.notlike("% %"),
+        col.notlike("%-%"),
+        col.notlike("%.%"),
+        col.notlike("%/%"),
+        col.notlike("%:%"),
+    )
+
+
 def build_error_code_condition(bind: dict[str, Any], error_code: str) -> Any:
     """WHERE condition for the error-code filter; fills *bind* with the bound list.
 
     The facts table stores the RAW DB code while the API presents dotted codes,
     so the specific-code path matches every spelling of the same canonical code
-    via :func:`expand_code_variants` (an IN-clause).
+    via :func:`expand_code_variants` (an IN-clause). A canonical
+    ``harness.executor_failed`` also matches historical class-shaped raw codes
+    (the same MRO-independent fallback the read surface applies), excluding
+    known aliases that map elsewhere.
 
     The ``harness.unknown`` aggregate ("Unknown error" slice) is the exception:
     ``bucket_rows`` canonicalizes every unmapped raw code through
@@ -269,20 +293,28 @@ def build_error_code_condition(bind: dict[str, Any], error_code: str) -> Any:
     the literal dotted ``harness.unknown`` — so an IN-clause over the literal
     matches ZERO rows while the chart shows a populated slice. The aggregate
     filter must match exactly the raw rows the slice shows: every raw code NOT
-    in :func:`known_error_codes` (a NOT IN over the complement). NULL
+    in :func:`known_error_codes` and NOT class-shaped (class-shaped unknowns
+    resolve to ``harness.executor_failed``, not the unknown slice). NULL
     ``error_code`` rows are NOT in the slice — ``bucket_rows`` sends raw-None
     to a separate ``None`` key — and SQL ``NOT IN`` excludes NULLs naturally,
     so no NULL handling is needed. A raw literal ``harness.unknown`` row IS in
     the slice (registry passthrough), so it must NOT be excluded: subtract it
-    from the exclude set. A specific unmapped input (e.g. ``"SomeMysteryError"``)
-    keeps the IN-clause behaviour and matches only its own literal rows, never
-    the whole unknown slice.
+    from the exclude set.
     """
     if error_code == "harness.unknown":
         bind["error_codes"] = sorted(known_error_codes() - {"harness.unknown"})
-        return RunDailyFact.error_code.notin_(sa.bindparam("error_codes", type_=sa.String, expanding=True))
+        excluded = RunDailyFact.error_code.notin_(sa.bindparam("error_codes", type_=sa.String, expanding=True))
+        return sa.and_(excluded, sa.not_(_raw_exception_class_code_predicate()))
     bind["error_codes"] = sorted(expand_code_variants(error_code))
-    return RunDailyFact.error_code.in_(sa.bindparam("error_codes", type_=sa.String, expanding=True))
+    condition = RunDailyFact.error_code.in_(sa.bindparam("error_codes", type_=sa.String, expanding=True))
+    if map_legacy_code(error_code) == "harness.executor_failed":
+        bind["known_error_codes"] = sorted(known_error_codes())
+        class_fallback = sa.and_(
+            _raw_exception_class_code_predicate(),
+            RunDailyFact.error_code.notin_(sa.bindparam("known_error_codes", type_=sa.String, expanding=True)),
+        )
+        return sa.or_(condition, class_fallback)
+    return condition
 
 
 def build_facts_query(query: AnalyticsQuery) -> tuple[sa.Select[Any], dict[str, Any]]:

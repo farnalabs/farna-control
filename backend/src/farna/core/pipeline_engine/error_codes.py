@@ -1707,7 +1707,8 @@ def present_error(code: str | None, detail: Any, limit: int) -> tuple[str | None
     * ``code`` is canonicalized to the dotted taxonomy via
       :func:`map_legacy_code` so every read surface presents a resolvable
       dotted code (legacy ``executor_stalled`` → ``agent.stall``, unmapped
-      codes → ``harness.unknown``). ``None`` stays ``None`` — a missing code
+      lowercase codes → ``harness.unknown``, unmapped class-shaped raw codes →
+      ``harness.executor_failed``). ``None`` stays ``None`` — a missing code
       is never turned into ``harness.unknown`` (callers rely on error_code
       being absent).
     * ``detail``: ``None`` → ``None``; otherwise :func:`sanitize_error_text`

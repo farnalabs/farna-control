@@ -318,17 +318,55 @@ class TestFAR102Filters:
         assert "NOT IN" in str(_cstmt.compile(dialect=postgresql.dialect())).upper()
 
     def test_error_code_specific_unmapped_input_keeps_in_clause(self) -> None:
-        # A specific unmapped code keeps the expand_code_variants IN-clause
-        # behaviour: it matches only its own literal rows, never the whole
-        # unknown slice.
+        # A class-shaped unmapped input resolves through the shared fallback
+        # (harness.executor_failed), so its filter carries the canonical
+        # variants IN-clause plus the class-shaped fallback predicate.
         stmt, params = build_facts_query(_query(error_code="SomeMysteryError"))
         sql = str(stmt.compile(dialect=postgresql.dialect()))
         assert set(params["error_codes"]) == {"SomeMysteryError", "harness.executor_failed", "executor_failed", "executor_setup_failed"}
         assert "IN" in sql.upper()
-        assert "NOT IN" not in sql.upper()
+        assert "NOT IN" in sql.upper(), "the class-shaped fallback excludes known aliases bound elsewhere"
 
         _cstmt, cparams = build_concurrency_query(_query(error_code="SomeMysteryError"))
         assert set(cparams["error_codes"]) == {"SomeMysteryError", "harness.executor_failed", "executor_failed", "executor_setup_failed"}
+
+    def test_unmapped_class_shaped_code_dimension_and_filters_agree(self) -> None:
+        import sqlalchemy as sa
+        from sqlalchemy import create_engine, text
+
+        from farna.core.analytics.builder import build_error_code_condition
+
+        engine = create_engine("sqlite://")
+        codes: list[str | None] = [
+            None,
+            "SomeMysteryError",
+            "AnotherMysteryError",
+            "executor_failed",
+            "executor_setup_failed",
+            "DockerError",
+            "harness.unknown",
+            "some_mystery_code",
+        ]
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE run_daily_facts (error_code TEXT)"))
+            for code in codes:
+                conn.execute(text("INSERT INTO run_daily_facts (error_code) VALUES (:code)"), {"code": code})
+
+        def matched(filter_code: str) -> set[str]:
+            bind: dict[str, object] = {}
+            condition = build_error_code_condition(bind, filter_code)
+            with engine.connect() as conn:
+                rows = conn.execute(sa.select(RunDailyFact.error_code).where(condition), bind).scalars().all()
+            return {str(code) for code in rows if code is not None}
+
+        assert _row_dimension_key(SimpleNamespace(error_code="SomeMysteryError"), AnalyticsDimension.ERROR_CODE) == "harness.executor_failed"
+        assert matched("harness.executor_failed") == {
+            "SomeMysteryError",
+            "AnotherMysteryError",
+            "executor_failed",
+            "executor_setup_failed",
+        }
+        assert matched("harness.unknown") == {"harness.unknown", "some_mystery_code"}
 
     def test_error_code_dimension_selects_raw_key(self) -> None:
         stmt, _ = build_facts_query(_query(dimension=AnalyticsDimension.ERROR_CODE))

@@ -224,6 +224,20 @@ async def test_fail_run_terminal_writes_canonical_code_and_keeps_raw_class_in_de
     assert captured[0]["code"] == "sandbox.spawn"
     assert captured[0]["detail"] == "DockerError: container failed"
 
+    with (
+        patch.object(pe, "_bound_hot_runs_row_lock", new=AsyncMock()),
+        patch.object(pe, "set_rls_org", new=AsyncMock()),
+    ):
+        ok = await pe.fail_run_terminal(
+            _Engine(),  # type: ignore[arg-type]
+            str(uuid.uuid4()),
+            str(uuid.uuid4()),
+            error_code="org_capacity_limited",
+            error_detail="capacity marker",
+        )
+    assert ok is False
+    assert captured[1]["code"] == "org_capacity_limited"
+
 
 async def test_stream_exception_outcome_uses_exception_error_code_for_unaliased_mro_subclass() -> None:
     executor = PipelineExecutor(MagicMock())

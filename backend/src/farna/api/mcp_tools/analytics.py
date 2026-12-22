@@ -45,7 +45,7 @@ from farna.api.mcp_tools._patch_surface import (
 from farna.core.analytics.builder import AnalyticsDimension, AnalyticsGroupBy, AnalyticsStatus, AnalyticsTriggerType
 from farna.core.analytics.service import AnalyticsDatabaseError, AnalyticsMigrationRequiredError, AnalyticsParams, AnalyticsQueryTimeoutError, AnalyticsRateLimitedError, AnalyticsValidationError
 from farna.core.mcp.scope_validator import MCPAuthorizationError
-from farna.core.pipeline_engine.error_codes import resolve_known_error_code
+from farna.core.pipeline_engine.error_codes import canonicalize_error_code_for_write
 
 
 def _parse_mcp_datetime(value: str, name: str) -> datetime:
@@ -175,7 +175,7 @@ def _build_analytics_params(
         status=status,
         pipeline_ids=pipeline_ids,
         team_id=_ctx_team_id_val(),
-        error_code=resolve_known_error_code(error_code),
+        error_code=canonicalize_error_code_for_write(error_code),
         folder_id=folder_id,
         date_from=_parse_mcp_datetime(date_from, "date_from") if date_from is not None else None,
         date_to=_parse_mcp_datetime(date_to, "date_to") if date_to is not None else None,

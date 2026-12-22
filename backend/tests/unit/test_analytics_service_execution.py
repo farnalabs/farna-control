@@ -494,7 +494,7 @@ class TestExportFilters:
         cond = conditions[-1]
         compiled = str(cond.compile())
         assert "IN" in compiled.upper()
-        assert "NOT IN" not in compiled.upper()
+        assert "NOT IN" in compiled.upper(), "the class-shaped fallback excludes known aliases bound elsewhere"
 
 
 class TestSerializeFactRow:
