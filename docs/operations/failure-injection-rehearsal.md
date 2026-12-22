@@ -180,8 +180,8 @@ surviving replica). Seeded pipeline and completed run verified intact.
 ### node-drain - DEFECT
 
 Drained `farna-fi-23942ed1-worker` (the node hosting the second backend
-replica, the frontend and both SAQ workers; Postgres and Redis were pinned to
-the control-plane node). PDB before and after: `minAvailable: 1`,
+replica, the frontend and the SAQ workers (runs and system); Postgres and Redis
+were pinned to the control-plane node). PDB before and after: `minAvailable: 1`,
 `disruptionsAllowed: 1`; `kubectl drain` returned 0 after 181.2s and the node
 was uncordoned; all workloads returned ready at 181.8s. The request loop made
 1377 primary/readiness samples: 1376 primary HTTP 200 and exactly **one primary

@@ -221,12 +221,30 @@ cleanly handed back. Per shape:
 | Fly | top-level `kill_timeout` + `WORKER_DRAIN_DEADLINE_S` (see `deploy/fly/`) | Pinned by `tests/architecture/test_deploy_worker_shutdown.py` |
 | Helm | `saqRunner.terminationGracePeriodSeconds: 180` | Above the 90s ceiling + handback |
 | Compose (split services) | `stop_grace_period: 180s` on `saq-runner` and `saq-system` | Same ceiling + handback |
-| Compose (all-in-one bundle) | `stop_grace_period: 300s` on `farna-control`, and `stopwaitsecs=120` on each SAQ program in `deploy/supervisor/supervisord.conf` | supervisord stops its programs sequentially, so the container window must exceed the SUM (2 × 120s workers + 35s API + 10s nginx) |
+| Compose (all-in-one bundle) | `stop_grace_period: 420s` on `farna-control`, and `stopwaitsecs=120` on each SAQ program in `deploy/supervisor/supervisord.conf` | supervisord stops its programs sequentially, so the container window must exceed the SUM (3 × 120s workers + 35s API + 10s nginx = 405s worst case since FAR-3543; 420s leaves 15s headroom) |
 
 Docker's default stop timeout is 10s, which SIGKILLs the worker mid-drain and
 orphans every in-flight run. All four compose shapes now declare a window, and
 `tests/architecture/test_compose_stop_grace.py` fails if one shrinks below the
 drain ceiling — or if the packaged release bundle loses it.
+
+**Upgrade behaviour: a second runs worker (FAR-3543).** The default is now two
+`saq-runs` workers plus the unchanged one `saq-system` worker. An existing
+native install and the root/local Compose stacks gain the second runs worker on
+upgrade unless pinned to one with `SAQ_RUNS_WORKER_COUNT=1` (native launcher
+`config.env`, or the project `.env` for root/local Compose); the packaged
+all-in-one image always starts both in-image `saq-runs` programs. The second
+worker is an extra Python process, so budget its memory/CPU and note the
+connection math: the native launcher defaults EVERY native SAQ worker's
+`SAQ_WORKER_DB_POOL_SIZE` to 20 (both runs workers plus the system worker), and
+the Compose files set every SAQ worker to 20, so in both stacks 2 runs + 1
+system (60) plus the API's 30-connection pool ceiling = 90 <= the bundled
+Postgres `max_connections=100`, leaving headroom for the system cron engine's
+~1 real connection. An operator `SAQ_WORKER_DB_POOL_SIZE` value in `config.env`
+or the environment overrides the native default.
+`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` is a deployment-wide total split across
+the runs workers (`SAQ_RUNS_WORKER_COUNT` / `SAQ_RUNS_WORKER_INDEX`), so the
+second worker does not double the local-agent concurrency total.
 
 - Only an exact `active` value of `true` holds anything. A failure to read the
   flag fails closed: an unreadable drain state never silently admits a sandbox
@@ -772,11 +790,10 @@ selects the release. If you deploy from the bundle, use the new bundle's
 
 **What is true today.** Compose stops the old container before starting the new
 one, so an upgrade has brief downtime and is not a rolling update. The service
-sets no `stop_grace_period`, so Docker's 10 second default applies and can
-SIGKILL the container before the SAQ worker drain completes; a deploy can
-therefore orphan an in-flight run, which the reconciler later re-dispatches.
-A stop window sized to the worker drain is FAR-3135. The pre-upgrade snapshot
-is automatic when a migration is pending.
+declares `stop_grace_period: 420s` (sized to supervisord's 405s sequential stop
+budget across two runs workers, the system worker, the API and nginx; FAR-3135 /
+FAR-3543), so a stop lets the SAQ workers drain and hand back in-flight work.
+The pre-upgrade snapshot is automatic when a migration is pending.
 
 1. **Run the preflight from a container of the target image**, with the service
    entrypoint overridden. The image's own entrypoint runs `bootstrap_role` and

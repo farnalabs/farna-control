@@ -1,4 +1,4 @@
-"""Architecture test: the all-in-one image runs BOTH SAQ queue workers.
+"""Architecture test: the all-in-one image runs ALL THREE SAQ worker processes.
 
 FAR-1509. ``deploy/compose/docker-compose.prod.yml`` runs a single image, and
 that image's supervisord used to start only ``backend`` (uvicorn) and
@@ -10,7 +10,7 @@ probe reported
 and therefore **no pipeline run, cron trigger or polling trigger could ever
 execute** in the production compose deployment - the product's core function
 was inert while the API reported healthy. The root ``docker-compose.yml``
-carried the two worker services all along; the all-in-one artifact did not.
+carried the worker services all along; the all-in-one artifact did not.
 
 This test pins the fix structurally. It fails on the pre-fix file three ways:
 
@@ -48,6 +48,7 @@ _ALL_IN_ONE_DOCKERFILE = _REPO_ROOT / "deploy" / "docker" / "Dockerfile.all-in-o
 #: "how Modulo's workers run"; the all-in-one image must run the same thing.
 _WORKER_PROGRAMS: dict[str, str] = {
     "program:saq-runs": "saq-runner",
+    "program:saq-runs-2": "saq-runner",
     "program:saq-system": "saq-system",
 }
 

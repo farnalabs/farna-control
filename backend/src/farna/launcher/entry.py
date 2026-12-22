@@ -1211,6 +1211,7 @@ _SAQ_CHILD_ENV_KEYS: tuple[str, ...] = (
     # A worker that lacks these resolves Community while the API reports Team.
     "FARNA_CONTROL_LICENSE_KEY",
     "FARNA_CONTROL_LICENSE_PUBLIC_KEY",
+    "SAQ_WORKER_DB_POOL_SIZE",
 )
 
 
@@ -1269,11 +1270,35 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
             head_cache[0] = asyncio.run(_check_head())
         return head_cache[0]
 
+    raw_worker_count = getattr(settings, "saq_runs_worker_count", 2)
+    try:
+        runs_worker_count = int(raw_worker_count)
+    except (TypeError, ValueError):
+        runs_worker_count = 2
+    runs_worker_count = max(1, min(4, runs_worker_count))
+
     def _child_env(base: dict[str, str]) -> dict[str, str]:
         env = dict(base)
         for key in _SAQ_CHILD_ENV_KEYS:
             if composed.get(key):
                 env[key] = composed[key]
+        if not env.get("SAQ_WORKER_DB_POOL_SIZE"):
+            env["SAQ_WORKER_DB_POOL_SIZE"] = "20"
+        return env
+
+    def _runs_child_env(index: int) -> Callable[[dict[str, str]], dict[str, str]]:
+        def _build(base: dict[str, str]) -> dict[str, str]:
+            env = _child_env(base)
+            env["SAQ_RUNS_WORKER_COUNT"] = str(runs_worker_count)
+            env["SAQ_RUNS_WORKER_INDEX"] = str(index)
+            return env
+
+        return _build
+
+    def _system_child_env(base: dict[str, str]) -> dict[str, str]:
+        env = _child_env(base)
+        env.pop("SAQ_RUNS_WORKER_COUNT", None)
+        env.pop("SAQ_RUNS_WORKER_INDEX", None)
         return env
 
     # The runs worker is launched through saq_supervised: `python -m saq` owns
@@ -1283,10 +1308,15 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
     # execs the exact SAQ argv. The system worker arms itself and stays direct.
     from farna.core.saq_supervised import RUNS_SETTINGS_MODULE
 
-    for name, module_argv in (
-        ("saq-runs", [sys.executable, "-B", "-m", "farna.core.saq_supervised", RUNS_SETTINGS_MODULE]),
-        ("saq-system", [sys.executable, "-B", "-m", "farna.core.saq_worker"]),
-    ):
+    runs_argv = [sys.executable, "-B", "-m", "farna.core.saq_supervised", RUNS_SETTINGS_MODULE]
+    system_argv = [sys.executable, "-B", "-m", "farna.core.saq_worker"]
+    child_defs: list[tuple[str, list[str], Callable[[dict[str, str]], dict[str, str]]]] = []
+    for index in range(runs_worker_count):
+        name = "saq-runs" if index == 0 else f"saq-runs-{index + 1}"
+        child_defs.append((name, runs_argv, _runs_child_env(index)))
+    child_defs.append(("saq-system", system_argv, _system_child_env))
+
+    for name, module_argv, env_builder in child_defs:
 
         def _build_argv(argv: list[str] = module_argv) -> list[str]:
             return list(argv)
@@ -1296,7 +1326,7 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
                 name=name,
                 argv_builder=_build_argv,
                 start_condition=_head_ready,
-                env_builder=_child_env,
+                env_builder=env_builder,
                 shutdown_priority=0,
             )
         )
