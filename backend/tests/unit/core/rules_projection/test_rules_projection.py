@@ -54,6 +54,7 @@ _CREDENTIAL_SHAPES = [
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart123",
     "https://user:supersecretpassword@example.invalid/repo",
     "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----",
+    "Bearer abcdef1234567890",
 ]
 
 _ENFORCEMENT_IMAGE_REF = "ghcr.io/farnalabs/farna-control-runner@sha256:" + "a" * 64
@@ -163,6 +164,18 @@ def _inspect_enforcement_boundary(
         "egress_allowlist": tuple(isolation.egress_allowlist or ()),
         "single_pr_per_run": isolation.single_pr_per_run,
     }
+
+
+def test_guidance_without_load_defaults_to_always() -> None:
+    adapter = _adapter()
+    artefact = adapter.compile_rules(
+        {
+            ".farna/resources/guidance/house-rules.md": "---\nkind: guidance\nid: house-rules\ndisplayName: House rules\n---\n\nHouse rule body.\n",
+        },
+    )
+    assert len(artefact.documents) == 1
+    assert artefact.documents[0].target_path == "AGENTS.md"
+    assert artefact.documents[0].content == "<!-- farna-guidance:house-rules -->\nHouse rule body.\n"
 
 
 def test_compile_defaults_display_name_and_handles_a_rule_only_source() -> None:
@@ -303,7 +316,7 @@ def test_typescript_stack_projection_is_refused_with_named_error() -> None:
 @pytest.mark.parametrize(
     "credential",
     _CREDENTIAL_SHAPES,
-    ids=["github-pat", "aws-access-key", "stripe-live-key", "jwt", "connection-string", "private-key"],
+    ids=["github-pat", "aws-access-key", "stripe-live-key", "jwt", "connection-string", "private-key", "bearer-token"],
 )
 def test_credential_seeded_rule_source_is_refused_and_never_projected(credential: str) -> None:
     adapter = _adapter()
@@ -514,6 +527,59 @@ def test_clean_rule_source_with_benign_token_prose_is_projected() -> None:
     source = _rule_source_with_body("Do not paste a token into a rule file; keep credentials out of rule text.")
     projected = adapter.project_rules(adapter.compile_rules(source))
     assert ".farna-rules/leak.md" in [file.path for file in projected.files]
+    bearer_source = _rule_source_with_body("Use a Bearer token in the Authorization header.", rule_id="bearer")
+    bearer_projection = adapter.project_rules(adapter.compile_rules(bearer_source))
+    assert ".farna-rules/bearer.md" in [file.path for file in bearer_projection.files]
+    url_source = _rule_source_with_body("Clone with https://x-access-token:$GITHUB_TOKEN@github.com/farnalabs/farna-control.git", rule_id="url")
+    url_projection = adapter.project_rules(adapter.compile_rules(url_source))
+    assert ".farna-rules/url.md" in [file.path for file in url_projection.files]
+    prose_source = _rule_source_with_body(
+        "Credentials: decrypted values never enter state. Permission keys: name a key carefully.\n"
+        "Bearer redacted and Bearer $GITHUB_TOKEN and Bearer {{token}}.\n"
+        'password: decrypted. password: "two words".\n'
+        'api_key: <your-key>. api_key: $API_KEY. api_key: redacted. api_key: tombstone. api_key: "". api_key: ••••••.',
+        rule_id="prose",
+    )
+    prose_projection = adapter.project_rules(adapter.compile_rules(prose_source))
+    assert ".farna-rules/prose.md" in [file.path for file in prose_projection.files]
+
+
+def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() -> None:
+    adapter = _adapter()
+    body_source = _rule_source_with_body("Set api_key: hunter2 in the client.")
+    with pytest.raises(RulesProjectionCredentialError) as body_info:
+        adapter.compile_rules(body_source)
+    assert "hunter2" not in str(body_info.value)
+    env_source = _rule_source_with_body("export API_KEY=hunter2", rule_id="env")
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.compile_rules(env_source)
+    frontmatter_source = {
+        ".farna/resources/rules/front.md": "---\nkind: rule\nid: front\ndisplayName: Front\napi_key: hunter2\n---\n\nSafe body.\n",
+    }
+    with pytest.raises(RulesProjectionCredentialError) as front_info:
+        adapter.compile_rules(frontmatter_source)
+    assert "hunter2" not in str(front_info.value)
+    plain_frontmatter = {
+        ".farna/resources/rules/plainfront.md": "---\nkind: rule\nid: plainfront\ndisplayName: Plainfront\napi_key: secretword\n---\n\nSafe body.\n",
+    }
+    with pytest.raises(RulesProjectionCredentialError) as plain_info:
+        adapter.compile_rules(plain_frontmatter)
+    assert "secretword" not in str(plain_info.value)
+    placeholder_source = _rule_source_with_body("Set api_key: <your-api-key> in the client.", rule_id="placeholder")
+    assert "placeholder" in {document.document_id for document in adapter.compile_rules(placeholder_source).documents}
+    for value, rule_id in (("abc-def", "symbol"), ("abcdefghijklmnop", "length")):
+        secret_source = _rule_source_with_body(f"Set api_key: {value} in the client.", rule_id=rule_id)
+        with pytest.raises(RulesProjectionCredentialError):
+            adapter.compile_rules(secret_source)
+    list_frontmatter = {
+        ".farna/resources/rules/listfront.md": "---\nkind: rule\nid: listfront\ndisplayName: Listfront\napi_key: [one, two]\n---\n\nSafe body.\n",
+    }
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.compile_rules(list_frontmatter)
+    placeholder_frontmatter = {
+        ".farna/resources/rules/placeholderfront.md": "---\nkind: rule\nid: placeholderfront\ndisplayName: Placeholderfront\napi_key: <your-key>\n---\n\nSafe body.\n",
+    }
+    assert "placeholderfront" in {document.document_id for document in adapter.compile_rules(placeholder_frontmatter).documents}
 
 
 def test_projected_rules_are_reported_detection_only_data() -> None:
