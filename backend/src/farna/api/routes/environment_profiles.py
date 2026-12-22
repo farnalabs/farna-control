@@ -667,7 +667,7 @@ async def update_profile(
                 updates=updates,
             )
             await _revalidate_local_profile_update(session, profile_id=profile_id, updates=updates)
-            if "capabilities_json" in updates:
+            if updates.get("capabilities_json") is not None:
                 validate_profile_capability_tokens(updates["capabilities_json"], subject=f"environment profile '{profile_id}'")
             profile = await update_environment_profile(session, profile_id, updates)
             if profile is not None:
