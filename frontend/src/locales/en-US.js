@@ -5566,6 +5566,18 @@ export default {
       "qualifier_author": "Author",
       "qualifier_reason": "Reason"
     },
+    "RunBindingSnapshot": {
+      "title": "Frozen binding snapshot",
+      "hint": "Resolved from this run's mint-time binding snapshot. Later live configuration changes do not alter these values.",
+      "adapter": "Adapter",
+      "capabilities": "Resolved capabilities",
+      "deltas": "Capability deltas",
+      "model_requested_classes": "Model requested classes",
+      "model_requested_identities": "Model requested identities",
+      "model_served_identities": "Model served identities",
+      "model_origins": "Model identity origins",
+      "config": "Frozen configuration"
+    },
     "DbCapacityBanner": {
       "warn_message": "Database is {percent}% full - clear down old runs to avoid hitting limits.",
       "critical_message": "Database almost full ({percent}%). Clear old runs / run housekeeping now.",

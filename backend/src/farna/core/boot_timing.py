@@ -146,11 +146,13 @@ def timing_phase(phase: str, **fields: Any) -> Iterator[None]:
 def mark_config_ready() -> None:
     """Record that settings/config finished loading (the process_start_to_config phase)."""
     global _config_ready_monotonic
-    _config_ready_monotonic = time.monotonic()
+    now = time.monotonic()
+    _config_ready_monotonic = now
+    elapsed_ms = (now - _PROCESS_START_MONOTONIC) * 1000.0
     record_timing(
         "process_start_to_config",
-        duration_ms=_elapsed_ms(_PROCESS_START_MONOTONIC),
-        since_process_start_ms=_elapsed_ms(_PROCESS_START_MONOTONIC),
+        duration_ms=elapsed_ms,
+        since_process_start_ms=elapsed_ms,
     )
 
 
