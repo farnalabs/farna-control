@@ -411,6 +411,30 @@ def test_credential_carrying_compiled_artefact_is_refused_by_projection_pin_and_
     assert credential not in str(exc_info.value)
     with pytest.raises(RulesProjectionCredentialError):
         adapter.project_rules(tampered, stack_tuple="typescript-pnpm-vitest")
+    with pytest.raises(RulesProjectionCredentialError) as serialize_info:
+        compiled_artefact_to_dict(tampered)
+    assert credential not in str(serialize_info.value)
+    tampered_payload = {
+        "stack_tuple": tampered.stack_tuple,
+        "source_digest": tampered.source_digest,
+        "digest": tampered.digest,
+        "source_digests": [{"path": path, "digest": digest} for path, digest in tampered.source_digests],
+        "documents": [
+            {
+                "source_path": document.source_path,
+                "target_path": document.target_path,
+                "kind": document.kind,
+                "document_id": document.document_id,
+                "display_name": document.display_name,
+                "content": document.content,
+                "content_digest": document.content_digest,
+            }
+            for document in tampered.documents
+        ],
+    }
+    with pytest.raises(RulesProjectionCredentialError) as load_info:
+        compiled_artefact_from_dict(tampered_payload)
+    assert credential not in str(load_info.value)
     with pytest.raises(RulesProjectionCredentialError):
         adapter.pin_compiled_digest(tampered)
     with pytest.raises(RulesProjectionCredentialError):

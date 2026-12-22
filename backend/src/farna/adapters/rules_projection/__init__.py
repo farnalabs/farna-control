@@ -547,6 +547,9 @@ def _document_from_dict(raw: Any, index: int) -> CompiledRuleDocument:
 
 def compiled_artefact_to_dict(artefact: CompiledRuleArtefact) -> dict[str, Any]:
     """Serialise a compiled rule artefact to a deterministic JSON-compatible mapping."""
+    credential_paths = _credential_paths_from_artefact(artefact)
+    if credential_paths:
+        raise RulesProjectionCredentialError(paths=credential_paths)
     return {
         "stack_tuple": artefact.stack_tuple,
         "source_digest": artefact.source_digest,
@@ -570,13 +573,17 @@ def compiled_artefact_from_dict(payload: Mapping[str, Any]) -> CompiledRuleArtef
             raise RulesProjectionInputError(f"compiled rule artefact source digest #{index + 1} must be a mapping")
         context = f"compiled rule artefact source digest #{index + 1}"
         source_digests.append((_require_str(entry, "path", context=context), _require_str(entry, "digest", context=context)))
-    return CompiledRuleArtefact(
+    artefact = CompiledRuleArtefact(
         stack_tuple=_require_str(payload, "stack_tuple", context="compiled rule artefact"),
         source_digest=_require_str(payload, "source_digest", context="compiled rule artefact"),
         digest=_require_str(payload, "digest", context="compiled rule artefact"),
         source_digests=tuple(source_digests),
         documents=tuple(_document_from_dict(raw, index) for index, raw in enumerate(raw_documents)),
     )
+    credential_paths = _credential_paths_from_artefact(artefact)
+    if credential_paths:
+        raise RulesProjectionCredentialError(paths=credential_paths)
+    return artefact
 
 
 def pinned_digest_to_dict(pinned: PinnedRuleDigest) -> dict[str, Any]:
