@@ -800,6 +800,10 @@ def test_launcher_clean_environment_contract(launcher_source: str) -> None:
     assert "build_clean_environment" in launcher_source
     assert "CREATE_UNICODE_ENVIRONMENT" in launcher_source
     assert "inherited_allowlist" in launcher_source
+    # FAR-3537: the launcher forwards the explicit operator-safe FARNA_CONTROL_*
+    # allowlist (never arbitrary inherited env; secrets stay out).
+    assert "operator_env_allowlist" in launcher_source
+    assert 'L"FARNA_CONTROL_SLOW_CALLBACK_WARN_MS"' in launcher_source
 
 
 def test_launcher_contract(launcher_source: str) -> None:

@@ -166,7 +166,7 @@ detection work.
 | `FERNET_KEY` | **Yes** | – | Fernet encryption key, minimum 32 bytes (typically 44 for a standard Fernet key) |
 | `FERNET_KEY_OLD` | No | – | Previous Fernet key for no-downtime rotation; decrypt falls back to this when `FERNET_KEY` is rotated |
 | `FARNA_CONTROL_USERS` | For seeding | – | Comma-separated `email:password` (or `email:$2b$...` bcrypt hash) pairs for the initial user seed. This is the fallback bootstrap for public, automated or TLS-proxied installs; the first human account becomes the organisation admin and the instance system administrator regardless of its email, and later accounts keep the legacy rule (`admin` for the literal `admin` address or the seeder's built-in first-party admin address, otherwise `runner`). |
-| `FARNA_CONTROL_FIRST_RUN_SETUP` | No | `false` | Opt-in switch for the browser first-run setup route (`GET /api/v1/setup/status` and `POST /api/v1/setup/admin`), which creates the first administrator at `/setup` while no human account exists. It is an ADDITIONAL AND on top of the route's own gates, never a replacement: the request must arrive from a loopback or RFC1918 private client (a forwarded request is trusted only from the bundled loopback proxy, exactly one hop; a public client, a non-loopback reverse proxy, or a multi-hop forwarded chain answers 403) and must pass the browser-origin/CSRF check. Off by default, so a fresh install bootstraps with `FARNA_CONTROL_USERS` or `farna-control users add <email> --admin`. The bundled native launcher (macOS, Linux and the Windows Beta) sets it to `1` for every single-user native install by writing it into the `config.env` it composes on start (FAR-3080/FAR-3082), never by forcing it into the process environment. That is a default, not a lock: a persisted `config.env` value still wins, and on macOS and Linux an operator's exported `FARNA_CONTROL_FIRST_RUN_SETUP` wins too (the Windows launcher builds a clean child environment, so set it in `config.env` there). A deployment behind a TLS reverse proxy should use the env seed or CLI instead, since a public/TLS origin is refused. The published Compose release (`deploy/compose/docker-compose.prod.yml`) sets it to `1` as well, while the source-build root `docker-compose.yml` keeps it off (`0`) and seeds `admin:admin`; the Helm chart sets it to `false` and takes the first admin from a Secret (`backend.admin`). |
+| `FARNA_CONTROL_FIRST_RUN_SETUP` | No | `false` | Opt-in switch for the browser first-run setup route (`GET /api/v1/setup/status` and `POST /api/v1/setup/admin`), which creates the first administrator at `/setup` while no human account exists. It is an ADDITIONAL AND on top of the route's own gates, never a replacement: the request must arrive from a loopback or RFC1918 private client (a forwarded request is trusted only from the bundled loopback proxy, exactly one hop; a public client, a non-loopback reverse proxy, or a multi-hop forwarded chain answers 403) and must pass the browser-origin/CSRF check. Off by default, so a fresh install bootstraps with `FARNA_CONTROL_USERS` or `farna-control users add <email> --admin`. The bundled native launcher (macOS, Linux and the Windows Beta) sets it to `1` for every single-user native install by writing it into the `config.env` it composes on start (FAR-3080/FAR-3082), never by forcing it into the process environment. That is a default, not a lock: a persisted `config.env` value still wins, and on macOS and Linux an operator's exported `FARNA_CONTROL_FIRST_RUN_SETUP` wins too (the Windows launcher's clean child environment does not forward `FARNA_CONTROL_FIRST_RUN_SETUP`, so set it in `config.env` there). A deployment behind a TLS reverse proxy should use the env seed or CLI instead, since a public/TLS origin is refused. The published Compose release (`deploy/compose/docker-compose.prod.yml`) sets it to `1` as well, while the source-build root `docker-compose.yml` keeps it off (`0`) and seeds `admin:admin`; the Helm chart sets it to `false` and takes the first admin from a Secret (`backend.admin`). |
 | `FARNA_CONTROL_ADMIN_PASSWORD` | No | – | Admin password for single-admin alpha auth (at least one of `FARNA_CONTROL_ADMIN_PASSWORD` or `FARNA_CONTROL_USERS` must be set) |
 | `FARNA_CONTROL_ADMIN_SECRET` | No | – | **CLI-only**. Shared secret for `farna-control migrate` CLI auth bypass (not part of the Settings class; read directly by the CLI tool). `FARNA_CONTROL_ADMIN_SECRET` is the only spelling read; there is no legacy alias. |
 | `FARNA_CONTROL_ADMIN_TOKEN` | No | – | **CLI-only**. Admin JWT for `farna-control migrate` CLI (alternative to env; not part of the Settings class). The `--token` flag takes precedence. |
@@ -1104,6 +1104,42 @@ the database as the dedicated `farna_control_breakglass` role via
 | `FARNA_CONTROL_BREAK_GLASS_BOOT_FAILURE_MODE` | No | `warn` | `warn` or `fail` for URL/secret-presence checks; the allow-list/role assertions are FATAL in both modes |
 
 Operational procedure: `docs/operations/break-glass-admin-recovery-runbook.md`.
+
+---
+
+## Native Windows launcher environment passthrough
+
+The native Windows launcher (`build_clean_environment` in the Windows C
+launcher source) builds the Python child environment instead of inheriting the
+launching process's environment. Alongside its fixed Windows identity/service
+allowlist and bundle bindings, it forwards this explicit operator-safe set of
+`FARNA_CONTROL_*` settings from the launching process when present (a value
+unset or empty keeps the Settings default):
+
+- Logging and diagnostics: `FARNA_CONTROL_LOG_LEVEL`,
+  `FARNA_CONTROL_SLOW_CALLBACK_WARN_MS`, `FARNA_CONTROL_ENV`
+- Readiness health timeouts and hygiene grading:
+  `FARNA_CONTROL_HEALTH_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_REDIS_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_CHECKPOINTER_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_MIGRATIONS_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_MIN_DEAD_TUPLES`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_DEAD_RATIO`
+- Token/session and stream timeouts: `FARNA_CONTROL_WS_TOKEN_TTL_SECONDS`,
+  `FARNA_CONTROL_ACCESS_TOKEN_MINUTES`,
+  `FARNA_CONTROL_REFRESH_TOKEN_TTL_HOURS`,
+  `FARNA_CONTROL_SSE_ZOMBIE_TIMEOUT_SECONDS`
+- Auth throttling: `FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED`,
+  `FARNA_CONTROL_AUTH_MAX_ATTEMPTS`, `FARNA_CONTROL_AUTH_WINDOW_SECONDS`
+- Observability: `FARNA_CONTROL_TELEMETRY_ENABLED`,
+  `FARNA_CONTROL_OTLP_TRACES_ENDPOINT`, `FARNA_CONTROL_OTEL_SERVICE_NAME`
+
+Every other inherited variable is dropped: the clean environment is intentional
+(interpreter/certificate controls and all credentials/secrets are never
+forwarded, and `FARNA_CONTROL_FIRST_RUN_SETUP` comes from `config.env`). See
+`deploy/windows/BUNDLE-BUILD.md` for the full allowlist and its contract tests.
 
 ---
 
