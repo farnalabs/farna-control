@@ -82,7 +82,7 @@ from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_disp
 from farna.core.health_alerts import report_event_loop_stall_attribution
 from farna.core.ssrf import pinned_async_client
 from farna.core.takeover_redispatch import system_queue_name
-from farna.db.migration_guard import DivergenceCheckResult, check_migration_divergence
+from farna.db.migration_guard import MIGRATION_TREE_PARSE_LOCK, DivergenceCheckResult, check_migration_divergence
 from farna.migration_gate import CHECKPOINTER_MIGRATION_VERSION
 from farna.schema_release.db_reader import SchemaReadError, resolve_release_identity_async
 from farna.schema_release.distance import (
@@ -432,6 +432,24 @@ def _timeout_result(
     )
 
 
+async def _get_engine(settings: Settings) -> Any:
+    """Acquire the shared async engine in a worker thread.
+
+    ``get_or_create_engine`` is synchronous, and its first call in a process
+    does real blocking work: it lazily imports ``farna.db.session`` (which
+    builds a module-level engine of its own at import) and runs
+    ``create_async_engine`` — importing the DBAPI driver, building the
+    SQLAlchemy async dialect/pool and registering the RLS/pool hooks.  On a
+    cold first boot (slow disk, AV scanning, native-extension load) that can
+    freeze the API event loop for seconds inside a readiness probe, blowing
+    the sibling checks' timeout budgets and stalling every other coroutine on
+    the loop.  Every DB sub-check therefore acquires the engine through here
+    so the construction never runs on the loop thread; the process-wide
+    engine cache makes the call cheap after the first one.
+    """
+    return await asyncio.to_thread(get_or_create_engine, settings)
+
+
 class _ReadinessRedisHolder:
     """Per-evaluation slot for the lazily created shared Redis client."""
 
@@ -488,7 +506,7 @@ async def _check_database() -> CheckResult:
     start = time.monotonic()
 
     async def _probe() -> None:
-        engine = get_or_create_engine(settings)
+        engine = await _get_engine(settings)
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
 
@@ -710,7 +728,7 @@ async def _check_db_hygiene() -> CheckResult:
     start = time.monotonic()
 
     async def _probe() -> DbHygieneReading:
-        engine = get_or_create_engine(settings)
+        engine = await _get_engine(settings)
         async with engine.connect() as conn:
             result = await conn.execute(
                 _DB_HYGIENE_SQL,
@@ -856,7 +874,7 @@ async def _check_checkpointer() -> CheckResult:
         return f"{detail}; boot-time checkpointer initialisation did not run in this process"
 
     async def _probe() -> tuple[int | None, int]:
-        engine = get_or_create_engine(settings)
+        engine = await _get_engine(settings)
         async with engine.connect() as conn:
             result = await conn.execute(text("SELECT MAX(v) FROM checkpoint_migrations"))
             row = result.first()
@@ -907,6 +925,14 @@ def _resolve_alembic_ini() -> Path:
 #: transient parse failure is retried on the next probe.
 _REPO_HEADS_CACHE: set[str] | None = None
 
+#: FAR-3536: single-flight lock around the cold head parse.  It is the SAME
+#: process-wide lock ``migration_guard`` uses for its revision-set parse, so
+#: the two readiness parsers (``_check_migrations`` /
+#: ``_check_schema_alignment`` via ``_load_repo_heads`` and
+#: ``check_migration_divergence`` via ``migration_guard``) can never run
+#: concurrently and starve the event loop with competing GIL/disk work.
+_REPO_HEADS_LOCK = MIGRATION_TREE_PARSE_LOCK
+
 
 def _load_repo_heads(settings: Settings) -> set[str]:
     """Parse the migration tree for its head revisions (BLOCKING).
@@ -920,6 +946,15 @@ def _load_repo_heads(settings: Settings) -> set[str]:
     this via ``asyncio.to_thread``; the process-wide cache makes every probe
     after the first a plain in-memory set read.
 
+    FAR-3536: the cold parse is single-flight under :data:`_REPO_HEADS_LOCK`
+    (shared with ``migration_guard``).  ``_check_migrations`` and
+    ``_check_schema_alignment`` both need the heads on the SAME first
+    readiness evaluation; without the lock both parsed the tree concurrently,
+    and overlapping cold probes each launched another full parse, saturating
+    the GIL and filesystem while the API event loop needed to run.  A second
+    caller now waits on the lock in its worker thread and then reads the
+    cache instead of re-parsing.
+
     The cache deliberately short-circuits BEFORE ``_resolve_alembic_ini``:
     a warm process must not touch the filesystem at all.
 
@@ -928,7 +963,11 @@ def _load_repo_heads(settings: Settings) -> set[str]:
     uncached and is retried on the next probe.
     """
     global _REPO_HEADS_CACHE
-    if _REPO_HEADS_CACHE is None:
+    if _REPO_HEADS_CACHE is not None:
+        return set(_REPO_HEADS_CACHE)
+    with _REPO_HEADS_LOCK:
+        if _REPO_HEADS_CACHE is not None:
+            return set(_REPO_HEADS_CACHE)
         alembic_ini = _resolve_alembic_ini()
         alembic_cfg = Config(str(alembic_ini))
         alembic_cfg.set_main_option("sqlalchemy.url", settings.database_url)
@@ -941,7 +980,6 @@ def _load_repo_heads(settings: Settings) -> set[str]:
         if heads:
             _REPO_HEADS_CACHE = heads
         return heads
-    return set(_REPO_HEADS_CACHE)
 
 
 async def _migration_detail_parts(
@@ -984,7 +1022,7 @@ async def _check_migrations() -> CheckResult:
         # process-wide cache inside the thread for a few microseconds.
         heads = set(await asyncio.to_thread(_load_repo_heads, settings))
 
-        engine = get_or_create_engine(settings)
+        engine = await _get_engine(settings)
         async with engine.connect() as conn:
             result = await conn.execute(text("SELECT version_num FROM alembic_version"))
             applied = {row[0] for row in result.fetchall()}
@@ -1134,7 +1172,8 @@ async def _check_schema_alignment() -> CheckResult:
 
     async def _probe() -> tuple[str | None, str]:
         image_head = await asyncio.to_thread(_image_head_revision, settings)
-        return await _read_runtime_release_identity(get_or_create_engine(settings), image_release, image_head)
+        engine = await _get_engine(settings)
+        return await _read_runtime_release_identity(engine, image_release, image_head)
 
     try:
         database_release, source = await asyncio.wait_for(_probe(), timeout=timeout)

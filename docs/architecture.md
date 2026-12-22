@@ -116,7 +116,7 @@ The `PipelineExecutor` (`backend/src/farna/core/pipeline_engine/executor.py`) or
 - Retry re-executes the WHOLE run (fenced pending-reset + backoff + SAQ job re-dispatch)
 - Over-budget guard refuses retry when the attempt already consumed the graph's node-budget allowance
 - Never-retryable codes: script-mode terminal codes (side-effect safety), provider billing faults (401/402)
-- Per-class execution cap: an error-code registry entry may carry `max_attempts`, the most executions of the run's graph that class may consume (first attempt included). It binds every retry path – the in-execute transient requeue and the run-level `retry_policy` re-dispatch – so a deterministic class cannot be retried to the full budget twice over. Currently only `sandbox.no_output_json` is capped (2 attempts, i.e. one retry): a no-output death is usually deterministic (5 x 600s idle timeouts ≈ 137 minutes before the terminal failure), while one retry keeps recovery for a genuine provider hiccup
+- Per-class execution cap: an error-code registry entry may carry `max_attempts`, the most executions of the run's graph that class may consume (first attempt included). It binds the in-execute transient requeue and the run-level `retry_policy` re-dispatch; the watchdog retry path (`_can_retry_after_policy`) and the worker-shutdown handback re-dispatch do not consult it. Currently only `sandbox.no_output_json` is capped (2 attempts, i.e. one retry): a no-output death is usually deterministic (measured at about 136.8 minutes across 5 attempts, about 27 minutes per attempt including provisioning, before the terminal failure), while one retry keeps recovery for a genuine provider hiccup
 
 **Terminalization & Error Codes**
 - Canonical dotted error codes (`agent.failed`, `node.timeout`, `node.deadline_exceeded`, `check.blocked`, `harness.idempotency_gate`, `sandbox.tier_refused`)
@@ -1239,10 +1239,14 @@ as `log.tail` and `isolation.enforce` are recorded present, and only genuinely a
 contract capabilities become named deltas) and the concrete model-endpoint adapter's
 declared capabilities (for example `completion.structured` is recorded present for
 adapters that declare native structured output such as Anthropic and OpenAI-compatible
-providers). Slots with no bound concrete adapter (the six non-overlay slots, plus an
-execution-environment or model-endpoint slot with no binding) record an explicit unbound
-adapter identity with no claimed capabilities and a named `unbound` delta for every
-contract capability. The snapshot also records the model requested classes and identities
+providers). The tracker and source-host slots bind the named Beta adapters (`linear` and
+`github`) only from an active graph-bound configured connector of the matching type; with
+no such bound connector they record the same honest unbound state as any other unbound
+slot and never claim the reference capability surface. Slots with no bound concrete
+adapter (the four non-overlay slots, plus an execution-environment, model-endpoint,
+tracker or source-host slot with no binding) record an explicit unbound adapter identity
+with no claimed capabilities and a named `unbound` delta for every contract capability.
+The snapshot also records the model requested classes and identities
 (separate values, never joined) with per-field provenance, and the served model
 identity resolved at mint: a requested model class the gateway serves records
 its concrete served identity with the `gateway_served_class` origin, a class the
@@ -1290,8 +1294,10 @@ binding/ACL validation still resolve through the live connector rows at executio
 `backend/src/farna/core/conformance_kit/` runs one versioned component list
 against an adapter under test, real or fault-injecting fake: capability probe,
 canonical governance-envelope diff, per-field provenance table, fault battery,
-edge battery, captured-wire fixtures, redaction and credential checks and negative
-controls. The redaction and credential component rejects a credential leaked into an
+edge battery, wire fixtures (the kit's captured-wire component; the low-risk
+tracker/source-host bindings supply explicitly synthetic reference wire fixtures
+with provenance, not recorded live captures), redaction and credential checks and
+negative controls. The redaction and credential component rejects a credential leaked into an
 event field or error message; negative controls inject each CONF-02 violation,
 require a named diagnostic for each and are themselves mutation-tested so a kit
 component that cannot fail is detected. Each result records
@@ -1319,6 +1325,63 @@ treats same-major contract versions as compatible and refuses a malformed or
 different major version. The composition root builds the closed
 execution-environment manifest and routes registration through that gate with
 `register_execution_environment_adapter`.
+
+### Tracker and source-host bindings
+
+The tracker and source-host ports carry the named Beta proof bindings in
+`farna.reference_bindings` and the pinned version manifest: `linear` for the
+tracker port (required `ticket.link`, `ticket.read` and `ticket.write`; optional
+`work_item.list` recorded as a capability delta) and `github` for the source-host
+port (required `branch.create`, `commit.create`, `pull_request.create`,
+`pull_request.read` and `repo.read`; optional `repo.write`). The concrete
+`TrackerAdapter` and `SourceHostAdapter` live under `farna.adapters` and are
+assembled only by `farna.composition_root.tracker` and
+`farna.composition_root.source_host`. Each adapter exposes a closed capability
+manifest and a structural probe over its bound connector; `require_tracker_binding`
+and `require_source_host_binding` judge the binding through the core controller
+and fail closed with a named `BindingRefusedError` when a required capability is
+absent. The conformance kit runs for both bindings with synthetic reference wire
+fixtures stored beside each adapter package `reference_wire_fixtures.json` and
+declared with provenance `recorded_from_live_provider: false` and
+`live_parity_claimed: false`. They are hand-authored from the connector
+implementation and the provider API contract, not recorded live captures, and
+cover every required tracker operation (`read_ticket`, `write_ticket_status`,
+`write_ticket_comment`, `link_ticket`) and every required/optional source-host
+capability operation (`read_repository`, `read_repository_file`,
+`read_pull_request`, `create_pull_request`, `create_branch`, `create_commit`,
+`write_repository_file`). Each replays through the real connector with exact
+method, path, request body shape and response assertions; request or response
+drift fails the kit's wire-fixture component. Production mint resolves the
+tracker and source-host slots only from the frozen graph's active configured
+connectors of type `linear` and `github`. API-created runs resolve the concrete
+adapters through `farna.composition_root.tracker` / `source_host` and pass that
+resolver into run creation; core-originated runs build the same closed manifest
+and structural probe facts through the neutral shared binding module
+(`farna.tracker_source_host_bindings`), because the core controller's import
+closure must stay adapter-free. The legacy-snapshot ensure path uses the same
+default resolver. The configured connector's `allowed_operations` ACL limits the
+capabilities the probe observes, and the adapters gate their operations with the
+same ACL; a restricted connector that cannot satisfy the port's required
+capabilities is not selected as the slot binding (the slot records the honest
+unbound state rather than blocking unrelated runs), while an explicitly supplied
+binding missing a required capability fails closed at mint. Both paths feed the
+real manifest and probe facts into the core
+controller's single `decide_binding` path; a missing required capability, port
+or contract mismatch, undeclared observed capability or failed probe fails closed
+with a named `BindingRefusedError`, and no bound connector yields the honest
+unbound slot state. An absent optional capability is recorded as a named
+`CapabilityDelta` (port, contract version, adapter identity and version,
+capability, optional requirement, reason, effect and snapshot reference) using
+the decision's computed reason and the declared degraded-mode reason and effect
+when one is declared. The run detail response exposes ``capability_deltas``
+display rows and the run detail page renders a Binding capability deltas section
+labelling port, adapter, capability, requirement, reason, effect and snapshot
+reference. A single-seam swap proof runs the production run-binding snapshot
+builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
+definition and swaps one slot to an explicitly reference-derived test adapter
+(not a second shipped named binding and not a live end-to-end cell), proving the
+pipeline graph definition is unchanged and the capability decision and governance
+fields match.
 
 ### Conformance CI cell matrix
 

@@ -637,6 +637,7 @@ OWNED_PAGES = {
     "/runs/:id": (
         "frontend/src/views/RunDetailView.vue",
         "frontend/src/components/runs/RunAttemptHistory.vue",
+        "frontend/src/components/runs/RunCapabilityDeltas.vue",
         "frontend/src/components/runs/RunDetectionOnlyOutputs.vue",
         "frontend/src/components/runs/RunTimestamps.vue",
         "frontend/src/components/runs/RunFieldProvenance.vue",

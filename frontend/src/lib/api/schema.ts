@@ -22706,6 +22706,10 @@ export interface components {
             snapshot_id?: string | null;
             /** Snapshot Version */
             snapshot_version?: number | null;
+            /** Capability Deltas */
+            capability_deltas?: {
+                [key: string]: string;
+            }[] | null;
             /** Error Detail */
             error_detail?: string | null;
             /** Error Code */

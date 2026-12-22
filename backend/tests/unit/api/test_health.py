@@ -9,6 +9,7 @@ import textwrap
 import threading
 import time
 from collections.abc import Generator
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,6 +32,7 @@ from farna.api.routes.health import (
     _check_migrations,
     _check_redis,
     _check_saq_workers,
+    _check_schema_alignment,
     _check_slot_reconciliation,
     _check_system_crons,
     _collect_fleet_queues,
@@ -2158,6 +2160,196 @@ class TestEventLoopStallGuard:
         assert second == set()
         assert health_mod._REPO_HEADS_CACHE is None, "an empty head set must not populate the process-wide cache — a transient parse failure has to be retried on the next probe (FAR-1439)"
         assert script.get_heads.call_count == 2, "an empty (uncached) load must re-parse on the next probe, not be served from cache"
+
+
+class _AttemptTrackingLock:
+    """Lock wrapper exposing an event when a caller reaches ``__enter__``.
+
+    Lets a concurrency test wait deterministically until a second caller has
+    arrived at the lock (and is blocked on it) instead of sleeping.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.attempts = 0
+        self.attempted = threading.Event()
+
+    def __enter__(self) -> Self:
+        self.attempts += 1
+        self.attempted.set()
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        self._lock.release()
+        return False
+
+
+class TestDbProbesOffEventLoop:
+    """FAR-3536: no DB readiness sub-check may do blocking sync work on the loop.
+
+    The DB sub-checks blocked the API event loop during Windows first boot:
+    their timeout-branch callbacks and the stall attribution (worst_lag_ms up
+    to 14615) pinned the blocking work inside these coroutines.  The engine
+    is acquired synchronously (a cold call imports the DBAPI driver and builds
+    the async dialect/pool) and the migration-tree parse launched up to three
+    concurrent full parses across the sibling checks.  These tests pin both
+    fixes: engine acquisition runs in a worker thread while the loop keeps
+    ticking, and concurrent cold head parses are single-flight under the lock
+    shared with ``migration_guard``.
+    """
+
+    @pytest.mark.asyncio
+    async def test_engine_acquisition_off_loop_keeps_event_loop_ticking(self) -> None:
+        loop_thread = threading.get_ident()
+        loop_ticked = threading.Event()
+        recorded: list[int] = []
+        saw_tick: list[bool] = []
+
+        async def _ticker() -> None:
+            await asyncio.sleep(0)
+            loop_ticked.set()
+
+        def _slow_engine_factory(_settings: Settings) -> _FakeMigrationEngine:
+            recorded.append(threading.get_ident())
+            # Blocks until the loop ticks; if the factory ran on the loop
+            # thread this would time out because the ticker could not run.
+            saw_tick.append(loop_ticked.wait(2.0))
+            return _FakeMigrationEngine([])
+
+        settings = _make_settings().model_copy(update={"health_timeout_seconds": 5.0})
+        ticker = asyncio.create_task(_ticker())
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health.get_or_create_engine", side_effect=_slow_engine_factory),
+        ):
+            result = await _check_database()
+        await ticker
+
+        assert result.status == "ok"
+        assert len(recorded) == 1
+        assert recorded[0] != loop_thread
+        assert saw_tick == [True], "the event loop did not tick while the engine was being acquired"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "probe",
+        ["database", "db_hygiene", "checkpointer", "migrations", "schema_alignment"],
+    )
+    async def test_every_db_probe_acquires_the_engine_off_the_event_loop(self, probe: str) -> None:
+        loop_thread = threading.get_ident()
+        recorded: list[int] = []
+        settings = _make_settings()
+        patches: list[Any] = [
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+        ]
+
+        def _record_and_return(engine_obj: object) -> Any:
+            def _factory(_settings: Settings) -> object:
+                recorded.append(threading.get_ident())
+                return engine_obj
+
+            return _factory
+
+        if probe == "database":
+            engine: object = _FakeMigrationEngine([])
+            check: Any = _check_database
+        elif probe == "db_hygiene":
+            engine = _FakeHygieneEngine(_HYGIENE_HEALTHY_ROW)
+            check = _check_db_hygiene
+        elif probe == "checkpointer":
+            result_mock = MagicMock()
+            result_mock.first.return_value = (CHECKPOINTER_MIGRATION_VERSION,)
+            conn = AsyncMock()
+            conn.__aenter__ = AsyncMock(return_value=conn)
+            conn.__aexit__ = AsyncMock(return_value=None)
+            conn.execute = AsyncMock(return_value=result_mock)
+            conn_engine = AsyncMock()
+            conn_engine.connect = lambda: conn
+            engine = conn_engine
+            check = _check_checkpointer
+        elif probe == "migrations":
+            engine = _FakeMigrationEngine(["0001"])
+            clean = DivergenceCheckResult(
+                diverged=False,
+                db_revisions={"0001"},
+                repo_revisions={"0001"},
+                orphaned_revisions=set(),
+                detail="clean",
+            )
+            patches.append(patch("farna.api.routes.health._load_repo_heads", return_value={"0001"}))
+            patches.append(patch("farna.api.routes.health.check_migration_divergence", return_value=clean))
+            check = _check_migrations
+        else:
+            engine = MagicMock()
+            patches.append(patch("farna.api.routes.health.get_version", return_value="0.4.10"))
+            patches.append(patch("farna.api.routes.health._image_head_revision", return_value="0001"))
+            patches.append(
+                patch(
+                    "farna.api.routes.health._read_runtime_release_identity",
+                    AsyncMock(return_value=("0.4.10", "schema_release")),
+                )
+            )
+            check = _check_schema_alignment
+        patches.append(patch("farna.api.routes.health.get_or_create_engine", side_effect=_record_and_return(engine)))
+
+        with ExitStack() as stack:
+            for active_patch in patches:
+                stack.enter_context(active_patch)
+            result = await check()
+
+        assert result.status == "ok"
+        assert len(recorded) == 1
+        assert recorded[0] != loop_thread, f"{probe} acquired the engine on the event-loop thread"
+
+    def test_concurrent_heads_parses_are_single_flight(self) -> None:
+        from farna.api.routes import health as health_mod
+
+        health_mod._REPO_HEADS_CACHE = None
+        entered = threading.Event()
+        release = threading.Event()
+        parse_calls: list[int] = []
+
+        def _get_heads() -> set[str]:
+            parse_calls.append(threading.get_ident())
+            entered.set()
+            assert release.wait(5.0)
+            return {"0001"}
+
+        tracking = _AttemptTrackingLock()
+        script = MagicMock()
+        script.get_heads.side_effect = _get_heads
+        results: list[set[str]] = []
+        first = threading.Thread(target=lambda: results.append(health_mod._load_repo_heads(_make_settings())))
+        second = threading.Thread(target=lambda: results.append(health_mod._load_repo_heads(_make_settings())))
+        try:
+            with (
+                patch.object(health_mod, "_REPO_HEADS_LOCK", tracking),
+                patch("farna.api.routes.health.ScriptDirectory.from_config", return_value=script),
+            ):
+                first.start()
+                assert entered.wait(5.0)
+                tracking.attempted.clear()
+                second.start()
+                assert tracking.attempted.wait(5.0)
+                assert len(parse_calls) == 1, "second cold caller started its own parse instead of waiting on the lock"
+                release.set()
+                first.join(timeout=5.0)
+                second.join(timeout=5.0)
+        finally:
+            release.set()
+            first.join(timeout=5.0)
+            second.join(timeout=5.0)
+
+        assert len(parse_calls) == 1
+        assert script.get_heads.call_count == 1
+        assert results == [{"0001"}, {"0001"}]
+
+    def test_heads_parse_lock_is_shared_with_migration_guard(self) -> None:
+        from farna.api.routes import health as health_mod
+        from farna.db import migration_guard
+
+        assert health_mod._REPO_HEADS_LOCK is migration_guard.MIGRATION_TREE_PARSE_LOCK
 
 
 # --- FAR-1445: database-hygiene sub-check --------------------------------
