@@ -353,6 +353,11 @@ class WorkspaceSpec:
     # ``host_workspace_read_only`` is true).
     host_workspace_path: str = ""
     host_workspace_read_only: bool = False
+    # True when ``host_workspace_path`` is a Docker-daemon-visible host path
+    # translated from the app-container default folder (Compose mapping): the
+    # path exists on the Docker host, not inside this process, so the Docker
+    # provider validates it syntactically and lets the daemon check existence.
+    host_workspace_daemon_mapped: bool = False
 
 
 @dataclass(frozen=True)

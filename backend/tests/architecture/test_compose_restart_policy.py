@@ -36,6 +36,10 @@ Documented exemptions:
   ``-f docker-compose.yml -f docker-compose.dev.yml`` (FAR-2785); its service
   stubs only re-add a bind mount and inherit the base service's restart policy,
   so it is exempt for the same reason as the ``runner*.yml`` overlays below.
+* ``workspace-init`` - the FAR-3546 one-shot root init service
+  (``restart: "no"`` by design; app services gate on
+  ``condition: service_completed_successfully``). It is not long-running and
+  must NOT self-restart on a clean one-shot exit.
 
 Overlay files (``deploy/compose/runner.yml``, ``deploy/compose/runner-ci.yml``)
 are deliberately NOT enumerated: they are partial overlays applied on top of a
@@ -82,6 +86,11 @@ _EXEMPT_COMPOSE_FILES: frozenset[Path] = frozenset(
 #: Documented profile exemptions: opt-in developer tooling, not the product stack.
 _EXEMPT_PROFILES: frozenset[str] = frozenset({"observability"})
 
+#: Documented one-shot init services. They must declare ``restart: "no"`` and
+#: gate their consumers with ``service_completed_successfully`` (asserted by
+#: backend/tests/unit/scripts/test_runner_workspace_provisioning.py).
+_ONE_SHOT_SERVICES: frozenset[str] = frozenset({"workspace-init"})
+
 #: Where a newly added standalone Compose file would live. Every
 #: ``docker-compose*.yml`` here must be classified as a stack file or an
 #: exemption, so a new file cannot silently escape the restart-policy guard.
@@ -100,7 +109,7 @@ def _enumerated_services() -> list[tuple[Path, str]]:
     for compose_path in _STACK_COMPOSE_FILES:
         compose = yaml.safe_load(compose_path.read_text(encoding="utf-8")) or {}
         for service, definition in (compose.get("services") or {}).items():
-            if _service_is_exempt(definition or {}):
+            if _service_is_exempt(definition or {}) or service in _ONE_SHOT_SERVICES:
                 continue
             services.append((compose_path, service))
     return services

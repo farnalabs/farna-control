@@ -1,0 +1,268 @@
+"""Dispatch-time allowlist resolution and mount audit for runner workspaces.
+
+Shared by the Docker bundled-runner provisioning path and the OS-sandboxed
+local provider so both resolve the profile's ``workspace_folder_id`` against
+the organisation's CURRENT allowlist immediately before workspace creation,
+fail closed, and emit the same path-free audit events.
+
+Resolution rules:
+
+- ``config_json.workspace_path`` is refused (``workspace_path_not_allowed``):
+  an environment profile may never name a host path directly.
+- ``config_json.workspace_folder_id`` selects one allowlisted folder by UUID;
+  the folder is re-read from the organisation's allowlist for THIS dispatch and
+  its stored canonical path is re-validated on disk. A removed folder, a
+  changed/retargeted path or a removed directory is refused.
+- An empty/absent selection keeps the provider's default ephemeral workspace.
+- The selected folder is revalidated by the caller/provider at mount time; no
+  host path is ever included in an audit payload or refusal log detail.
+
+Container-to-host default mapping (Compose): when the app runs in a container
+whose default workspace folder is mounted from a host path, the operator sets
+``FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`` to the Docker-daemon-visible host
+path of that same folder. The translation applies ONLY to the seeded default
+allowlist entry (matched by its deterministic id and canonical path) for the
+Docker runner, and the mapped value comes exclusively from that server-side
+configuration — never from profile input, the database or the API. Local
+routing keeps the in-container path.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from dataclasses import replace
+from typing import Any, cast
+
+from farna.core.workspace_errors import PendingWorkspaceSelection
+from farna.core.workspace_paths import (
+    SelectedWorkspaceFolder,
+    WorkspacePathValidationError,
+    default_workspace_host_path,
+    default_workspace_path,
+    validate_host_workspace_path,
+)
+
+__all__ = [
+    "PendingWorkspaceSelection",
+    "WorkspaceSelectionRefusedError",
+    "build_workspace_audit_payload",
+    "emit_workspace_mount_audit",
+    "resolve_selected_workspace",
+]
+
+_log = logging.getLogger(__name__)
+
+
+class WorkspaceSelectionRefusedError(ValueError):
+    """A dispatch workspace selection was refused (fail closed).
+
+    ``code`` is a stable discriminator the dispatch layer maps onto its typed
+    refusal; ``folder_id`` identifies the allowlist entry when one was parsed.
+    The ``detail`` is operator-facing and intentionally contains no host path.
+    """
+
+    def __init__(self, code: str, detail: str, *, folder_id: uuid.UUID | None = None) -> None:
+        self.code = code
+        self.detail = detail
+        self.folder_id = folder_id
+        super().__init__(f"{code}: {detail}")
+
+
+def _parse_uuid(value: Any) -> uuid.UUID | None:
+    if value is None:
+        return None
+    try:
+        return uuid.UUID(str(value))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def build_workspace_audit_payload(
+    *,
+    provider_type: str,
+    run_id: str,
+    node_id: str,
+    profile_id: str,
+    folder_id: uuid.UUID | str | None = None,
+    is_default: bool | None = None,
+    read_only: bool | None = None,
+    code: str | None = None,
+) -> dict[str, Any]:
+    """Build a path-free audit payload for a workspace mount/refusal decision.
+
+    Only identifiers, booleans and outcome codes are emitted — a host path is
+    never persisted to the audit log (the allowlist management API is the only
+    surface that returns a resolved path).
+    """
+    payload: dict[str, Any] = {
+        "provider_type": provider_type,
+        "run_id": run_id,
+        "node_id": node_id,
+        "profile_id": profile_id,
+    }
+    if folder_id is not None:
+        payload["folder_id"] = str(folder_id)
+    if is_default is not None:
+        payload["is_default"] = is_default
+    if read_only is not None:
+        payload["read_only"] = read_only
+    if code is not None:
+        payload["code"] = code
+    return payload
+
+
+async def emit_workspace_mount_audit(
+    session_factory: Any | None,
+    org_uuid: uuid.UUID | None,
+    *,
+    event_type: str,
+    resource_id: uuid.UUID | None,
+    payload: dict[str, Any],
+) -> None:
+    """Record one workspace mount/refusal decision (best effort, loud log)."""
+    if org_uuid is None:
+        return
+    try:
+        from farna.core.audit_logger.background import append_background_audit_event
+
+        if session_factory is not None:
+            factory: Any = session_factory
+        else:
+            from farna.db.session import AsyncSessionLocal
+
+            factory = AsyncSessionLocal
+        await append_background_audit_event(
+            factory,
+            org_id=org_uuid,
+            event_type=event_type,
+            resource_type="runner_workspace_folder",
+            resource_id=resource_id,
+            actor_source="runner_dispatch",
+            payload_json=payload,
+            log_key="runner_dispatch.workspace_audit_failed",
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # The mount decision itself still fails closed in the caller; an audit
+        # failure must not replace the typed refusal (best-effort with a log).
+        _log.warning("runner_dispatch.workspace_mount_audit_failed", exc_info=True)
+
+
+async def _docker_host_path_for_selected(
+    selected: SelectedWorkspaceFolder,
+    org_uuid: uuid.UUID,
+) -> SelectedWorkspaceFolder:
+    """Apply the explicit container-to-host mapping to the default folder only."""
+    from farna.core.workspace_allowlist import default_workspace_folder_id
+
+    if not selected.is_default or selected.id != default_workspace_folder_id(org_uuid, selected.path):
+        return selected
+    try:
+        host_path = await asyncio.to_thread(default_workspace_host_path)
+    except WorkspacePathValidationError:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_host_mapping_invalid",
+            "The configured default workspace host path is invalid; correct FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR.",
+            folder_id=selected.id,
+        ) from None
+    if host_path is None:
+        return selected
+    try:
+        configured_default = await asyncio.to_thread(validate_host_workspace_path, str(default_workspace_path()))
+    except WorkspacePathValidationError:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_host_mapping_mismatch",
+            "The configured default workspace folder is unavailable, so its host mapping cannot be applied.",
+            folder_id=selected.id,
+        ) from None
+    if str(configured_default) != selected.path:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_host_mapping_mismatch",
+            "The configured default workspace host path does not correspond to the selected default allowlist folder.",
+            folder_id=selected.id,
+        )
+    if host_path == selected.path:
+        return selected
+    return replace(selected, docker_host_path=host_path, docker_host_mapped=True)
+
+
+async def resolve_selected_workspace(
+    *,
+    profile_config: Any,
+    org_id: Any,
+    session_factory: Any | None,
+    provider_type: str,
+) -> SelectedWorkspaceFolder | None:
+    """Resolve and validate the profile's allowlisted folder from current state.
+
+    Returns ``None`` when the profile selects no workspace folder. Raises
+    :class:`WorkspaceSelectionRefusedError` (fail closed, path-free detail) when a
+    selection is present but invalid, no longer allowlisted, unavailable, or
+    unsupported by the selected provider.
+    """
+    cfg = profile_config if isinstance(profile_config, dict) else {}
+    if "workspace_path" in cfg:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_path_not_allowed",
+            "The environment profile names a raw workspace_path. Host paths are never accepted directly: add the folder to the runner workspace allowlist and set workspace_folder_id instead.",
+        )
+    raw_id = cfg.get("workspace_folder_id")
+    if raw_id is None or raw_id == "":
+        return None
+    if not isinstance(raw_id, str):
+        raise WorkspaceSelectionRefusedError(
+            "workspace_folder_id_invalid",
+            "config_json.workspace_folder_id must be a UUID string naming an allowlisted workspace folder.",
+        )
+    folder_id = _parse_uuid(raw_id)
+    if folder_id is None:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_folder_id_invalid",
+            "config_json.workspace_folder_id must be a UUID string naming an allowlisted workspace folder.",
+        )
+    org_uuid = _parse_uuid(org_id)
+    if org_uuid is None:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_allowlist_unavailable",
+            "The organisation context is missing, so the workspace allowlist cannot be checked.",
+            folder_id=folder_id,
+        )
+
+    from farna.core.workspace_allowlist import get_runner_workspace_folder, revalidate_selected_folder
+    from farna.db.background import background_session
+
+    async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
+        folder = await get_runner_workspace_folder(session, org_uuid, folder_id, seed_default=True)
+    if folder is None:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_folder_not_allowlisted",
+            f"Workspace folder {folder_id} is not in this organisation's runner workspace allowlist. Add it in Admin > Runners > Workspace folders and update the environment profile.",
+            folder_id=folder_id,
+        )
+    try:
+        validated = await asyncio.to_thread(revalidate_selected_folder, folder)
+    except WorkspacePathValidationError:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_folder_unavailable",
+            f"Allowlisted workspace folder '{folder.name}' is no longer available; re-check the folder in Admin > Runners > Workspace folders.",
+            folder_id=folder_id,
+        ) from None
+    selected = SelectedWorkspaceFolder(
+        id=validated.id,
+        name=validated.name,
+        path=validated.path,
+        read_only=validated.read_only,
+        is_default=validated.is_default,
+    )
+    if provider_type == "local" and selected.read_only:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_read_only_unsupported",
+            "The OS-sandboxed local runner cannot enforce a read-only host workspace; select a read-write folder or use the Docker runner.",
+            folder_id=selected.id,
+        )
+    if provider_type == "runner_docker":
+        selected = await _docker_host_path_for_selected(selected, org_uuid)
+    return selected

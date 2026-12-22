@@ -18,8 +18,18 @@ _LINUX_INSTALLER = _REPO_ROOT / "scripts" / "install.sh"
 _MACOS_INSTALLER = _REPO_ROOT / "scripts" / "macos" / "install.sh"
 
 _WORKSPACE_ENV = "FARNA_CONTROL_LOCAL_WORKSPACE_DIR"
+_WORKSPACE_HOST_ENV = "FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR"
 _COMPOSE_WORKSPACE_PATH = "/var/lib/farna/workspace"
-_COMPOSE_MOUNT = "./local/workspace:/var/lib/farna/workspace"
+_HOST_PATH_EXPR = "${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}"
+_COMPOSE_MOUNT = f"{_HOST_PATH_EXPR}:{_COMPOSE_WORKSPACE_PATH}"
+_INIT_MOUNT = f"{_HOST_PATH_EXPR}:/workspace"
+
+#: (compose file, app services, expected workspace owner uid) per stack.
+_STACKS = [
+    (_COMPOSE, ("backend", "saq-runner", "saq-system"), 10001),
+    (_COMPOSE_LOCAL, ("saq-runner", "saq-system"), 10001),
+    (_COMPOSE_PROD, ("farna-control",), 33),
+]
 
 
 def _compose(path: Path) -> dict:
@@ -29,22 +39,37 @@ def _compose(path: Path) -> dict:
     return data
 
 
-@pytest.mark.parametrize(
-    ("path", "services"),
-    [
-        (_COMPOSE, ("backend", "saq-runner", "saq-system")),
-        (_COMPOSE_LOCAL, ("saq-runner", "saq-system")),
-        (_COMPOSE_PROD, ("farna-control",)),
-    ],
-)
+def test_compose_workspace_init_provisions_writable_host_folder() -> None:
+    """Every stack ships the one-shot root init that owns/chmods the shared folder."""
+    for path, app_services, owner_uid in _STACKS:
+        compose = _compose(path)
+        services = compose["services"]
+        init = services.get("workspace-init")
+        assert isinstance(init, dict), f"{path.name}: missing workspace-init one-shot service"
+        assert init["image"] == "postgres:16-alpine", f"{path.name}: init must reuse the stack's postgres image"
+        assert init["user"] == "0:0", f"{path.name}: init must run as root to chown the bind mount"
+        assert init["restart"] == "no", f"{path.name}: one-shot init must not restart"
+        assert init["entrypoint"] == ["/bin/sh", "-c"]
+        command = str(init["command"])
+        assert f"chown {owner_uid}:1001 /workspace" in command, f"{path.name}: expected owner {owner_uid}:1001"
+        assert "chmod 0770 /workspace" in command
+        assert "mkdir -p /workspace" in command
+        assert init["volumes"] == [_INIT_MOUNT], f"{path.name}: init must mount the same host path expression"
+        for name in app_services:
+            depends = services[name].get("depends_on") or {}
+            assert depends.get("workspace-init", {}).get("condition") == "service_completed_successfully", f"{path.name}:{name} must wait for workspace-init"
+
+
+@pytest.mark.parametrize(("path", "services"), [(p, s) for p, s, _owner in _STACKS])
 def test_compose_mounts_and_exposes_the_default_workspace(path: Path, services: tuple[str, ...]) -> None:
     compose = _compose(path)
     for name in services:
         service = compose["services"][name]
         environment = service.get("environment", {})
         assert environment.get(_WORKSPACE_ENV) == _COMPOSE_WORKSPACE_PATH, f"{path.name}:{name} must expose {_WORKSPACE_ENV}"
+        assert environment.get(_WORKSPACE_HOST_ENV) == _HOST_PATH_EXPR, f"{path.name}:{name} must expose the daemon-visible host path"
         volumes = service.get("volumes", [])
-        assert _COMPOSE_MOUNT in volumes, f"{path.name}:{name} must mount ./workspace at {_COMPOSE_WORKSPACE_PATH}"
+        assert _COMPOSE_MOUNT in volumes, f"{path.name}:{name} must mount the shared host folder at {_COMPOSE_WORKSPACE_PATH}"
 
 
 def test_windows_installer_creates_persistent_workspace_dir() -> None:

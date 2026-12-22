@@ -7,6 +7,10 @@ the path rules every entry point shares:
 
 - :func:`validate_host_workspace_path` — canonicalisation, symlink resolution,
   traversal rejection, filesystem-root refusal and existence/directory checks;
+- :func:`validate_docker_host_workspace_path` — syntactic validation of a
+  Docker-daemon-visible host path (used for the explicit container-to-host
+  default mapping, where the path exists on the host but not inside the app
+  container);
 - :func:`validate_path_within_root` — the containment predicate for a selected
   path (resolves symlinks so a link cannot escape its allowlisted root);
 - :func:`default_workspace_path` / :func:`ensure_default_workspace_dir` — the
@@ -29,14 +33,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from farna.launcher.env_contract import LOCAL_WORKSPACE_DIR_ENV, read_env
+from farna.launcher.env_contract import (
+    LOCAL_WORKSPACE_DIR_ENV,
+    LOCAL_WORKSPACE_HOST_DIR_ENV,
+    read_env,
+)
 
 __all__ = [
     "DEFAULT_WORKSPACE_SUBPATH",
     "WorkspacePathValidationError",
+    "default_workspace_host_path",
     "default_workspace_path",
     "ensure_default_workspace_dir",
     "is_filesystem_root",
+    "validate_docker_host_workspace_path",
     "validate_host_workspace_path",
     "validate_path_within_root",
 ]
@@ -65,12 +75,30 @@ class WorkspacePathValidationError(ValueError):
 
 @dataclass(frozen=True)
 class SelectedWorkspaceFolder:
-    """A validated allowlisted folder selected for one dispatch."""
+    """A validated allowlisted folder selected for one dispatch.
+
+    ``path`` is the canonical folder path as visible to this process (the
+    local runner and the allowlist store use it). For the Docker runner the
+    bind source must be a path the Docker daemon resolves on the HOST:
+    ``docker_host_path`` carries that path when an explicit container-to-host
+    mapping applies (Compose's default workspace folder), and
+    ``docker_host_mapped`` marks it as a translated daemon-only path whose
+    existence is checked by the daemon rather than this process.
+    """
 
     id: uuid.UUID
     name: str
     path: str
     read_only: bool
+    is_default: bool = False
+    docker_host_path: str | None = None
+    docker_host_mapped: bool = False
+
+    def docker_bind_path(self) -> tuple[str, bool]:
+        """Return ``(bind_source, mapped)`` for a Docker bind mount."""
+        if self.docker_host_path:
+            return self.docker_host_path, self.docker_host_mapped
+        return self.path, False
 
 
 def is_filesystem_root(path: str | Path) -> bool:
@@ -96,21 +124,13 @@ def _has_traversal(raw: str) -> bool:
     return _TRAVERSAL_PART in parts
 
 
-def validate_host_workspace_path(raw: Any) -> Path:
-    """Validate and canonicalise one host workspace folder path.
+_WINDOWS_ABSOLUTE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
-    Rules (fail closed, each with a typed ``code``):
 
-    - a non-empty string without NUL/control characters;
-    - no ``..`` traversal component anywhere in the supplied path;
-    - not a filesystem root (POSIX ``/``, Windows drive root, UNC root);
-    - absolute after ``~`` expansion;
-    - the path exists and is a directory;
-    - symlinks are resolved (``strict=True``); the CANONICAL resolved path is
-      returned and must itself not be a filesystem root.
-
-    Returns the resolved absolute directory :class:`pathlib.Path`.
-    """
+def _validate_absolute_host_path(raw: Any, *, require_directory: bool) -> Path:
+    """Shared syntactic + canonical host path validation (fail closed)."""
+    if isinstance(raw, Path):
+        raw = str(raw)
     if not isinstance(raw, str):
         raise WorkspacePathValidationError("workspace_path_invalid", "Workspace path must be a string.")
     value = raw.strip()
@@ -135,9 +155,68 @@ def validate_host_workspace_path(raw: Any) -> Path:
         raise WorkspacePathValidationError("workspace_path_unresolvable", f"Workspace folder {raw!r} could not be resolved: {exc}") from exc
     if is_filesystem_root(resolved):
         raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Refusing to allow a workspace path that resolves to the filesystem root ({raw!r}).")
-    if not resolved.is_dir():
+    if require_directory and not resolved.is_dir():
         raise WorkspacePathValidationError("workspace_path_not_directory", f"Workspace path {raw!r} is not a directory.")
     return resolved
+
+
+def validate_host_workspace_path(raw: Any) -> Path:
+    """Validate and canonicalise one host workspace folder path.
+
+    Rules (fail closed, each with a typed ``code``):
+
+    - a non-empty string without NUL/control characters;
+    - no ``..`` traversal component anywhere in the supplied path;
+    - not a filesystem root (POSIX ``/``, Windows drive root, UNC root);
+    - absolute after ``~`` expansion;
+    - the path exists and is a directory;
+    - symlinks are resolved (``strict=True``); the CANONICAL resolved path is
+      returned and must itself not be a filesystem root.
+
+    Returns the resolved absolute directory :class:`pathlib.Path`.
+    """
+    return _validate_absolute_host_path(raw, require_directory=True)
+
+
+def _is_syntactically_absolute_host_path(value: str) -> bool:
+    """Absolute on any supported host platform (POSIX, Windows drive, UNC).
+
+    The app may run inside a Linux container while the Docker daemon resolves
+    a Windows or UNC host path (Docker Desktop), so the check cannot rely on
+    this process's :meth:`Path.is_absolute`.
+    """
+    if value.startswith("/"):
+        return True
+    if _WINDOWS_ABSOLUTE_RE.match(value):
+        return True
+    return value.startswith("\\\\")
+
+
+def validate_docker_host_workspace_path(raw: Any) -> str:
+    """Syntactically validate a Docker-daemon-visible host workspace path.
+
+    Used only for an explicit server-side container-to-host mapping (the
+    Compose default folder), where the host path exists on the Docker host but
+    is not visible inside the app container. Rules (fail closed, same codes as
+    :func:`validate_host_workspace_path`): non-empty string without control
+    characters, no ``..`` traversal component, an absolute POSIX / Windows
+    drive / UNC path, and not a filesystem root. Existence is checked by the
+    Docker daemon when the container is created.
+    """
+    if not isinstance(raw, str):
+        raise WorkspacePathValidationError("workspace_path_invalid", "Workspace host path must be a string.")
+    value = raw.strip()
+    if not value:
+        raise WorkspacePathValidationError("workspace_path_empty", "Workspace host path must not be empty.")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise WorkspacePathValidationError("workspace_path_invalid", "Workspace host path contains control characters.")
+    if _has_traversal(value):
+        raise WorkspacePathValidationError("workspace_path_traversal", f"Workspace host path {raw!r} must not contain '..' traversal components.")
+    if is_filesystem_root(value):
+        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Refusing to allow the filesystem root {raw!r}; choose a dedicated folder.")
+    if not _is_syntactically_absolute_host_path(value):
+        raise WorkspacePathValidationError("workspace_path_not_absolute", f"Workspace host path {raw!r} must be an absolute path.")
+    return value
 
 
 def validate_path_within_root(candidate: str | Path, root: str | Path) -> Path:
@@ -145,16 +224,31 @@ def validate_path_within_root(candidate: str | Path, root: str | Path) -> Path:
 
     Both sides are resolved with ``strict=True``; a missing candidate raises
     ``workspace_path_not_found``. A symlink inside the root whose target leaves
-    the root is refused with ``workspace_path_outside_root``.
+    the root is refused with ``workspace_path_outside_root``. The root must be
+    an existing directory; the candidate may be a file or a directory.
     """
     canonical_root = validate_host_workspace_path(str(root))
-    canonical_candidate = validate_host_workspace_path(str(candidate))
+    canonical_candidate = _validate_absolute_host_path(candidate, require_directory=False)
     if canonical_candidate != canonical_root and canonical_root not in canonical_candidate.parents:
         raise WorkspacePathValidationError(
             "workspace_path_outside_root",
             f"Workspace path {str(candidate)!r} resolves outside the allowlisted root {str(canonical_root)!r}.",
         )
     return canonical_candidate
+
+
+def default_workspace_host_path() -> str | None:
+    """Explicit host-visible default folder path for the Docker daemon, if set.
+
+    ``FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`` is read only when an operator
+    configures a container-to-host mapping (Compose); native installs leave it
+    empty so the default folder path is identical for both runners and the
+    folder is never translated to an arbitrary path.
+    """
+    raw = read_env(os.environ, LOCAL_WORKSPACE_HOST_DIR_ENV)
+    if not raw:
+        return None
+    return validate_docker_host_workspace_path(raw)
 
 
 def default_workspace_path() -> Path:

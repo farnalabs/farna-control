@@ -82,6 +82,10 @@ SUPERVISED_PARENT_ENV: Final = "FARNA_CONTROL_SUPERVISED_PARENT"
 LEGACY_SHIM_PATH_ENV: Final = "FARNA_CONTROL_LEGACY_SHIM_PATH"
 #: Host directory the built-in local runner may use as a workspace.
 LOCAL_WORKSPACE_DIR_ENV: Final = "FARNA_CONTROL_LOCAL_WORKSPACE_DIR"
+#: Docker-daemon-visible host path corresponding to the configured default
+#: workspace folder when the app runs in a container (Compose). Empty means the
+#: default folder path is used for both runners (native installs).
+LOCAL_WORKSPACE_HOST_DIR_ENV: Final = "FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR"
 
 
 def candidate_names(canonical: str) -> tuple[str, ...]:

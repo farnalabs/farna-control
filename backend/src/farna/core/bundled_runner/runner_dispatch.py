@@ -84,7 +84,14 @@ from farna.core.runtime_provider import (
     egress_tier_for_provider_type,
 )
 from farna.core.runtime_provider.hub import RuntimeProviderHub
+from farna.core.workspace_errors import SandboxDispatchUnboundError, WorkspaceFolderRefusedError
 from farna.core.workspace_labels import EGRESS_POSTURE, NODE_ID, ORG_ID, RUN_ID, stamp
+from farna.core.workspace_selection import (
+    PendingWorkspaceSelection,
+    WorkspaceSelectionRefusedError,
+    build_workspace_audit_payload,
+    resolve_selected_workspace,
+)
 from farna.ports import UnboundSlotError
 from farna.settings import MAX_NODE_TIMEOUT_SECONDS
 from farna.util import validate_workspace_network
@@ -115,10 +122,6 @@ _STREAM_THROTTLE_INTERVAL = 1.0
 _PROVIDER_ACLOSE_TIMEOUT = 60.0
 _DESTROY_TIMEOUT = 30.0
 _LOOP_BRIDGE_CLOSE_TIMEOUT = 30.0
-
-
-class SandboxDispatchUnboundError(ValueError):
-    """Typed config error for a dispatch-unbound pipeline-level provider ref."""
 
 
 class AirGapSubstrateRefusedError(SandboxDispatchUnboundError):
@@ -563,20 +566,87 @@ async def resolve_sandbox_dispatch_route(
         # unsandboxed fallback exists.
         local_route = await _resolve_local_dispatch_route(profile)
         # The local tier provisions through the legacy sandbox provisioning
-        # seam, which builds a bare WorkspaceSpec. Resolve the profile's
-        # allowlisted workspace selection here (the dispatch route already has
-        # the profile and session factory) and hand it to this route's provider
-        # instance, which consumes it in create_workspace. Docker resolves the
-        # same selection in _provision_workspace.
-        selected_local_workspace = await _resolve_workspace_folder_for_dispatch(
-            profile,
-            org_id=org_id_raw,
+        # seam, which builds a bare WorkspaceSpec. Carry the RAW selection to
+        # the provider; the bound callbacks resolve_selected_workspace against
+        # the CURRENT allowlist immediately before create_workspace (so a
+        # folder removed after route resolution is refused at mount time) with
+        # real run/node ids and emit the mount audit only after successful
+        # creation. The callbacks keep the DB/audit imports out of the runtime
+        # provider module (import-linter: connectors -> runtime_provider must
+        # not reach the API layer).
+        profile_config = getattr(profile, "config_json", None)
+        config_copy = dict(profile_config) if isinstance(profile_config, dict) else {}
+
+        async def _resolve_local_selection(
+            *,
+            org_id: Any,
+            session_factory: Any,
+            run_id: str,
+            node_id: str,
+            profile_id: str,
+        ) -> Any | None:
+            try:
+                return await resolve_selected_workspace(
+                    profile_config=config_copy,
+                    org_id=org_id,
+                    session_factory=session_factory,
+                    provider_type="local",
+                )
+            except WorkspaceSelectionRefusedError as refusal:
+                org_uuid = _parse_uuid(org_id)
+                if org_uuid is not None:
+                    await _emit_workspace_mount_audit(
+                        session_factory,
+                        org_uuid,
+                        event_type="runner_workspace_mount_refused",
+                        resource_id=refusal.folder_id,
+                        payload=build_workspace_audit_payload(
+                            provider_type="local",
+                            run_id=run_id,
+                            node_id=node_id,
+                            profile_id=profile_id,
+                            folder_id=refusal.folder_id,
+                            code=refusal.code,
+                        ),
+                    )
+                raise WorkspaceFolderRefusedError(refusal.code, refusal.detail) from refusal
+
+        async def _audit_local_mount(
+            *,
+            event_type: str,
+            folder: Any,
+            run_id: str,
+            node_id: str,
+            profile_id: str,
+            code: str | None = None,
+        ) -> None:
+            org_uuid = _parse_uuid(org_id_raw)
+            if org_uuid is None:
+                return
+            await _emit_workspace_mount_audit(
+                session_factory,
+                org_uuid,
+                event_type=event_type,
+                resource_id=folder.id,
+                payload=build_workspace_audit_payload(
+                    provider_type="local",
+                    run_id=run_id,
+                    node_id=node_id,
+                    profile_id=profile_id,
+                    folder_id=folder.id,
+                    is_default=getattr(folder, "is_default", None),
+                    read_only=getattr(folder, "read_only", None),
+                    code=code,
+                ),
+            )
+
+        local_route.provider.pending_workspace_selection = PendingWorkspaceSelection(
+            profile_config=config_copy,
+            org_id=str(org_id_raw) if org_id_raw is not None else None,
             session_factory=session_factory,
-            run_id="",
-            node_id="",
+            resolve=_resolve_local_selection,
+            audit=_audit_local_mount,
         )
-        if selected_local_workspace is not None:
-            local_route.provider.selected_workspace_folder = selected_local_workspace
         return local_route
     if provider_type == "runner_docker":
         # Fail-loud (and documented) when the profile still carries the release-
@@ -660,20 +730,6 @@ def _parse_uuid(value: Any) -> uuid.UUID | None:
         return None
 
 
-class WorkspaceFolderRefusedError(SandboxDispatchUnboundError):
-    """The run's selected host workspace folder is not allowlisted or unusable.
-
-    A :class:`SandboxDispatchUnboundError` subclass so every existing handler of
-    the dispatch-unbound family catches it, while the typed ``code`` gives the
-    caller an actionable discriminator. Raised BEFORE any provider/workspace is
-    created (fail closed).
-    """
-
-    def __init__(self, code: str, detail: str) -> None:
-        self.code = code
-        super().__init__(f"{code}: {detail}")
-
-
 async def _emit_workspace_mount_audit(
     session_factory: Callable[..., Any] | None,
     org_uuid: uuid.UUID,
@@ -717,118 +773,45 @@ async def _resolve_workspace_folder_for_dispatch(
     session_factory: Callable[..., Any] | None,
     run_id: str,
     node_id: str,
+    provider_type: str = "runner_docker",
 ) -> Any | None:
-    """Resolve and validate the allowlisted host workspace folder for this run.
+    """Resolve the allowlisted host workspace folder from the CURRENT allowlist.
 
-    Selection is explicit in the environment profile's ``config_json``:
-
-    * ``workspace_folder_id`` (string UUID) selects an allowlisted folder by id.
-      The folder is re-read for this organisation at dispatch time and its stored
-      path is re-validated (must still exist, be a non-root directory and resolve
-      to the same canonical path) — an arbitrary host path can never be supplied.
-    * ``workspace_path`` is REFUSED (never honoured): a profile may not name a
-      host path directly; the administrator must add the folder to the allowlist
-      and bind its id.
-    * Absent/None selection keeps the provider's default ephemeral workspace.
-
-    Returns a :class:`farna.core.workspace_paths.SelectedWorkspaceFolder` or
-    ``None``. Raises :class:`WorkspaceFolderRefusedError` (fail closed) when a
-    selection is made but is not allowlisted or has become unusable.
+    Selection is explicit in the environment profile's ``config_json``; the
+    allowlist is read and the stored path revalidated at dispatch time (right
+    before workspace creation), never during route resolution. Returns the
+    selected folder or ``None``; a refusal emits a path-free
+    ``runner_workspace_mount_refused`` audit event and raises
+    :class:`WorkspaceFolderRefusedError` (fail closed). The
+    ``runner_workspace_mounted`` event is emitted by the caller only after the
+    workspace was actually created.
     """
-    cfg = getattr(profile, "config_json", None) or {}
-    if not isinstance(cfg, dict):
-        cfg = {}
-    if "workspace_path" in cfg:
-        org_uuid = _parse_uuid(org_id)
-        if org_uuid is not None:
-            await _emit_workspace_mount_audit(
-                session_factory,
-                org_uuid,
-                event_type="runner_workspace_mount_refused",
-                resource_id=None,
-                payload={"code": "workspace_path_not_allowed", "run_id": run_id, "node_id": node_id, "profile_id": str(getattr(profile, "id", ""))},
-            )
-        raise WorkspaceFolderRefusedError(
-            "workspace_path_not_allowed",
-            "The environment profile names a raw workspace_path. Host paths are never accepted directly: add the folder to the runner workspace allowlist and set workspace_folder_id instead.",
-        )
-    raw_id = cfg.get("workspace_folder_id")
-    if raw_id is None or raw_id == "":
-        return None
     org_uuid = _parse_uuid(org_id)
-    profile_id = getattr(profile, "id", None)
-    invalid_detail: str | None = None
-    folder_id: uuid.UUID | None = None
-    if not isinstance(raw_id, str):
-        invalid_detail = "config_json.workspace_folder_id must be a UUID string naming an allowlisted workspace folder."
-    else:
-        folder_id = _parse_uuid(raw_id)
-        if folder_id is None:
-            invalid_detail = f"config_json.workspace_folder_id {raw_id!r} is not a valid UUID."
-    if invalid_detail is not None:
+    profile_id = str(getattr(profile, "id", "") or "")
+    try:
+        return await resolve_selected_workspace(
+            profile_config=getattr(profile, "config_json", None),
+            org_id=org_id,
+            session_factory=session_factory,
+            provider_type=provider_type,
+        )
+    except WorkspaceSelectionRefusedError as refusal:
         if org_uuid is not None:
             await _emit_workspace_mount_audit(
                 session_factory,
                 org_uuid,
                 event_type="runner_workspace_mount_refused",
-                resource_id=None,
-                payload={"code": "workspace_folder_id_invalid", "run_id": run_id, "node_id": node_id, "profile_id": str(profile_id or "")},
+                resource_id=refusal.folder_id,
+                payload=build_workspace_audit_payload(
+                    provider_type=provider_type,
+                    run_id=run_id,
+                    node_id=node_id,
+                    profile_id=profile_id,
+                    folder_id=refusal.folder_id,
+                    code=refusal.code,
+                ),
             )
-        raise WorkspaceFolderRefusedError("workspace_folder_id_invalid", invalid_detail)
-    assert folder_id is not None
-    if org_uuid is None:
-        raise WorkspaceFolderRefusedError("workspace_allowlist_unavailable", "The organisation context is missing, so the workspace allowlist cannot be checked.")
-
-    from farna.core.workspace_allowlist import get_runner_workspace_folder, revalidate_selected_folder
-    from farna.core.workspace_paths import SelectedWorkspaceFolder, WorkspacePathValidationError
-    from farna.db.background import background_session
-
-    async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
-        folder = await get_runner_workspace_folder(session, org_uuid, folder_id, seed_default=True)
-    if folder is None:
-        await _emit_workspace_mount_audit(
-            session_factory,
-            org_uuid,
-            event_type="runner_workspace_mount_refused",
-            resource_id=folder_id,
-            payload={"code": "workspace_folder_not_allowlisted", "run_id": run_id, "node_id": node_id, "profile_id": str(profile_id or ""), "requested_folder_id": str(folder_id)},
-        )
-        raise WorkspaceFolderRefusedError(
-            "workspace_folder_not_allowlisted",
-            f"Workspace folder {folder_id} is not in this organisation's runner workspace allowlist. Add it in Admin > Runners > Workspace folders and update the environment profile.",
-        )
-    try:
-        validated = await asyncio.to_thread(revalidate_selected_folder, folder)
-    except WorkspacePathValidationError as exc:
-        await _emit_workspace_mount_audit(
-            session_factory,
-            org_uuid,
-            event_type="runner_workspace_mount_refused",
-            resource_id=folder_id,
-            payload={"code": "workspace_folder_unavailable", "run_id": run_id, "node_id": node_id, "profile_id": str(profile_id or ""), "path": folder.path, "detail": str(exc)},
-        )
-        raise WorkspaceFolderRefusedError("workspace_folder_unavailable", f"Allowlisted workspace folder '{folder.name}' is no longer usable: {exc}") from exc
-    selected = SelectedWorkspaceFolder(
-        id=validated.id,
-        name=validated.name,
-        path=validated.path,
-        read_only=validated.read_only,
-    )
-    await _emit_workspace_mount_audit(
-        session_factory,
-        org_uuid,
-        event_type="runner_workspace_mounted",
-        resource_id=selected.id,
-        payload={
-            "run_id": run_id,
-            "node_id": node_id,
-            "profile_id": str(profile_id or ""),
-            "folder_id": str(selected.id),
-            "path": selected.path,
-            "read_only": selected.read_only,
-        },
-    )
-    return selected
+        raise WorkspaceFolderRefusedError(refusal.code, refusal.detail) from refusal
 
 
 def _workspace_spec_for_dispatch(
@@ -941,6 +924,12 @@ def _workspace_spec_for_dispatch(
     # non-numeric one, AttributeError on a malformed non-dict config — never
     # a silent substitute default).
     _timeout_seconds = int(cfg.get("timeout_seconds", TEMPLATE_CONFIG_JSON["timeout_seconds"]))
+    host_bind_path = ""
+    host_bind_mapped = False
+    if workspace_folder is not None:
+        bind_path, bind_mapped = workspace_folder.docker_bind_path()
+        host_bind_path = str(bind_path or "")
+        host_bind_mapped = bool(bind_mapped)
     return WorkspaceSpec(
         environment_profile_id=profile.id,
         organisation_id=org_id,  # type: ignore[arg-type]
@@ -957,9 +946,13 @@ def _workspace_spec_for_dispatch(
         secret_values=tuple(secret_values),
         egress_broker_enabled=True,
         # Validated allowlisted host workspace selection (empty when
-        # the run keeps the provider's default ephemeral workspace).
-        host_workspace_path=str(getattr(workspace_folder, "path", "") or "") if workspace_folder is not None else "",
+        # the run keeps the provider's default ephemeral workspace). Docker
+        # uses the daemon-visible bind path (the explicit Compose default
+        # mapping is marked daemon-mapped so the provider skips the
+        # app-container existence check).
+        host_workspace_path=host_bind_path,
         host_workspace_read_only=bool(getattr(workspace_folder, "read_only", False)) if workspace_folder is not None else False,
+        host_workspace_daemon_mapped=host_bind_mapped,
     )
 
 
@@ -1503,12 +1496,18 @@ async def _provision_workspace(
     provider = request.route.provider
     if profile is None or provider is None:
         raise RuntimeError("Bundled Runner route resolved without a profile/provider")
+    # Resolve/revalidate against the CURRENT allowlist immediately before
+    # provisioning. A refusal emits runner_workspace_mount_refused with the
+    # real run/node ids and fails closed; the mounted audit is emitted only
+    # AFTER provider.create_workspace succeeds (same semantics as the local
+    # provider).
     selected_workspace = await _resolve_workspace_folder_for_dispatch(
         profile,
         org_id=request.org_id,
         session_factory=session_factory,
         run_id=request.run_id,
         node_id=request.node_id,
+        provider_type=request.route.provider_type,
     )
     spec = _workspace_spec_for_dispatch(
         profile,
@@ -1521,7 +1520,45 @@ async def _provision_workspace(
         secret_values=request.secret_values,
         workspace_folder=selected_workspace,
     )
-    provider_ref = await provider.create_workspace(spec)
+    audit_org_uuid = request.org_uuid if request.org_uuid is not None else _parse_uuid(request.org_id)
+    profile_id = str(getattr(profile, "id", "") or "")
+    try:
+        provider_ref = await provider.create_workspace(spec)
+    except Exception:
+        if selected_workspace is not None and audit_org_uuid is not None:
+            await _emit_workspace_mount_audit(
+                session_factory,
+                audit_org_uuid,
+                event_type="runner_workspace_mount_refused",
+                resource_id=selected_workspace.id,
+                payload=build_workspace_audit_payload(
+                    provider_type=request.route.provider_type,
+                    run_id=request.run_id,
+                    node_id=request.node_id,
+                    profile_id=profile_id,
+                    folder_id=selected_workspace.id,
+                    is_default=selected_workspace.is_default,
+                    read_only=selected_workspace.read_only,
+                    code="workspace_provision_failed",
+                ),
+            )
+        raise
+    if selected_workspace is not None and audit_org_uuid is not None:
+        await _emit_workspace_mount_audit(
+            session_factory,
+            audit_org_uuid,
+            event_type="runner_workspace_mounted",
+            resource_id=selected_workspace.id,
+            payload=build_workspace_audit_payload(
+                provider_type=request.route.provider_type,
+                run_id=request.run_id,
+                node_id=request.node_id,
+                profile_id=profile_id,
+                folder_id=selected_workspace.id,
+                is_default=selected_workspace.is_default,
+                read_only=selected_workspace.read_only,
+            ),
+        )
     _emit_script_span_event(
         "script.provisioned",
         {"sandbox_id": provider_ref, "provider": "runner_docker", "mode": request.sandbox_mode},
