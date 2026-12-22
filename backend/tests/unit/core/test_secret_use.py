@@ -7,6 +7,7 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -21,6 +22,7 @@ from farna.auth.permissions import (
     assert_org_role,
     resolve_required,
 )
+from farna.core import secret_use
 from farna.core.secret_use import (
     SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
     SURFACE_PIPELINE_NODE_ENV_VAR,
@@ -40,6 +42,7 @@ from farna.core.secret_use import (
     graph_node_delivery_digest,
     graph_secret_bindings,
     profile_delivery_digest,
+    record_graph_secret_ref_stamps,
     record_secret_ref_stamps,
     resolve_effective_agent_secret_refs,
     secret_reference_keys_in_text,
@@ -47,6 +50,7 @@ from farna.core.secret_use import (
 )
 from farna.db.models.audit_event import AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.secret_ref_grandfather import SecretRefGrandfather
 
 _TABLES = (
     "organisations",
@@ -577,3 +581,598 @@ async def test_secret_resolution_is_audited_with_run_node_and_key_name_only(
     assert any(p["secret_key_name"] == "API_KEY" and p["outcome"] == "resolved" and p["node_id"] == "node-42" and p["run_id"] == run_id for p in payloads)
     assert any(p["secret_key_name"] == "MISSING_KEY" and p["outcome"] == "missing" for p in payloads)
     assert _SECRET_VALUE not in str(payloads)
+
+
+def test_reference_and_binding_helper_edge_branches() -> None:
+    from types import SimpleNamespace
+
+    assert extract_secret_reference_key(None) is None
+    assert extract_secret_reference_key(123) is None
+    assert extract_secret_reference_key("secretref://") is None
+    assert extract_secret_reference_key("secretref://bad key") is None
+    assert not secret_reference_keys_in_text(None)
+    effective = resolve_effective_agent_secret_refs(
+        [
+            [{"env_var": "", "secret_key": "secretref://X"}, {"env_var": "A", "secret_key": "not-a-ref"}],
+            [SimpleNamespace(env_var="B", mode=None, secret_key="secretref://ROW_OBJ")],
+        ]
+    )
+    assert effective == {"B": "ROW_OBJ"}
+    assert secret_use.profile_delivery_payload(None) is None
+    assert environment_profile_secret_bindings([None, "", "  ", 123, "OK"], delivery_digest="d") == {_binding(surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF, target="OK", key="OK", node_id=None, digest="d")}
+    assert secret_use._normalise_profile_id(uuid.uuid4()) is not None
+    assert secret_use._normalise_profile_id("not-a-uuid") is None
+
+
+@pytest.mark.asyncio
+async def test_graph_bindings_skip_malformed_nodes_and_plain_values(factory: async_sessionmaker[AsyncSession]) -> None:
+    nodes = [
+        "not-a-node",
+        {"id": "n1", "environment_profile_id": "not-a-uuid", "env_vars": ["not-a-dict"]},
+        {"id": "n2", "environment_profile_id": uuid.uuid4(), "env_vars": {"PLAIN": "value", "REF": "{{ secrets.KEY }}"}},
+    ]
+    async with factory() as session:
+        bindings = await graph_secret_bindings(session, org_id=_ORG_ID, nodes=nodes, surface=SURFACE_PIPELINE_NODE_ENV_VAR)
+    assert {(b.target, b.secret_key) for b in bindings} == {("n2:REF", "KEY")}
+
+
+@pytest.mark.asyncio
+async def test_enforce_secret_use_target_change_actor_none_and_always_required(factory: async_sessionmaker[AsyncSession]) -> None:
+    non_holder = _actor(grants=frozenset({"pipeline.graph.update"}))
+    stored = {_binding(target="node-1:API_KEY", key="API_KEY")}
+    incoming_target = {_binding(target="node-2:API_KEY", key="API_KEY")}
+    async with factory() as session:
+        with pytest.raises(SecretUseDenied) as exc:
+            await enforce_secret_use(
+                session,
+                actor=non_holder,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                operation="pipeline.graph.update",
+                resource_type="pipeline",
+                resource_id=uuid.uuid4(),
+                incoming=incoming_target,
+                stored=stored,
+            )
+        assert exc.value.reason == "secret_target_changed"
+        with pytest.raises(SecretUseDenied) as no_ctx:
+            await enforce_secret_use(
+                session,
+                actor=None,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                operation="pipeline.graph.update",
+                resource_type="pipeline",
+                resource_id=None,
+                incoming=stored,
+                stored=set(),
+                is_new_resource=True,
+            )
+        assert no_ctx.value.reason == "new_resource_requires_secret_use"
+        with pytest.raises(SecretUseDenied) as no_stamp:
+            await enforce_secret_use(
+                session,
+                actor=non_holder,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                operation="pipeline.graph.update",
+                resource_type="pipeline",
+                resource_id=None,
+                incoming=stored,
+                stored=stored,
+            )
+        assert no_stamp.value.reason == "binding_not_grandfathered"
+        with pytest.raises(SecretUseDenied) as always:
+            await enforce_secret_use(
+                session,
+                actor=non_holder,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                operation="publish",
+                resource_type="pipeline",
+                resource_id=uuid.uuid4(),
+                incoming=stored,
+                stored=stored,
+                always_required_reason="publish_requires_secret_use",
+            )
+        assert always.value.reason == "publish_requires_secret_use"
+
+
+@pytest.mark.asyncio
+async def test_audit_denial_and_stamp_failure_branches(
+    factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actor_no_account = SecretUseActor(
+        organisation_id=_ORG_ID,
+        account_id=None,
+        org_role="operator",
+        key_grants=frozenset({"pipeline.graph.update"}),
+        surface="rest",
+        credential="api_key",
+    )
+    binding = _binding()
+    await secret_use._append_secret_use_denied(
+        None,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        operation="op",
+        resource_type="pipeline",
+        resource_id=None,
+        reason="new_secret_binding",
+        bindings=[binding],
+        audit_context=None,
+    )
+    await secret_use._append_secret_use_denied(
+        actor_no_account,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        operation="op",
+        resource_type="pipeline",
+        resource_id=None,
+        reason="new_secret_binding",
+        bindings=[binding],
+        audit_context=None,
+    )
+
+    from farna.core import audit_coverage
+
+    async def _cancel_gen(*_args: Any, **_kwargs: Any):
+        raise asyncio.CancelledError
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(audit_coverage, "audit_session", _cancel_gen)
+    with pytest.raises(asyncio.CancelledError):
+        await secret_use._append_secret_use_denied(
+            actor_no_account,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            operation="op",
+            resource_type="pipeline",
+            resource_id=None,
+            reason="new_secret_binding",
+            bindings=[binding],
+            audit_context=None,
+        )
+
+    async def _error_gen(*_args: Any, **_kwargs: Any):
+        raise RuntimeError("audit down")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(audit_coverage, "audit_session", _error_gen)
+    await secret_use._append_secret_use_denied(
+        actor_no_account,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        operation="op",
+        resource_type="pipeline",
+        resource_id=None,
+        reason="new_secret_binding",
+        bindings=[binding],
+        audit_context=None,
+    )
+
+    failing_session = AsyncMock()
+    failing_session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+    non_holder = _actor(grants=frozenset({"pipeline.graph.update"}))
+    with pytest.raises(SecretUseDenied) as exc:
+        await enforce_secret_use(
+            failing_session,
+            actor=non_holder,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            operation="pipeline.graph.update",
+            resource_type="pipeline",
+            resource_id=uuid.uuid4(),
+            incoming={binding},
+            stored={binding},
+        )
+    assert exc.value.reason == "binding_not_grandfathered"
+    with pytest.raises(SecretUseDenied):
+        await enforce_secret_use(
+            failing_session,
+            actor=non_holder,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            operation="pipeline.graph.update",
+            resource_type="pipeline",
+            resource_id=uuid.uuid4(),
+            incoming={binding},
+            stored={binding},
+        )
+    await record_secret_ref_stamps(failing_session, org_id=_ORG_ID, surface=SURFACE_PIPELINE_NODE_ENV_VAR, resource_id=None, bindings={binding})
+    await record_secret_ref_stamps(failing_session, org_id=_ORG_ID, surface=SURFACE_PIPELINE_NODE_ENV_VAR, resource_id=uuid.uuid4(), bindings={binding})
+
+    async with factory() as session:
+        resource_id = uuid.uuid4()
+        await record_secret_ref_stamps(
+            session,
+            org_id=_ORG_ID,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            resource_id=resource_id,
+            bindings={binding},
+        )
+        await session.commit()
+    async with factory() as session:
+        await record_secret_ref_stamps(
+            session,
+            org_id=_ORG_ID,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            resource_id=resource_id,
+            bindings=set(),
+        )
+        await session.commit()
+        remaining = (
+            (
+                await session.execute(
+                    select(SecretRefGrandfather).where(
+                        SecretRefGrandfather.organisation_id == _ORG_ID,
+                        SecretRefGrandfather.resource_id == resource_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert not remaining
+
+
+@pytest.mark.asyncio
+async def test_record_graph_stamps_noops_and_dependent_graph_branches(factory: async_sessionmaker[AsyncSession]) -> None:
+    from farna.db.models.composite_template import CompositeTemplate
+    from farna.db.models.pipeline import Pipeline
+
+    await secret_use.record_graph_secret_ref_stamps(AsyncMock(), org_id=_ORG_ID, surface=SURFACE_PIPELINE_NODE_ENV_VAR, resource_id=None, nodes=[])
+    async with factory() as session:
+        await record_graph_secret_ref_stamps(
+            session,
+            org_id=_ORG_ID,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            resource_id=uuid.uuid4(),
+            nodes=[{"id": "n", "env_vars": {"PLAIN": "x"}}],
+        )
+
+    profile_id = uuid.uuid4()
+    other_profile = uuid.uuid4()
+    async with factory() as session, session.begin():
+        session.add(
+            Pipeline(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="malformed-pipeline",
+                graph_nodes_json="not-a-list",
+                environment_profile_id=profile_id,
+            )
+        )
+        session.add(
+            Pipeline(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="dependent-pipeline",
+                environment_profile_id=profile_id,
+                graph_nodes_json=[
+                    "not-a-node",
+                    {"id": "no-env", "env_vars": "bad"},
+                    {"id": "other-profile", "environment_profile_id": str(other_profile), "env_vars": {"X": "{{ secrets.OTHER }}"}},
+                    {"id": "matching", "environment_profile_id": str(profile_id), "env_vars": {"A": "plain", "B": "{{ secrets.DEP_KEY }}"}},
+                    {"id": "default-profile", "env_vars": {"C": "{{ secrets.DEFAULT_KEY }}"}},
+                ],
+            )
+        )
+        session.add(
+            CompositeTemplate(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="malformed-template",
+                sub_pipeline_graph_json="not-a-dict",
+                parameter_ports_json=[],
+                version="1.0.0",
+            )
+        )
+        session.add(
+            CompositeTemplate(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="template-bad-nodes",
+                sub_pipeline_graph_json={"nodes": "not-a-list"},
+                parameter_ports_json=[],
+                version="1.0.0",
+            )
+        )
+        session.add(
+            CompositeTemplate(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="template-dependent",
+                sub_pipeline_graph_json={
+                    "nodes": [
+                        "not-a-node",
+                        {"id": "wrong", "environment_profile_id": str(other_profile), "env_vars": {"X": "{{ secrets.NO }}"}},
+                        {"id": "no-env", "environment_profile_id": str(profile_id), "env_vars": "bad"},
+                        {"id": "match", "environment_profile_id": str(profile_id), "env_vars": {"A": "plain", "B": "{{ secrets.TEMPLATE_DEP }}"}},
+                    ]
+                },
+                parameter_ports_json=[],
+                version="1.0.0",
+            )
+        )
+    async with factory() as session:
+        keys = await secret_use._dependent_graph_secret_keys(session, org_id=_ORG_ID, profile_id=profile_id)
+    assert keys == {"DEP_KEY", "DEFAULT_KEY", "TEMPLATE_DEP"}
+
+    from types import SimpleNamespace
+
+    stored_profile = SimpleNamespace(
+        id=profile_id,
+        secret_refs_json=[],
+        provider_type="e2b",
+        image_ref="img:1",
+        config_json={},
+        network_policy="outbound",
+        initialisation_strategy="git_clone",
+    )
+    incoming = {
+        "id": profile_id,
+        "secret_refs_json": [],
+        "provider_type": "e2b",
+        "image_ref": "img:2",
+        "config_json": {},
+        "network_policy": "outbound",
+        "initialisation_strategy": "git_clone",
+    }
+    async with factory() as session:
+        with pytest.raises(SecretUseDenied) as exc:
+            await enforce_environment_profile_secret_use(
+                session,
+                actor=None,
+                org_id=_ORG_ID,
+                profile_id=profile_id,
+                stored_profile=stored_profile,
+                incoming_profile=incoming,
+                operation="environment_profile.update",
+            )
+        assert exc.value.reason == "profile_delivery_context_changed"
+
+
+@pytest.mark.asyncio
+async def test_profile_delivery_change_with_stamped_refs_and_no_dependents_allows_non_holder(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from types import SimpleNamespace
+
+    profile_id = uuid.uuid4()
+    stored_profile = SimpleNamespace(
+        id=profile_id,
+        secret_refs_json=["OWN_REF"],
+        provider_type="e2b",
+        image_ref="img:1",
+        config_json={},
+        network_policy="outbound",
+        initialisation_strategy="git_clone",
+    )
+    incoming = {
+        "id": profile_id,
+        "secret_refs_json": ["OWN_REF"],
+        "provider_type": "e2b",
+        "image_ref": "img:2",
+        "config_json": {},
+        "network_policy": "outbound",
+        "initialisation_strategy": "git_clone",
+    }
+    async with factory() as session:
+        await record_secret_ref_stamps(
+            session,
+            org_id=_ORG_ID,
+            surface=SURFACE_ENVIRONMENT_PROFILE_SECRET_REF,
+            resource_id=profile_id,
+            bindings=environment_profile_secret_bindings(["OWN_REF"], delivery_digest=profile_delivery_digest(stored_profile)),
+        )
+        await session.commit()
+    non_holder = _actor(grants=frozenset({"environment_profile.update"}))
+    async with factory() as session:
+        with pytest.raises(SecretUseDenied) as exc:
+            await enforce_environment_profile_secret_use(
+                session,
+                actor=non_holder,
+                org_id=_ORG_ID,
+                profile_id=profile_id,
+                stored_profile=stored_profile,
+                incoming_profile=incoming,
+                operation="environment_profile.update",
+            )
+        assert exc.value.reason == "delivery_context_changed"
+
+
+@pytest.mark.asyncio
+async def test_audit_secret_resolution_failure_branches_and_provisioning_edges(
+    factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with factory() as session:
+        await secret_use.audit_secret_resolution(
+            session,
+            org_id=_ORG_ID,
+            run_id=None,
+            node_id=None,
+            secret_key="K",
+            outcome="missing",
+        )
+        await session.commit()
+        events = (await session.execute(select(AuditEvent).where(AuditEvent.event_type == "secret_resolved"))).scalars().all()
+        assert events[-1].resource_type == "secret"
+        assert events[-1].payload_json["secret_key_name"] == "K"
+
+    async def _cancel(*_args: Any, **_kwargs: Any):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(secret_use, "append_audit_event", _cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await secret_use.audit_secret_resolution(AsyncMock(), org_id=_ORG_ID, run_id=None, node_id=None, secret_key="K", outcome="missing")
+
+    async def _error(*_args: Any, **_kwargs: Any):
+        raise RuntimeError("audit down")
+
+    monkeypatch.setattr(secret_use, "append_audit_event", _error)
+    await secret_use.audit_secret_resolution(AsyncMock(), org_id=_ORG_ID, run_id=None, node_id=None, secret_key="K", outcome="missing")
+
+    from farna.core.pipeline_engine.sandbox_agent import provisioning
+
+    class _ExplodingBackend:
+        async def get_secret(self, _key: str) -> str:
+            raise RuntimeError("backend down")
+
+    monkeypatch.setattr("farna.core.secrets_backend.create_secrets_backend", lambda **_kwargs: _ExplodingBackend())
+    assert await provisioning._read_org_vault_secret(factory, _ORG_ID, "BROKEN") is None
+
+    class _MissingBackend:
+        async def get_secret(self, _key: str) -> str:
+            raise KeyError("missing")
+
+    async def _failing_audit(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("audit down")
+
+    monkeypatch.setattr(provisioning, "audit_secret_resolution", _failing_audit)
+    monkeypatch.setattr("farna.core.secrets_backend.create_secrets_backend", lambda **_kwargs: _MissingBackend())
+    assert await provisioning._read_org_vault_secret(factory, _ORG_ID, "MISSING") is None
+
+
+def test_mcp_secret_use_actor_and_error_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.api import mcp_server
+    from farna.api.mcp_tools._farna_agents import agent_mcp_error, secret_use_actor_from_mcp
+
+    denied = SecretUseDenied(
+        "secret_use_required: test",
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        operation="op",
+        resource_type="pipeline",
+        resource_id=None,
+        reason="new_secret_binding",
+        bindings=[_binding()],
+    )
+    assert agent_mcp_error(denied) == {"error": "secret_use_required", "detail": denied.detail}
+
+    def _no_org(*_args: Any, **_kwargs: Any) -> Any:
+        raise mcp_server.McpAuthContextError("no org")
+
+    monkeypatch.setattr(mcp_server, "_ctx_org_id_val", _no_org)
+    assert secret_use_actor_from_mcp() is None
+
+    monkeypatch.setattr(mcp_server, "_ctx_org_id_val", lambda: _ORG_ID)
+
+    def _no_user(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("no user")
+
+    monkeypatch.setattr(mcp_server, "_ctx_user_id_val", _no_user)
+    monkeypatch.setattr(mcp_server, "_ctx_role_val", lambda: "operator")
+    monkeypatch.setattr(mcp_server, "_ctx_team_id_val", lambda: None)
+    monkeypatch.setattr(mcp_server, "_ctx_key_grants", type("_G", (), {"get": staticmethod(lambda _default=None: None)})())
+    actor = secret_use_actor_from_mcp()
+    assert actor is not None
+    assert actor.account_id is None
+    assert actor.organisation_id == _ORG_ID
+
+
+@pytest.mark.asyncio
+async def test_default_profile_and_actor_without_org_and_profile_noop_branches(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    default_profile_id = uuid.uuid4()
+    async with factory() as session:
+        bindings = await graph_secret_bindings(
+            session,
+            org_id=_ORG_ID,
+            nodes=[{"id": "n", "env_vars": {"K": "{{ secrets.KEY }}"}}],
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            default_profile_id=default_profile_id,
+        )
+    assert {b.target for b in bindings} == {"n:K"}
+
+    actor_no_org = SecretUseActor(
+        organisation_id=None,
+        account_id=None,
+        org_role="operator",
+        key_grants=frozenset({"pipeline.graph.update"}),
+        surface="rest",
+        credential="api_key",
+    )
+    binding = _binding()
+    async with factory() as session:
+        with pytest.raises(SecretUseDenied) as exc:
+            await enforce_secret_use(
+                session,
+                actor=actor_no_org,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                operation="op",
+                resource_type="pipeline",
+                resource_id=uuid.uuid4(),
+                incoming={binding},
+                stored={binding},
+            )
+        assert exc.value.reason == "binding_not_grandfathered"
+    await secret_use._append_secret_use_denied(
+        actor_no_org,
+        surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+        operation="op",
+        resource_type="pipeline",
+        resource_id=None,
+        reason="new_secret_binding",
+        bindings=[binding],
+        audit_context=None,
+    )
+
+    from types import SimpleNamespace
+
+    profile_id = uuid.uuid4()
+    profile = SimpleNamespace(
+        id=profile_id,
+        secret_refs_json=[],
+        provider_type="e2b",
+        image_ref="img:1",
+        config_json={},
+        network_policy="outbound",
+        initialisation_strategy="git_clone",
+    )
+    unchanged = {
+        "id": profile_id,
+        "secret_refs_json": [],
+        "provider_type": "e2b",
+        "image_ref": "img:1",
+        "config_json": {},
+        "network_policy": "outbound",
+        "initialisation_strategy": "git_clone",
+    }
+    non_holder = _actor(grants=frozenset({"environment_profile.update"}))
+    async with factory() as session:
+        assert not await enforce_environment_profile_secret_use(
+            session,
+            actor=non_holder,
+            org_id=_ORG_ID,
+            profile_id=profile_id,
+            stored_profile=profile,
+            incoming_profile=unchanged,
+            operation="environment_profile.update",
+        )
+        changed = {**unchanged, "image_ref": "img:2"}
+        assert not await enforce_environment_profile_secret_use(
+            session,
+            actor=non_holder,
+            org_id=_ORG_ID,
+            profile_id=profile_id,
+            stored_profile=profile,
+            incoming_profile=changed,
+            operation="environment_profile.update",
+        )
+
+
+def test_key_minting_without_caller_grants_uses_live_role_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _fake_live_role(*_args: Any, **_kwargs: Any) -> str:
+        return "operator"
+
+    monkeypatch.setattr("farna.api.routes.api_keys.resolve_role_from_membership", _fake_live_role)
+    outcome = asyncio.run(
+        enforce_grants_mint_cap_for(
+            object(),  # type: ignore[arg-type]
+            _ACCOUNT_ID,
+            _ORG_ID,
+            [SECRET_USE_PERMISSION],
+            caller_grants=None,
+        )
+    )
+    assert outcome is None

@@ -55,7 +55,7 @@ _SECRETREF_PREFIX = "secretref://"
 class SecretUseActor:
     """The acting credential's permission facts for a secret-use decision."""
 
-    organisation_id: uuid.UUID
+    organisation_id: uuid.UUID | None
     account_id: uuid.UUID | None
     org_role: str | None
     key_grants: frozenset[str] | None = None
@@ -84,7 +84,7 @@ def actor_from_principal(principal: Any, *, surface: str = "rest") -> SecretUseA
     """Build a :class:`SecretUseActor` from a REST/MCP principal-like object."""
     via_api_key = bool(getattr(principal, "via_api_key", False))
     return SecretUseActor(
-        organisation_id=principal.organisation_id,
+        organisation_id=getattr(principal, "organisation_id", None),
         account_id=getattr(principal, "account_id", None),
         org_role=getattr(principal, "org_role", None),
         key_grants=getattr(principal, "key_grants", None),
@@ -417,7 +417,7 @@ async def _append_secret_use_denied(
             "secret_key_names": payload["secret_key_names"],
         },
     )
-    if actor is None:
+    if actor is None or actor.organisation_id is None:
         return
     try:
         from farna.core.audit_coverage import audit_session
@@ -522,7 +522,8 @@ async def enforce_secret_use(
     stamps: set[tuple[str, str]] = set()
     if resource_id is not None and not (is_new_resource or copy_or_import or never_grandfather):
         assert actor is not None
-        stamps = await _load_stamps(session, org_id=actor.organisation_id, surface=surface, resource_id=resource_id)
+        if actor.organisation_id is not None:
+            stamps = await _load_stamps(session, org_id=actor.organisation_id, surface=surface, resource_id=resource_id)
     if always_required_reason is not None:
         reason: str | None = always_required_reason
     else:

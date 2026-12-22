@@ -146,6 +146,23 @@ class TestUpdatePipeline(_AuthContext):
             result = await ms.update_pipeline(pipeline_id=str(_PIPELINE_ID), environment_profile_id=None)
         assert result["error"] == "migration_required"
 
+    async def test_existing_pipeline_secret_use_denial_maps_to_secret_use_required(self) -> None:
+        existing = MagicMock()
+        existing.environment_profile_id = None
+        existing.graph_nodes_json = [{"id": "n", "node_type": "sandbox_agent", "env_vars": {"API_KEY": "{{ secrets.API_KEY }}"}}]
+        ms._ctx_key_grants.set(frozenset({"pipeline.update"}))
+        try:
+            with (
+                patch.object(ms, "_pipeline_owner_team_id", new=AsyncMock(return_value=None)),
+                patch("farna.db.crud.pipeline.get_pipeline", new=AsyncMock(return_value=existing)),
+                patch(_PREDICATE, new=AsyncMock(return_value=None)) as predicate,
+            ):
+                result = await ms.update_pipeline(pipeline_id=str(_PIPELINE_ID), environment_profile_id=None)
+        finally:
+            ms._ctx_key_grants.set(None)
+        assert result["error"] == "secret_use_required"
+        assert predicate.await_count == 0
+
     async def test_unexpected_error_maps_to_internal_error(self) -> None:
         with (
             patch.object(ms, "_pipeline_owner_team_id", new=AsyncMock(return_value=None)),

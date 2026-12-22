@@ -388,8 +388,9 @@ async def test_workflow_import_secret_use_denies_and_export_strips_secret_refere
     assert result["pipeline_name"] == "Imported Secret Pipeline"
     recorded.assert_awaited_once()
 
-    stripped, redactions = strip_graph_node_credentials([_sandbox_node(env={"CONFIG_REF": "{{ secrets.API_KEY }}"})])
+    stripped, redactions = strip_graph_node_credentials([_sandbox_node(env={"CONFIG_REF": "{{ secrets.API_KEY }}", "PLAIN": "keep"})])
     assert "CONFIG_REF" not in stripped[0]["env_vars"]
+    assert stripped[0]["env_vars"]["PLAIN"] == "keep"
     assert any(r["field"] == "env_vars" and r["path"] == "CONFIG_REF" and r["reason"] == "secret_reference" for r in redactions)
 
 
@@ -460,3 +461,47 @@ async def test_library_create_pipeline_from_template_requires_secret_use(
     assert excinfo.value.status_code == 403
     assert "secret_use_required" in str(excinfo.value)
     create_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_environment_profile_update_missing_row_with_secret_field_returns_404(client: AsyncClient) -> None:
+    resp = await client.put(f"/api/v1/environment-profiles/{uuid.uuid4()}", json={"image_ref": "img:2"})
+    assert resp.status_code == 404, resp.text
+
+
+@pytest.mark.asyncio
+async def test_pipeline_update_environment_profile_branch_and_cli_header_helper(
+    client: AsyncClient,
+    pipeline: uuid.UUID,
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    from farna.api.routes.pipelines import _is_cli_apply_request
+
+    assert _is_cli_apply_request(None) is False
+    _use_restricted()
+    resp = await client.patch(f"/api/v1/pipelines/{pipeline}", json={"environment_profile_id": None})
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.asyncio
+async def test_save_locked_graph_enforces_when_pipeline_row_exists(
+    maker: async_sessionmaker[AsyncSession],
+    pipeline: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.api.routes.pipelines import _save_locked_graph
+
+    principal = TenantPrincipal(username="u", organisation_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin")
+    async with maker() as session:
+        monkeypatch.setattr("farna.api.routes.pipelines._save_graph", AsyncMock(return_value=([], [])))
+        monkeypatch.setattr("farna.api.routes.pipelines._validate_graph_save", AsyncMock(return_value=[]))
+        result = await _save_locked_graph(
+            session,
+            pipeline_id=pipeline,
+            org_id=_ORG_ID,
+            principal=principal,
+            pipeline_owner_team_id=None,
+            nodes=[],
+            edges=[],
+        )
+    assert result is not None
