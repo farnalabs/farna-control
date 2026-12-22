@@ -397,6 +397,22 @@ configure_product_analytics() {
   printf 'product analytics: on, recorded in %s (mode 600; never commit this file)\n' "$config_path"
 }
 
+# FAR-3546: create the default host workspace folder for the built-in runner.
+# Idempotent and non-destructive: an existing folder is kept exactly as it is.
+WORKSPACE_DIR="${FARNA_CONTROL_LOCAL_WORKSPACE_DIR:-$HOME/.farna-control/workspace}"
+case "$WORKSPACE_DIR" in
+  /*) ;;
+  *) echo "ERROR: FARNA_CONTROL_LOCAL_WORKSPACE_DIR must be an absolute path: $WORKSPACE_DIR" >&2; exit 1 ;;
+esac
+if [[ ! -d "$WORKSPACE_DIR" ]]; then
+  if [[ -e "$WORKSPACE_DIR" ]]; then
+    echo "ERROR: default workspace path $WORKSPACE_DIR exists but is not a directory" >&2
+    exit 1
+  fi
+  mkdir -p "$WORKSPACE_DIR" || { echo "ERROR: could not create default workspace directory $WORKSPACE_DIR" >&2; exit 1; }
+  chmod 700 "$WORKSPACE_DIR" 2>/dev/null || true
+fi
+
 configure_product_analytics
 PYTHONPATH="$TARGET/Contents/Resources/bundle/backend/src:$TARGET/Contents/Resources/bundle/backend/.venv/lib/python3.12/site-packages" \
   "$TARGET/Contents/Resources/bundle/runtime/bin/python3" -B - "$TARGET" "$PLIST" "$DATA_DIR" <<'PY'

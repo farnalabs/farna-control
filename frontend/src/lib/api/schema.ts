@@ -5701,6 +5701,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runners/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Runner Workspace Folders Route
+         * @description List the organisation's allowlisted host workspace folders + capability.
+         */
+        get: operations["list_runner_workspace_folders_route_api_v1_runners_workspaces_get"];
+        put?: never;
+        /**
+         * Add Runner Workspace Folder Route
+         * @description Add one canonical host folder to the runner workspace allowlist (admin).
+         */
+        post: operations["add_runner_workspace_folder_route_api_v1_runners_workspaces_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runners/workspaces/capability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Runner Workspace Capability
+         * @description Runner readiness + default workspace path for onboarding/capability checks.
+         */
+        get: operations["get_runner_workspace_capability_api_v1_runners_workspaces_capability_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runners/workspaces/{folder_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Runner Workspace Folder Route
+         * @description Remove one folder from the runner workspace allowlist (admin).
+         *
+         *     Only the allowlist entry is removed; the host folder and its contents are
+         *     never deleted.
+         */
+        delete: operations["remove_runner_workspace_folder_route_api_v1_runners_workspaces__folder_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/triggers": {
         parameters: {
             query?: never;
@@ -22920,6 +22987,48 @@ export interface components {
              */
             required_for_first_run: boolean;
         };
+        /**
+         * RunnerWorkspaceCapabilityResponse
+         * @description Runner readiness + workspace-selection capability for onboarding.
+         */
+        RunnerWorkspaceCapabilityResponse: {
+            /**
+             * Allowlist Enforced
+             * @default true
+             */
+            allowlist_enforced: boolean;
+            /** Local Runner Available */
+            local_runner_available: boolean;
+            /** Local Runner State */
+            local_runner_state: string;
+            /** Default Workspace Path */
+            default_workspace_path: string;
+            /** Default Workspace Exists */
+            default_workspace_exists: boolean;
+            /**
+             * Local Supports Read Only
+             * @default false
+             */
+            local_supports_read_only: boolean;
+            /**
+             * Docker Supports Read Only
+             * @default true
+             */
+            docker_supports_read_only: boolean;
+            /** Docker Engine Configured */
+            docker_engine_configured: boolean;
+            /**
+             * Workspace Selection Field
+             * @default config_json.workspace_folder_id
+             */
+            workspace_selection_field: string;
+        };
+        /** RunnerWorkspaceFoldersResponse */
+        RunnerWorkspaceFoldersResponse: {
+            /** Folders */
+            folders: components["schemas"]["WorkspaceFolderResponse"][];
+            capability: components["schemas"]["RunnerWorkspaceCapabilityResponse"];
+        };
         /** RunnersStatusResponse */
         RunnersStatusResponse: {
             /**
@@ -26102,6 +26211,36 @@ export interface components {
         WorkItemEnrichmentResponse: {
             /** Items */
             items?: components["schemas"]["WorkItemEnrichmentItem"][];
+        };
+        /** WorkspaceFolderCreateRequest */
+        WorkspaceFolderCreateRequest: {
+            /** Path */
+            path: string;
+            /** Name */
+            name?: string | null;
+            /**
+             * Read Only
+             * @default false
+             */
+            read_only: boolean;
+        };
+        /** WorkspaceFolderResponse */
+        WorkspaceFolderResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /** Read Only */
+            read_only: boolean;
+            /** Is Default */
+            is_default: boolean;
+            /** Created At */
+            created_at?: string | null;
         };
         /** WsTokenResponse */
         WsTokenResponse: {
@@ -38223,6 +38362,136 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApplyTemplateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_runner_workspace_folders_route_api_v1_runners_workspaces_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerWorkspaceFoldersResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    add_runner_workspace_folder_route_api_v1_runners_workspaces_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceFolderCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceFolderResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_runner_workspace_capability_api_v1_runners_workspaces_capability_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerWorkspaceCapabilityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    remove_runner_workspace_folder_route_api_v1_runners_workspaces__folder_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                folder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceFolderResponse"];
                 };
             };
             /** @description Validation Error */

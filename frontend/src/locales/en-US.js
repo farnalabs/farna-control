@@ -3365,6 +3365,27 @@ export default {
       "dismiss": "Dismiss",
       "no_response_body": "No response body"
     },
+    "WorkspaceFoldersPanel": {
+      "title": "Workspace folders",
+      "description": "Host folders on the machine running Farna Control that the built-in runner may use. Only allowlisted folders are mounted into runs; the filesystem root cannot be allowed.",
+      "capability_summary": "Local runner: {runner}. Default workspace folder: {path}",
+      "path_label": "Folder path on the host",
+      "path_placeholder": "/home/you/projects/my-workspace",
+      "name_label": "Label (optional)",
+      "name_placeholder": "My workspace",
+      "read_only_label": "Read-only (Docker runner)",
+      "add": "Add folder",
+      "adding": "Adding…",
+      "remove": "Remove",
+      "remove_aria": "Remove allowlisted workspace folder {path}",
+      "default_badge": "Default",
+      "read_only_badge": "Read-only",
+      "empty": "No host workspace folders are allowlisted yet.",
+      "loading": "Loading workspace folders…",
+      "path_required": "Enter a folder path on the host.",
+      "added": "Folder added to the workspace allowlist.",
+      "removed": "Removed {path} from the workspace allowlist. The folder and its files were not deleted."
+    },
     "RunnersConcurrencyTab": {
       "max_concurrent_runner_runs": "Max concurrent Runner runs",
       "semantics_hint": "Applies to Runner-tier workspace dispatch. Leave empty for unlimited.",

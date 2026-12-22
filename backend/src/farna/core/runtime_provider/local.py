@@ -64,6 +64,7 @@ from farna.core.runtime_provider.process_sandbox import (
     SandboxPolicy,
     unsupported_local_control,
 )
+from farna.core.workspace_paths import WorkspacePathValidationError, validate_host_workspace_path
 from farna.settings import effective_local_concurrency
 
 _log = logging.getLogger(__name__)
@@ -289,6 +290,9 @@ class LocalRuntimeProvider(RuntimeProvider):
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._workspaces: dict[str, str] = {}
         self._configs: dict[str, _WorkspaceSandboxConfig] = {}
+        # Refs backed by an allowlisted host folder. destroy_workspace
+        # NEVER deletes these paths; only ephemeral mkdtemp workspaces are removed.
+        self._host_workspaces: set[str] = set()
         self._exec_tasks: set[asyncio.Task[None]] = set()
         # Active sandboxed commands per workspace ref: (abort event, finished
         # event). destroy_workspace aborts and waits for these before deleting
@@ -320,16 +324,35 @@ class LocalRuntimeProvider(RuntimeProvider):
         return await self._sandbox.discover()
 
     async def create_workspace(self, spec: WorkspaceSpec) -> str:
-        """Create a temp directory on the host as the workspace root.
+        """Create an ephemeral workspace, or use the selected allowlisted host folder.
+
+        Without ``spec.host_workspace_path`` this creates a temp directory on the
+        host as the workspace root (the historical behaviour). With a selected
+        host folder the folder itself is the run workspace: the
+        sandbox works directly in the allowlisted folder, so writes are live on
+        the host (never copied back), and ``destroy_workspace`` never deletes it.
+        A read-only selection is refused on this tier with the typed
+        :class:`ProviderCapabilityUnsupportedError` (the OS sandbox grants the
+        workspace read-write; Docker bind mounts support ``:ro``).
 
         A first-class ``spec.repo_url`` is cloned into the workspace through the
         sandbox; that single provisioning step is granted network access because
         the operator asked to clone a repository (it is not agent execution).
         """
-        try:
-            workspace_dir = tempfile.mkdtemp(prefix=f"modulo-workspace-{spec.environment_profile_id}-")
-        except OSError as exc:
-            raise RuntimeError(f"Failed to create workspace temp directory for profile {spec.environment_profile_id}: {exc}") from exc
+        host_workspace_path = (spec.host_workspace_path or "").strip()
+        host_backed = bool(host_workspace_path)
+        if host_backed:
+            if spec.host_workspace_read_only:
+                raise ProviderCapabilityUnsupportedError("The OS-sandboxed local runner cannot mount a selected host workspace read-only; select it read-write or use the Docker runner for a read-only bind mount.")
+            try:
+                workspace_dir = str(validate_host_workspace_path(host_workspace_path))
+            except WorkspacePathValidationError as exc:
+                raise RuntimeProviderError(f"Refused host workspace for the local runner: {exc}") from exc
+        else:
+            try:
+                workspace_dir = tempfile.mkdtemp(prefix=f"modulo-workspace-{spec.environment_profile_id}-")
+            except OSError as exc:
+                raise RuntimeError(f"Failed to create workspace temp directory for profile {spec.environment_profile_id}: {exc}") from exc
         ref = str(uuid.uuid4())
         config = _config_from_spec(spec)
 
@@ -352,11 +375,15 @@ class LocalRuntimeProvider(RuntimeProvider):
                     detail = (clone_result.stderr or clone_result.stdout or "").strip()[:500]
                     raise LocalWorkspaceProvisioningError(f"git clone of {repo_url!r} into the local workspace failed (exit {clone_result.exit_code})" + (f": {detail}" if detail else ""))
         except (asyncio.CancelledError, Exception):
-            await asyncio.to_thread(shutil.rmtree, workspace_dir, ignore_errors=True)
+            # Cleanup safety: NEVER delete a selected host folder on failure.
+            if not host_backed:
+                await asyncio.to_thread(shutil.rmtree, workspace_dir, ignore_errors=True)
             raise
 
         self._workspaces[ref] = workspace_dir
         self._configs[ref] = config
+        if host_backed:
+            self._host_workspaces.add(ref)
         return ref
 
     async def exec_command(
@@ -464,6 +491,10 @@ class LocalRuntimeProvider(RuntimeProvider):
     async def destroy_workspace(self, provider_ref: str) -> None:
         """Stop any live command for the workspace, then remove its temp dir.
 
+        A workspace backed by an allowlisted host folder is detached
+        only — its directory is NEVER deleted (the folder belongs to the host
+        operator, not the sandbox). Ephemeral mkdtemp workspaces are removed.
+
         State is only forgotten after the wait succeeds: on timeout the
         registration (workspace path, config and active runs) is kept intact so
         a retry or ``close()`` can still find and remove the temp directory.
@@ -472,6 +503,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         if workspace_dir is None:
             self._configs.pop(provider_ref, None)
             self._active_runs.pop(provider_ref, None)
+            self._host_workspaces.discard(provider_ref)
             return
         active = list(self._active_runs.get(provider_ref, set()))
         for abort, _finished in active:
@@ -481,9 +513,14 @@ class LocalRuntimeProvider(RuntimeProvider):
                 await asyncio.wait_for(asyncio.gather(*(finished.wait() for _abort, finished in active)), timeout=_DESTROY_WAIT_TIMEOUT)
             except TimeoutError as exc:
                 raise RuntimeProviderError(f"Refusing to delete workspace {provider_ref}: an active command has not terminated") from exc
+        host_backed = provider_ref in self._host_workspaces
         self._workspaces.pop(provider_ref, None)
         self._configs.pop(provider_ref, None)
         self._active_runs.pop(provider_ref, None)
+        self._host_workspaces.discard(provider_ref)
+        if host_backed:
+            _log.info("Local workspace %s is host-folder backed; detaching without deleting %s", provider_ref, workspace_dir)
+            return
         try:
             await asyncio.to_thread(shutil.rmtree, workspace_dir, ignore_errors=True)
         except asyncio.CancelledError:

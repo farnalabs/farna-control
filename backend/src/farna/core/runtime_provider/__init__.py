@@ -344,6 +344,15 @@ class WorkspaceSpec:
     # calls to the control-plane broker on the host (Docker maps the host
     # gateway name so the container can reach it).
     egress_broker_enabled: bool = False
+    # Canonical host folder selected from the organisation allowlist.
+    # Empty keeps the provider's own ephemeral workspace. The dispatch layer
+    # validates the selection against the allowlist before building the spec;
+    # providers re-validate the path (defence in depth). Local uses the folder
+    # directly as the run workspace (never deleted on teardown); Docker bind-
+    # mounts ONLY this folder at container path /workspace (rw, or ro when
+    # ``host_workspace_read_only`` is true).
+    host_workspace_path: str = ""
+    host_workspace_read_only: bool = False
 
 
 @dataclass(frozen=True)

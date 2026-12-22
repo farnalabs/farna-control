@@ -4635,6 +4635,45 @@ elements:
       - testid: runner-status-error
         type: element
         dynamic_testid: false
+      - testid: runner-workspace-panel
+        type: element
+        dynamic_testid: false
+      - testid: runner-workspace-capability
+        type: element
+        dynamic_testid: false
+      - testid: runner-workspace-path-input
+        type: input
+        dynamic_testid: false
+      - testid: runner-workspace-name-input
+        type: input
+        dynamic_testid: false
+      - testid: runner-workspace-readonly-input
+        type: input
+        dynamic_testid: false
+      - testid: runner-workspace-add
+        type: button
+        dynamic_testid: false
+      - testid: runner-workspace-error
+        type: element
+        dynamic_testid: false
+      - testid: runner-workspace-status
+        type: element
+        dynamic_testid: false
+      - testid: runner-workspace-row
+        type: element
+        dynamic_testid: false
+      - testid: runner-workspace-path
+        type: element
+        dynamic_testid: false
+      - testid: runner-workspace-default-badge
+        type: element
+        dynamic_testid: false
+      - testid: runner-workspace-remove
+        type: button
+        dynamic_testid: false
+      - testid: runner-workspace-empty
+        type: element
+        dynamic_testid: false
     /admin/runners/profiles/:id/edit:
       - testid: envprofile-form-back
         type: button

@@ -644,6 +644,180 @@ def _parse_uuid(value: Any) -> uuid.UUID | None:
         return None
 
 
+class WorkspaceFolderRefusedError(SandboxDispatchUnboundError):
+    """The run's selected host workspace folder is not allowlisted or unusable.
+
+    A :class:`SandboxDispatchUnboundError` subclass so every existing handler of
+    the dispatch-unbound family catches it, while the typed ``code`` gives the
+    caller an actionable discriminator. Raised BEFORE any provider/workspace is
+    created (fail closed).
+    """
+
+    def __init__(self, code: str, detail: str) -> None:
+        self.code = code
+        super().__init__(f"{code}: {detail}")
+
+
+async def _emit_workspace_mount_audit(
+    session_factory: Callable[..., Any] | None,
+    org_uuid: uuid.UUID,
+    *,
+    event_type: str,
+    resource_id: uuid.UUID | None,
+    payload: dict[str, Any],
+) -> None:
+    """Record one workspace mount/refusal decision (best effort, loud log)."""
+    try:
+        from farna.core.audit_logger.background import append_background_audit_event
+
+        if session_factory is not None:
+            factory: Any = session_factory
+        else:
+            from farna.db.session import AsyncSessionLocal
+
+            factory = AsyncSessionLocal
+        await append_background_audit_event(
+            factory,
+            org_id=org_uuid,
+            event_type=event_type,
+            resource_type="runner_workspace_folder",
+            resource_id=resource_id,
+            actor_source="runner_dispatch",
+            payload_json=payload,
+            log_key="runner_dispatch.workspace_audit_failed",
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # The mount decision itself still fails closed in the caller; an audit
+        # failure must not replace the typed refusal (best-effort with a log).
+        _log.warning("runner_dispatch.workspace_mount_audit_failed", exc_info=True)
+
+
+async def _resolve_workspace_folder_for_dispatch(
+    profile: Any,
+    *,
+    org_id: Any,
+    session_factory: Callable[..., Any] | None,
+    run_id: str,
+    node_id: str,
+) -> Any | None:
+    """Resolve and validate the allowlisted host workspace folder for this run.
+
+    Selection is explicit in the environment profile's ``config_json``:
+
+    * ``workspace_folder_id`` (string UUID) selects an allowlisted folder by id.
+      The folder is re-read for this organisation at dispatch time and its stored
+      path is re-validated (must still exist, be a non-root directory and resolve
+      to the same canonical path) — an arbitrary host path can never be supplied.
+    * ``workspace_path`` is REFUSED (never honoured): a profile may not name a
+      host path directly; the administrator must add the folder to the allowlist
+      and bind its id.
+    * Absent/None selection keeps the provider's default ephemeral workspace.
+
+    Returns a :class:`farna.core.workspace_paths.SelectedWorkspaceFolder` or
+    ``None``. Raises :class:`WorkspaceFolderRefusedError` (fail closed) when a
+    selection is made but is not allowlisted or has become unusable.
+    """
+    cfg = getattr(profile, "config_json", None) or {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    if "workspace_path" in cfg:
+        org_uuid = _parse_uuid(org_id)
+        if org_uuid is not None:
+            await _emit_workspace_mount_audit(
+                session_factory,
+                org_uuid,
+                event_type="runner_workspace_mount_refused",
+                resource_id=None,
+                payload={"code": "workspace_path_not_allowed", "run_id": run_id, "node_id": node_id, "profile_id": str(getattr(profile, "id", ""))},
+            )
+        raise WorkspaceFolderRefusedError(
+            "workspace_path_not_allowed",
+            "The environment profile names a raw workspace_path. Host paths are never accepted directly: add the folder to the runner workspace allowlist and set workspace_folder_id instead.",
+        )
+    raw_id = cfg.get("workspace_folder_id")
+    if raw_id is None or raw_id == "":
+        return None
+    org_uuid = _parse_uuid(org_id)
+    profile_id = getattr(profile, "id", None)
+    invalid_detail: str | None = None
+    if not isinstance(raw_id, str):
+        invalid_detail = "config_json.workspace_folder_id must be a UUID string naming an allowlisted workspace folder."
+    else:
+        folder_id_raw = _parse_uuid(raw_id)
+        if folder_id_raw is None:
+            invalid_detail = f"config_json.workspace_folder_id {raw_id!r} is not a valid UUID."
+    if invalid_detail is not None:
+        if org_uuid is not None:
+            await _emit_workspace_mount_audit(
+                session_factory,
+                org_uuid,
+                event_type="runner_workspace_mount_refused",
+                resource_id=None,
+                payload={"code": "workspace_folder_id_invalid", "run_id": run_id, "node_id": node_id, "profile_id": str(profile_id or "")},
+            )
+        raise WorkspaceFolderRefusedError("workspace_folder_id_invalid", invalid_detail)
+    folder_id = _parse_uuid(raw_id)
+    if folder_id is None:
+        # Unreachable after the validation branch above; keeps the uuid type
+        # narrow for the dispatch lookup.
+        raise WorkspaceFolderRefusedError("workspace_folder_id_invalid", f"config_json.workspace_folder_id {raw_id!r} is not a valid UUID.")
+    if org_uuid is None:
+        raise WorkspaceFolderRefusedError("workspace_allowlist_unavailable", "The organisation context is missing, so the workspace allowlist cannot be checked.")
+
+    from farna.core.workspace_allowlist import get_runner_workspace_folder, revalidate_selected_folder
+    from farna.core.workspace_paths import SelectedWorkspaceFolder, WorkspacePathValidationError
+    from farna.db.background import background_session
+
+    async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
+        folder = await get_runner_workspace_folder(session, org_uuid, folder_id, seed_default=True)
+    if folder is None:
+        await _emit_workspace_mount_audit(
+            session_factory,
+            org_uuid,
+            event_type="runner_workspace_mount_refused",
+            resource_id=folder_id,
+            payload={"code": "workspace_folder_not_allowlisted", "run_id": run_id, "node_id": node_id, "profile_id": str(profile_id or ""), "requested_folder_id": str(folder_id)},
+        )
+        raise WorkspaceFolderRefusedError(
+            "workspace_folder_not_allowlisted",
+            f"Workspace folder {folder_id} is not in this organisation's runner workspace allowlist. Add it in Admin > Runners > Workspace folders and update the environment profile.",
+        )
+    try:
+        validated = await asyncio.to_thread(revalidate_selected_folder, folder)
+    except WorkspacePathValidationError as exc:
+        await _emit_workspace_mount_audit(
+            session_factory,
+            org_uuid,
+            event_type="runner_workspace_mount_refused",
+            resource_id=folder_id,
+            payload={"code": "workspace_folder_unavailable", "run_id": run_id, "node_id": node_id, "profile_id": str(profile_id or ""), "path": folder.path, "detail": str(exc)},
+        )
+        raise WorkspaceFolderRefusedError("workspace_folder_unavailable", f"Allowlisted workspace folder '{folder.name}' is no longer usable: {exc}") from exc
+    selected = SelectedWorkspaceFolder(
+        id=validated.id,
+        name=validated.name,
+        path=validated.path,
+        read_only=validated.read_only,
+    )
+    await _emit_workspace_mount_audit(
+        session_factory,
+        org_uuid,
+        event_type="runner_workspace_mounted",
+        resource_id=selected.id,
+        payload={
+            "run_id": run_id,
+            "node_id": node_id,
+            "profile_id": str(profile_id or ""),
+            "folder_id": str(selected.id),
+            "path": selected.path,
+            "read_only": selected.read_only,
+        },
+    )
+    return selected
+
+
 def _workspace_spec_for_dispatch(
     profile: Any,
     *,
@@ -654,6 +828,7 @@ def _workspace_spec_for_dispatch(
     node_egress_policy: str | None = None,
     node_egress_allowlist: list[dict[str, str | int]] | None = None,
     secret_values: tuple[str, ...] = (),
+    workspace_folder: Any | None = None,
 ) -> WorkspaceSpec:
     """Build the hardened WorkspaceSpec for a Bundled Runner dispatch.
 
@@ -768,6 +943,10 @@ def _workspace_spec_for_dispatch(
         workspace_network=validated_network,
         secret_values=tuple(secret_values),
         egress_broker_enabled=True,
+        # Validated allowlisted host workspace selection (empty when
+        # the run keeps the provider's default ephemeral workspace).
+        host_workspace_path=str(getattr(workspace_folder, "path", "") or "") if workspace_folder is not None else "",
+        host_workspace_read_only=bool(getattr(workspace_folder, "read_only", False)) if workspace_folder is not None else False,
     )
 
 
@@ -1311,6 +1490,13 @@ async def _provision_workspace(
     provider = request.route.provider
     if profile is None or provider is None:
         raise RuntimeError("Bundled Runner route resolved without a profile/provider")
+    selected_workspace = await _resolve_workspace_folder_for_dispatch(
+        profile,
+        org_id=request.org_id,
+        session_factory=session_factory,
+        run_id=request.run_id,
+        node_id=request.node_id,
+    )
     spec = _workspace_spec_for_dispatch(
         profile,
         org_id=request.org_uuid,
@@ -1320,6 +1506,7 @@ async def _provision_workspace(
         node_egress_policy=request.node_egress_policy,
         node_egress_allowlist=request.node_egress_allowlist,
         secret_values=request.secret_values,
+        workspace_folder=selected_workspace,
     )
     provider_ref = await provider.create_workspace(spec)
     _emit_script_span_event(

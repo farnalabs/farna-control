@@ -253,6 +253,10 @@ services:
       # watches, and is reachable while Postgres is stopped - which is when a
       # restore runs.
       FARNA_CONTROL_SNAPSHOT_DIR: /backups
+      # FAR-3546: default host workspace folder mounted below (Settings field
+      # local_workspace_dir; the built-in local runner seeds this folder into
+      # the organisation allowlist automatically).
+      FARNA_CONTROL_LOCAL_WORKSPACE_DIR: /var/lib/farna/workspace
       # FARNA_CONTROL_VERSION: recorded in the snapshot directory name so an
       # operator can tell which release a recovery point precedes.
       FARNA_CONTROL_VERSION: ${TAG}
@@ -273,6 +277,10 @@ services:
       # (capacity "none", stop inert) rather than erroring - detection never
       # blocks a run by accident.
       - postgres_data:/var/lib/farna/db-volume:ro
+      # FAR-3546: empty host workspace folder for the built-in runner's
+      # allowlisted workspace. Create it writable by the container user (uid
+      # 10001) before `up`; see docs/operations/runner-workspace-allowlist.md.
+      - ./workspace:/var/lib/farna/workspace
       # Pre-upgrade snapshots (FAR-2667). Deliberately OUTSIDE postgres_data:
       # the snapshot must outlive the database it protects, and it must be
       # readable with Postgres stopped.

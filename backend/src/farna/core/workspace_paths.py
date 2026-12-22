@@ -1,0 +1,208 @@
+"""Host workspace path rules for the built-in runner.
+
+The built-in runner may only work inside host folders an administrator has
+explicitly added to the organisation allowlist (stored in
+``organisations.settings_json["runner_workspace_folders"]``). This module owns
+the path rules every entry point shares:
+
+- :func:`validate_host_workspace_path` — canonicalisation, symlink resolution,
+  traversal rejection, filesystem-root refusal and existence/directory checks;
+- :func:`validate_path_within_root` — the containment predicate for a selected
+  path (resolves symlinks so a link cannot escape its allowlisted root);
+- :func:`default_workspace_path` / :func:`ensure_default_workspace_dir` — the
+  idempotent per-user default folder (``~/.farna-control/workspace``, or the
+  ``FARNA_CONTROL_LOCAL_WORKSPACE_DIR`` override).
+
+Allowlist entries are ROOT folders: selecting an entry mounts exactly that
+canonical directory. Subfolders are not implicitly selectable through an
+allowed root — to expose a subfolder, add it as its own allowlisted folder.
+A symlink that resolves outside an allowlisted root is always refused.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from farna.launcher.env_contract import LOCAL_WORKSPACE_DIR_ENV, read_env
+
+__all__ = [
+    "DEFAULT_WORKSPACE_SUBPATH",
+    "WorkspacePathValidationError",
+    "default_workspace_path",
+    "ensure_default_workspace_dir",
+    "is_filesystem_root",
+    "validate_host_workspace_path",
+    "validate_path_within_root",
+]
+
+#: Per-user default workspace directory relative to the home directory.
+DEFAULT_WORKSPACE_SUBPATH: tuple[str, ...] = (".farna-control", "workspace")
+
+#: Windows drive root: ``C:`` / ``C:\`` / ``C:/``.
+_WINDOWS_DRIVE_ROOT_RE = re.compile(r"^[A-Za-z]:[\\/]?$")
+#: UNC share root: ``\\server\share`` (with optional trailing separator).
+_UNC_ROOT_RE = re.compile(r"^(?:\\\\|//)[^\\/]+[\\/][^\\/]+[\\/]?$")
+_TRAVERSAL_PART = ".."
+
+
+class WorkspacePathValidationError(ValueError):
+    """A host workspace path was refused by the allowlist path rules.
+
+    ``code`` is a stable machine-readable discriminator the API/UI can branch on;
+    the message is actionable prose naming the offending path and rule.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(f"{code}: {message}")
+
+
+@dataclass(frozen=True)
+class SelectedWorkspaceFolder:
+    """A validated allowlisted folder selected for one dispatch."""
+
+    id: uuid.UUID
+    name: str
+    path: str
+    read_only: bool
+
+
+def is_filesystem_root(path: str | Path) -> bool:
+    """True when *path* names a filesystem root (POSIX, drive or UNC root)."""
+    raw = str(path)
+    if not raw:
+        return False
+    if raw in ("/", "\\"):
+        return True
+    if _WINDOWS_DRIVE_ROOT_RE.match(raw):
+        return True
+    if _UNC_ROOT_RE.match(raw):
+        return True
+    try:
+        pure = Path(raw)
+    except (TypeError, ValueError):
+        return False
+    anchor = pure.anchor
+    if anchor and str(pure) == anchor:
+        return True
+    return pure.parent == pure
+
+
+def _has_traversal(raw: str) -> bool:
+    parts = re.split(r"[\\/]+", raw)
+    return _TRAVERSAL_PART in parts
+
+
+def validate_host_workspace_path(raw: Any) -> Path:
+    """Validate and canonicalise one host workspace folder path.
+
+    Rules (fail closed, each with a typed ``code``):
+
+    - a non-empty string without NUL/control characters;
+    - no ``..`` traversal component anywhere in the supplied path;
+    - not a filesystem root (POSIX ``/``, Windows drive root, UNC root);
+    - absolute after ``~`` expansion;
+    - the path exists and is a directory;
+    - symlinks are resolved (``strict=True``); the CANONICAL resolved path is
+      returned and must itself not be a filesystem root.
+
+    Returns the resolved absolute directory :class:`pathlib.Path`.
+    """
+    if not isinstance(raw, str):
+        raise WorkspacePathValidationError("workspace_path_invalid", "Workspace path must be a string.")
+    value = raw.strip()
+    if not value:
+        raise WorkspacePathValidationError("workspace_path_empty", "Workspace path must not be empty.")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise WorkspacePathValidationError("workspace_path_invalid", "Workspace path contains control characters.")
+    if _has_traversal(value):
+        raise WorkspacePathValidationError("workspace_path_traversal", f"Workspace path {raw!r} must not contain '..' traversal components.")
+    if is_filesystem_root(value):
+        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Refusing to allow the filesystem root {raw!r}; choose a dedicated folder.")
+    candidate = Path(value).expanduser()
+    if not candidate.is_absolute():
+        raise WorkspacePathValidationError("workspace_path_not_absolute", f"Workspace path {raw!r} must be an absolute path.")
+    if is_filesystem_root(candidate):
+        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Refusing to allow the filesystem root {raw!r}; choose a dedicated folder.")
+    try:
+        resolved = candidate.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise WorkspacePathValidationError("workspace_path_not_found", f"Workspace folder {raw!r} does not exist on this host.") from exc
+    except OSError as exc:
+        raise WorkspacePathValidationError("workspace_path_unresolvable", f"Workspace folder {raw!r} could not be resolved: {exc}") from exc
+    if is_filesystem_root(resolved):
+        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Refusing to allow a workspace path that resolves to the filesystem root ({raw!r}).")
+    if not resolved.is_dir():
+        raise WorkspacePathValidationError("workspace_path_not_directory", f"Workspace path {raw!r} is not a directory.")
+    return resolved
+
+
+def validate_path_within_root(candidate: str | Path, root: str | Path) -> Path:
+    """Resolve *candidate* and prove it is *root* or inside it (symlink-safe).
+
+    Both sides are resolved with ``strict=True``; a missing candidate raises
+    ``workspace_path_not_found``. A symlink inside the root whose target leaves
+    the root is refused with ``workspace_path_outside_root``.
+    """
+    canonical_root = validate_host_workspace_path(str(root))
+    canonical_candidate = validate_host_workspace_path(str(candidate))
+    if canonical_candidate != canonical_root and canonical_root not in canonical_candidate.parents:
+        raise WorkspacePathValidationError(
+            "workspace_path_outside_root",
+            f"Workspace path {str(candidate)!r} resolves outside the allowlisted root {str(canonical_root)!r}.",
+        )
+    return canonical_candidate
+
+
+def default_workspace_path() -> Path:
+    """The configured or per-user default workspace folder (not created)."""
+    configured = read_env(os.environ, LOCAL_WORKSPACE_DIR_ENV)
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home().joinpath(*DEFAULT_WORKSPACE_SUBPATH)
+
+
+def ensure_default_workspace_dir() -> Path:
+    """Create the default workspace folder idempotently and return its path.
+
+    Creates the folder (and parents) only when missing, with owner-only mode
+    ``0700``. An existing directory is kept exactly as it is — an upgrade never
+    clobbers or recreates it. The path rules refuse a root or a non-directory
+    at the target. Returns the canonical resolved path.
+    """
+    configured = read_env(os.environ, LOCAL_WORKSPACE_DIR_ENV)
+    raw = configured or str(Path.home().joinpath(*DEFAULT_WORKSPACE_SUBPATH))
+    if _has_traversal(raw):
+        raise WorkspacePathValidationError("workspace_path_traversal", f"Default workspace path {raw!r} must not contain '..' traversal components.")
+    if is_filesystem_root(raw):
+        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Default workspace path {raw!r} must not be the filesystem root.")
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise WorkspacePathValidationError("workspace_path_not_absolute", f"Default workspace path {raw!r} must be an absolute path.")
+    existed = path.exists()
+    if existed:
+        if not path.is_dir():
+            raise WorkspacePathValidationError("workspace_path_not_directory", f"Default workspace path {raw!r} exists but is not a directory.")
+    else:
+        try:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError as exc:
+            raise WorkspacePathValidationError("workspace_path_uncreatable", f"Default workspace folder {raw!r} could not be created: {exc}") from exc
+        # Best-effort hardening on platforms/filesystems that refuse chmod.
+        with contextlib.suppress(OSError):
+            path.chmod(0o700)
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as exc:
+        raise WorkspacePathValidationError("workspace_path_unresolvable", f"Default workspace folder {raw!r} could not be resolved: {exc}") from exc
+    if is_filesystem_root(resolved):
+        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Default workspace folder {raw!r} resolves to the filesystem root.")
+    if not resolved.is_dir():
+        raise WorkspacePathValidationError("workspace_path_not_directory", f"Default workspace folder {raw!r} is not a directory.")
+    return resolved
