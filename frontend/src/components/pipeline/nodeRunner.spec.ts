@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import {
+  enclosingCompositeScopesForNode,
+  isNodeRunnerErrorCode,
   isNodeRunnerServerMessage,
+  isRunnerValidationIssue,
   normalizeRunnerProfileId,
   parseRunnerPinEntry,
   resolveCompositeRunnerScope,
@@ -56,10 +59,22 @@ describe('nodeRunner resolution helpers', () => {
     ).toEqual({ profileId: null, source: 'legacy_default', scopeNodeId: null })
   })
 
-  it('resolves a composite scope from its own binding or inherited pipeline default', () => {
+  it('resolves a composite scope from its own binding, enclosing composite scope, or pipeline default', () => {
     expect(
       resolveCompositeRunnerScope({ environmentProfileId: 'prof-scope', pipelineDefaultProfileId: 'prof-default' }),
     ).toEqual({ profileId: 'prof-scope', source: 'composite', scopeNodeId: null })
+
+    expect(
+      resolveCompositeRunnerScope({
+        environmentProfileId: null,
+        enclosingComposites: [
+          { nodeId: 'outer-near', environmentProfileId: '' },
+          { nodeId: 'outer', environmentProfileId: 'prof-outer' },
+        ],
+        pipelineDefaultProfileId: 'prof-default',
+      }),
+    ).toEqual({ profileId: 'prof-outer', source: 'composite', scopeNodeId: 'outer' })
+
     expect(
       resolveCompositeRunnerScope({ environmentProfileId: null, pipelineDefaultProfileId: 'prof-default' }),
     ).toEqual({ profileId: 'prof-default', source: 'pipeline_default', scopeNodeId: null })
@@ -68,6 +83,36 @@ describe('nodeRunner resolution helpers', () => {
       source: 'legacy_default',
       scopeNodeId: null,
     })
+  })
+
+  it('computes enclosing composite scopes nearest-first from graph parent stamps', () => {
+    const nodes = [
+      { id: 'leaf', node_type: 'sandbox_agent', _composite_parent_id: 'inner' },
+      {
+        id: 'inner',
+        node_type: 'composite',
+        environment_profile_id: ' prof-inner ',
+        _composite_parent_id: 'outer',
+      },
+      { id: 'outer', node_type: 'composite', environment_profile_id: 'prof-outer' },
+      { id: 'missing-parent-leaf', node_type: 'sandbox_agent', _composite_parent_id: 'missing' },
+      { id: 'self-cycle', node_type: 'composite', _composite_parent_id: 'self-cycle' },
+      { id: 'no-parent', node_type: 'sandbox_agent', environment_profile_id: 'prof-leaf' },
+      null,
+      'ignored',
+      { node_type: 'composite', environment_profile_id: 'prof-no-id' },
+    ]
+
+    expect(enclosingCompositeScopesForNode(nodes, 'leaf')).toEqual([
+      { nodeId: 'inner', environmentProfileId: 'prof-inner' },
+      { nodeId: 'outer', environmentProfileId: 'prof-outer' },
+    ])
+    expect(enclosingCompositeScopesForNode(nodes, 'missing-parent-leaf')).toEqual([])
+    expect(enclosingCompositeScopesForNode(nodes, 'self-cycle')).toEqual([])
+    expect(enclosingCompositeScopesForNode(nodes, 'no-parent')).toEqual([])
+    expect(enclosingCompositeScopesForNode(nodes, 'unknown')).toEqual([])
+    expect(enclosingCompositeScopesForNode(nodes, null)).toEqual([])
+    expect(enclosingCompositeScopesForNode(null, 'leaf')).toEqual([])
   })
 
   it('reads a frozen snapshot pin entry with its scope source', () => {
@@ -115,65 +160,117 @@ describe('nodeRunner resolution helpers', () => {
     ).toEqual({ profileId: 'prof-a', source: 'composite', scopeNodeId: null })
   })
 
-  it('classifies server runner messages by node id or environment-profile markers when a profile is bound', () => {
-    expect(isNodeRunnerServerMessage("node 'node-1' requires an agent", 'node-1', null)).toBe(true)
-    expect(
-      isNodeRunnerServerMessage(
-        "Agent 'A' requires capabilities ['docker'] not declared by EnvironmentProfile 'X'",
-        'node-1',
-        'prof-x',
-      ),
-    ).toBe(true)
-    expect(isNodeRunnerServerMessage('node_environment_profile_binding_disabled: flag required', 'node-1', 'prof-x')).toBe(
+  it('classifies only runner-specific server codes and markers, not bare node ids', () => {
+    expect(isNodeRunnerServerMessage("node 'node-1' requires an agent")).toBe(false)
+    expect(isNodeRunnerServerMessage("SANDBOX_MISSING_COMMAND: node 'node-1' has no command")).toBe(false)
+    expect(isNodeRunnerServerMessage("HITL_REVIEW_DESCRIPTION_REQUIRED: node 'node-1' gate is too short")).toBe(false)
+    expect(isNodeRunnerServerMessage("node 'node-1' contains unknown fields: rawField")).toBe(false)
+    expect(isNodeRunnerServerMessage('node_environment_profile_invalid: node profile missing')).toBe(true)
+    expect(isNodeRunnerServerMessage('pipeline_environment_profile_invalid: pipeline default missing')).toBe(true)
+    expect(isNodeRunnerServerMessage('node_environment_profile_binding_disabled: flag required')).toBe(true)
+    expect(isNodeRunnerServerMessage('environment_profile_pin_mismatch: digest changed')).toBe(true)
+    expect(isNodeRunnerServerMessage('environment_profile_team_mismatch: team private')).toBe(true)
+    expect(isNodeRunnerServerMessage('ENV_PROFILE_NOT_FOUND: EnvironmentProfile missing')).toBe(true)
+    expect(isNodeRunnerServerMessage('ENV_PROFILE_WALL_CLOCK_EXCEEDS_RUN_CEILING: too slow')).toBe(true)
+    expect(isNodeRunnerServerMessage('ENV_MISSING_CAPABILITIES: missing docker')).toBe(true)
+    expect(isNodeRunnerServerMessage('ENVIRONMENT_PROFILE_TEAM_MISMATCH: team private')).toBe(true)
+    expect(isNodeRunnerServerMessage('SANDBOX_TIMEOUT_EXCEEDS_PROFILE_CAP: timeout too large')).toBe(true)
+    expect(isNodeRunnerServerMessage("Agent 'A' requires capabilities ['docker'] not declared by EnvironmentProfile 'X'")).toBe(
       true,
     )
-    expect(isNodeRunnerServerMessage('node_environment_profile_binding_disabled: flag required', 'node-1', null)).toBe(
-      false,
-    )
-    expect(isNodeRunnerServerMessage('Hitl description too short', 'node-1', 'prof-x')).toBe(false)
-    expect(isNodeRunnerServerMessage('', 'node-1', 'prof-x')).toBe(false)
-    expect(isNodeRunnerServerMessage(null, 'node-1', 'prof-x')).toBe(false)
+    expect(isNodeRunnerServerMessage('EnvironmentProfile 123 not found')).toBe(true)
+    expect(isNodeRunnerServerMessage('Environment profile is team-private')).toBe(true)
+    expect(isNodeRunnerServerMessage('')).toBe(false)
+    expect(isNodeRunnerServerMessage('   ')).toBe(false)
+    expect(isNodeRunnerServerMessage(null)).toBe(false)
   })
 
-  it('selects node-specific validation issues first, then server save/run errors', () => {
+  it('classifies validation codes with the runner allowlist only', () => {
+    expect(isNodeRunnerErrorCode('NODE_ENV_PROFILE_INVALID')).toBe(true)
+    expect(isNodeRunnerErrorCode('PIPELINE_ENV_PROFILE_INVALID')).toBe(true)
+    expect(isNodeRunnerErrorCode('NODE_ENVIRONMENT_PROFILE_BINDING_DISABLED')).toBe(true)
+    expect(isNodeRunnerErrorCode('environment_profile_team_mismatch')).toBe(true)
+    expect(isNodeRunnerErrorCode('ENV_PROFILE_NOT_FOUND')).toBe(true)
+    expect(isNodeRunnerErrorCode('ENV_MISSING_CAPABILITIES')).toBe(true)
+    expect(isNodeRunnerErrorCode('SANDBOX_TIMEOUT_EXCEEDS_PROFILE_CAP')).toBe(true)
+    expect(isNodeRunnerErrorCode('SANDBOX_MISSING_COMMAND')).toBe(false)
+    expect(isNodeRunnerErrorCode('HITL_REVIEW_DESCRIPTION_REQUIRED')).toBe(false)
+    expect(isNodeRunnerErrorCode('')).toBe(false)
+    expect(isNodeRunnerErrorCode(null)).toBe(false)
+
+    expect(
+      isRunnerValidationIssue(
+        { node_id: 'node-1', code: 'NODE_ENV_PROFILE_INVALID', message: 'node profile missing' },
+        'node-1',
+      ),
+    ).toBe(true)
+    expect(
+      isRunnerValidationIssue(
+        { node_id: 'node-1', code: 'SANDBOX_MISSING_COMMAND', message: 'node profile missing' },
+        'node-1',
+      ),
+    ).toBe(false)
+    expect(
+      isRunnerValidationIssue(
+        { node_id: 'node-2', code: 'NODE_ENV_PROFILE_INVALID', message: 'other node' },
+        'node-1',
+      ),
+    ).toBe(false)
+    expect(
+      isRunnerValidationIssue(
+        { node_id: 'node-1', code: null, message: 'EnvironmentProfile missing' },
+        'node-1',
+      ),
+    ).toBe(true)
+    expect(
+      isRunnerValidationIssue(
+        { node_id: 'node-1', code: null, message: 'SANDBOX_MISSING_COMMAND: node-1' },
+        'node-1',
+      ),
+    ).toBe(false)
+    expect(isRunnerValidationIssue(null, 'node-1')).toBe(false)
+  })
+
+  it('selects runner validation issues for the node first, then runner-specific server errors', () => {
     expect(
       selectNodeRunnerServerError({
         nodeId: 'node-1',
-        effectiveProfileId: 'prof-a',
         saveError: "node 'node-1' environment_profile_team_mismatch",
         validationIssues: [
-          { node_id: 'node-1', message: 'NODE_ENV_PROFILE_INVALID: node profile missing' },
-          { node_id: 'node-2', message: 'other node error' },
-          { node_id: null, message: 'Agent X requires capabilities not declared by EnvironmentProfile Y' },
-          { node_id: null, message: 'unrelated message' },
-          { node_id: 'node-1', message: '   ' },
+          { node_id: 'node-1', code: 'NODE_ENV_PROFILE_INVALID', message: 'NODE_ENV_PROFILE_INVALID: node profile missing' },
+          { node_id: 'node-1', code: 'ENV_MISSING_CAPABILITIES', message: 'capabilities missing' },
+          { node_id: 'node-2', code: 'NODE_ENV_PROFILE_INVALID', message: 'other node error' },
+          { node_id: 'node-1', code: 'SANDBOX_MISSING_COMMAND', message: 'non-runner issue for this node' },
+          { node_id: null, code: 'ENV_MISSING_CAPABILITIES', message: 'pipeline default capability issue' },
+          { node_id: 'node-1', code: 'NODE_ENV_PROFILE_INVALID', message: '   ' },
         ],
       }),
-    ).toBe(
-      'NODE_ENV_PROFILE_INVALID: node profile missing Agent X requires capabilities not declared by EnvironmentProfile Y',
-    )
+    ).toBe('NODE_ENV_PROFILE_INVALID: node profile missing capabilities missing')
     expect(
       selectNodeRunnerServerError({
         nodeId: 'node-1',
-        effectiveProfileId: 'prof-a',
-        saveError: "node 'node-1' environment_profile_team_mismatch",
-        validationIssues: [{ node_id: 'node-2', message: 'other' }],
-      }),
-    ).toBe("node 'node-1' environment_profile_team_mismatch")
-    expect(
-      selectNodeRunnerServerError({
-        nodeId: 'node-1',
-        effectiveProfileId: 'prof-a',
-        runError: 'Agent X requires capabilities not declared by EnvironmentProfile Y',
-      }),
-    ).toBe('Agent X requires capabilities not declared by EnvironmentProfile Y')
-    expect(
-      selectNodeRunnerServerError({
-        nodeId: 'node-1',
-        effectiveProfileId: 'prof-a',
-        saveError: 'unrelated save failure',
-        runError: 'unrelated run failure',
+        saveError: "SANDBOX_MISSING_COMMAND: node 'node-1' needs a command",
+        validationIssues: [{ node_id: 'node-2', code: 'NODE_ENV_PROFILE_INVALID', message: 'other' }],
       }),
     ).toBeNull()
+    expect(
+      selectNodeRunnerServerError({
+        nodeId: 'node-1',
+        saveError: "node 'node-1' requires an agent",
+        runError: "HITL gate for node 'node-1' description is too short",
+      }),
+    ).toBeNull()
+    expect(
+      selectNodeRunnerServerError({
+        nodeId: 'node-1',
+        saveError: 'node_environment_profile_binding_disabled: flag required',
+      }),
+    ).toBe('node_environment_profile_binding_disabled: flag required')
+    expect(
+      selectNodeRunnerServerError({
+        nodeId: 'node-1',
+        runError: "Agent 'A' requires capabilities ['docker'] not declared by EnvironmentProfile 'X'",
+      }),
+    ).toBe("Agent 'A' requires capabilities ['docker'] not declared by EnvironmentProfile 'X'")
   })
 })

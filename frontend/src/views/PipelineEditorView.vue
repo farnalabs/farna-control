@@ -1709,6 +1709,7 @@
             :node-type="selectedNodeData.node_type"
             :environment-profile-id="selectedNodeData.environment_profile_id ?? null"
             :pipeline-default-profile-id="pipelineDefaultEnvironmentProfileId"
+            :enclosing-composite-scopes="selectedNodeEnclosingCompositeScopes"
             :profiles="environmentProfilesStore.profiles"
             :read-only="graphReadOnly"
             :save-error="saveGraphError"
@@ -2537,7 +2538,7 @@ import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as Dow
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
 import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEnvironmentProfileControl.vue'
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
-import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
+import { enclosingCompositeScopesForNode, isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
 import {
   isPlainRecord, type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
   type EditableConnectorBinding, type EditorEdge, type EditorNode, type HitlReviewConfigWire, type ModelBackendRecord, type ParameterDefinition,
@@ -5674,6 +5675,9 @@ const pipelineDefaultEnvironmentProfileId = computed<string | null>(() => {
   if (isViewing.value) return viewSnapshot.value?.environment_profile_id ?? null
   return (pipeline.value as { environment_profile_id?: string | null } | null)?.environment_profile_id ?? null
 })
+const selectedNodeEnclosingCompositeScopes = computed(() =>
+  enclosingCompositeScopesForNode(inspectSourceNodes.value, selectedNodeData.value?.id),
+)
 function setSelectedNodeEnvironmentProfile(value: string | null) {
   const node = selectedNodeData.value
   if (!node || graphReadOnly.value) return
@@ -5681,7 +5685,7 @@ function setSelectedNodeEnvironmentProfile(value: string | null) {
   if (!node.id) return
   graphValidationIssues.value = graphValidationIssues.value.filter((issue) => issue.node_id !== node.id)
   if (saveGraphError.value?.includes(node.id)) saveGraphError.value = null
-  if (runError.value && isNodeRunnerServerMessage(runError.value, node.id, value)) {
+  if (runError.value && isNodeRunnerServerMessage(runError.value)) {
     runError.value = null
     runErrorNeedsModelBackend.value = false
   }

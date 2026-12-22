@@ -52,6 +52,7 @@ import { useI18n } from 'vue-i18n'
 import AppSelect from '../shared/AppSelect.vue'
 import { runnerTierLabelKeyForProvider } from '../../lib/runnerTiers'
 import {
+  normalizeRunnerProfileId,
   parseRunnerPinEntry,
   resolveCompositeRunnerScope,
   resolveSandboxNodeRunner,
@@ -112,17 +113,36 @@ const hintText = computed(() =>
     : t('views.PipelineEditorView.node_runner_hint'),
 )
 
+const pinnedResolution = computed(() => parseRunnerPinEntry(props.snapshotPins, props.nodeId))
+
 const resolution = computed<RunnerResolution>(() => {
   if (isComposite.value) {
     return resolveCompositeRunnerScope({
       environmentProfileId: props.environmentProfileId,
+      enclosingComposites: props.enclosingCompositeScopes,
       pipelineDefaultProfileId: props.pipelineDefaultProfileId,
     })
   }
-  const pinned = parseRunnerPinEntry(props.snapshotPins, props.nodeId)
-  if (pinned) return pinned
+  if (pinnedResolution.value) return pinnedResolution.value
   return resolveSandboxNodeRunner({
     environmentProfileId: props.environmentProfileId,
+    enclosingComposites: props.enclosingCompositeScopes,
+    pipelineDefaultProfileId: props.pipelineDefaultProfileId,
+  })
+})
+
+const inheritedResolution = computed<RunnerResolution>(() => {
+  if (isComposite.value) {
+    return resolveCompositeRunnerScope({
+      environmentProfileId: null,
+      enclosingComposites: props.enclosingCompositeScopes,
+      pipelineDefaultProfileId: props.pipelineDefaultProfileId,
+    })
+  }
+  const pinned = pinnedResolution.value
+  if (pinned && normalizeRunnerProfileId(props.environmentProfileId) === null) return pinned
+  return resolveSandboxNodeRunner({
+    environmentProfileId: null,
     enclosingComposites: props.enclosingCompositeScopes,
     pipelineDefaultProfileId: props.pipelineDefaultProfileId,
   })
@@ -154,6 +174,12 @@ const sourceLabel = computed(() => t(SOURCE_LABEL_KEYS[resolution.value.source])
 
 const selectorValue = computed(() => props.environmentProfileId ?? '')
 
+const inheritOptionLabel = computed(() =>
+  inheritedResolution.value.source === 'composite'
+    ? t('views.PipelineEditorView.node_runner_inherit_composite_scope')
+    : t('views.PipelineEditorView.node_runner_inherit_pipeline_default'),
+)
+
 const selectorOptions = computed(() => {
   const rows = props.profiles.map((profile) => ({
     value: profile.id,
@@ -167,7 +193,7 @@ const selectorOptions = computed(() => {
     })
   }
   return [
-    { value: '', label: t('views.PipelineEditorView.node_runner_inherit_pipeline_default') },
+    { value: '', label: inheritOptionLabel.value },
     ...rows,
   ]
 })
@@ -175,7 +201,6 @@ const selectorOptions = computed(() => {
 const serverError = computed(() =>
   selectNodeRunnerServerError({
     nodeId: props.nodeId,
-    effectiveProfileId: resolution.value.profileId,
     saveError: props.saveError,
     runError: props.runError,
     validationIssues: props.validationIssues,

@@ -234,6 +234,48 @@ describe('PipelineEditorView - per-node and composite runner selector', () => {
     wrapper.unmount()
   })
 
+  it('shows an enclosing composite scope on a leaf node and lets the leaf override it', async () => {
+    state.graph.nodes = [
+      compositeNode({ environment_profile_id: 'prof-docker', position: { x: 120, y: 40 } }),
+      sandboxNode({
+        position: { x: 120, y: 160 },
+        _composite_parent_id: 'composite-1',
+      }),
+    ]
+    const wrapper = await mountEditor({ featureEnabled: true })
+    await flushPromises()
+    selectNode(wrapper, 'sandbox-1')
+    await nextTick()
+
+    const select = runnerSelect(wrapper)
+    expect(select, 'expected the node runner AppSelect').toBeDefined()
+    expect((select!.props('options') as Array<{ label: string }>)[0].label).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_inherit_composite_scope,
+    )
+    expect(wrapper.find(EFFECTIVE).text()).toBe(
+      `Staging Docker — ${MESSAGES.components.RunnerTier.bundled_docker}`,
+    )
+    expect(wrapper.find(SOURCE).text()).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_source_composite,
+    )
+
+    select!.vm.$emit('update:modelValue', 'prof-e2b')
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as EditorVm
+    expect(vm.selectedNodeData?.environment_profile_id).toBe('prof-e2b')
+    expect(wrapper.find(EFFECTIVE).text()).toBe(
+      `Cloud Sandbox — ${MESSAGES.components.RunnerTier.external_e2b}`,
+    )
+    expect(wrapper.find(SOURCE).text()).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_source_node,
+    )
+    expect((select!.props('options') as Array<{ label: string }>)[0].label).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_inherit_composite_scope,
+    )
+    wrapper.unmount()
+  })
+
   it('renders composite runner scope, inherited pipeline default and saves the scope binding', async () => {
     state.pipeline = { ...state.pipeline, environment_profile_id: 'prof-e2b' }
     state.graph.nodes = [compositeNode()]
@@ -331,6 +373,28 @@ describe('PipelineEditorView - per-node and composite runner selector', () => {
     expect(error.attributes('role')).toBe('alert')
     expect(error.text()).toContain("node_environment_profile_invalid: node 'sandbox-1'")
     expect(error.text()).toContain(MESSAGES.views.PipelineEditorView.node_runner_error_guidance)
+    wrapper.unmount()
+  })
+
+  it('keeps non-runner node save errors out of the runner alert', async () => {
+    state.graph.nodes = [sandboxNode({ environment_profile_id: 'prod-should-not-matter' })]
+    state.putError = {
+      detail: "SANDBOX_MISSING_COMMAND: node 'sandbox-1' requires at least one command",
+    }
+    const wrapper = await mountEditor({ featureEnabled: true })
+    await flushPromises()
+    selectNode(wrapper, 'sandbox-1')
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as EditorVm
+    await vm.saveGraph()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find(ERROR).exists()).toBe(false)
+    const genericError = wrapper.find('[data-testid="pipeline-editor-save-error"]')
+    expect(genericError.exists()).toBe(true)
+    expect(genericError.text()).toContain('SANDBOX_MISSING_COMMAND')
     wrapper.unmount()
   })
 

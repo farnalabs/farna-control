@@ -120,17 +120,31 @@ describe('NodeRunnerSection', () => {
     wrapper.unmount()
   })
 
-  it('resolves an enclosing composite scope for a sandbox node before the pipeline default', () => {
+  it('resolves an enclosing composite scope for a sandbox node before the pipeline default', async () => {
     const wrapper = mountRunner({
       pipelineDefaultProfileId: 'prof-e2b',
       enclosingCompositeScopes: [{ nodeId: 'scope-1', environmentProfileId: 'prof-docker' }],
     })
 
+    expect(optionLabels(wrapper)[0]).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_inherit_composite_scope,
+    )
     expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
       `Staging Docker — ${MESSAGES.components.RunnerTier.bundled_docker}`,
     )
     expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe(
       MESSAGES.views.PipelineEditorView.node_runner_source_composite,
+    )
+
+    await wrapper.setProps({ environmentProfileId: 'prof-e2b' })
+    expect(optionLabels(wrapper)[0]).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_inherit_composite_scope,
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      `Cloud Sandbox — ${MESSAGES.components.RunnerTier.external_e2b}`,
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_source_node,
     )
     wrapper.unmount()
   })
@@ -152,11 +166,40 @@ describe('NodeRunnerSection', () => {
     )
 
     await wrapper.setProps({ environmentProfileId: null, pipelineDefaultProfileId: 'prof-e2b' })
+    expect(optionLabels(wrapper)[0]).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_inherit_pipeline_default,
+    )
     expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
       `Cloud Sandbox — ${MESSAGES.components.RunnerTier.external_e2b}`,
     )
     expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe(
       MESSAGES.views.PipelineEditorView.node_runner_source_pipeline_default,
+    )
+
+    await wrapper.setProps({
+      environmentProfileId: null,
+      pipelineDefaultProfileId: 'prof-e2b',
+      enclosingCompositeScopes: [{ nodeId: 'outer-composite', environmentProfileId: 'prof-docker' }],
+    })
+    expect(optionLabels(wrapper)[0]).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_inherit_composite_scope,
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      `Staging Docker — ${MESSAGES.components.RunnerTier.bundled_docker}`,
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_source_composite,
+    )
+
+    await wrapper.setProps({ environmentProfileId: 'prof-e2b' })
+    expect(optionLabels(wrapper)[0]).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_inherit_composite_scope,
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      `Cloud Sandbox — ${MESSAGES.components.RunnerTier.external_e2b}`,
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_source_composite,
     )
     wrapper.unmount()
   })
@@ -215,11 +258,14 @@ describe('NodeRunnerSection', () => {
     wrapper.unmount()
   })
 
-  it('ignores server errors that do not concern the node or a bound runner profile', () => {
+  it('ignores non-runner node save errors and runner issues for other nodes', () => {
     const wrapper = mountRunner({
-      saveError: "node 'other-node' environment_profile_team_mismatch",
-      runError: 'Hitl description is too short',
-      validationIssues: [{ node_id: 'other-node', message: 'other issue', severity: 'error' }],
+      saveError: "SANDBOX_MISSING_COMMAND: node 'node-1' requires at least one command",
+      runError: "HITL_REVIEW_DESCRIPTION_REQUIRED: node 'node-1' description is too short",
+      validationIssues: [
+        { node_id: 'node-1', code: 'SANDBOX_MISSING_COMMAND', message: 'node missing command', severity: 'error' },
+        { node_id: 'other-node', code: 'NODE_ENV_PROFILE_INVALID', message: 'other issue', severity: 'error' },
+      ],
     })
 
     expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').exists()).toBe(false)
@@ -230,8 +276,14 @@ describe('NodeRunnerSection', () => {
     const wrapper = mountRunner({
       environmentProfileId: 'prof-docker',
       validationIssues: [
-        { node_id: 'node-1', message: 'ENV_PROFILE_WALL_CLOCK_EXCEEDS_RUN_CEILING: profile too slow', severity: 'error' },
-        { node_id: 'node-2', message: 'ignored', severity: 'error' },
+        {
+          node_id: 'node-1',
+          code: 'ENV_PROFILE_WALL_CLOCK_EXCEEDS_RUN_CEILING',
+          message: 'ENV_PROFILE_WALL_CLOCK_EXCEEDS_RUN_CEILING: profile too slow',
+          severity: 'error',
+        },
+        { node_id: 'node-2', code: 'ENV_MISSING_CAPABILITIES', message: 'ignored', severity: 'error' },
+        { node_id: 'node-1', code: 'SANDBOX_MISSING_COMMAND', message: 'not a runner issue', severity: 'error' },
       ],
     })
 
@@ -246,6 +298,11 @@ describe('NodeRunnerSection', () => {
     })
     expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').text()).toContain(
       "requires capabilities ['docker']",
+    )
+
+    await wrapper.setProps({ runError: 'node_environment_profile_binding_disabled: flag required' })
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').text()).toContain(
+      'node_environment_profile_binding_disabled',
     )
     wrapper.unmount()
   })
