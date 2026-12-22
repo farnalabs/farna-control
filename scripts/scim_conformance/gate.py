@@ -796,9 +796,13 @@ def _synthetic_to_dict(synthetic: SyntheticResult) -> dict[str, Any]:
 def _render_outcome(outcome: GateOutcome) -> str:
     lines = [format_suite_report(outcome.discovery), format_suite_report(outcome.crudpatch)]
     synthetic = outcome.synthetic
-    lines.append("=== scim2-client synthetic IdP cycle ===")
-    lines.append(f"prefix={synthetic.prefix}")
-    lines.append(f"steps={len(synthetic.steps)} passed={synthetic.passed_steps} failed={len(synthetic.failures)} requests={synthetic.requests} rate_limit_429_retries={synthetic.rate_limit_retries}")
+    lines.extend(
+        [
+            "=== scim2-client synthetic IdP cycle ===",
+            f"prefix={synthetic.prefix}",
+            f"steps={len(synthetic.steps)} passed={synthetic.passed_steps} failed={len(synthetic.failures)} requests={synthetic.requests} rate_limit_429_retries={synthetic.rate_limit_retries}",
+        ]
+    )
     lines.extend(f"SYNTHETIC FAILURE {failure['name']}: {failure['error']}" for failure in synthetic.failures)
     lines.extend(f"MEDIA TYPE PROBLEM {problem}" for problem in synthetic.media_problems)
     if synthetic.cleanup:
@@ -812,9 +816,13 @@ def _render_outcome(outcome: GateOutcome) -> str:
     lines.extend(f"CAPABILITY PROBLEM {problem}" for problem in outcome.capability_problems)
     expected_tickets = sorted(set(outcome.discovery.expected_by_ticket) | set(outcome.crudpatch.expected_by_ticket))
     lines.extend(f"known ticket marker {ticket}: {KNOWN_TICKETS.get(ticket, 'unknown ticket')}" for ticket in expected_tickets)
-    lines.append(f"tester requests={outcome.tester_requests} rate_limit_429_retries={outcome.tester_rate_limit_retries}")
-    lines.append(f"cleanup: {outcome.cleanup_detail}")
-    lines.append(f"=== VERDICT: {'PASS' if outcome.ok else 'FAIL'} ===")
+    lines.extend(
+        [
+            f"tester requests={outcome.tester_requests} rate_limit_429_retries={outcome.tester_rate_limit_retries}",
+            f"cleanup: {outcome.cleanup_detail}",
+            f"=== VERDICT: {'PASS' if outcome.ok else 'FAIL'} ===",
+        ]
+    )
     return "\n".join(lines)
 
 
