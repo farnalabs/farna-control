@@ -276,8 +276,8 @@ def egress_tier_for_provider_type(provider_type: str) -> str | None:
 
 def _env_flag_enabled(env_var: str, env: Mapping[str, str] | None = None) -> bool:
     """Return whether an operator opt-in flag env var is set to an enabling value."""
-    source = os.environ if env is None else env
-    value = (source.get(env_var) or "").strip().lower()
+    raw = os.environ.get(env_var) if env is None else env.get(env_var)
+    value = (raw or "").strip().lower()
     return bool(value) and value not in _ENV_FLAG_OFF_VALUES
 
 
