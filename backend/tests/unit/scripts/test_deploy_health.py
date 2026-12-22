@@ -58,6 +58,8 @@ def _run(
     title: str = "",
     run_id: int = 1,
     deploy_job: str | None = None,
+    staging_deploy_job: str | None = None,
+    production_deploy_job: str | None = None,
 ) -> dict[str, Any]:
     run: dict[str, Any] = {
         "databaseId": run_id,
@@ -69,6 +71,10 @@ def _run(
     }
     if deploy_job is not None:
         run["deploy_job_conclusion"] = deploy_job
+    if staging_deploy_job is not None:
+        run["staging_deploy_job_conclusion"] = staging_deploy_job
+    if production_deploy_job is not None:
+        run["production_deploy_job_conclusion"] = production_deploy_job
     return run
 
 
@@ -158,6 +164,112 @@ def test_throttled_noops_are_skipped_when_finding_the_latest_failure() -> None:
     assert verdict.consecutive_failures == 1
     assert verdict.last_failed.get("sha") == "bbbbbbb"
     assert verdict.last_failed.get("title") == "real failure"
+
+
+def test_staging_e2e_failure_after_staging_deploy_counts_as_failed_attempt() -> None:
+    """FAR-3502: staging deployed, staging E2E failed, production job skipped.
+
+    The production deploy job being skipped is not proof of a throttled no-op:
+    the staging deploy ran, so the run is a failed deploy attempt and counts.
+    """
+    runs = [
+        _run(
+            "failure",
+            sha="e2e0001",
+            run_id=71,
+            staging_deploy_job="success",
+            production_deploy_job="skipped",
+        ),
+        _run(
+            "failure",
+            sha="e2e0002",
+            run_id=72,
+            staging_deploy_job="success",
+            production_deploy_job="skipped",
+        ),
+    ]
+    assert health.deploy_attempted(runs[0]) is True
+    verdict = _verdict(runs=runs)
+    assert verdict.consecutive_failures == 2
+    assert verdict.healthy is False
+    # The combined enrichment key (the value the watchdog reads) works too.
+    assert health.deploy_attempted(_run("failure", deploy_job="success")) is True
+
+
+def test_staging_deploy_failure_with_production_skipped_counts_as_failed_attempt() -> None:
+    run = _run(
+        "failure",
+        sha="stg0001",
+        run_id=73,
+        staging_deploy_job="failure",
+        production_deploy_job="skipped",
+    )
+    assert health.deploy_attempted(run) is True
+    assert _verdict(runs=[run]).consecutive_failures == 1
+
+
+def test_throttle_only_both_deploy_jobs_skipped_stays_neutral() -> None:
+    """FAR-3502: a throttle-only run (both deploy jobs skipped) is still neutral."""
+    runs = [
+        _run("failure", sha="fail111", run_id=81),
+        _run(
+            "success",
+            sha="thr0001",
+            run_id=82,
+            staging_deploy_job="skipped",
+            production_deploy_job="skipped",
+        ),
+        _run("failure", sha="fail222", run_id=83),
+    ]
+    assert health.deploy_attempted(runs[1]) is False
+    verdict = _verdict(runs=runs)
+    assert verdict.consecutive_failures == 2
+    assert verdict.healthy is False
+
+
+def test_both_deploy_jobs_skipped_is_neutral_even_for_a_failed_run_conclusion() -> None:
+    """Neutral needs BOTH deploy jobs skipped, and a neutral run never counts."""
+    run = _run(
+        "failure",
+        sha="skip001",
+        run_id=84,
+        staging_deploy_job="skipped",
+        production_deploy_job="skipped",
+    )
+    assert health.deploy_attempted(run) is False
+    verdict = _verdict(runs=[run])
+    assert verdict.consecutive_failures == 0
+    assert verdict.healthy is True
+
+
+def test_one_unreadable_deploy_job_falls_back_to_the_run_conclusion() -> None:
+    """Neutral requires BOTH jobs skipped; one unknown cannot be neutral."""
+    only_staging = _run("failure", staging_deploy_job="success")
+    only_production = _run("failure", production_deploy_job="skipped")
+    empty_production = _run("failure", staging_deploy_job="success", production_deploy_job="")
+    unknown_staging = _run("failure", staging_deploy_job="unknown", production_deploy_job="skipped")
+    for run in (only_staging, only_production, empty_production, unknown_staging):
+        assert health.deploy_attempted(run) is None
+    assert health.deploy_attempted(_run("failure", deploy_job="unknown")) is None
+    assert health.deploy_attempted(_run("failure", deploy_job="")) is None
+
+
+def test_five_run_window_classifies_staging_e2e_failures_consistently() -> None:
+    """FAR-3502: newer enriched failures match older unenriched fallback ones."""
+    runs = [
+        _run("failure", sha="e2e0001", run_id=91, staging_deploy_job="success", production_deploy_job="skipped"),
+        _run("success", sha="thr0001", run_id=92, staging_deploy_job="skipped", production_deploy_job="skipped"),
+        _run("failure", sha="e2e0002", run_id=93, staging_deploy_job="success", production_deploy_job="skipped"),
+        _run("failure", sha="e2e0003", run_id=94, staging_deploy_job="success", production_deploy_job="skipped"),
+        _run("success", sha="thr0002", run_id=95, staging_deploy_job="skipped", production_deploy_job="skipped"),
+        # Beyond the five-run enrichment window: no job fields, so the walk
+        # falls back to the run conclusion - and still counts the failure.
+        _run("failure", sha="e2e0004", run_id=96),
+    ]
+    verdict = _verdict(runs=runs)
+    assert verdict.consecutive_failures == 4
+    assert verdict.healthy is False
+    assert verdict.last_failed.get("sha") == "e2e0001"
 
 
 def test_unreadable_deploy_job_falls_back_to_the_run_conclusion() -> None:

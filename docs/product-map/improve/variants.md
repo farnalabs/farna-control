@@ -61,7 +61,7 @@ batch-compare view directly; it is a community-tier page with no feature flag
       page renders a per-node token table per expanded variant run
       (`VariantBatchCompareView.vue`, `VariantBatchCompareView.spec.ts`,
       `test_variant_batches.py`, `test_variants.py`)
-      <!-- behaviour: variants-07 | tests: backend/tests/unit/api/test_variant_batches.py, backend/tests/unit/api/test_variants.py -->
+      <!-- behaviour: variants-07 | tests: backend/tests/unit/api/test_variant_batches.py::test_maps_node_token_usage_breakdown, backend/tests/unit/api/test_variant_batches.py::test_maps_node_token_usage_none_when_not_available, backend/tests/unit/api/test_variants.py::test_surfaces_per_node_token_breakdown, backend/tests/unit/api/test_variants.py::test_node_token_usage_none_when_no_breakdown, frontend/src/__tests__/VariantBatchCompareView.spec.ts::renders the per-node token breakdown when a variant run has one, frontend/src/__tests__/VariantBatchCompareView.spec.ts::hides the token breakdown for runs without per-node usage -->
 - [x] The variant batch-compare UI at `/variants/compare/:batchId` is ungated
       (community tier, no feature flag): the phantom `variant_batch_compare`
       flag was removed in FAR-926 and the route serves `VariantBatchCompareView`
@@ -78,7 +78,7 @@ batch-compare view directly; it is a community-tier page with no feature flag
       reports `partial` (`test_variant_batches.py` `TestComputeBatchStatus`) –
       a HITL rejection lowers a batch's completion ratio rather than raising a
       batch-level `failed`
-      <!-- behaviour: variants-10 | tests: backend/tests/unit/api/test_variant_batches.py -->
+      <!-- behaviour: variants-10 | tests: backend/tests/unit/api/test_variant_batches.py::test_rejected_counts_as_cancelled, backend/tests/unit/api/test_variant_batches.py::test_rejected_and_cancelled_together, backend/tests/unit/api/test_variant_batches.py::test_rejected_with_complete_is_partial -->
 - [x] `/variants/compare` lists comparison groups in the shared `DataTable`
       (name, pipeline, variants, declared checks, selection strategy, runs,
       degraded checks, actions) with a pipeline select and a name search. It
@@ -127,6 +127,12 @@ the per-token breakdown comparison the manifest previously parked as the lone
 
 ## QA History
 
+- 2026-12-20: **Improve Architecture product-map walk**: tightened two weak
+  module-only bindings to named proving tests and cleared them from the
+  shrink-only weak-binding ratchet: `variants-07` (per-node token breakdown) now
+  names the backend mapper/compare tests and the `VariantBatchCompareView` token
+  table specs, and `variants-10` (terminal `rejected` mirrors `cancelled`) names
+  the three `TestComputeBatchStatus` cases. No product behaviour changed.
 - 2026-12-01: **Improve Architecture product-map walk** - bound the five
   behaviours that were ticked with `tests: none` to their existing proving
   tests: the group list/get/update/delete/restore routes (`variants-04`), the

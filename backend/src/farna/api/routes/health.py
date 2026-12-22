@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
+from weakref import WeakKeyDictionary
 
 import redis.asyncio as aioredis
 from alembic.config import Config
@@ -57,6 +58,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import get_or_create_engine
+from farna.api.models.problem import ProblemException, ProblemType
+from farna.core import boot_timing
 from farna.core.bundled_runner.runner_reconciler import docker_endpoint_skip_reason
 from farna.core.cron_helpers import DISPATCHER_RECONCILE_TICK_SECONDS, read_dispatcher_reconcile_stats
 from farna.core.health_alerts import report_event_loop_stall_attribution
@@ -100,7 +103,9 @@ _consecutive_stale_probes: int = 0
 _consecutive_cron_stale_probes: int = 0
 # Boot grace for BOTH fleet gates: right after process start the workers /
 # heartbeats of the wider deployment may not have been observed yet, so a
-# failure inside this window reports ok without advancing any counter.
+# failure inside this window reports ok without advancing any counter. Also
+# shared by the dispatcher_reconcile first-boot never-run tolerance — only
+# the never-run tier, never a present-but-stale reading.
 _FLEET_BOOT_GRACE_SECONDS = 120
 
 # ADR 072 / ADR 043 Decision 3: schema/release skew is reported degraded and
@@ -350,6 +355,22 @@ class ReadinessResponse(BaseModel):
     version: str
     uptime_seconds: float
     checks: dict[str, CheckResult]
+
+
+# FAR-3483: coalesce concurrent /healthz/ready evaluations.
+# Pollers (the desktop launcher polls every 1s with a 2s timeout) can overlap
+# an in-flight evaluation; each evaluation runs 17 sub-checks and creates ~13
+# fresh Redis clients, so uncoalesced retries pile up connection churn and
+# event-loop pressure. Concurrent callers share ONE in-flight evaluation and
+# there is deliberately no result cache: a request arriving after the previous
+# evaluation completed runs a fresh one, so the consecutive-probe escalation
+# counters advance on every probe. The shared evaluation is bounded below the
+# 15s readiness middleware timeout so a stalled check can never wedge later
+# polls. In-flight state is keyed per event loop (a process serves one loop;
+# tests and TestClient apps use separate loops) so a task bound to one loop is
+# never awaited on another.
+_READINESS_EVALUATION_BUDGET_SECONDS = 10.0
+_readiness_inflight: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Task[ReadinessResponse]] = WeakKeyDictionary()
 
 
 def _check_break_glass() -> CheckResult:
@@ -1155,7 +1176,11 @@ def _uptime_seconds() -> float:
 
 
 def _in_fleet_boot_grace() -> bool:
-    """True within the fleet gates' post-boot grace window (ADR 043 Decision 3)."""
+    """True within the fleet gates' post-boot grace window (ADR 043 Decision 3).
+
+    Shared by the two fleet gates (SAQ workers, fleet system-crons) and the
+    dispatcher_reconcile first-boot never-run tolerance.
+    """
     return _uptime_seconds() < _FLEET_BOOT_GRACE_SECONDS
 
 
@@ -1313,6 +1338,17 @@ async def _check_dispatcher_reconcile() -> CheckResult:
     sweep must degrade the health REPORT, not take down prod routing (that
     was the outage mechanism). Only "never ran" / truly stale (>300s) stays
     "unavailable" (gating).
+
+    FAR-3482 first-boot tolerance: within ``_FLEET_BOOT_GRACE_SECONDS`` (120s)
+    of process start only the missing-stats / never-run tier reports "ok"
+    with a boot-grace detail instead of "unavailable". The system worker's
+    reconcile ticks every 60s, so on a fresh install the first tick may not
+    have run when the API starts serving — a 503 during that warm-up makes a
+    fixed-time readiness consumer see a non-ready API on first boot. After the
+    grace a key that has never appeared returns "unavailable" (the reconcile is
+    genuinely dead). The stale >300s tier is NEVER graced: a present-but-stale
+    key is a content reading and always gates, even inside the grace window.
+    The degraded tiers, fresh-ok path and Redis fail-open are unchanged.
     """
     settings = get_settings()
     r: aioredis.Redis | None = None
@@ -1330,6 +1366,8 @@ async def _check_dispatcher_reconcile() -> CheckResult:
                 await r.aclose()
 
     if not stats or stats.get("last_run_at") is None:
+        if _in_fleet_boot_grace():
+            return CheckResult(status="ok", detail=f"dispatcher_reconcile has not run yet (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
         return CheckResult(
             status="unavailable",
             detail="dispatcher_reconcile has never run (system worker cron dead or stats persistence failing)",
@@ -1482,7 +1520,9 @@ def _sweep_missing_key_result(stale_seconds: int, not_applicable: str | None) ->
     dead-sweep signal is unchanged. (Note: _check_dispatcher_reconcile
     deliberately does NOT share this reader — its missing-key tier is the
     readiness-GATING "unavailable" designed in FAR-199, not this advisory
-    degraded.)
+    degraded; its missing-key / never-run tier gets its own FAR-3482 first-boot
+    tolerance via ``_in_fleet_boot_grace``, and only that tier — a present-but-
+    stale key is never graced.)
     """
     if not_applicable is not None:
         return CheckResult(status="ok", detail=f"not applicable on this deployment: {not_applicable}")
@@ -2166,6 +2206,49 @@ async def evaluate_readiness() -> ReadinessResponse:
     )
 
 
+def _clear_readiness_inflight(
+    loop: asyncio.AbstractEventLoop,
+    finished: asyncio.Future[ReadinessResponse],
+) -> None:
+    """Drop the finished shared evaluation for *loop* if it is still current.
+
+    Identity-checked so a stale task callback can never remove a newer
+    in-flight evaluation for the same loop.
+    """
+    if _readiness_inflight.get(loop) is finished:
+        del _readiness_inflight[loop]
+
+
+async def _evaluate_readiness_with_budget() -> ReadinessResponse:
+    return await asyncio.wait_for(
+        evaluate_readiness(),
+        timeout=_READINESS_EVALUATION_BUDGET_SECONDS,
+    )
+
+
+async def _coalesced_readiness() -> ReadinessResponse:
+    """Return readiness, coalescing concurrent /healthz/ready evaluations.
+
+    FAR-3483: overlapping pollers each run 17 sub-checks and ~13 fresh Redis
+    clients, so concurrent callers share ONE in-flight evaluation (never a
+    cached result — sequential probes must each evaluate so the
+    consecutive-probe escalation counters advance). Waiters await the shared
+    task through ``asyncio.shield`` so one cancelled waiter (client timeout)
+    never cancels the evaluation for the others; the done callback clears the
+    per-loop entry however the evaluation ends, so a failed or timed-out
+    evaluation is never reused and a later caller retries. The shared
+    evaluation is bounded by ``_READINESS_EVALUATION_BUDGET_SECONDS`` (below
+    the middleware timeout) and raises ``TimeoutError`` on exhaustion.
+    """
+    loop = asyncio.get_running_loop()
+    task = _readiness_inflight.get(loop)
+    if task is None or task.done():
+        task = asyncio.create_task(_evaluate_readiness_with_budget())
+        _readiness_inflight[loop] = task
+        task.add_done_callback(lambda _finished: _clear_readiness_inflight(loop, _finished))
+    return await asyncio.shield(task)
+
+
 @router.get("/healthz/ready")
 @handle_db_errors("health.readiness")
 async def readiness(response: Response) -> ReadinessResponse:
@@ -2176,7 +2259,21 @@ async def readiness(response: Response) -> ReadinessResponse:
     # every deploy gate key on. Deliberately NO docstring — FastAPI would
     # publish it as the OpenAPI operation description and stale
     # frontend/src/lib/api/schema.ts.
-    result = await evaluate_readiness()
+    try:
+        result = await _coalesced_readiness()
+    except TimeoutError:
+        _log.warning(
+            "health.readiness.evaluation_timeout",
+            extra={"budget_seconds": _READINESS_EVALUATION_BUDGET_SECONDS},
+        )
+        raise ProblemException(
+            ProblemType.GATEWAY_TIMEOUT,
+            detail=f"Readiness evaluation exceeded {_READINESS_EVALUATION_BUDGET_SECONDS:g}s budget",
+        ) from None
     if result.status == "unavailable":
         response.status_code = 503
+    else:
+        # FAR-3028: record the boot-to-first-ready span once the process first
+        # answers readiness 200 (idempotent per process).
+        boot_timing.emit_total(trigger="first_readiness")
     return result

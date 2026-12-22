@@ -5642,6 +5642,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/detection-only-outputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Detection Only Outputs Endpoint
+         * @description Return the run's recorded hook and projected-rule outputs.
+         *
+         *     The run is resolved through the shared org-scoped run loader (RFC team
+         *     boundary included), so a missing or out-of-scope run answers 404 and never
+         *     an empty list. Every item carries reported provenance naming its author
+         *     and the canonical detection-only label. This surface is not prevention.
+         */
+        get: operations["list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runners/status": {
         parameters: {
             query?: never;
@@ -13433,6 +13458,80 @@ export interface components {
             /** License Key */
             license_key?: string | null;
         };
+        /**
+         * BindingSnapshotCapabilityDeltaResponse
+         * @description One named capability delta recorded on a snapshot slot.
+         */
+        BindingSnapshotCapabilityDeltaResponse: {
+            /** Port */
+            port: string;
+            /** Contract Version */
+            contract_version: string;
+            /** Adapter Identifier */
+            adapter_identifier: string;
+            /** Adapter Version */
+            adapter_version: string;
+            /** Capability */
+            capability: string;
+            /** Required */
+            required: boolean;
+            /** Reason */
+            reason: string;
+            /** Effect */
+            effect: string;
+            /** Reference */
+            reference: string;
+        };
+        /**
+         * BindingSnapshotResponse
+         * @description The mint-time binding snapshot a historical read resolves against.
+         */
+        BindingSnapshotResponse: {
+            /** Schema Version */
+            schema_version: string;
+            /** Slots */
+            slots: components["schemas"]["BindingSnapshotSlotResponse"][];
+        };
+        /**
+         * BindingSnapshotSlotResponse
+         * @description One immutable slot row rendered for a historical read (SNAP-02).
+         */
+        BindingSnapshotSlotResponse: {
+            /** Slot */
+            slot: string;
+            /** Contract Version */
+            contract_version: string;
+            /** Adapter Identifier */
+            adapter_identifier: string;
+            /** Adapter Version */
+            adapter_version: string;
+            /** Adapter Digest */
+            adapter_digest: string;
+            /** Manifest Digest */
+            manifest_digest: string;
+            /** Resolved Capabilities */
+            resolved_capabilities: string[];
+            /** Capability Deltas */
+            capability_deltas: components["schemas"]["BindingSnapshotCapabilityDeltaResponse"][];
+            /** Model Requested Classes */
+            model_requested_classes: string[];
+            /** Model Requested Identities */
+            model_requested_identities: string[];
+            /** Model Served Identities */
+            model_served_identities: string[];
+            /** Model Identity Origins */
+            model_identity_origins: string[];
+            /** Model Identity Provenance */
+            model_identity_provenance: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Binding Config */
+            binding_config: {
+                [key: string]: unknown;
+            };
+        };
         /** BindingSpec */
         BindingSpec: {
             /**
@@ -15742,6 +15841,98 @@ export interface components {
             ports?: components["schemas"]["ParameterPort"][];
         };
         /**
+         * DetectionOnlyOutputItem
+         * @description One recorded hook or projected-rule output, labelled detection-only.
+         */
+        DetectionOnlyOutputItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            source_kind: components["schemas"]["DetectionSourceKind"];
+            /** Source Name */
+            source_name: string;
+            /** Output */
+            output: {
+                [key: string]: unknown;
+            };
+            /** Summary */
+            summary?: string | null;
+            /** Author */
+            author: string;
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+        };
+        /**
+         * DetectionOnlyOutputsResponse
+         * @description The run's detection-only outputs with the reported-provenance label.
+         */
+        DetectionOnlyOutputsResponse: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Disclosure
+             * @default Reported by the runtime or rule projector. Detection-only data; not prevention.
+             */
+            disclosure: string;
+            /** Outputs */
+            outputs?: components["schemas"]["DetectionOnlyOutputItem"][];
+        };
+        /**
+         * DetectionSourceKind
+         * @description Closed set of sources whose output is detection-only reported data.
+         * @enum {string}
+         */
+        DetectionSourceKind: "in_harness_hook" | "projected_rule_file";
+        /**
          * DeterminationAttempt
          * @description One read-only determination attempt and its bounded source inventory.
          */
@@ -16511,12 +16702,18 @@ export interface components {
         FeatureFlagInfo: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
             /** Tier */
             tier: string;
             /** Active */
             active: boolean;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
         };
         /**
          * FeatureVisibilityResponse
@@ -18671,6 +18868,8 @@ export interface components {
             updated_at: string;
             /** Validation Level */
             validation_level?: string | null;
+            /** Pipeline Count */
+            pipeline_count?: number | null;
         };
         /** ModelBackendUpdate */
         ModelBackendUpdate: {
@@ -19291,13 +19490,22 @@ export interface components {
          *     "on by default" from "on because someone set it". FAR-3345: ``position``
          *     is the organisation's own position — ``off`` / ``available`` / ``on`` — or
          *     ``None`` when the org has no explicit entry (legacy boolean entries read as
-         *     ``on`` / ``off``).
+         *     ``on`` / ``off``). FAR-3488: ``display_name`` / ``category`` /
+         *     ``non_configurable_reason`` carry the same backend-owned feature metadata
+         *     as the plan payload, so the org list never falls back to title-casing the
+         *     identifier.
          */
         OrgFeatureFlagItem: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
             /** Enabled */
             enabled: boolean;
             /** Overridden */
@@ -20614,16 +20822,30 @@ export interface components {
          *     default sidebar membership, which the client decides from this field
          *     without a second request. The effective state still comes from the shared
          *     resolver, so an instance kill wins over any organisation position.
+         *
+         *     FAR-3488: ``display_name``, ``category`` and ``non_configurable_reason`` are
+         *     the backend-owned display and grouping metadata for the Admin Features
+         *     page — never inferred from ``name`` by a client. ``display_name`` keeps true
+         *     acronym casing; ``category`` is one of ``optional`` / ``core`` /
+         *     ``not_configurable`` (fail-closed, so a category-less feature is never
+         *     presented as configurable); ``non_configurable_reason`` is the enum key
+         *     explaining a ``not_configurable`` grouping (``None`` for optional/core).
          */
         PlanFlagInfo: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
             /** Tier */
             tier: string;
             /** Currently Active */
             currently_active: boolean;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
             /** Depends On */
             depends_on?: string[] | null;
             /** Source */
@@ -21397,6 +21619,29 @@ export interface components {
             confidence: "high" | "medium" | "low" | "unknown";
             /** Uncertainty */
             uncertainty?: string[];
+        };
+        /**
+         * ProvenanceClass
+         * @description Closed set of per-field provenance classes.
+         * @enum {string}
+         */
+        ProvenanceClass: "observed" | "derived" | "reported" | "unavailable";
+        /**
+         * ProvenanceRecord
+         * @description Per-field provenance record that never collapses its class.
+         */
+        ProvenanceRecord: {
+            /** Field */
+            field: string;
+            provenance_class: components["schemas"]["ProvenanceClass"];
+            /** Value */
+            value?: unknown;
+            /** Method */
+            method?: string | null;
+            /** Author */
+            author?: string | null;
+            /** Reason */
+            reason?: string | null;
         };
         /** PublishCheckProposalRequest */
         PublishCheckProposalRequest: {
@@ -22543,6 +22788,9 @@ export interface components {
             execution_origin?: string | null;
             /** Provenance */
             provenance?: string | null;
+            /** Field Provenance */
+            field_provenance?: components["schemas"]["ProvenanceRecord"][] | null;
+            binding_snapshot?: components["schemas"]["BindingSnapshotResponse"] | null;
             /** Trigger Actor */
             trigger_actor?: string | null;
             /** Trigger Id */
@@ -26258,6 +26506,7 @@ export interface operations {
                 page_size?: number;
                 search?: string | null;
                 role?: string | null;
+                include_deactivated?: boolean;
                 _fresh?: boolean;
             };
             header?: never;
@@ -37878,6 +38127,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetectionOnlyOutputsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
             };
         };
     };
