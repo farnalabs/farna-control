@@ -262,7 +262,7 @@ def _masked_text(text: str) -> str:
         if value_start < last:
             continue
         line_end = masked.find("\n", value_start)
-        end = len(masked) if line_end == -1 else line_end
+        end = len(masked) if line_end == -1 else max(line_end, match.end("value"))
         parts.append(masked[last:value_start])
         parts.append(SENSITIVE_VALUE_MASK)
         last = end
@@ -355,10 +355,11 @@ def _has_sensitive_assignment(text: str) -> bool:
             value = match.group("value")
             if _is_placeholder_assignment_value(value):
                 continue
-            if normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS and not _looks_like_assignment_secret(value):
+            if normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS:
+                if _looks_like_assignment_secret(value):
+                    return True
                 continue
-            if _looks_like_assignment_secret(value):
-                return True
+            return True
     return False
 
 
@@ -368,6 +369,16 @@ def _has_credential(text: str) -> bool:
     return mask_secret_values_in_text(scrubbed) != scrubbed or _has_sensitive_assignment(text)
 
 
+def _contains_assignment_secret(value: Any) -> bool:
+    if isinstance(value, str):
+        return not _is_placeholder_assignment_value(value) and _looks_like_assignment_secret(value)
+    if isinstance(value, Mapping):
+        return any(_contains_assignment_secret(item) for item in value.values())
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_contains_assignment_secret(item) for item in value)
+    return False
+
+
 def _credential_in_value(value: Any) -> bool:
     if isinstance(value, str):
         return _has_credential(value)
@@ -375,7 +386,10 @@ def _credential_in_value(value: Any) -> bool:
         for key, item in value.items():
             if isinstance(key, str) and is_sensitive_key(key):
                 normalized_key = key.lower().replace("-", "_").replace(" ", "_")
-                if normalized_key not in _PROSE_PLURAL_SENSITIVE_KEYS:
+                if normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS:
+                    if _contains_assignment_secret(item):
+                        return True
+                else:
                     if isinstance(item, str) and not _is_placeholder_assignment_value(item):
                         return True
                     if isinstance(item, (Mapping, list, tuple, set, frozenset)) and bool(item):
