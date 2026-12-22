@@ -552,7 +552,14 @@ def build_licence_text(settings: object | None) -> str:
 
 
 def resolve_licence(settings: object | None) -> dict[str, Any]:
-    """Resolve the effective licence claims WITHOUT ever returning the key."""
+    """Resolve the effective licence claims WITHOUT ever returning the key.
+
+    Reads through the shared licence ladder
+    (``core.feature_flags.resolve_effective_license``) so this readout agrees
+    with the plan gate: a valid key whose signed ``starts_at`` is in the future
+    is not yet active and resolves as unlicensed here too. There is no org
+    context in the support bundle, so the org-scoped rung is skipped.
+    """
     payload: dict[str, Any] = {
         "tier": "community",
         "state": "none",
@@ -563,13 +570,9 @@ def resolve_licence(settings: object | None) -> dict[str, Any]:
     }
     data: Any = None
     try:
-        from farna.core.license import get_license, verify_license_key
+        from farna.core.feature_flags import resolve_effective_license
 
-        data = get_license()
-        if data is None and settings is not None:
-            raw_key = getattr(settings, "license_key", "") or ""
-            if raw_key:
-                data = verify_license_key(raw_key)
+        data = resolve_effective_license(settings, None)
     except Exception:
         return payload
     if data is None:
