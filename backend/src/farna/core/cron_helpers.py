@@ -12472,15 +12472,7 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
 _CapacityDeferOutcome = Literal["deferred", "continue", "skipped"]
 
 
-async def _capacity_defer_pending_run(
-    session: AsyncSession,
-    row: Any,
-    summary: dict[str, Any],
-    *,
-    capacity_cache: _ReconcileCapacityCache | None = None,
-) -> _CapacityDeferOutcome:
-    """Return the capacity-defer outcome for a pending run (FAR-225)."""
-    from farna.db.crud.run import ERROR_CODE_PIPELINE_CAPACITY, count_active_runs_for_pipeline
+async def _resolve_pipeline_max_concurrent(session: AsyncSession, row: Any) -> int:
     from farna.db.models.pipeline import Pipeline
     from farna.db.soft_delete import include_soft_deleted
 
@@ -12493,9 +12485,21 @@ async def _capacity_defer_pending_run(
     if raw_max_concurrent is sentinel:
         pipeline_result = await session.execute(include_soft_deleted(select(Pipeline).where(Pipeline.id == row.pipeline_id)))
         pipeline = pipeline_result.scalar_one_or_none()
-        max_concurrent = pipeline.max_concurrent_runs if pipeline is not None else 0
-    else:
-        max_concurrent = int(raw_max_concurrent) if raw_max_concurrent is not None else 0
+        return pipeline.max_concurrent_runs if pipeline is not None else 0
+    return int(raw_max_concurrent) if raw_max_concurrent is not None else 0
+
+
+async def _capacity_defer_pending_run(
+    session: AsyncSession,
+    row: Any,
+    summary: dict[str, Any],
+    *,
+    capacity_cache: _ReconcileCapacityCache | None = None,
+) -> _CapacityDeferOutcome:
+    """Return the capacity-defer outcome for a pending run (FAR-225)."""
+    from farna.db.crud.run import ERROR_CODE_PIPELINE_CAPACITY, count_active_runs_for_pipeline
+
+    max_concurrent = await _resolve_pipeline_max_concurrent(session, row)
     if max_concurrent <= 0:
         return "continue"
     if capacity_cache is not None:
