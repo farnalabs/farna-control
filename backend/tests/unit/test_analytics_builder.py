@@ -522,12 +522,12 @@ class TestFAR102Metrics:
 
     def test_capacity_error_codes_derived_from_canonical_constants(self) -> None:
         # The analytics sub-bucket keys on the SAME canonical constants the
-        # capacity sweep / dispatcher reconcile key on (db.crud.run) plus the
-        # canonical dotted forms the write boundary emits.
+        # capacity sweep / dispatcher reconcile key on (db.crud.run) — a
+        # re-spelled literal here would silently diverge the analytics
+        # capacity slice from the sweep's markers.
         from farna.db.crud.run import CAPACITY_MARKERS, ERROR_CODE_CAPACITY_TIMEOUT
 
-        expected = CAPACITY_MARKERS | {ERROR_CODE_CAPACITY_TIMEOUT, "capacity.org", "capacity.pipeline", "capacity.timeout"}
-        assert expected == CAPACITY_ERROR_CODES
+        assert CAPACITY_MARKERS | {ERROR_CODE_CAPACITY_TIMEOUT} == CAPACITY_ERROR_CODES
 
     def test_queue_expired_supersession_is_not_counted_as_a_failure(self) -> None:
         """FAR-1883: a queue-expired run is ENDED as ``rejected`` with

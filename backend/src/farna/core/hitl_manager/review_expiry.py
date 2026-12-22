@@ -158,7 +158,7 @@ def _expiry_gate_select(org_id: uuid.UUID, run_ids: Sequence[uuid.UUID]) -> Any:
             Run.organisation_id == org_id,
             or_(
                 Run.cancel_reason == CANCEL_REASON_HITL_REVIEW_EXPIRED,
-                Run.error_code.in_(("hitl_review_expired", "hitl.review_expired")),
+                Run.error_code.in_(("hitl_review_expired", EXPIRY_EVENT_TYPE)),
             ),
         )
     )
@@ -205,7 +205,7 @@ def _pending_expiry_gate_select(org_id: uuid.UUID, limit: int) -> Any:
             Run.status.in_(sorted(TERMINAL_STATUSES)),
             or_(
                 Run.cancel_reason == CANCEL_REASON_HITL_REVIEW_EXPIRED,
-                Run.error_code.in_(("hitl_review_expired", "hitl.review_expired")),
+                Run.error_code.in_(("hitl_review_expired", EXPIRY_EVENT_TYPE)),
             ),
             or_(
                 HitlClaim.expiry_evidence_recorded_at.is_(None),

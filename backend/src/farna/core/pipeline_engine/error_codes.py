@@ -106,6 +106,8 @@ _CODE_DISPATCH_WAIT_TIMEOUT = "dispatch.wait_timeout"
 _CODE_ROUTER_NO_MATCH = "router.no_match"
 _CODE_CHECK_BLOCKED = "check.blocked"
 _CODE_CONTRACT_SCHEMA = "contract.schema"
+_CODE_SCRIPT_FAILED = "script.failed"
+_CODE_CONFIG_ERROR = "config.error"
 _CODE_SANDBOX_SPAWN = "sandbox.spawn"
 _CODE_SANDBOX_NETWORK = "sandbox.network"
 _CODE_SANDBOX_RATE_LIMITED = "sandbox.rate_limited"
@@ -341,7 +343,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
     # ``script.schema_failed`` / ``script.no_output`` canonicalize to the
     # existing contract.* codes (one string per failure class) — see
     # LEGACY_ALIASES.
-    "script.failed": ErrorCodeSpec(
+    _CODE_SCRIPT_FAILED: ErrorCodeSpec(
         error_class="script",
         retryable=False,
         alert_severity="critical",
@@ -1047,7 +1049,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         guidance=("The judge definition is misconfigured (missing/unresolvable field or backend); no verdict was produced."),
     ),
     # --- config codes ----------------------------------------------------
-    "config.error": ErrorCodeSpec(
+    _CODE_CONFIG_ERROR: ErrorCodeSpec(
         error_class="config",
         retryable=False,
         alert_severity="warning",
@@ -1120,7 +1122,7 @@ LEGACY_ALIASES: dict[str, str] = {
     # publishes (``type(exc).__name__``) also resolves to its canonical code.
     "script.schema_failed": _CODE_CONTRACT_SCHEMA,
     "script.no_output": "contract.no_output",
-    "ScriptFailedError": "script.failed",
+    "ScriptFailedError": _CODE_SCRIPT_FAILED,
     "ScriptInvalidOutputError": "script.invalid_output",
     "ScriptSideEffectUnknownError": "script.side_effect_unknown",
     "ScriptBudgetKilledError": "script.budget_killed",
@@ -1149,14 +1151,14 @@ LEGACY_ALIASES: dict[str, str] = {
     "RateLimitedError": _CODE_SANDBOX_RATE_LIMITED,
     "ProvisionTimeoutError": _CODE_SANDBOX_QUEUE_TIMEOUT,
     "BackendUnreachableError": _CODE_SANDBOX_NETWORK,
-    "ProviderNotConfiguredError": "config.error",
-    "UnknownProviderTypeError": "config.error",
+    "ProviderNotConfiguredError": _CODE_CONFIG_ERROR,
+    "UnknownProviderTypeError": _CODE_CONFIG_ERROR,
     # A provider that cannot enforce a requested control refuses dispatch
     # the same way the Local tier refusal does — both are terminal
     # ``sandbox.tier_refused`` stores (node_provider_seams names that code for
     # the capability refusal).
     "ProviderCapabilityUnsupportedError": _CODE_SANDBOX_TIER_REFUSED,
-    "ScriptModeError": "script.failed",
+    "ScriptModeError": _CODE_SCRIPT_FAILED,
     # FAR-296 Phase 4a: E2B concurrent-sandbox rate limits (429 / resource
     # exhausted) are transient. The executor's generic catch publishes the raw
     # exception class name (``SandboxRateLimitedError`` — our retryable wrapper,
@@ -1266,7 +1268,7 @@ LEGACY_ALIASES: dict[str, str] = {
     "eval_blocked": _CODE_CHECK_BLOCKED,
     "eval_suite_blocked": _CODE_CHECK_BLOCKED,
     # Config.
-    "configuration_error": "config.error",
+    "configuration_error": _CODE_CONFIG_ERROR,
     # FAR-1115: agent node with no model backend configured.
     "NodeMissingModelBackendError": "config.missing_model_backend",
     # Capacity.
@@ -1593,10 +1595,10 @@ def should_notify_terminal_failure(code: str | None) -> bool:
 def expand_code_variants(code: str) -> set[str]:
     """All raw DB values equivalent to *code* (dotted, legacy, or exception class name).
 
-    The API presents canonical dotted codes while ``runs.error_code`` /
-    ``run_daily_facts.error_code`` are written raw (legacy snake_case / class
-    names), so a filter must match every spelling that maps to the same
-    canonical code.
+    The write boundary persists canonical dotted codes, but historical rows
+    (and ``run_daily_facts`` history derived from them before the write
+    canonicalisation) still carry legacy snake_case / class-name spellings, so
+    a filter must match every spelling that maps to the same canonical code.
     """
     canonical = map_legacy_code(code)
     variants = {code, canonical}

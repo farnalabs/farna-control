@@ -203,7 +203,6 @@
     "get /api/v1/runs/schema-enforcement/flip-guard",
     "get /api/v1/runs/stats",
     "get /api/v1/runs/stats/heatmap",
-    "get /api/v1/runs/{run_id}/attempts",
     "get /api/v1/runs/{run_id}/export-fixture",
     "get /api/v1/runs/{run_id}/hitl/pending",
     "get /api/v1/runs/{run_id}/io",
