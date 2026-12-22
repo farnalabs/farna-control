@@ -241,7 +241,13 @@ def test_runner_names_every_profile_sorted() -> None:
 
 
 def test_runner_names_a_seeded_kubernetes_profile() -> None:
-    readiness = resolve_runner_readiness(engine_configured=True, runner_profiles=[_kubernetes_runner_profile()], probe_rows=[_probe()], now=_NOW)
+    readiness = resolve_runner_readiness(
+        engine_configured=True,
+        runner_profiles=[_kubernetes_runner_profile()],
+        probe_rows=[_probe()],
+        now=_NOW,
+        configured_providers=("kubernetes",),
+    )
     assert readiness.state == "ready"
     assert readiness.runner == "Kubernetes Runner"
     assert readiness.reason is None
@@ -535,3 +541,63 @@ async def test_an_e2b_configured_install_is_ready_with_the_e2b_runner(
     assert result.runner_readiness.runner == "E2B"
     assert result.runner_readiness.reason is None
     assert result.runner_readiness.fix is None
+
+
+async def test_an_e2b_provider_module_import_failure_is_not_ready(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Readiness follows the shared registration gate, including importability."""
+    monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "e2b-test-key")
+    real_import = __import__
+
+    def _fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "farna.core.runtime_provider.e2b":
+            raise ImportError("e2b provider dependency missing")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", _fake_import)
+    result = await build_first_run_readiness(
+        db_session,
+        org_id=_ORG_ID,
+        account_id=_ACCOUNT_ID,
+        org_role="admin",
+        key_grants=None,
+        engine_configured=False,
+        now=_NOW,
+    )
+
+    assert result.runner_readiness.state == "not_ready"
+    assert result.runner_readiness.reason is not None
+    assert "No execution engine is configured" in result.runner_readiness.reason
+
+
+async def test_a_kubernetes_provider_module_import_failure_is_not_ready(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    await _seed(db_session, _kubernetes_runner_profile())
+    real_import = __import__
+
+    def _fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "farna.core.runtime_provider.k8s":
+            raise ImportError("k8s provider module missing")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", _fake_import)
+    result = await build_first_run_readiness(
+        db_session,
+        org_id=_ORG_ID,
+        account_id=_ACCOUNT_ID,
+        org_role="admin",
+        key_grants=None,
+        engine_configured=False,
+        now=_NOW,
+    )
+
+    assert result.runner_readiness.state == "not_ready"
+    assert result.runner_readiness.reason is not None
+    assert "No execution engine is configured" in result.runner_readiness.reason

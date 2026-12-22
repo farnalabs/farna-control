@@ -228,8 +228,12 @@ throwaway by design.
 
 Template drift is computed live against each provider's own shipped constants
 (template-owned fields and `config_json`); the Runners page (D5) surfaces
-per-row "shipped template updated - apply". The apply action resolves the row's
-own provider template and refreshes that provider's template-owned fields
+per-row "shipped template updated - apply". Only seeded runner rows participate
+— every `runner_docker` row and the `kubernetes` row named "Kubernetes Runner";
+an operator-created Kubernetes profile with another name keeps its own fields
+and is never drift or apply material (and remains an unused-profile cleanup
+candidate). The apply action resolves the row's own provider template and
+refreshes that provider's template-owned fields
 (`network_policy`, `persistence_policy` and the provider's shipped `config_json`
 keys; never operator-owned name, description, capabilities or secret refs) and
 rewrites the image reference only while the template still owns it (empty, the

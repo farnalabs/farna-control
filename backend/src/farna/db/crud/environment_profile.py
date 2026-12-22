@@ -236,9 +236,11 @@ async def apply_bundled_runner_template(session: AsyncSession, profile_id: uuid.
     """Apply the row's seeded runner template (FAR-591 D5 "template updated — apply").
 
     Resolves the profile's OWN provider template through
-    :func:`farna.db.bundled_runner_template.template_owned_fields_for_provider`
-    (``runner_docker`` -> "Bundled Runner (Docker)", ``kubernetes`` ->
-    "Kubernetes Runner") and refreshes ONLY that template's owned fields —
+    :func:`farna.db.bundled_runner_template.template_owned_fields_for_profile`
+    (``runner_docker`` -> "Bundled Runner (Docker)"; a ``kubernetes`` row
+    named "Kubernetes Runner" -> the Kubernetes template; an
+    operator-created Kubernetes profile with another name is not seeded and
+    returns None) and refreshes ONLY that template's owned fields —
     top-level ``network_policy`` / ``persistence_policy`` and the keys WITHIN
     that provider's shipped ``config_json`` — so operator-owned fields survive
     the refresh. ``image_ref`` is refreshed only while the template still owns
@@ -254,9 +256,10 @@ async def apply_bundled_runner_template(session: AsyncSession, profile_id: uuid.
     profile at another repository the reference is operator-owned, so it is
     neither reported as drift nor reset back to the bundled reference by an
     apply. Other operator-owned fields (name, description, secret refs,
-    capabilities, timeout tweaks the operator made) survive too. Only
-    template-shaped seeded runner rows (``runner_docker`` or ``kubernetes``)
-    participate; a non-template row returns None.
+    capabilities, timeout tweaks the operator made) survive too. Only seeded
+    runner rows (``runner_docker``, or a ``kubernetes`` row carrying the
+    seeded ``Kubernetes Runner`` name) participate; a non-template or
+    operator-created Kubernetes row returns None.
 
     Re-validates the runner_docker persistence policy after the merge — the
     template always applies ``ephemeral``, so a previously-locked row stays
@@ -266,13 +269,13 @@ async def apply_bundled_runner_template(session: AsyncSession, profile_id: uuid.
         BUNDLED_RUNNER_IMAGE_REF,
         is_template_owned_image_ref,
         shipped_image_ref_is_real_pin,
-        template_owned_fields_for_provider,
+        template_owned_fields_for_profile,
     )
 
     profile = await get_environment_profile(session, profile_id)
     if profile is None:
         return None
-    owned = template_owned_fields_for_provider(profile.provider_type)
+    owned = template_owned_fields_for_profile(profile.provider_type, profile.name)
     if owned is None:
         return None
 

@@ -321,6 +321,7 @@ def test_seeded_kubernetes_profile_participates_in_template_drift(monkeypatch: p
 
     drift = template_drift_fields(
         provider_type=values["provider_type"],
+        name=values["name"],
         image_ref=values["image_ref"],
         network_policy=values["network_policy"],
         persistence_policy=values["persistence_policy"],
@@ -341,6 +342,7 @@ async def test_apply_template_advances_seeded_kubernetes_profile(monkeypatch: py
     monkeypatch.setattr("farna.db.bundled_runner_template.BUNDLED_RUNNER_IMAGE_REF", advanced)
     profile = MagicMock()
     profile.id = uuid.uuid4()
+    profile.name = values["name"]
     profile.provider_type = values["provider_type"]
     profile.image_ref = values["image_ref"]
     profile.network_policy = "none"
@@ -361,3 +363,40 @@ async def test_apply_template_advances_seeded_kubernetes_profile(monkeypatch: py
     assert profile.config_json["template"] != TEMPLATE_CONFIG_JSON["template"]
     assert profile.config_json["timeout_seconds"] == values["config_json"]["timeout_seconds"]
     assert profile.config_json["operator_note"] == "keep me"
+
+
+async def test_operator_created_kubernetes_profile_is_not_template_owned(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An operator-created Kubernetes profile is not drift/apply material."""
+    from farna.db.crud.environment_profile import apply_bundled_runner_template
+
+    advanced = BUNDLED_RUNNER_IMAGE_REPOSITORY + "@sha256:" + "9" * 64
+    monkeypatch.setattr("farna.db.bundled_runner_template.BUNDLED_RUNNER_IMAGE_REF", advanced)
+    drift = template_drift_fields(
+        provider_type=KUBERNETES_RUNNER_PROVIDER_TYPE,
+        name="Team Kubernetes",
+        image_ref=None,
+        network_policy="none",
+        persistence_policy="retained",
+        config_json={},
+    )
+    assert drift == {"is_seeded": False, "drifted": False, "drifted_fields": []}
+
+    profile = MagicMock()
+    profile.id = uuid.uuid4()
+    profile.name = "Team Kubernetes"
+    profile.provider_type = KUBERNETES_RUNNER_PROVIDER_TYPE
+    profile.image_ref = None
+    profile.network_policy = "none"
+    profile.persistence_policy = "retained"
+    profile.config_json = {}
+    session = MagicMock()
+    session.flush = AsyncMock()
+
+    with patch("farna.db.crud.environment_profile.get_environment_profile", AsyncMock(return_value=profile)):
+        applied = await apply_bundled_runner_template(session, profile.id)
+
+    assert applied is None
+    assert profile.image_ref is None
+    assert profile.network_policy == "none"
+    assert profile.persistence_policy == "retained"
+    assert not profile.config_json

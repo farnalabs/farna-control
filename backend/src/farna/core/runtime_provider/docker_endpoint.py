@@ -167,6 +167,81 @@ def _is_auto_establishable_local_endpoint(host: str) -> bool:
     return False
 
 
+#: Terminators for a URL userinfo block: the path/query/fragment delimiters and
+#: the ``:``/``@`` that separate its credential halves. Whitespace terminates
+#: too (checked via ``str.isspace``). This is the character class the previous
+#: regex encoded; the scrubber below replaced that regex with a single linear
+#: scan (SonarCloud S8786 — no super-linear backtracking).
+_USERINFO_TERMINATORS = frozenset("/?#:@")
+
+
+def _is_userinfo_char(ch: str) -> bool:
+    """True when *ch* may appear inside a userinfo half (user or password)."""
+    return ch not in _USERINFO_TERMINATORS and not ch.isspace()
+
+
+def _userinfo_end(text: str, start: int) -> int | None:
+    """Return the index just past a ``user:password@`` block beginning at *start*.
+
+    The block is exactly ``user`` ``:`` ``password`` ``@`` where each half is
+    non-empty and free of userinfo terminators — meaning a block with an
+    embedded ``:`` (a password containing ``:``) does not match, and neither
+    does a bare ``:`` pair with an empty half. Returns ``None`` when no such
+    block begins at *start*.
+
+    Single forward scan: *start* .. the ``@`` is walked once, never re-read.
+    """
+    length = len(text)
+    cursor = start
+    while cursor < length and _is_userinfo_char(text[cursor]):
+        cursor += 1
+    if cursor == start or cursor >= length or text[cursor] != ":":
+        return None
+    password_start = cursor + 1
+    cursor = password_start
+    while cursor < length and _is_userinfo_char(text[cursor]):
+        cursor += 1
+    if cursor == password_start or cursor >= length or text[cursor] != "@":
+        return None
+    return cursor + 1
+
+
+def scrub_url_credentials(text: str) -> str:
+    """Replace any ``user:password@`` userinfo in URL occurrences with ``***@``.
+
+    Docker URLs may embed registry/proxy credentials
+    (``tcp://user:pass@host:2375``); aiohttp/aiodocker error strings include
+    the URL verbatim, so every persisted ``probe_error``, log line and
+    remediation message derived from an engine exception must pass through
+    here first.
+
+    Implemented as a single forward scan over the string (no regular
+    expression), so it cannot exhibit super-linear backtracking (S8786). A
+    candidate block is only considered immediately after a ``//``; the scan
+    then consumes the two userinfo halves once and requires the ``@``.
+    """
+    out: list[str] = []
+    cursor = 0
+    search = 0
+    length = len(text)
+    while search < length - 1:
+        slash = text.find("//", search)
+        if slash == -1:
+            break
+        end = _userinfo_end(text, slash + 2)
+        if end is None:
+            # No block here; advance one char so an overlapping ``//`` later in
+            # the string is still considered (regex scan semantics).
+            search = slash + 1
+            continue
+        out.append(text[cursor : slash + 2])
+        out.append("***@")
+        cursor = end
+        search = end
+    out.append(text[cursor:])
+    return "".join(out)
+
+
 @dataclass(frozen=True)
 class DockerContextEndpoint:
     """The endpoint a selected Docker context resolves to, or why it does not."""
@@ -424,6 +499,9 @@ def docker_endpoint_unusable_reason(env: Mapping[str, str] | None = None) -> str
     ``None`` means either "usable" or "not configured at all". The returned text
     is the FAR-1038 TLS remediation (it names ``DOCKER_TLS_VERIFY`` /
     ``DOCKER_CERT_PATH``), suitable for a boot log or a typed error message.
+    Any URL userinfo (``tcp://user:secret@host:2375``) is scrubbed to ``***@``
+    before returning, so every caller (seed remediation, hub warning, typed
+    error message) gets credential-safe text.
     """
     host = resolve_docker_host(env)
     if host is None:
@@ -431,7 +509,7 @@ def docker_endpoint_unusable_reason(env: Mapping[str, str] | None = None) -> str
     try:
         validate_docker_endpoint_tls(host)
     except ValueError as exc:
-        return str(exc)
+        return scrub_url_credentials(str(exc))
     return None
 
 

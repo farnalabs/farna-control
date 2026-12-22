@@ -821,6 +821,13 @@ class TestUnusedEnvironmentProfiles:
             account_id=_ACCOUNT,
             provider_type="kubernetes",
         )
+        operator_kubernetes = EnvironmentProfile(
+            id=uuid.uuid4(),
+            organisation_id=_ORG_A,
+            name="operator-k8s",
+            account_id=_ACCOUNT,
+            provider_type="kubernetes",
+        )
         user_created = EnvironmentProfile(
             id=uuid.uuid4(),
             organisation_id=_ORG_A,
@@ -828,12 +835,12 @@ class TestUnusedEnvironmentProfiles:
             account_id=_ACCOUNT,
             provider_type="local_docker",
         )
-        session.add_all([bundled, kubernetes, user_created])
+        session.add_all([bundled, kubernetes, operator_kubernetes, user_created])
         await session.commit()
 
         candidates = await _scan_unused_environment_profiles(session, _ORG_A)
 
-        assert _candidate_names(candidates) == ["user-local"]
+        assert _candidate_names(candidates) == ["operator-k8s", "user-local"]
 
 
 class TestStalePipelines:

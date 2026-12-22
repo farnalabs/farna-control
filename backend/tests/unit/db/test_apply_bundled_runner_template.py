@@ -217,6 +217,7 @@ class TestApplyBundledRunnerTemplate:
         advanced = BUNDLED_RUNNER_IMAGE_REPOSITORY + "@sha256:" + "9" * 64
         monkeypatch.setattr("farna.db.bundled_runner_template.BUNDLED_RUNNER_IMAGE_REF", advanced)
         profile = _make_profile(
+            name="Kubernetes Runner",
             provider_type="kubernetes",
             image_ref=BUNDLED_RUNNER_IMAGE_REF,
             network_policy="none",
@@ -259,6 +260,24 @@ class TestApplyBundledRunnerTemplate:
         profile = _make_profile(provider_type="e2b")
         applied = await _apply(profile)
         assert applied is None
+
+    @pytest.mark.asyncio
+    async def test_operator_created_kubernetes_row_is_inert(self) -> None:
+        """Only the seeded 'Kubernetes Runner' row is template-owned."""
+        profile = _make_profile(
+            name="Team Kubernetes",
+            provider_type="kubernetes",
+            image_ref=BUNDLED_RUNNER_IMAGE_REF,
+            network_policy="none",
+            persistence_policy="retained",
+            config_json={"timeout_seconds": 42, "operator_note": "keep me"},
+        )
+        applied = await _apply(profile)
+        assert applied is None
+        assert profile.name == "Team Kubernetes"
+        assert profile.network_policy == "none"
+        assert profile.persistence_policy == "retained"
+        assert profile.config_json == {"timeout_seconds": 42, "operator_note": "keep me"}
 
     @pytest.mark.asyncio
     async def test_missing_row_returns_none(self) -> None:

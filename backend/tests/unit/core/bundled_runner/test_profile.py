@@ -17,13 +17,15 @@ from farna.db.bundled_runner_template import (
     BUNDLED_RUNNER_IMAGE_REPOSITORY,
     BUNDLED_RUNNER_LEGACY_IMAGE_NAME,
     BUNDLED_RUNNER_PLACEHOLDER_DIGEST,
+    KUBERNETES_RUNNER_PROFILE_NAME,
     KUBERNETES_RUNNER_PROVIDER_TYPE,
     KUBERNETES_TEMPLATE_CONFIG_JSON,
     KUBERNETES_TEMPLATE_OWNED_FIELDS,
     is_first_party_runner_image_ref,
+    is_seeded_runner_profile,
     is_template_owned_image_ref,
     shipped_image_ref_is_real_pin,
-    template_owned_fields_for_provider,
+    template_owned_fields_for_profile,
 )
 
 #: The shipped placeholder reference (the committed default on a non-release build).
@@ -65,14 +67,17 @@ def test_kubernetes_template_is_defined_separately_from_the_docker_template() ->
         "capabilities_drop",
         "no_new_privileges",
         "user",
-        "workspace_network",
         "timeout_seconds",
     ):
         assert KUBERNETES_TEMPLATE_CONFIG_JSON[shared_key] == TEMPLATE_CONFIG_JSON[shared_key]
-    assert template_owned_fields_for_provider(BUNDLED_RUNNER_PROVIDER_TYPE) is TEMPLATE_OWNED_FIELDS
-    assert template_owned_fields_for_provider(KUBERNETES_RUNNER_PROVIDER_TYPE) is KUBERNETES_TEMPLATE_OWNED_FIELDS
-    assert template_owned_fields_for_provider("e2b") is None
-    assert template_owned_fields_for_provider(None) is None
+    # The Docker-only workspace bridge network is not part of the Kubernetes preset.
+    assert "workspace_network" in TEMPLATE_CONFIG_JSON
+    assert "workspace_network" not in KUBERNETES_TEMPLATE_CONFIG_JSON
+    assert template_owned_fields_for_profile(BUNDLED_RUNNER_PROVIDER_TYPE, "Bundled Runner (Docker)") is TEMPLATE_OWNED_FIELDS
+    assert template_owned_fields_for_profile(KUBERNETES_RUNNER_PROVIDER_TYPE, KUBERNETES_RUNNER_PROFILE_NAME) is KUBERNETES_TEMPLATE_OWNED_FIELDS
+    assert template_owned_fields_for_profile("e2b") is None
+    assert template_owned_fields_for_profile(None) is None
+    assert template_owned_fields_for_profile(KUBERNETES_RUNNER_PROVIDER_TYPE, "Operator K8s") is None
 
 
 def test_build_values_round_trip() -> None:
@@ -99,6 +104,7 @@ def test_committed_default_is_the_placeholder_digest() -> None:
 
 def _row(**overrides: object) -> SimpleNamespace:
     base: dict[str, object] = {
+        "name": "Bundled Runner (Docker)",
         "provider_type": "runner_docker",
         "image_ref": BUNDLED_RUNNER_IMAGE_REF,
         "network_policy": "outbound",
@@ -314,19 +320,38 @@ def test_existing_seeded_docker_row_with_historical_template_identifier_does_not
 
 
 @pytest.mark.parametrize(
-    ("provider_type", "owned_config"),
+    ("provider_type", "name", "owned_config"),
     [
-        (BUNDLED_RUNNER_PROVIDER_TYPE, TEMPLATE_CONFIG_JSON),
-        (KUBERNETES_RUNNER_PROVIDER_TYPE, KUBERNETES_TEMPLATE_CONFIG_JSON),
+        (BUNDLED_RUNNER_PROVIDER_TYPE, "Bundled Runner (Docker)", TEMPLATE_CONFIG_JSON),
+        (KUBERNETES_RUNNER_PROVIDER_TYPE, KUBERNETES_RUNNER_PROFILE_NAME, KUBERNETES_TEMPLATE_CONFIG_JSON),
     ],
     ids=["docker", "kubernetes"],
 )
-def test_template_drift_matches_and_detects_each_providers_policies(provider_type: str, owned_config: dict[str, Any]) -> None:
-    matching = _row(provider_type=provider_type, config_json=dict(owned_config))
+def test_template_drift_matches_and_detects_each_providers_policies(
+    provider_type: str,
+    name: str,
+    owned_config: dict[str, Any],
+) -> None:
+    matching = _row(name=name, provider_type=provider_type, config_json=dict(owned_config))
     assert not template_drift_status(matching)["drifted_fields"]
 
-    drifted_network = _row(provider_type=provider_type, network_policy="none", config_json=dict(owned_config))
+    drifted_network = _row(name=name, provider_type=provider_type, network_policy="none", config_json=dict(owned_config))
     assert template_drift_status(drifted_network)["drifted_fields"] == ["network_policy"]
 
-    drifted_persistence = _row(provider_type=provider_type, persistence_policy="retained", config_json=dict(owned_config))
+    drifted_persistence = _row(name=name, provider_type=provider_type, persistence_policy="retained", config_json=dict(owned_config))
     assert template_drift_status(drifted_persistence)["drifted_fields"] == ["persistence_policy"]
+
+
+def test_operator_created_kubernetes_profile_is_not_a_seeded_template_row() -> None:
+    row = _row(
+        name="Team Kubernetes",
+        provider_type=KUBERNETES_RUNNER_PROVIDER_TYPE,
+        image_ref=None,
+        network_policy="none",
+        persistence_policy="retained",
+        config_json={},
+    )
+    assert is_seeded_runner_profile(KUBERNETES_RUNNER_PROVIDER_TYPE, "Team Kubernetes") is False
+    assert is_seeded_runner_profile(KUBERNETES_RUNNER_PROVIDER_TYPE, KUBERNETES_RUNNER_PROFILE_NAME) is True
+    assert is_seeded_runner_profile(BUNDLED_RUNNER_PROVIDER_TYPE, "anything") is True
+    assert template_drift_status(row) == {"is_seeded": False, "drifted": False, "drifted_fields": []}
