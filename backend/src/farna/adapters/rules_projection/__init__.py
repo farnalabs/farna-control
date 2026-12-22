@@ -310,22 +310,12 @@ def _digest_text(text: str) -> str:
 
 def _masked_text(text: str) -> str:
     masked = mask_secret_values_in_text(text)
-    parts: list[str] = []
-    last = 0
     for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(masked):
         key = match.group("key").strip("\"'")
         if not _is_sensitive_assignment_key(key):
             continue
-        value_start = match.start("value")
-        if value_start < last:
-            continue
-        line_end = masked.find("\n", value_start)
-        end = len(masked) if line_end == -1 else max(line_end, match.end("value"))
-        parts.append(masked[last:value_start])
-        parts.append(SENSITIVE_VALUE_MASK)
-        last = end
-    parts.append(masked[last:])
-    return "".join(parts)
+        return f"{masked[: match.start('value')]}{SENSITIVE_VALUE_MASK}"
+    return masked
 
 
 def _canonical_json(value: Any) -> str:

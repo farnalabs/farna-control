@@ -3,7 +3,7 @@
 This is the only production module that imports and assembles the concrete
 rules-projection adapter. It exposes the named Beta binding for the Python
 stack, its closed capability manifest, the conformance-kit registration gate
-and the binding decision used at mint.
+and the binding decision for callers.
 """
 
 from __future__ import annotations

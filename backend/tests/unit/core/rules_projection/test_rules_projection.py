@@ -406,6 +406,12 @@ def test_sensitive_assignment_in_rule_source_path_is_masked_in_error() -> None:
     with pytest.raises(RulesProjectionCredentialError) as spaced_path_info:
         adapter.compile_rules(spaced_source)
     assert "hunter2" not in str(spaced_path_info.value)
+    block_path = ".farna/resources/rules/'api_key': |\n  hunter2.md"
+    block_source = clean_reference_source()
+    block_source[block_path] = "---\nkind: rule\nid: block-path\ndisplayName: Block path\n---\n\nSafe body.\n"
+    with pytest.raises(RulesProjectionCredentialError) as block_path_info:
+        adapter.compile_rules(block_source)
+    assert "hunter2" not in str(block_path_info.value)
 
 
 def test_malformed_yaml_error_does_not_echo_a_sensitive_value() -> None:
