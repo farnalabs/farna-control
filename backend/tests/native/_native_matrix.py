@@ -32,7 +32,7 @@ import json
 import os
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +45,10 @@ from farna.core.runtime_provider.local import WORKSPACE_DIR_PREFIX
 from farna.core.runtime_provider.process_sandbox import MXC_PROBE_CONTAINER_PREFIX
 from farna.core.workspace_labels import RUN_ID as RUN_LABEL_KEY
 from farna.db.url_utils import fix_database_url
+from tests.docker._two_worker_harness import (
+    marker_bearing_run_ids,
+    run_diagnostics,
+)
 
 #: ``runs`` statuses that mean the run will make no further progress.
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "rejected", "superseded"})
@@ -305,13 +309,6 @@ def script_node(node_id: str, *, hold_seconds: int) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _in_clause(run_ids: tuple[uuid.UUID, ...]) -> tuple[str, dict[str, str]]:
-    names = [f"r{index}" for index in range(len(run_ids))]
-    clause = ", ".join(f":{name}" for name in names)
-    params = {name: str(run_id) for name, run_id in zip(names, run_ids, strict=True)}
-    return clause, params
-
-
 async def live_marker_entries(
     engine: Any,
     run_ids: tuple[uuid.UUID, ...],
@@ -353,23 +350,6 @@ async def live_marker_entries(
     return entries
 
 
-async def marker_bearing_run_ids(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> frozenset[uuid.UUID]:
-    """Runs carrying ANY non-null dispatch marker, regardless of status."""
-    from sqlalchemy import select
-
-    from farna.db.models import Run
-
-    stmt = select(Run.id).where(Run.id.in_(run_ids), Run.sandbox_dispatch_state.isnot(None))
-    async with engine.connect() as conn:
-        rows = (await conn.execute(stmt)).all()
-    return frozenset(row[0] for row in rows)
-
-
-async def run_statuses(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, str]:
-    rows = await run_status_and_errors(engine, run_ids)
-    return {run_id: status for run_id, (status, _error_code) in rows.items()}
-
-
 async def run_status_and_errors(
     engine: Any,
     run_ids: tuple[uuid.UUID, ...],
@@ -387,59 +367,6 @@ async def run_status_and_errors(
         async with engine.connect() as own_conn:
             rows = (await own_conn.execute(stmt)).all()
     return {row[0]: (row[1], row[2]) for row in rows}
-
-
-async def claim_counts(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, int]:
-    from sqlalchemy import select
-
-    from farna.db.models import Run
-
-    stmt = select(Run.id, Run.claim_count).where(Run.id.in_(run_ids))
-    async with engine.connect() as conn:
-        rows = (await conn.execute(stmt)).all()
-    return {row[0]: int(row[1] or 0) for row in rows}
-
-
-async def run_diagnostics(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> str:
-    from sqlalchemy import select
-
-    from farna.db.models import Run
-
-    stmt = (
-        select(
-            Run.id,
-            Run.status,
-            Run.error_code,
-            Run.dispatch_phase,
-            Run.claim_count,
-            Run.sandbox_dispatch_state,
-            Run.error_detail,
-        )
-        .where(Run.id.in_(run_ids))
-        .order_by(Run.run_number)
-    )
-    async with engine.connect() as conn:
-        rows = (await conn.execute(stmt)).all()
-    return "\n".join(f"  run={row[0]} status={row[1]} error={row[2]} phase={row[3]} claims={row[4]} marker={(row[5] or '')[:120]!r} detail={(row[6] or '')[:200]!r}" for row in rows)
-
-
-@dataclass(frozen=True)
-class AttemptRecord:
-    run_id: uuid.UUID
-    attempt_index: int
-    terminal_reason: str | None
-    error_code: str | None
-
-
-async def attempt_rows(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> tuple[AttemptRecord, ...]:
-    from sqlalchemy import select
-
-    from farna.db.models import RunAttempt
-
-    stmt = select(RunAttempt.run_id, RunAttempt.attempt_index, RunAttempt.terminal_reason, RunAttempt.error_code).where(RunAttempt.run_id.in_(run_ids)).order_by(RunAttempt.run_id, RunAttempt.attempt_index)
-    async with engine.connect() as conn:
-        rows = (await conn.execute(stmt)).all()
-    return tuple(AttemptRecord(run_id=row[0], attempt_index=row[1], terminal_reason=row[2], error_code=row[3]) for row in rows)
 
 
 async def seed_stale_terminal_marker(engine: Any, run_id: uuid.UUID, *, provider: str) -> str:
@@ -467,40 +394,6 @@ async def seed_stale_terminal_marker(engine: Any, run_id: uuid.UUID, *, provider
     if affected != 1:
         raise NativeMatrixError(f"could not seed a stale marker on terminal run {run_id}: {affected} rows updated")
     return marker
-
-
-async def wait_for_all_terminal(
-    engine: Any,
-    run_ids: tuple[uuid.UUID, ...],
-    *,
-    deadline_seconds: float,
-    poll_seconds: float = 0.5,
-) -> dict[uuid.UUID, str]:
-    deadline = time.monotonic() + deadline_seconds
-    statuses: dict[uuid.UUID, str] = {}
-    while time.monotonic() < deadline:
-        statuses = await run_statuses(engine, run_ids)
-        if len(statuses) == len(run_ids) and all(status in TERMINAL_STATUSES for status in statuses.values()):
-            return statuses
-        await asyncio.sleep(poll_seconds)
-    raise NativeMatrixError(f"not all runs reached a terminal status within {deadline_seconds:.0f}s\n" + await run_diagnostics(engine, run_ids))
-
-
-async def wait_for_completed_attempts(
-    engine: Any,
-    run_ids: tuple[uuid.UUID, ...],
-    *,
-    deadline_seconds: float = 120.0,
-) -> tuple[AttemptRecord, ...]:
-    deadline = time.monotonic() + deadline_seconds
-    rows: tuple[AttemptRecord, ...] = ()
-    while time.monotonic() < deadline:
-        rows = await attempt_rows(engine, run_ids)
-        completed = {row.run_id for row in rows if row.terminal_reason == "completed"}
-        if completed == set(run_ids):
-            return rows
-        await asyncio.sleep(1.0)
-    raise NativeMatrixError(f"not every run recorded a completed attempt within {deadline_seconds:.0f}s\n" + await run_diagnostics(engine, run_ids) + f"\nattempts={rows}")
 
 
 async def wait_until_markers_cleared(
@@ -907,14 +800,3 @@ async def container_absent(docker: Any, container_id: str, *, deadline_seconds: 
             raise
         await asyncio.sleep(0.5)
     return False
-
-
-@dataclass
-class MatrixEvidence:
-    """A compact per-scenario evidence record emitted in the test log."""
-
-    scenario: str
-    values: dict[str, Any] = field(default_factory=dict)
-
-    def line(self) -> str:
-        return f"FAR-3494 native matrix [{self.scenario}] " + " ".join(f"{key}={value}" for key, value in self.values.items())

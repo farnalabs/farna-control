@@ -36,10 +36,10 @@ name: "Native: runner matrix proof (local MXC + Docker under one org cap)"
 #     and by the weekly schedule (not pre-merge on a PR branch).
 #
 # The bundle job receives BUNDLE_MANIFEST_SIGNING_KEY and the reusable
-# workflow's write/attestation permissions. It is therefore restricted to
-# `refs/heads/main`: a branch-controlled ref must never run branch code with
-# the signing key or those permissions. The dispatch-guard job enforces the
-# same rule loudly on a manual dispatch.
+# workflow's write/attestation permissions. Its `if:` restricts it to
+# `refs/heads/main`; the dispatch-guard job fails a manual workflow_dispatch
+# from any other ref loudly instead of letting that run skip the bundle and
+# matrix jobs and still conclude SUCCESS.
 #
 # Every matrix assertion fails the job; there is no warning-only path.
 
@@ -56,16 +56,20 @@ on:
       - "scripts/linux/native-firstrun-smoke.sh"
       - "scripts/native-stack-assertions.sh"
       - "scripts/install.sh"
+      - ".github/scripts/native_runner_matrix_dispatch_guard.py"
       - "backend/tests/native/**"
       # Product inputs the native matrix proof exercises.
       - "backend/src/farna/core/runtime_provider/local.py"
       - "backend/src/farna/core/runtime_provider/__init__.py"
       - "backend/src/farna/core/runtime_provider/process_sandbox.py"
+      - "backend/src/farna/core/runtime_provider/docker.py"
+      - "backend/src/farna/core/runtime_provider/docker_endpoint.py"
       - "backend/src/farna/core/runtime_config/store.py"
       - "backend/src/farna/core/runtime_config/key_bridge.py"
       - "backend/src/farna/settings.py"
       - "backend/src/farna/api/routes/environment_profiles.py"
       - "backend/src/farna/core/bundled_runner/runner_dispatch.py"
+      - "backend/src/farna/core/workspace_labels.py"
       - "backend/src/farna/core/runner_capacity.py"
       - "backend/src/farna/launcher/entry.py"
       - "deploy/mxc/PIN.json"

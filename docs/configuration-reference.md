@@ -459,7 +459,7 @@ Controls runner-slot reservation for sandbox-agent dispatches (FAR-594 D8).
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `RUNNER_CAPACITY_GATE_ENABLED` | No | `false` | Enable the runner capacity gate. When ON, sandbox-agent dispatches reserve a runner slot through an atomic transaction. Tier-scoped default: when the org key is absent, the Docker-tier default gates Docker+Local dispatches only (E2B carries its own platform-side quota). When OFF (the default), an explicit `sandbox_concurrency_limit` still enforces on every tier and an absent key means NO gate (see the `sandbox_concurrency_limit` row below). |
+| `RUNNER_CAPACITY_GATE_ENABLED` | No | `false` | Enable the runner capacity gate. When ON, sandbox-agent dispatches reserve a runner slot through an atomic transaction. Tier-scoped default: when the org key is absent, the Docker-tier default gates host-resource dispatches (Docker+Local+Kubernetes) only (E2B carries its own platform-side quota). When OFF (the default), an explicit `sandbox_concurrency_limit` still enforces on every tier and an absent key means NO gate (see the `sandbox_concurrency_limit` row below). |
 | `RUNNER_CAPACITY_LOCK_TIMEOUT_MS` | No | `2000` | Lock timeout in milliseconds for the runner capacity gate transaction. SQLSTATE 55P03 degrades to a retryable capacity denial. Min 100, max 30000. |
 | `RUNNER_MARKER_STALE_SECONDS` | No | `90000` | Stale threshold for runner dispatch markers (marker `written_at`, legacy tier-less fall back to `runs.updated_at`). Markers older than this are cleared by the reconciliation sweep. Min 3600, max 604800. |
 | `RUNNER_MARKER_SWEEP_LOCK_TIMEOUT_SECONDS` | No | `5` | Lock timeout in seconds for the runner marker sweep transaction. Min 1, max 30. |
@@ -497,16 +497,18 @@ observations:
     survived the terminal transition.
   - *Marker sweep:* a deliberately-seeded stale terminal dispatch marker was
     cleared within 180s on the installed app without operator action. The
-    installed `saq-system` worker's 60s `dispatcher_reconcile` cron is the only
-    clear path for a stale terminal marker; the test asserts the clearance, not
-    the cron invocation itself.
+    shipped `reconcile_runner_dispatch_markers` sweep runs in both the 60s
+    `dispatcher_reconcile` cron and the 5-minute `runner_marker_sweep` cron, so
+    either can clear it; the test asserts the clearance, not the cron
+    invocation itself.
   - *Recovery attribution:* the capacity-parked runs completed after roughly
-    300s. The shipped `dispatcher_reconcile` cron owns re-dispatch, and its
-    per-row `q.job()` gate skips a run while the denied attempt's finished SAQ
-    job record still exists (`SAQ_RUN_TTL=300s`, finish-origin), so the
-    ~300s wait matches that TTL plus the 60s tick. The test asserts the parked
-    and re-claimed records and the completed end state; it does not observe the
-    cron invocation.
+    300s. The fast re-dispatch path is the shipped `dispatcher_reconcile` cron
+    (60s tick), whose per-row `q.job()` gate skips a run while the denied
+    attempt's finished SAQ job record still exists (`SAQ_RUN_TTL=300s`,
+    finish-origin), matching the ~300s wait; `stale_run_recovery_sweep` is a
+    slower 12-minute backstop. The test asserts the parked and re-claimed
+    records and the completed end state; it does not observe the cron
+    invocation.
 - **Org cap absent (explicit `null`, flag off):** the org gate is OFF - the
   sampled live dispatch-marker population reached 4, no capacity denial or park
   was recorded, and no run recorded a `capacity.org` reset. Every run's
@@ -752,7 +754,7 @@ via the admin API. Unknown/absent keys default to safe values.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `sandbox_concurrency_limit` | `int` (0–100) or `null` | absent (no gate) while `RUNNER_CAPACITY_GATE_ENABLED=false`; `4` when the key is absent and the flag is on | Max concurrently `running` sandbox-agent runs for the org across all pipelines. An explicit integer gates every provider tier (`runner_docker`, `local`, `kubernetes`, `e2b`) whether the flag is on or off; `0` is meaningful (deny-all), so the clamp range is `[0, 100]`. An explicit `null` means no gate. With the default flag OFF an ABSENT key also means NO gate; with the flag ON an absent key resolves to the Docker-tier default of `4` (host-resource providers only). A run claimed while the org is over the cap is demoted to `pending` with `error_code='org_capacity_limited'` and re-dispatched by the shipped `dispatcher_reconcile` sweep when capacity frees; the node-dispatch gate independently denies any sandbox dispatch that still exceeds the cap with the retryable `capacity.org` failure. Managed via `GET`/`PUT /api/v1/admin/org/sandbox-concurrency`. |
+| `sandbox_concurrency_limit` | `int` (0–100) or `null` | absent (no gate) while `RUNNER_CAPACITY_GATE_ENABLED=false`; `4` when the key is absent and the flag is on | Max concurrently `running` sandbox-agent runs for the org across all pipelines. An explicit integer gates every provider tier (`runner_docker`, `local`, `kubernetes`, `e2b`) whether the flag is on or off; `0` is meaningful (deny-all), so the clamp range is `[0, 100]`. An explicit `null` means no gate. With the default flag OFF an ABSENT key also means NO gate; with the flag ON an absent key resolves to the Docker-tier default of `4` (host-resource providers only). A run claimed while the org is over the cap is demoted to `pending` with `error_code='org_capacity_limited'` and re-dispatched by the shipped reconciliation sweeps (`dispatcher_reconcile` is the fast path) when capacity frees; the node-dispatch gate independently denies any sandbox dispatch that still exceeds the cap with the retryable `capacity.org` failure. Managed via `GET`/`PUT /api/v1/admin/org/sandbox-concurrency`. |
 | `run_concurrency_limit` | `int` (1–100) or `null` | `null` (unlimited) | Max concurrently executing/claimed runs for the org across ALL pipelines (sandbox-agent and otherwise). Runs dispatched while the org is at this cap are deferred back to `pending` with `error_code='org_capacity_limited'` and retried by the background accelerator. Independent of `sandbox_concurrency_limit` – both are org-wide caps, and both produce the same `org_capacity_limited` marker on deferred runs. Managed via `GET`/`PUT /api/v1/admin/org/run-concurrency`. |
 | `work_item_agent_minting_enabled` | `bool` | `false` (fail-closed) | Allow agent-sourced work-item refs to mint journey rows at run finalize. When off, agent refs are only confirmed against existing journey rows and never mint; a missing row is counted as a suppressed mint. When on, a missing row mints with `provenance='agent'` while the per-org budget (`FARNA_CONTROL_AGENT_MINT_BUDGET_LIMIT` / `FARNA_CONTROL_AGENT_MINT_BUDGET_WINDOW_MINUTES`) allows it. Any read error resolves to off. Managed via `GET`/`PUT /api/v1/admin/org/work-item-agent-minting`. |
 | `hitl_review_window_seconds` | `int` (60–604800) or `null` | `null` (instance default) | Org default HITL review window: how long a fired review may sit unclaimed/undecided before the run is terminalized `cancelled` / `hitl_review_expired`. A pipeline-level `hitl_review_window_seconds` wins over this; `null` clears the key and inherits the instance default. The terminalizer itself has no per-org opt-out and no "0 = disabled". Managed via `GET`/`PUT /api/v1/admin/org/hitl-review-window`, where an omitted field is a 422 and only an explicit `null` clears the org default |

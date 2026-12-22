@@ -26,10 +26,11 @@ Settings (resolved in that order by
 resolves its own provider (a fresh hub, per-provision disposal), so a
 per-instance semaphore would bound a single dispatch only instead of the
 process. Production workers run one event loop, so the bound is process-wide
-per configured limit; the registry is keyed by event loop only so independent
-test loops never share a primitive. A changed limit gets a fresh semaphore for
-new executions while executions already holding the old semaphore finish under
-the old bound, so old and new limits can overlap briefly during a change.
+per configured limit; the registry is keyed by (event loop, configured limit)
+so independent test loops never share a primitive. A changed limit gets a fresh
+semaphore for new executions while executions already holding the old semaphore
+finish under the old bound, so old and new limits can overlap briefly during a
+change.
 The command timeout starts once a slot is acquired (queue wait is not counted),
 and a queued acquire is abort-aware: aborting a queued command returns promptly
 without running it and without consuming a slot.
