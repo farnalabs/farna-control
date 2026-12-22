@@ -634,11 +634,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_evidence_endpoint_api_v1_evidence__evidence_id__get",
     },
-    {
-        "path": "/api/v1/runs/{run_id}",
-        "method": "get",
-        "operation_id": "get_run_status_api_v1_runs__run_id__get",
-    },
+    # ``/api/v1/runs/{run_id}`` is a LIVE sample (``SAMPLED_ROUTES``) after
+    # merging main, so it must not also appear here - the two sample sets are
+    # disjoint (``test_the_two_sample_sets_are_not_conflated``). Its wire shape
+    # (``capability_deltas`` + FAR-3413's ``binding_snapshot``) is pinned by the
+    # shared ``SAMPLE_PAYLOADS`` entry, which is validated for both sample sets.
     {
         # ADR 070 §4 changed this route (the check results are a run child
         # reached by the run id).
