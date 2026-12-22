@@ -679,3 +679,49 @@ class TestGraphSaveGateParity:
         assert "human-provided description" in resp_apply_path.json()["detail"]
         assert resp_graph_endpoint.status_code == 422, resp_graph_endpoint.text
         assert "human-provided description" in resp_graph_endpoint.json()["detail"]
+
+
+class TestApiKeyListsApplySupportingReads:
+    def test_api_key_lists_mcp_servers_and_parameter_schemas(self) -> None:
+        """The apply CLI fetches /mcp-servers and /parameter-schemas with its
+        mk_ org API key through the REAL require_permission_any_credential stack."""
+        listing = SimpleNamespace(items=[], total=0, page=1, page_size=20)
+        route_session = _make_route_session()
+        auth_session = _make_auth_session()
+
+        def override_session():
+            yield route_session
+
+        app.dependency_overrides[get_settings] = _make_settings
+        app.dependency_overrides[get_db_session] = override_session
+        app.dependency_overrides[_get_engine] = lambda: MagicMock()
+        mock_plan = MagicMock()
+        mock_plan.feature_enabled.return_value = True
+        app.dependency_overrides[get_plan_context] = lambda: mock_plan
+        try:
+            with (
+                patch("farna.api.dependencies.get_or_create_engine", return_value=MagicMock()),
+                patch(
+                    "farna.api.dependencies.get_or_create_session_factory",
+                    return_value=_FakeFactory(auth_session),
+                ),
+                patch("farna.auth.api_key.validate_api_key", return_value=_fake_key("operator")),
+                patch(
+                    "farna.db.crud.org_membership.resolve_live_role_and_kind",
+                    new=AsyncMock(return_value=("operator", "human")),
+                ),
+                patch("farna.api.routes.mcp_servers.list_mcp_servers", return_value=listing) as list_mcp,
+                patch("farna.api.routes.parameter_schemas.list_schemas", return_value=listing) as list_params,
+            ):
+                client = TestClient(app)
+                mcp_resp = client.get("/api/v1/mcp-servers", headers=_AUTH_HEADERS)
+                params_resp = client.get("/api/v1/parameter-schemas", headers=_AUTH_HEADERS)
+        finally:
+            app.dependency_overrides.clear()
+
+        assert mcp_resp.status_code == 200, mcp_resp.text
+        assert not mcp_resp.json()["items"]
+        assert list_mcp.called
+        assert params_resp.status_code == 200, params_resp.text
+        assert not params_resp.json()["items"]
+        assert list_params.called

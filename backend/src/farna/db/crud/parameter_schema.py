@@ -84,6 +84,7 @@ async def list_schemas(
     *,
     org_id: uuid.UUID,
     cursor: str | None = None,
+    page: int = 1,
     limit: int = 20,
 ) -> PageResult[ParameterSchema]:
     q = select(ParameterSchema).where(ParameterSchema.organisation_id == org_id).where(ParameterSchema.deleted_at.is_(None))
@@ -109,10 +110,12 @@ async def list_schemas(
             has_more=cp.has_more,
         )
 
-    items = list((await session.execute(q.order_by(ParameterSchema.created_at.desc()).limit(limit + 1))).scalars())
+    current_page = max(page, 1)
+    offset = (current_page - 1) * limit
+    items = list((await session.execute(q.order_by(ParameterSchema.created_at.desc(), ParameterSchema.id.desc()).offset(offset).limit(limit + 1))).scalars())
     has_more = len(items) > limit
     items = items[:limit]
-    return PageResult(items=items, total=total, page=1, page_size=limit, has_more=has_more)
+    return PageResult(items=items, total=total, page=current_page, page_size=limit, has_more=has_more)
 
 
 async def update_schema(

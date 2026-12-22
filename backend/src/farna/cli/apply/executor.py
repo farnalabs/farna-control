@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import uuid
 from typing import Any, NamedTuple, cast
 
 import httpx
@@ -26,9 +27,11 @@ from farna.cli.apply.models import (
     SchemaEntity,
 )
 from farna.cli.apply.plan import (
+    KIND_AGENT,
     KIND_BACKEND,
     KIND_PIPELINE,
     KIND_SCHEMA,
+    KIND_SNIPPET,
     KIND_SYSTEM_MAP,
     KIND_TRIGGER,
     build_plan,
@@ -64,6 +67,8 @@ _PATH_SCHEMAS = "/schemas"
 # checks (list route filters soft-deleted rows).
 _PATH_CHECKS = "/checks"
 _PATH_ENVIRONMENT_PROFILES = "/environment-profiles"
+_PATH_AUTH_PERMISSIONS = "/auth/permissions"
+_SECRET_USE_PERMISSION = "secret.use"
 
 # The MCP StreamableHTTP endpoint (stateless JSON-RPC) — the org-vault key
 # listing surface (FAR-1216). The server exposes no REST route that reads the
@@ -81,6 +86,14 @@ class VaultListingError(RuntimeError):
     Raised (never swallowed) so a caller validating a ``credential_ref`` fails
     CLOSED with a clear reason rather than silently passing a key it could not
     confirm.
+    """
+
+
+class EffectivePermissionError(RuntimeError):
+    """The caller's effective permission set could not be fetched.
+
+    Raised (never swallowed) so a secret-reference write fails CLOSED when the
+    caller cannot prove the effective ``secret.use`` permission.
     """
 
 
@@ -130,6 +143,8 @@ def _entity_reports(config: ApplyConfig) -> dict[str, list[tuple[str, Any]]]:
     return {
         KIND_SCHEMA: [(e.name, e) for e in config.entities.schemas],
         KIND_BACKEND: [(e.name, e) for e in config.entities.model_backends],
+        KIND_SNIPPET: [(e.slug, e) for e in config.entities.snippets],
+        KIND_AGENT: [(e.slug, e) for e in config.entities.agents],
         KIND_PIPELINE: [(e.name, e) for e in config.entities.pipelines],
         KIND_TRIGGER: [(e.display_key(), e) for e in config.entities.triggers],
         KIND_SYSTEM_MAP: [(e.name, e) for e in config.entities.system_maps],
@@ -324,6 +339,198 @@ class ApplyExecutor:
             return [(KIND_BACKEND, name, f"cannot verify credential_ref {ref!r}: {exc}") for name, ref in declared]
         return [(KIND_BACKEND, name, f"credential_ref {ref!r} not found in the org vault") for name, ref in declared if ref not in vault_keys]
 
+    def effective_permissions(self) -> set[str]:
+        """Fetch the caller's effective permission names for secret-reference gates."""
+        try:
+            payload = self._get(_PATH_AUTH_PERMISSIONS)
+        except ApplyHttpError as exc:
+            raise EffectivePermissionError(f"permission lookup failed: {exc}") from None
+        permissions = payload.get("permissions")
+        if not isinstance(permissions, list) or any(not isinstance(item, str) for item in permissions):
+            raise EffectivePermissionError("permission lookup returned no permission list")
+        return {str(item) for item in permissions}
+
+    def _block_missing_agent_secret_refs(self, config: ApplyConfig) -> list[tuple[str, str, str]]:
+        """Block agent entities that lack ``secret.use`` or whose vault keys are absent.
+
+        Any declared secret reference (including a remove) requires the caller's
+        effective ``secret.use`` permission; an unavailable or unreadable
+        permission lookup blocks every affected entity (fail closed). A vault
+        listing failure blocks every affected entity too, and the value never
+        crosses the client boundary.
+        """
+        affected: dict[str, dict[int, list[str]]] = {}
+        for agent in config.entities.agents:
+            per_version: dict[int, list[str]] = {}
+            has_secret_refs = False
+            for version in agent.versions:
+                if version.secret_refs:
+                    has_secret_refs = True
+                declared_keys = [ref.secret_key.removeprefix(SECRET_REF_SCHEME) for ref in version.secret_refs if ref.mode != "remove" and ref.secret_key is not None]
+                if declared_keys:
+                    per_version[version.version] = declared_keys
+            if has_secret_refs:
+                affected[agent.slug] = per_version
+        if not affected:
+            return []
+        try:
+            permissions = self.effective_permissions()
+        except EffectivePermissionError as exc:
+            return [(KIND_AGENT, slug, f"cannot verify caller effective permission 'secret.use' for agent secret references: {exc}") for slug in affected]
+        if _SECRET_USE_PERMISSION not in permissions:
+            return [(KIND_AGENT, slug, "caller lacks the effective 'secret.use' permission required to write agent secret references") for slug in affected]
+        vault_slugs = {slug: per_version for slug, per_version in affected.items() if per_version}
+        if not vault_slugs:
+            return []
+        try:
+            vault_keys = self.list_vault_keys()
+        except VaultListingError as exc:
+            return [(KIND_AGENT, slug, f"cannot verify agent secret references: {exc}") for slug in vault_slugs]
+        blocked: list[tuple[str, str, str]] = []
+        for slug, per_version in vault_slugs.items():
+            all_keys = {key for version_keys in per_version.values() for key in version_keys}
+            missing = sorted(all_keys - vault_keys)
+            if missing:
+                blocked.append((KIND_AGENT, slug, f"agent secret reference(s) not found in the org vault: {', '.join(missing)}"))
+        return blocked
+
+    def _fetch_snippets_bundle(self, config: ApplyConfig) -> dict[str, Any]:
+        from farna.cli.apply import snippet_apply
+
+        needed_slugs: set[str] = {snippet.slug for snippet in config.entities.snippets}
+        for agent in config.entities.agents:
+            for version in agent.versions:
+                for ref in version.snippets:
+                    needed_slugs.add(ref.snippet)
+        if not needed_slugs:
+            return {"snippets": {}, "snippet_folders": {}, "snippet_folders_error": None}
+        snippets_list = self._get_cursor_paginated("/snippets")
+        by_slug = {str(item["slug"]): item for item in snippets_list if item.get("slug")}
+        snippets: dict[str, dict[str, Any]] = {}
+        for slug in sorted(needed_slugs):
+            item = by_slug.get(slug)
+            if item is None:
+                continue
+            versions_list = self._get_cursor_paginated(f"/snippets/{item['id']}/versions")
+            versions: dict[int, dict[str, Any]] = {}
+            for version_payload in versions_list:
+                record = snippet_apply.snippet_version_record(version_payload)
+                versions[int(record["version_no"])] = record
+            snippets[slug] = {
+                "id": str(item["id"]),
+                "slug": slug,
+                "name": item.get("name"),
+                "kind": item.get("kind"),
+                "folder_id": item.get("folder_id"),
+                "tags": list(item.get("tags") or []),
+                "versions": versions,
+            }
+        folders: dict[str, list[str]] = {}
+        folders_error: str | None = None
+        if any(snippet.folder is not None for snippet in config.entities.snippets):
+            try:
+                folder_list = self._get_list("/snippet-folders")
+                for folder in folder_list:
+                    if isinstance(folder, dict) and folder.get("id") is not None and folder.get("name"):
+                        folders.setdefault(str(folder["name"]).lower(), []).append(str(folder["id"]))
+            except ApplyHttpError as exc:
+                folders_error = str(exc)
+                _log.warning("apply.fetch_snippet_folders_failed: %s", folders_error)
+        return {"snippets": snippets, "snippet_folders": folders, "snippet_folders_error": folders_error}
+
+    def _fetch_agents_bundle(self, config: ApplyConfig, *, agents_list: list[dict[str, Any]]) -> dict[str, Any]:
+        from farna.cli.apply import agent_apply
+
+        needed_slugs: set[str] = set()
+        for agent in config.entities.agents:
+            needed_slugs.add(agent.slug)
+            for version_spec in agent.versions:
+                if version_spec.extends is not None:
+                    needed_slugs.add(version_spec.extends.agent)
+        by_id = {str(item["id"]): item for item in agents_list if item.get("id") is not None}
+        slug_by_id = {str(item["id"]): str(item["slug"]) for item in agents_list if item.get("id") is not None and item.get("slug")}
+        agent_slugs = {str(item["slug"]): str(item["id"]) for item in agents_list if item.get("slug") and item.get("id") is not None}
+        live_by_slug = {str(item["slug"]): item for item in agents_list if item.get("slug") and item.get("id") is not None}
+        needed_ids: set[str] = set()
+        for slug in needed_slugs:
+            item = live_by_slug.get(slug)
+            if item is not None:
+                needed_ids.add(str(item["id"]))
+        fetched_versions: dict[str, dict[int, dict[str, Any]]] = {}
+        agent_versions: dict[str, dict[str, Any]] = {}
+        for agent_id in sorted(needed_ids):
+            item = by_id[agent_id]
+            kind = str(item.get("kind") or "inline_llm")
+            versions_list = self._get_cursor_paginated(f"/agents/{agent_id}/versions")
+            versions: dict[int, dict[str, Any]] = {}
+            for version_payload in versions_list:
+                version_no = int(version_payload["version_no"])
+                versions[version_no] = {
+                    "id": str(version_payload["id"]),
+                    "status": str(version_payload.get("status") or "draft"),
+                    "version_no": version_no,
+                    "view": agent_apply.normalise_live_version(version_payload, kind),
+                }
+            fetched_versions[agent_id] = versions
+            agent_versions[agent_id] = {str(number): {"id": record["id"], "status": record["status"], "kind": kind} for number, record in versions.items()}
+        current_agents: dict[str, dict[str, Any]] = {}
+        for slug in sorted(needed_slugs):
+            item = live_by_slug.get(slug)
+            if item is None:
+                continue
+            agent_id = str(item["id"])
+            current_agents[slug] = {
+                "id": agent_id,
+                "slug": slug,
+                "name": item.get("name"),
+                "description": item.get("description"),
+                "kind": str(item.get("kind") or "inline_llm"),
+                "current_version_id": item.get("current_version_id"),
+                "required_environment_capabilities": list(item.get("required_environment_capabilities") or []),
+                "template_id": item.get("template_id"),
+                "versions": fetched_versions.get(agent_id, {}),
+            }
+        mcp_context: dict[str, Any] = {"by_id": {}, "by_name": {}, "by_bundle_id": {}, "error": None}
+        needs_mcp = any(version.mcp_servers for agent in config.entities.agents for version in agent.versions)
+        if needs_mcp:
+            try:
+                servers = self._get_paginated("/mcp-servers")
+                by_server_id = {str(item["id"]): item for item in servers if item.get("id") is not None}
+                by_name: dict[str, list[dict[str, Any]]] = {}
+                by_bundle_id: dict[str, list[dict[str, Any]]] = {}
+                for item in servers:
+                    if item.get("name") is not None and item.get("id") is not None:
+                        by_name.setdefault(str(item["name"]), []).append(item)
+                    if item.get("id") is not None:
+                        try:
+                            parsed_id = uuid.UUID(str(item["id"]))
+                        except ValueError:
+                            continue
+                        by_bundle_id.setdefault(f"mcp-{parsed_id.hex[:16]}", []).append(item)
+                mcp_context = {"by_id": by_server_id, "by_name": by_name, "by_bundle_id": by_bundle_id, "error": None}
+            except ApplyHttpError as exc:
+                mcp_context = {"by_id": {}, "by_name": {}, "by_bundle_id": {}, "error": str(exc)}
+                _log.warning("apply.fetch_mcp_servers_failed: %s", exc)
+        parameter_schemas: dict[str, Any] = {}
+        parameter_schemas_error: str | None = None
+        needs_parameter_schemas = any(agent.parameter_schema_id is not None or any(version.parameter_schema_id is not None for version in agent.versions) for agent in config.entities.agents)
+        if needs_parameter_schemas:
+            try:
+                schemas_list = self._get_paginated("/parameter-schemas")
+                parameter_schemas = {str(item["id"]): item for item in schemas_list if item.get("id") is not None}
+            except ApplyHttpError as exc:
+                parameter_schemas_error = str(exc)
+                _log.warning("apply.fetch_parameter_schemas_failed: %s", parameter_schemas_error)
+        return {
+            "agents": current_agents,
+            "agent_slugs": agent_slugs,
+            "agent_slug_by_id": slug_by_id,
+            "agent_versions": agent_versions,
+            "mcp_servers": mcp_context,
+            "parameter_schemas": parameter_schemas,
+            "parameter_schemas_error": parameter_schemas_error,
+        }
+
     def _block_unmanageable_endpoints(
         self,
         config: ApplyConfig,
@@ -399,6 +606,148 @@ class ApplyExecutor:
 
     def _url(self, path: str) -> str:
         return f"{self._base_url}/api/v1{path}"
+
+    def call_mcp_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Call one MCP tool over the stateless StreamableHTTP JSON-RPC endpoint."""
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }
+        try:
+            response = self._client.post(
+                f"{self._base_url}{_MCP_TOOLS_CALL_PATH}",
+                json=request,
+                headers={**self._auth_headers, "Accept": _MCP_ACCEPT},
+            )
+        except httpx.HTTPError as exc:
+            raise ApplyHttpError(
+                f"MCP tool {name} request failed ({type(exc).__name__})",
+                method="POST",
+                path=_MCP_TOOLS_CALL_PATH,
+            ) from None
+        if not 200 <= response.status_code < 300:
+            detail = _extract_detail(response)
+            raise ApplyHttpError(
+                f"MCP tool {name} -> {response.status_code}: {detail}",
+                status_code=response.status_code,
+                method="POST",
+                path=_MCP_TOOLS_CALL_PATH,
+            )
+        try:
+            envelope = response.json()
+        except ValueError:
+            raise ApplyHttpError(
+                f"MCP tool {name} returned invalid JSON",
+                status_code=response.status_code,
+                method="POST",
+                path=_MCP_TOOLS_CALL_PATH,
+            ) from None
+        if not isinstance(envelope, dict):
+            raise ApplyHttpError(
+                f"MCP tool {name} returned a non-object response",
+                status_code=response.status_code,
+                method="POST",
+                path=_MCP_TOOLS_CALL_PATH,
+            )
+        error = envelope.get("error")
+        if error is not None:
+            error_detail = error.get("message") if isinstance(error, dict) else error
+            raise ApplyHttpError(
+                f"MCP tool {name} returned an error: {error_detail!r}",
+                method="POST",
+                path=_MCP_TOOLS_CALL_PATH,
+            )
+        result = envelope.get("result")
+        if not isinstance(result, dict):
+            raise ApplyHttpError(
+                f"MCP tool {name} returned no result",
+                method="POST",
+                path=_MCP_TOOLS_CALL_PATH,
+            )
+        if result.get("isError"):
+            content = result.get("content")
+            detail = ""
+            if isinstance(content, list) and content and isinstance(content[0], dict):
+                detail = str(content[0].get("text") or "")
+            raise ApplyHttpError(
+                f"MCP tool {name} reported an error: {detail}",
+                method="POST",
+                path=_MCP_TOOLS_CALL_PATH,
+            )
+        structured = result.get("structuredContent")
+        if isinstance(structured, dict):
+            payload = structured
+        else:
+            content = result.get("content")
+            if not isinstance(content, list) or not content or not isinstance(content[0], dict) or not isinstance(content[0].get("text"), str):
+                raise ApplyHttpError(
+                    f"MCP tool {name} returned no content",
+                    method="POST",
+                    path=_MCP_TOOLS_CALL_PATH,
+                )
+            try:
+                payload = json.loads(content[0]["text"])
+            except ValueError:
+                raise ApplyHttpError(
+                    f"MCP tool {name} returned non-JSON content",
+                    method="POST",
+                    path=_MCP_TOOLS_CALL_PATH,
+                ) from None
+            if not isinstance(payload, dict):
+                raise ApplyHttpError(
+                    f"MCP tool {name} returned a non-object payload",
+                    method="POST",
+                    path=_MCP_TOOLS_CALL_PATH,
+                )
+        if "error" in payload:
+            raise ValueError(f"MCP tool {name} refused: {payload.get('detail') or payload['error']}")
+        return cast(dict[str, Any], payload)
+
+    def _get_list(self, path: str, params: dict[str, Any] | None = None) -> list[Any]:
+        response = self._client.get(self._url(path), params=params, headers=self._auth_headers)
+        if not 200 <= response.status_code < 300:
+            detail = _extract_detail(response)
+            raise ApplyHttpError(
+                f"GET {path} -> {response.status_code}: {detail}",
+                status_code=response.status_code,
+                method="GET",
+                path=path,
+            )
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ApplyHttpError(
+                f"GET {path} returned invalid JSON: {exc}",
+                status_code=response.status_code,
+                method="GET",
+                path=path,
+            ) from None
+        if not isinstance(payload, list):
+            raise ApplyHttpError(
+                f"GET {path} returned a non-list response",
+                status_code=response.status_code,
+                method="GET",
+                path=path,
+            )
+        return payload
+
+    def _get_cursor_paginated(self, path: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        cursor: str | None = None
+        while True:
+            page_params: dict[str, Any] = {"limit": PAGE_SIZE, **(params or {})}
+            if cursor is not None:
+                page_params["cursor"] = cursor
+            payload = self._get(path, params=page_params)
+            batch = payload.get("items") or []
+            items.extend(batch)
+            next_cursor = payload.get("next_cursor")
+            if not batch or not payload.get("has_more") or not next_cursor:
+                break
+            cursor = str(next_cursor)
+        return items
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         response = self._client.get(self._url(path), params=params, headers=self._auth_headers)
@@ -580,7 +929,10 @@ class ApplyExecutor:
         wants_pipelines = bool(config.entities.pipelines)
         wants_triggers = bool(config.entities.triggers)
         wants_system_maps = bool(config.entities.system_maps)
-        needs_agents = any(entity.graph is not None and any(node.agent is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
+        wants_agents_config = bool(config.entities.agents)
+        wants_snippets_config = bool(config.entities.snippets)
+        agent_snippet_refs = any(version.snippets for agent in config.entities.agents for version in agent.versions)
+        needs_agents = wants_agents_config or any(entity.graph is not None and any(node.agent is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
         needs_users = any(entity.business_owner_email or entity.reliability_owner_email for entity in config.entities.pipelines)
         needs_checks = any(entity.graph is not None and any(node.policy_gate is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
         needs_environment_profiles = any(entity.graph is not None and any(node.environment_profile_id is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
@@ -598,11 +950,27 @@ class ApplyExecutor:
         ambiguous_system_map_names = _duplicate_name_counts(system_maps_list)
         system_maps = {item["name"]: item for item in system_maps_list if item.get("name") is not None and item["name"] not in ambiguous_system_map_names}
 
+        agents_list = self._get_paginated("/agents") if needs_agents else []
+        snippets_bundle = self._fetch_snippets_bundle(config) if (wants_snippets_config or agent_snippet_refs) else {"snippets": {}, "snippet_folders": {}, "snippet_folders_error": None}
+        agents_bundle = (
+            self._fetch_agents_bundle(config, agents_list=agents_list)
+            if (wants_agents_config or needs_agents)
+            else {
+                "agents": {},
+                "agent_slugs": {},
+                "agent_slug_by_id": {},
+                "agent_versions": {},
+                "mcp_servers": {"by_id": {}, "by_name": {}, "by_bundle_id": {}, "error": None},
+                "parameter_schemas": {},
+                "parameter_schemas_error": None,
+            }
+        )
+
         bundle = self._fetch_pipeline_bundle(
             config,
             pipelines_list=pipelines_list,
             wants_pipelines=wants_pipelines,
-            needs_agents=needs_agents,
+            agents_list=agents_list,
             needs_users=needs_users,
             needs_checks=needs_checks,
             needs_environment_profiles=needs_environment_profiles,
@@ -615,10 +983,21 @@ class ApplyExecutor:
         return {
             KIND_SCHEMA: schemas,
             KIND_BACKEND: backends,
+            KIND_SNIPPET: snippets_bundle["snippets"],
+            KIND_AGENT: agents_bundle["agents"],
             KIND_PIPELINE: bundle.pipelines,
             KIND_TRIGGER: triggers,
             KIND_SYSTEM_MAP: system_maps,
             "agents": bundle.agents,
+            "agent_slugs": agents_bundle["agent_slugs"],
+            "agent_slug_by_id": agents_bundle["agent_slug_by_id"],
+            "agent_versions": agents_bundle["agent_versions"],
+            "snippet_folders": snippets_bundle["snippet_folders"],
+            "snippet_folders_error": snippets_bundle["snippet_folders_error"],
+            "mcp_servers": agents_bundle["mcp_servers"],
+            "parameter_schemas": agents_bundle["parameter_schemas"],
+            "parameter_schemas_error": agents_bundle["parameter_schemas_error"],
+            "declared_agents": {},
             "users": bundle.users,
             "users_error": bundle.users_error,
             "checks": bundle.checks,
@@ -638,7 +1017,7 @@ class ApplyExecutor:
         *,
         pipelines_list: list[dict[str, Any]],
         wants_pipelines: bool,
-        needs_agents: bool,
+        agents_list: list[dict[str, Any]],
         needs_users: bool,
         needs_checks: bool,
         needs_environment_profiles: bool = False,
@@ -672,9 +1051,6 @@ class ApplyExecutor:
         filters soft-deleted checks (a soft-deleted check cannot receive new
         results, so its gate would always resolve 'undefined').
         """
-        agents_list: list[dict[str, Any]] = []
-        if needs_agents:
-            agents_list = self._get_paginated("/agents")
         users: dict[str, str] = {}
         users_error: str | None = None
         if needs_users:
@@ -1055,7 +1431,7 @@ class ApplyExecutor:
         the dry-run return takes, so no POST/PATCH/PUT code path is
         reachable in drift mode (verified by tests/unit/cli/test_apply_drift.py).
         """
-        from farna.cli.apply import pipeline_apply, system_map_apply, trigger_apply
+        from farna.cli.apply import agent_apply, pipeline_apply, snippet_apply, system_map_apply, trigger_apply
 
         resolved_api_keys, blocked = resolve_secret_refs(config)
         # FAR-1216: plan-time validation of ``credential_ref`` keys against the
@@ -1063,6 +1439,7 @@ class ApplyExecutor:
         # any write, mirroring the env-ref block. Only declared refs trigger
         # the vault listing call.
         blocked = [*blocked, *self._block_missing_credential_refs(config)]
+        blocked = [*blocked, *self._block_missing_agent_secret_refs(config)]
         entities = _entity_reports(config)
         current_entities: dict[str, Any] = self.fetch_current(config) if any(entities.values()) else _empty_current()
         # FAR-2105: validate declared endpoints and surface the FAR-2046
@@ -1091,10 +1468,26 @@ class ApplyExecutor:
         desired: dict[str, list[tuple[str, dict[str, Any]]]] = {
             KIND_SCHEMA: [(name, e.managed_view()) for name, e in entities[KIND_SCHEMA] if (KIND_SCHEMA, name) not in blocked_keys],
             KIND_BACKEND: [(name, e.managed_view()) for name, e in entities[KIND_BACKEND] if (KIND_BACKEND, name) not in blocked_keys],
+            KIND_SNIPPET: [],
+            KIND_AGENT: [],
             KIND_PIPELINE: [],
             KIND_TRIGGER: [],
             KIND_SYSTEM_MAP: [],
         }
+        desired, blocked = snippet_apply.build_desired_views(config.entities, current_entities, desired, blocked, blocked_keys)
+        blocked_keys.update((kind, name) for kind, name, _reason in blocked)
+        snippet_blocked = {name for kind, name, _reason in blocked if kind == KIND_SNIPPET}
+        desired, blocked = agent_apply.build_desired_views(
+            config.entities,
+            current_entities,
+            desired,
+            blocked,
+            blocked_keys,
+            snippet_blocked=snippet_blocked,
+        )
+        blocked_keys.update((kind, name) for kind, name, _reason in blocked)
+        agent_blocked = {name: reason for kind, name, reason in blocked if kind == KIND_AGENT}
+        current_entities["declared_agents"] = _declared_agents_map(config, current_entities, agent_blocked)
         desired, blocked = pipeline_apply.build_desired_views(config.entities, current_entities, desired, blocked, blocked_keys, refresh_secrets=refresh_secrets)
         # The pipeline build phase appended its own blocked entries AFTER
         # blocked_keys was computed — recompute so trigger planning sees the
@@ -1128,10 +1521,38 @@ class ApplyExecutor:
             return report
         self.apply_schemas(entities, current_entities, report)
         self.apply_backends(entities, current_entities, resolved_api_keys, report)
+        snippet_apply.apply_snippets(self, entities, current_entities, report)
+        agent_apply.apply_agents(self, entities, config.entities, current_entities, report)
+        current_entities["declared_agents"] = {}
         pipeline_ids = pipeline_apply.apply_pipelines(self, entities, current_entities, report, refresh_secrets=refresh_secrets)
         trigger_apply.apply_triggers(self, entities, current_entities, report, pipeline_ids, resolved_trigger_configs)
         system_map_apply.apply_system_maps(self, entities, current_entities, report)
         return report
+
+
+def _declared_agents_map(
+    config: ApplyConfig,
+    current_entities: dict[str, Any],
+    agent_blocked: dict[str, str],
+) -> dict[str, dict[str, Any]]:
+    current_agents: dict[str, dict[str, Any]] = current_entities.get(KIND_AGENT) or {}
+    declared: dict[str, dict[str, Any]] = {}
+    for agent in config.entities.agents:
+        current = current_agents.get(agent.slug)
+        versions: dict[int, str] = {}
+        for version in agent.versions:
+            live = (current.get("versions") or {}).get(version.version) if current is not None else None
+            published = (live is not None and live.get("status") == "published") or agent.kind == "harness"
+            versions[version.version] = "published" if published else "draft"
+        entry = {
+            "id": None if current is None else str(current["id"]),
+            "blocked": agent_blocked.get(agent.slug),
+            "versions": versions,
+        }
+        declared[agent.slug] = entry
+        if agent.name not in declared:
+            declared[agent.name] = entry
+    return declared
 
 
 def _empty_current() -> dict[str, Any]:
@@ -1139,10 +1560,21 @@ def _empty_current() -> dict[str, Any]:
     return {
         KIND_SCHEMA: {},
         KIND_BACKEND: {},
+        KIND_SNIPPET: {},
+        KIND_AGENT: {},
         KIND_PIPELINE: {},
         KIND_TRIGGER: {},
         KIND_SYSTEM_MAP: {},
         "agents": {},
+        "agent_slugs": {},
+        "agent_slug_by_id": {},
+        "agent_versions": {},
+        "snippet_folders": {},
+        "snippet_folders_error": None,
+        "mcp_servers": {"by_id": {}, "by_name": {}, "by_bundle_id": {}, "error": None},
+        "parameter_schemas": {},
+        "parameter_schemas_error": None,
+        "declared_agents": {},
         "users": {},
         "users_error": None,
         "checks": {},
@@ -1191,6 +1623,8 @@ def _failure_message(exc: Exception) -> str:
     message = str(exc)
     if isinstance(exc, ApplyHttpError) and exc.status_code == 409:
         message += f" ({_CONFLICT_HINT})"
+    if isinstance(exc, ApplyHttpError) and exc.status_code == 403:
+        message += " (permission denied: the apply API key lacks a required scope; secret-reference writes require secret.use once FAR-3523 enforcement is deployed)"
     return message
 
 
