@@ -7,6 +7,7 @@ import json
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -2359,3 +2360,196 @@ def test_get_does_not_report_an_ignored_legacy_endpoint_for_an_incapable_provide
     body = resp.json()
     assert body["base_url"] is None
     assert "base_url" not in body["default_params"]
+
+
+# ── FAR-3497: batched pipeline reference counts on the read responses ───────
+
+
+class _ScalarRows:
+    def __init__(self, rows: list[object]) -> None:
+        self._rows = rows
+
+    def scalars(self) -> list[object]:
+        return list(self._rows)
+
+
+def _counts_session(pipelines: list[object], agents: list[object]) -> AsyncMock:
+    """Session double answering the batched pipeline scan and agent lookup."""
+    statements: list[str] = []
+
+    async def _execute(stmt: object, *args: object, **kwargs: object) -> _ScalarRows:
+        text = str(stmt)
+        statements.append(text)
+        if "FROM agents" in text:
+            return _ScalarRows(agents)
+        return _ScalarRows(pipelines)
+
+    session = configure_mock_session(AsyncMock())
+    session.execute = AsyncMock(side_effect=_execute)
+    session.statements = statements
+    return session
+
+
+def _fake_pipeline(pipeline_id: uuid.UUID, nodes: list[object]) -> SimpleNamespace:
+    return SimpleNamespace(id=pipeline_id, name=f"p-{pipeline_id}", graph_nodes_json=nodes)
+
+
+def _fake_agent(agent_id: uuid.UUID, model_backend_id: uuid.UUID | None) -> SimpleNamespace:
+    return SimpleNamespace(id=agent_id, model_backend_id=model_backend_id)
+
+
+async def test_pipeline_counts_for_backends_empty_list_returns_empty() -> None:
+    from farna.api.routes.model_backends import _pipeline_counts_for_backends
+
+    session = AsyncMock()
+    counts = await _pipeline_counts_for_backends(session, org_id=_ORG_ID, backend_ids=[])
+    assert not counts
+    session.execute.assert_not_awaited()
+
+
+async def test_pipeline_counts_for_backends_batches_direct_and_agent_references() -> None:
+    from farna.api.routes.model_backends import _pipeline_counts_for_backends
+
+    backend_a = uuid.uuid4()
+    backend_b = uuid.uuid4()
+    backend_unused = uuid.uuid4()
+    backend_other = uuid.uuid4()
+    agent_a = uuid.uuid4()
+    agent_other = uuid.uuid4()
+    agent_none = uuid.uuid4()
+    agent_missing = uuid.uuid4()
+    pipelines = [
+        _fake_pipeline(
+            uuid.uuid4(),
+            [
+                {"model_backend_id": str(backend_a)},
+                {"model_backend_id": str(backend_a)},
+                {"agent_id": str(agent_a)},
+                {"agent_id": str(agent_a)},
+                {"agent_id": str(agent_other)},
+                {"agent_id": "not-a-uuid"},
+                "not-a-mapping",
+                {"model_backend_id": None},
+                {"model_backend_id": "not-a-uuid"},
+            ],
+        ),
+        _fake_pipeline(
+            uuid.uuid4(),
+            [
+                {"agent_id": str(agent_a)},
+                {"agent_id": str(agent_none)},
+                {"agent_id": str(agent_missing)},
+                {"model_backend_id": str(backend_b)},
+                {"model_backend_id": str(backend_unused)},
+            ],
+        ),
+    ]
+    agents = [
+        _fake_agent(agent_a, backend_a),
+        _fake_agent(agent_other, backend_other),
+        _fake_agent(agent_none, None),
+    ]
+    session = _counts_session(pipelines, agents)
+
+    counts = await _pipeline_counts_for_backends(
+        session,
+        org_id=_ORG_ID,
+        backend_ids=[backend_a, backend_b, backend_unused],
+    )
+
+    assert counts[backend_a] == 4
+    assert counts[backend_b] == 1
+    assert counts[backend_unused] == 1
+    assert session.execute.await_count == 2
+    pipeline_sql = session.statements[0]
+    assert "pipelines.deleted_at IS NULL" in pipeline_sql
+    assert "pipelines.organisation_id" in pipeline_sql
+    agent_sql = session.statements[1]
+    assert "agents.organisation_id" in agent_sql
+
+
+async def test_pipeline_counts_for_backends_skips_agent_lookup_without_agent_nodes() -> None:
+    from farna.api.routes.model_backends import _pipeline_counts_for_backends
+
+    backend_id = uuid.uuid4()
+    session = _counts_session(
+        [_fake_pipeline(uuid.uuid4(), [{"model_backend_id": str(backend_id)}])],
+        [],
+    )
+
+    counts = await _pipeline_counts_for_backends(session, org_id=_ORG_ID, backend_ids=[backend_id])
+
+    assert counts[backend_id] == 1
+    assert session.execute.await_count == 1
+
+
+def test_parse_agent_ids_skips_malformed_values() -> None:
+    from farna.db.crud.model_backend import _parse_agent_ids
+
+    assert not _parse_agent_ids(["not-a-mapping"])
+    assert not _parse_agent_ids([{"agent_id": None}])
+    assert not _parse_agent_ids([{"agent_id": "not-a-uuid"}])
+    valid = uuid.uuid4()
+    assert _parse_agent_ids([{"agent_id": str(valid)}]) == [valid]
+
+
+def test_list_model_backends_includes_pipeline_counts_from_one_batch(client: TestClient) -> None:
+    first = _make_backend()
+    first.id = uuid.uuid4()
+    second = _make_backend()
+    second.id = uuid.uuid4()
+    page_result = MagicMock(items=[first, second], total=2, page=1, page_size=20)
+    counts_mock = AsyncMock(return_value={first.id: 2, second.id: 0})
+    with (
+        patch("farna.api.routes.model_backends.list_model_backends", return_value=page_result),
+        patch("farna.api.routes.model_backends._pipeline_counts_for_backends", new=counts_mock),
+        patch("farna.api.routes.model_backends.set_rls_org"),
+        patch("farna.api.routes.model_backends.set_rls_user_context"),
+    ):
+        resp = client.get("/api/v1/model-backends")
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    assert items[0]["pipeline_count"] == 2
+    assert items[1]["pipeline_count"] == 0
+    counts_mock.assert_awaited_once()
+    assert counts_mock.await_args is not None
+    assert counts_mock.await_args.kwargs["backend_ids"] == [first.id, second.id]
+
+
+def test_get_model_backend_includes_pipeline_count(client: TestClient) -> None:
+    counts_mock = AsyncMock(return_value={_BACKEND_ID: 3})
+    with (
+        patch("farna.api.routes.model_backends.get_model_backend", return_value=_make_backend()),
+        patch("farna.api.routes.model_backends._pipeline_counts_for_backends", new=counts_mock),
+        patch("farna.api.routes.model_backends.set_rls_org"),
+        patch("farna.api.routes.model_backends.set_rls_user_context"),
+    ):
+        resp = client.get(f"/api/v1/model-backends/{_BACKEND_ID}")
+    assert resp.status_code == 200
+    assert resp.json()["pipeline_count"] == 3
+
+
+def test_update_model_backend_includes_pipeline_count(client: TestClient) -> None:
+    backend = _make_backend()
+    backend.name = "Updated"
+    counts_mock = AsyncMock(return_value={_BACKEND_ID: 1})
+    with (
+        patch("farna.api.routes.model_backends.update_model_backend", return_value=backend),
+        patch("farna.api.routes.model_backends._pipeline_counts_for_backends", new=counts_mock),
+        patch("farna.api.routes.model_backends.set_rls_org"),
+        patch("farna.api.routes.model_backends.set_rls_user_context"),
+    ):
+        resp = client.patch(f"/api/v1/model-backends/{_BACKEND_ID}", json={"name": "Updated"})
+    assert resp.status_code == 200
+    assert resp.json()["pipeline_count"] == 1
+
+
+def test_create_model_backend_starts_with_zero_pipeline_count(client: TestClient) -> None:
+    with (
+        patch("farna.api.routes.model_backends.create_model_backend", return_value=_make_backend()),
+        patch("farna.api.routes.model_backends.set_rls_org"),
+        patch("farna.api.routes.model_backends.set_rls_user_context"),
+    ):
+        resp = client.post("/api/v1/model-backends", json=_CREATE_BODY)
+    assert resp.status_code == 201
+    assert resp.json()["pipeline_count"] == 0

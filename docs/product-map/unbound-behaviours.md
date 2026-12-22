@@ -17,25 +17,7 @@ Weak bindings (module-only): 234. This count is ratcheted shrink-only in the bas
 
 Derived status: `partial`
 
-- `product-analytics-06` - Reporting is gated by the instance-level master switch, which the dump
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `product-analytics-09` - Identity and transparency endpoints disclose collection state and allow opt-out
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `product-analytics-14` - The frontend event-capture composable is initialized in the app root
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/auth/saml-integration.md
-
-Derived status: `partial`
-
-- `saml-integration-05` - Signed vs unsigned responses fail closed (no silent unsigned response accept)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/auth/sso-provider-ui.md
-
-Derived status: `partial`
-
-- `sso-provider-ui-08` - Adds/edits/deletes/toggles raise audit events
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/build/determination.md
@@ -369,13 +351,6 @@ Derived status: `partial`
 - `container-deployment-18` - The Kubernetes conformance gate lints the Helm chart on every chart
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-## docs/product-map/infra/deployment-drain.md
-
-Derived status: `partial`
-
-- `deployment-drain-11` - The production deploy composes the control: it enters the drain before
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
 ## docs/product-map/infra/native-single-install.md
 
 Derived status: `partial`
@@ -406,13 +381,6 @@ Derived status: `partial`
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `library-collections-11` - The collection detail view surfaces the FAR-759 flow: an update-available
   - why: behaviour text cites a test artefact that does not resolve to a proving test
-
-## docs/product-map/licensing/license.md
-
-Derived status: `partial`
-
-- `license-18` - Both license scopes are durable and the precedence order is explicit
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/monitor/evidence.md
 
@@ -1099,7 +1067,3 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/integration/test_trigger_streak_engine_sql.py
 - `trigger-engine-25` - A polling trigger's connector reference is team-scoped at BOTH save and
   - refs: backend/tests/unit/trigger_engine/test_polling_acl.py, backend/tests/unit/api/test_triggers_routes_coverage.py, backend/tests/unit/mcp/test_trigger_crud_tools.py, backend/tests/unit/mcp/test_trigger_mgmt_tools.py
-- `variants-07` - Per-token breakdown comparison across variants ships: each variant's
-  - refs: backend/tests/unit/api/test_variant_batches.py, backend/tests/unit/api/test_variants.py
-- `variants-10` - A terminal `rejected` run (FAR-1487) aggregates exactly like `cancelled`
-  - refs: backend/tests/unit/api/test_variant_batches.py
