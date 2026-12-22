@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "54083d39e1464e5cbdf3038c392469afd5c5ee6f",
-  "batch_head_sha": "54083d39e1464e5cbdf3038c392469afd5c5ee6f",
+  "batch_head_sha": "a48d99cb56509e585f773a1b6986467a2889cfd1",
   "batch_id": "1797907880-dd3ed4b7",
   "branch": "batch/1797907880-dd3ed4b7",
   "checkpointed_at": "2026-12-22T02:51:31Z",
@@ -173,12 +173,7 @@
       "title": "chore(deps): update javascript dependencies"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "fix/far-3483-first-boot-readiness-stalls",
       "head_sha": "0016bee7c799a2086aae7ce0e121c056118e6565",
@@ -191,7 +186,13 @@
       ],
       "number": 4555,
       "title": "fix(FAR-3483) [partial]: coalesce concurrent readiness evaluations with bounded single-flight"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3413-snapshot-reads",
       "head_sha": "68465fbb6ac057121796aadef50d36dcf492e67a",
@@ -281,6 +282,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T02:51:35Z",
+  "updated_at": "2026-12-22T02:55:17Z",
   "version": 1
 }
