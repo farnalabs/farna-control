@@ -46,9 +46,14 @@ test.describe('Settings Assistant Skills', { tag: "@regression" }, () => {
 
 test.describe('Settings Runtime Config', { tag: "@regression" }, () => {
   test('renders the Runtime Config page', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
-    await loginForSystemRoute(page, env)
+    const systemAdmin = await loginForSystemRoute(page, env)
     await page.goto('/settings/runtime-config')
+    if (!systemAdmin) {
+      await expect(page).toHaveURL(/\/locked\?.*reason=system_admin/)
+      await expect(page.getByTestId('locked-route')).toBeVisible()
+      await expect(page.locator('h1')).toContainText('restricted to instance administrators')
+      return
+    }
     await expect(page.locator('h1')).toContainText('Runtime Configuration')
     if (env.name === 'local') {
       await expect(page.getByTestId('settings-runtime-config-reload')).toBeVisible()

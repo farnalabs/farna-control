@@ -1047,7 +1047,8 @@ class TestProfileTestEndpoint:
         assert '"event": "failed"' in body
         assert "required slot 'execution_environment' is unbound" in body
         assert "workspace.create" in body
-        assert "binding.unbound_slot" in body
+        assert "FARNA_CONTROL_DOCKER_HOST" in body
+        assert "binding.unbound_slot" not in body
         assert '"event": "provisioned"' not in body
 
     def test_profile_test_unconfigured_provider_streams_failed_event(self, client: TestClient) -> None:

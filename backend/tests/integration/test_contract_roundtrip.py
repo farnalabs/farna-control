@@ -309,6 +309,12 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "get",
         "operation_id": "get_air_gap_readiness_api_v1_admin_air_gap_readiness_get",
     },
+    {
+        "path": "/api/v1/runs/{run_id}",
+        "method": "get",
+        "operation_id": "get_run_status_api_v1_runs__run_id__get",
+        "seed": "run",
+    },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
     # create in the fresh org before the call.
@@ -628,11 +634,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_evidence_endpoint_api_v1_evidence__evidence_id__get",
     },
-    {
-        "path": "/api/v1/runs/{run_id}",
-        "method": "get",
-        "operation_id": "get_run_status_api_v1_runs__run_id__get",
-    },
+    # ``/api/v1/runs/{run_id}`` is a LIVE sample (``SAMPLED_ROUTES``) after
+    # merging main, so it must not also appear here - the two sample sets are
+    # disjoint (``test_the_two_sample_sets_are_not_conflated``). Its wire shape
+    # (``capability_deltas`` + FAR-3413's ``binding_snapshot``) is pinned by the
+    # shared ``SAMPLE_PAYLOADS`` entry, which is validated for both sample sets.
     {
         # ADR 070 §4 changed this route (the check results are a run child
         # reached by the run id).
@@ -1817,6 +1823,19 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "status": "pending",
         "pipeline_id": "00000000-0000-0000-0000-000000000011",
         "langgraph_thread_id": "contract-roundtrip-thread",
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "declared degraded mode",
+                "effect": "work-item listing is unavailable",
+                "reference": "binding_snapshot.tracker:linear",
+            },
+        ],
         "child_runs_cost_usd": "0.000000",
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
@@ -2300,6 +2319,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/runners/status": {
         "aggregate_state": "healthy",
         "engine_configured": True,
+        "execution_engine_configured": True,
         "probe_interval_seconds": 30,
         "staleness_threshold_seconds": 120,
         "machines": [],

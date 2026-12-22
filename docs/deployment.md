@@ -742,7 +742,10 @@ self-contained bundle (own Python runtime, PostgreSQL, Redis) for a workstation
 or single machine without Docker; it does not bootstrap this Compose stack.
 Download it to a file and run it rather than streaming it into a shell:
 `install.sh` verifies every download's sha256 before executing anything, and a
-`curl ... | bash` pipe skips that verification entirely. A deployment whose
+`curl ... | bash` pipe skips that verification entirely. The Linux installer
+accepts a pre-MXC bundle with no `mxc/` directory (leaving any already-installed
+executor tree untouched); a bundle that carries or declares `mxc/` must contain
+a valid, verifiable executor tree. A deployment whose
 reverse proxy publishes the installer entry point serves it at a stable URL; the
 GitHub raw URL always works as a fallback. The stable URL ships in the bundled
 Caddy config (`deploy/caddy/Caddyfile`), the Fly nginx ingress
@@ -881,10 +884,17 @@ with the single `alembic upgrade heads` and the 2026-11-26 run re-validated the
 chart. `deploy/helm/farna-control/README.md` §Validation Status carries the full
 evidence and the open follow-ups.
 
-Also observed on that fresh install and owned separately (FAR-2803, not fixed):
-the boot seed logs an RLS rejection for `environment_profiles` and leaves the
-table empty, so a fresh install currently ships no default environment profiles.
-It did not block readiness or the pipeline run above.
+The 2026-11-26 run also observed (FAR-2803, since fixed): the boot seed logged an
+RLS rejection for `environment_profiles` and left the table empty. Current
+behaviour (FAR-2803 + FAR-3490) seeds a runner profile only for the execution
+engines configured on the install: **Bundled Runner (Docker)** when a Docker
+endpoint is configured and passes the FAR-1038 TLS gate, **Kubernetes Runner**
+when `FARNA_CONTROL_KUBERNETES_ENABLED` is enabling and the `kubernetes-asyncio`
+SDK is available, and no shipped profile for E2B (profile-less default route). A
+default chart with no engine configured therefore ships no seeded environment
+profile; configure an engine (see "First Run: Configure an Execution Engine" in
+`deploy/helm/farna-control/README.md`) and restart so the boot seed creates the
+matching profile.
 
 One further limitation is by design for now and is **not** validated behaviour:
 the chart takes no pre-upgrade database snapshot (FAR-2675 is open), so a failed

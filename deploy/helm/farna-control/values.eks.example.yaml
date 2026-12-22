@@ -67,12 +67,19 @@ limitRange:
 # backend:
 #   env:
 #     FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+#     FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
 # saqRunner:
 #   env:
 #     FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+#     FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
 # saqSystem:
 #   env:
 #     FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+#     FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
+#
+# After the rollout the boot seed creates the "Kubernetes Runner" environment
+# profile; bind it to a pipeline before creating a run. See the chart README,
+# "First Run: Configure an Execution Engine".
 
 # -- External Postgres (Amazon RDS) -----------------------------------------
 postgres:
