@@ -250,11 +250,49 @@ def _config(**overrides) -> SimpleNamespace:
     return SimpleNamespace(**base)
 
 
-def _session_cm():
+class _NullTx:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+
+
+def _policy_decision_record() -> SimpleNamespace:
+    from farna.core.policy_bundle import CONTROL_PLANE_POLICY_BUNDLE_VERSION
+    from farna.core.policy_decision import control_plane_policy_bundle
+
+    bundle = control_plane_policy_bundle()
     return SimpleNamespace(
-        __aenter__=AsyncMock(return_value=SimpleNamespace()),
-        __aexit__=AsyncMock(return_value=False),
+        outcome="allow",
+        policy_bundle_version=CONTROL_PLANE_POLICY_BUNDLE_VERSION,
+        policy_bundle_digest=bundle.digest,
     )
+
+
+_DEFAULT_DECISION = object()
+
+
+def _session_cm(decision: object = _DEFAULT_DECISION):
+    record = _policy_decision_record() if decision is _DEFAULT_DECISION else decision
+    session = SimpleNamespace(
+        execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: record)),
+        begin=lambda: _NullTx(),
+        in_transaction=lambda: True,
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="sqlite")),
+        info={},
+        add=AsyncMock(),
+        flush=AsyncMock(),
+    )
+
+    class _CM:
+        async def __aenter__(self) -> SimpleNamespace:
+            return session
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+    return _CM()
 
 
 def _route(provider=None):
@@ -484,6 +522,17 @@ async def test_run_bundled_runner_node_refuses_unmediated_binding_before_provisi
     )
     with pytest.raises(EgressBrokerBindingUnsupportedError, match="no mediated egress broker provider endpoint"):
         await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
+
+
+async def test_run_bundled_runner_node_fails_closed_without_policy_decision(patch_node_runner) -> None:
+    from farna.core.policy_enforcement import PolicyEnforcementError
+
+    provider = _FakeProvider()
+    cfg = _config(session_factory=lambda: _session_cm(decision=None))
+    with pytest.raises(PolicyEnforcementError) as exc_info:
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert exc_info.value.reason == "no_control_plane_decision"
     assert not provider.created
 
 

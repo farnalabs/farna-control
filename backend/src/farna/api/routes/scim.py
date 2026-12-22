@@ -25,11 +25,38 @@ membership in place (clearing the tombstone and updating identity fields while
 preserving its role) and answers 201, so the deactivated row is never replaced
 by a duplicate insert. A POST with a new ``externalId`` creates a distinct
 resource (201); a POST without one behaves as before.
+
+FAR-3228: lifecycle truth and pagination
+----------------------------------------
+A SCIM User resource exists in an organisation only while its ``OrgMembership``
+is live (``deactivated_at IS NULL``). A tombstoned membership (from DELETE or a
+PUT/PATCH ``active=false``) is not a SCIM resource for external reads:
+
+* GET a tombstoned user is 404 ``noTarget``;
+* LIST excludes tombstoned memberships, service principals and break-glass
+  accounts in the SQL predicate shared by the count and the page (before
+  OFFSET/LIMIT), so ``totalResults`` is exact, ``itemsPerPage`` is the number
+  actually returned, and a filter applies to the same live set only;
+* internal mutation lookups (PUT/PATCH/DELETE) still load the tombstoned
+  membership so PUT/PATCH ``active=true`` can revive it
+  (``reactivate_membership``) and DELETE can be idempotent. A revive never
+  writes the operator-only ``accounts.active`` ban and never touches a
+  break-glass account;
+* DELETE is idempotent: deleting a live membership tombstones it and returns
+  204; repeating DELETE on the already-tombstoned membership is a no-op 204
+  (no mutation, no success event). A 404 is returned only when the id is not a
+  human SCIM resource in the caller's organisation (unknown, foreign-org,
+  service principal or break-glass).
+
+Pagination follows RFC 7644: ``startIndex`` is 1-based, ``count`` is capped at
+100, the filter and exclusions are applied before paging, ``itemsPerPage`` is
+the number actually returned in this page, and ``totalResults`` is the true
+count of matching live resources. Groups list pagination obeys the same rules.
 """
 
 import logging
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
@@ -45,7 +72,13 @@ from farna.api.constants import MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
-from farna.api.scim.errors import SCIM_TYPE_INVALID_FILTER, SCIM_TYPE_NO_TARGET, ScimJSONResponse, scim_error_body
+from farna.api.scim.errors import (
+    SCIM_TYPE_INVALID_FILTER,
+    SCIM_TYPE_INVALID_VALUE,
+    SCIM_TYPE_NO_TARGET,
+    ScimJSONResponse,
+    scim_error_body,
+)
 from farna.api.scim.filter import (
     ScimFilterError,
     parse_group_filter,
@@ -258,20 +291,51 @@ def _require_human_scim_user(account: Account | None, user_id: uuid.UUID, reques
     return account
 
 
-def _skip_undisclosable_member(user: Account | None) -> bool:
-    """True when a group member reference must be skipped.
+def _invalid_group_member_error(value: str) -> HTTPException:
+    """The one 400 ``invalidValue`` every rejected SCIM group member returns.
 
-    Mirrors the existing foreign-org skip: a service principal or a break-glass
-    account is not added to a SCIM group. The reference is simply not applied —
-    the group mutation succeeds for its other members, exactly as for a
-    foreign-org id.
+    The detail names the offending client-supplied value and nothing about why
+    it was refused, so a break-glass or service-principal member is
+    indistinguishable from an unknown or foreign one.
     """
-    if user is None:
-        return True
-    if is_service_account(user) or _is_break_glass(user):
-        _log.warning("SCIM group member reference not applied: principal is not provisionable")
-        return True
-    return False
+    return _scim_error(
+        status.HTTP_400_BAD_REQUEST,
+        f"Invalid member value '{value}'",
+        SCIM_TYPE_INVALID_VALUE,
+    )
+
+
+async def _resolve_group_member_ids(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    member_values: Sequence[str],
+) -> list[uuid.UUID]:
+    """Strictly resolve every requested SCIM group member ref in *org_id*.
+
+    FAR-3230: the single member-resolution path shared by group create, replace
+    and PATCH add. A ref is accepted only when it is a valid UUID for a live
+    human account whose membership in the caller's organisation is live
+    (non-tombstoned), and that is neither a service principal nor break-glass.
+    Every requested ref is validated BEFORE any caller mutates the group, so a
+    mixed valid/invalid request adds none and answers 400 ``invalidValue``.
+
+    Duplicates are collapsed preserving first-seen order. The role is always
+    the CRUD default (``viewer``); no caller supplies one.
+    """
+    resolved: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    for raw_value in member_values:
+        try:
+            member_id = uuid.UUID(raw_value)
+        except (ValueError, AttributeError, TypeError):
+            raise _invalid_group_member_error(raw_value) from None
+        user = await scim_get_user(session, org_id, member_id)
+        if user is None or is_service_account(user) or _is_break_glass(user):
+            raise _invalid_group_member_error(raw_value)
+        if member_id not in seen:
+            seen.add(member_id)
+            resolved.append(member_id)
+    return resolved
 
 
 async def _assert_user_create_allowed(
@@ -1068,6 +1132,10 @@ async def list_users(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            # FAR-3228: scim_list_users applies the tombstone, service-principal
+            # and break-glass exclusions in the same SQL predicate as the count
+            # and the filter, BEFORE paging, so totalResults is exact and the
+            # page is never underfilled by post-paging filtering.
             accounts, total = await scim_list_users(
                 session,
                 principal.organisation_id,
@@ -1075,32 +1143,20 @@ async def list_users(
                 start_index=start_index,
                 count=count,
             )
-            # FAR-1385 / FAR-3231: service principals and break-glass accounts
-            # are excluded from the SCIM user list. Neither is provisionable: a
-            # service principal has no human identity, and addressing a
-            # break-glass account would reach the destructive
-            # deactivate_break_glass branch. The RFC 7644 filter is applied
-            # server-side in scim_list_users, but this exclusion stays
-            # page-level and authoritative: the count is reduced by the number
-            # dropped from the page.
-            human_accounts = [a for a in accounts if not is_service_account(a) and not _is_break_glass(a)]
             # FAR-3228: resolve the membership-scoped ``active`` for the whole
             # page in one query (never one lookup per row) so the list projects
-            # the same state as a single GET or a mutation. The list-filtering
-            # and GET-after-delete policy is out of scope here; this
-            # only makes the active projection consistent. An account absent
-            # from the map (no membership) is inactive.
+            # the same state as a single GET or a mutation.
             active_by_account = await scim_user_active_map(
                 session,
                 principal.organisation_id,
-                [a.id for a in human_accounts],
+                [a.id for a in accounts],
             )
             # FAR-3227: read-only groups and manager displayName are resolved
             # for the whole page in bulk queries, never one lookup per user.
             groups_by_account, manager_display_by_id = await _load_page_projection(
                 session,
                 principal.organisation_id,
-                human_accounts,
+                accounts,
             )
     except HTTPException:
         _log.warning("SCIM list_users: re-raising HTTPException")
@@ -1133,9 +1189,8 @@ async def list_users(
         ) from None
 
     base_url = _get_base_url(settings)
-    excluded = len(accounts) - len(human_accounts)
     resources: list[dict[str, object]] = []
-    for account in human_accounts:
+    for account in accounts:
         attributes = scim_user_attributes_from_account(account)
         resources.append(
             _user_to_scim(
@@ -1150,8 +1205,8 @@ async def list_users(
         )
     return ScimListResponse(
         schemas=[LIST_RESPONSE_SCHEMA_URN],
-        totalResults=max(0, total - excluded),
-        itemsPerPage=count,
+        totalResults=total,
+        itemsPerPage=len(resources),
         startIndex=start_index,
         Resources=resources,
     )
@@ -1403,6 +1458,8 @@ async def get_user(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            # FAR-3228: external GET is the live-resource lookup; a tombstoned
+            # membership is not a SCIM resource and resolves to 404 noTarget.
             account = await scim_get_user(session, principal.organisation_id, user_id)
             # FAR-3228: a GET must report the same membership-scoped ``active``
             # as a mutation, never the account-global ``accounts.active``
@@ -1410,14 +1467,25 @@ async def get_user(
             # missing account is 404 below, so its active value is irrelevant.
             if account is not None:
                 active = await scim_user_active(session, principal.organisation_id, user_id)
-                external_id = _stored_external_id(account)
-                user_attributes = scim_user_attributes_from_account(account)
-                groups, manager_display_name = await _load_user_projection(
-                    session,
-                    principal.organisation_id,
-                    account,
-                    user_attributes,
-                )
+                if not active:
+                    # Defensive: the live-only lookup already excludes a
+                    # tombstoned membership; keep the route authoritative if a
+                    # lookup ever returns one.
+                    account = None
+                else:
+                    # Reject a service principal / break-glass account BEFORE
+                    # resolving the read-only projection, so the refusal never
+                    # does projection work for a principal that is not
+                    # SCIM-addressable (and never exposes it).
+                    account = _require_human_scim_user(account, user_id, request)
+                    external_id = _stored_external_id(account)
+                    user_attributes = scim_user_attributes_from_account(account)
+                    groups, manager_display_name = await _load_user_projection(
+                        session,
+                        principal.organisation_id,
+                        account,
+                        user_attributes,
+                    )
             else:
                 active = False
     except HTTPException:
@@ -1498,7 +1566,9 @@ async def replace_user(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             bind_audit_resource(request, user_id)
-            account = await scim_get_user(session, principal.organisation_id, user_id)
+            # FAR-3228: PUT is an internal mutation lookup - it must find a
+            # tombstoned membership so active=true can revive it.
+            account = await scim_get_user(session, principal.organisation_id, user_id, include_deactivated=True)
             account = _require_human_scim_user(account, user_id, request)
 
             if not req.active:
@@ -1633,7 +1703,9 @@ async def patch_user(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             bind_audit_resource(request, user_id)
-            account = await scim_get_user(session, principal.organisation_id, user_id)
+            # FAR-3228: PATCH is an internal mutation lookup - it must find a
+            # tombstoned membership so active=true can revive it.
+            account = await scim_get_user(session, principal.organisation_id, user_id, include_deactivated=True)
             account = _require_human_scim_user(account, user_id, request)
             external_id = _stored_external_id(account)
 
@@ -1790,31 +1862,40 @@ async def delete_user(
                     _MSG_NO_ACTIVE_ADMIN_EXISTS,
                 )
             bind_audit_resource(request, user_id)
-            account = await scim_get_user(session, principal.organisation_id, user_id)
+            # FAR-3228: DELETE is an internal mutation lookup that finds a
+            # tombstoned membership so a repeat DELETE can be an idempotent
+            # 204 no-op instead of disclosing it as a live resource. 404 is
+            # reserved for an id that is not a human SCIM resource here.
+            account = await scim_get_user(session, principal.organisation_id, user_id, include_deactivated=True)
             account = _require_human_scim_user(account, user_id, request)
-            await assert_not_last_admin(
-                session,
-                org_id=principal.organisation_id,
-                target_account_id=user_id,
-                target_role_after=None,
-                target_active_after=False,
-            )
-            deleted = await scim_delete_user_by_id(
-                session,
-                principal.organisation_id,
-                user_id,
-                caller_account_id=caller,
-            )
-            if deleted:
-                await append_machine_audit_event(
+            if getattr(account, "scim_membership_deactivated", False) is True:
+                # Already tombstoned: idempotent DELETE, no mutation and no
+                # success audit event (no state changed).
+                deleted = True
+            else:
+                await assert_not_last_admin(
                     session,
-                    request=request,
-                    organisation_id=principal.organisation_id,
-                    event_type="scim_user_deleted",
-                    resource_type="scim_user",
-                    resource_id=user_id,
-                    channel=_SCIM_AUDIT_CHANNEL,
+                    org_id=principal.organisation_id,
+                    target_account_id=user_id,
+                    target_role_after=None,
+                    target_active_after=False,
                 )
+                deleted = await scim_delete_user_by_id(
+                    session,
+                    principal.organisation_id,
+                    user_id,
+                    caller_account_id=caller,
+                )
+                if deleted:
+                    await append_machine_audit_event(
+                        session,
+                        request=request,
+                        organisation_id=principal.organisation_id,
+                        event_type="scim_user_deleted",
+                        resource_type="scim_user",
+                        resource_id=user_id,
+                        channel=_SCIM_AUDIT_CHANNEL,
+                    )
     except LastAdminLockoutError as exc:
         raise _scim_error(status.HTTP_409_CONFLICT, exc.reason) from None
     except LastAdminLockoutUnavailableError:
@@ -1925,7 +2006,7 @@ async def list_groups(
     return ScimListResponse(
         schemas=[LIST_RESPONSE_SCHEMA_URN],
         totalResults=total,
-        itemsPerPage=count,
+        itemsPerPage=len(resources),
         startIndex=start_index,
         Resources=resources,
     )
@@ -1966,36 +2047,13 @@ async def _resolve_group_creator_id(session: AsyncSession, org_id: uuid.UUID) ->
     return first_account.id
 
 
-async def _add_scim_group_members(
-    session: AsyncSession,
-    org_id: uuid.UUID,
-    team_id: uuid.UUID,
-    member_refs: list[ScimMemberRef],
-) -> None:
-    """Apply a create-group member list, skipping malformed/undisclosable refs."""
-    for member_ref in member_refs:
-        try:
-            uid = uuid.UUID(member_ref.value)
-        except ValueError:
-            continue
-        user = await scim_get_user(session, org_id, uid)
-        if _skip_undisclosable_member(user):
-            continue
-        await scim_add_group_member(
-            session,
-            org_id=org_id,
-            team_id=team_id,
-            user_id=uid,
-        )
-
-
 async def _create_new_scim_group(
     session: AsyncSession,
     request: Request,
     org_id: uuid.UUID,
     req: ScimGroupRequest,
     display_name: str,
-) -> Team:
+) -> tuple[Team, list[uuid.UUID]]:
     """Create a new Group after the displayName guard and audit it."""
     existing = await get_team_by_name(session, org_id, display_name)
     if existing is not None:
@@ -2003,6 +2061,11 @@ async def _create_new_scim_group(
             status.HTTP_409_CONFLICT,
             f"Group with displayName {display_name} already exists",
         )
+    member_ids = await _resolve_group_member_ids(
+        session,
+        org_id,
+        [ref.value for ref in req.members],
+    )
     creator_id = await _resolve_group_creator_id(session, org_id)
     team = await scim_create_group(
         session,
@@ -2011,7 +2074,13 @@ async def _create_new_scim_group(
         account_id=creator_id,
         external_id=req.externalId,
     )
-    await _add_scim_group_members(session, org_id, team.id, req.members)
+    for member_id in member_ids:
+        await scim_add_group_member(
+            session,
+            org_id=org_id,
+            team_id=team.id,
+            user_id=member_id,
+        )
     await append_machine_audit_event(
         session,
         request=request,
@@ -2021,7 +2090,7 @@ async def _create_new_scim_group(
         resource_id=team.id,
         channel=_SCIM_AUDIT_CHANNEL,
     )
-    return team
+    return team, list(member_ids)
 
 
 async def _create_or_resolve_group(
@@ -2040,8 +2109,8 @@ async def _create_or_resolve_group(
             idempotent=True,
             member_ids=[membership.account_id for membership in memberships],
         )
-    team = await _create_new_scim_group(session, request, org_id, req, display_name)
-    return _GroupCreateOutcome(team=team, idempotent=False, member_ids=[])
+    team, member_ids = await _create_new_scim_group(session, request, org_id, req, display_name)
+    return _GroupCreateOutcome(team=team, idempotent=False, member_ids=member_ids)
 
 
 # Group membership drives org role assignment via the provider's group
@@ -2112,9 +2181,7 @@ async def create_group(
     base_url = _get_base_url(settings)
     if outcome.idempotent:
         response.status_code = status.HTTP_200_OK
-        members = [group_member_ref(str(member_id), base_url) for member_id in outcome.member_ids]
-    else:
-        members = [group_member_ref(str(m.value), base_url) for m in req.members]
+    members = [group_member_ref(str(member_id), base_url) for member_id in outcome.member_ids]
     return _group_to_scim(outcome.team, members, base_url, external_id=req.externalId)
 
 
@@ -2202,6 +2269,11 @@ async def replace_group(
             if group is None:
                 raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
 
+            member_ids = await _resolve_group_member_ids(
+                session,
+                principal.organisation_id,
+                [ref.value for ref in req.members],
+            )
             await scim_update_group(
                 session,
                 group,
@@ -2214,19 +2286,13 @@ async def replace_group(
             for em in existing_members:
                 await scim_remove_group_member(session, group.id, em.account_id)
 
-            for member_ref in req.members:
-                try:
-                    uid = uuid.UUID(member_ref.value)
-                except ValueError:
-                    continue
-                user = await scim_get_user(session, principal.organisation_id, uid)
-                if not _skip_undisclosable_member(user):
-                    await scim_add_group_member(
-                        session,
-                        org_id=principal.organisation_id,
-                        team_id=group.id,
-                        user_id=uid,
-                    )
+            for member_id in member_ids:
+                await scim_add_group_member(
+                    session,
+                    org_id=principal.organisation_id,
+                    team_id=group.id,
+                    user_id=member_id,
+                )
             await append_machine_audit_event(
                 session,
                 request=request,
@@ -2267,7 +2333,7 @@ async def replace_group(
         ) from None
 
     base_url = _get_base_url(settings)
-    members = [group_member_ref(str(m.value), base_url) for m in req.members]
+    members = [group_member_ref(str(member_id), base_url) for member_id in member_ids]
     return _group_to_scim(group, members, base_url, external_id=req.externalId)
 
 
@@ -2324,15 +2390,16 @@ async def patch_group(
                 memberships = await scim_list_group_members(session, group.id)
                 return [membership.account_id for membership in memberships]
 
+            async def _resolve_members(raw_values: Sequence[str]) -> list[uuid.UUID]:
+                return await _resolve_group_member_ids(session, principal.organisation_id, raw_values)
+
             async def _add_member(user_id: uuid.UUID) -> None:
-                user = await scim_get_user(session, principal.organisation_id, user_id)
-                if not _skip_undisclosable_member(user):
-                    await scim_add_group_member(
-                        session,
-                        org_id=principal.organisation_id,
-                        team_id=group.id,
-                        user_id=user_id,
-                    )
+                await scim_add_group_member(
+                    session,
+                    org_id=principal.organisation_id,
+                    team_id=group.id,
+                    user_id=user_id,
+                )
 
             async def _remove_member(user_id: uuid.UUID) -> None:
                 await scim_remove_group_member(session, group.id, user_id)
@@ -2344,6 +2411,7 @@ async def patch_group(
                     add_member=_add_member,
                     remove_member=_remove_member,
                     set_external_id=_set_external_id,
+                    resolve_members=_resolve_members,
                 ),
                 GROUP_SCHEMA,
                 req.Operations,

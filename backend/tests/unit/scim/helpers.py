@@ -163,7 +163,7 @@ def only_org_owns(user_id: uuid.UUID) -> object:
     """Side effect for ``scim_get_user``: only ``user_id`` is visible to the caller.
 
     SCIM looks users up scoped to the caller's organisation, so a foreign-org
-    id resolves to ``None`` and must be skipped rather than added to a group.
+    id resolves to ``None`` and must be rejected rather than added to a group.
     """
     default_user = make_user()
 

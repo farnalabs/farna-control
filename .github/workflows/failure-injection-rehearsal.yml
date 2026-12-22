@@ -1,0 +1,129 @@
+# Failure-injection rehearsal (FAR-3140).
+#
+# Weekly, on demand, and not on PRs: it builds the backend and frontend images
+# from the checkout, creates a throwaway two-node kind cluster with in-cluster
+# Postgres 16 and Redis 8, installs the Helm chart's default HA shape and runs
+# the FAR-3140 failure injections:
+#   * kill a backend pod mid-request with two replicas and the PDB in place;
+#   * graceful (SIGTERM) and hard (SIGKILL) stop of the SAQ runs worker mid-run;
+#   * drain a node with the PodDisruptionBudget in place;
+#   * restart the single Postgres and single Redis instance (NOT failover);
+#   * fail the database during a real Helm pre-upgrade migration Job
+#     (previous published release -> current backend image).
+#
+# The uploaded artifact is the rehearsal evidence: matrix.json (machine
+# readable, with per-case verdicts, timings, error/loss counts, RTO/RPO and the
+# contract boundary), report.txt (human readable), commands.jsonl (redacted
+# transcript) and the in-cluster request-loop logs. An OUTSIDE-CONTRACT or
+# DEFECT verdict is a published finding, not a failed gate: the exit code is
+# non-zero only when the rehearsal could not complete.
+name: "Failure-injection rehearsal (kind)"
+
+on:
+  schedule:
+    # Weekly, Monday 05:47 UTC, after the kind/compose coexistence rehearsals.
+    - cron: "47 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Previous published release tag used as the migration case's FROM release"
+        required: false
+        default: "v0.4.10"
+      evidence_retention_days:
+        description: "Days to keep the evidence artifact"
+        required: false
+        default: "30"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: failure-injection-rehearsal
+  cancel-in-progress: false
+
+env:
+  KIND_VERSION: v0.33.0
+  KUBECTL_VERSION: v1.36.0
+  HELM_VERSION: v3.21.4
+
+jobs:
+  failure-injection:
+    name: Failure injections on the kind/Helm reference topology
+    runs-on: ubicloud-standard-4
+    timeout-minutes: 150
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install helm (pinned)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          curl -fsSL --proto '=https' --proto-redir '=https' -o helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          tar -xzf helm.tgz
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+          rm -rf helm.tgz linux-amd64
+          helm version
+
+      - name: Install kind and kubectl (pinned)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          curl -fsSL --proto '=https' --proto-redir '=https' -o ./kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          chmod +x ./kind && sudo mv ./kind /usr/local/bin/kind
+          curl -fsSL --proto '=https' --proto-redir '=https' -o ./kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          chmod +x ./kubectl && sudo mv ./kubectl /usr/local/bin/kubectl
+          kind version
+          kubectl version --client=true
+
+      - name: Run the failure-injection rehearsal
+        id: rehearse
+        shell: bash
+        timeout-minutes: 140
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          release_tag="${RELEASE_TAG:-v0.4.10}"
+          python3 deploy/kind/failure_injection_rehearsal.py \
+            --evidence-dir evidence \
+            --release-tag "$release_tag"
+
+      - name: Upload the evidence artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failure-injection-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: ${{ inputs.evidence_retention_days || 30 }}
+
+      - name: Summarise the matrix
+        if: always()
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REHEARSAL_OUTCOME: ${{ steps.rehearse.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Failure-injection rehearsal"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Previous release | ${RELEASE_TAG:-v0.4.10} |"
+            echo "| Rehearsal step | ${REHEARSAL_OUTCOME} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f evidence/report.txt ]; then
+            {
+              echo ""
+              echo '```'
+              cat evidence/report.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::the rehearsal produced no report.txt; see the artifact and job log"
+          fi

@@ -27,6 +27,91 @@ helm install farna-control ./deploy/helm/farna-control \
 
 The first admin is required and comes from a Secret (see [First Admin](#first-admin)). A strong plaintext password is bcrypt-hashed at seed time; a `$2b$` bcrypt hash is also accepted. Do **not** use `openssl passwd -6` (an sha512-crypt hash the seeder does not understand).
 
+## First Run: Configure an Execution Engine
+
+A fresh install has no execution engine configured. The local runtime provider is
+always registered, but it requires an MXC host executor that the container images
+do not ship, so it cannot dispatch inside this chart. Until an engine is
+configured, a profile-less pipeline resolves the default E2B route and run
+creation returns 409 with an actionable refusal naming the missing configuration.
+No runner profile is seeded for an unregistered provider. A Docker profile left
+behind after `FARNA_CONTROL_DOCKER_HOST` is later removed can still read
+`available` while a cached health-probe row is healthy — Docker profile
+availability derives from the cached probe rows, not the current
+`engine_configured` flag — so use the status strip's Docker-specific
+`engine_configured` value as the authoritative signal for such a row.
+
+Choose one engine and apply it with `helm upgrade`. Each workload reads its own
+env map, so set the variables under `backend.env`, `saqRunner.env` and
+`saqSystem.env`.
+
+### Kubernetes runtime provider (recommended on Kubernetes)
+
+```yaml
+serviceAccount:
+  automountServiceAccountToken: true
+backend:
+  env:
+    FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
+saqRunner:
+  env:
+    FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
+saqSystem:
+  env:
+    FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
+```
+
+`FARNA_CONTROL_KUBERNETES_NAMESPACE` defaults to the backend's built-in
+workspace namespace; set it to the namespace the release and the
+Role/RoleBinding live in. The chart's namespace helper uses `namespace.name`
+when set in values, otherwise the Helm release namespace (`.Release.Namespace`,
+which is `default` unless you pass `-n` or `--create-namespace` with a name;
+`values.eks.example.yaml` sets `namespace.name: farna-control`). Workspace pods
+are created there, and the Role grants access only in that namespace.
+
+Grant the ServiceAccount the namespaced Role and RoleBinding from the
+[Kubernetes guide](https://farna.dev/control/docs/kubernetes) (pods, pods/exec,
+pods/log — never a ClusterRole). After the rollout the boot seed creates the
+**Kubernetes Runner** environment profile (`provider_type: kubernetes`, pinned
+to the first-party runner image). Bind that profile to a pipeline (the pipeline
+editor's Environment profile select, or
+`PATCH /api/v1/pipelines/{pipeline_id}` with `{"environment_profile_id": "<profile id>"}`),
+then trigger the run.
+
+### Bundled Runner (Docker)
+
+Point the installation at a Docker engine and set the endpoint on all three
+workloads (`FARNA_CONTROL_DOCKER_HOST`). A non-loopback remote endpoint requires
+TLS (`DOCKER_TLS_VERIFY` / `DOCKER_CERT_PATH` + the client certs mounted in the
+pods); see `docs/security/bundled-runner-operator-guide.md` in the Farna Control
+repository.
+
+```yaml
+backend:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+saqRunner:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+saqSystem:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+```
+
+After the rollout the boot seed creates the **Bundled Runner (Docker)** profile
+once the configured endpoint passes the TLS gate. Bind it to a pipeline, then
+trigger the run.
+
+### E2B
+
+Set `FARNA_CONTROL_E2B_API_KEY` under `backend.env`, `saqRunner.env` and
+`saqSystem.env` and restart. E2B then registers as the default route, so a
+profile-less pipeline can create a run immediately, and you can also create an
+`e2b` environment profile to bind explicitly.
+
 ## Configuration
 
 ### External Postgres (Default)
@@ -38,7 +123,7 @@ The chart does NOT deploy Postgres by default. Farna Control requires **two dist
 | `farna_control_app` | Restricted runtime role — DML only, no superuser, no BYPASSRLS | `DATABASE_URL` (backend, SAQ workers) |
 | `modulo` | Admin/superuser role — migrations, role bootstrap, DDL | `DATABASE_ADMIN_URL` (entrypoint only) |
 
-The `farna_control_app` role is **created automatically** by `bootstrap_role` on startup — the operator only needs to provision the admin role with sufficient privileges (superuser or CREATEROLE + CREATEDB). A third role, `farna_control_system` (LOGIN, BYPASSRLS — see `postgres.systemUsername`), is created by the same bootstrap with the shared password; the chart wires it into `FARNA_CONTROL_SYSTEM_DATABASE_URL`, without which the `dispatcher_reconcile` system cron refuses to run and backend readiness stays 503 forever.
+The `farna_control_app` role is **created automatically** by `bootstrap_role` on startup — the operator only needs to provision the admin role with sufficient privileges (superuser or CREATEROLE + CREATEDB). A third role, `farna_control_system` (LOGIN, BYPASSRLS — see `postgres.systemUsername`), is created by the same bootstrap with the shared password; the chart wires it into `FARNA_CONTROL_SYSTEM_DATABASE_URL`, without which the `dispatcher_reconcile` system cron refuses to run and backend readiness becomes 503 after the post-start warm-up grace.
 
 Set these values:
 
@@ -99,7 +184,7 @@ The chart **fails at `helm install`** if these values are not supplied (Helm's `
 |---|---|---|
 | `backend.env.SECRET_KEY` | JWT signing key — all API tokens are signed with this | Any string >= 32 bytes. Generate with: `openssl rand -base64 32` |
 | `backend.env.FERNET_KEY` | Connector credential encryption — stored secrets are encrypted at rest with this | URL-safe base64 Fernet key, >= 32 bytes. Generate with: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
-| `backend.env.SAQ_AUTH_USERNAME` / `SAQ_AUTH_PASSWORD` | SAQ system worker web-UI auth. **The saq-system worker fail-closes without them** — it crash-loops, `dispatcher_reconcile` never runs, and backend `/healthz/ready` stays 503 forever (the backend pod never becomes Ready). | **Non-empty strings.** Generate with: `openssl rand -hex 16`. The fail-closed check (`saq_worker._assert_system_auth_configured`) is truthiness-only, so an **empty string is rejected too** and crash-loops saq-system at boot. |
+| `backend.env.SAQ_AUTH_USERNAME` / `SAQ_AUTH_PASSWORD` | SAQ system worker web-UI auth. **The saq-system worker fail-closes without them** — it crash-loops, `dispatcher_reconcile` never runs, and backend `/healthz/ready` becomes 503 after the post-start warm-up grace (the backend pod can become Ready only during that grace). | **Non-empty strings.** Generate with: `openssl rand -hex 16`. The fail-closed check (`saq_worker._assert_system_auth_configured`) is truthiness-only, so an **empty string is rejected too** and crash-loops saq-system at boot. |
 | `backend.admin.existingSecret` (preferred) or `backend.admin.users` | First admin credential (`FARNA_CONTROL_USERS`). The chart fails at render if both are empty. Kubernetes is the automated path: the credential comes from your Secret, and browser first-run setup is closed (`FARNA_CONTROL_FIRST_RUN_SETUP=false`). | `existingSecret`: name of a Secret holding `FARNA_CONTROL_USERS`. `users`: `email:password` (strong plaintext, bcrypt-hashed at seed) or `email:$2b$12$hash`. See [First Admin](#first-admin). |
 
 The two keys in the first two rows are validated at runtime by Pydantic (`_MIN_KEY_LEN = 32` in `settings.py`); the SAQ auth pair is enforced by the worker's fail-closed boot check, not Pydantic. The chart renders all of them into the Kubernetes Secret and all workloads (`backend`, `saq-runner`, `saq-system`) consume them from there.
@@ -493,13 +578,26 @@ Each workload is sized to its own shutdown:
 | backend | 60 | 10 | sleep 10 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 | frontend | 30 | 5 | sleep 5 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 | saq-runner | 180 | 0 | — | RollingUpdate |
-| saq-system | 180 | 0 | — | **Recreate** |
+| saq-system | 180 | 0 | — | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 
 The SAQ grace (180 s) sits above SAQ's own shutdown ceiling (30 s job-drain
 grace + 60 s cancellation hard deadline) plus the FAR-1627 handback, mirroring
-the Fly shape (140 s drain against a 180 s `kill_timeout`). `saq-system` uses
-`Recreate` because it owns the scheduler and every system cron; two of them at
-once would mean two schedulers, so a rollout must never overlap old and new pods.
+the Fly shape (140 s drain against a 180 s `kill_timeout`).
+
+`saq-system` runs **two replicas** by default (FAR-3338) with `maxSurge 1` /
+`maxUnavailable 0`, so the scheduler, cron and reconcile loops have a hot
+standby through a rollout and after a crash. Two replicas are safe because every
+system cron is `unique=True` (SAQ dedupes on the fleet-wide
+`cron:<function>` key, pinned by `backend/tests/unit/test_saq_worker.py`),
+`dispatcher_reconcile` takes a Redis single-flight lease (FAR-3149), and
+startup cron reconciliation preserves active/queued/due/retry registrations and
+atomically replaces a stale future schedule with the current expression
+(FAR-3338). A second replica booting mid-cron therefore neither clears the
+active job's dedupe key, drops a pending retry, nor lets a peer on the old
+expression re-add a stale schedule. The per-loop safety table and the
+two-replica concurrency proof are in
+[docs/operations/topology.md](../../../docs/operations/topology.md); never add a
+non-unique system cron or raise this replica count without those invariants.
 
 The backend and frontend each default to **two replicas** with `maxSurge 1` /
 `maxUnavailable 0`, so a rollout always keeps a ready pod serving and may run a
@@ -511,10 +609,11 @@ the previous release's hashed assets in the new image for one release window so
 an open tab can finish loading after a roll.
 
 A `PodDisruptionBudget` (`pdb.minAvailable`, default 1) is rendered **only for a
-workload running at least two replicas**. At two replicas it permits one eviction
-(so a node drain can proceed) while keeping one replica serving. A one-replica
-PDB would protect nothing real and would block every node drain (the only pod
-could never be evicted), so it is deliberately absent at one replica.
+workload running at least two replicas** — backend and `saq-system` by default.
+At two replicas it permits one eviction (so a node drain can proceed) while
+keeping one replica serving. A one-replica PDB would protect nothing real and
+would block every node drain (the only pod could never be evicted), so it is
+deliberately absent at one replica.
 
 ### Chart lifecycle test
 
@@ -530,10 +629,13 @@ properties in the real cluster, not just in `helm template`:
 - the Secret mounts and reads identically on **both** nodes (the property the
   RWO PVC could not provide), and the mounted file is read-only with a
   restrictive mode;
-- a **two-replica roll** (1 -> 2 replicas, v1 -> v2) with a live request loop
-  against the Service produces zero connection errors and zero 5xx, peaks at
-  three backend pods (`maxSurge 1`), runs the migration once (single owner), and
-  leaves a PDB that permits a drain;
+- a **two-replica roll** (backend and `saq-system` 1 -> 2 replicas, v1 -> v2)
+  with a live request loop against the backend Service produces zero connection
+  errors and zero 5xx, peaks at three backend pods (`maxSurge 1`), leaves two
+  ready `saq-system` pods, runs the migration once (single owner), and leaves a
+  PDB for each workload that permits a drain (stub images — this proves the
+  chart/rollout mechanics, not SAQ cron concurrency; that is proven by
+  `backend/tests/integration/saq/test_two_system_workers.py`);
 - deleting the Secret and upgrading **fails closed** rather than minting a new
   identity.
 
@@ -593,7 +695,7 @@ kubectl delete namespace farna-control  # If namespace.create=true
   multi-node Kubernetes. Two gaps found and fixed during this run: SAQ system
   auth was documented as optional (it is fail-closed required — see Required
   Values), and `FARNA_CONTROL_SYSTEM_DATABASE_URL` was not wired by the chart
-  (without it `dispatcher_reconcile` never runs and readiness never passes).
+  (without it `dispatcher_reconcile` never runs and readiness passes only during the post-start warm-up grace, then becomes 503).
 - [x] **Live EKS re-validation (FAR-2770, 2026-11-26): PASSED.** A fresh install
   migrated its database, became Ready, served `/healthz/ready`, signed in through
   the UI, created a model backend and ran a pipeline to completion, then survived
@@ -665,13 +767,18 @@ kubectl delete namespace farna-control  # If namespace.create=true
     `/healthz/ready` was 200 `ok` again, a fresh sign-in succeeded, the pipeline
     list returned the pipeline, and the Pipelines page in the UI listed it.
 
-  Observed on this fresh install and owned separately (FAR-2803, not fixed here):
-  the boot seed logs
+  Observed on this fresh install and owned separately (FAR-2803, fixed later):
+  the boot seed logged
   `[boot] seed environment_profiles: FAILED (ProgrammingError(... new row violates row-level security policy for table "environment_profiles"))`
-  and leaves `environment_profiles` **empty** (0 rows); the 2026-11-26 run
+  and left `environment_profiles` **empty** (0 rows); the 2026-11-26 run
   reproduced this on two boots. It did not block readiness or the pipeline run
-  above (a plain agent node needs no environment profile), but a fresh install
-  ships no default environment profiles until FAR-2803 lands.
+  above (a plain agent node needs no environment profile). Current behaviour
+  (FAR-2803 + FAR-3490): the boot seed creates a runner profile only for a
+  provider the hub actually registers — **Bundled Runner (Docker)** when a
+  Docker endpoint is set and passes TLS, **Kubernetes Runner** when the
+  Kubernetes runtime provider is enabled and its SDK is available — and seeds
+  none on a fresh default install; see
+  [First Run: Configure an Execution Engine](#first-run-configure-an-execution-engine).
 
   Superseded attempt (2026-11-25, FAR-2770; PR #3525): the chart installed and four
   of the five workloads ran, but the backend crash-looped on
@@ -688,20 +795,30 @@ kubectl delete namespace farna-control  # If namespace.create=true
   FAR-3132 Job — but that migrates, it does not snapshot.) Recovery on Kubernetes
   has not been proven by the 2026-09-23 run or by the 2026-11-26 run. FAR-2675 is
   open.
-- [x] **Chart lifecycle in kind (FAR-3132):** `scripts/helm-lifecycle-test.sh`
+- [x] **Chart lifecycle in kind (FAR-3132, FAR-3338):** `scripts/helm-lifecycle-test.sh`
   installs, upgrades, rolls back and drains a 2-node kind cluster. Observed
-  sequence: fresh install 20 s (pre-install migration Job completed before the
-  backend pod was created), upgrade 11 s (pre-upgrade Job completed before the
-  replacement pod), rollback 3 s (image returned `:v1`, workloads Ready), node
-  drain 8 s (no one-replica PDB blocked it) and the workloads recovered.
-  `saq-system` used `Recreate`. The Job uses stub images/command in this test
-  (hermetic); the real `alembic upgrade heads` runner + timeouts are asserted by
-  `helm template` in the same script. The test overlay sets
-  `migration.hookDeletePolicy` to `before-hook-creation` only so the completed
-  Job survives for these ordering assertions (the production default additionally
-  deletes it on success and on failure). Note this moves migration OFF the backend
-  boot entrypoint onto the Job, so the "backend container ran the migration"
-  description in the 2026-11-26 run below is now historical.
+  FAR-3338 run (2026-12-20): fresh install 19 s (pre-install migration Job
+  completed before the backend pod was created), upgrade 11 s (pre-upgrade Job
+  completed before the replacement pod), rollback 3 s (image returned `:v1`,
+  workloads Ready), node drain 9 s (no one-replica PDB blocked it), and the
+  two-replica upgrade 26 s, peaking at the `maxSurge 1` bound of three
+  non-terminating pods for each of backend and saq-system (a raw `kubectl get
+  pod` count can also show a terminating pod during the roll); the request loop
+  made 963 requests with 0 errors and 0 5xx, ending with 2
+  ready backend + 2 ready saq-system replicas, one migration Job, both PDBs
+  permitting a drain, and the evidence key unchanged. That two-replica leg
+  exercises two `saq-system` pods with **stub images** — it proves the chart
+  and rollout mechanics, not SAQ cron concurrency, which is proven against real
+  Redis and two real SAQ workers in
+  `backend/tests/integration/saq/test_two_system_workers.py`. The Job uses stub
+  images/command in this test (hermetic); the real `alembic upgrade heads`
+  runner + timeouts are asserted by `helm template` in the same script. The
+  test overlay sets `migration.hookDeletePolicy` to `before-hook-creation` only
+  so the completed Job survives for these ordering assertions (the production
+  default additionally deletes it on success and on failure). Note this moves
+  migration OFF the backend boot entrypoint onto the Job, so the "backend
+  container ran the migration" description in the 2026-11-26 run below is now
+  historical.
 - [ ] Live kind validation (FAR-1053)
 
 ## Follow-ups
@@ -715,9 +832,14 @@ kubectl delete namespace farna-control  # If namespace.create=true
   backend image through `backend/entrypoint.sh` (the Helm chart and the root
   development `docker-compose.yml`); the production Docker Compose install was
   unaffected.
-- **FAR-2803:** boot seed for `environment_profiles` fails on a fresh install (RLS
-  rejection) and leaves the table empty; observed during the 2026-11-26 run, not
-  fixed here.
+- **FAR-2803 (fixed):** the 2026-11-26 fresh-install run observed the boot seed
+  fail for `environment_profiles` with an RLS rejection and leave the table
+  empty. Current behaviour (FAR-2803 + FAR-3490): the boot seed creates a runner
+  profile only for a registered provider — **Bundled Runner (Docker)** when a
+  Docker endpoint is set and passes TLS, **Kubernetes Runner** when Kubernetes
+  is enabled with the `kubernetes-asyncio` SDK — and seeds none on a default
+  fresh install; see
+  [First Run: Configure an Execution Engine](#first-run-configure-an-execution-engine).
 - **FAR-2675:** pre-upgrade snapshot for the Helm path (documented as a limitation
   in Validation Status; not implemented)
 - CI `helm lint` job (requires `workflow`-scoped token)

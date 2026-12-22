@@ -75,6 +75,7 @@ pattern below is the contract gate either way.
 import ast
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import pytest
@@ -748,30 +749,40 @@ def _bound_env_names(value: ast.expr, bindings: dict[str, set[str]]) -> set[str]
     return set()
 
 
-def _module_bindings(tree: ast.Module, project: dict[str, dict[str, set[str]]] | None = None) -> dict[str, set[str]]:
-    """Resolve ``identifier -> possible env names`` for one module.
-
-    Handles registry imports (``from ...env_contract import SERVE_SPA_ENV``),
-    imports from a project module that re-exports a registry name (``from
-    ...host_origin import LAN_ORIGINS_ENV``), literals
-    (``X = "FARNA_CONTROL_Y"``) and aliases of any of them
-    (``_SERVE_SPA_ENV = SERVE_SPA_ENV``, ``X = env_contract.Y``), so a reader
-    hiding behind a constant is still identified - the shape the pre-fix
-    LAN-origins read used. A conditional name binds both its arms.
-    """
-    bindings: dict[str, set[str]] = {}
+def _module_binding_sources(
+    tree: ast.Module,
+) -> tuple[list[tuple[str, list[tuple[str, str | None]]]], list[tuple[str, ast.expr | None]]]:
+    """Collect a module's imports and assignments in one AST walk."""
+    imports: list[tuple[str, list[tuple[str, str | None]]]] = []
+    assignments: list[tuple[str, ast.expr | None]] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.ImportFrom) or not node.module:
-            continue
-        for alias in node.names:
-            imported = getattr(env_contract, alias.name, None) if node.module.endswith("env_contract") else None
+        if isinstance(node, ast.ImportFrom) and node.module:
+            imports.append((node.module, [(alias.name, alias.asname) for alias in node.names]))
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments.append((target.id, node.value))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            assignments.append((node.target.id, node.value))
+    return imports, assignments
+
+
+def _resolve_module_bindings(
+    imports: list[tuple[str, list[tuple[str, str | None]]]],
+    assignments: list[tuple[str, ast.expr | None]],
+    project: dict[str, dict[str, set[str]]] | None = None,
+) -> dict[str, set[str]]:
+    """Resolve ``identifier -> possible env names`` from collected module syntax."""
+    bindings: dict[str, set[str]] = {}
+    for module, names in imports:
+        for name, alias in names:
+            imported = getattr(env_contract, name, None) if module.endswith("env_contract") else None
             if isinstance(imported, str):
-                bindings[alias.asname or alias.name] = {imported}
+                bindings[alias or name] = {imported}
                 continue
-            re_exported = (project or {}).get(node.module, {}).get(alias.name)
+            re_exported = (project or {}).get(module, {}).get(name)
             if re_exported:
-                bindings[alias.asname or alias.name] = set(re_exported)
-    assignments = _assignments(tree)
+                bindings[alias or name] = set(re_exported)
     changed = True
     while changed:
         changed = False
@@ -783,6 +794,21 @@ def _module_bindings(tree: ast.Module, project: dict[str, dict[str, set[str]]] |
                 bindings[target] = bindings.get(target, set()) | resolved
                 changed = True
     return bindings
+
+
+def _module_bindings(tree: ast.Module, project: dict[str, dict[str, set[str]]] | None = None) -> dict[str, set[str]]:
+    """Resolve ``identifier -> possible env names`` for one module.
+
+    Handles registry imports (``from ...env_contract import SERVE_SPA_ENV``),
+    imports from a project module that re-exports a registry name (``from
+    ...host_origin import LAN_ORIGINS_ENV``), literals
+    (``X = "FARNA_CONTROL_Y"``) and aliases of any of them
+    (``_SERVE_SPA_ENV = SERVE_SPA_ENV``, ``X = env_contract.Y``), so a reader
+    hiding behind a constant is still identified - the shape the pre-fix
+    LAN-origins read used. A conditional name binds both its arms.
+    """
+    imports, assignments = _module_binding_sources(tree)
+    return _resolve_module_bindings(imports, assignments, project)
 
 
 def _key_names(node: ast.expr | None, bindings: dict[str, set[str]]) -> list[str]:
@@ -851,17 +877,11 @@ def _single_name_helpers(tree: ast.Module) -> dict[str, int]:
     return helpers
 
 
-def env_reads(source: str, relative_path: str, project: dict[str, dict[str, set[str]]] | None = None) -> list[EnvRead]:
-    """Enumerate every environment read in one module's source.
-
-    Recognises a direct read (``os.environ.get`` / ``environ[...]`` /
-    ``getenv`` and the project's single-name override helpers), a registered
-    read through :func:`read_env`, a CLI option's ``envvar=``
-    (``click.option`` / ``typer.Option``), and a call to a local single-name
-    helper (whose name parameter is read one frame down).
-    """
-    tree = ast.parse(source)
-    bindings = _module_bindings(tree, project)
+def _env_reads_from_tree(
+    tree: ast.Module,
+    relative_path: str,
+    bindings: dict[str, set[str]],
+) -> list[EnvRead]:
     helpers = _single_name_helpers(tree)
     reads: list[EnvRead] = []
 
@@ -891,6 +911,19 @@ def env_reads(source: str, relative_path: str, project: dict[str, dict[str, set[
     return reads
 
 
+def env_reads(source: str, relative_path: str, project: dict[str, dict[str, set[str]]] | None = None) -> list[EnvRead]:
+    """Enumerate every environment read in one module's source.
+
+    Recognises a direct read (``os.environ.get`` / ``environ[...]`` /
+    ``getenv`` and the project's single-name override helpers), a registered
+    read through :func:`read_env`, a CLI option's ``envvar=``
+    (``click.option`` / ``typer.Option``), and a call to a local single-name
+    helper (whose name parameter is read one frame down).
+    """
+    tree = ast.parse(source)
+    return _env_reads_from_tree(tree, relative_path, _module_bindings(tree, project))
+
+
 def _python_modules() -> list[Path]:
     return sorted(PYTHON_SOURCE_ROOT.rglob("*.py"))
 
@@ -910,24 +943,20 @@ def _dotted_module_name(path: Path) -> str:
     return ".".join(parts[parts.index("farna") :])
 
 
-def _project_bindings() -> dict[str, dict[str, set[str]]]:
-    """Every module's own ``identifier -> possible env names`` map, for re-export resolution."""
-    project: dict[str, dict[str, set[str]]] = {}
+@lru_cache(maxsize=1)
+def _python_reads() -> list[EnvRead]:
+    parsed = []
     for path in _python_modules():
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        project[_dotted_module_name(path)] = _module_bindings(tree)
-    return project
-
-
-def _python_reads() -> list[EnvRead]:
-    project = _project_bindings()
+        parsed.append((path, tree, *_module_binding_sources(tree)))
+    project: dict[str, dict[str, set[str]]] = {_dotted_module_name(path): _resolve_module_bindings(imports, assignments) for path, _tree, imports, assignments in parsed}
     reads: list[EnvRead] = []
-    for path in _python_modules():
+    for path, tree, imports, assignments in parsed:
         reads.extend(
-            env_reads(
-                path.read_text(encoding="utf-8"),
+            _env_reads_from_tree(
+                tree,
                 path.relative_to(REPO_ROOT).as_posix(),
-                project,
+                _resolve_module_bindings(imports, assignments, project),
             )
         )
     # The explicitly-listed out-of-package readers. No project re-export map:

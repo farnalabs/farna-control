@@ -402,6 +402,9 @@ def _when_get_user(user_id: str, scim_client: Any, request: Any, ctx: dict[str, 
 
     with (
         patch("farna.api.routes.scim.scim_get_user", return_value=mock_user),
+        patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
+        patch("farna.api.routes.scim.scim_user_groups_map", new_callable=AsyncMock, return_value={}),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new_callable=AsyncMock, return_value={}),
         patch("farna.api.routes.scim.set_rls_org"),
     ):
         headers = {"Authorization": f"Bearer {_SCIM_TOKEN}"}
@@ -519,6 +522,7 @@ def _when_post_group(display_name: str, user_id: str, scim_client: Any, request:
 
     with (
         patch("farna.api.routes.scim.get_team_by_name", return_value=None),
+        patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
         patch("farna.db.crud.user.list_users_for_org", create=True, return_value=[_MOCK_USER]),
         patch("farna.api.routes.scim.list_memberships_for_org", return_value=[]),
         patch("farna.api.routes.scim.scim_create_group", return_value=mock_team),

@@ -26,10 +26,10 @@ Plugins are **discovered at startup**: all builder functions are loaded from ins
 |---|---|---|---|
 | `farna.connectors` | Third-party connector types | `(config: dict, creds: dict) -> ConnectorBase` | Implemented |
 | `farna.model_backends` | Third-party model backends | `(api_key: str, model_id: str, **params) -> ModelBackendBase` | Implemented |
-| `modulo.evals` | Custom eval functions | `(config: dict) -> Any` | Loaded, never resolved |
+| `modulo.checks` | Custom check functions | `(config: dict) -> Any` | Loaded, never resolved |
 | `modulo.schema_types` | Custom schema field types | `(config: dict) -> Any` | Loaded, never resolved |
 
-> **Status caveat for `modulo.evals` and `modulo.schema_types`:** the registry
+> **Status caveat for `modulo.checks` and `modulo.schema_types`:** the registry
 > stores the builder callable but nothing reads it. Unlike the connector and
 > model-backend groups, these two have no `build_*` / `has_*` accessor anywhere
 > in `backend/src`, so a builder registered here is never invoked and its
@@ -48,7 +48,7 @@ Metadata for an installed plugin, populated from the distribution package metada
 | `display_name` | `str` | Package metadata `Name` |
 | `description` | `str` | Package metadata `Summary` |
 | `version` | `str` | Package metadata `Version` |
-| `capabilities` | `set[str]` | `"connector_type"`, `"model_backend"`, `"eval"`, or `"schema_type"` (one per entry-point group the plugin provides) |
+| `capabilities` | `set[str]` | `"connector_type"`, `"model_backend"`, `"check"`, or `"schema_type"` (one per entry-point group the plugin provides) |
 
 ### `PluginHealth`
 
@@ -76,7 +76,7 @@ registry = get_plugin_registry()
 def discover_plugins(self) -> list[PluginManifest]
 ```
 
-Iterates all registered entry point groups (`farna.connectors`, `farna.model_backends`, `modulo.evals`, `modulo.schema_types`), loads each entry point, and stores its builder. Returns a list of discovered manifests. Plugins whose entry points fail to load are still recorded (appear in listings) but marked unhealthy.
+Iterates all registered entry point groups (`farna.connectors`, `farna.model_backends`, `modulo.checks`, `modulo.schema_types`), loads each entry point, and stores its builder. Returns a list of discovered manifests. Plugins whose entry points fail to load are still recorded (appear in listings) but marked unhealthy.
 
 #### Builder lookup
 
@@ -259,18 +259,18 @@ For model backends:
 my_provider = "my_plugin:build_my_backend"
 ```
 
-For custom eval functions:
+For custom check functions:
 
 ```toml
-[project.entry-points."modulo.evals"]
-my_eval = "my_plugin:build_my_eval"
+[project.entry-points."modulo.checks"]
+my_check = "my_plugin:build_my_check"
 ```
 
 ```python
 # my_plugin/__init__.py
-def build_my_eval(config: dict) -> "EvalDefinition":
-    # Return an EvalDefinition (see farna.core.eval_engine.EvalDefinition) or
-    # any consumer-defined eval object. The registry stores the BUILDER callable
+def build_my_check(config: dict) -> "CheckDefinition":
+    # Return a CheckDefinition (see farna.core.check_engine.CheckDefinition) or
+    # any consumer-defined check object. The registry stores the BUILDER callable
     # (not its result) under the entry-point name, and nothing invokes it, so
     # this return value is never produced at run time.
     ...
@@ -287,7 +287,7 @@ my_field = "my_plugin:build_my_field"
 # my_plugin/__init__.py
 def build_my_field(config: dict) -> "SchemaField":
     # Return a SchemaField or any consumer-defined field object. As with the
-    # eval group above, the registry stores the builder, not the built object,
+    # check group above, the registry stores the builder, not the built object,
     # and has no consumer. Note there is no SchemaField class in Farna Control today:
     # only the API response models SchemaFieldResponse / SchemaFieldListResponse
     # in farna.api.routes.schemas.
@@ -297,7 +297,7 @@ def build_my_field(config: dict) -> "SchemaField":
 > Note: `backend/pyproject.toml` declares no `project.entry-points` table for
 > these groups, since they are provided by third-party plugin packages, not by
 > Farna Control core. In-tree builders register the same way by adding the matching
-> `[project.entry-points."modulo.evals"]` / `[project.entry-points."modulo.schema_types"]`
+> `[project.entry-points."modulo.checks"]` / `[project.entry-points."modulo.schema_types"]`
 > table to their own `pyproject.toml`.
 
 ### Step 4: Install
@@ -420,7 +420,7 @@ USER www-data
 ### What happens at startup
 
 1. On application startup, `PluginRegistry.discover_plugins()` is called if `FARNA_CONTROL_PLUGIN_DISCOVERY` is `true`.
-2. The registry iterates all four entry point groups (`farna.connectors`, `farna.model_backends`, `modulo.evals`, `modulo.schema_types`).
+2. The registry iterates all four entry point groups (`farna.connectors`, `farna.model_backends`, `modulo.checks`, `modulo.schema_types`).
 3. For each entry point, it reads distribution metadata and loads the builder function.
 4. Successful loads are stored keyed by entry point name; failed loads are recorded as unhealthy.
 5. The singleton is shared across `ConnectorHub`, `ModelBackendHub`, and the REST API.

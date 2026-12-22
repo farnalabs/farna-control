@@ -1,7 +1,10 @@
 """Org-scoped CRUD for the RunnerProbeCache table (FAR-591, D5).
 
-The per-machine health-probe system cron upserts one row per
+The per-machine Docker health-probe system cron upserts one row per
 (organisation, machine); the Runners page + node editor read the cache.
+The probe is Docker-only: only ``runner_docker`` profiles are swept and
+probed. Kubernetes Runner profiles are configured by the Kubernetes runtime
+provider registration and are never engine-probed, and E2B has no probe.
 Staleness is a PURE computation (``probe_is_stale``) so the
 "status unknown (last checked Xs ago)" strip state is unit-testable
 without a database: a dead probe can never leave "healthy" on screen.
@@ -123,9 +126,10 @@ async def prune_stale_runner_probe_rows(session: AsyncSession, *, retention_seco
 async def list_orgs_with_runner_profiles(session: AsyncSession) -> list[uuid.UUID]:
     """Distinct orgs holding at least one non-deleted runner_docker profile.
 
-    The probe sweeps ONLY these orgs — an org with no Bundled Runner profile
-    never gets a probe row (and its strip renders "not enabled on this
-    deployment").
+    The Docker probe sweeps ONLY these orgs — an org with no Bundled Runner
+    (Docker) profile never gets a probe row (and its strip renders "not
+    enabled on this deployment"). Kubernetes Runner profiles are not
+    Docker-probed, so they do not enter the sweep.
     """
     from farna.db.models.environment_profile import EnvironmentProfile
 
@@ -141,7 +145,7 @@ async def list_orgs_with_runner_profiles(session: AsyncSession) -> list[uuid.UUI
 
 
 async def list_org_image_refs(session: AsyncSession, org_id: uuid.UUID) -> list[str]:
-    """Distinct pinned image refs among the org's non-deleted runner_docker profiles."""
+    """Distinct pinned image refs among the org's non-deleted runner_docker (Docker) profiles."""
     from farna.db.models.environment_profile import EnvironmentProfile
 
     result = await session.execute(

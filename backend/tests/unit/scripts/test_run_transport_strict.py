@@ -80,6 +80,18 @@ def test_changed_module_scan_excludes_tier1b_container_suites() -> None:
     assert not mod._is_excluded_changed_module("backend/tests/integration/test_contract_roundtrip.py")
 
 
+def test_changed_module_scan_excludes_scim_frontdoor_e2e_suite() -> None:
+    """The real-socket Docker SCIM front-door suite is out of scope for the respx ratchet.
+
+    It boots the shipped compose stack and drives real HTTP through the published
+    proxy port in its own dedicated CI job, so the strict-mode sentinel must not
+    auto-select it into the changed-module pytest process.
+    """
+    assert mod._is_excluded_changed_module("backend/tests/e2e/scim_frontdoor/test_scim_frontdoor_e2e.py")
+    assert not mod._is_excluded_changed_module("backend/tests/e2e/other/test_other_e2e.py")
+    assert not mod._is_excluded_changed_module("backend/tests/unit/scripts/test_run_transport_strict.py")
+
+
 def test_selected_modules_run_integration_last() -> None:
     """Integration modules are ordered last so their session env cannot leak.
 
