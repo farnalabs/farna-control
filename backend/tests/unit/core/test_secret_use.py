@@ -1033,6 +1033,17 @@ async def test_audit_secret_resolution_failure_branches_and_provisioning_edges(
     monkeypatch.setattr("farna.core.secrets_backend.create_secrets_backend", lambda **_kwargs: _MissingBackend())
     assert await provisioning._read_org_vault_secret(factory, _ORG_ID, "MISSING") is None
 
+    class _NoneBackend:
+        async def get_secret(self, _key: str) -> None:
+            return None
+
+    async def _ok_audit(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(provisioning, "audit_secret_resolution", _ok_audit)
+    monkeypatch.setattr("farna.core.secrets_backend.create_secrets_backend", lambda **_kwargs: _NoneBackend())
+    assert await provisioning._read_org_vault_secret(factory, _ORG_ID, "NONE_KEY") is None
+
 
 def test_mcp_secret_use_actor_and_error_mapping(
     monkeypatch: pytest.MonkeyPatch,
@@ -1349,7 +1360,7 @@ async def test_dependent_profile_scan_covers_agent_versions_and_composite_templa
 
 @pytest.mark.asyncio
 async def test_library_primitive_binding_helper_branches(factory: async_sessionmaker[AsyncSession]) -> None:
-    assert secret_use._iter_content_node_lists("not-a-mapping") == []
+    assert not secret_use._iter_content_node_lists("not-a-mapping")
     content = {
         "nodes": [{"id": "n", "env_vars": {"A": "{{ secrets.KEY_A }}"}}],
         "graph_nodes": ["not-a-node", {"id": "g", "env_vars": "bad"}, {"id": "g2", "env_vars": {"B": "{{ secrets.KEY_B }}"}}],
@@ -1357,6 +1368,7 @@ async def test_library_primitive_binding_helper_branches(factory: async_sessionm
         "pipeline": {"graph_nodes_json": [{"id": "p", "env_vars": {"D": "{{ secrets.KEY_D }}"}}]},
         "bundle": {"pipeline": {"graph_nodes_json": [{"id": "b", "env_vars": {"E": "{{ secrets.KEY_E }}"}}]}},
     }
+    assert not secret_use._iter_content_node_lists({"bundle": {"pipeline": {"graph_nodes_json": "bad"}}})
     bindings = secret_use.library_primitive_secret_bindings(content)
     assert {b.target for b in bindings} == {
         "nodes:n:A",
@@ -1442,10 +1454,11 @@ async def test_agent_row_enforcement_branches(factory: async_sessionmaker[AsyncS
             )
         )
     async with factory() as session:
-        await secret_use.enforce_agent_row_secret_use(
+        outcome = await secret_use.enforce_agent_row_secret_use(
             session,
             actor=_actor(grants=None),
             org_id=_ORG_ID,
             agent_id=agent_id,
             updates={"agent_commands": ["echo hi"], "schema_profile": "verbatim"},
         )
+    assert outcome is None

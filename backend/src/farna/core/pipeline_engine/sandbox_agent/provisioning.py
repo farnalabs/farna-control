@@ -327,7 +327,7 @@ async def _read_org_vault_secret(
                 run_id=run_id,
                 node_id=node_id,
                 secret_key=secret_key,
-                outcome="resolved",
+                outcome="resolved" if value is not None else "missing",
             )
             return value
     except KeyError:
