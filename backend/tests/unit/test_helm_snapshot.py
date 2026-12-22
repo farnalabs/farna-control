@@ -140,6 +140,15 @@ def test_install_render_creates_snapshot_pvc_and_does_not_mount_it() -> None:
     assert "snapshots" not in _volume_names(job)
 
 
+def test_snapshot_pvc_ownership_uses_the_release_namespace() -> None:
+    result = _render("--namespace", "release-ns", "--set", "namespace.name=chart-ns")
+    assert result.returncode == 0, result.stderr
+    docs = [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+    pvc = _snapshot_pvcs(docs)[0]
+    assert pvc["metadata"]["namespace"] == "chart-ns"
+    assert pvc["metadata"]["annotations"]["meta.helm.sh/release-namespace"] == "release-ns"
+
+
 def test_upgrade_render_mounts_chart_managed_snapshot_claim() -> None:
     docs = _render_docs(*_upgrade_args())
     pvcs = _snapshot_pvcs(docs)

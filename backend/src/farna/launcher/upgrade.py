@@ -1018,8 +1018,8 @@ def _output_dir_error(path: Path, exc: OSError) -> str:
         "use the compose deployment's snapshot volume, or pre-create a bind-mounted directory owned by the container user "
         f"(chown -R <container-uid>:<container-gid> {path}). "
         "On Kubernetes the snapshot PersistentVolumeClaim must be writable by the migration Job's uid/fsGroup (the chart "
-        "uses 1000): set migration.snapshot.existingClaim to a claim owned by that group, or a StorageClass whose volumes "
-        f"honour fsGroup. Nothing has been changed."
+        "uses 1000): set migration.snapshot.existingClaim to a pre-created claim whose mounted volume is writable by "
+        f"uid/group 1000, or use a StorageClass that honours fsGroup. Nothing has been changed."
     )
 
 

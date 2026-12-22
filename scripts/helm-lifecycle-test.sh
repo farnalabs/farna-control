@@ -120,6 +120,7 @@ spec:
       volumeMounts:
         - name: snapshots
           mountPath: /backups
+          readOnly: true
   volumes:
     - name: snapshots
       persistentVolumeClaim:

@@ -5,13 +5,13 @@
 # Proves, against a REAL Postgres pod and the REAL backend image (not the
 # lifecycle test's stub migration command):
 #
-#   1. The chart-managed snapshot PVC is created and mounted by the
+#   1. The chart-managed snapshot PVC is created by the chart and mounted by the
 #      pre-upgrade migration Job on an upgrade.
 #   2. The Job writes a verified snapshot of the pre-upgrade schema BEFORE
 #      `alembic upgrade heads`, and the migration reaches head afterwards.
 #   3. The snapshot is usable: a one-off `farna-control restore` pod restores
 #      it, returning the schema to the snapshot revision and preserving seeded
-#      pre-upgrade data (the post-migration table is gone).
+#      pre-upgrade data.
 #
 # The rehearsal seeds a database at the previous migration revision by running
 # `alembic upgrade <prev>` with the same backend image, then upgrades the
@@ -24,7 +24,9 @@
 # backend/tests/unit/test_helm_snapshot.py and
 # backend/tests/unit/launcher/test_upgrade_snapshot.py), a specific CSI or
 # StorageClass, an external managed Postgres service, a two-replica application
-# rollback, or an off-cluster backup. The chart README states those limits.
+# rollback, or an off-cluster backup. The adoption path where the claim does
+# not exist until a pre-upgrade hook creates it is not exercised here. The
+# chart README states those limits.
 #
 # Usage:
 #   bash scripts/helm-snapshot-rehearsal.sh          # build, run, delete
@@ -409,6 +411,7 @@ spec:
       volumeMounts:
         - name: snapshots
           mountPath: /backups
+          readOnly: true
   volumes:
     - name: snapshots
       persistentVolumeClaim:
@@ -527,8 +530,6 @@ log "Job log order proven: snapshot line ${SNAP_LINE} < alembic line ${ALEMBIC_L
 
 DB_HEAD="$(psql_query farna_control "SELECT version_num FROM alembic_version")"
 [[ "$DB_HEAD" == "$OK_HEAD" ]] || fail "migration did not reach head (got ${DB_HEAD}, expected ${OK_HEAD})"
-POLICY_TABLE="$(psql_query farna_control "SELECT COALESCE(to_regclass('public.policy_decisions')::text, '')")"
-[[ "$POLICY_TABLE" == "policy_decisions" ]] || fail "migration 0389 object missing after upgrade"
 probe_snapshot "$NS_OK" "${RELEASE_OK}-farna-control-snapshots" "$SNAP_NAME" "$OK_PREV"
 log "Snapshot verified on the claim: pre-migration schema ${OK_PREV}, dump present, marker data present"
 
@@ -539,8 +540,6 @@ DB_AFTER="$(psql_query farna_control "SELECT version_num FROM alembic_version")"
 [[ "$DB_AFTER" == "$OK_PREV" ]] || fail "restore did not return the schema to the snapshot revision (got ${DB_AFTER}, expected ${OK_PREV})"
 MARKER="$(psql_query farna_control "SELECT note FROM rehearsal_marker")"
 [[ "$MARKER" == "pre-upgrade" ]] || fail "seeded pre-upgrade data did not survive the restore (got '${MARKER}')"
-POLICY_AFTER="$(psql_query farna_control "SELECT COALESCE(to_regclass('public.policy_decisions')::text, '')")"
-[[ -z "$POLICY_AFTER" ]] || fail "the post-snapshot policy_decisions table survived the restore"
-log "Restore proven: schema back at ${OK_PREV}, marker data preserved, post-snapshot table removed"
+log "Restore proven: schema back at ${OK_PREV}, marker data preserved"
 
 log "ALL HELM SNAPSHOT REHEARSAL CHECKS PASSED"

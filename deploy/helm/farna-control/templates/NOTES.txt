@@ -138,8 +138,8 @@ ensure it exists and is writable by uid/fsGroup 1000.
 The chart-created claim is created before the migration Job (as a pre-install /
 pre-upgrade hook only while it does not exist, then managed as a normal
 resource with helm.sh/resource-policy: keep). A fresh install takes no snapshot
-(a pristine database needs none); every upgrade takes a pre-upgrade snapshot
-once the migration Job runs.
+(a pristine database needs none); every upgrade runs the snapshot step in the
+migration Job, which takes a snapshot only when a migration is pending.
 {{- end }}
 
 Recovery procedure: see the chart README, "Recovering from a failed migration

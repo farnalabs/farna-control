@@ -124,11 +124,14 @@ How to restore, used only when the schema is invalid or data is corrupt:
   fixed order: stop every writer (scale the release's Deployments to zero),
   restore the snapshot from the snapshot PVC into the Postgres service with a
   one-off `farna-control restore <snapshot> --yes --verify-target-schema
-  --safety-dump-dir /tmp` pod, then `helm rollback` to the previous revision and
-  verify the schema and readiness. `helm rollback` restores Kubernetes objects
-  only and never data; it does not run the migration Job. The exact pod and
-  commands are in the chart README, "Recovering from a failed migration
-  (Kubernetes)". Keep an off-cluster backup for a lost cluster.
+  --safety-dump-dir <mount-path>` pod, then `helm rollback` to the previous
+  revision, scale the workloads back up and verify the schema and readiness.
+  The restore writes its safety dump into the snapshot claim; delete the
+  `pre-restore-dump-*` directory after a successful restore. `helm rollback`
+  restores Kubernetes objects only and never data; it does not run the
+  migration Job. The exact pod and commands are in the chart README,
+  "Recovering from a failed migration (Kubernetes)". Keep an off-cluster backup
+  for a lost cluster.
 - **Fly:** restore the out-of-band dump by hand (`pg_restore`, or
   `farna-control restore` for a directory backup) following
   [Backup and restore](backup.md). There is no shipped shape-specific helper.
@@ -582,7 +585,10 @@ own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
    `Pre-upgrade snapshot verified: /backups/pre-upgrade-dump-<version>-<ts>`
    before `=== Migration Job: alembic upgrade heads ===` (or one line saying no
    snapshot was needed when the database was pristine or already at head). The
-   backend pod log shows `Running database migrations...` followed by the
+   default `migration.hookDeletePolicy` deletes the Job on success, so run the
+   upgrade with `--set migration.hookDeletePolicy=before-hook-creation` to read
+   that log, or list the snapshot claim with the chart README's recovery pod.
+   The backend pod log shows `Running database migrations...` followed by the
    `SKIP MIGRATION: FARNA_CONTROL_SKIP_BOOT_MIGRATION is set` line (the Job is
    the sole migrator), not `alembic upgrade heads`. With the default
    RollingUpdate for one replica the old backend pod is terminated only after the
