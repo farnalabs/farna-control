@@ -1,4 +1,4 @@
-"""Unit checks for migration 0390 (FAR-3516 agent backfill) and its frozen canonicalisation."""
+"""Unit checks for migration 0391 (FAR-3516 agent backfill) and its frozen canonicalisation."""
 
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ from farna.db.crud import agent_version as runtime_agent_version
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0390_farna_agent_backfill.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0391_farna_agent_backfill.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0390_farna_agent_backfill", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0391_farna_agent_backfill", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -28,11 +28,11 @@ def _load_migration() -> ModuleType:
 
 def test_revision_continues_the_single_linear_head() -> None:
     module = _load_migration()
-    assert module.revision == "0390_farna_agent_backfill"
-    assert module.down_revision == "0389_farna_agent_schema"
+    assert module.revision == "0391_farna_agent_backfill"
+    assert module.down_revision == "0390_farna_agent_schema"
     head = assert_single_linear_head(script_directory())
     assert isinstance(head, str)
-    assert head == "0391_agent_version_purge_triggers"
+    assert head == "0392_agent_version_purge_triggers"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:
@@ -100,6 +100,33 @@ def test_frozen_slug_and_canonicalisation_match_runtime_module() -> None:
     minimal_runtime = runtime_agent_version.build_inline_version_artifacts(**minimal_kwargs)
     assert minimal_migration["resolved_digest"] == minimal_runtime.resolved_digest
     assert minimal_migration["bundle_digest"] == minimal_runtime.bundle_digest
+
+
+def test_frozen_schema_pair_normalisation_matches_runtime_module() -> None:
+    module = _load_migration()
+    agent_id = uuid.uuid4()
+    version_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    kwargs: dict[str, Any] = {
+        "agent_id": agent_id,
+        "version_id": version_id,
+        "organisation_id": org_id,
+        "version_no": 1,
+        "source": "migration",
+        "prompt_template": "prompt",
+        "input_schema_id": None,
+        "input_schema_version": "latest",
+        "output_schema_id": uuid.uuid4(),
+        "output_schema_version": None,
+    }
+    migration_artifacts = module._build_inline_artifacts(**kwargs)
+    runtime_artifacts = runtime_agent_version.build_inline_version_artifacts(**kwargs)
+    assert migration_artifacts["resolved_json"] == runtime_artifacts.resolved_json
+    assert migration_artifacts["resolved_digest"] == runtime_artifacts.resolved_digest
+    assert migration_artifacts["bundle_text"] == runtime_artifacts.bundle_text
+    assert migration_artifacts["bundle_digest"] == runtime_artifacts.bundle_digest
+    assert runtime_artifacts.resolved_json["input_schema_version"] is None
+    assert runtime_artifacts.resolved_json["output_schema_id"] is None
 
 
 def test_json_coercion_helpers_cover_null_list_and_json_text() -> None:

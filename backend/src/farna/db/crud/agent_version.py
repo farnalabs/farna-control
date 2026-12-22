@@ -3,7 +3,7 @@
 The canonicalisation in this module is the frozen backfill/resolver seam for
 ``inline_llm`` agents: every frozen field an inline snapshot overlays is copied
 into a published ``agent_versions`` row and digested canonically. The data
-migration ``0390_farna_agent_backfill`` carries a self-contained copy of the
+migration ``0391_farna_agent_backfill`` carries a self-contained copy of the
 same canonicalisation (migrations never import application modules); a test
 pins the two implementations to identical output.
 """
@@ -99,6 +99,15 @@ def _uuid_str(value: uuid.UUID | str | None) -> str | None:
     return str(value)
 
 
+def _normalised_schema_pair(
+    schema_id: uuid.UUID | str | None,
+    schema_version: str | None,
+) -> tuple[uuid.UUID | str | None, str | None]:
+    if schema_id is None or schema_version is None:
+        return None, None
+    return schema_id, schema_version
+
+
 def build_inline_version_artifacts(
     *,
     agent_id: uuid.UUID | str,
@@ -121,6 +130,8 @@ def build_inline_version_artifacts(
     """Build the frozen canonical resolved model and runner bundle for an inline version."""
     capabilities = list(required_environment_capabilities or [])
     commands = list(agent_commands) if agent_commands is not None else None
+    input_schema_id, input_schema_version = _normalised_schema_pair(input_schema_id, input_schema_version)
+    output_schema_id, output_schema_version = _normalised_schema_pair(output_schema_id, output_schema_version)
     resolved = {
         "schema_version": RESOLVED_MODEL_SCHEMA_VERSION,
         "kind": INLINE_AGENT_KIND,
@@ -250,6 +261,8 @@ def _construct_published_version(
     source: str,
 ) -> AgentVersion:
     artifacts = build_inline_version_artifacts_for_agent(agent, version_id=version_id, version_no=version_no, source=source)
+    input_schema_id, input_schema_version = _normalised_schema_pair(agent.input_schema_id, agent.input_schema_version)
+    output_schema_id, output_schema_version = _normalised_schema_pair(agent.output_schema_id, agent.output_schema_version)
     return AgentVersion(
         id=version_id,
         organisation_id=agent.organisation_id,
@@ -265,10 +278,10 @@ def _construct_published_version(
         agent_commands=agent.agent_commands,
         token_budget=agent.token_budget,
         parameter_schema_id=agent.parameter_schema_id,
-        input_schema_id=agent.input_schema_id,
-        input_schema_version=agent.input_schema_version,
-        output_schema_id=agent.output_schema_id,
-        output_schema_version=agent.output_schema_version,
+        input_schema_id=input_schema_id,
+        input_schema_version=input_schema_version,
+        output_schema_id=output_schema_id,
+        output_schema_version=output_schema_version,
         schema_profile=agent.schema_profile,
         required_environment_capabilities=list(agent.required_environment_capabilities or []),
         permissions_json={},

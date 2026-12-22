@@ -30,7 +30,7 @@ from farna.db.models.agent_version import AgentVersion
 pytestmark = pytest.mark.integration
 
 BACKEND_ROOT = Path(__file__).parents[2]
-_MIGRATION_PATH = BACKEND_ROOT / "src" / "farna" / "db" / "migrations" / "versions" / "0390_farna_agent_backfill.py"
+_MIGRATION_PATH = BACKEND_ROOT / "src" / "farna" / "db" / "migrations" / "versions" / "0391_farna_agent_backfill.py"
 _BASE_TIME = datetime(2026, 12, 1, 9, 0, 0, tzinfo=UTC)
 
 
@@ -135,6 +135,7 @@ async def _seed_legacy_rows(database_url: str) -> SimpleNamespace:
                 prompt_version_history: list[dict[str, Any]] | None = None,
                 deleted_at: datetime | None = None,
                 full_fields: bool = False,
+                input_schema_version_override: str | None = None,
             ) -> uuid.UUID:
                 agent_id = uuid.uuid4()
                 commands = ["gh", "pr"] if full_fields else None
@@ -164,7 +165,7 @@ async def _seed_legacy_rows(database_url: str) -> SimpleNamespace:
                         "token_budget": 4096 if full_fields else None,
                         "parameter_schema_id": str(parameter_schema_a) if full_fields else None,
                         "input_schema_id": str(schema_a) if full_fields else None,
-                        "input_schema_version": "1.0" if full_fields else None,
+                        "input_schema_version": "1.0" if full_fields else input_schema_version_override,
                         "output_schema_id": str(schema_a) if full_fields else None,
                         "output_schema_version": "1.0" if full_fields else None,
                         "schema_profile": "provider-strict" if full_fields else None,
@@ -189,6 +190,7 @@ async def _seed_legacy_rows(database_url: str) -> SimpleNamespace:
                 name="pr reviewer",
                 created_at=_BASE_TIME + timedelta(seconds=1),
                 prompt_template="second prompt",
+                input_schema_version_override="latest",
             )
             collision_a_2 = await _agent(
                 org_id=org_a,
@@ -244,7 +246,7 @@ async def seeded_backfill_db(migrated_db_url: str) -> Any:
     await _create_database(migrated_db_url, database)
     isolated_url = _with_database(migrated_db_url, database)
     try:
-        await asyncio.to_thread(_upgrade_database, isolated_url, "0389_farna_agent_schema")
+        await asyncio.to_thread(_upgrade_database, isolated_url, "0390_farna_agent_schema")
         seeded = await _seed_legacy_rows(isolated_url)
         await asyncio.to_thread(_upgrade_database, isolated_url, "heads")
         seeded.url = isolated_url
@@ -306,6 +308,12 @@ async def test_migration_backfills_published_v1_with_legacy_identity_fields_and_
                 assert row.published_at is not None
                 assert not row.permissions_json
                 assert uuid.UUID(str(row.id)) == uuid.UUID(str(agents[uuid.UUID(str(row.agent_id))].current_version_id))
+
+            half_specified_version = versions_by_agent[seeded_backfill_db.collision_a]
+            assert half_specified_version.input_schema_id is None
+            assert half_specified_version.input_schema_version is None
+            assert half_specified_version.output_schema_id is None
+            assert half_specified_version.output_schema_version is None
 
             reviewer_version = versions_by_agent[seeded_backfill_db.reviewer_a]
             assert reviewer_version.prompt_template == "Review carefully \u2713"

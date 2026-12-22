@@ -33,8 +33,8 @@ Downgrade leaves the backfilled versions and slugs in place: the rows are
 additive, published versions are immutable, and the legacy columns remain the
 source of truth for the previous release. Re-upgrading is a no-op.
 
-Revision ID: 0390_farna_agent_backfill
-Revises: 0389_farna_agent_schema
+Revision ID: 0391_farna_agent_backfill
+Revises: 0390_farna_agent_schema
 Create Date: 2026-12-21
 """
 
@@ -50,8 +50,8 @@ from typing import Any
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0390_farna_agent_backfill"
-down_revision: str | None = "0389_farna_agent_schema"
+revision: str = "0391_farna_agent_backfill"
+down_revision: str | None = "0390_farna_agent_schema"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
@@ -144,6 +144,12 @@ def _capabilities(value: Any) -> list[Any]:
     return list(loaded)
 
 
+def _schema_pair(schema_id: Any, schema_version: Any) -> tuple[Any, Any]:
+    if schema_id is None or schema_version is None:
+        return None, None
+    return schema_id, schema_version
+
+
 def _build_inline_artifacts(
     *,
     agent_id: Any,
@@ -165,6 +171,8 @@ def _build_inline_artifacts(
 ) -> dict[str, Any]:
     capabilities = list(required_environment_capabilities or [])
     commands = list(agent_commands) if agent_commands is not None else None
+    input_schema_id, input_schema_version = _schema_pair(input_schema_id, input_schema_version)
+    output_schema_id, output_schema_version = _schema_pair(output_schema_id, output_schema_version)
     resolved = {
         "schema_version": _RESOLVED_MODEL_SCHEMA_VERSION,
         "kind": _INLINE_KIND,
@@ -195,7 +203,7 @@ def _build_inline_artifacts(
             "frozen_backfill_schema": _FROZEN_BACKFILL_SCHEMA,
         },
     }
-    bundle = {
+    bundle: dict[str, Any] = {
         "schemaVersion": _RUNNER_BUNDLE_SCHEMA_VERSION,
         "agentId": str(agent_id),
         "agentVersionId": str(version_id),
@@ -274,6 +282,8 @@ def backfill_agent_rows(connection: Any, rows: Sequence[Any]) -> tuple[int, int,
         version_id = uuid.uuid4()
         commands = _agent_commands(record["agent_commands"])
         capabilities = _capabilities(record["required_environment_capabilities"])
+        input_schema_id, input_schema_version = _schema_pair(record["input_schema_id"], record["input_schema_version"])
+        output_schema_id, output_schema_version = _schema_pair(record["output_schema_id"], record["output_schema_version"])
         artifacts = _build_inline_artifacts(
             agent_id=agent_id,
             version_id=version_id,
@@ -285,10 +295,10 @@ def backfill_agent_rows(connection: Any, rows: Sequence[Any]) -> tuple[int, int,
             agent_commands=commands,
             token_budget=record["token_budget"],
             parameter_schema_id=record["parameter_schema_id"],
-            input_schema_id=record["input_schema_id"],
-            input_schema_version=record["input_schema_version"],
-            output_schema_id=record["output_schema_id"],
-            output_schema_version=record["output_schema_version"],
+            input_schema_id=input_schema_id,
+            input_schema_version=input_schema_version,
+            output_schema_id=output_schema_id,
+            output_schema_version=output_schema_version,
             schema_profile=record["schema_profile"],
             required_environment_capabilities=capabilities,
         )
@@ -304,10 +314,10 @@ def backfill_agent_rows(connection: Any, rows: Sequence[Any]) -> tuple[int, int,
                 "agent_commands": json.dumps(commands) if commands is not None else None,
                 "token_budget": record["token_budget"],
                 "parameter_schema_id": _uuid_str(record["parameter_schema_id"]),
-                "input_schema_id": _uuid_str(record["input_schema_id"]),
-                "input_schema_version": record["input_schema_version"],
-                "output_schema_id": _uuid_str(record["output_schema_id"]),
-                "output_schema_version": record["output_schema_version"],
+                "input_schema_id": _uuid_str(input_schema_id),
+                "input_schema_version": input_schema_version,
+                "output_schema_id": _uuid_str(output_schema_id),
+                "output_schema_version": output_schema_version,
                 "schema_profile": record["schema_profile"],
                 "required_environment_capabilities": json.dumps(capabilities),
                 "resolved_json": artifacts["resolved_text"],

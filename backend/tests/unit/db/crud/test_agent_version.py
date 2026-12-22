@@ -154,6 +154,28 @@ def test_build_inline_version_artifacts_freezes_every_field() -> None:
     assert '"promptTemplate":"Review \u2713"' in artifacts.bundle_text
 
 
+def test_build_inline_version_artifacts_normalises_half_specified_schema_pairs() -> None:
+    artifacts = build_inline_version_artifacts(
+        agent_id=_AGENT_ID,
+        version_id=_VERSION_ID,
+        organisation_id=_ORG_ID,
+        version_no=1,
+        source="authored",
+        prompt_template="plain",
+        input_schema_id=None,
+        input_schema_version="latest",
+        output_schema_id=_OUTPUT_SCHEMA_ID,
+        output_schema_version=None,
+    )
+    resolved = artifacts.resolved_json
+    assert resolved["input_schema_id"] is None
+    assert resolved["input_schema_version"] is None
+    assert resolved["output_schema_id"] is None
+    assert resolved["output_schema_version"] is None
+    assert '"inputSchemaVersion":null' in artifacts.bundle_text
+    assert '"outputSchemaId":null' in artifacts.bundle_text
+
+
 def test_build_inline_version_artifacts_defaults_and_source_affect_digest() -> None:
     minimal = build_inline_version_artifacts(
         agent_id=_AGENT_ID,

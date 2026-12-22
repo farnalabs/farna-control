@@ -660,6 +660,7 @@ CORE_FEATURE_FLAGS: frozenset[str] = frozenset(
         "analytics_page",
         "user_scoped_mcp_keys",
         "webhook_notification_log",
+        "farna_agents",
     }
 )
 
@@ -707,6 +708,7 @@ FEATURE_DISPLAY_NAMES: dict[str, str] = {
     "library_collection": "Library collections",
     "autonomy_gating": "Autonomy gating",
     "mcp_human_linked_hitl_authority": "MCP human-linked HITL authority",
+    "farna_agents": "Farna Agents",
 }
 
 

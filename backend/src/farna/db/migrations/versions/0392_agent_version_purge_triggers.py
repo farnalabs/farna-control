@@ -1,6 +1,6 @@
 """FAR-3516 - purge-aware agent-version immutability triggers.
 
-``0389_farna_agent_schema`` made published ``agent_versions`` immutable and
+``0390_farna_agent_schema`` made published ``agent_versions`` immutable and
 write-once at the database level, and made ``snippet_versions`` immutable. That is the right default for authored
 history, but it also makes an organisation hard-delete (and a collection
 uninstall) impossible once any published version exists: the self-referencing
@@ -20,8 +20,8 @@ The original triggers are disabled rather than dropped so a downgrade can
 re-enable them without recreating their functions; the upgrade is additive and
 rehearsal-safe (no side connections, no table rewrite).
 
-Revision ID: 0391_agent_version_purge_triggers
-Revises: 0390_farna_agent_backfill
+Revision ID: 0392_agent_version_purge_triggers
+Revises: 0391_farna_agent_backfill
 Create Date: 2026-12-21
 """
 
@@ -29,8 +29,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision: str = "0391_agent_version_purge_triggers"
-down_revision: str | None = "0390_farna_agent_backfill"
+revision: str = "0392_agent_version_purge_triggers"
+down_revision: str | None = "0391_farna_agent_backfill"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
