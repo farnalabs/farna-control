@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "dc5d1efbb1339db35762965e94c53db3c44a29b8",
-  "batch_head_sha": "d258781f2dc49ed322ef83d4398df961ed0d0da3",
+  "batch_head_sha": "5dd224d369b234b05dcc49c4591a855361eb9f37",
   "batch_id": "1797921924-a421381b",
   "branch": "batch/1797921924-a421381b",
   "checkpointed_at": "2026-12-22T06:45:36Z",
@@ -148,6 +148,18 @@
       "number": 4609,
       "reason": "batch size limit reached",
       "title": "fix(FAR-3538): enforce org-claim and parked guards in licence readouts"
+    },
+    {
+      "head_sha": "420dcca4ab583017a06044125040bca2f3325fcc",
+      "number": 4566,
+      "reason": "PR head changed before compose",
+      "title": "feat(FAR-3414): resolve model class at mint with fail-closed and declared fallback"
+    },
+    {
+      "head_sha": "b1cdb22883991c95746e0eef7513b3b3379a89b8",
+      "number": 4575,
+      "reason": "PR head changed before compose",
+      "title": "feat(FAR-3360): ship reference-stack tuple and generated supported-stack tables"
     }
   ],
   "included": [
@@ -163,40 +175,6 @@
       ],
       "number": 4563,
       "title": "improve: bind library collections product-map behaviours"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
-    {
-      "head_ref": "dist/far-3414-model-class-mint",
-      "head_sha": "420dcca4ab583017a06044125040bca2f3325fcc",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: none",
-        "area: backend",
-        "area: docs",
-        "batch-carry-forward"
-      ],
-      "number": 4566,
-      "title": "feat(FAR-3414): resolve model class at mint with fail-closed and declared fallback"
-    },
-    {
-      "head_ref": "dist/far-3360-reference-stack",
-      "head_sha": "b1cdb22883991c95746e0eef7513b3b3379a89b8",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: feature",
-        "area: backend",
-        "area: docs",
-        "batch-carry-forward"
-      ],
-      "number": 4575,
-      "title": "feat(FAR-3360): ship reference-stack tuple and generated supported-stack tables"
     },
     {
       "head_ref": "deliver/far-3230-strict-group",
@@ -209,7 +187,13 @@
       ],
       "number": 4516,
       "title": "feat(FAR-3230): strict SCIM group member resolution"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3384-tracker-source-ports",
       "head_sha": "d222386c5cc2b108c11154f45ee69b1f0a72f763",
@@ -261,6 +245,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T07:06:36Z",
+  "updated_at": "2026-12-22T07:09:30Z",
   "version": 1
 }
