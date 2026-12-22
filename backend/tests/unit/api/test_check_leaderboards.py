@@ -11,7 +11,7 @@ Two layers are exercised separately:
 
 No real database is used — aggregation queries are inspected as SQL strings and
 the Python roll-up is tested against hand-built row shapes, exactly like the
-existing ``test_checks_dashboard.py`` and ``test_suite_run_regression.py``.
+existing ``test_checks_dashboard.py`` and ``test_check_suite_run_regression.py``.
 """
 
 import uuid

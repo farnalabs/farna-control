@@ -2290,14 +2290,27 @@ def _structured_http_error_detail(
     being replaced by a log constant (ADR 066 D8). ``detail["error"]`` is the
     repo's machine-readable code convention (see ``api/models/problem.py``);
     ``message`` is accepted for the older structured shape.
+
+    A plain-string detail still carries a named refusal when the exception
+    class exposes ``error_code`` (e.g. ``ModelClassNotServedError``), so the
+    named code reaches the MCP caller instead of collapsing to the generic
+    status-derived code.
     """
-    if not isinstance(exc.detail, dict):
+    if isinstance(exc.detail, dict):
+        return {
+            "error": error_code,
+            "code": exc.detail.get("error") or exc.detail.get("code"),
+            "detail": exc.detail.get("detail") or exc.detail.get("message") or fallback_detail,
+            "hint": exc.detail.get("hint"),
+        }
+    attribute_code = getattr(exc, "error_code", None)
+    if not isinstance(attribute_code, str) or not attribute_code.strip():
         return None
     return {
         "error": error_code,
-        "code": exc.detail.get("error") or exc.detail.get("code"),
-        "detail": exc.detail.get("detail") or exc.detail.get("message") or fallback_detail,
-        "hint": exc.detail.get("hint"),
+        "code": attribute_code.strip(),
+        "detail": str(exc.detail) if exc.detail else fallback_detail,
+        "hint": None,
     }
 
 

@@ -120,10 +120,10 @@ const runLogs = {
 const runChecks = {
   items: [
     {
-      id: 'eval-result-1',
+      id: 'check-result-1',
       run_id: 'run-1',
       node_id: null,
-      eval_id: 'eval-def-1',
+      check_id: 'check-def-1',
       outcome: 'pass',
       passed: true,
       score: 0.9,
@@ -482,7 +482,7 @@ describe('FirstRunWizardModal - lifecycle', () => {
     wrapper.unmount()
   })
 
-  it('retries the audit and eval reads from the governance receipt', async () => {
+  it('retries the audit and check reads from the governance receipt', async () => {
     mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
     const baseGet = getMock.getMockImplementation()
     let failReads = true

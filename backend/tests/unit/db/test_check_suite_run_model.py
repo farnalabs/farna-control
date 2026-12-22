@@ -1,6 +1,6 @@
 """Unit coverage for the ``CheckSuiteRun`` model's pure surface (FAR-366).
 
-The runner tests (``tests/unit/core/check_engine/test_execute_suite_run.py``)
+The runner tests (``tests/unit/core/check_engine/test_execute_check_suite_run.py``)
 drive ``CheckSuiteRun`` rows through SQLite, but they never exercise the model's
 exported helpers directly: the state-transition table (``is_terminal`` /
 ``can_transition``), the two transition exception types, the sync
