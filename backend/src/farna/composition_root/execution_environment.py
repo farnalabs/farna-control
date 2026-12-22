@@ -9,12 +9,7 @@ from farna.adapters.execution_environment import (
     RuntimeProviderAdapter,
 )
 from farna.composition_root.binding_validation import SANDBOX_TEST_REQUIRED_CAPABILITIES
-from farna.core.capability_manifest import (
-    CapabilityManifest,
-    Port,
-    load_capability_manifest,
-    port_contract,
-)
+from farna.core.capability_manifest import CapabilityManifest
 from farna.core.conformance_kit import AdapterRegistration, ConformanceKitRegistry, register_adapter
 from farna.core.controller import decide_binding
 from farna.core.runtime_provider import RuntimeProvider
@@ -59,29 +54,7 @@ def execution_environment_capability_manifest(
         adapter_version=adapter_version,
         adapter_digest=adapter_digest,
     )
-    legacy = adapter.manifest()
-    port = Port(legacy.port)
-    contract = port_contract(port)
-    return load_capability_manifest(
-        {
-            "port": port.value,
-            "contract_version": legacy.contract_version,
-            "adapter": {
-                "identifier": legacy.adapter_identity,
-                "version": legacy.adapter_version,
-                "digest": legacy.adapter_digest,
-            },
-            "required_capabilities": list(legacy.required_capabilities),
-            "optional_capabilities": list(legacy.optional_capabilities),
-            "degraded_modes": [],
-            "configuration_schema": {"type": "object", "properties": {}},
-            "credential_requirements": [],
-            "observability_events": sorted(contract.governance_events),
-            "adapter_private_events": [],
-            "licence_metadata": {"licence": "BUSL-1.1", "bundled_components": []},
-            "proof_references": [],
-        },
-    )
+    return adapter.capability_manifest()
 
 
 def register_execution_environment_adapter(

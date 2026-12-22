@@ -24,24 +24,17 @@ from farna.core.runtime_provider.execution_environment_capabilities import (
     build_execution_environment_probe,
     execution_environment_provider_identity,
 )
+from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
 from farna.ports import (
     BindingDecision,
     BindingRefusedError,
     UnboundSlotError,
 )
-from farna.ports.execution_environment import (
-    CAPABILITY_WORKSPACE_CREATE,
-    CAPABILITY_WORKSPACE_EXEC,
-    CAPABILITY_WORKSPACE_TEARDOWN,
-)
 
-SANDBOX_TEST_REQUIRED_CAPABILITIES: frozenset[str] = frozenset(
-    {
-        CAPABILITY_WORKSPACE_CREATE,
-        CAPABILITY_WORKSPACE_EXEC,
-        CAPABILITY_WORKSPACE_TEARDOWN,
-    },
-)
+#: The full execution-environment required capability set. The alias keeps the
+#: historical public name while single-sourcing the requirement from the
+#: execution-environment capability manifest.
+SANDBOX_TEST_REQUIRED_CAPABILITIES: frozenset[str] = EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
 
 
 def require_execution_environment_binding(

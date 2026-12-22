@@ -12,20 +12,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
 from farna.ports.bindings import (
     SLOT_EXECUTION_ENVIRONMENT,
     SlotRequirement,
     UnboundSlotError,
 )
-from farna.ports.execution_environment import (
-    CAPABILITY_WORKSPACE_CREATE,
-    CAPABILITY_WORKSPACE_EXEC,
-    CAPABILITY_WORKSPACE_TEARDOWN,
-)
 
 EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT = SlotRequirement(
     slot=SLOT_EXECUTION_ENVIRONMENT,
-    requirement=("an execution-environment binding providing required capabilities " + ", ".join(sorted({CAPABILITY_WORKSPACE_CREATE, CAPABILITY_WORKSPACE_EXEC, CAPABILITY_WORKSPACE_TEARDOWN}))),
+    requirement=("an execution-environment binding providing required capabilities " + ", ".join(sorted(EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES))),
 )
 
 REQUIRED_INSTALLATION_SLOTS: tuple[SlotRequirement, ...] = (EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,)

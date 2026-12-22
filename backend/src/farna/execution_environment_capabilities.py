@@ -9,6 +9,7 @@ concrete provider class overrides, never from a hard-coded provider list.
 from __future__ import annotations
 
 import importlib
+from collections.abc import Iterable
 from typing import Any
 
 from farna.ports.execution_environment import (
@@ -102,6 +103,16 @@ def declared_optional_capabilities_for_provider_class(provider_cls: type[Any] | 
     return tuple(sorted(capability for capability, method_name in _OPTIONAL_CAPABILITY_METHODS if _class_declares_method(provider_cls, method_name)))
 
 
+def missing_required_capabilities(
+    resolved_capabilities: Iterable[str],
+    *,
+    required_capabilities: Iterable[str] = EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
+) -> tuple[str, ...]:
+    """Return the required execution-environment capabilities absent from *resolved_capabilities*."""
+    resolved = frozenset(resolved_capabilities)
+    return tuple(sorted(frozenset(required_capabilities) - resolved))
+
+
 def execution_environment_capabilities_for_provider_class(provider_cls: type[Any] | None) -> tuple[str, ...]:
     """Return the resolved execution-environment capabilities for a concrete class."""
     if provider_cls is None:
@@ -130,6 +141,7 @@ __all__ = [
     "declared_optional_capabilities_for_provider_class",
     "execution_environment_capabilities_for_provider_class",
     "execution_environment_capabilities_for_provider_type",
+    "missing_required_capabilities",
     "provider_identity_for_class",
     "provider_source_for_type",
     "runtime_provider_class_for_type",

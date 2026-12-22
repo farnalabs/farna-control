@@ -85,7 +85,7 @@ from farna.core.runtime_provider import (
 )
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.core.workspace_labels import EGRESS_POSTURE, NODE_ID, ORG_ID, RUN_ID, stamp
-from farna.ports import UnboundSlotError
+from farna.ports import BindingDecision, UnboundSlotError
 from farna.settings import MAX_NODE_TIMEOUT_SECONDS
 from farna.util import validate_workspace_network
 from farna.util.sandbox_render import TemplateRenderError, render_template
@@ -138,6 +138,33 @@ class AirGapSubstrateRefusedError(SandboxDispatchUnboundError):
     def __init__(self, provider_type: str) -> None:
         self.provider_type = provider_type
         super().__init__(f"Air-gap mode is enabled, but the execution substrate provider type '{provider_type}' is not air-gap capable: it dispatches outside the network perimeter. Bind an in-perimeter provider (runner_docker or kubernetes) to the pipeline, or turn air-gap mode off.")
+
+
+class SandboxCapabilityRefusedError(SandboxDispatchUnboundError):
+    """A required execution-environment capability is absent before dispatch.
+
+    Subclasses :class:`SandboxDispatchUnboundError` so every existing
+    dispatch-unbound handler catches it, and names the port, missing
+    capability and adapter. Raised before any provider is used or workspace is
+    created; ``code`` matches the capability-binding refusal code.
+    """
+
+    code = "missing_required_capability"
+
+    def __init__(
+        self,
+        *,
+        adapter_identity: str,
+        missing_capabilities: tuple[str, ...],
+        port: str = "execution_environment",
+    ) -> None:
+        self.port = port
+        self.adapter_identity = adapter_identity
+        self.missing_capabilities = tuple(sorted(missing_capabilities))
+        missing = ", ".join(self.missing_capabilities)
+        super().__init__(
+            f"Execution environment binding refused at dispatch: adapter '{adapter_identity}' on port '{port}' does not provide required capabilities: {missing}; no job was started.",
+        )
 
 
 class SandboxDispatchTimeoutValidationError(ValueError):
@@ -378,6 +405,34 @@ def _assert_kubernetes_image_ref(profile: Any) -> None:
     )
 
 
+def _dispatch_capability_refusal(decision: BindingDecision, *, adapter_identity: str) -> SandboxDispatchUnboundError:
+    """Map an ineligible execution-environment binding to a named dispatch refusal."""
+    if decision.missing_required:
+        return SandboxCapabilityRefusedError(
+            adapter_identity=adapter_identity,
+            missing_capabilities=decision.missing_required,
+        )
+    return SandboxDispatchUnboundError(
+        f"Execution environment binding refused at dispatch ({decision.refusal_code or 'ineligible'}) for adapter '{adapter_identity}' on port '{decision.port}'; no job was started.",
+    )
+
+
+def _require_dispatch_provider_capabilities(provider: Any) -> None:
+    """Fail closed when the bound provider lacks a required execution capability.
+
+    Uses the composition root's adapter-free structural manifest/probe decision
+    with the full execution-environment required capability set, before any
+    workspace or job is created.
+    """
+    from farna.composition_root.binding_validation import require_execution_environment_binding
+    from farna.ports import BindingRefusedError
+
+    try:
+        require_execution_environment_binding(provider)
+    except BindingRefusedError as exc:
+        raise _dispatch_capability_refusal(exc.decision, adapter_identity=exc.adapter_identity) from exc
+
+
 async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
     """Build a fresh hub (concurrency-wired) and select *profile* through the composition root.
 
@@ -385,7 +440,9 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
     execution-environment slot fails closed as :class:`UnboundSlotError`
     naming the slot and requirement, which this dispatch seam surfaces as the
     typed :class:`SandboxDispatchUnboundError` (never a silent fallback).
-    The fresh hub is disposed before raising so a refused dispatch leaks no
+    A bound provider that lacks a required capability fails closed with the
+    named :class:`SandboxCapabilityRefusedError` before any job starts. The
+    fresh hub is disposed before raising so a refused dispatch leaks no
     provider client.
     """
     from farna.composition_root.selection import select_execution_environment_provider
@@ -409,9 +466,13 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
             hub=hub,
             unbound_error_types=(ProviderNotConfiguredError,),
         )
+        _require_dispatch_provider_capabilities(provider)
     except (UnboundSlotError, ProviderNotConfiguredError) as exc:
         await hub.aclose()
         raise SandboxDispatchUnboundError(str(exc)) from exc
+    except Exception:
+        await hub.aclose()
+        raise
     return hub, provider
 
 

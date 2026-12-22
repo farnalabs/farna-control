@@ -559,6 +559,41 @@ def test_execution_environment_capabilities_follow_concrete_provider_class(
     assert {delta.capability for delta in execution_slot.capability_deltas} == expected_deltas
 
 
+def test_execution_environment_slot_pins_identity_digest_contract_capabilities_and_degrades() -> None:
+    from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+
+    inputs = _mint_inputs()
+    inputs["environment_profile"].provider_type = "e2b"
+    slot = next(snapshot for snapshot in build_slot_snapshots(**inputs) if snapshot.slot == "execution_environment")
+    assert slot.slot == "execution_environment"
+    assert slot.contract_version == "1.0"
+    assert slot.adapter_identifier == "e2b"
+    assert slot.adapter_version
+    assert slot.adapter_digest.startswith("sha256:")
+    assert slot.manifest_digest.startswith("sha256:")
+    assert set(slot.resolved_capabilities) >= EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+    assert "log.tail" in slot.resolved_capabilities
+    assert slot.capability_deltas
+    for delta in slot.capability_deltas:
+        assert delta.port == Port.EXECUTION_ENVIRONMENT
+        assert delta.contract_version == slot.contract_version
+        assert delta.adapter_identifier == slot.adapter_identifier
+        assert delta.adapter_version == slot.adapter_version
+        assert delta.reason
+        assert delta.effect
+        assert delta.reference
+    assert {delta.capability for delta in slot.capability_deltas} == {"egress.mediate"}
+
+    docker_inputs = _mint_inputs()
+    docker_inputs["environment_profile"].provider_type = "runner_docker"
+    docker_slot = next(snapshot for snapshot in build_slot_snapshots(**docker_inputs) if snapshot.slot == "execution_environment")
+    assert docker_slot.adapter_identifier == "runner_docker"
+    docker_degrades = {delta.capability: delta for delta in docker_slot.capability_deltas}
+    assert set(docker_degrades) == {"egress.mediate", "isolation.enforce", "log.tail"}
+    assert docker_degrades["log.tail"].required is False
+    assert docker_degrades["log.tail"].reason == "not_declared"
+
+
 def test_unresolved_execution_environment_provider_records_unbound_state() -> None:
     inputs = _mint_inputs()
     inputs["environment_profile"].provider_type = "not-a-real-provider"
