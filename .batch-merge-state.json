@@ -226,6 +226,37 @@
       "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
     }
   ],
+  "failed_at": "2026-12-22T10:50:31Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 157568996578,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 157579858077,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 157568996578,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 157579858077,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51035035005
+  },
   "included": [
     {
       "head_ref": "deliver/far-3501-installer-mxc-version",
@@ -314,10 +345,11 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51035035005,
-  "updated_at": "2026-12-22T10:33:08Z",
+  "updated_at": "2026-12-22T10:50:31Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4618,
   "version": 1
 }
