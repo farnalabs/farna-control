@@ -14,8 +14,9 @@ health.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
-from typing import Any, Self
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -227,53 +228,27 @@ class TestAssertSystemAuthConfigured:
 # ---------------------------------------------------------------------------
 
 
-class _FakePipeline:
-    def __init__(self) -> None:
-        self.deleted: list[str] = []
-        self.zremmed: list[tuple[str, str]] = []
-        self.lremmed: list[tuple[str, int, str]] = []
-        self.executed = False
-        self._raise_on_execute: Exception | None = None
-
-    def fail_on_execute(self, exc: Exception) -> None:
-        self._raise_on_execute = exc
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *args: object) -> bool:
-        return False
-
-    def delete(self, key: str) -> _FakePipeline:
-        self.deleted.append(key)
-        return self
-
-    def zrem(self, name: str, key: str) -> _FakePipeline:
-        self.zremmed.append((name, key))
-        return self
-
-    def lrem(self, name: str, count: int, key: str) -> _FakePipeline:
-        self.lremmed.append((name, count, key))
-        return self
-
-    async def execute(self) -> list[int]:
-        self.executed = True
-        if self._raise_on_execute is not None:
-            raise self._raise_on_execute
-        return [1, 1, 1]
-
-
 class _FakeRedis:
-    def __init__(self, pipeline: _FakePipeline) -> None:
-        self._pipeline = pipeline
+    def __init__(self) -> None:
+        self.eval_calls: list[tuple[str, int, tuple[Any, ...]]] = []
+        self.result: int = 1
+        self._error: Exception | None = None
 
-    def pipeline(self) -> _FakePipeline:
-        return self._pipeline
+    def fail_eval(self, exc: Exception) -> None:
+        self._error = exc
+
+    async def eval(self, script: str, numkeys: int, *args: Any) -> int:
+        self.eval_calls.append((script, numkeys, args))
+        if self._error is not None:
+            raise self._error
+        return self.result
 
 
 class _FakeQueue:
-    def __init__(self, pipeline: _FakePipeline, job_id_prefix: str = "jid:") -> None:
-        self.redis = _FakeRedis(pipeline)
+    name = "system"
+
+    def __init__(self, redis: _FakeRedis, job_id_prefix: str = "jid:") -> None:
+        self.redis = redis
         self._prefix = job_id_prefix
 
     def job_id(self, key: str) -> str:
@@ -282,9 +257,31 @@ class _FakeQueue:
     def namespace(self, name: str) -> str:
         return f"ns:{name}"
 
+    def serialize(self, job: Any) -> str:
+        return json.dumps(job.to_dict())
 
-def _fake_cron(*, unique: bool = True, function: Any = None) -> SimpleNamespace:
-    return SimpleNamespace(unique=unique, function=function)
+
+def _fake_cron(
+    *,
+    unique: bool = True,
+    function: Any = None,
+    cron: str = "* * * * *",
+    timeout: int | None = None,
+    heartbeat: int | None = None,
+    retries: int | None = None,
+    ttl: int | None = None,
+    kwargs: dict[str, Any] | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        unique=unique,
+        function=function,
+        cron=cron,
+        timeout=timeout,
+        heartbeat=heartbeat,
+        retries=retries,
+        ttl=ttl,
+        kwargs=kwargs,
+    )
 
 
 def _dummy_cron(*_args: object, **_kwargs: object) -> None:
@@ -293,62 +290,103 @@ def _dummy_cron(*_args: object, **_kwargs: object) -> None:
 
 class TestReconcileCronRegistrationsUnit:
     @pytest.mark.asyncio
-    async def test_unique_cron_registration_cleared(self) -> None:
-        pipeline = _FakePipeline()
-        queue = _FakeQueue(pipeline)
+    async def test_unique_cron_registration_cleared(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        redis = _FakeRedis()
+        queue = _FakeQueue(redis)
+        cron = _fake_cron(function=_dummy_cron, unique=True, timeout=30, heartbeat=10, retries=2, ttl=300, kwargs={"k": 1})
+        infos: list[tuple[str, dict[str, Any]]] = []
+        monkeypatch.setattr(sw._log, "info", lambda msg, extra=None: infos.append((msg, extra or {})))
+
+        await sw.reconcile_cron_registrations(queue, [cron])
+
+        assert len(redis.eval_calls) == 1
+        _, numkeys, args = redis.eval_calls[0]
+        assert numkeys == 4
+        assert args[:4] == ("jid:cron:_dummy_cron", "ns:active", "ns:queued", "ns:incomplete")
+        assert args[4] > 0
+        scheduled = args[6]
+        assert scheduled > int(args[4])
+        payload = json.loads(args[5])
+        assert payload["function"] == "_dummy_cron"
+        assert payload["key"] == "cron:_dummy_cron"
+        assert payload["scheduled"] == scheduled
+        assert payload["timeout"] == 30
+        assert payload["heartbeat"] == 10
+        assert payload["retries"] == 2
+        assert payload["ttl"] == 300
+        assert payload["kwargs"] == {"k": 1}
+        assert infos == [("saq.reconcile_cron_registrations.refreshed", {"key": "cron:_dummy_cron", "scheduled": scheduled})]
+
+    @pytest.mark.asyncio
+    async def test_payload_omits_unset_knobs(self) -> None:
+        redis = _FakeRedis()
+        queue = _FakeQueue(redis)
         cron = _fake_cron(function=_dummy_cron, unique=True)
 
         await sw.reconcile_cron_registrations(queue, [cron])
 
-        assert pipeline.deleted == ["jid:cron:_dummy_cron"]
-        assert pipeline.zremmed == [("ns:incomplete", "jid:cron:_dummy_cron")]
-        assert pipeline.lremmed == [("ns:queued", 0, "jid:cron:_dummy_cron")]
-        assert pipeline.executed is True
+        payload = json.loads(redis.eval_calls[0][2][5])
+        assert "timeout" not in payload
+        assert "heartbeat" not in payload
+        assert "retries" not in payload
+        assert "ttl" not in payload
+        assert "kwargs" not in payload
+
+    @pytest.mark.asyncio
+    async def test_active_or_queued_registration_is_preserved(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A guarded refresh returning 0 (job queued, executing, due or retrying) is never a failure."""
+        redis = _FakeRedis()
+        redis.result = 0
+        queue = _FakeQueue(redis)
+        cron = _fake_cron(function=_dummy_cron, unique=True)
+        infos: list[tuple[str, dict[str, Any]]] = []
+        monkeypatch.setattr(sw._log, "info", lambda msg, extra=None: infos.append((msg, extra or {})))
+
+        await sw.reconcile_cron_registrations(queue, [cron])
+
+        assert len(redis.eval_calls) == 1
+        assert infos == [("saq.reconcile_cron_registrations.skipped_owned_or_due", {"key": "cron:_dummy_cron"})]
 
     @pytest.mark.asyncio
     async def test_non_unique_cron_is_skipped(self) -> None:
-        pipeline = _FakePipeline()
-        queue = _FakeQueue(pipeline)
+        redis = _FakeRedis()
+        queue = _FakeQueue(redis)
         cron = _fake_cron(function=_dummy_cron, unique=False)
 
         await sw.reconcile_cron_registrations(queue, [cron])
 
-        assert not pipeline.deleted
-        assert not pipeline.zremmed
-        assert not pipeline.lremmed
-        assert pipeline.executed is False
+        assert not redis.eval_calls
 
     @pytest.mark.asyncio
     async def test_cron_without_function_is_skipped(self) -> None:
-        pipeline = _FakePipeline()
-        queue = _FakeQueue(pipeline)
+        redis = _FakeRedis()
+        queue = _FakeQueue(redis)
         cron = _fake_cron(function=None, unique=True)
 
         await sw.reconcile_cron_registrations(queue, [cron])
 
-        assert not pipeline.deleted
-        assert pipeline.executed is False
+        assert not redis.eval_calls
 
     @pytest.mark.asyncio
     async def test_redis_error_is_fail_open_and_logged(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        pipeline = _FakePipeline()
-        pipeline.fail_on_execute(RuntimeError("redis down"))
-        queue = _FakeQueue(pipeline)
+        redis = _FakeRedis()
+        redis.fail_eval(RuntimeError("redis down"))
+        queue = _FakeQueue(redis)
         cron = _fake_cron(function=_dummy_cron, unique=True)
         errors: list[tuple[str, dict[str, str]]] = []
         monkeypatch.setattr(sw._log, "exception", lambda msg, extra=None: errors.append((msg, extra or {})))
 
         await sw.reconcile_cron_registrations(queue, [cron])
 
-        assert pipeline.executed is True
+        assert len(redis.eval_calls) == 1
         assert len(errors) == 1
         assert errors[0][0] == "saq.reconcile_cron_registrations.failed"
         assert errors[0][1] == {"key": "cron:_dummy_cron"}
 
     @pytest.mark.asyncio
     async def test_mixed_cron_list_clears_only_unique(self) -> None:
-        pipeline = _FakePipeline()
-        queue = _FakeQueue(pipeline)
+        redis = _FakeRedis()
+        queue = _FakeQueue(redis)
 
         await sw.reconcile_cron_registrations(
             queue,
@@ -359,9 +397,8 @@ class TestReconcileCronRegistrationsUnit:
             ],
         )
 
-        assert pipeline.deleted == ["jid:cron:_dummy_cron"]
-        assert len(pipeline.zremmed) == 1
-        assert len(pipeline.lremmed) == 1
+        assert len(redis.eval_calls) == 1
+        assert redis.eval_calls[0][2][0] == "jid:cron:_dummy_cron"
 
 
 @pytest.mark.asyncio
