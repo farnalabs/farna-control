@@ -622,13 +622,13 @@ request on a fresh API process built the OpenAPI query-contract index
 synchronously on the event loop (~8-18s), so the first request to the
 replacement backend pod timed out the 5s client. Readiness now builds that
 index off the event loop before reporting Ready; the targeted re-run recorded
-1697/1697 primary and readiness 200 responses (0 transport errors, 0 5xx, 0
-readiness 503) with drain 34.4s. The worker-replacement readiness flap was the
+1804/1804 primary and readiness 200 responses (0 transport errors, 0 5xx, 0
+readiness 503) with drain 33.3s. The worker-replacement readiness flap was the
 replacement saq-runner pod being Ready before its SAQ heartbeat registered;
 `saq-runner`/`saq-system` now gate readiness on `/healthz/worker` (only 200
 once the worker heartbeat exists) with `maxSurge 1` / `maxUnavailable 0` and
 the worker refreshes its heartbeat until it exits; the targeted re-run
-recorded 286/286 primary and readiness 200 responses. The node-drain defect
+recorded 309/309 primary and readiness 200 responses. The node-drain defect
 row above is therefore historical and resolved; details and before/after
 numbers are in
 [failure-injection-rehearsal.md](failure-injection-rehearsal.md#far-3492-targeted-re-run-2026-12-22).

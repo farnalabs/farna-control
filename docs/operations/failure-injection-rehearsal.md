@@ -165,8 +165,8 @@ and teardown `deleted`:
 
 | Case | Before (2026-12-19/22 baseline) | After (FAR-3492 fix) |
 |---|---|---|
-| node-drain | 1 primary 5s timeout + 1 readiness 5s timeout / 1566 samples, 0 5xx, 0 ready 503; drain 33.3s; replacement backend Ready at +51.2s, timeout request began +51.3s; workloads recovered 62.1s — **DEFECT** | 1697/1697 primary 200 and 1697/1697 readiness 200, 0 transport errors, 0 5xx, 0 ready 503 (one 1.079s slow readiness success); drain 34.4s; replacement backend Ready at +71.2s; workloads recovered 82.7s — **INSIDE-CONTRACT** |
-| worker-graceful-stop | replacement saq-runner pod Ready at +1.3s after delete (container running; heartbeat not yet registered); recorded run fi-evidence5 saw 56 readiness 503 samples (503 window 8.7s of a 16.7s last-error span); baseline-1 saw 0 flaps because the old worker's 89s heartbeat phase happened to cover the gap | replacement saq-runner Ready at +22.0s (only after its heartbeat registered), old worker terminated at +32.5s; 286/286 primary 200 and 286/286 readiness 200, 0 transport errors, 0 5xx, 0 ready 503; handback 31.2s, run complete 137.9s — **INSIDE-CONTRACT** |
+| node-drain | 1 primary 5s timeout + 1 readiness 5s timeout / 1566 samples, 0 5xx, 0 ready 503; drain 33.3s; replacement backend Ready at +51.2s, timeout request began +51.3s; workloads recovered 62.1s — **DEFECT** | 1804/1804 primary 200 and 1804/1804 readiness 200, 0 transport errors, 0 5xx, 0 ready 503 (0 slow responses); drain 33.3s; replacement backend Ready at +70.9s; workloads recovered 83.4s — **INSIDE-CONTRACT** |
+| worker-graceful-stop | replacement saq-runner pod Ready at +1.3s after delete (container running; heartbeat not yet registered); recorded run fi-evidence5 saw 56 readiness 503 samples (503 window 8.7s of a 16.7s last-error span); baseline-1 saw 0 flaps because the old worker's 89s heartbeat phase happened to cover the gap | replacement saq-runner Ready at +21.6s (only after its heartbeat registered), old worker terminated at +32.4s; 309/309 primary 200 and 309/309 readiness 200, 0 transport errors, 0 5xx, 0 ready 503; handback 30.9s, run complete 142.2s — **INSIDE-CONTRACT** |
 
 Mechanism evidence (baseline run, old chart/image):
 
@@ -186,7 +186,7 @@ Mechanism evidence (baseline run, old chart/image):
   the node's replacement backend pod first received traffic. Fix: readiness
   builds that one-time contract index in a worker thread before reporting
   Ready; on the after run the replacement pod is Ready only after the build
-  (+71.2s) and its first client request succeeds with no timeout.
+  (+70.9s) and its first client request succeeds with no timeout.
 - **worker replacement.** With the old chart, the replacement saq-runner pod
   had no readiness probe, so Kubernetes marked it Ready as soon as its
   container started at +1.3s; the old worker stops refreshing its SAQ
@@ -201,8 +201,8 @@ Mechanism evidence (baseline run, old chart/image):
   check cannot read Redis), the chart probes it and rolls with `maxSurge 1` /
   `maxUnavailable 0`, and the worker refreshes its heartbeat every 10s until
   it exits (so the outgoing worker stays visible through its drain). On the
-  after run the replacement pod was Ready only at +22.0s after its heartbeat
-  registered and `/healthz/ready` was 200 throughout (286/286).
+  after run the replacement pod was Ready only at +21.6s after its heartbeat
+  registered and `/healthz/ready` was 200 throughout (309/309).
 
 Harness measurement changes: richer client diagnostics (`ERR ... phase=connect|response`),
 readiness 503 bodies, timestamped Kubernetes pod/endpoint timeline sampling,
@@ -476,7 +476,7 @@ What was **not** truthfully injected, and what the harness substituted:
    (+51.2s) because the first `/api/v1/...` request on a fresh API process
    builds the OpenAPI query-contract index synchronously on the event loop
    (~8-18s). Readiness now builds that index off the event loop before
-   reporting Ready; the FAR-3492 re-run recorded 1697/1697 primary and
+   reporting Ready; the FAR-3492 re-run recorded 1804/1804 primary and
    readiness responses 200 with 0 transport errors, 0 5xx and 0 readiness 503
    (see "FAR-3492 targeted re-run" above).
 2. **Connector `query` nodes fail to persist their output (product defect
@@ -533,8 +533,8 @@ What was **not** truthfully injected, and what the harness substituted:
    `saq-runner` and `saq-system` replacement on `/healthz/worker` (200 only
    when that worker's heartbeat exists), rolls with `maxSurge 1` /
    `maxUnavailable 0`, and the worker refreshes its heartbeat until it exits.
-   The FAR-3492 re-run recorded replacement Ready at +22.0s after heartbeat
-   registration and 286/286 primary and readiness responses 200 (0 readiness
+   The FAR-3492 re-run recorded replacement Ready at +21.6s after heartbeat
+   registration and 309/309 primary and readiness responses 200 (0 readiness
    503, 0 transport errors).
 8. **No pre-upgrade snapshot on Helm (FAR-2675 confirmed).** A failed migration
    leaves the schema at K (0378 here) with no partial objects; old release
