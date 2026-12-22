@@ -301,7 +301,7 @@ point in time.
       <!-- behaviour: system-maps-13 | tests: backend/tests/unit/core/test_system_map_persistence.py -->
 - [x] A draft revision is authored from a bounded payload: `POST
       /system-maps/{map_id}/revisions` accepts nodes, relationships and loop
-      configs, validates every pipeline / connector / eval / owner-team /
+      configs, validates every pipeline / connector / check / owner-team /
       action-pipeline binding (invalid -> 422), assigns the next revision number
       server-side, and records a `system_map.revision.created` audit event
       (`api/routes/system_maps.py`, `db/repositories/system_map.py`;

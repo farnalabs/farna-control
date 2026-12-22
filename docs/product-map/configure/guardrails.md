@@ -39,34 +39,34 @@ status: partial
 # Guardrails
 
 Structured-credential boundary data-safety at the run's ingestion edge. A
-guardrail is an `EvalDefinition` row with `eval_type="guardrail"` whose
-detection is deterministic and pure – only `regex` and `json_schema` eval
+guardrail is a `Check` row with `check_type="guardrail"` whose
+detection is deterministic and pure – only `regex` and `json_schema` check
 types may be bound as guardrails – and which acts on a run with one of four
 actions: **observe**, **warn**, **block**, or **redact**. Guardrails wrap the
 configuration surface under `/settings/guardrails`, the git-style config-as-code
 workflow, the sandbox agent-loop interception bridge, run-termination
-compensation, and single-node self-correction. Built on the eval engine
+compensation, and single-node self-correction. Built on the check engine
 (`depends-on: feat-checks`).
 
 ## Behaviors
 
-- [x] A guardrail is bound as an `EvalDefinition` with `eval_type="guardrail"`;
+- [x] A guardrail is bound as a `Check` with `check_type="guardrail"`;
       detection is DETERMINISTIC and PURE – only the `regex` and `json_schema`
-      eval types are usable, and the engine raises on a `model_judge` /
+      check types are usable, and the engine raises on a `model_judge` /
       `custom_function` guardrail misrouting
       <!-- behaviour: guardrails-01 | tests: none -->
 - [x] Four actions with distinct semantics: `observe` computes + validates +
       discards + logs a would-block result (shadow mode); `warn` logs the
       violation and the run continues; `block` transitions the run to the
-      TERMINAL `eval_failed` state; `redact` masks-only field-scoped redaction
+      TERMINAL `check_failed` state; `redact` masks-only field-scoped redaction
       at the ingestion edge – `failure_behaviour='retry'` was never expressible
-      on a guardrail row (block semantics are guardrail-owned, not eval-owned)
+      on a guardrail row (block semantics are guardrail-owned, not check-definition-owned)
       <!-- behaviour: guardrails-02 | tests: none -->
 - [x] The interception pass runs at run-creation BEFORE `input_payload` is
       persisted, in two phases: evaluate ALL bound guardrails against an
       immutable pre-act copy of the payload, then apply redaction masks in
       deterministic order; a block outcome raises `GuardrailBlockedError` which
-      the interception seam maps to a terminal `eval_failed` run – persisted
+      the interception seam maps to a terminal `check_failed` run – persisted
       state is post-redaction
       <!-- behaviour: guardrails-03 | tests: none -->
 - [x] Redaction is masks-only with a fixed mask token never derived from payload
@@ -75,7 +75,7 @@ compensation, and single-node self-correction. Built on the eval engine
       never-touch system fields is always honored
       <!-- behaviour: guardrails-04 | tests: none -->
 - [x] Config-as-code (`GuardrailConfigSet`, FAR-219 T3): a versioned YAML
-      source-of-truth whose entries map 1:1 to the guardrail `EvalDefinition`
+      source-of-truth whose entries map 1:1 to the guardrail `Check`
       rows, validated against the engine's own rules, hashed over a canonical
       serialization (not raw YAML text, so equivalent layouts hash identically),
       and diffed; the propose → apply/reject workflow reconciles the live rows,
@@ -180,9 +180,9 @@ compensation, and single-node self-correction. Built on the eval engine
       `interception_point: "output"` in its config to intercept a completed
       node's output envelope at the executor's chain-end seam instead of the
       run-creation ingestion edge - the output-point defs are split out of the
-      node-scoped eval loop (`GuardrailMisroutedError` can never fire), a
+      node-scoped check loop (`GuardrailMisroutedError` can never fire), a
       block/redact outcome is evaluated against the envelope, a block raises
-      ``GuardrailBlockedError`` (terminal ``eval_failed`` semantics unchanged),
+      ``GuardrailBlockedError`` (terminal ``check_failed`` semantics unchanged),
       and the REDACTED envelope overwrites ``completed_node_outputs``; node
       markers (stall / agent-failure / session-lost evidence) are extracted
       from the RAW output before interception so redaction never blanks the

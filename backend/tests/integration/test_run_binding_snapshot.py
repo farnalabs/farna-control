@@ -767,7 +767,7 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(
     db_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A distinct model-judge backend used by an eval is frozen and registered in the hub."""
+    """A distinct model-judge backend used by a check is frozen and registered in the hub."""
     org_id, account_id = await _seed_org_account(db_engine)
     pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type="local")
     assert profile_id is not None
@@ -785,12 +785,12 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(
         model_id="judge-model",
         fixture_map={"Judge": json.dumps({"pass": True})},
     )
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, account_id, eval_type, name, config_json, version) VALUES (:id, :oid, :pid, :aid, 'model_judge', 'judge', CAST(:config AS json), 1)"),
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, account_id, check_type, name, config_json, version) VALUES (:id, :oid, :pid, :aid, 'model_judge', 'judge', CAST(:config AS json), 1)"),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
                 "aid": str(account_id),
@@ -828,7 +828,7 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(
         if hub is not None:
             await hub.__aexit__(None, None, None)
         async with db_engine.begin() as conn:
-            await conn.execute(text("DELETE FROM evals WHERE id = :id"), {"id": str(eval_id)})
+            await conn.execute(text("DELETE FROM checks WHERE id = :id"), {"id": str(check_id)})
             await conn.execute(text("DELETE FROM model_backends WHERE id = :id"), {"id": str(judge_id)})
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, primary_id)
 

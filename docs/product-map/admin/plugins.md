@@ -23,7 +23,7 @@ status: partial
 
 Read-only registry surface for third-party plugins discovered at startup via
 standard `importlib.metadata` entry-point groups (`farna.connectors`,
-`farna.model_backends`, `modulo.evals`, `modulo.schema_types`). Administrators
+`farna.model_backends`, `modulo.checks`, `modulo.schema_types`). Administrators
 see installed plugins, their full manifests, and health status over
 `/api/v1/plugins`; plugin install/uninstall/upgrade stays in pip. The admin UI
 is deferred from the MVP nav (`visibility: unreleased`, FAR-544), but the

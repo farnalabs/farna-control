@@ -270,7 +270,7 @@ describe('usePlanStore', () => {
       // `default` means no overlay decided it and the flag's own state is off.
       // That is not an organisation disable, and it is not unresolved either.
       await servePlan([
-        { name: 'eval_system', description: 'Eval system', tier: 'team', currently_active: false, depends_on: null, source: 'default' },
+        { name: 'eval_system', description: 'Check system', tier: 'team', currently_active: false, depends_on: null, source: 'default' },
       ])
       const store = usePlanStore()
       await store.fetchPlan()
@@ -282,7 +282,7 @@ describe('usePlanStore', () => {
       // An org override can ENABLE a default-off flag; an enabled flag has one
       // reason, so the source must not leak into the reason here.
       await servePlan([
-        { name: 'eval_system', description: 'Eval system', tier: 'team', currently_active: true, depends_on: null, source: 'organisation' },
+        { name: 'eval_system', description: 'Check system', tier: 'team', currently_active: true, depends_on: null, source: 'organisation' },
       ])
       const store = usePlanStore()
       await store.fetchPlan()
@@ -310,7 +310,7 @@ describe('usePlanStore', () => {
       // the resolver FALL BACK for that flag — never guess a provenance.
       await servePlan([
         { name: 'parallel_branches', description: 'Parallel branches', tier: 'team', currently_active: true, depends_on: null },
-        { name: 'eval_system', description: 'Eval system', tier: 'team', currently_active: false, depends_on: null },
+        { name: 'eval_system', description: 'Check system', tier: 'team', currently_active: false, depends_on: null },
       ])
       const store = usePlanStore()
       await store.fetchPlan()
