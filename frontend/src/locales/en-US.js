@@ -1784,6 +1784,8 @@ export default {
       "node_runner_no_profile": "Default route (no profile bound)",
       "node_runner_validation_error": "Runner validation failed: {error}",
       "node_runner_error_guidance": "Fix the runner binding or profile, then save the pipeline again.",
+      "composite_template_label": "Composite template",
+      "edit_composite_template": "Edit sub-pipeline",
       "hitl_review_window_label": "HITL Window (s)",
       "hitl_review_window_inherit": "org default",
       "hitl_review_window_help": "Seconds an unanswered human review gate waits before the run is cancelled and its concurrency slot released. Allowed range 60 to 604800 seconds. Leave empty to clear the override and inherit the organization default.",
@@ -5207,7 +5209,13 @@ export default {
       "node_manual_badge": "MANUAL",
       "node_agent_badge": "AGENT",
       "node_composite_badge": "COMPOSITE",
-      "node_default_label": "Node {id}"
+      "node_default_label": "Node {id}",
+      "node_properties": "Node properties",
+      "node_id_label": "ID",
+      "node_type_label": "Type",
+      "runner_saved": "Runner set to {label}",
+      "runner_cleared": "Runner cleared",
+      "runner_save_failed": "Failed to save runner: {error}"
     },
     "SettingsGuardrailsView": {
       "title": "Guardrails",

@@ -1,6 +1,6 @@
 <template>
   <BackLink to="/library" :label="$t('views.CompositeEditorView.back_to_library')" />
-  <div class="flex h-[calc(100vh-3.5rem)] h-chrome-dvh">
+  <div class="relative flex h-[calc(100vh-3.5rem)] h-chrome-dvh">
     <div v-if="loading" class="flex flex-1 flex-col gap-4 p-6">
       <!-- The live region carries only the loading status; the skeleton
            blocks are layout, not phrasing content, so they are siblings. -->
@@ -86,6 +86,59 @@
         </VueFlow>
       </div>
 
+      <aside
+        v-if="selectedNodeData"
+        data-testid="composite-editor-node-panel"
+        class="w-96 overflow-y-auto overscroll-contain border-l bg-card p-4 max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-auto max-md:border-l-0"
+      >
+        <div class="mb-4 flex items-center justify-between">
+          <h2 class="text-sm font-semibold">{{ $t('views.CompositeEditorView.node_properties') }}</h2>
+          <Button
+            type="button"
+            size="small"
+            data-testid="composite-editor-node-close"
+            :aria-label="$t('common.close')"
+            @click="clearSelectedNode"
+          >{{ $t('common.close') }}</Button>
+        </div>
+        <dl class="space-y-4 text-sm">
+          <div>
+            <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.CompositeEditorView.node_id_label') }}</dt>
+            <dd class="font-mono text-xs text-muted-foreground break-all select-all">{{ shortId(selectedNodeId) }}</dd>
+          </div>
+          <div>
+            <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.CompositeEditorView.node_type_label') }}</dt>
+            <dd>{{ selectedNodeType }}</dd>
+          </div>
+          <NodeRunnerSection
+            v-if="showEnvironmentProfileControl && (selectedNodeType === 'sandbox_agent' || selectedNodeType === 'composite')"
+            :node-id="selectedNodeId"
+            :node-type="selectedNodeType"
+            :environment-profile-id="selectedNodeEnvironmentProfileId"
+            :pipeline-default-profile-id="null"
+            :enclosing-composite-scopes="enclosingCompositeScopes"
+            :profiles="environmentProfilesStore.profiles"
+            :read-only="!canManage"
+            :save-error="runnerSaveError"
+            :run-error="null"
+            :snapshot-pins="null"
+            @update:environment-profile-id="updateSelectedNodeEnvironmentProfile"
+          />
+        </dl>
+        <output
+          v-if="runnerSaveStatus"
+          class="mt-3 block text-xs text-muted-foreground"
+          aria-live="polite"
+          data-testid="composite-editor-runner-status"
+        >{{ runnerSaveStatus }}</output>
+        <p
+          v-if="runnerSaveError && !isNodeRunnerServerMessage(runnerSaveError)"
+          role="alert"
+          class="mt-3 break-words text-xs text-destructive"
+          data-testid="composite-editor-runner-error"
+        >{{ $t('views.CompositeEditorView.runner_save_failed', { error: runnerSaveError }) }}</p>
+      </aside>
+
       <!-- Port Definition Panel -->
       <aside v-if="showPortPanel" class="w-96 overflow-y-auto border-l bg-card p-4">
         <PortDefinitionPanel
@@ -148,7 +201,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, shallowRef, computed } from 'vue'
+import { ref, shallowRef, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { VueFlow } from '@vue-flow/core'
@@ -174,6 +227,15 @@ import { useCurrentUser } from '../../composables/useCurrentUser'
 import Field from '../../components/ui/Field.vue'
 import Input from '../../components/ui/Input.vue'
 import Button from 'primevue/button'
+import NodeRunnerSection from '../../components/pipeline/NodeRunnerSection.vue'
+import {
+  isNodeRunnerServerMessage,
+  normalizeRunnerProfileId,
+  type CompositeRunnerScope,
+} from '../../components/pipeline/nodeRunner'
+import { usePlanStore } from '../../stores/planStore'
+import { useEnvironmentProfilesStore } from '../../stores/environmentProfiles'
+import { runnerTierLabelKeyForProvider } from '../../lib/runnerTiers'
 
 const route = useRoute()
 const router = useRouter()
@@ -220,6 +282,37 @@ const flowNodes = shallowRef<FlowNode[]>([])
 const flowEdges = shallowRef<FlowEdge[]>([])
 const rawNodes = ref<Record<string, unknown>[]>([])
 const rawEdges = ref<Record<string, unknown>[]>([])
+const selectedNodeData = ref<Record<string, unknown> | null>(null)
+const runnerSaveStatus = ref<string | null>(null)
+const runnerSaveError = ref<string | null>(null)
+const planStore = usePlanStore()
+const environmentProfilesStore = useEnvironmentProfilesStore()
+const showEnvironmentProfileControl = computed(() => planStore.featureEnabled('environment_profiles'))
+const selectedNodeId = computed(() => (typeof selectedNodeData.value?.id === 'string' ? selectedNodeData.value.id : ''))
+const selectedNodeType = computed(() =>
+  typeof selectedNodeData.value?.node_type === 'string' ? selectedNodeData.value.node_type : '',
+)
+const selectedNodeEnvironmentProfileId = computed(() =>
+  normalizeRunnerProfileId(selectedNodeData.value?.environment_profile_id),
+)
+const enclosingCompositeScopes = computed<CompositeRunnerScope[]>(() => {
+  const profileId =
+    typeof route.query?.composite_profile_id === 'string'
+      ? normalizeRunnerProfileId(route.query.composite_profile_id)
+      : null
+  if (!profileId) return []
+  const nodeId = typeof route.query?.composite_node_id === 'string' ? route.query.composite_node_id : null
+  return [{ nodeId, environmentProfileId: profileId }]
+})
+watch(
+  showEnvironmentProfileControl,
+  (show) => {
+    if (show && environmentProfilesStore.profiles.length === 0) {
+      void environmentProfilesStore.fetchProfiles()
+    }
+  },
+  { immediate: true },
+)
 const ports = ref<ParameterPort[]>([])
 const showPortPanel = ref(true)
 const showSaveAsComposite = ref(false)
@@ -316,16 +409,73 @@ const { loading, error: pageError, load: retry } = useDataFetch(
   { initialValue: {} },
 )
 
-function onNodeClick() {
-  // Node selection handled by parent if needed
+function onNodeClick(event?: { node?: { id?: string } | null }) {
+  const nodeId = event?.node?.id
+  selectedNodeData.value = nodeId ? rawNodes.value.find((node) => node.id === nodeId) ?? null : null
+  runnerSaveStatus.value = null
+  runnerSaveError.value = null
 }
 
 function onEdgeClick() {
   // Edge selection handled by parent if needed
 }
 
+function clearSelectedNode() {
+  selectedNodeData.value = null
+  runnerSaveStatus.value = null
+  runnerSaveError.value = null
+}
+
 function onPaneClick() {
-  // Deselect
+  clearSelectedNode()
+}
+
+function profileLabelForId(id: string): string {
+  const profile = environmentProfilesStore.profiles.find((candidate) => candidate.id === id)
+  if (!profile) return id
+  const labelKey = runnerTierLabelKeyForProvider(profile.provider_type)
+  return labelKey ? `${profile.name} — ${t(labelKey)}` : profile.name
+}
+
+function restoreNodeEnvironmentProfile(node: Record<string, unknown>, previous: unknown) {
+  if (previous === undefined) {
+    delete node.environment_profile_id
+    return
+  }
+  node.environment_profile_id = previous
+}
+
+async function updateSelectedNodeEnvironmentProfile(value: string | null) {
+  if (!canManage.value) return
+  const node = selectedNodeData.value
+  if (!node) return
+  const previous = node.environment_profile_id
+  node.environment_profile_id = value
+  runnerSaveStatus.value = null
+  runnerSaveError.value = null
+  try {
+    const { data, error } = await api.PUT('/api/v1/composite-templates/{template_id}/editor', {
+      params: { path: { template_id: compositeId } },
+      body: { nodes: rawNodes.value, edges: rawEdges.value },
+    })
+    if (error) {
+      restoreNodeEnvironmentProfile(node, previous)
+      runnerSaveError.value = formatApiError(error)
+      return
+    }
+    const saved = data as { nodes?: Record<string, unknown>[]; edges?: Record<string, unknown>[] } | undefined
+    if (saved?.nodes) rawNodes.value = saved.nodes
+    if (saved?.edges) rawEdges.value = saved.edges
+    flowNodes.value = (rawNodes.value as CompositeBackendNode[]).map(convertBackendNode)
+    flowEdges.value = (rawEdges.value as CompositeBackendEdge[]).map((edge, i) => convertBackendEdge(edge, i))
+    selectedNodeData.value = rawNodes.value.find((candidate) => candidate.id === node.id) ?? null
+    runnerSaveStatus.value = value
+      ? t('views.CompositeEditorView.runner_saved', { label: profileLabelForId(value) })
+      : t('views.CompositeEditorView.runner_cleared')
+  } catch (e: unknown) {
+    restoreNodeEnvironmentProfile(node, previous)
+    runnerSaveError.value = formatApiError(e)
+  }
 }
 
 function onPortsUpdate(updatedPorts: ParameterPort[]) {

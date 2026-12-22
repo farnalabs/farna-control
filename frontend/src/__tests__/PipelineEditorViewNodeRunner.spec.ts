@@ -34,7 +34,7 @@ vi.mock('../lib/api/client', async () =>
 import { api } from '../lib/api/client'
 import enUS from '../locales/en-US.js'
 import { useApiFns } from './helpers/pipelineEditorViewApi'
-import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
+import { mountPipelineEditor, pipelineEditorRouter, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
 const MESSAGES = enUS as unknown as {
   views: { PipelineEditorView: Record<string, string> }
@@ -234,13 +234,11 @@ describe('PipelineEditorView - per-node and composite runner selector', () => {
     wrapper.unmount()
   })
 
-  it('shows an enclosing composite scope on a leaf node and lets the leaf override it', async () => {
+  it('keeps a real live-graph sandbox node top-level and ignores a sibling composite scope', async () => {
+    state.pipeline = { ...state.pipeline, environment_profile_id: 'prof-e2b' }
     state.graph.nodes = [
       compositeNode({ environment_profile_id: 'prof-docker', position: { x: 120, y: 40 } }),
-      sandboxNode({
-        position: { x: 120, y: 160 },
-        _composite_parent_id: 'composite-1',
-      }),
+      sandboxNode({ position: { x: 120, y: 160 } }),
     ]
     const wrapper = await mountEditor({ featureEnabled: true })
     await flushPromises()
@@ -250,29 +248,47 @@ describe('PipelineEditorView - per-node and composite runner selector', () => {
     const select = runnerSelect(wrapper)
     expect(select, 'expected the node runner AppSelect').toBeDefined()
     expect((select!.props('options') as Array<{ label: string }>)[0].label).toBe(
-      MESSAGES.views.PipelineEditorView.node_runner_inherit_composite_scope,
+      MESSAGES.views.PipelineEditorView.node_runner_inherit_pipeline_default,
     )
-    expect(wrapper.find(EFFECTIVE).text()).toBe(
-      `Staging Docker — ${MESSAGES.components.RunnerTier.bundled_docker}`,
-    )
-    expect(wrapper.find(SOURCE).text()).toBe(
-      MESSAGES.views.PipelineEditorView.node_runner_source_composite,
-    )
-
-    select!.vm.$emit('update:modelValue', 'prof-e2b')
-    await nextTick()
-
-    const vm = wrapper.vm as unknown as EditorVm
-    expect(vm.selectedNodeData?.environment_profile_id).toBe('prof-e2b')
     expect(wrapper.find(EFFECTIVE).text()).toBe(
       `Cloud Sandbox — ${MESSAGES.components.RunnerTier.external_e2b}`,
     )
     expect(wrapper.find(SOURCE).text()).toBe(
+      MESSAGES.views.PipelineEditorView.node_runner_source_pipeline_default,
+    )
+
+    select!.vm.$emit('update:modelValue', 'prof-docker')
+    await nextTick()
+    const vm = wrapper.vm as unknown as EditorVm
+    expect(vm.selectedNodeData?.environment_profile_id).toBe('prof-docker')
+    expect(wrapper.find(EFFECTIVE).text()).toBe(
+      `Staging Docker — ${MESSAGES.components.RunnerTier.bundled_docker}`,
+    )
+    expect(wrapper.find(SOURCE).text()).toBe(
       MESSAGES.views.PipelineEditorView.node_runner_source_node,
     )
-    expect((select!.props('options') as Array<{ label: string }>)[0].label).toBe(
-      MESSAGES.views.PipelineEditorView.node_runner_inherit_composite_scope,
-    )
+    wrapper.unmount()
+  })
+
+  it('opens the composite template editor with the composite node scope as context', async () => {
+    state.graph.nodes = [
+      compositeNode({ environment_profile_id: 'prof-docker', position: { x: 120, y: 40 } }),
+    ]
+    const wrapper = await mountEditor({ featureEnabled: true })
+    await flushPromises()
+    selectNode(wrapper, 'composite-1')
+    await nextTick()
+
+    const pushSpy = vi.spyOn(pipelineEditorRouter, 'push').mockResolvedValue(undefined as never)
+    const button = wrapper.find('[data-testid="pipeline-editor-edit-composite-template"]')
+    expect(button.exists()).toBe(true)
+    await button.trigger('click')
+
+    expect(pushSpy).toHaveBeenCalledWith({
+      path: '/composites/00000000-0000-0000-0000-000000000001/editor',
+      query: { composite_node_id: 'composite-1', composite_profile_id: 'prof-docker' },
+    })
+    pushSpy.mockRestore()
     wrapper.unmount()
   })
 
@@ -421,6 +437,56 @@ describe('PipelineEditorView - per-node and composite runner selector', () => {
     const error = wrapper.find(ERROR)
     expect(error.exists()).toBe(true)
     expect(error.text()).toContain("requires capabilities ['docker'] not declared")
+    wrapper.unmount()
+  })
+
+  it('shows an inherited pipeline-default capability issue with node_id null beside the node', async () => {
+    state.pipeline = { ...state.pipeline, environment_profile_id: 'prof-e2b' }
+    state.graph.nodes = [sandboxNode()]
+    state.putIssues = [
+      {
+        severity: 'error',
+        code: 'ENV_MISSING_CAPABILITIES',
+        node_id: null,
+        message: "Agent 'Builder' requires capabilities ['docker'] not declared by EnvironmentProfile 'Cloud Sandbox'",
+      },
+    ]
+    const wrapper = await mountEditor({ featureEnabled: true })
+    await flushPromises()
+    selectNode(wrapper, 'sandbox-1')
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as EditorVm
+    await vm.saveGraph()
+    await flushPromises()
+    await nextTick()
+
+    const error = wrapper.find(ERROR)
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain("requires capabilities ['docker']")
+    wrapper.unmount()
+  })
+
+  it('keeps a runner save error naming another node out of the selected node runner alert', async () => {
+    state.graph.nodes = [sandboxNode({ environment_profile_id: 'prof-docker' })]
+    state.putError = {
+      detail:
+        "node_environment_profile_invalid: node 'sandbox-other' environment_profile_id 'prof-docker' does not resolve to an environment profile in this organisation",
+    }
+    const wrapper = await mountEditor({ featureEnabled: true })
+    await flushPromises()
+    selectNode(wrapper, 'sandbox-1')
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as EditorVm
+    await vm.saveGraph()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find(ERROR).exists()).toBe(false)
+    const genericError = wrapper.find('[data-testid="pipeline-editor-save-error"]')
+    expect(genericError.exists()).toBe(true)
+    expect(genericError.text()).toContain('sandbox-other')
     wrapper.unmount()
   })
 })

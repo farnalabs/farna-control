@@ -618,7 +618,10 @@ OWNED_PAGES = {
         "frontend/src/components/library/TierBackendMappingFields.vue",
     ),
     "/library/:id/create-pipeline": "frontend/src/views/LibraryPipelineWizard.vue",
-    "/composites/:id/editor": "frontend/src/views/pipeline/CompositeEditorView.vue",
+    "/composites/:id/editor": (
+        "frontend/src/views/pipeline/CompositeEditorView.vue",
+        "frontend/src/components/pipeline/NodeRunnerSection.vue",
+    ),
     "/pipelines/:id/editor": (
         "frontend/src/views/PipelineEditorView.vue",
         "frontend/src/components/pipeline/PipelineEnvironmentProfileControl.vue",

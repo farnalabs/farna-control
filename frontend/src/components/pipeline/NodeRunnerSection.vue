@@ -150,6 +150,12 @@ const inheritedResolution = computed<RunnerResolution>(() => {
 
 const profilesById = computed(() => new Map(props.profiles.map((profile) => [profile.id, profile])))
 
+const effectiveProfileName = computed(() => {
+  const profileId = resolution.value.profileId
+  if (!profileId) return null
+  return profilesById.value.get(profileId)?.name ?? null
+})
+
 function labelForProfile(profileId: string): string {
   const profile = profilesById.value.get(profileId)
   if (!profile) return profileId
@@ -201,6 +207,9 @@ const selectorOptions = computed(() => {
 const serverError = computed(() =>
   selectNodeRunnerServerError({
     nodeId: props.nodeId,
+    effectiveSource: resolution.value.source,
+    effectiveProfileId: resolution.value.profileId,
+    effectiveProfileName: effectiveProfileName.value,
     saveError: props.saveError,
     runError: props.runError,
     validationIssues: props.validationIssues,

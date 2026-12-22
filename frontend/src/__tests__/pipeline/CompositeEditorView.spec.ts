@@ -4,11 +4,13 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
-const { getMock, postMock, getAccessTokenMock, routerPush } = vi.hoisted(() => ({
+const { getMock, postMock, putMock, getAccessTokenMock, routerPush, routeState } = vi.hoisted(() => ({
   getMock: vi.fn(),
   postMock: vi.fn(),
+  putMock: vi.fn(),
   getAccessTokenMock: vi.fn(),
   routerPush: vi.fn(),
+  routeState: { params: { id: 'tpl-1' } as Record<string, string>, query: {} as Record<string, string> },
 }))
 
 // Heavy third-party widget: stub the real flow renderer but render each node's
@@ -53,16 +55,20 @@ vi.mock('../../components/pipeline/composite/PublishCompositeFlow.vue', () => ({
 }))
 
 vi.mock('../../lib/api/client', () => ({
-  api: { GET: getMock, POST: postMock, PUT: vi.fn(), PATCH: vi.fn(), DELETE: vi.fn() },
+  api: { GET: getMock, POST: postMock, PUT: putMock, PATCH: vi.fn(), DELETE: vi.fn() },
   getAccessToken: getAccessTokenMock,
 }))
+
+vi.mock('../../composables/useApi', async () =>
+  (await import('../helpers/pipelineEditorViewApi')).useApiMock(),
+)
 
 vi.mock('vue-router', () => ({
   useRoute: vi.fn(() => ({
     path: '/library/tpl-1/edit',
     fullPath: '/library/tpl-1/edit',
-    params: { id: 'tpl-1' },
-    query: {},
+    params: routeState.params,
+    query: routeState.query,
     hash: '',
     matched: [],
     name: null,
@@ -75,6 +81,8 @@ vi.mock('vue-router', () => ({
 }))
 
 import CompositeEditorView from '../../views/pipeline/CompositeEditorView.vue'
+import { usePlanStore } from '../../stores/planStore'
+import { useApiFns } from '../helpers/pipelineEditorViewApi'
 
 function fakeJwt(orgRole: string): string {
   const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
@@ -150,7 +158,14 @@ describe('CompositeEditorView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    routeState.params = { id: 'tpl-1' }
+    routeState.query = {}
     routerPush.mockClear()
+    putMock.mockResolvedValue({ data: undefined, error: undefined })
+    useApiFns.get.mockResolvedValue({ items: [] })
+    useApiFns.post.mockResolvedValue({})
+    useApiFns.put.mockResolvedValue({})
+    useApiFns.delete.mockResolvedValue({})
     getAccessTokenMock.mockReturnValue(fakeJwt('admin'))
     getMock.mockImplementation((url: string) => {
       if (url === '/api/v1/composite-templates/{template_id}') {
@@ -686,6 +701,213 @@ describe('CompositeEditorView — defensive payload edges', () => {
     expect(vm.compositeName).toBe('')
     expect(wrapper.find('.vue-flow-stub').exists()).toBe(true)
     expect(vm.flowNodes).toHaveLength(2)
+    wrapper.unmount()
+  })
+})
+
+
+const RUNNER_PROFILES = [
+  { id: 'prof-docker', name: 'Staging Docker', provider_type: 'runner_docker' },
+  { id: 'prof-e2b', name: 'Cloud Sandbox', provider_type: 'e2b' },
+]
+
+function runnerLeafPayload() {
+  return {
+    nodes: [
+      {
+        id: 'leaf-1',
+        node_type: 'sandbox_agent',
+        label: 'Leaf Sandbox',
+        position: { x: 20, y: 20 },
+        template_id: 'opencode',
+        agent_commands: ['echo hi'],
+      },
+      {
+        id: 'comp-1',
+        node_type: 'composite',
+        label: 'Nested Composite',
+        position: { x: 120, y: 20 },
+        composite_ref: '00000000-0000-0000-0000-000000000002',
+      },
+    ],
+    edges: [],
+  }
+}
+
+describe('CompositeEditorView — template sub-node runner binding', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    routeState.params = { id: 'tpl-1' }
+    routeState.query = {}
+    getAccessTokenMock.mockReturnValue(fakeJwt('admin'))
+    usePlanStore().features = { environment_profiles: true }
+    useApiFns.get.mockImplementation((url: string) =>
+      Promise.resolve(url.includes('/environment-profiles') ? { items: RUNNER_PROFILES } : { items: [] }),
+    )
+    useApiFns.post.mockResolvedValue({})
+    useApiFns.put.mockResolvedValue({})
+    useApiFns.delete.mockResolvedValue({})
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/composite-templates/{template_id}') {
+        return Promise.resolve({ data: templatePayload(), error: undefined })
+      }
+      if (url === '/api/v1/composite-templates/{template_id}/editor') {
+        return Promise.resolve({ data: runnerLeafPayload(), error: undefined })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    postMock.mockResolvedValue({ data: { id: 'new-tpl' }, error: undefined })
+    putMock.mockImplementation((url: string, init?: { body?: { nodes?: Array<Record<string, unknown>>; edges?: unknown[] } }) => {
+      if (url !== '/api/v1/composite-templates/{template_id}/editor') {
+        return Promise.resolve({ data: undefined, error: undefined })
+      }
+      return Promise.resolve({
+        data: {
+          nodes: JSON.parse(JSON.stringify(init?.body?.nodes ?? [])) as Array<Record<string, unknown>>,
+          edges: JSON.parse(JSON.stringify(init?.body?.edges ?? [])) as unknown[],
+        },
+        error: undefined,
+      })
+    })
+  })
+
+  it('shows the enclosing composite scope on a template sub-node and saves overrides through the editor PUT', async () => {
+    routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
+    const wrapper = mountView()
+    await flush()
+    await flush()
+
+    const vm = wrapper.vm as unknown as { onNodeClick: (event: { node: { id: string } }) => void }
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+
+    expect(wrapper.find('[data-testid="composite-editor-node-panel"]').exists()).toBe(true)
+    const select = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find((component) => component.props('inputId') === 'pipeline-node-runner')
+    expect(select, 'expected the template sub-node runner AppSelect').toBeDefined()
+    expect(select!.props('disabled')).toBe(false)
+    expect((select!.props('options') as Array<{ label: string }>)[0].label).toBe('Inherit composite scope')
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      'Staging Docker — Bundled Runner (Docker)',
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe('Composite scope')
+
+    select!.vm.$emit('update:modelValue', 'prof-e2b')
+    await flush()
+
+    expect(putMock).toHaveBeenCalledTimes(1)
+    const [putUrl, putInit] = putMock.mock.calls[0]
+    expect(putUrl).toBe('/api/v1/composite-templates/{template_id}/editor')
+    expect((putInit as { params?: { path?: { template_id?: string } } }).params?.path?.template_id).toBe('tpl-1')
+    const savedNode = (putInit as { body?: { nodes?: Array<Record<string, unknown>> } }).body?.nodes?.find(
+      (node) => node.id === 'leaf-1',
+    )
+    expect(savedNode?.environment_profile_id).toBe('prof-e2b')
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      'Cloud Sandbox — External Runner (E2B)',
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe('Node override')
+    expect(wrapper.find('[data-testid="composite-editor-runner-status"]').text()).toContain('Cloud Sandbox')
+
+    select!.vm.$emit('update:modelValue', '')
+    await flush()
+    expect(putMock).toHaveBeenCalledTimes(2)
+    const [secondUrl, secondInit] = putMock.mock.calls[1]
+    expect(secondUrl).toBe('/api/v1/composite-templates/{template_id}/editor')
+    const clearedNode = (secondInit as { body?: { nodes?: Array<Record<string, unknown>> } }).body?.nodes?.find(
+      (node) => node.id === 'leaf-1',
+    )
+    expect(clearedNode).toHaveProperty('environment_profile_id', null)
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      'Staging Docker — Bundled Runner (Docker)',
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe('Composite scope')
+    expect(wrapper.find('[data-testid="composite-editor-runner-status"]').text()).toBe('Runner cleared')
+    wrapper.unmount()
+  })
+
+  it('lets a nested composite sub-node inherit the enclosing composite scope', async () => {
+    routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
+    const wrapper = mountView()
+    await flush()
+    await flush()
+
+    const vm = wrapper.vm as unknown as { onNodeClick: (event: { node: { id: string } }) => void }
+    vm.onNodeClick({ node: { id: 'comp-1' } })
+    await nextTick()
+    await flush()
+
+    const select = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find((component) => component.props('inputId') === 'pipeline-node-runner')
+    expect(select, 'expected the composite scope selector').toBeDefined()
+    expect((select!.props('options') as Array<{ label: string }>)[0].label).toBe('Inherit composite scope')
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      'Staging Docker — Bundled Runner (Docker)',
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe('Composite scope')
+    wrapper.unmount()
+  })
+
+  it('disables the selector for a viewer and does not write the template', async () => {
+    getAccessTokenMock.mockReturnValue(fakeJwt('viewer'))
+    routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
+    const wrapper = mountView()
+    await flush()
+    await flush()
+
+    const vm = wrapper.vm as unknown as { onNodeClick: (event: { node: { id: string } }) => void }
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+
+    const select = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find((component) => component.props('inputId') === 'pipeline-node-runner')
+    expect(select).toBeDefined()
+    expect(select!.props('disabled')).toBe(true)
+    select!.vm.$emit('update:modelValue', 'prof-e2b')
+    await flush()
+    expect(putMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('reverts the binding and surfaces a runner validation refusal from the editor PUT', async () => {
+    routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
+    putMock.mockResolvedValueOnce({
+      data: undefined,
+      error: {
+        detail:
+          "node_environment_profile_invalid: node 'leaf-1' environment_profile_id 'prof-e2b' does not resolve to an environment profile in this organisation",
+      },
+    })
+    const wrapper = mountView()
+    await flush()
+    await flush()
+
+    const vm = wrapper.vm as unknown as { onNodeClick: (event: { node: { id: string } }) => void }
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+
+    const select = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find((component) => component.props('inputId') === 'pipeline-node-runner')
+    expect(select).toBeDefined()
+    select!.vm.$emit('update:modelValue', 'prof-e2b')
+    await flush()
+
+    expect(wrapper.find('[data-testid="composite-editor-runner-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').text()).toContain(
+      "node_environment_profile_invalid: node 'leaf-1'",
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      'Staging Docker — Bundled Runner (Docker)',
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe('Composite scope')
     wrapper.unmount()
   })
 })

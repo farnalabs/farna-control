@@ -316,4 +316,66 @@ describe('NodeRunnerSection', () => {
     expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('shows inherited pipeline-default validation issues with node_id null and ignores non-runner null-node issues', () => {
+    const wrapper = mountRunner({
+      pipelineDefaultProfileId: 'prof-e2b',
+      validationIssues: [
+        {
+          node_id: null,
+          code: 'ENV_MISSING_CAPABILITIES',
+          message: "Agent 'A' requires capabilities ['docker'] not declared by EnvironmentProfile 'Cloud Sandbox'",
+          severity: 'error',
+        },
+        { node_id: null, code: 'SANDBOX_MISSING_COMMAND', message: 'not a runner issue', severity: 'error' },
+      ],
+    })
+
+    const error = wrapper.find('[data-testid="pipeline-editor-node-runner-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain("requires capabilities ['docker']")
+    expect(error.text()).not.toContain('not a runner issue')
+    wrapper.unmount()
+  })
+
+  it('ignores inherited pipeline-default issues on an overridden node unless the message names its effective profile', async () => {
+    const wrapper = mountRunner({
+      environmentProfileId: 'prof-docker',
+      pipelineDefaultProfileId: 'prof-e2b',
+      validationIssues: [
+        {
+          node_id: null,
+          code: 'ENV_MISSING_CAPABILITIES',
+          message: "Agent 'A' requires capabilities ['docker'] not declared by EnvironmentProfile 'Cloud Sandbox'",
+          severity: 'warn',
+        },
+      ],
+    })
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').exists()).toBe(false)
+
+    await wrapper.setProps({
+      validationIssues: [
+        {
+          node_id: null,
+          code: 'ENV_PROFILE_NOT_FOUND',
+          message: 'EnvironmentProfile prof-docker not found',
+          severity: 'error',
+        },
+      ],
+    })
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').text()).toContain(
+      'EnvironmentProfile prof-docker not found',
+    )
+    wrapper.unmount()
+  })
+
+  it('ignores a runner save error that names a different node', () => {
+    const wrapper = mountRunner({
+      saveError:
+        "node_environment_profile_invalid: node 'node-2' environment_profile_id 'x' does not resolve to an environment profile in this organisation",
+    })
+
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

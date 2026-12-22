@@ -68,36 +68,6 @@ export function resolveCompositeRunnerScope(args: {
   return { profileId: null, source: 'legacy_default', scopeNodeId: null }
 }
 
-export function enclosingCompositeScopesForNode(
-  nodes: ReadonlyArray<unknown> | null | undefined,
-  nodeId: string | null | undefined,
-): CompositeRunnerScope[] {
-  if (typeof nodeId !== 'string' || !nodeId) return []
-  const byId = new Map<string, Record<string, unknown>>()
-  for (const raw of nodes ?? []) {
-    if (isRecord(raw) && typeof raw.id === 'string' && raw.id) byId.set(raw.id, raw)
-  }
-  const scopes: CompositeRunnerScope[] = []
-  const seen = new Set<string>([nodeId])
-  let current = byId.get(nodeId)
-  while (current) {
-    const rawParent = current._composite_parent_id
-    const parentId = typeof rawParent === 'string' ? rawParent.trim() : ''
-    if (!parentId || seen.has(parentId)) break
-    seen.add(parentId)
-    const parent = byId.get(parentId)
-    if (!parent) break
-    if (parent.node_type === 'composite') {
-      scopes.push({
-        nodeId: parentId,
-        environmentProfileId: normalizeRunnerProfileId(parent.environment_profile_id),
-      })
-    }
-    current = parent
-  }
-  return scopes
-}
-
 export function parseRunnerPinEntry(pins: unknown, nodeId: string): RunnerResolution | null {
   if (!isRecord(pins)) return null
   const leaves = pins.leaves
@@ -152,29 +122,77 @@ export function isNodeRunnerServerMessage(message: unknown): boolean {
   return RUNNER_SERVER_MESSAGE_PATTERNS.some((pattern) => pattern.test(trimmed))
 }
 
+export interface RunnerValidationContext {
+  effectiveSource?: RunnerSource
+  effectiveProfileId?: string | null
+  effectiveProfileName?: string | null
+}
+
 export function isRunnerValidationIssue(
   issue: RunnerValidationIssue | null | undefined,
   nodeId: string,
+  context: RunnerValidationContext = {},
 ): boolean {
-  if (!issue || issue.node_id !== nodeId) return false
+  if (!issue) return false
   const code = typeof issue.code === 'string' ? issue.code.trim() : ''
-  if (code) return isNodeRunnerErrorCode(code)
-  return isNodeRunnerServerMessage(issue.message)
+  const runnerIssue = code ? isNodeRunnerErrorCode(code) : isNodeRunnerServerMessage(issue.message)
+  if (!runnerIssue) return false
+  if (issue.node_id === nodeId) return true
+  if (issue.node_id != null) return false
+  if (context.effectiveSource === 'pipeline_default' || context.effectiveSource === 'legacy_default') {
+    return true
+  }
+  if (typeof issue.message !== 'string') return false
+  const lower = issue.message.toLowerCase()
+  const profileId = normalizeRunnerProfileId(context.effectiveProfileId)
+  if (profileId && lower.includes(profileId.toLowerCase())) return true
+  const profileName =
+    typeof context.effectiveProfileName === 'string' ? context.effectiveProfileName.trim().toLowerCase() : ''
+  return profileName.length > 0 && lower.includes(profileName)
+}
+
+function namedNodeIdsInMessage(message: string): string[] {
+  const ids = new Set<string>()
+  const pattern = /\bnode\s+['"]([^'"]+)['"]/gi
+  for (const match of message.matchAll(pattern)) {
+    const id = match[1]?.trim()
+    if (id) ids.add(id)
+  }
+  return Array.from(ids)
+}
+
+function messageNamesDifferentNode(message: string, nodeId: string): boolean {
+  const ids = namedNodeIdsInMessage(message)
+  return ids.length > 0 && !ids.includes(nodeId)
 }
 
 export function selectNodeRunnerServerError(args: {
   nodeId: string
+  effectiveSource?: RunnerSource
+  effectiveProfileId?: string | null
+  effectiveProfileName?: string | null
   saveError?: string | null
   runError?: string | null
   validationIssues?: ReadonlyArray<RunnerValidationIssue> | null
 }): string | null {
+  const context: RunnerValidationContext = {
+    effectiveSource: args.effectiveSource,
+    effectiveProfileId: args.effectiveProfileId,
+    effectiveProfileName: args.effectiveProfileName,
+  }
   const issueMessages = (args.validationIssues ?? [])
-    .filter((issue) => isRunnerValidationIssue(issue, args.nodeId))
+    .filter((issue) => isRunnerValidationIssue(issue, args.nodeId, context))
     .map((issue) => issue.message)
     .filter((message): message is string => typeof message === 'string' && message.trim() !== '')
   if (issueMessages.length > 0) return issueMessages.join(' ')
   for (const candidate of [args.saveError, args.runError]) {
-    if (isNodeRunnerServerMessage(candidate)) return candidate as string
+    if (
+      typeof candidate === 'string' &&
+      isNodeRunnerServerMessage(candidate) &&
+      !messageNamesDifferentNode(candidate, args.nodeId)
+    ) {
+      return candidate
+    }
   }
   return null
 }

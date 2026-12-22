@@ -1709,7 +1709,6 @@
             :node-type="selectedNodeData.node_type"
             :environment-profile-id="selectedNodeData.environment_profile_id ?? null"
             :pipeline-default-profile-id="pipelineDefaultEnvironmentProfileId"
-            :enclosing-composite-scopes="selectedNodeEnclosingCompositeScopes"
             :profiles="environmentProfilesStore.profiles"
             :read-only="graphReadOnly"
             :save-error="saveGraphError"
@@ -1718,6 +1717,20 @@
             :snapshot-pins="viewSnapshot?.environment_profile_pins_json ?? null"
             @update:environment-profile-id="setSelectedNodeEnvironmentProfile"
           />
+          <div v-if="!isViewing && selectedNodeData.node_type === 'composite' && selectedCompositeRef">
+            <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.composite_template_label') }}</dt>
+            <dd class="mt-1">
+              <Button
+                type="button"
+                variant="secondary-text"
+                size="xs"
+                data-testid="pipeline-editor-edit-composite-template"
+                @click="openCompositeTemplateEditor"
+              >
+                {{ $t('views.PipelineEditorView.edit_composite_template') }}
+              </Button>
+            </dd>
+          </div>
           <template v-if="selectedNodeData.node_type === 'sandbox_agent'">
             <div v-if="selectedNodeData.template_id">
               <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.template') }}</dt>
@@ -2538,7 +2551,7 @@ import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as Dow
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
 import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEnvironmentProfileControl.vue'
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
-import { enclosingCompositeScopesForNode, isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
+import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
 import {
   isPlainRecord, type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
   type EditableConnectorBinding, type EditorEdge, type EditorNode, type HitlReviewConfigWire, type ModelBackendRecord, type ParameterDefinition,
@@ -5675,9 +5688,21 @@ const pipelineDefaultEnvironmentProfileId = computed<string | null>(() => {
   if (isViewing.value) return viewSnapshot.value?.environment_profile_id ?? null
   return (pipeline.value as { environment_profile_id?: string | null } | null)?.environment_profile_id ?? null
 })
-const selectedNodeEnclosingCompositeScopes = computed(() =>
-  enclosingCompositeScopesForNode(inspectSourceNodes.value, selectedNodeData.value?.id),
-)
+const selectedCompositeRef = computed(() => {
+  const raw = selectedNodeData.value?.composite_ref
+  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : ''
+})
+function openCompositeTemplateEditor() {
+  const ref = selectedCompositeRef.value
+  const node = selectedNodeData.value
+  if (!ref || !node) return
+  const query: Record<string, string> = {}
+  if (node.id) query.composite_node_id = node.id
+  if (typeof node.environment_profile_id === 'string' && node.environment_profile_id) {
+    query.composite_profile_id = node.environment_profile_id
+  }
+  void router.push({ path: `/composites/${encodeURIComponent(ref)}/editor`, query })
+}
 function setSelectedNodeEnvironmentProfile(value: string | null) {
   const node = selectedNodeData.value
   if (!node || graphReadOnly.value) return
