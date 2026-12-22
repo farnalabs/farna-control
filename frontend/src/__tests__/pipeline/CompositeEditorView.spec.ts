@@ -852,6 +852,29 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
     wrapper.unmount()
   })
 
+  it('inherits the live pipeline default passed from the pipeline editor', async () => {
+    routeState.query = { composite_node_id: 'pipeline-composite-1', pipeline_default_profile_id: 'prof-e2b' }
+    const wrapper = mountView()
+    await flush()
+    await flush()
+
+    const vm = wrapper.vm as unknown as { onNodeClick: (event: { node: { id: string } }) => void }
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+
+    const select = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find((component) => component.props('inputId') === 'pipeline-node-runner')
+    expect(select, 'expected the template sub-node runner AppSelect').toBeDefined()
+    expect((select!.props('options') as Array<{ label: string }>)[0].label).toBe('Inherit pipeline default')
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      'Cloud Sandbox — External Runner (E2B)',
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe('Pipeline default')
+    wrapper.unmount()
+  })
+
   it('disables the selector for a viewer and does not write the template', async () => {
     getAccessTokenMock.mockReturnValue(fakeJwt('viewer'))
     routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
@@ -908,6 +931,84 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
       'Staging Docker — Bundled Runner (Docker)',
     )
     expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe('Composite scope')
+    wrapper.unmount()
+  })
+
+  it('shows the aside error fallback when the runner PUT error names another template sub-node', async () => {
+    routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
+    putMock.mockResolvedValueOnce({
+      data: undefined,
+      error: {
+        detail:
+          "node_environment_profile_invalid: node 'comp-1' environment_profile_id 'prof-e2b' does not resolve to an environment profile in this organisation",
+      },
+    })
+    const wrapper = mountView()
+    await flush()
+    await flush()
+
+    const vm = wrapper.vm as unknown as { onNodeClick: (event: { node: { id: string } }) => void }
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+
+    const select = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find((component) => component.props('inputId') === 'pipeline-node-runner')
+    expect(select).toBeDefined()
+    select!.vm.$emit('update:modelValue', 'prof-e2b')
+    await flush()
+
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').exists()).toBe(false)
+    const fallbackError = wrapper.find('[data-testid="composite-editor-runner-error"]')
+    expect(fallbackError.exists()).toBe(true)
+    expect(fallbackError.text()).toContain("node 'comp-1'")
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      'Staging Docker — Bundled Runner (Docker)',
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').text()).toBe('Composite scope')
+    wrapper.unmount()
+  })
+
+  it('surfaces a profile load failure in the runner section and recovers on retry', async () => {
+    let failProfiles = true
+    useApiFns.get.mockImplementation((url: string) => {
+      if (!url.includes('/environment-profiles')) return Promise.resolve({ items: [] })
+      if (failProfiles) return Promise.reject(new Error('profiles endpoint down'))
+      return Promise.resolve({ items: RUNNER_PROFILES })
+    })
+    routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
+    const wrapper = mountView()
+    await flush()
+    await flush()
+
+    const vm = wrapper.vm as unknown as { onNodeClick: (event: { node: { id: string } }) => void }
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+
+    const error = wrapper.find('[data-testid="pipeline-editor-node-runner-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('Failed to load environment profiles')
+    expect(error.text()).toContain('profiles endpoint down')
+    const retry = wrapper.find('[data-testid="pipeline-editor-node-runner-profiles-retry"]')
+    expect(retry.exists()).toBe(true)
+
+    failProfiles = false
+    await retry.trigger('click')
+    await flush()
+
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-error"]').exists()).toBe(false)
+    const select = wrapper
+      .findAllComponents({ name: 'Select' })
+      .find((component) => component.props('inputId') === 'pipeline-node-runner')
+    expect(select).toBeDefined()
+    expect((select!.props('options') as Array<{ label: string }>).map((option) => option.label)).toContain(
+      'Staging Docker — Bundled Runner (Docker)',
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').text()).toBe(
+      'Staging Docker — Bundled Runner (Docker)',
+    )
     wrapper.unmount()
   })
 })

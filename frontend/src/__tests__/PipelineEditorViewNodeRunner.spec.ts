@@ -292,6 +292,27 @@ describe('PipelineEditorView - per-node and composite runner selector', () => {
     wrapper.unmount()
   })
 
+  it('passes the pipeline default into the composite editor when the composite node has no own profile', async () => {
+    state.pipeline = { ...state.pipeline, environment_profile_id: 'prof-e2b' }
+    state.graph.nodes = [compositeNode({ position: { x: 120, y: 40 } })]
+    const wrapper = await mountEditor({ featureEnabled: true })
+    await flushPromises()
+    selectNode(wrapper, 'composite-1')
+    await nextTick()
+
+    const pushSpy = vi.spyOn(pipelineEditorRouter, 'push').mockResolvedValue(undefined as never)
+    const button = wrapper.find('[data-testid="pipeline-editor-edit-composite-template"]')
+    expect(button.exists()).toBe(true)
+    await button.trigger('click')
+
+    expect(pushSpy).toHaveBeenCalledWith({
+      path: '/composites/00000000-0000-0000-0000-000000000001/editor',
+      query: { composite_node_id: 'composite-1', pipeline_default_profile_id: 'prof-e2b' },
+    })
+    pushSpy.mockRestore()
+    wrapper.unmount()
+  })
+
   it('renders composite runner scope, inherited pipeline default and saves the scope binding', async () => {
     state.pipeline = { ...state.pipeline, environment_profile_id: 'prof-e2b' }
     state.graph.nodes = [compositeNode()]

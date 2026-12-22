@@ -34,13 +34,22 @@
         <span class="ml-1 font-medium" data-testid="pipeline-editor-node-runner-source">{{ sourceLabel }}</span>
       </p>
       <div
-        v-if="serverError"
+        v-if="serverError || profilesError"
         role="alert"
         class="space-y-1 text-xs text-destructive"
         data-testid="pipeline-editor-node-runner-error"
       >
-        <p class="break-words">{{ $t('views.PipelineEditorView.node_runner_validation_error', { error: serverError }) }}</p>
-        <p class="text-[11px]">{{ $t('views.PipelineEditorView.node_runner_error_guidance') }}</p>
+        <p v-if="serverError" class="break-words">{{ $t('views.PipelineEditorView.node_runner_validation_error', { error: serverError }) }}</p>
+        <p v-if="profilesError" class="break-words">{{ $t('views.PipelineEditorView.environment_profile_load_failed', { error: profilesError }) }}</p>
+        <p v-if="serverError" class="text-[11px]">{{ $t('views.PipelineEditorView.node_runner_error_guidance') }}</p>
+        <Button
+          v-if="profilesError"
+          type="button"
+          variant="secondary"
+          size="sm"
+          data-testid="pipeline-editor-node-runner-profiles-retry"
+          @click="$emit('retryProfiles')"
+        >{{ $t('views.PipelineEditorView.node_runner_retry_profiles') }}</Button>
       </div>
     </dd>
   </div>
@@ -50,6 +59,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppSelect from '../shared/AppSelect.vue'
+import Button from '../ui/Button.vue'
 import { runnerTierLabelKeyForProvider } from '../../lib/runnerTiers'
 import {
   normalizeRunnerProfileId,
@@ -81,6 +91,7 @@ interface Props {
   validationIssues?: ReadonlyArray<RunnerValidationIssue> | null
   snapshotPins?: Record<string, unknown> | null
   enclosingCompositeScopes?: ReadonlyArray<CompositeRunnerScope>
+  profilesError?: string | null
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -93,10 +104,12 @@ const props = withDefaults(defineProps<Props>(), {
   validationIssues: () => [],
   snapshotPins: null,
   enclosingCompositeScopes: () => [],
+  profilesError: null,
 })
 
 const emit = defineEmits<{
   (e: 'update:environmentProfileId', value: string | null): void
+  (e: 'retryProfiles'): void
 }>()
 
 const { t } = useI18n()

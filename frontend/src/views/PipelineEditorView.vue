@@ -5701,6 +5701,8 @@ function openCompositeTemplateEditor() {
   if (typeof node.environment_profile_id === 'string' && node.environment_profile_id) {
     query.composite_profile_id = node.environment_profile_id
   }
+  const pipelineDefault = pipelineDefaultEnvironmentProfileId.value
+  if (pipelineDefault) query.pipeline_default_profile_id = pipelineDefault
   void router.push({ path: `/composites/${encodeURIComponent(ref)}/editor`, query })
 }
 function setSelectedNodeEnvironmentProfile(value: string | null) {

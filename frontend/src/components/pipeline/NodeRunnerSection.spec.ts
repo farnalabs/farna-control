@@ -307,6 +307,21 @@ describe('NodeRunnerSection', () => {
     wrapper.unmount()
   })
 
+  it('renders a profile load failure with a retry affordance', async () => {
+    const wrapper = mountRunner({ profilesError: 'profiles endpoint down' })
+
+    const error = wrapper.find('[data-testid="pipeline-editor-node-runner-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.attributes('role')).toBe('alert')
+    expect(error.text()).toContain('Failed to load environment profiles')
+    expect(error.text()).toContain('profiles endpoint down')
+    const retry = wrapper.find('[data-testid="pipeline-editor-node-runner-profiles-retry"]')
+    expect(retry.exists()).toBe(true)
+    await retry.trigger('click')
+    expect(wrapper.emitted('retryProfiles')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('does not invent a compatibility warning when a profile carries no declared capabilities', () => {
     const wrapper = mountRunner({
       environmentProfileId: 'prof-docker',

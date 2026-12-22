@@ -1784,6 +1784,7 @@ export default {
       "node_runner_no_profile": "Default route (no profile bound)",
       "node_runner_validation_error": "Runner validation failed: {error}",
       "node_runner_error_guidance": "Fix the runner binding or profile, then save the pipeline again.",
+      "node_runner_retry_profiles": "Retry loading profiles",
       "composite_template_label": "Composite template",
       "edit_composite_template": "Edit sub-pipeline",
       "hitl_review_window_label": "HITL Window (s)",

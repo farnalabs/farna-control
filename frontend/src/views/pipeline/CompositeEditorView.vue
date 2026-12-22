@@ -115,14 +115,16 @@
             :node-id="selectedNodeId"
             :node-type="selectedNodeType"
             :environment-profile-id="selectedNodeEnvironmentProfileId"
-            :pipeline-default-profile-id="null"
+            :pipeline-default-profile-id="pipelineDefaultProfileId"
             :enclosing-composite-scopes="enclosingCompositeScopes"
             :profiles="environmentProfilesStore.profiles"
             :read-only="!canManage"
             :save-error="runnerSaveError"
             :run-error="null"
             :snapshot-pins="null"
+            :profiles-error="environmentProfilesStore.error"
             @update:environment-profile-id="updateSelectedNodeEnvironmentProfile"
+            @retry-profiles="retryEnvironmentProfiles"
           />
         </dl>
         <output
@@ -132,7 +134,7 @@
           data-testid="composite-editor-runner-status"
         >{{ runnerSaveStatus }}</output>
         <p
-          v-if="runnerSaveError && !isNodeRunnerServerMessage(runnerSaveError)"
+          v-if="runnerSaveError && !runnerErrorShownInline"
           role="alert"
           class="mt-3 break-words text-xs text-destructive"
           data-testid="composite-editor-runner-error"
@@ -229,9 +231,12 @@ import Input from '../../components/ui/Input.vue'
 import Button from 'primevue/button'
 import NodeRunnerSection from '../../components/pipeline/NodeRunnerSection.vue'
 import {
-  isNodeRunnerServerMessage,
   normalizeRunnerProfileId,
+  resolveCompositeRunnerScope,
+  resolveSandboxNodeRunner,
+  selectNodeRunnerServerError,
   type CompositeRunnerScope,
+  type RunnerResolution,
 } from '../../components/pipeline/nodeRunner'
 import { usePlanStore } from '../../stores/planStore'
 import { useEnvironmentProfilesStore } from '../../stores/environmentProfiles'
@@ -295,6 +300,11 @@ const selectedNodeType = computed(() =>
 const selectedNodeEnvironmentProfileId = computed(() =>
   normalizeRunnerProfileId(selectedNodeData.value?.environment_profile_id),
 )
+const pipelineDefaultProfileId = computed(() =>
+  typeof route.query?.pipeline_default_profile_id === 'string'
+    ? normalizeRunnerProfileId(route.query.pipeline_default_profile_id)
+    : null,
+)
 const enclosingCompositeScopes = computed<CompositeRunnerScope[]>(() => {
   const profileId =
     typeof route.query?.composite_profile_id === 'string'
@@ -303,6 +313,40 @@ const enclosingCompositeScopes = computed<CompositeRunnerScope[]>(() => {
   if (!profileId) return []
   const nodeId = typeof route.query?.composite_node_id === 'string' ? route.query.composite_node_id : null
   return [{ nodeId, environmentProfileId: profileId }]
+})
+const selectedNodeRunnerResolution = computed<RunnerResolution>(() => {
+  if (selectedNodeType.value === 'composite') {
+    return resolveCompositeRunnerScope({
+      environmentProfileId: selectedNodeEnvironmentProfileId.value,
+      enclosingComposites: enclosingCompositeScopes.value,
+      pipelineDefaultProfileId: pipelineDefaultProfileId.value,
+    })
+  }
+  return resolveSandboxNodeRunner({
+    environmentProfileId: selectedNodeEnvironmentProfileId.value,
+    enclosingComposites: enclosingCompositeScopes.value,
+    pipelineDefaultProfileId: pipelineDefaultProfileId.value,
+  })
+})
+const selectedNodeEffectiveProfileName = computed(() => {
+  const profileId = selectedNodeRunnerResolution.value.profileId
+  if (!profileId) return null
+  return environmentProfilesStore.profiles.find((profile) => profile.id === profileId)?.name ?? null
+})
+const runnerErrorShownInline = computed(() => {
+  if (!runnerSaveError.value) return false
+  if (!showEnvironmentProfileControl.value) return false
+  if (selectedNodeType.value !== 'sandbox_agent' && selectedNodeType.value !== 'composite') return false
+  return (
+    selectNodeRunnerServerError({
+      nodeId: selectedNodeId.value,
+      effectiveSource: selectedNodeRunnerResolution.value.source,
+      effectiveProfileId: selectedNodeRunnerResolution.value.profileId,
+      effectiveProfileName: selectedNodeEffectiveProfileName.value,
+      saveError: runnerSaveError.value,
+      validationIssues: [],
+    }) !== null
+  )
 })
 watch(
   showEnvironmentProfileControl,
@@ -428,6 +472,10 @@ function clearSelectedNode() {
 
 function onPaneClick() {
   clearSelectedNode()
+}
+
+function retryEnvironmentProfiles(): void {
+  void environmentProfilesStore.fetchProfiles()
 }
 
 function profileLabelForId(id: string): string {
