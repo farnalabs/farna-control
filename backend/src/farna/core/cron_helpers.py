@@ -9146,8 +9146,8 @@ async def dispatcher_reconcile() -> dict[str, Any]:
         branch matches a marker row (before this leg only the age gate's
         ``no_progress`` collected it). Re-enqueued as
         ``resume_run`` (checkpoint resume, never ``execute_run`` — FAR-1649)
-        after BOTH per-row guards: the shared ``q.job()`` job-absent reads and
-        the resumable-checkpoint precondition (FAR-1711 M1 — a thread with no
+        after the per-row ``q.job()`` job-absent gate and the
+        resumable-checkpoint precondition (FAR-1711 M1 — a thread with no
         root checkpoint is refused and left to the age gate, because a resume
         there would re-execute the run). ``resume_data`` stays unset — this
         path has no HITL decision. Bounded: a successful claim stamps
@@ -9198,12 +9198,12 @@ async def dispatcher_reconcile() -> dict[str, Any]:
         terminalized ``cancelled`` (``hitl_review_expired``) — a zombie
         holding an org-level concurrency slot that no human will ever release.
 
-    On match: verify the Redis read, RE-CHECK ``q.job()`` AFTER the decision
-    and immediately before enqueue (skip if a job now exists — a concurrent
-    worker may have re-enqueued), then a normal ``queue.enqueue()`` with a
-    FRESH ``key_suffix`` so SAQ's key-based dedupe never suppresses the
-    recovery enqueue. NO SAQ-internal structures (``saq:abort:*``, incomplete
-    zset, queued/active lists) are read or written — the atomic claim UPDATE
+    On match: verify the Redis read once via the shared ``q.job()`` job-absent
+    gate (the pre-enqueue re-check reuses that read; a live job skips the
+    row), then a normal ``queue.enqueue()`` with a FRESH ``key_suffix`` so
+    SAQ's key-based dedupe never suppresses the recovery enqueue. NO
+    SAQ-internal structures (``saq:abort:*``, incomplete zset, queued/active
+    lists) are read or written — the atomic claim UPDATE
     (``claim_run_async``) is the real at-most-once dedupe.
 
     Re-dispatch type (discriminator): awaiting_human/claimed/hitl_parked ->
@@ -10373,6 +10373,7 @@ async def _fetch_reconcile_org_rows(
         text("runs.admission_deferred_at AS admission_deferred_at"),
         Pipeline.retry_policy,
         Pipeline.id.label("pipeline_row_id"),
+        Pipeline.max_concurrent_runs.label("pipeline_max_concurrent_runs"),
         PipelineSnapshot.graph_json.label("snapshot_graph_json"),
         Pipeline.graph_nodes_json.label("pipeline_graph_json"),
         Pipeline.node_timeout_seconds.label("pipeline_node_timeout_seconds"),
@@ -10390,6 +10391,45 @@ async def _fetch_reconcile_org_rows(
         row_select = row_select.limit(row_budget + 1)
     mark_stage("row_select")
     return (await session.execute(row_select)).all()
+
+
+def _row_is_capacity_defer_candidate(row: Any) -> bool:
+    return getattr(row, "status", None) == "pending" and getattr(row, "dispatched_at", None) is None and getattr(row, "admission_deferred_at", None) is None
+
+
+class _ReconcileCapacityCache:
+    """Per-org active-run count cache for the reconcile row loop."""
+
+    def __init__(self, session: AsyncSession, rows: Sequence[Any]) -> None:
+        self._session = session
+        pipeline_ids: set[uuid.UUID] = set()
+        for row in rows:
+            if _row_is_capacity_defer_candidate(row):
+                pipeline_ids.add(row.pipeline_id)
+        self._pipeline_ids: tuple[uuid.UUID, ...] = tuple(sorted(pipeline_ids))
+        self._counts: dict[uuid.UUID, int] | None = None
+
+    async def active_for(self, pipeline_id: uuid.UUID) -> int:
+        if self._counts is None:
+            self._counts = await self._load_counts()
+        return self._counts.get(pipeline_id, 0)
+
+    async def _load_counts(self) -> dict[uuid.UUID, int]:
+        if not self._pipeline_ids:
+            return {}
+        if len(self._pipeline_ids) == 1:
+            from farna.db.crud.run import count_active_runs_for_pipeline
+
+            pipeline_id = self._pipeline_ids[0]
+            count = await count_active_runs_for_pipeline(
+                self._session,
+                pipeline_id,
+                include_pending=False,
+            )
+            return {pipeline_id: count}
+        from farna.db.crud.run import count_active_runs_by_pipeline
+
+        return await count_active_runs_by_pipeline(self._session, self._pipeline_ids)
 
 
 async def _execute_reconcile_org_row_loop(
@@ -10415,6 +10455,7 @@ async def _execute_reconcile_org_row_loop(
     row_defer_margin_seconds = limits.row_defer_margin_seconds
     early_detect_minutes = limits.early_detect_minutes
     org_slice_seconds = limits.org_slice_seconds
+    capacity_cache = _ReconcileCapacityCache(session, rows)
 
     for row_index, row in enumerate(rows):
         if row_budget is not None and row_index >= row_budget:
@@ -10449,6 +10490,7 @@ async def _execute_reconcile_org_row_loop(
             early_detect_minutes=row_early_detect_minutes,
             floor_nodeless_window=tuning.nodeless_window,
             stale_window=tuning.stale_window,
+            capacity_cache=capacity_cache,
         )
         slowest_row_seconds = max(slowest_row_seconds, time.monotonic() - row_started)
 
@@ -11173,14 +11215,19 @@ async def _read_reconcile_job(
     job_key: str,
     description: str,
     summary: dict[str, Any],
+    *,
+    cached_read: tuple[Any, bool] | None = None,
 ) -> tuple[Any, bool]:
     """Read the run's SAQ job; ``(job, True)`` when the read succeeded.
 
-    ``description`` is "read"/"re-check" and only tags the log/error text. On a
-    Redis failure the error is ingested and ``(None, False)`` returned —
+    ``description`` only tags the log/error text. ``cached_read`` reuses an
+    earlier successful read of the same key without another Redis round trip.
+    On a Redis failure the error is ingested and ``(None, False)`` returned —
     fail-safe: NEVER act on an unreadable Redis. Extracted unchanged from
     ``_reconcile_one_row`` (complexity bound).
     """
+    if cached_read is not None:
+        return cached_read
     try:
         return await q.job(job_key), True
     except asyncio.CancelledError:
@@ -11934,7 +11981,7 @@ async def _reconcile_resume_identity_arm(
     # FAR-1728 — guardrail-override resume self-heal (mirror of the F6a leg).
 
     # Reached ONLY for a row the SQL leg selected AND whose SAQ job is absent
-    # (both ``q.job()`` reads above), before the node-started belt would hold
+    # (the ``q.job()`` read above), before the node-started belt would hold
     # it back: a ``running`` + ``first_node_dispatched`` row carrying the
     # flip's dedicated ``guardrail_override_resume_pending`` marker
     # IS the guardrail-override flip (FAR-1711) — the marker has exactly one
@@ -11946,7 +11993,7 @@ async def _reconcile_resume_identity_arm(
     # override route's own dispatch passes (this path has no HITL decision to
     # reconstruct).
     #
-    # No double-dispatch: the job-absent gate above (+ its re-check) skips a
+    # No double-dispatch: the job-absent gate above skips a
     # live job under the deterministic key, and the atomic resume CLAIM is the
     # real at-most-once fence — a duplicate job a later tick may enqueue finds
     # the row already claimed (fresh heartbeat + ``dispatch_phase='claimed'``)
@@ -12172,13 +12219,14 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
     early_detect_minutes: int | None = None,
     floor_nodeless_window: int | None = None,
     stale_window: int,
+    capacity_cache: _ReconcileCapacityCache | None = None,
 ) -> int:
     """Reconcile ONE matched run row; returns the updated enqueue-failed counter.
 
     Handles the nodeless zombie (via ``_reconcile_nodeless_repair``), FAR-873
     early-detect, B3 enqueue-failed branch, F6a resume guard, the FAR-1728
-    guardrail-override resume self-heal, capacity check, the job re-check, and
-    the re-dispatch decision for a single row.
+    guardrail-override resume self-heal, capacity check, the job-absent check,
+    and the re-dispatch decision for a single row.
     ``summary`` and ``terminalized_run_ids`` are mutated in place.
 
     FAR-1740: *nodeless_window* is the row's PER-PIPELINE window (derived by the
@@ -12290,6 +12338,7 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
     if job is not None:
         summary["skipped"] += 1  # job still exists — nothing to repair
         return enqueue_failed_redispatched
+    first_job_read = (job, ok)
 
     # F6a auto-approve guard + durable resume payload (B1-reconcile) — see
     # ``_resolve_hitl_resume_or_skip``.
@@ -12306,19 +12355,31 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
     # dispatch_run below, which holds it while the drain is active and clears
     # the marker + dispatches it once the drain releases; capacity is then
     # re-checked by dispatch_run itself.
-    if row.status == "pending" and row.dispatched_at is None and getattr(row, "admission_deferred_at", None) is None:
-        deferred = await _capacity_defer_pending_run(session, row, summary)
+    if _row_is_capacity_defer_candidate(row):
+        deferred = await _capacity_defer_pending_run(
+            session,
+            row,
+            summary,
+            capacity_cache=capacity_cache,
+        )
         if deferred:
             return enqueue_failed_redispatched
 
     # NO SAQ-internal eviction (B2): a version-pinned DEL/ZREM/LREM of
     # saq:abort:*/incomplete/queued/active is TOCTOU-unsafe across machines
     # and can permanently strand a job. The atomic claim UPDATE is the real
-    # dedupe — a second worker claiming the same run loses. Re-check
-    # q.job() AFTER the decision and immediately before enqueue: if a job now
-    # exists under the original key, a concurrent worker already re-enqueued
-    # it — skip.
-    job, ok = await _read_reconcile_job(session, q, org_id, row, job_key, "re-check", summary)
+    # dedupe — a second worker claiming the same run loses. The pre-enqueue
+    # re-check reuses the first read instead of another Redis round trip.
+    job, ok = await _read_reconcile_job(
+        session,
+        q,
+        org_id,
+        row,
+        job_key,
+        "re-check",
+        summary,
+        cached_read=first_job_read,
+    )
     if not ok:
         return enqueue_failed_redispatched
     if job is not None:
@@ -12424,6 +12485,8 @@ async def _capacity_defer_pending_run(
     session: AsyncSession,
     row: Any,
     summary: dict[str, Any],
+    *,
+    capacity_cache: _ReconcileCapacityCache | None = None,
 ) -> bool:
     """Mark a capacity-blocked pending run (FAR-225); True when deferred."""
     from farna.db.crud.run import ERROR_CODE_PIPELINE_CAPACITY, count_active_runs_for_pipeline
@@ -12434,12 +12497,20 @@ async def _capacity_defer_pending_run(
     # run's pipeline may have been soft-deleted.  Without this, the pipeline
     # lookup returns None and max_concurrent defaults to 0, which skips the
     # capacity check entirely (allows the run through unchecked).
-    pipeline_result = await session.execute(include_soft_deleted(select(Pipeline).where(Pipeline.id == row.pipeline_id)))
-    pipeline = pipeline_result.scalar_one_or_none()
-    max_concurrent = pipeline.max_concurrent_runs if pipeline is not None else 0
+    sentinel = object()
+    raw_max_concurrent: Any = getattr(row, "pipeline_max_concurrent_runs", sentinel)
+    if raw_max_concurrent is sentinel:
+        pipeline_result = await session.execute(include_soft_deleted(select(Pipeline).where(Pipeline.id == row.pipeline_id)))
+        pipeline = pipeline_result.scalar_one_or_none()
+        max_concurrent = pipeline.max_concurrent_runs if pipeline is not None else 0
+    else:
+        max_concurrent = int(raw_max_concurrent) if raw_max_concurrent is not None else 0
     if max_concurrent <= 0:
         return False
-    active = await count_active_runs_for_pipeline(session, row.pipeline_id, include_pending=False, exclude_run_id=row.id)
+    if capacity_cache is not None:
+        active = await capacity_cache.active_for(row.pipeline_id)
+    else:
+        active = await count_active_runs_for_pipeline(session, row.pipeline_id, include_pending=False, exclude_run_id=row.id)
     if active < max_concurrent:
         return False
     # FAR-225: mark the skipped run so it is rescued,
