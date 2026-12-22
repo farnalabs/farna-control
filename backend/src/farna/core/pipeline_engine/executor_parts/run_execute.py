@@ -805,23 +805,25 @@ class RunExecuteMixin(_ExecutorHost):
     async def _execute_retry_policy(
         self,
         *,
-        run_id: uuid.UUID,
-        org_id: uuid.UUID,
-        pipeline_retry_policy: dict[str, Any] | None,
+        scope: _RunScope,
+        stream_config: _StreamConfig,
         final_status: str,
         error_code: str | None,
         error_detail: str | None,
         is_correction_run: bool,
         graph_idempotent: bool,
-        graph_json: dict[str, Any],
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
-        broker: RunEventBroker,
         retry_policy_eligible: bool,
         failure_class_code: str | None = None,
         transient_retry: bool = False,
     ) -> tuple[str, str, str | None, str | None]:
         """Apply retry policy; return potentially updated status tuple."""
+        run_id = scope.run_id
+        org_id = scope.org_id
+        pipeline_retry_policy = stream_config.pipeline_retry_policy
+        graph_json = stream_config.graph_json
+        broker = stream_config.broker
 
         retry_decision = "none"
         if not retry_policy_eligible:
@@ -1248,7 +1250,6 @@ class RunExecuteMixin(_ExecutorHost):
         return await self._finish_execute_after_stream(
             scope=scope,
             stream_config=stream_config,
-            pipeline_retry_policy=pipeline_retry_policy,
             is_correction_run=is_correction_run,
             graph_idempotent=graph_idempotent,
             model_backend_hub=model_backend_hub,
@@ -1435,7 +1436,6 @@ class RunExecuteMixin(_ExecutorHost):
         *,
         scope: _RunScope,
         stream_config: _StreamConfig,
-        pipeline_retry_policy: dict[str, Any] | None,
         is_correction_run: bool,
         graph_idempotent: bool,
         model_backend_hub: ModelBackendHub | None,
@@ -1455,18 +1455,15 @@ class RunExecuteMixin(_ExecutorHost):
         node_ids = stream_config.node_ids
         # Phase 8: Apply retry policy
         _retry_decision, final_status, error_code, error_detail = await self._execute_retry_policy(
-            run_id=scope.run_id,
-            org_id=scope.org_id,
-            pipeline_retry_policy=pipeline_retry_policy,
+            scope=scope,
+            stream_config=stream_config,
             final_status=final_status,
             error_code=error_code,
             error_detail=error_detail,
             is_correction_run=is_correction_run,
             graph_idempotent=graph_idempotent,
-            graph_json=graph_json,
             model_backend_hub=model_backend_hub,
             connector_hub=connector_hub,
-            broker=stream_config.broker,
             retry_policy_eligible=retry_policy_eligible,
             failure_class_code=failure_class_code,
             transient_retry=transient_retry,

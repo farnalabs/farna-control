@@ -30,6 +30,7 @@ from farna.core.pipeline_engine.executor import (
     _seed_state,
     _terminal_failure,
 )
+from farna.core.pipeline_engine.executor_parts.support import _RunScope, _StreamConfig
 from farna.core.pipeline_engine.node_runner import (
     SANDBOX_AGENT_FAILED_SUMMARY,
     ConnectorNodeFailedError,
@@ -6683,6 +6684,37 @@ async def test_execute_pre_stream_checks_tracks_phases_and_returns_ceiling_run()
     tracker.enter_phase.assert_has_calls([call("capacity_check"), call("spend_check")])
 
 
+def _retry_policy_scope() -> _RunScope:
+    return _RunScope(
+        run_id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        pipeline_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        thread_id="thread-1",
+    )
+
+
+def _retry_policy_stream_config(
+    *,
+    broker: Any,
+    pipeline_retry_policy: dict[str, Any] | None,
+) -> _StreamConfig:
+    return _StreamConfig(
+        snapshot=MagicMock(),
+        input_payload={},
+        variant_config_snapshot=None,
+        graph_json={},
+        check_defs_by_node={},
+        node_ids=set(),
+        completed_node_outputs={},
+        guard=RunawayGuard(),
+        node_type_map={},
+        pipeline_node_timeout_seconds=600,
+        broker=broker,
+        pipeline_retry_policy=pipeline_retry_policy,
+    )
+
+
 async def test_execute_retry_policy_flags_side_effect_unknown() -> None:
     executor = PipelineExecutor(MagicMock())
     with patch(
@@ -6692,18 +6724,18 @@ async def test_execute_retry_policy_flags_side_effect_unknown() -> None:
         mock_maybe.return_value = "side_effect_unknown"
 
         decision, status, code, detail = await executor._execute_retry_policy(
-            run_id=uuid.uuid4(),
-            org_id=uuid.uuid4(),
-            pipeline_retry_policy={"max_retries": 1},
+            scope=_retry_policy_scope(),
+            stream_config=_retry_policy_stream_config(
+                broker=MagicMock(),
+                pipeline_retry_policy={"max_retries": 1},
+            ),
             final_status="failed",
             error_code="script.failed",
             error_detail="boom",
             is_correction_run=False,
             graph_idempotent=True,
-            graph_json={},
             model_backend_hub=None,
             connector_hub=None,
-            broker=MagicMock(),
             retry_policy_eligible=True,
         )
 
@@ -6831,18 +6863,18 @@ async def test_execute_retry_policy_none_when_eligible_but_no_policy() -> None:
         new_callable=AsyncMock,
     ) as mock_maybe:
         decision, status, code, _detail = await executor._execute_retry_policy(
-            run_id=uuid.uuid4(),
-            org_id=uuid.uuid4(),
-            pipeline_retry_policy=None,
+            scope=_retry_policy_scope(),
+            stream_config=_retry_policy_stream_config(
+                broker=MagicMock(),
+                pipeline_retry_policy=None,
+            ),
             final_status="failed",
             error_code="script.failed",
             error_detail="boom",
             is_correction_run=False,
             graph_idempotent=True,
-            graph_json={},
             model_backend_hub=None,
             connector_hub=None,
-            broker=MagicMock(),
             retry_policy_eligible=True,
         )
 
