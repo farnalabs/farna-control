@@ -122,7 +122,7 @@ response:
 | `audit_chain` | `audit_events` + `audit_chain_heads`; events are recorded on every tier. Org-wide browse, export and scan need the Team-tier `audit_viewer` feature plus `audit.manage`, while chain verification and a single run's signed evidence pack need only `audit.manage` | observed |
 | `run_snapshot` | `pipeline_snapshots` joined to `runs` | observed |
 | `hitl_decision` | decided `hitl_claims`, counting `human_only` gates separately | observed |
-| `eval_result` | `eval_results`, with pass/fail counts and definition count | observed |
+| `check_result` | `check_results`, with pass/fail counts and definition count | observed |
 | `autonomy_change` | `pipeline.autonomy_promotion_decided` / `pipeline.autonomy_demoted` audit events | observed |
 | `release_sbom` | release pipeline artifact (or `backend/scripts/generate-sbom.py`), retained by the operator | customer-supplied |
 | `build_identity` | `GET /api/v1/deployment` (product version, source revision, build timestamp) | observed |
@@ -191,7 +191,7 @@ partial index. No automated export ships with this release: `strict` is a
 library-level option a caller may use, not a gate any shipped endpoint applies.
 
 Note what counts as absent: an organization that has run no pipeline has no run
-snapshots, no HITL decisions and no eval results. That is not an error in the
+snapshots, no HITL decisions and no check results. That is not an error in the
 index - it is the truth about that instance's evidence, and the index says so.
 
 ### Audit-period pinning

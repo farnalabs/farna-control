@@ -211,7 +211,7 @@ organization's plan or tier.
       (FAR-1718): `App.vue` calls `initProductAnalytics` with
       `productAnalyticsStore.isOptedIn` as the live consent function, and
       curated `track()` call sites ship with pipeline create / run start,
-      schema create, connector add, model-backend add, trigger create, eval
+      schema create, connector add, model-backend add, trigger create, check
       create and HITL claim/approve/reject. No `page_view` event exists - the
       stale docstring claim of a server-side Redis counter was removed; no
       per-route data is captured, client or server side

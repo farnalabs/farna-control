@@ -469,9 +469,9 @@ backend/tests/unit/core/bundled_runner/test_profile.py	4
 backend/tests/unit/core/bundled_runner/test_reconciler.py	20
 backend/tests/unit/core/bundled_runner/test_runner_dispatch_node.py	9
 backend/tests/unit/core/bundled_runner/test_workspace_network.py	3
+backend/tests/unit/core/checks/test_override_provenance_findings.py	1
 backend/tests/unit/core/cost_controller/test_cost_finalize.py	12
 backend/tests/unit/core/cost_controller/test_cost_metrics.py	17
-backend/tests/unit/core/eval/test_override_provenance_findings.py	1
 backend/tests/unit/core/evidence/test_retention.py	1
 backend/tests/unit/core/library_service/test_install_coverage.py	3
 backend/tests/unit/core/library_service/test_registry_lookup_and_listing.py	4
@@ -501,7 +501,7 @@ backend/tests/unit/core/test_lifecycle_refs.py	3
 backend/tests/unit/core/test_mint_budget.py	1
 backend/tests/unit/core/test_node_output_split.py	2
 backend/tests/unit/core/test_node_runner_residual.py	7
-backend/tests/unit/core/test_post_node_evals.py	3
+backend/tests/unit/core/test_post_node_checks.py	3
 backend/tests/unit/core/test_provenance_taxonomy.py	3
 backend/tests/unit/core/test_run_teardown.py	1
 backend/tests/unit/core/test_runner_capacity.py	1

@@ -211,7 +211,7 @@ farna-control/
 │   │       │   ├── backup.py     #   farna-control backup / restore
 │   │       │   └── migrate.py    #   farna-control migrate export / import / verify
 │   │       ├── connectors/       # External tool integrations
-│   │       ├── core/             # Pipeline engine, eval, HITL, triggers
+│   │       ├── core/             # Pipeline engine, checks, HITL, triggers
 │   │       ├── db/               # SQLAlchemy models, CRUD, migrations, RLS
 │   │       │   └── migrations/    #   Alembic migration scripts
 │   │       ├── model_backends/   # LLM provider wrappers
@@ -306,7 +306,7 @@ step modules have relaxed rules.
 - `farna.api` must not import `langgraph` directly
 - `farna.connectors` must not import `farna.api` or `farna.auth`
 - `farna.core`, `.api`, `.connectors` must not import the hosted cloud package (kept zero-coupled so the self-hosted product stands alone)
-- `farna.otel_bridge` must not import `core.pipeline_engine`, `hitl_manager`, `eval_engine`
+- `farna.otel_bridge` must not import `core.pipeline_engine`, `hitl_manager`, `check_engine`
 
 ### TypeScript / Vue (frontend)
 

@@ -281,7 +281,12 @@ and they are the exception to the rollback statement.
   `schema_alignment: degraded` with the direction and release distance in the
   detail (for example `database release 0.4.10 is ahead of image release 0.4.9
   by 1 release(s)`) and still return HTTP 200. That is expected: readable skew
-  is degraded-only and never makes readiness unavailable.
+  is degraded-only and never makes readiness unavailable. During a worker
+  rollout `saq_workers: degraded` (no live `system` queue worker) and
+  `system_crons: degraded` (stale `fire_due_triggers` heartbeat) are also
+  expected and stay HTTP 200 `degraded`; only the `runs` queue (and a
+  sustained unreadable queue store) gates traffic readiness (FAR-3507, see
+  [Readiness gates during a worker rollout](#readiness-gates-during-a-worker-rollout-far-3507)).
 - **Liveness.** `GET /healthz` returns 200.
 - **Running version.** `GET /api/v1/deployment` returns `version`, `git_sha`
   and `build_timestamp`. Confirm the version is the release you intended.
@@ -623,6 +628,67 @@ nginx `/assets/` location returns 404 for an unknown hashed file rather than the
 SPA `index.html`, so the client can detect a missing chunk and reload the page
 once while preserving path, query and hash; a second failure surfaces the
 error instead of reloading forever.
+
+### Readiness gates during a worker rollout (FAR-3507)
+
+A rolling upgrade replaces the SAQ workers while the backend pods keep serving.
+The API's traffic readiness (`GET /healthz/ready`, which drives the Kubernetes
+Service endpoints and the Fly service check) therefore gates only on checks that
+determine whether this API can serve requests:
+
+| Check | During a worker rollout | Gates traffic (can 503)? |
+|---|---|---|
+| `database`, `redis`, `checkpointer`, `migrations`, `db_hygiene` | normal | yes (`migrations`/`db_hygiene` degrade only; they never 503) |
+| `saq_workers` - `runs` queue | new runner registers before the old worker's SAQ stats entry expires in the normal case | yes, per the ADR 043 determination contract |
+| `saq_workers` - `system` queue | missing while the single `saq-system` pod is replaced | no - reports `degraded` (HTTP 200), never `unavailable` |
+| `system_crons` (`fire_due_triggers` heartbeat) | stale until the new system worker's first cron tick | no - reports `degraded` (HTTP 200), never `unavailable` |
+| `dispatcher_reconcile` | degraded past 180s | only at its `unavailable` tier (5 min, FAR-199) |
+
+Why this split: ADR 043 made readiness deployment-scoped (a live worker
+anywhere in the deployment counts), and FAR-3507 keeps that scope. Applying the
+ADR 072 principle - a normal rolling-upgrade state reports `degraded` and stays
+ready, because an unavailable instance during a rollout is the outage the
+decision exists to prevent - the system worker and its cron heartbeat are
+background-plane liveness. Taking the API's Service endpoints out of rotation
+cannot restart a system worker; it only turns a routine worker replacement into
+an API outage. A missing system worker is still loud: `saq_workers`/`system_crons`
+show `degraded` in the readiness body, the `health_readiness_alert` system cron
+emails on the aggregate degradation, and the in-process worker-liveness watchdog
+(ADR 021) alerts independently when the whole worker fleet is dead.
+
+Measured on the real-image roll rehearsal for the Kubernetes chart (FAR-3339,
+FAR-3507): the `saq-system` pod's graceful shutdown held its 180s
+termination grace, so with `Recreate` the old pod was deleted at `15:46:13`, its
+SAQ stats key expired at `15:46:16`, the new pod was created at `15:49:13` and
+its worker registered at `15:49:32` - 196s with zero live system workers. All 55
+HTTP 503 responses were `/healthz/ready` responses from `saq_workers`
+(`system` queue) and `system_crons`, and 6 connection errors followed the
+kubelet marking both backend pods NotReady and removing all Service endpoints.
+No API request failed during the 18s migration Job. After the split, new-code
+backend pods return HTTP 200 `degraded` for that window and are never removed
+from the Service.
+
+The 180s termination was a product defect, not a grace-period requirement:
+`saq_worker._start_system_worker` now raises aiohttp's `GracefulExit` after
+SAQ's `Worker.start()` returns on SIGTERM (SAQ installs its own SIGTERM handler
+over aiohttp's, so the web app previously kept serving until SIGKILL). That
+shortens the system-worker replacement for releases that carry the fix; it
+cannot change a previous release's running pods.
+
+Bounded residual when rolling FROM a release whose backend pods predate this
+fix (measured rolling `v0.4.10` -> HEAD, 2026-12-21): the old backend pod keeps
+its old system-worker readiness gate until the Deployment terminates it, so
+while it is still in the Service during the system-worker gap it answers 503 on
+`/healthz/ready` only. Observed: 8 x 503 over 9.983s (all `/healthz/ready`,
+all from the old `v0.4.10` backend pod), 0 connection errors, 0 failed
+`/api/v1/pipelines` requests, and every new-code pod returning HTTP 200
+`degraded` throughout. New-code backend pods never gate traffic on the system
+queue or the system-cron heartbeat. Eliminating the old-release window requires
+a rolling (overlapping) system-worker replacement, tracked as FAR-3338 / PR
+#4514 (two replicas plus the cron-concurrency guard) - not merged here because
+it changes system-worker concurrency semantics. `dispatcher_reconcile` still
+gates at its 5-minute unavailable tier (FAR-199), so a system-worker outage
+longer than five minutes still turns readiness unavailable.
 
 ## Compose (single server)
 

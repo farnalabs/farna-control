@@ -28,8 +28,9 @@ does this repository match the tuple, and if so which toolchain, lint and test
 commands can be discovered from its own configuration files? It never guesses
 and never claims support for a repository outside the named tuples. The probe is
 implemented for the Beta proof tuple `python-uv-pytest`; the version manifest
-still lists that tuple as not yet supported until its exact versions, support
-window and passing end-to-end proof cell are recorded. The `typescript-pnpm-vitest`
+lists that tuple as not yet supported until its passing end-to-end proof cell is
+recorded, with its exact versions and support window recorded from the
+repository pins. The `typescript-pnpm-vitest`
 tuple is declared for v1 and declines with `stack_not_supported` until its probe
 ships. Infra-only core surface with a first-run wizard step on `/`.
 
@@ -57,7 +58,7 @@ ships. Infra-only core surface with a first-run wizard step on `/`.
 ## Known Gaps
 
 - The TypeScript with pnpm and vitest probe passes and declines ship with the v1 TypeScript tuple (STACK-05).
-- The probe is implemented for the Beta proof tuple `python-uv-pytest`, while the version manifest still lists that tuple as not yet supported until its exact versions, support window and passing end-to-end proof cell are recorded.
+- The probe is implemented for the Beta proof tuple `python-uv-pytest`, while the version manifest still lists that tuple as not yet supported until its passing end-to-end proof cell is recorded.
 
 ## QA History
 

@@ -559,6 +559,33 @@ def test_trigger_run_rate_limit_conflict_returns_429(client: TestClient) -> None
     assert resp.json()["detail"] == "Rate limit exceeded for this pipeline"
 
 
+def test_trigger_run_model_class_not_served_surfaces_named_problem_code(client: TestClient) -> None:
+    """A mint-time unserved model-class refusal reaches REST with its named code."""
+    from farna.core.model_class_registry import ModelClassNotServedError
+    from farna.model_class_resolution import MODEL_CLASS_NOT_SERVED_ERROR_CODE
+
+    pipeline = _make_pipeline()
+    refusal = ModelClassNotServedError("sandbox_agent node 'n1': model endpoint gateway 'registry' does not serve model class 'builder' and the class declares no 'fallback' — run refused pre-dispatch with no substitution (model_endpoint.model_class_not_served)")
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            side_effect=refusal,
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+
+    assert resp.status_code == 422
+    body = resp.json()
+    assert body["code"] == MODEL_CLASS_NOT_SERVED_ERROR_CODE
+    assert "builder" in body["detail"]
+    assert "model endpoint gateway" in body["detail"]
+
+
 # ---------------------------------------------------------------------------
 # POST /api/v1/runs — unauthenticated
 # ---------------------------------------------------------------------------

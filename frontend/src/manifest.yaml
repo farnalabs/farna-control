@@ -6293,11 +6293,14 @@ elements:
       - testid: assistant-only-view
         type: element
         dynamic_testid: false
-      - testid: assistant-only-return-home
+      - testid: assistant-only-loading
+        type: element
+        dynamic_testid: false
+      - testid: assistant-only-retry
         type: button
         dynamic_testid: false
-      - testid: assistant-only-banner
-        type: element
+      - testid: assistant-only-return-home
+        type: button
         dynamic_testid: false
       - testid: assistant-only-unavailable
         type: element
@@ -6310,6 +6313,12 @@ elements:
         dynamic_testid: false
       - testid: assistant-only-chat
         type: element
+        dynamic_testid: false
+      - testid: assistant-chat-input
+        type: input
+        dynamic_testid: false
+      - testid: assistant-chat-send
+        type: button
         dynamic_testid: false
       - testid: assistant-analytics-card
         type: element
@@ -8785,7 +8794,7 @@ features:
             - "[x] The action screen needs only a model backend: when the org already has one the model form collapses to a configured summary with a Change control, otherwise the inline form creates one through POST /api/v1/model-backends with the shared model-backend form contract, and the screen always renders the spec input and a Run action (frontend/src/components/onboarding/FirstRunWizardActionScreen.vue)"
             - "[x] The runner prerequisite gate states the honest runner readiness from GET /api/v1/onboarding/first-run (ready, not_ready or unknown with reason and fix), offers a recheck through the readiness reload and a copyable admin request, and never blocks the in-process first run (frontend/src/components/onboarding/RunnerPrerequisiteGate.vue)"
             - "[x] Run materialises the shipped Simplest Workflow bundle (slug simplest-workflow) into a REAL pipeline graph through POST /api/v1/libraries/{primitive_id}/onboarding-pipeline (FAR-2838: shared collection materialiser, 422 when a bundle assembles no nodes, idempotent on the item's version lineage, install readiness with unmet requirements) and starts a real run with the spec as input via POST /api/v1/runs (frontend/src/composables/useFirstRun.ts, backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint)"
-            - "[x] The result screen shows the real run record (status, observed model usage, readiness and delivery-gate outcome, result), the attested audit line from GET /api/v1/runs/{id}/logs, the eval result from GET /api/v1/runs/{id}/evals and the run and pipeline receipt; it polls GET /api/v1/runs/{id} to a terminal state, hands off to the live run page when the poll budget expires, and offers retry plus next-step navigation (frontend/src/components/onboarding/FirstRunWizardResultScreen.vue, frontend/src/composables/useFirstRun.ts)"
+            - "[x] The result screen shows the real run record (status, observed model usage, readiness and delivery-gate outcome, result), the attested audit line from GET /api/v1/runs/{id}/logs, the check results from GET /api/v1/runs/{id}/checks and the run and pipeline receipt; it polls GET /api/v1/runs/{id} to a terminal state, hands off to the live run page when the poll budget expires, and offers retry plus next-step navigation (frontend/src/components/onboarding/FirstRunWizardResultScreen.vue, frontend/src/composables/useFirstRun.ts)"
             - "[x] Skip records the caller's own per-account dismissal via POST /api/v1/onboarding/dismiss and closes the modal; a viewer's dismissal never suppresses another member's wizard (frontend/src/components/onboarding/FirstRunWizardModal.vue, backend/src/farna/api/routes/onboarding.py)"
             - "[x] The library onboarding install endpoint accepts optional tier_backend_mapping (FAR-2973) and the collection install view supplies it in place through TierBackendMappingFields; the first-run wizard does not render a tier-mapping step (backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint, frontend/src/components/library/TierBackendMappingFields.vue)"
             - "[x] Two legacy rapid-start helpers remain live outside the first-run wizard contract: POST /api/v1/onboarding/seed-examples (creates the Truth Classifier example schema, agent and pipeline; refuses 409 with no model backend) and POST /api/v1/onboarding/starter-pipeline (creates a starter pipeline, used by the e2e seeder) (backend/src/farna/api/routes/onboarding.py, docs/product-map/auth/onboarding.md)"
@@ -8878,7 +8887,7 @@ features:
         behaviours:
             - "[x] The assistant settings page configures providers, models, and system prompts"
             - "[x] Skills can be added, edited, and deleted with triggers"
-            - "[x] The /assistant page provides a single-conversation chat interface with a New conversation action and analytics tool cards; no session tabs, conversation history drawer, skills or context-source management are rendered in the assistant chat UI"
+            - "[x] The /assistant page provides a single-conversation chat interface with the chat body, message input, a New conversation action and analytics tool cards; no session tabs, conversation history drawer, skills or context-source management are rendered in the assistant chat UI, and the chat input offers no slash-command menu there. The page is gated fail-closed before any session request by the runner role, a loaded plan with the assistant feature flag and dev-mode visibility, and the capability endpoint's chat capability (bounded by a timeout): a failed or malformed check shows the unavailable state with a Try again action, a policy refusal shows the unavailable state naming the cause, and neither exposes the chat input or New conversation control"
             - "[x] The assistant has no UI navigation or interaction tools: the stream advertises and dispatches MCP tool definitions only, and a model call for a removed navigation or browser-driving tool (get_manifest, navigate, go_back, get_url, click, fill, select, press, extract, wait) fails fast with an SSE error instead of executing. The admin assistant config carries no tool_permissions/permission_mode/allowed_page_patterns/allowed_selectors/nogo_*/auto_execute_threshold/rate-limit fields (AssistantConfig in core/assistant/config_service.py); the /admin/assistant page renders provider/model/prompt/guidance/access/context-source/skills sections only, with no Tool Permissions or Safety & Limits panel; migration 0340 deletes the leftover assistant_ui_driving feature-flag catalog row and the obsolete en-US i18n keys are swept"
             - "[x] Guidance tuning ships end to end: additional_guidance is a first-class field on the admin assistant config (AssistantConfig in core/assistant/config_service.py, GET/PUT /api/v1/admin/assistant/config in api/routes/admin_assistant.py) edited through the Additional Guidance textarea in the admin settings view and asserted on the PUT body in AdminAssistantView.spec.ts"
             - "[x] Using the assistant needs the runner org role or higher (assistant.use): chat session create/rename/delete, message append, chat streaming and personal skill and context-source changes are refused with 403 for a viewer (including the read-only demo user) while reads stay open; the UI offers a viewer no assistant panel, launcher or Analyze button, shows /assistant as needing the runner role and /settings/assistant read-only, and the admin access list no longer offers viewer. The saved access list is not enforced by any route (enforcing the access list is FAR-3013 and is not duplicated here)"
