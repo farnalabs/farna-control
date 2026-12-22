@@ -26,12 +26,13 @@ from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node, resolv
 from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.agent_resolution import validate_node_agent_version_bindings
 from farna.core.audit_coverage import audited
 from farna.core.composite_engine.expander import (
     _PARAM_PLACEHOLDER_RE,
     _PROMPT_FIELDS,
 )
-from farna.core.environment_profile_pinning import NODE_ENV_PROFILE_INVALID
+from farna.core.environment_profile_pinning import NODE_ENV_PROFILE_INVALID, AgentVersionBindingError
 from farna.core.feature_flags import resolve_node_environment_profile_binding
 from farna.db.crud.composite_template import (
     create_composite_template,
@@ -237,6 +238,42 @@ async def list_composite_templates_endpoint(
     )
 
 
+async def _validate_sub_graph_agent_versions(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    graph: dict[str, Any],
+) -> None:
+    raw_nodes = graph.get("nodes")
+    if not isinstance(raw_nodes, list):
+        return
+    for raw in raw_nodes:
+        if not isinstance(raw, dict):
+            continue
+        node_id = str(raw.get("id") or "")
+        if "_resolved_agent_version_id" in raw:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"_resolved_agent_version_id is server-reserved and cannot be supplied by clients (node '{node_id}')",
+            )
+        raw_version = raw.get("agent_version_id")
+        if raw_version is None:
+            continue
+        node_type = str(raw.get("node_type") or "")
+        if node_type not in ("sandbox_agent", "agent"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"agent_version_id is only allowed on sandbox_agent and agent nodes (node '{node_id}' is {node_type or 'unknown'})",
+            )
+    try:
+        await validate_node_agent_version_bindings(session, raw_nodes, org_id)
+    except AgentVersionBindingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+
+
 async def _validate_sub_graph_environment_profiles(
     session: AsyncSession,
     *,
@@ -329,6 +366,7 @@ async def create_composite_template_endpoint(
             if isinstance(raw_nodes, list):
                 graph["nodes"] = resolve_and_reject_mask_sentinels(list(raw_nodes), [])
             await _validate_sub_graph_environment_profiles(session, org_id=principal.organisation_id, graph=graph)
+            await _validate_sub_graph_agent_versions(session, org_id=principal.organisation_id, graph=graph)
             template = await create_composite_template(
                 session,
                 org_id=principal.organisation_id,
@@ -456,6 +494,7 @@ async def _persist_composite_update(
         incoming_graph = updates.get("sub_pipeline_graph_json")
         if isinstance(incoming_graph, dict):
             await _validate_sub_graph_environment_profiles(session, org_id=principal.organisation_id, graph=incoming_graph)
+            await _validate_sub_graph_agent_versions(session, org_id=principal.organisation_id, graph=incoming_graph)
         template = await update_composite_template(session, template_id, updates)
         # Refresh the ORM row inside the transaction so the DB-computed
         # ``updated_at`` (onupdate=func.current_timestamp()) is loaded while
@@ -678,6 +717,7 @@ async def save_composite_editor_endpoint(
             graph["nodes"] = resolved_nodes
             graph["edges"] = req.edges
             await _validate_sub_graph_environment_profiles(session, org_id=principal.organisation_id, graph=graph)
+            await _validate_sub_graph_agent_versions(session, org_id=principal.organisation_id, graph=graph)
             template = await update_composite_template(
                 session,
                 template_id,

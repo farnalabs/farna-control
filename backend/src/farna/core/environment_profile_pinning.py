@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from farna.core.team_visibility import ENVIRONMENT_PROFILE_TEAM_MISMATCH, environment_profile_team_mismatch
+from farna.db.models.snapshot_agent_pin import NODE_AGENT_VERSION_INVALID
 
 NODE_ENVIRONMENT_PROFILE_BINDING_FLAG = "node_environment_profile_binding"
 
@@ -43,6 +44,18 @@ class EnvironmentProfileBindingError(ValueError):
     def __init__(self, message: str, *, error_code: str = NODE_ENV_PROFILE_INVALID) -> None:
         self.error_code = error_code
         super().__init__(f"{error_code}: {message}" if not message.startswith(f"{error_code}:") else message)
+
+
+class AgentVersionBindingError(EnvironmentProfileBindingError):
+    """A node's pinned agent version failed to resolve or validate at write/mint time.
+
+    Subclasses :class:`EnvironmentProfileBindingError` so every surface that
+    already maps a typed snapshot-binding fault to HTTP 422 / MCP
+    ``validation_failed`` handles agent-version pins with the same contract.
+    """
+
+    def __init__(self, message: str, *, error_code: str = NODE_AGENT_VERSION_INVALID) -> None:
+        super().__init__(message, error_code=error_code)
 
 
 def _normalise(value: Any) -> Any:

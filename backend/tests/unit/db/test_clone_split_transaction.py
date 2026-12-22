@@ -72,7 +72,9 @@ def _make_read_session(
     # lock_timeout bind the dialect guard emits - FAR-1279).
     results = list(pre_results or [])
     results.extend([_scalar_result(source), _scalars_result(edges), _scalars_result(snapshots)])
-    results.extend(_scalars_result(pins_by_snap.get(str(snap.id), [])) for snap in snapshots)
+    for snap in snapshots:
+        results.append(_scalars_result(pins_by_snap.get(str(snap.id), [])))
+        results.append(_scalars_result([]))
 
     session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     session.execute = AsyncMock(side_effect=results)

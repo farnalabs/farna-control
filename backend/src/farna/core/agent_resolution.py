@@ -8,9 +8,12 @@ with ``bundle_digest``, plus per-field preview provenance.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from sqlalchemy import select
 
 from farna.core.agent_bundle import build_resolved_model_with_digest, build_runner_bundle
 from farna.core.agent_composition import (
@@ -19,8 +22,29 @@ from farna.core.agent_composition import (
     SnippetVersionInput,
     resolve_composition,
 )
+from farna.core.environment_profile_pinning import AgentVersionBindingError
+from farna.db.models.agent_version import AgentVersion
+from farna.db.models.snapshot_agent_pin import (
+    AGENT_VERSION_AGENT_MISMATCH,
+    AGENT_VERSION_HARNESS_UNSUPPORTED,
+    AGENT_VERSION_KIND_MISMATCH,
+    AGENT_VERSION_KIND_NODE_TYPES,
+    AGENT_VERSION_MODEL_CLASS_MISSING,
+    AGENT_VERSION_NOT_FOUND,
+    AGENT_VERSION_NOT_PUBLISHED,
+    NODE_AGENT_VERSION_INVALID,
+)
 
-__all__ = ["AgentResolution", "preview_agent_version", "resolve_agent_version"]
+__all__ = [
+    "AgentResolution",
+    "agent_version_node_compatible",
+    "load_agent_versions",
+    "preview_agent_version",
+    "resolve_agent_version",
+    "validate_node_agent_version_bindings",
+]
+
+_ALLOWED_AGENT_VERSION_NODE_TYPES = frozenset({"sandbox_agent", "agent"})
 
 
 @dataclass(frozen=True)
@@ -65,3 +89,133 @@ def preview_agent_version(
 ) -> AgentResolution:
     """Preview a draft or version using the same resolver, including version/parent/snippet/override/removed provenance."""
     return resolve_agent_version(version, ancestors, snippets=snippets, identity=identity, resolved_model_id=resolved_model_id)
+
+
+def agent_version_node_compatible(node_type: str | None, version_kind: str | None) -> bool:
+    """Return True when a node type may bind an agent version of *version_kind*."""
+    return bool(node_type) and AGENT_VERSION_KIND_NODE_TYPES.get(str(version_kind)) == str(node_type)
+
+
+def _parse_uuid_text(value: Any) -> uuid.UUID | None:
+    if isinstance(value, uuid.UUID):
+        return value
+    if value is None:
+        return None
+    try:
+        return uuid.UUID(str(value).strip())
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+async def load_agent_versions(
+    session: Any,
+    org_id: uuid.UUID | None,
+    version_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, AgentVersion]:
+    """Load exact agent versions keyed by id (never a latest lookup)."""
+    if not version_ids:
+        return {}
+    stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))
+    if org_id is not None:
+        stmt = stmt.where(AgentVersion.organisation_id == org_id)
+    rows = (await session.execute(stmt)).scalars().all()
+    return {row.id: row for row in rows if getattr(row, "id", None) is not None}
+
+
+def _binding_error(node_id: str, error_code: str, detail: str) -> AgentVersionBindingError:
+    return AgentVersionBindingError(f"{error_code}: node '{node_id}' {detail}", error_code=error_code)
+
+
+def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersion]) -> None:
+    raw_version = node.get("agent_version_id")
+    node_id = str(node.get("id") or "")
+    node_type = str(node.get("node_type") or "")
+    if node_type not in _ALLOWED_AGENT_VERSION_NODE_TYPES:
+        raise _binding_error(node_id, NODE_AGENT_VERSION_INVALID, f"agent_version_id is only allowed on sandbox_agent and agent nodes (node type is {node_type or 'unknown'})")
+    if _parse_uuid_text(node.get("id")) is None:
+        raise _binding_error(node_id, NODE_AGENT_VERSION_INVALID, "node id must be a UUID when agent_version_id is pinned")
+    version_id = _parse_uuid_text(raw_version)
+    if version_id is None:
+        raise _binding_error(node_id, NODE_AGENT_VERSION_INVALID, "has an invalid agent_version_id value")
+    version = versions_by_id.get(version_id)
+    if version is None:
+        raise _binding_error(node_id, AGENT_VERSION_NOT_FOUND, f"agent_version_id '{version_id}' does not resolve to an agent version in this organisation")
+    if str(getattr(version, "status", None)) != "published":
+        raise _binding_error(node_id, AGENT_VERSION_NOT_PUBLISHED, f"agent_version_id '{version_id}' is {getattr(version, 'status', None)!r}, not published")
+    expected_node_type = AGENT_VERSION_KIND_NODE_TYPES.get(str(getattr(version, "kind", "")))
+    if expected_node_type != node_type:
+        raise _binding_error(node_id, AGENT_VERSION_KIND_MISMATCH, f"agent_version_id '{version_id}' has kind {getattr(version, 'kind', None)!r}, which is incompatible with node type {node_type!r}")
+    raw_agent_id = node.get("agent_id")
+    if raw_agent_id is not None:
+        parsed_agent_id = _parse_uuid_text(raw_agent_id)
+        if parsed_agent_id is None or parsed_agent_id != getattr(version, "agent_id", None):
+            raise _binding_error(node_id, AGENT_VERSION_AGENT_MISMATCH, f"agent_id '{raw_agent_id}' does not match the agent of pinned version '{version_id}'")
+    if getattr(version, "kind", None) == "harness":
+        if getattr(version, "harness", None) is None:
+            raise _binding_error(node_id, AGENT_VERSION_HARNESS_UNSUPPORTED, f"harness version '{version_id}' has no harness target")
+        if getattr(version, "model_class", None) is None:
+            raise _binding_error(node_id, AGENT_VERSION_MODEL_CLASS_MISSING, f"harness version '{version_id}' has no model class")
+
+
+async def validate_node_agent_version_bindings(
+    session: Any,
+    nodes: list[Any],
+    org_id: uuid.UUID,
+) -> None:
+    """Validate declared per-node ``agent_version_id`` bindings across a graph.
+
+    Shared by the REST/MCP/template writers, workflow import and collection
+    install.  Composite template sub-graphs are walked recursively so a
+    template cannot smuggle an unresolvable pin into a consuming pipeline.
+    Every pin is resolved by exact id only (there is no runtime "latest").
+    """
+    from farna.db.models.composite_template import CompositeTemplate
+
+    all_nodes: list[Any] = []
+    queue: list[Any] = list(nodes or [])
+    seen_template_ids: set[uuid.UUID] = set()
+    while queue:
+        node = queue.pop(0)
+        if node is None:
+            continue
+        all_nodes.append(node)
+        node_type = str(node.get("node_type") or "") if isinstance(node, dict) else str(getattr(node, "node_type", "") or "")
+        raw_ref = node.get("composite_ref") if isinstance(node, dict) else getattr(node, "composite_ref", None)
+        if node_type != "composite" and raw_ref is None:
+            continue
+        template_id = _parse_uuid_text(raw_ref)
+        if template_id is None or template_id in seen_template_ids:
+            continue
+        seen_template_ids.add(template_id)
+        template = (
+            await session.execute(
+                select(CompositeTemplate).where(
+                    CompositeTemplate.id == template_id,
+                    CompositeTemplate.organisation_id == org_id,
+                    CompositeTemplate.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if template is None:
+            continue
+        sub_graph = getattr(template, "sub_pipeline_graph_json", None)
+        if isinstance(sub_graph, dict):
+            sub_nodes = sub_graph.get("nodes")
+            if isinstance(sub_nodes, list):
+                queue.extend(sub_nodes)
+
+    declared: list[Any] = []
+    version_ids: set[uuid.UUID] = set()
+    for node in all_nodes:
+        raw_version = node.get("agent_version_id") if isinstance(node, dict) else getattr(node, "agent_version_id", None)
+        if raw_version is None:
+            continue
+        declared.append(node)
+        parsed = _parse_uuid_text(raw_version)
+        if parsed is not None:
+            version_ids.add(parsed)
+    if not declared:
+        return
+    versions_by_id = await load_agent_versions(session, org_id, version_ids)
+    for node in declared:
+        _validate_one_binding(node, versions_by_id)

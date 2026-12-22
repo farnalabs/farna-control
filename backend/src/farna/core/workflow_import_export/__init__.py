@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.agent_command_sync import is_clean_agent_commands, sync_agent_row_commands
+from farna.core.agent_resolution import validate_node_agent_version_bindings
 from farna.core.audit_logger import append_audit_event
 from farna.core.connector_refs import connector_ref_type_id
 from farna.core.environment_profile_pinning import validate_node_environment_profile_bindings
@@ -1465,6 +1466,7 @@ async def materialize_import(
     # same-org existence and team visibility against the import's owner team —
     # BEFORE any schema/agent/pipeline row is written.
     await validate_node_environment_profile_bindings(session, graph_nodes, org_id, owner_team_id)
+    await validate_node_agent_version_bindings(session, graph_nodes, org_id)
 
     existing_agent_names = await get_existing_agent_names(session, org_id)
     existing_pipeline_names = await get_existing_pipeline_names(session, org_id)
@@ -1830,7 +1832,9 @@ def _strip_unknown_node_fields(nodes: list[Any], warnings: list[str]) -> list[di
             continue
         if "_resolved_environment_profile_id" in node:
             raise ValueError("_resolved_environment_profile_id is server-reserved and cannot be supplied by clients")
-        allowed_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id"}
+        if "_resolved_agent_version_id" in node:
+            raise ValueError("_resolved_agent_version_id is server-reserved and cannot be supplied by clients")
+        allowed_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id", "agent_version_id"}
         unknown = {key for key in node if not key.startswith("_") and key not in allowed_fields}
         if not unknown:
             cleaned.append(node)

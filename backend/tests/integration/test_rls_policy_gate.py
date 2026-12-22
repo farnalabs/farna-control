@@ -162,7 +162,8 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 # Check tables alongside the retained legacy tables (111 = 105 + 6).
 # Migration 0390 adds the ten Farna Agents tables (snippets/versions/tags and
 # agent versions/children), all org-scoped with RLS (121 = 111 + 10).
-_EXPECTED_TENANT_TABLE_COUNT = 121
+# Migration 0393 adds ``snapshot_agent_pins`` (org-scoped with RLS) (122 = 121 + 1).
+_EXPECTED_TENANT_TABLE_COUNT = 122
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {

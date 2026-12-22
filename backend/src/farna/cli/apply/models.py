@@ -484,6 +484,7 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     composite_input_mapping: dict[str, Any] | None = None
     composite_output_mapping: dict[str, Any] | None = None
     environment_profile_id: uuid.UUID | None = None
+    agent_version_id: uuid.UUID | None = None
     parameter_set_id: uuid.UUID | None = None
     parameter_overrides: dict[str, Any] | None = None
     template_id: str | None = None
@@ -580,6 +581,13 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     def _validate_environment_profile_binding(self) -> ApplyGraphNode:
         if self.environment_profile_id is not None and self.node_type not in ("sandbox_agent", "composite"):
             msg = "environment_profile_id is only allowed on sandbox_agent and composite nodes"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_agent_version_binding(self) -> ApplyGraphNode:
+        if self.agent_version_id is not None and self.node_type not in ("sandbox_agent", "agent"):
+            msg = "agent_version_id is only allowed on sandbox_agent and agent nodes"
             raise ValueError(msg)
         return self
 
