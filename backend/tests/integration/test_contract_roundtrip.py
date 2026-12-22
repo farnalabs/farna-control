@@ -1302,6 +1302,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
     },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/license",
+        "method": "get",
+        "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
