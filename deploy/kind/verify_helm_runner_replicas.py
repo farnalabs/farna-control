@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
+"""Entrypoint: run the Helm runner replica proof from its canonical script."""
 
-from pathlib import Path
-from runpy import run_path
-
-if __name__ == "__main__":
-    _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "verify_helm_runner_replicas.py"
-    run_path(str(_SCRIPT), run_name="__main__")
+__import__("runpy").run_path(str(__import__("pathlib").Path(__file__).resolve().parents[2] / "scripts" / "verify_helm_runner_replicas.py"), run_name="__main__")
