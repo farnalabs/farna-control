@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "0167c89d693b7bcf32e54f52b58d3fbcff64ea0d",
-  "batch_head_sha": "0167c89d693b7bcf32e54f52b58d3fbcff64ea0d",
+  "batch_head_sha": "6dc2a9ff5257396fa36f0509d2995b379f33cd7b",
   "batch_id": "1797944429-2f124fa0",
   "branch": "batch/1797944429-2f124fa0",
-  "checkpointed_at": "2026-12-22T13:00:40Z",
+  "checkpointed_at": "2026-12-22T13:00:45Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-22T13:00:45Z",
+      "head_sha": "6dc2a9ff5257396fa36f0509d2995b379f33cd7b",
+      "included_count": 1,
+      "pending_count": 2,
+      "pr_number": 4617
+    }
+  ],
   "created_at": "2026-12-22T13:00:29Z",
   "dispatched_at": null,
   "excluded": [
@@ -83,12 +91,7 @@
       "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "feat/FAR-3544-e2e-captures",
       "head_sha": "1fe422b90098bed7eb461163c1fb17996cfff3c0",
@@ -102,7 +105,13 @@
       ],
       "number": 4617,
       "title": "feat(FAR-3544): capture mocked E2E workflow screenshots"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "redis-readiness-3491",
       "head_sha": "cbcabb1317ee0b1f26fcc21d1a6251ce8eab5bce",
@@ -131,6 +140,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-22T13:00:40Z",
+  "updated_at": "2026-12-22T13:00:45Z",
   "version": 1
 }
