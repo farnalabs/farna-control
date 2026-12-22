@@ -262,12 +262,12 @@ before and after the fix on the same two-replica topology, waiting past the
 
 | Metric | Before (`origin/main`) | After (FAR-3491) |
 |---|---|---|
-| Redis restored | 3.862s | 2.809s |
+| Redis restored | 3.862s | 4.476s |
 | Readiness HTTP 503 samples | 201 (request loop) | 0 |
 | Service endpoints | 2 -> 0 at 27.2s -> 2 at 52.7s | 2 throughout |
 | Client connection errors | 13 | 0 |
 | HTTP 5xx | 0 | 0 |
-| Readiness 200 restored | 52.0s | 3.3s (never left 200) |
+| Readiness 200 restored | 52.0s | 5.3s (never left 200) |
 | Checks `unavailable` | `saq_workers` (0.5-39.3s), `dispatcher_reconcile` (0.5-47.3s) | none |
 
 The baseline timeline shows both causes of the long recovery: the SAQ
@@ -285,7 +285,7 @@ keeps confirmed-empty gating, and adds a 120s store-restart grace keyed on
 Redis's own uptime so an empty/missing liveness key after a restart is
 degraded (non-gating) rather than confirmed-empty/never-run. A brief Redis
 restart no longer removes any Service endpoint. Volatile Redis keys still reset
-(45 -> 29) and the customer still operates Redis HA/persistence for queue
+(45 -> 30) and the customer still operates Redis HA/persistence for queue
 durability.
 
 ### migration-db-failure - INSIDE-CONTRACT
