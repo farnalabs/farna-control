@@ -60,10 +60,6 @@ _LIFECYCLE_MAP_ROW_SNIPPET = "FROM lifecycle_maps"
 # entities recorded" shape; tests asserting real content stub it explicitly.
 _INSTALL_ENTITY_ROWS_SNIPPET = "FROM collection_install_entity"
 
-# FAR-3496: the per-account login lockout check/record reads and writes
-# ``login_lockouts``, and the break-glass exemption reads the live break-glass
-# predicate on ``accounts``. Default both to "no row" so route tests that do
-# not exercise the lockout see an unlocked account.
 _LOGIN_LOCKOUT_SNIPPET = "login_lockouts"
 
 
@@ -73,7 +69,7 @@ def _is_login_lockout_query(stmt: Any) -> bool:
 
 def _is_account_break_glass_query(stmt: Any) -> bool:
     rendered = str(stmt).lower()
-    return "lower(accounts.email)" in rendered and "accounts.is_break_glass is true" in rendered
+    return "accounts.email in" in rendered and "accounts.is_break_glass is true" in rendered
 
 
 def _is_install_entity_rows_query(stmt: Any) -> bool:

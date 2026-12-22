@@ -1113,14 +1113,8 @@ async def app_engine(migrated_db_url: str, non_superuser_role: str) -> AsyncEngi
     await engine.dispose()
 
 
-@pytest_asyncio.fixture(scope="session")
-async def farna_control_app_engine(migrated_db_url: str) -> AsyncEngine:
-    """Engine whose connections run as the real farna_control_app role (RLS applies).
-
-    ``SET ROLE farna_control_app`` sets ``current_user`` only (``session_user`` stays
-    the superuser), which is exactly how the REST + SCIM routes run. The
-    caller-bound SECURITY DEFINER's non-operator branch is exercised this way.
-    """
+def build_farna_control_app_engine(migrated_db_url: str) -> AsyncEngine:
+    """Build a NullPool engine whose connections run as ``farna_control_app``."""
     from sqlalchemy import event
 
     engine = create_async_engine(migrated_db_url, echo=False, poolclass=NullPool)
@@ -1137,6 +1131,18 @@ async def farna_control_app_engine(migrated_db_url: str) -> AsyncEngine:
         finally:
             cursor.close()
 
+    return engine
+
+
+@pytest_asyncio.fixture(scope="session")
+async def farna_control_app_engine(migrated_db_url: str) -> AsyncEngine:
+    """Engine whose connections run as the real farna_control_app role (RLS applies).
+
+    ``SET ROLE farna_control_app`` sets ``current_user`` only (``session_user`` stays
+    the superuser), which is exactly how the REST + SCIM routes run. The
+    caller-bound SECURITY DEFINER's non-operator branch is exercised this way.
+    """
+    engine = build_farna_control_app_engine(migrated_db_url)
     yield engine
     await engine.dispose()
 

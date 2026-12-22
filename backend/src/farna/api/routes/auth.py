@@ -42,6 +42,7 @@ from farna.auth.log_redaction import truncate_token_family
 from farna.auth.login_lockout import (
     LockoutVerdict,
     begin_login_attempt,
+    normalize_email,
     policy_from_settings,
     reset_account_failures,
 )
@@ -626,16 +627,30 @@ def _mint_login_response(ctx: _LoginContext, settings: Settings) -> JSONResponse
     return response
 
 
-async def _audit_account_lockout_fail_open(session: AsyncSession, verdict: LockoutVerdict) -> None:
-    """Record a lockout in the audit trail; an audit failure never undoes the denial."""
+async def _resolve_lockout_audit_target(session: AsyncSession, email: str) -> tuple[uuid.UUID, uuid.UUID | None]:
+    async with session.begin(), bootstrap_read(session):
+        account = await get_account_by_email(session, normalize_email(email))
+        if account is None:
+            account = await get_account_by_email(session, email)
+        if account is None:
+            return SYSTEM_ORG_ID, None
+        memberships = await list_memberships_for_account(session, account.id, active_only=True)
+    if memberships:
+        return memberships[0].organisation_id, account.id
+    return SYSTEM_ORG_ID, account.id
+
+
+async def _audit_account_lockout_fail_open(session: AsyncSession, verdict: LockoutVerdict, *, email: str) -> None:
     try:
+        org_id, account_id = await _resolve_lockout_audit_target(session, email)
         async with session.begin():
-            await set_rls_org(session, SYSTEM_ORG_ID)
+            await set_rls_org(session, org_id)
             await append_audit_event(
                 session,
-                org_id=SYSTEM_ORG_ID,
+                org_id=org_id,
                 event_type=_CODE_LOGIN_ACCOUNT_LOCKED,
                 resource_type="account",
+                resource_id=account_id,
                 payload_json={
                     "email_hash": verdict.email_hash,
                     "strike_count": verdict.strike_count,
@@ -647,6 +662,16 @@ async def _audit_account_lockout_fail_open(session: AsyncSession, verdict: Locko
         raise
     except Exception:
         _log.warning("auth.account_lockout_audit_failed", extra={"email_hash": verdict.email_hash}, exc_info=True)
+
+
+async def _reset_account_failures_fail_open(session: AsyncSession, email: str) -> None:
+    try:
+        async with session.begin():
+            await reset_account_failures(session, email)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("auth.account_lockout_reset_failed", exc_info=True)
 
 
 async def _begin_account_login_attempt(
@@ -670,7 +695,7 @@ async def _begin_account_login_attempt(
                 "retry_after": verdict.retry_after_seconds,
             },
         )
-        await _audit_account_lockout_fail_open(session, verdict)
+        await _audit_account_lockout_fail_open(session, verdict, email=email)
     return verdict
 
 
@@ -743,7 +768,9 @@ async def login(
         ) from None
     except asyncio.CancelledError:
         raise
-    except HTTPException:
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_403_FORBIDDEN:
+            await _reset_account_failures_fail_open(session, req.email)
         raise
     except Exception:
         _log.exception("Unexpected error in login")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
@@ -355,3 +356,15 @@ class TestPersistenceAndMaintenance:
         assert len(rows) == 1
         assert rows[0].failure_count == 1
         assert "auth.login_lockout_prune_failed" in caplog.text
+
+    async def test_prune_cancellation_propagates(
+        self,
+        maker: async_sessionmaker[AsyncSession],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        async def _cancel(*_args: object, **_kwargs: object) -> None:
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(login_lockout, "_prune_stale_rows", _cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await _attempt(maker, "user@example.com")

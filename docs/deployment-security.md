@@ -358,7 +358,8 @@ key is a hash of the email, so the response is the same for an existing and a
 non-existing address (no account-enumeration leak). Live break-glass accounts
 are exempt so emergency recovery remains reachable; their addresses are random
 and not discoverable, and they are still subject to the per-IP backoff. Each
-lockout trigger is recorded as a `login_account_locked` audit event.
+lockout trigger is recorded as a `login_account_locked` audit event under the
+account's organisation (or the system org when no account resolves).
 
 Route-level limits are defined in code. **Key derivation** is auth-aware:
 unauthenticated requests are keyed by IP, authenticated requests by user ID.

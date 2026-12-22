@@ -66,11 +66,6 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # before any org context exists, so it carries no organisation_id and
         # deliberately has no RLS.
         "schema_release",
-        # login_lockouts (FAR-3496) is the global pre-auth per-account
-        # failed-login lockout state, keyed by a normalised-email hash. It is
-        # read before any organisation is known, and an unknown email must be
-        # tracked identically to a real account (no enumeration oracle), so it
-        # carries no organisation_id and deliberately has no RLS.
         "login_lockouts",
     }
 )

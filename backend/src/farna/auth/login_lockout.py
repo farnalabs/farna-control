@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,8 +40,8 @@ from farna.settings import Settings
 
 _log = logging.getLogger(__name__)
 
-_PRUNE_BATCH_SIZE = 1000
-_PRUNE_INTERVAL_SECONDS = 60
+_PRUNE_BATCH_SIZE = 2000
+_PRUNE_INTERVAL_SECONDS = 10
 _MAX_TRACKED_ACCOUNTS = 100_000
 
 _last_prune_monotonic: float | None = None
@@ -97,9 +97,10 @@ def _as_utc(value: datetime) -> datetime:
 
 
 async def _is_live_break_glass_email(session: AsyncSession, email: str) -> bool:
+    candidates = [email.strip(), normalize_email(email)]
     result = await session.execute(
         select(Account.id).where(
-            func.lower(Account.email) == normalize_email(email),
+            Account.email.in_(candidates),
             live_predicate(),
         )
     )
@@ -201,6 +202,7 @@ async def _maybe_prune(session: AsyncSession, *, now: datetime, policy: LockoutP
     monotonic_now = time.monotonic()
     if _last_prune_monotonic is not None and monotonic_now - _last_prune_monotonic < _PRUNE_INTERVAL_SECONDS:
         return
+    _last_prune_monotonic = monotonic_now
     try:
         async with session.begin_nested():
             await _prune_stale_rows(session, now=now, policy=policy)
@@ -208,19 +210,21 @@ async def _maybe_prune(session: AsyncSession, *, now: datetime, policy: LockoutP
         raise
     except Exception:
         _log.warning("auth.login_lockout_prune_failed", exc_info=True)
-        return
-    _last_prune_monotonic = monotonic_now
 
 
 async def _prune_stale_rows(session: AsyncSession, *, now: datetime, policy: LockoutPolicy) -> None:
-    retention = policy.max_lockout_seconds + policy.window_seconds
-    cutoff = now - timedelta(seconds=retention)
-    expired_lock = or_(LoginLockout.locked_until.is_(None), LoginLockout.locked_until < now)
-    stale_keys = select(LoginLockout.email_hash).where(LoginLockout.last_failed_at < cutoff, expired_lock).limit(_PRUNE_BATCH_SIZE)
+    window_cutoff = now - timedelta(seconds=policy.window_seconds)
+    retention_cutoff = now - timedelta(seconds=policy.max_lockout_seconds + policy.window_seconds)
+    stale = or_(
+        and_(LoginLockout.locked_until.is_(None), LoginLockout.last_failed_at < window_cutoff),
+        and_(LoginLockout.locked_until < now, LoginLockout.last_failed_at < retention_cutoff),
+    )
+    stale_keys = select(LoginLockout.email_hash).where(stale).limit(_PRUNE_BATCH_SIZE)
     await session.execute(delete(LoginLockout).where(LoginLockout.email_hash.in_(stale_keys)))
 
     count = (await session.execute(select(func.count()).select_from(LoginLockout))).scalar_one()
     overflow = count - _MAX_TRACKED_ACCOUNTS
     if overflow > 0:
+        expired_lock = or_(LoginLockout.locked_until.is_(None), LoginLockout.locked_until < now)
         oldest_keys = select(LoginLockout.email_hash).where(expired_lock).order_by(LoginLockout.last_failed_at.asc()).limit(min(overflow, _PRUNE_BATCH_SIZE))
         await session.execute(delete(LoginLockout).where(LoginLockout.email_hash.in_(oldest_keys)))

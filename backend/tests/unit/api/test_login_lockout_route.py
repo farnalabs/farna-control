@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
@@ -17,14 +18,19 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.api.dependencies import get_db_session
+from farna.api.routes.auth import (
+    _audit_account_lockout_fail_open,
+    _reset_account_failures_fail_open,
+)
 from farna.api.routes.auth import router as auth_router
+from farna.auth.login_lockout import LockoutVerdict
 from farna.core.audit_coverage import audit_session
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.login_lockout import LoginLockout
 from farna.db.models.org_membership import OrgMembership
-from farna.db.models.organisation import SYSTEM_ORG_ID, Organisation
+from farna.db.models.organisation import Organisation
 from farna.db.models.token_family import TokenFamily
 from farna.settings import Settings, get_settings
 
@@ -132,7 +138,7 @@ async def _seed_account(
     *,
     email: str,
     break_glass: bool = False,
-) -> uuid.UUID:
+) -> tuple[uuid.UUID, uuid.UUID]:
     account_id = uuid.uuid4()
     org_id = uuid.uuid4()
     async with maker() as session, session.begin():
@@ -149,11 +155,14 @@ async def _seed_account(
             )
         )
         session.add(OrgMembership(account_id=account_id, organisation_id=org_id, role="admin"))
-    return account_id
+    return account_id, org_id
 
 
-async def _login(client: httpx.AsyncClient, email: str, password: str) -> httpx.Response:
-    return await client.post("/api/v1/auth/login", json={"email": email, "password": password})
+async def _login(client: httpx.AsyncClient, email: str, password: str, *, org_slug: str | None = None) -> httpx.Response:
+    body: dict[str, Any] = {"email": email, "password": password}
+    if org_slug is not None:
+        body["org_slug"] = org_slug
+    return await client.post("/api/v1/auth/login", json=body)
 
 
 async def _lock_rows(maker: async_sessionmaker[AsyncSession]) -> list[LoginLockout]:
@@ -258,7 +267,7 @@ async def test_lockout_trigger_emits_an_audit_event_without_the_email(
     app: Callable[[Settings], FastAPI],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _seed_account(maker, email=_EMAIL)
+    account_id, org_id = await _seed_account(maker, email=_EMAIL)
     spy_set_rls = AsyncMock()
     monkeypatch.setattr("farna.api.routes.auth.set_rls_org", spy_set_rls)
     application = app(_settings())
@@ -268,12 +277,14 @@ async def test_lockout_trigger_emits_an_audit_event_without_the_email(
         await _login(client, _EMAIL, "wrong")
     events = await _audit_events(maker, "login_account_locked")
     assert len(events) == 1
+    assert events[0].organisation_id == org_id
+    assert events[0].resource_id == account_id
     payload = events[0].payload_json
     assert payload["strike_count"] == 1
     assert payload["retry_after_seconds"] == 60
     assert _EMAIL not in str(payload)
     assert payload["email_hash"]
-    assert any(call.args[1] == SYSTEM_ORG_ID for call in spy_set_rls.await_args_list)
+    assert any(call.args[1] == org_id for call in spy_set_rls.await_args_list)
 
 
 async def test_audit_failure_does_not_undo_the_lockout(
@@ -336,3 +347,42 @@ async def test_reset_error_fails_closed(
     async with _client(application) as client:
         response = await _login(client, _EMAIL, _PASSWORD)
     assert response.status_code == 503
+
+
+async def test_wrong_org_403_does_not_accumulate_attempts(
+    maker: async_sessionmaker[AsyncSession],
+    app: Callable[[Settings], FastAPI],
+) -> None:
+    await _seed_account(maker, email=_EMAIL)
+    application = app(_settings(multi_org_enabled=True))
+    async with _client(application) as client:
+        responses = [await _login(client, _EMAIL, _PASSWORD, org_slug="missing") for _ in range(3)]
+    assert [response.status_code for response in responses] == [403, 403, 403]
+
+
+async def test_lockout_audit_propagates_cancelled_error(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed_account(maker, email=_EMAIL)
+    monkeypatch.setattr(
+        "farna.api.routes.auth.append_audit_event",
+        AsyncMock(side_effect=asyncio.CancelledError()),
+    )
+    verdict = LockoutVerdict(locked=True, email_hash="abc", strike_count=1, retry_after_seconds=60)
+    async with maker() as session:
+        with pytest.raises(asyncio.CancelledError):
+            await _audit_account_lockout_fail_open(session, verdict, email=_EMAIL)
+
+
+async def test_reset_fail_open_propagates_cancelled_error(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "farna.api.routes.auth.reset_account_failures",
+        AsyncMock(side_effect=asyncio.CancelledError()),
+    )
+    async with maker() as session:
+        with pytest.raises(asyncio.CancelledError):
+            await _reset_account_failures_fail_open(session, _EMAIL)
