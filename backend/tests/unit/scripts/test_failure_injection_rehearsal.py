@@ -39,6 +39,7 @@ from failure_injection_lib import (  # noqa: E402
     render_report,
     summarise_redis_timeline,
 )
+from failure_injection_rehearsal import Rehearsal, parse_args  # noqa: E402
 
 
 def _clean_work() -> dict[str, int]:
@@ -46,7 +47,7 @@ def _clean_work() -> dict[str, int]:
 
 
 def _clean_requests() -> dict[str, int]:
-    return {"http_5xx": 0, "connection_errors": 0}
+    return {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 0, "ready_connection_errors": 0}
 
 
 def _inside_case(case_id: str) -> dict:
@@ -152,6 +153,89 @@ def test_contract_boundary_defines_inside_outside_and_defect() -> None:
     assert "single-instance Postgres restart is not a failover" in CONTRACT_BOUNDARY
     assert "90s shutdown ceiling" in CONTRACT_BOUNDARY
     assert "FAR-2675" in CONTRACT_BOUNDARY
+    assert "replacement saq-runner pod is Ready only once its own heartbeat" in CONTRACT_BOUNDARY
+    assert "zero readiness 503/timeouts" in CONTRACT_BOUNDARY
+    assert "API contract index" in CONTRACT_BOUNDARY
+
+
+def test_parse_args_defaults_to_all_cases_and_accepts_a_filter(tmp_path: Path) -> None:
+    default = parse_args(["--evidence-dir", str(tmp_path)])
+    assert default.cases == ""
+    filtered = parse_args(["--evidence-dir", str(tmp_path), "--cases", "node-drain"])
+    assert filtered.cases == "node-drain"
+
+
+def test_parse_args_rejects_an_unknown_case_selection(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        parse_args(["--evidence-dir", str(tmp_path), "--cases", "node-drain,not-a-case"])
+    assert excinfo.value.code == 2
+    assert "unknown case id" in capsys.readouterr().err
+
+
+def _snapshot(t: float, *, pods: list[dict], endpoints: list[str] | None = None) -> str:
+    return json.dumps(
+        {
+            "t": t,
+            "pods": pods,
+            "endpoints": {"addresses": endpoints or [], "not_ready": []},
+            "endpoint_slices": [],
+        }
+    )
+
+
+def test_timeline_summary_reports_deletion_endpoint_and_replacement_times(tmp_path: Path) -> None:
+    args = parse_args(["--evidence-dir", str(tmp_path)])
+    rehearsal = Rehearsal(args)
+    path = tmp_path / "timeline.jsonl"
+    initial = {
+        "name": "backend-old",
+        "component": "backend",
+        "node": "worker",
+        "ip": "10.0.1.1",
+        "ready": "True",
+        "deletion_timestamp": None,
+        "containers": [{"state": {"running": {}}}],
+    }
+    deleted = {
+        **initial,
+        "ready": "True",
+        "deletion_timestamp": "2026-12-22T12:00:10Z",
+    }
+    replacement = {
+        "name": "backend-new",
+        "component": "backend",
+        "node": "control-plane",
+        "ip": "10.0.0.2",
+        "ready": "True",
+        "deletion_timestamp": None,
+        "containers": [{"state": {"running": {}}}],
+    }
+    from datetime import UTC, datetime
+
+    base = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC).timestamp()
+    lines = [
+        _snapshot(base, pods=[initial], endpoints=["10.0.1.1"]),
+        _snapshot(base + 1.0, pods=[deleted], endpoints=[]),
+        _snapshot(base + 12.0, pods=[], endpoints=[]),
+        _snapshot(base + 50.0, pods=[replacement], endpoints=["10.0.0.2"]),
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    summary = rehearsal.timeline_summary({"path": path}, base, target_pod="backend-old", target_node="worker")
+    hits = summary["first_observed_seconds"]
+    assert summary["available"] is True
+    assert summary["snapshots"] == 4
+    assert hits["pod_deletion_observed_seconds"] == 1.0
+    assert hits["pod_deletion_deadline_seconds"] == 10.0
+    assert hits["target_ip_removed_from_ready_endpoints_seconds"] == 1.0
+    assert hits["pod_gone_observed_seconds"] == 12.0
+    assert hits["replacement_backend_ready_seconds"] == 50.0
+
+
+def test_timeline_summary_is_unavailable_without_file(tmp_path: Path) -> None:
+    args = parse_args(["--evidence-dir", str(tmp_path)])
+    rehearsal = Rehearsal(args)
+    summary = rehearsal.timeline_summary({"path": tmp_path / "missing.jsonl"}, 1.0, target_pod="p")
+    assert summary == {"available": False}
 
 
 def test_parse_request_log_extracts_samples_and_derived_timings() -> None:
@@ -514,6 +598,16 @@ def test_graceful_stop_requires_handback_within_window_and_one_completion() -> N
     facts = _inside_case("worker-graceful-stop")
     facts["run_final_status"] = "failed"
     assert evaluate_case("worker-graceful-stop", facts).verdict == VERDICT_DEFECT
+    facts = _inside_case("worker-graceful-stop")
+    facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 56, "ready_connection_errors": 0}
+    verdict = evaluate_case("worker-graceful-stop", facts)
+    assert verdict.verdict == VERDICT_DEFECT
+    assert any("503" in item for item in verdict.defects)
+    facts = _inside_case("worker-graceful-stop")
+    facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 0, "ready_connection_errors": 1}
+    verdict = evaluate_case("worker-graceful-stop", facts)
+    assert verdict.verdict == VERDICT_DEFECT
+    assert any("readiness probe saw" in item for item in verdict.defects)
 
 
 def test_hard_kill_stuck_or_misattributed_is_a_defect() -> None:
@@ -537,11 +631,21 @@ def test_node_drain_blocked_or_erroring_is_a_defect() -> None:
     facts["drain_completed"] = False
     assert evaluate_case("node-drain", facts).verdict == VERDICT_DEFECT
     facts = _inside_case("node-drain")
-    facts["requests"] = {"http_5xx": 0, "connection_errors": 2}
+    facts["requests"] = {"http_5xx": 0, "connection_errors": 2, "ready_5xx": 0, "ready_connection_errors": 0}
     assert evaluate_case("node-drain", facts).verdict == VERDICT_DEFECT
     facts = _inside_case("node-drain")
-    facts["requests"] = {"http_5xx": 3, "connection_errors": 0}
+    facts["requests"] = {"http_5xx": 3, "connection_errors": 0, "ready_5xx": 0, "ready_connection_errors": 0}
     assert evaluate_case("node-drain", facts).verdict == VERDICT_DEFECT
+    facts = _inside_case("node-drain")
+    facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 1, "ready_connection_errors": 0}
+    verdict = evaluate_case("node-drain", facts)
+    assert verdict.verdict == VERDICT_DEFECT
+    assert any("503" in item for item in verdict.defects)
+    facts = _inside_case("node-drain")
+    facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 0, "ready_connection_errors": 1}
+    verdict = evaluate_case("node-drain", facts)
+    assert verdict.verdict == VERDICT_DEFECT
+    assert any("readiness probe saw" in item for item in verdict.defects)
 
 
 def test_single_instance_dependency_cases_must_not_claim_failover() -> None:

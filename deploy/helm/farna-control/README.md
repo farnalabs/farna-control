@@ -577,12 +577,25 @@ Each workload is sized to its own shutdown:
 |---|---|---|---|---|
 | backend | 60 | 10 | sleep 10 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 | frontend | 30 | 5 | sleep 5 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
-| saq-runner | 180 | 0 | — | RollingUpdate |
+| saq-runner | 180 | 0 | — | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 | saq-system | 180 | 0 | — | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 
 The SAQ grace (180 s) sits above SAQ's own shutdown ceiling (30 s job-drain
 grace + 60 s cancellation hard deadline) plus the FAR-1627 handback, mirroring
 the Fly shape (140 s drain against a 180 s `kill_timeout`).
+
+`saq-runner` and `saq-system` expose a worker readiness probe (`GET
+/healthz/worker` on the `http-worker` port 8082, enabled by
+`FARNA_CONTROL_WORKER_READY_PORT=8082`). The worker answers 200 only once its
+own SAQ heartbeat is registered in Redis (503 while starting/draining or when
+the check cannot read Redis), and refreshes that heartbeat every 10 s until it
+exits. Combined with `maxSurge 1` / `maxUnavailable 0`, the old worker stays
+serving until the replacement's heartbeat exists, so a graceful replacement
+never leaves the gating `runs` queue confirmed-empty and `/healthz/ready` stays
+200 (FAR-3492). The backend readiness probe also waits for the one-time API
+contract index build to finish off the event loop, so a freshly Ready backend
+pod serves its first `/api/v1/...` request without a multi-second event-loop
+stall (FAR-3492).
 
 `saq-system` runs **two replicas** by default (FAR-3338) with `maxSurge 1` /
 `maxUnavailable 0`, so the scheduler, cron and reconcile loops have a hot

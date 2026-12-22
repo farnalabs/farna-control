@@ -174,39 +174,63 @@ Server(("0.0.0.0", 8000), Handler).serve_forever()
 """
 
 CLIENT_SCRIPT = """\
-import sys, time, urllib.error, urllib.request
+import http.client, sys, time, urllib.parse
 
 primary = sys.argv[1]
 ready = sys.argv[2]
 duration = float(sys.argv[3])
 interval = float(sys.argv[4])
+request_timeout = float(sys.argv[5]) if len(sys.argv) > 5 else 5.0
 
 
-def probe(url):
+def _emit(line):
+    print(line, flush=True)
+
+
+def _close(conn):
     try:
-        with urllib.request.urlopen(url, timeout=5) as resp:
-            resp.read()
-            return resp.status
-    except urllib.error.HTTPError as exc:
-        try:
-            exc.read()
-        except Exception:
-            pass
-        return exc.code
+        conn.close()
+    except Exception:
+        pass
+
+
+def probe(url, *, capture_body=False):
+    parsed = urllib.parse.urlsplit(url)
+    started = time.time()
+    conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=request_timeout)
+    try:
+        conn.connect()
     except Exception as exc:
-        print("ERR %.3f %s %s" % (time.time(), url, (type(exc).__name__ + ": " + str(exc))[:160]), flush=True)
+        _emit("ERR %.3f %s phase=connect elapsed=%.3f %s: %s" % (time.time(), url, time.time() - started, type(exc).__name__, str(exc)[:160]))
+        _close(conn)
         return 0
+    try:
+        conn.request("GET", parsed.path or "/", headers={"Connection": "close"})
+        response = conn.getresponse()
+        body = response.read()
+        elapsed = time.time() - started
+        if elapsed >= 1.0:
+            _emit("SLOW %.3f %s %d %.3f" % (time.time(), url, response.status, elapsed))
+        if capture_body and response.status != 200:
+            snippet = body[:400].decode("utf-8", errors="replace").replace("\\\\n", " ")
+            _emit("BODY %.3f %s %d %s" % (time.time(), url, response.status, snippet))
+        return response.status
+    except Exception as exc:
+        _emit("ERR %.3f %s phase=response elapsed=%.3f %s: %s" % (time.time(), url, time.time() - started, type(exc).__name__, str(exc)[:160]))
+        return 0
+    finally:
+        _close(conn)
 
 
 end = time.time() + duration
 while time.time() < end:
     at = time.time()
     code = probe(primary)
-    rcode = "-" if ready == "-" else str(probe(ready))
-    print("REQ %.3f %d %s" % (at, code, rcode), flush=True)
+    rcode = "-" if ready == "-" else str(probe(ready, capture_body=True))
+    _emit("REQ %.3f %d %s" % (at, code, rcode))
     if interval > 0:
         time.sleep(interval)
-print("SUMMARY done", flush=True)
+_emit("SUMMARY done")
 """
 
 
@@ -347,6 +371,8 @@ class Rehearsal:
         self.selected_cases: tuple[str, ...] = parse_case_selection(getattr(args, "cases", ""))
         self.evidence_dir = args.evidence_dir.resolve()
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
+        chart_dir = getattr(args, "chart_dir", None)
+        self.chart_dir = chart_dir.resolve() if chart_dir is not None else CHART_DIR
         self.cluster = args.cluster_name.strip() or f"farna-fi-{uuid.uuid4().hex[:8]}"
         self.context = f"kind-{self.cluster}"
         self.cluster_created = False
@@ -398,6 +424,8 @@ class Rehearsal:
         self.migration_evidence_key_pem = ""
         self.results: list[CaseResult] = []
         self.client_namespaces: dict[str, str] = {}
+        self.client_logs: dict[str, str] = {}
+        self._active_samplers: list[dict[str, Any]] = []
         self.phase_error: Exception | None = None
         self._migration_lock_proc: subprocess.Popen[str] | None = None
 
@@ -958,7 +986,7 @@ class Rehearsal:
                 "helm-install-fi",
                 "install",
                 RELEASE_NAME,
-                str(CHART_DIR),
+                str(self.chart_dir),
                 "--namespace",
                 NAMESPACE,
                 "--values",
@@ -1472,11 +1500,295 @@ class Rehearsal:
         pod = self.get_pod(namespace, pod_name)
         phase = (pod.get("status") or {}).get("phase")
         logs = self.kube("client-logs", "-n", namespace, "logs", pod_name, timeout=90, record=False).stdout
+        self.client_logs[name] = logs
         self.evidence.write_text(f"client-{name}.log", logs)
         self.kube("delete-client", "-n", namespace, "delete", "pod", pod_name, "--ignore-not-found", timeout=60, record=False)
         if phase != "Succeeded":
             raise RehearsalError(f"client pod {pod_name} ended {phase!r}: {self.redact(_tail(logs))}")
         return parse_request_log(logs)
+
+    # -- drain/replacement timeline instrumentation (FAR-3492) -----------
+
+    def _quiet_kubectl_json(self, *args: str, timeout: float = 10.0) -> dict[str, Any] | None:
+        """Run a read-only kubectl query without recording it as case evidence.
+
+        The timeline sampler polls a few times a second; recording every poll
+        would bury the meaningful commands in commands.jsonl. The timeline
+        itself is the evidence.
+        """
+        try:
+            proc = subprocess.run(  # noqa: S603 - fixed argv list, never a shell
+                ["kubectl", "--context", self.context, *args],  # noqa: S607 - kubectl resolved from PATH
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        if proc.returncode != 0:
+            return None
+        try:
+            parsed = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    @staticmethod
+    def _summarize_pod(pod: dict[str, Any]) -> dict[str, Any]:
+        meta = pod.get("metadata") or {}
+        spec = pod.get("spec") or {}
+        status = pod.get("status") or {}
+        ready = None
+        for condition in status.get("conditions") or []:
+            if condition.get("type") == "Ready":
+                ready = condition.get("status")
+        containers: list[dict[str, Any]] = []
+        state_keys = ("startedAt", "finishedAt", "reason", "exitCode", "signal", "message")
+        for container in status.get("containerStatuses") or []:
+            state = container.get("state") or {}
+            simplified = {key: {inner: value for inner, value in (details or {}).items() if inner in state_keys} for key, details in state.items() if isinstance(details, dict)}
+            containers.append(
+                {
+                    "name": container.get("name"),
+                    "ready": container.get("ready"),
+                    "restart_count": container.get("restartCount"),
+                    "state": simplified,
+                }
+            )
+        return {
+            "name": meta.get("name"),
+            "component": (meta.get("labels") or {}).get("app.kubernetes.io/component"),
+            "node": spec.get("nodeName"),
+            "phase": status.get("phase"),
+            "ip": status.get("podIP"),
+            "deletion_timestamp": meta.get("deletionTimestamp"),
+            "ready": ready,
+            "containers": containers,
+        }
+
+    @staticmethod
+    def _summarize_endpoints(endpoints: dict[str, Any]) -> dict[str, Any]:
+        addresses: list[str] = []
+        not_ready: list[str] = []
+        for subset in endpoints.get("subsets") or []:
+            addresses.extend(str(item.get("ip")) for item in subset.get("addresses") or [] if item.get("ip"))
+            not_ready.extend(str(item.get("ip")) for item in subset.get("notReadyAddresses") or [] if item.get("ip"))
+        return {"addresses": sorted(addresses), "not_ready": sorted(not_ready)}
+
+    @staticmethod
+    def _summarize_endpoint_slice(item: dict[str, Any]) -> dict[str, Any]:
+        endpoints: list[dict[str, Any]] = []
+        for endpoint in item.get("endpoints") or []:
+            endpoints.append(
+                {
+                    "addresses": list(endpoint.get("addresses") or []),
+                    "node": endpoint.get("nodeName"),
+                    "conditions": endpoint.get("conditions") or {},
+                    "target": (endpoint.get("targetRef") or {}).get("name"),
+                }
+            )
+        return {"name": (item.get("metadata") or {}).get("name"), "endpoints": endpoints}
+
+    def _sample_timeline(self, path: Path, service: str, interval: float, stop: threading.Event) -> None:
+        with path.open("w", encoding="utf-8") as handle:
+            while not stop.is_set():
+                snapshot: dict[str, Any] = {"t": time.time()}
+                pods = self._quiet_kubectl_json("get", "pods", "-n", NAMESPACE, "-o", "json")
+                if pods is not None:
+                    snapshot["pods"] = [self._summarize_pod(pod) for pod in pods.get("items") or []]
+                endpoints = self._quiet_kubectl_json("get", "endpoints", service, "-n", NAMESPACE, "-o", "json")
+                if endpoints is not None:
+                    snapshot["endpoints"] = self._summarize_endpoints(endpoints)
+                slices = self._quiet_kubectl_json(
+                    "get",
+                    "endpointslices",
+                    "-n",
+                    NAMESPACE,
+                    "-l",
+                    f"kubernetes.io/service-name={service}",
+                    "-o",
+                    "json",
+                )
+                if slices is not None:
+                    snapshot["endpoint_slices"] = [self._summarize_endpoint_slice(item) for item in slices.get("items") or []]
+                handle.write(json.dumps(snapshot, sort_keys=True) + "\n")
+                handle.flush()
+                stop.wait(interval)
+
+    def start_timeline_sampler(self, name: str, *, service: str, interval: float = 0.5) -> dict[str, Any]:
+        path = self.evidence.directory / f"{name}-timeline.jsonl"
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=self._sample_timeline,
+            args=(path, service, interval, stop),
+            name=f"timeline-{name}",
+            daemon=True,
+        )
+        thread.start()
+        sampler = {"path": path, "stop": stop, "thread": thread, "name": name}
+        self._active_samplers.append(sampler)
+        return sampler
+
+    def stop_timeline_sampler(self, sampler: dict[str, Any]) -> None:
+        sampler["stop"].set()
+        sampler["thread"].join(timeout=10.0)
+        with contextlib.suppress(ValueError):
+            self._active_samplers.remove(sampler)
+
+    @staticmethod
+    def _iso_epoch(value: str | None) -> float | None:
+        if not value:
+            return None
+        try:
+            return datetime.fromisoformat(value).timestamp()
+        except ValueError:
+            return None
+
+    def timeline_summary(
+        self,
+        sampler: dict[str, Any],
+        injection_ts: float,
+        *,
+        target_pod: str,
+        target_node: str | None = None,
+    ) -> dict[str, Any]:
+        """Derive transition times from the sampled Kubernetes timeline."""
+        path: Path = sampler["path"]
+        if not path.exists():
+            return {"available": False}
+        snapshots: list[dict[str, Any]] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                snapshots.append(parsed)
+        summary: dict[str, Any] = {
+            "available": True,
+            "snapshots": len(snapshots),
+            "target_pod": target_pod,
+        }
+        target_ip: str | None = None
+        endpoints_have_target: bool | None = None
+        seen_target = False
+        first_hits: dict[str, float] = {}
+        initial_names = {pod.get("name") for pod in (snapshots[0].get("pods") or []) if pod.get("name")} if snapshots else set()
+
+        def mark(key: str, snapshot_t: float) -> None:
+            if key not in first_hits:
+                first_hits[key] = round(snapshot_t - injection_ts, 3)
+
+        for snapshot in snapshots:
+            snapshot_t = float(snapshot.get("t") or 0.0)
+            pods = snapshot.get("pods") or []
+            by_name = {pod.get("name"): pod for pod in pods}
+            target = by_name.get(target_pod)
+            if target is not None:
+                seen_target = True
+                if target.get("ip") and target_ip is None:
+                    target_ip = str(target["ip"])
+                if target.get("deletion_timestamp"):
+                    # Kubernetes deletionTimestamp on a pod is the deletion
+                    # DEADLINE (request time + grace period), not the request
+                    # start — keep it labelled as the deadline.
+                    deletion_epoch = self._iso_epoch(str(target["deletion_timestamp"]))
+                    if deletion_epoch is not None and "pod_deletion_deadline_seconds" not in first_hits:
+                        first_hits["pod_deletion_deadline_seconds"] = round(deletion_epoch - injection_ts, 3)
+                    mark("pod_deletion_observed_seconds", snapshot_t)
+                    if target.get("ready") == "False":
+                        mark("target_pod_not_ready_seconds", snapshot_t)
+                    for container in target.get("containers") or []:
+                        state = container.get("state") or {}
+                        if "terminated" in state:
+                            mark("container_terminated_observed_seconds", snapshot_t)
+                            finished = self._iso_epoch((state.get("terminated") or {}).get("finishedAt"))
+                            if finished is not None and "container_finished_at_seconds" not in first_hits:
+                                first_hits["container_finished_at_seconds"] = round(finished - injection_ts, 3)
+                    if target.get("node") and target_node is None:
+                        target_node = str(target["node"])
+            elif seen_target:
+                mark("pod_gone_observed_seconds", snapshot_t)
+            # Backend pod broken-readiness observation (kubelet removed it).
+            for pod in pods:
+                if pod.get("component") != "backend":
+                    continue
+                if pod.get("ready") == "False":
+                    mark("any_backend_pod_not_ready_seconds", snapshot_t)
+                container_state = (pod.get("containers") or [{}])[0].get("state") or {}
+                if "terminated" in container_state:
+                    mark("any_backend_container_terminated_observed_seconds", snapshot_t)
+            endpoints = snapshot.get("endpoints") or {}
+            if target_ip and endpoints.get("addresses") is not None:
+                present = target_ip in endpoints["addresses"]
+                if endpoints_have_target is None:
+                    endpoints_have_target = present
+                if endpoints_have_target and not present:
+                    mark("target_ip_removed_from_ready_endpoints_seconds", snapshot_t)
+                    endpoints_have_target = False
+                elif not endpoints_have_target and present:
+                    mark("target_ip_ready_again_seconds", snapshot_t)
+                    endpoints_have_target = True
+                if target_ip in (endpoints.get("not_ready") or []):
+                    mark("target_ip_in_not_ready_addresses_seconds", snapshot_t)
+            for service_slice in snapshot.get("endpoint_slices") or []:
+                for endpoint in service_slice.get("endpoints") or []:
+                    conditions = endpoint.get("conditions") or {}
+                    if target_ip and target_ip in (endpoint.get("addresses") or []):
+                        if conditions.get("ready") is False:
+                            mark("target_slice_ready_false_seconds", snapshot_t)
+                        if conditions.get("terminating") is True:
+                            mark("target_slice_terminating_true_seconds", snapshot_t)
+                        if conditions.get("serving") is False:
+                            mark("target_slice_serving_false_seconds", snapshot_t)
+            # Replacement pods becoming Ready (a NEW backend replica / saq-runner
+            # pod that did not exist in the first snapshot).
+            for pod in pods:
+                if pod.get("name") in initial_names or pod.get("name") == target_pod:
+                    continue
+                if pod.get("component") == "backend" and pod.get("ready") == "True":
+                    mark("replacement_backend_ready_seconds", snapshot_t)
+                if pod.get("component") == "saq-runner" and pod.get("ready") == "True":
+                    mark("replacement_saq_runner_ready_seconds", snapshot_t)
+        summary["target_ip"] = target_ip
+        summary["first_observed_seconds"] = dict(sorted(first_hits.items()))
+        return summary
+
+    def client_diagnostics(self, name: str) -> dict[str, Any]:
+        logs = self.client_logs.get(name, "")
+        error_lines = [line for line in logs.splitlines() if line.startswith("ERR ")]
+        slow_lines = [line for line in logs.splitlines() if line.startswith("SLOW ")]
+        body_lines = [line for line in logs.splitlines() if line.startswith("BODY ")]
+        return {
+            "error_lines": error_lines[:20],
+            "slow_lines": slow_lines[:60],
+            "body_lines": body_lines[:60],
+        }
+
+    def capture_backend_logs(self, name: str) -> dict[str, str]:
+        """Save timestamped logs for the current backend pods (FAR-3492 evidence)."""
+        saved: dict[str, str] = {}
+        for pod in self.backend_pods():
+            pod_name = str(pod["metadata"]["name"])
+            proc = self.kube(
+                f"capture-log-{pod_name}",
+                "-n",
+                NAMESPACE,
+                "logs",
+                pod_name,
+                "--timestamps",
+                timeout=60,
+                record=False,
+                check=False,
+            )
+            if proc.returncode != 0:
+                continue
+            relative = f"{name}-pod-{pod_name}.log"
+            self.evidence.write_text(relative, proc.stdout)
+            saved[pod_name] = relative
+        return saved
 
     def slow_stub_logs(self) -> str:
         if not self.slow_stub_pod:
@@ -1645,6 +1957,7 @@ class Rehearsal:
         started = time.monotonic()
         with self.phase(name):
             pdb = self.backend_pdb_info()
+            target_pod = ""
             deps_nodes = {pod.get("spec", {}).get("nodeName") for pod in self.pods(DEPS_NAMESPACE, POSTGRES_SELECTOR) + self.pods(DEPS_NAMESPACE, REDIS_SELECTOR)}
             backend = [pod for pod in self.backend_pods() if self.pod_ready(pod)]
             candidates = [pod for pod in backend if pod.get("spec", {}).get("nodeName") not in deps_nodes]
@@ -1663,7 +1976,9 @@ class Rehearsal:
             if not candidates:
                 raise RehearsalError(f"no backend replica scheduled off the dependency node {deps_nodes!r}; cannot drain without evicting Postgres/Redis")
             target_node = str(candidates[0]["spec"]["nodeName"])
+            target_pod = str(candidates[0]["metadata"]["name"])
             node_pods_before = [str(pod["metadata"]["name"]) for pod in self.all_pods(NAMESPACE) if pod.get("spec", {}).get("nodeName") == target_node]
+            sampler = self.start_timeline_sampler("node-drain", service=self.backend_service)
             client = self.start_client("node-drain", duration=220.0)
             time.sleep(2.0)
             injection_ts = time.time()
@@ -1702,7 +2017,15 @@ class Rehearsal:
                 workloads_seconds = round(time.time() - injection_ts, 3)
             except RehearsalError:
                 recovered = False
-            measurement = self.finish_client("node-drain", client, wait_timeout=120.0)
+            measurement = self.finish_client("node-drain", client, wait_timeout=300.0)
+            self.stop_timeline_sampler(sampler)
+            timeline = self.timeline_summary(
+                sampler,
+                injection_ts,
+                target_pod=target_pod,
+                target_node=target_node,
+            )
+            backend_logs = self.capture_backend_logs(name)
             stats, timings = self._collect_requests(
                 name,
                 measurement,
@@ -1751,6 +2074,7 @@ class Rehearsal:
                 timings=timings,
                 extra={
                     "target_node": target_node,
+                    "target_pod": target_pod,
                     "drain_returncode": drain.returncode,
                     "drain_stderr_tail": self.redact(_tail(drain.stderr or "")),
                     "pdb_before": pdb,
@@ -1758,6 +2082,9 @@ class Rehearsal:
                     "readiness_error": readiness_error,
                     "injection_epoch": injection_ts,
                     "app_pods_on_drained_node_before": node_pods_before,
+                    "timeline": timeline,
+                    "client_diagnostics": self.client_diagnostics(name),
+                    "backend_logs": backend_logs,
                 },
             )
 
@@ -1815,6 +2142,7 @@ class Rehearsal:
             baseline_done = self.count_stub(baseline_logs, "DONE", case)
             baseline_abort = self.count_stub(baseline_logs, "ABORT", case)
             worker = self._runs_worker_pod()
+            sampler = self.start_timeline_sampler("worker-graceful-stop", service=self.backend_service)
             client = self.start_client("worker-graceful", duration=45.0)
             run_id = self.trigger_run("trigger-graceful-run", pipeline_id)
             self.wait_run_status("graceful-running", run_id, {"running"}, timeout=90)
@@ -1839,6 +2167,8 @@ class Rehearsal:
                 description="replacement saq-runner pod to be ready",
             )
             client_measurement = self.finish_client("worker-graceful", client, wait_timeout=90.0)
+            self.stop_timeline_sampler(sampler)
+            timeline = self.timeline_summary(sampler, injection_ts, target_pod=worker)
             stats, timings = self._collect_requests(
                 name,
                 client_measurement,
@@ -1915,6 +2245,8 @@ class Rehearsal:
                     "run_error_code": final.get("error_code"),
                     "run_error_detail": self.redact(str(final.get("error_detail") or ""))[:400],
                     "injection_epoch": injection_ts,
+                    "timeline": timeline,
+                    "client_diagnostics": self.client_diagnostics(name),
                 },
             )
 
@@ -2620,7 +2952,7 @@ class Rehearsal:
                 "helm",
                 "template",
                 MIGRATE_RELEASE,
-                str(CHART_DIR),
+                str(self.chart_dir),
                 "--namespace",
                 MIGRATE_NAMESPACE,
                 "--values",
@@ -2682,7 +3014,7 @@ class Rehearsal:
             "helm-install-migrate-old-release",
             "install",
             MIGRATE_RELEASE,
-            str(CHART_DIR),
+            str(self.chart_dir),
             "--namespace",
             MIGRATE_NAMESPACE,
             "--values",
@@ -2733,7 +3065,7 @@ class Rehearsal:
                 self.context,
                 "upgrade",
                 MIGRATE_RELEASE,
-                str(CHART_DIR),
+                str(self.chart_dir),
                 "--namespace",
                 MIGRATE_NAMESPACE,
                 "--values",
@@ -2852,7 +3184,7 @@ class Rehearsal:
                 self.context,
                 "upgrade",
                 MIGRATE_RELEASE,
-                str(CHART_DIR),
+                str(self.chart_dir),
                 "--namespace",
                 MIGRATE_NAMESPACE,
                 "--values",
@@ -3157,6 +3489,8 @@ class Rehearsal:
     # -- orchestration / teardown ---------------------------------------
 
     def teardown(self) -> str:
+        for sampler in list(self._active_samplers):
+            self.stop_timeline_sampler(sampler)
         for forward in [self.api, *self.port_forwards]:
             forward.stop()
         proc = self._migration_lock_proc
@@ -3191,7 +3525,7 @@ class Rehearsal:
             "host": f"{platform.node()} ({platform.platform()})",
             "cluster": self.cluster,
             "teardown": teardown_status,
-            "chart": str(CHART_DIR),
+            "chart": str(self.chart_dir),
             "namespace": f"{NAMESPACE} (deps: {DEPS_NAMESPACE}, migration: {MIGRATE_NAMESPACE})",
             "images": {
                 "release_tag": self.release_tag,
@@ -3223,7 +3557,7 @@ class Rehearsal:
         return matrix, exit_code
 
     def run_injections(self) -> None:
-        case_functions = {
+        case_functions: dict[str, Callable[[], CaseResult]] = {
             "backend-pod-kill": self.case_backend_pod_kill,
             "node-drain": self.case_node_drain,
             "worker-graceful-stop": self.case_worker_graceful_stop,
@@ -3269,15 +3603,21 @@ class Rehearsal:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--evidence-dir", type=Path, required=True, help="directory for matrix.json, report.txt and the redacted command transcript")
-    parser.add_argument("--release-tag", default=DEFAULT_RELEASE_TAG, help="previous published release tag used as the migration case's FROM release")
-    parser.add_argument("--app-backend-image", default="", help="backend image for the reference topology (default: build the current checkout)")
-    parser.add_argument("--app-frontend-image", default="", help="frontend image for the reference topology (default: build the current checkout)")
-    parser.add_argument("--cluster-name", default="", help="kind cluster name (default: unique generated name)")
     parser.add_argument(
         "--cases",
         default="",
         help="comma-separated subset of case ids to run (default: all; e.g. redis-restart)",
     )
+    parser.add_argument(
+        "--chart-dir",
+        type=Path,
+        default=None,
+        help="override the Helm chart directory (default: deploy/helm/farna-control)",
+    )
+    parser.add_argument("--release-tag", default=DEFAULT_RELEASE_TAG, help="previous published release tag used as the migration case's FROM release")
+    parser.add_argument("--app-backend-image", default="", help="backend image for the reference topology (default: build the current checkout)")
+    parser.add_argument("--app-frontend-image", default="", help="frontend image for the reference topology (default: build the current checkout)")
+    parser.add_argument("--cluster-name", default="", help="kind cluster name (default: unique generated name)")
     parser.add_argument("--keep", action="store_true", help="leave the kind cluster in place for debugging (never deletes a pre-existing cluster)")
     args = parser.parse_args(argv)
     try:

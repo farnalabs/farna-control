@@ -196,7 +196,11 @@ class TestRunsWorkerStartupWiring:
             patch.object(tr, "get_settings", return_value=_worker_settings()),
         ):
             startup = saq_worker.system_settings()["startup"]
-        assert startup == saq_worker._startup_event_bus_hook
+        assert startup == [
+            saq_worker._startup_event_bus_hook,
+            saq_worker._startup_worker_readiness_hook,
+        ]
+        assert saq_worker._startup_takeover_nudge_hook not in startup
 
     @pytest.mark.asyncio
     async def test_startup_hook_enqueues_one_nudge(self) -> None:
