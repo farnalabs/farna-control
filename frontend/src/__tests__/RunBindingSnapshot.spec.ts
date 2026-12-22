@@ -135,6 +135,30 @@ describe('RunBindingSnapshot', () => {
     expect(provenance.text()).toContain('No model call has been observed yet.')
   })
 
+  it('omits provenance rows without a class and tolerates absent provenance maps', () => {
+    const sparse = {
+      schema_version: '1',
+      snapshot_identity: { snapshot_digest: 'sha256:' + 'f'.repeat(64) },
+      snapshot_identity_provenance: { snapshot_digest: {} },
+      slots: [
+        {
+          ...snapshot.slots[0],
+          model_identity_provenance: { model_requested_classes: {} },
+        },
+      ],
+    } as unknown as BindingSnapshot
+    const sparseWrapper = mount(RunBindingSnapshot, { props: { snapshot: sparse } })
+    expect(sparseWrapper.find('[data-testid="run-binding-snapshot-provenance"]').exists()).toBe(false)
+
+    const withoutMaps = {
+      schema_version: '1',
+      snapshot_identity: { snapshot_digest: 'sha256:' + 'f'.repeat(64) },
+      slots: [{ ...snapshot.slots[0], model_identity_provenance: undefined }],
+    } as unknown as BindingSnapshot
+    const withoutMapsWrapper = mount(RunBindingSnapshot, { props: { snapshot: withoutMaps } })
+    expect(withoutMapsWrapper.find('[data-testid="run-binding-snapshot-provenance"]').exists()).toBe(false)
+  })
+
   it('renders served model identities when the snapshot records them', () => {
     const servedSnapshot: BindingSnapshot = {
       ...snapshot,
