@@ -420,7 +420,7 @@
         "detection_only_outputs": [
           {
             "source_kind": "projected_rule_file",
-            "source_name": ".farna-guidance/architecture.md",
+            "source_name": "projected-rule:sha256:063c1014ce8e78fa417f10bfe0b28748f517a52ff4ffb70e88e529dee810e972",
             "output": {
               "stack_tuple": "python-uv-pytest",
               "artefact_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
@@ -435,7 +435,7 @@
           },
           {
             "source_kind": "projected_rule_file",
-            "source_name": ".farna-rules/fixer.md",
+            "source_name": "projected-rule:sha256:0960aa89f856619269eaadfef67018ceb35eca363a7a8945d0d533c4c24cdee9",
             "output": {
               "stack_tuple": "python-uv-pytest",
               "artefact_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",
@@ -450,7 +450,7 @@
           },
           {
             "source_kind": "projected_rule_file",
-            "source_name": "AGENTS.md",
+            "source_name": "projected-rule:sha256:cfedf6fc499f2a07a1ecd6781ad1877381309932c1256eac7eb367ccdc8d842b",
             "output": {
               "stack_tuple": "python-uv-pytest",
               "artefact_digest": "sha256:09e254e955dab591e13283b7ba387df7ceed92705a033a51fa0005099f842373",

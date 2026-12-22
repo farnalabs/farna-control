@@ -498,6 +498,13 @@ def _require_str(payload: Mapping[str, Any], key: str, *, context: str) -> str:
     return value
 
 
+def _require_text(payload: Mapping[str, Any], key: str, *, context: str) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str):
+        raise RulesProjectionInputError(f"{context} must record a text {key!r}")
+    return value
+
+
 def _document_to_dict(document: CompiledRuleDocument) -> dict[str, Any]:
     return {
         "source_path": document.source_path,
@@ -520,7 +527,7 @@ def _document_from_dict(raw: Any, index: int) -> CompiledRuleDocument:
         kind=_require_str(raw, "kind", context=context),
         document_id=_require_str(raw, "document_id", context=context),
         display_name=_require_str(raw, "display_name", context=context),
-        content=_require_str(raw, "content", context=context),
+        content=_require_text(raw, "content", context=context),
         content_digest=_require_str(raw, "content_digest", context=context),
     )
 
@@ -743,13 +750,16 @@ class RulesProjectionAdapter:
         pinned_digest: str | None = None,
     ) -> DriftReport:
         """Report the named drift state between repository source and compiled artefact."""
-        if compiled is not None:
-            resolved_compiled = _coerce_artefact(compiled)
+        resolved_compiled: CompiledRuleArtefact | None = _coerce_artefact(compiled) if compiled is not None else None
+        if resolved_compiled is not None:
             credential_paths = _credential_paths_from_artefact(resolved_compiled)
             if credential_paths:
                 raise RulesProjectionCredentialError(paths=credential_paths)
-        else:
-            resolved_compiled = None
+        resolved_stack = self._resolve_stack_tuple(None)
+        if resolved_compiled is not None and resolved_compiled.stack_tuple != resolved_stack:
+            raise RulesProjectionUnsupportedStackError(
+                f"compiled rule artefact targets stack tuple {resolved_compiled.stack_tuple!r}; this drift check supports {resolved_stack!r}",
+            )
         if source is None:
             return DriftReport(
                 state=DriftState.SOURCE_MISSING,
@@ -766,17 +776,14 @@ class RulesProjectionAdapter:
                 detail="no rule source is present",
             )
         fresh = self.compile_rules(normalized)
-        if compiled is None:
+        if resolved_compiled is None:
             return DriftReport(
                 state=DriftState.COMPILED_STALE,
                 source_digest=fresh.source_digest,
                 compiled_digest=None,
                 detail="no compiled rule artefact is present",
             )
-        resolved = resolved_compiled if resolved_compiled is not None else _coerce_artefact(compiled)
-        credential_paths = _credential_paths_from_artefact(resolved)
-        if credential_paths:
-            raise RulesProjectionCredentialError(paths=credential_paths)
+        resolved = resolved_compiled
         integrity_problem = _artefact_integrity_problem(resolved)
         if integrity_problem is not None:
             return DriftReport(
@@ -842,7 +849,7 @@ class RulesProjectionAdapter:
         )
         outputs = tuple(
             record_projected_rule_output(
-                rule_path=file.path,
+                rule_path=f"projected-rule:{file.content_digest}",
                 output={
                     "stack_tuple": resolved_stack,
                     "artefact_digest": resolved.digest,

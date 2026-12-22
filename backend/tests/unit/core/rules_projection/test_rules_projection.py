@@ -178,6 +178,30 @@ def test_compile_defaults_display_name_and_handles_a_rule_only_source() -> None:
     assert document.content == "Fix the root cause.\n"
 
 
+def test_rule_id_with_claim_word_projects_with_detection_only_outputs() -> None:
+    adapter = _adapter()
+    source = {
+        ".farna/resources/rules/guard.md": "---\nkind: rule\nid: guard\ndisplayName: Guard\n---\n\nRule body.\n",
+    }
+    artefact = adapter.compile_rules(source)
+    projected = adapter.project_rules(artefact)
+    assert [file.path for file in projected.files] == [".farna-rules/guard.md"]
+    assert len(projected.detection_only_outputs) == 1
+    assert projected.detection_only_outputs[0].source_name == f"projected-rule:{projected.files[0].content_digest}"
+    assert not check_detection_only_evidence(projected.detection_only_outputs)
+
+
+def test_empty_document_body_round_trips_through_serialisation_and_projection() -> None:
+    adapter = _adapter()
+    artefact = adapter.compile_rules({".farna/resources/rules/empty.md": "---\nkind: rule\nid: empty\ndisplayName: Empty\n---\n"})
+    assert artefact.documents[0].content == ""
+    round_tripped = compiled_artefact_from_dict(compiled_artefact_to_dict(artefact))
+    assert round_tripped == artefact
+    projected = adapter.project_rules(compiled_artefact_to_dict(artefact))
+    assert projected.files[0].path == ".farna-rules/empty.md"
+    assert projected.files[0].content == ""
+
+
 def test_compile_pin_and_project_python_stack_rules_are_deterministic() -> None:
     adapter = _adapter()
     source = clean_reference_source()
@@ -245,6 +269,10 @@ def test_detect_drift_names_all_four_states() -> None:
     assert "stale relative to its source" in altered_drift.detail
     assert adapter.detect_drift(None, compiled, pinned_digest=pinned.artefact_digest).state is DriftState.SOURCE_MISSING
     assert adapter.detect_drift({}, compiled, pinned_digest=pinned.artefact_digest).state is DriftState.SOURCE_MISSING
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
+        build_rules_projection_adapter(stack_tuple="typescript-pnpm-vitest").detect_drift(None, None)
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
+        adapter.detect_drift(None, replace(compiled, stack_tuple="typescript-pnpm-vitest"))
 
 
 def test_typescript_stack_projection_is_refused_with_named_error() -> None:
