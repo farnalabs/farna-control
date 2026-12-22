@@ -7,101 +7,6 @@
   "checkpointed_at": "2026-12-22T14:45:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1797950732-8248ea60::4626": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1797950732-8248ea60",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "rt\",\"timestamp\":1797951315674,\"sessionID\":\"ses_d61c0d94affeLuRiwbL6JoI73u\",\"part\":{\"id\":\"prt_29e3fdecf001r2Y8nHt8lxHuHu\",\"messageID\":\"msg_29e3fd5a7001o6due5GuDAah0m\",\"sessionID\":\"ses_d61c0d94affeLuRiwbL6JoI73u\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797951316947,\"sessionID\":\"ses_d61c0d94affeLuRiwbL6JoI73u\",\"part\":{\"id\":\"prt_29e3fe352001y5Y4tdBhK44NqF\",\"messageID\":\"msg_29e3fd5a7001o6due5GuDAah0m\",\"sessionID\":\"ses_d61c0d94affeLuRiwbL6JoI73u\",\"type\":\"text\",\"text\":\"Resolved `docs/product-map/unbound-behaviours.md` by regenerating it from the merged tree with `scripts/run_behaviour_bindings_baseline.py --write-report` (combined counts: `837 of 1041`; `453 node, 155 feature, 229 module`). No conflict markers remain and `git diff --check` passes.\",\"time\":{\"start\":1797951316818,\"end\":1797951316898}}}\n{\"type\":\"step_finish\",\"timestamp\":1797951316948,\"sessionID\":\"ses_d61c0d94affeLuRiwbL6JoI73u\",\"part\":{\"id\":\"prt_29e3fe3a7001ryiLiG4NBW5t1l\",\"reason\":\"stop\",\"messageID\":\"msg_29e3fd5a7001o6due5GuDAah0m\",\"sessionID\":\"ses_d61c0d94affeLuRiwbL6JoI73u\",\"type\":\"step-finish\",\"tokens\":{\"total\":33685,\"input\":854,\"output\":79,\"reasoning\":138,\"cache\":{\"write\":0,\"read\":32614}},\"cost\":0.000356142}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-22T14:55:19Z",
-      "last_reason": "conflict_failed_quick_gate",
-      "pr_number": 4626,
-      "quick_gate": {
-        "changed_paths": [
-          "backend/src/farna/api/routes/audit.py",
-          "backend/src/farna/api/routes/runs.py",
-          "backend/src/farna/binding_snapshot/historical.py",
-          "backend/src/farna/binding_snapshot/schema.py",
-          "backend/src/farna/binding_snapshot_identity.py",
-          "backend/src/farna/canonical_json.py",
-          "backend/src/farna/core/binding_snapshot_render.py",
-          "backend/src/farna/core/evidence_pack/canonical.py",
-          "backend/src/farna/core/evidence_pack/redaction.py",
-          "backend/src/farna/core/evidence_pack/run_record.py",
-          "backend/src/farna/core/release_evidence/collect.py",
-          "backend/tests/integration/test_evidence_pack_run_record_e2e.py",
-          "backend/tests/unit/api/test_runs_endpoint.py",
-          "backend/tests/unit/core/binding_snapshot/test_binding_snapshot_historical.py",
-          "backend/tests/unit/core/binding_snapshot/test_binding_snapshot_identity.py",
-          "backend/tests/unit/core/evidence_pack/test_evidence_pack.py",
-          "backend/tests/unit/core/evidence_pack/test_evidence_pack_redaction.py",
-          "backend/tests/unit/core/evidence_pack/test_run_record_route_helper.py",
-          "backend/tests/unit/core/release_evidence/test_collect.py",
-          "docs/architecture.md",
-          "docs/offline-verifiable-evidence.md",
-          "docs/product-map/core/run-binding-snapshot.md",
-          "docs/product-map/unbound-behaviours.md",
-          "frontend/src/__tests__/RunBindingSnapshot.spec.ts",
-          "frontend/src/__tests__/RunDetailBindingSnapshot.spec.ts",
-          "frontend/src/__tests__/components/FirstRunWizardResultScreen.spec.ts",
-          "frontend/src/components/runs/RunBindingSnapshot.vue",
-          "frontend/src/lib/api/schema.ts",
-          "frontend/src/locales/en-US.js",
-          "frontend/src/manifest.yaml"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 246\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
-            "name": "python_syntax",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_check",
-            "status": "passed"
-          },
-          {
-            "name": "ruff_format",
-            "status": "passed"
-          },
-          {
-            "name": "yaml_parse",
-            "status": "passed"
-          },
-          {
-            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
-            "name": "frontend_eslint",
-            "status": "skipped"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 246\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
-            "name": "python_syntax"
-          }
-        ],
-        "ok": false,
-        "skipped": [
-          "frontend_eslint"
-        ],
-        "warnings": [
-          {
-            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
-            "name": "eslint_unavailable"
-          }
-        ]
-      },
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "28a14e4a-3dfc-403d-b67c-a303d65670fd",
   "created_at": "2026-12-22T14:45:32Z",
   "dispatched_at": null,
@@ -189,6 +94,96 @@
       "number": 4624,
       "reason": "base is not main",
       "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": ",\"timestamp\":1797951632280,\"sessionID\":\"ses_d61bc04ccffe4yfaFP8PGNVSer\",\"part\":{\"id\":\"prt_29e44b391001M6ageYcKT14kGk\",\"messageID\":\"msg_29e44adeb001gv6QNPG2XrvSEz\",\"sessionID\":\"ses_d61bc04ccffe4yfaFP8PGNVSer\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797951632899,\"sessionID\":\"ses_d61bc04ccffe4yfaFP8PGNVSer\",\"part\":{\"id\":\"prt_29e44b3c2001mdzmZ0yVIypVKU\",\"messageID\":\"msg_29e44adeb001gv6QNPG2XrvSEz\",\"sessionID\":\"ses_d61bc04ccffe4yfaFP8PGNVSer\",\"type\":\"text\",\"text\":\"Resolved `docs/product-map/unbound-behaviours.md` by regenerating it from the merged tree via `scripts/run_behaviour_bindings_baseline.py --write-report` (837 of 1041 bound: 453 node, 155 feature, 229 module). No conflict markers remain; `git diff --check` is clean for the resolved path.\",\"time\":{\"start\":1797951632322,\"end\":1797951632848}}}\n{\"type\":\"step_finish\",\"timestamp\":1797951632900,\"sessionID\":\"ses_d61bc04ccffe4yfaFP8PGNVSer\",\"part\":{\"id\":\"prt_29e44b5d50014WSsosiop6y2dB\",\"reason\":\"stop\",\"messageID\":\"msg_29e44adeb001gv6QNPG2XrvSEz\",\"sessionID\":\"ses_d61bc04ccffe4yfaFP8PGNVSer\",\"type\":\"step-finish\",\"tokens\":{\"total\":29498,\"input\":228,\"output\":79,\"reasoning\":7,\"cache\":{\"write\":0,\"read\":29184}},\"cost\":0.000173352}}\n",
+      "conflict_failure_reason": "conflict_failed_quick_gate",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "a2e4ba346ac4e86827bba3569ddf5269a7d7f140",
+      "number": 4626,
+      "quick_gate": {
+        "changed_paths": [
+          "backend/src/farna/api/routes/audit.py",
+          "backend/src/farna/api/routes/runs.py",
+          "backend/src/farna/binding_snapshot/historical.py",
+          "backend/src/farna/binding_snapshot/schema.py",
+          "backend/src/farna/binding_snapshot_identity.py",
+          "backend/src/farna/canonical_json.py",
+          "backend/src/farna/core/binding_snapshot_render.py",
+          "backend/src/farna/core/evidence_pack/canonical.py",
+          "backend/src/farna/core/evidence_pack/redaction.py",
+          "backend/src/farna/core/evidence_pack/run_record.py",
+          "backend/src/farna/core/release_evidence/collect.py",
+          "backend/tests/integration/test_evidence_pack_run_record_e2e.py",
+          "backend/tests/unit/api/test_runs_endpoint.py",
+          "backend/tests/unit/core/binding_snapshot/test_binding_snapshot_historical.py",
+          "backend/tests/unit/core/binding_snapshot/test_binding_snapshot_identity.py",
+          "backend/tests/unit/core/evidence_pack/test_evidence_pack.py",
+          "backend/tests/unit/core/evidence_pack/test_evidence_pack_redaction.py",
+          "backend/tests/unit/core/evidence_pack/test_run_record_route_helper.py",
+          "backend/tests/unit/core/release_evidence/test_collect.py",
+          "docs/architecture.md",
+          "docs/offline-verifiable-evidence.md",
+          "docs/product-map/core/run-binding-snapshot.md",
+          "docs/product-map/unbound-behaviours.md",
+          "frontend/src/__tests__/RunBindingSnapshot.spec.ts",
+          "frontend/src/__tests__/RunDetailBindingSnapshot.spec.ts",
+          "frontend/src/__tests__/components/FirstRunWizardResultScreen.spec.ts",
+          "frontend/src/components/runs/RunBindingSnapshot.vue",
+          "frontend/src/lib/api/schema.ts",
+          "frontend/src/locales/en-US.js",
+          "frontend/src/manifest.yaml"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 246\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
+            "name": "python_syntax",
+            "status": "failed"
+          },
+          {
+            "name": "ruff_check",
+            "status": "passed"
+          },
+          {
+            "name": "ruff_format",
+            "status": "passed"
+          },
+          {
+            "name": "yaml_parse",
+            "status": "passed"
+          },
+          {
+            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
+            "name": "frontend_eslint",
+            "status": "skipped"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 246\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
+            "name": "python_syntax"
+          }
+        ],
+        "ok": false,
+        "skipped": [
+          "frontend_eslint"
+        ],
+        "warnings": [
+          {
+            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
+            "name": "eslint_unavailable"
+          }
+        ]
+      },
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3415): include snapshot identity and provenance in receipt and evidence chain"
     }
   ],
   "included": [],
@@ -196,21 +191,9 @@
     "batch_size": 1,
     "max_batch_size": 8
   },
-  "pending_prs": [
-    {
-      "head_ref": "dist/far-3415-snapshot-receipt-evidence",
-      "head_sha": "a2e4ba346ac4e86827bba3569ddf5269a7d7f140",
-      "labels": [
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4626,
-      "title": "feat(FAR-3415): include snapshot identity and provenance in receipt and evidence chain"
-    }
-  ],
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T14:56:30Z",
+  "updated_at": "2026-12-22T15:00:37Z",
   "version": 1
 }
