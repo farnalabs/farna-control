@@ -22,7 +22,11 @@ from farna.core.agent_composition import (
     SnippetVersionInput,
     resolve_composition,
 )
-from farna.core.agent_validation import AgentVersionValidationError, validate_agent_version_for_publish
+from farna.core.agent_validation import (
+    AgentVersionValidationError,
+    validate_agent_version_definition,
+    validate_agent_version_for_publish,
+)
 from farna.core.environment_profile_pinning import AgentVersionBindingError
 from farna.db.models.agent_version import AgentVersion
 from farna.db.models.snapshot_agent_pin import (
@@ -58,6 +62,42 @@ class AgentResolution:
     provenance: Mapping[str, Any]
 
 
+def _effective_definition_fields(version: AgentVersionInput, ancestors: Mapping[str, AgentVersionInput]) -> tuple[str | None, str | None, list[str]]:
+    chain = [version]
+    seen = {str(version.id)}
+    cursor = version.parent_version_id
+    while cursor is not None and str(cursor) not in seen:
+        seen.add(str(cursor))
+        parent = ancestors.get(str(cursor))
+        if parent is None:
+            break
+        chain.append(parent)
+        cursor = parent.parent_version_id
+    harness: str | None = None
+    model_class: str | None = None
+    capabilities: list[str] = []
+    for item in reversed(chain):
+        if item.harness is not None:
+            harness = item.harness
+        if item.model_class is not None:
+            model_class = item.model_class
+        for capability in item.required_environment_capabilities:
+            if capability not in capabilities:
+                capabilities.append(capability)
+    return harness, model_class, capabilities
+
+
+def _validate_resolution_entry(version: AgentVersionInput, ancestors: Mapping[str, AgentVersionInput]) -> None:
+    effective_harness, effective_model_class, capabilities = _effective_definition_fields(version, ancestors)
+    validate_agent_version_definition(
+        kind=version.kind,
+        harness=effective_harness,
+        model_class=effective_model_class,
+        required_environment_capabilities=capabilities,
+        subject=f"agent version '{version.id}'",
+    )
+
+
 def resolve_agent_version(
     version: AgentVersionInput,
     ancestors: Mapping[str, AgentVersionInput],
@@ -67,6 +107,7 @@ def resolve_agent_version(
     resolved_model_id: str,
 ) -> AgentResolution:
     """Resolve a version and its ancestors into resolved_json, bundle bytes and both digests."""
+    _validate_resolution_entry(version, ancestors)
     composition = resolve_composition(version, ancestors, snippets=snippets)
     resolved_model, resolved_digest = build_resolved_model_with_digest(composition, identity, resolved_model_id)
     bundle = build_runner_bundle(composition, identity, resolved_model_id)

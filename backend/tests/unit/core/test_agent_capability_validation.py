@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from farna.core.agent_composition import AgentIdentity, AgentVersionInput
+from farna.core.agent_resolution import preview_agent_version, resolve_agent_version
 from farna.core.agent_validation import (
     PROFILE_CAPABILITY_INVALID,
     AgentVersionValidationError,
@@ -24,6 +27,7 @@ from farna.core.agent_validation import (
 from farna.core.environment_profile_pinning import AgentVersionBindingError
 from farna.core.graph_validator import GraphValidator, ValidationResult
 from farna.core.model_class_registry import ModelClassResolutionError
+from farna.db.bundled_runner_template import build_bundled_runner_profile_values
 from farna.db.crud.pipeline_snapshot import (
     _build_environment_profile_pins,
     _resolve_model_classes_for_snapshot,
@@ -124,6 +128,31 @@ def _pipeline(**overrides: Any) -> SimpleNamespace:
     }
     base.update(overrides)
     return SimpleNamespace(**base)
+
+
+def _input_version(**overrides: Any) -> AgentVersionInput:
+    base = AgentVersionInput(
+        id="11111111-1111-4111-8111-111111111111",
+        agent_id="agent-1",
+        organisation_id="org-1",
+        version_no=1,
+        status="published",
+        kind="harness",
+        harness="opencodev1",
+        model_class="builder",
+        required_environment_capabilities=("harness:opencodev1",),
+    )
+    return replace(base, **overrides)
+
+
+def _identity(agent_version_id: str = "11111111-1111-4111-8111-111111111111") -> AgentIdentity:
+    return AgentIdentity(
+        agent_id="agent-1",
+        agent_version_id=agent_version_id,
+        persona_id="builder",
+        display_name="Builder",
+        purpose="Builds changes.",
+    )
 
 
 def test_publish_helper_validates_harness_model_class_and_merged_capabilities(tmp_path: Any) -> None:
@@ -647,3 +676,85 @@ async def test_snapshot_mint_model_class_resolution_uses_adr037_for_versioned_no
     with pytest.raises(ModelClassResolutionError) as exc_info:
         _resolve_model_classes_for_snapshot(bad_source, version_kind="run")
     assert NODE_A in str(exc_info.value.detail)
+
+
+def test_resolution_entry_validates_before_building_artifacts(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", _registry(tmp_path))
+    from farna.core import agent_resolution as resolution_mod
+
+    build_calls: list[str] = []
+
+    def _unexpected_build(*_args: Any, **_kwargs: Any) -> Any:
+        build_calls.append("build")
+        raise AssertionError("artifact build ran for an invalid version definition")
+
+    monkeypatch.setattr(resolution_mod, "build_resolved_model_with_digest", _unexpected_build)
+    monkeypatch.setattr(resolution_mod, "build_runner_bundle", _unexpected_build)
+    cases = [
+        (_input_version(harness="unsupported"), AGENT_VERSION_HARNESS_UNSUPPORTED),
+        (_input_version(model_class="missing-class"), AGENT_VERSION_MODEL_CLASS_UNRESOLVED),
+        (_input_version(model_class="Bad Class"), AGENT_VERSION_MODEL_CLASS_UNRESOLVED),
+        (_input_version(model_class=None), AGENT_VERSION_MODEL_CLASS_MISSING),
+        (_input_version(required_environment_capabilities=("bad capability",)), AGENT_VERSION_CAPABILITY_INVALID),
+    ]
+    for version, expected_code in cases:
+        with pytest.raises(AgentVersionValidationError) as exc_info:
+            resolve_agent_version(version, {}, snippets={}, identity=_identity(), resolved_model_id="gpt-4o-mini")
+        assert exc_info.value.code == expected_code
+    with pytest.raises(AgentVersionValidationError) as preview_exc:
+        preview_agent_version(_input_version(harness="unsupported"), {}, snippets={}, identity=_identity(), resolved_model_id="gpt-4o-mini")
+    assert preview_exc.value.code == AGENT_VERSION_HARNESS_UNSUPPORTED
+    assert not build_calls
+
+
+def test_resolution_entry_accepts_inherited_harness_model_class_and_capabilities(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", _registry(tmp_path))
+    parent = _input_version(
+        id="parent-version",
+        required_environment_capabilities=("harness:opencodev1",),
+    )
+    child = _input_version(
+        id="child-version",
+        parent_version_id="parent-version",
+        harness=None,
+        model_class=None,
+        required_environment_capabilities=("gpu",),
+    )
+    result = resolve_agent_version(child, {"parent-version": parent}, snippets={}, identity=_identity("child-version"), resolved_model_id="gpt-4o-mini")
+    assert result.resolved_json["harness"] == "opencodev1"
+    assert result.resolved_json["model"]["modelClass"] == "builder"
+    assert result.resolved_json["model"]["modelId"] == "gpt-4o-mini"
+    assert result.resolved_json["requiredEnvironmentCapabilities"] == ["gpu", "harness:opencodev1"]
+
+
+async def test_seeded_bundled_runner_profile_satisfies_harness_mint_capabilities(monkeypatch: pytest.MonkeyPatch) -> None:
+    values = build_bundled_runner_profile_values()
+    profile_id = uuid.uuid4()
+    profile = _profile(profile_id, name=values["name"], capabilities=list(values["capabilities_json"]))
+    pipeline = _pipeline(environment_profile_id=profile_id)
+    node = _node(_resolved_environment_profile_id=str(profile_id))
+    version = _version(
+        required_environment_capabilities=["harness:opencodev1"],
+        resolved_json={"requiredEnvironmentCapabilities": ["harness:opencodev1"]},
+    )
+    monkeypatch.setattr("farna.db.crud.pipeline_snapshot.resolve_node_environment_profile_binding_for_mint", AsyncMock(return_value=True))
+    monkeypatch.setattr("farna.db.crud.pipeline_snapshot._load_profiles_for_pins", AsyncMock(return_value={str(profile_id): profile}))
+    monkeypatch.setattr("farna.db.crud.pipeline_snapshot.get_settings", lambda: SimpleNamespace(saq_run_timeout=3300))
+    pins = await _build_environment_profile_pins(_VersionSession([]), pipeline, [node], agent_version_by_node={NODE_A: version})
+    assert pins is not None
+    assert pins["leaves"][NODE_A]["effective_profile_id"] == str(profile_id)
+
+
+def test_resolution_entry_stops_ancestor_walk_on_missing_parent(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.agent_composition import AgentCompositionError as CompositionError
+    from farna.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", _registry(tmp_path))
+    orphan = _input_version(parent_version_id="missing-parent")
+    with pytest.raises(CompositionError) as exc_info:
+        resolve_agent_version(orphan, {}, snippets={}, identity=_identity(), resolved_model_id="gpt-4o-mini")
+    assert exc_info.value.code == "agent_version_missing"
