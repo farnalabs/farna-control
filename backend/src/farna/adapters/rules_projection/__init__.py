@@ -483,6 +483,10 @@ def _render_documents(specs: tuple[_DocumentSpec, ...]) -> tuple[CompiledRuleDoc
         raise RulesProjectionInputError(f"rule source declares duplicate target path {_masked_text(duplicate)!r}")
     documents = list(standalone)
     if always_guidance:
+        guidance_ids = [spec.document_id for spec in always_guidance]
+        if len(guidance_ids) != len(set(guidance_ids)):
+            duplicate_id = next(guidance_id for guidance_id in guidance_ids if guidance_ids.count(guidance_id) > 1)
+            raise RulesProjectionInputError(f"rule source declares duplicate always-guidance id {duplicate_id!r}")
         documents.append(_agents_document(always_guidance))
     documents.sort(key=lambda document: document.target_path)
     return tuple(documents)

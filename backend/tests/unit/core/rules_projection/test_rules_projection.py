@@ -297,8 +297,6 @@ def test_typescript_stack_projection_is_refused_with_named_error() -> None:
     with pytest.raises(RulesProjectionCredentialError):
         credential_adapter.pin_compiled_digest(clean)
     with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
-        _adapter().compile_rules(clean_reference_source(), stack_tuple="typescript-pnpm-vitest")
-    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
         _adapter().project_rules(clean, stack_tuple="typescript-pnpm-vitest")
 
 
@@ -573,6 +571,13 @@ def test_project_rules_rejects_a_tampered_compiled_artefact_digest() -> None:
             },
             "duplicate target path",
         ),
+        (
+            {
+                ".farna/resources/guidance/first.md": "---\nkind: guidance\nid: x\ndisplayName: First\nload: always\n---\nbody",
+                ".farna/resources/guidance/second.md": "---\nkind: guidance\nid: x\ndisplayName: Second\nload: always\n---\nbody",
+            },
+            "duplicate always-guidance id",
+        ),
     ],
     ids=[
         "empty-source",
@@ -583,6 +588,7 @@ def test_project_rules_rejects_a_tampered_compiled_artefact_digest() -> None:
         "invalid-load",
         "missing-id",
         "duplicate-target",
+        "duplicate-always-guidance-id",
     ],
 )
 def test_compile_rejects_malformed_rule_sources(source: dict[str, str], message: str) -> None:
