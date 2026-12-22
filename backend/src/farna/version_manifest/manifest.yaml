@@ -43,7 +43,7 @@ supported_stacks:
       toolchain: "0.11.13"
       package_manager: "0.11.13"
       test: "9.1.1"
-      lint: "0.17.7"
+      lint: "0.17.8"
     support_window: "Python 3.12 through 3.14 (backend/pyproject.toml requires-python >=3.12,<3.15)"
     repository_probe: null
     declined_outcome: null
