@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "54083d39e1464e5cbdf3038c392469afd5c5ee6f",
-  "batch_head_sha": "308a51f90fd301835b7d2d242ac847a70cde7e17",
+  "batch_head_sha": "337b895509b6b2e87d7c29af93c24fc9ffbd19b6",
   "batch_id": "1797907880-dd3ed4b7",
   "branch": "batch/1797907880-dd3ed4b7",
   "checkpointed_at": "2026-12-22T02:51:31Z",
@@ -202,13 +202,7 @@
       ],
       "number": 4565,
       "title": "feat(FAR-3413): resolve historical reads from the run binding snapshot"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "improve-arch-1797860381",
       "head_sha": "fc6a0b12194f6bbcedcfefd0d697202d08dda05b",
@@ -220,7 +214,13 @@
       ],
       "number": 4563,
       "title": "improve: bind library collections product-map behaviours"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3414-model-class-mint",
       "head_sha": "2eb674120db073eed188758164e7f6b7b83567fc",
@@ -283,6 +283,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T03:03:22Z",
+  "updated_at": "2026-12-22T03:07:37Z",
   "version": 1
 }
