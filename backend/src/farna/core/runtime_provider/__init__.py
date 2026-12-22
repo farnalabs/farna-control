@@ -1081,7 +1081,7 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
 
             hub.register("kubernetes", KubernetesRuntimeProvider())
         else:
-            _log.warning("Kubernetes dependency (kubernetes-asyncio) not installed; skipping Kubernetes provider")
+            _log.warning("Kubernetes provider module (farna.core.runtime_provider.k8s) could not be imported; skipping Kubernetes provider")
     elif _env_flag_enabled(_KUBERNETES_ENV_VAR):
         _log.warning("Kubernetes dependency (kubernetes-asyncio) not installed; skipping Kubernetes provider")
 

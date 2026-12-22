@@ -1,5 +1,6 @@
 """Unit tests for build_hub (factory) and RuntimeProvider ABC metadata matching."""
 
+import logging
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -139,6 +140,32 @@ class TestBuildHub:
 
         assert hub.get("e2b") is None
         assert isinstance(hub.get("local"), LocalRuntimeProvider)
+
+    def test_skips_kubernetes_on_module_import_error_with_accurate_warning(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)
+        monkeypatch.delenv("FARNA_CONTROL_DOCKER_HOST", raising=False)
+        monkeypatch.delenv("DOCKER_HOST", raising=False)
+        monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+        real_import = cast(Any, __import__)
+
+        def _fake_import(name: str, *args: object, **kwargs: object) -> object:
+            if name == "farna.core.runtime_provider.k8s" or name.startswith("farna.core.runtime_provider.k8s."):
+                raise ImportError("k8s provider module failed")
+            return real_import(name, *args, **kwargs)
+
+        with (
+            patch("builtins.__import__", side_effect=_fake_import),
+            caplog.at_level(logging.WARNING, logger="farna.core.runtime_provider"),
+        ):
+            hub = build_hub()
+
+        assert hub.get("kubernetes") is None
+        assert "Kubernetes provider module (farna.core.runtime_provider.k8s) could not be imported" in caplog.text
+        assert "kubernetes-asyncio) not installed" not in caplog.text
 
     def test_skips_docker_on_import_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("FARNA_CONTROL_E2B_API_KEY", raising=False)

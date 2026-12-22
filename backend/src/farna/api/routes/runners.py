@@ -98,6 +98,18 @@ router = APIRouter(
 )
 
 
+def _engine_gate_snapshot() -> tuple[bool, tuple[str, ...]]:
+    """Resolve the Docker leg and the shared provider gate in one off-thread snapshot.
+
+    Both ``docker_engine_configured()`` and ``configured_runner_providers()``
+    resolve configuration synchronously (env / docker-context config reads and
+    provider-module importability probes), so both run inside the single
+    ``asyncio.to_thread`` call in ``get_runners_status``. Reading the module
+    globals here keeps each name patchable at ``farna.api.routes.runners``.
+    """
+    return docker_engine_configured(), configured_runner_providers()
+
+
 class MachineProbeResponse(BaseModel):
     machine_id: str
     state: StripState
@@ -404,15 +416,15 @@ async def get_runners_status(
     # FAR-2239 audit: docker_engine_configured() resolves the Docker endpoint
     # synchronously (docker-context config.json read + json parse, local
     # socket is_socket() checks) — the same FAR-1439/FAR-1771 class the
-    # health checks off-thread. Move it off the event loop; behaviour is
-    # identical, only no longer a potential stall source.
-    docker_configured = await asyncio.to_thread(docker_engine_configured)
-    # The shared runtime-provider registration gate is the single source for
-    # every engine (including Docker). docker_engine_configured() delegates to
-    # that same gate ("runner_docker" in configured_runner_providers()), so
-    # Docker keeps its status seam while reporting the gate's exact answer
-    # (endpoint + TLS + provider-module importability).
-    configured_providers = configured_runner_providers()
+    # health checks off-thread. The shared runtime-provider registration gate
+    # (configured_runner_providers()) also resolves synchronously (env reads
+    # and provider-module importability probes), so both are read in ONE
+    # off-thread snapshot; behaviour is identical, only no longer a potential
+    # stall source. docker_engine_configured() delegates to that same gate
+    # ("runner_docker" in configured_runner_providers()), so Docker keeps its
+    # status seam while reporting the gate's exact answer (endpoint + TLS +
+    # provider-module importability).
+    docker_configured, configured_providers = await asyncio.to_thread(_engine_gate_snapshot)
     kubernetes_configured = "kubernetes" in configured_providers
     engine_configured = docker_configured or kubernetes_configured or "e2b" in configured_providers
 

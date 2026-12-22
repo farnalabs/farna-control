@@ -254,9 +254,11 @@ def test_runner_names_a_seeded_kubernetes_profile() -> None:
     assert readiness.reason is None
 
 
-def test_runner_without_a_kubernetes_profile_names_the_kubernetes_profile() -> None:
-    # A non-Kubernetes profile exists, but the Kubernetes-configured install
-    # still needs ITS seeded Kubernetes Runner profile.
+def test_runner_uses_a_ready_docker_engine_when_kubernetes_has_no_profile() -> None:
+    # Kubernetes is configured without its seeded Kubernetes Runner profile,
+    # but the Docker engine is configured and its healthy profile is
+    # dispatch-ready: readiness must be ready naming the Docker profile, not
+    # short-circuit to "No Kubernetes Runner profile".
     readiness = resolve_runner_readiness(
         engine_configured=True,
         runner_profiles=[_runner_profile()],
@@ -264,9 +266,51 @@ def test_runner_without_a_kubernetes_profile_names_the_kubernetes_profile() -> N
         now=_NOW,
         configured_providers=("kubernetes",),
     )
+    assert readiness.state == "ready"
+    assert readiness.runner == "Bundled Runner (Docker)"
+    assert readiness.reason is None
+
+
+def test_runner_with_kubernetes_configured_without_a_kubernetes_profile_and_no_other_engine_is_not_ready() -> None:
+    readiness = resolve_runner_readiness(
+        engine_configured=False,
+        runner_profiles=[],
+        probe_rows=[],
+        now=_NOW,
+        configured_providers=("kubernetes",),
+    )
     assert readiness.state == "not_ready"
     assert readiness.reason == "No Kubernetes Runner profile exists in this organisation."
     assert readiness.fix == "Seed or create the Kubernetes Runner environment profile on the Runners page, then re-check."
+
+
+def test_runner_names_only_the_docker_profile_ignoring_a_leftover_kubernetes_profile() -> None:
+    # A leftover (or operator-created) kubernetes profile in the org must not
+    # read as Docker-ready when the Kubernetes provider is unregistered: its
+    # row is unavailable and dispatch fails closed.
+    readiness = resolve_runner_readiness(
+        engine_configured=True,
+        runner_profiles=[_runner_profile(), _kubernetes_runner_profile()],
+        probe_rows=[_probe()],
+        now=_NOW,
+        configured_providers=("runner_docker",),
+    )
+    assert readiness.state == "ready"
+    assert readiness.runner == "Bundled Runner (Docker)"
+    assert readiness.reason is None
+
+
+def test_runner_names_both_profiles_when_both_configured_engines_are_ready() -> None:
+    readiness = resolve_runner_readiness(
+        engine_configured=True,
+        runner_profiles=[_runner_profile(), _kubernetes_runner_profile()],
+        probe_rows=[_probe()],
+        now=_NOW,
+        configured_providers=("runner_docker", "kubernetes"),
+    )
+    assert readiness.state == "ready"
+    assert readiness.runner == "Bundled Runner (Docker), Kubernetes Runner"
+    assert readiness.reason is None
 
 
 def test_runner_with_a_missing_image_is_not_ready() -> None:

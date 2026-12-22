@@ -34,6 +34,28 @@ pytestmark = pytest.mark.integration
 _VALID_32 = "a" * 32
 _PATH = "/api/v1/onboarding/first-run"
 
+_ENGINE_ENV = (
+    "FARNA_CONTROL_E2B_API_KEY",
+    "FARNA_CONTROL_DOCKER_HOST",
+    "DOCKER_HOST",
+    "FARNA_CONTROL_KUBERNETES_ENABLED",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+    "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_engine_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A developer machine's engine env must not change readiness outcomes.
+
+    The route's Docker seam is patched per test; clearing the engine env keeps
+    the shared provider gate at its unconfigured default so E2B / Kubernetes /
+    TLS settings in the developer's shell cannot leak into the result.
+    """
+    for name in _ENGINE_ENV:
+        monkeypatch.delenv(name, raising=False)
+
 
 @asynccontextmanager
 async def _org_fixture(db_engine: AsyncEngine, role: str = "admin") -> AsyncIterator[tuple[uuid.UUID, uuid.UUID]]:

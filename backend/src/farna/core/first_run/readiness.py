@@ -11,12 +11,17 @@ runner answer, and a per-caller ``should_show``:
   hardcoded role string, so a caller who cannot complete any step is not told
   to open the wizard;
 * runner readiness is never invented: an install with no configured execution
-  engine reads ``not_ready``; a configured E2B engine (the profile-less default
-  route) reads ``ready`` as ``E2B``; a configured Kubernetes runtime provider
-  reads ``ready`` when its seeded ``Kubernetes Runner`` profile exists and
-  ``not_ready`` with the no-profile reason when it does not; Docker profile
+  engine reads ``not_ready``; a configured E2B engine (the only profile-less
+  default route) reads ``ready`` as ``E2B``; a configured Kubernetes runtime
+  provider reads ``ready`` when its seeded ``Kubernetes Runner`` profile exists
+  and ``not_ready`` with the no-profile reason when it does not; Docker profile
   health still comes only from the 60s Docker health-probe cache, so a Docker
-  engine with no fresh probe row reads ``unknown`` (never a fabricated green);
+  engine with no fresh probe row reads ``unknown`` (never a fabricated green).
+  Each configured engine is evaluated honestly and readiness is ``ready`` when
+  any configured engine is dispatch-ready, naming only that engine's runner(s):
+  only ``runner_docker`` profiles count toward Docker readiness, and a missing
+  Kubernetes profile never masks a healthy Docker profile (nor does a leftover
+  or unregistered ``kubernetes`` profile read as Docker-ready);
 * detection is independent of the retired six-action ``_ONBOARDING_ACTIONS``
   vocabulary and deliberately does not reuse ``_check_auto_completion`` (which
   counted ANY run, including a failed first run).
@@ -37,6 +42,7 @@ from farna.auth.permissions import PermissionDenied, assert_org_role, grants_per
 from farna.core.bundled_runner.health_probe import aggregate_strip_state, strip_state_for_row
 from farna.core.runtime_provider import configured_runner_providers
 from farna.db.bundled_runner_template import (
+    BUNDLED_RUNNER_PROVIDER_TYPE,
     KUBERNETES_RUNNER_PROVIDER_TYPE,
     SEEDED_RUNNER_PROVIDER_TYPES,
 )
@@ -118,37 +124,20 @@ def caller_can(
     return grants_permit(key_grants, permission)
 
 
-def resolve_runner_readiness(
-    *,
-    engine_configured: bool,
-    runner_profiles: Sequence[EnvironmentProfile],
+def _docker_readiness(
+    docker_names: list[str],
     probe_rows: Sequence[RunnerProbeCache],
     now: datetime,
-    configured_providers: Sequence[str] = (),
 ) -> RunnerReadiness:
-    """Map deployment engine state + the probe cache to an honest runner answer.
+    """Docker-leg readiness from the org's Docker profiles and probe cache.
 
-    ``configured_providers`` is the shared runtime-provider registration gate's
-    answer (``configured_runner_providers()``). E2B is a profile-less default
-    engine, so its registration is a definite ``ready``. Kubernetes is
-    configured by its provider registration plus the seeded Kubernetes Runner
-    profile; it is never engine-probed, so the Docker probe cache has no
-    bearing on it. Docker profile health still requires a fresh probe row:
-    with no probe row the answer is ``unknown`` (never a fabricated green).
+    Only ``runner_docker`` profiles count toward this leg, and their health
+    comes solely from the 60s Docker health-probe cache: with no fresh probe
+    row the answer is ``unknown`` (never a fabricated green).
     """
-    if not engine_configured:
-        return RunnerReadiness(state="not_ready", reason=_REASON_NO_ENGINE, fix=_FIX_NO_ENGINE)
-    if "e2b" in configured_providers:
-        return RunnerReadiness(state="ready", runner="E2B")
-    if KUBERNETES_RUNNER_PROVIDER_TYPE in configured_providers:
-        kubernetes_profiles = [profile for profile in runner_profiles if profile.provider_type == KUBERNETES_RUNNER_PROVIDER_TYPE]
-        if not kubernetes_profiles:
-            return RunnerReadiness(state="not_ready", reason=_REASON_NO_KUBERNETES_PROFILE, fix=_FIX_NO_KUBERNETES_PROFILE)
-        kubernetes_names = ", ".join(sorted(profile.name for profile in kubernetes_profiles))
-        return RunnerReadiness(state="ready", runner=kubernetes_names)
-    if not runner_profiles:
+    if not docker_names:
         return RunnerReadiness(state="not_ready", reason=_REASON_NO_PROFILE, fix=_FIX_NO_PROFILE)
-    runner_names = ", ".join(sorted(profile.name for profile in runner_profiles))
+    runner_names = ", ".join(docker_names)
     aggregate = aggregate_strip_state(
         [
             strip_state_for_row(
@@ -167,6 +156,74 @@ def resolve_runner_readiness(
     if aggregate == "engine_unreachable":
         return RunnerReadiness(state="not_ready", runner=runner_names, reason=_REASON_ENGINE_UNREACHABLE, fix=_FIX_ENGINE_UNREACHABLE)
     return RunnerReadiness(state="unknown", runner=runner_names, reason=_REASON_UNKNOWN, fix=_FIX_UNKNOWN)
+
+
+def resolve_runner_readiness(
+    *,
+    engine_configured: bool,
+    runner_profiles: Sequence[EnvironmentProfile],
+    probe_rows: Sequence[RunnerProbeCache],
+    now: datetime,
+    configured_providers: Sequence[str] = (),
+) -> RunnerReadiness:
+    """Map deployment engine state + the probe cache to an honest runner answer.
+
+    ``engine_configured`` is the Docker leg (the route's
+    ``docker_engine_configured()``), and ``configured_providers`` is the shared
+    runtime-provider registration gate's answer
+    (``configured_runner_providers()``). Each configured engine is evaluated
+    honestly, and readiness is ``ready`` when any configured engine is
+    dispatch-ready, naming only the ready engine's runner(s):
+
+    * E2B is the only profile-less default engine, so its registration is a
+      definite ``ready`` as ``E2B``;
+    * Kubernetes is ready when its provider is registered AND the seeded
+      ``Kubernetes Runner`` profile exists; a configured Kubernetes provider
+      without its profile does not mask another ready engine;
+    * Docker counts only ``runner_docker`` profiles toward probe-based
+      readiness, and still requires a fresh probe row (``unknown`` when none);
+      a leftover or unregistered ``kubernetes`` profile never reads as
+      Docker-ready.
+
+    When no configured engine is dispatch-ready, a Docker leg with Docker
+    profiles that was probed reports unknown/image/unreachable, else a missing
+    Kubernetes profile, else the no-profile answer.
+    """
+    docker_configured = engine_configured
+    e2b_configured = "e2b" in configured_providers
+    kubernetes_configured = KUBERNETES_RUNNER_PROVIDER_TYPE in configured_providers
+    if not _runner_engine_configured(docker_configured, configured_providers):
+        return RunnerReadiness(state="not_ready", reason=_REASON_NO_ENGINE, fix=_FIX_NO_ENGINE)
+
+    ready_runner_names: list[str] = []
+    no_profile_failures: list[RunnerReadiness] = []
+    docker_specific_failure: RunnerReadiness | None = None
+
+    if e2b_configured:
+        ready_runner_names.append("E2B")
+
+    if kubernetes_configured:
+        kubernetes_names = sorted(profile.name for profile in runner_profiles if profile.provider_type == KUBERNETES_RUNNER_PROVIDER_TYPE)
+        if kubernetes_names:
+            ready_runner_names.extend(kubernetes_names)
+        else:
+            no_profile_failures.append(RunnerReadiness(state="not_ready", reason=_REASON_NO_KUBERNETES_PROFILE, fix=_FIX_NO_KUBERNETES_PROFILE))
+
+    if docker_configured:
+        docker_names = sorted(profile.name for profile in runner_profiles if profile.provider_type == BUNDLED_RUNNER_PROVIDER_TYPE)
+        docker_result = _docker_readiness(docker_names, probe_rows, now)
+        if docker_result.state == "ready":
+            ready_runner_names.extend(docker_names)
+        elif docker_result.runner is not None:
+            docker_specific_failure = docker_result
+        else:
+            no_profile_failures.append(docker_result)
+
+    if ready_runner_names:
+        return RunnerReadiness(state="ready", runner=", ".join(sorted(ready_runner_names)))
+    if docker_specific_failure is not None:
+        return docker_specific_failure
+    return no_profile_failures[0]
 
 
 async def read_onboarding_dismissed(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
@@ -237,9 +294,10 @@ def _runner_engine_configured(docker_engine_configured: bool, configured_provide
     False whenever the Docker provider module fails to import and the hub would
     register no Docker provider. Taking it as the Docker leg (rather than
     re-deriving Docker from ``configured_providers``) lets a patched seam in
-    tests drive the Docker state without a live engine configured, while the
-    profile-less default engines (``kubernetes`` / ``e2b``) still come from the
-    shared ``configured_providers`` gate.
+    tests drive the Docker state without a live engine configured, while E2B
+    (the only profile-less default engine) and Kubernetes (which still requires
+    its seeded ``Kubernetes Runner`` profile) come from the shared
+    ``configured_providers`` gate.
     """
     return docker_engine_configured or "kubernetes" in configured_providers or "e2b" in configured_providers
 
@@ -262,7 +320,7 @@ async def build_first_run_readiness(
     dismissed = await read_onboarding_dismissed(session, org_id, account_id)
     configured_providers = configured_runner_providers()
     runner_readiness = resolve_runner_readiness(
-        engine_configured=_runner_engine_configured(engine_configured, configured_providers),
+        engine_configured=engine_configured,
         runner_profiles=await _runner_profiles(session, org_id),
         probe_rows=await list_runner_probe_cache(session, org_id=org_id),
         now=observed_at,
