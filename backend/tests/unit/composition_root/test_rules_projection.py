@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from farna.adapters.rules_projection import RulesProjectionAdapter
+from farna.adapters.rules_projection import RulesProjectionAdapter, RulesProjectionUnsupportedStackError
 from farna.composition_root import (
     BETA_RULES_PROJECTION_BINDING_NAME,
     build_rules_projection_adapter,
@@ -135,6 +135,16 @@ def test_require_rules_projection_binding_refuses_missing_required_capability() 
         require_rules_projection_binding(_StaticBinding(manifest, probe))
     assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
     assert exc_info.value.decision.missing_required == (CAPABILITY_RULES_PROJECT,)
+
+
+def test_rules_projection_composition_entry_points_reject_unsupported_stack() -> None:
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
+        rules_projection_capability_manifest(stack_tuple="typescript-pnpm-vitest")
+    registry = ConformanceKitRegistry()
+    adapter_under_test, _manifest, _adapter = build_rules_projection_adapter_under_test()
+    record_kit_result(registry, run_conformance_kit(adapter_under_test))
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
+        register_rules_projection_adapter(registry, stack_tuple="typescript-pnpm-vitest")
 
 
 def test_require_rules_projection_binding_refuses_a_failed_probe() -> None:
