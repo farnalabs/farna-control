@@ -388,8 +388,26 @@
     ],
     "run_id": 50943645573
   },
+  "repair_retries": {
+    "50943645573::job:Validation: summary": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "feylbY0fAx3hYHdi\",\"part\":{\"id\":\"prt_29b873e37001zEVvNnE5jOfLR6\",\"messageID\":\"msg_29b8734fc001Gn7O8hd0YIRJ3g\",\"sessionID\":\"ses_d647aa58cffeylbY0fAx3hYHdi\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797905662786,\"sessionID\":\"ses_d647aa58cffeylbY0fAx3hYHdi\",\"part\":{\"id\":\"prt_29b8740e2001vrx63sB6zN67ox\",\"messageID\":\"msg_29b8734fc001Gn7O8hd0YIRJ3g\",\"sessionID\":\"ses_d647aa58cffeylbY0fAx3hYHdi\",\"type\":\"text\",\"text\":\"No summary-specific repair is possible: `Validation: summary` failed only because it aggregates `backend-unit` and `backend-non-unit`, whose sole failures were already fixed in the branch by commits `2301b0092` (duplicate `/healthz/ready` sample key) and `158e2ccae` (`boot_timing` single monotonic read). The working tree is left unchanged.\",\"time\":{\"start\":1797905662178,\"end\":1797905662702}}}\n{\"type\":\"step_finish\",\"timestamp\":1797905662786,\"sessionID\":\"ses_d647aa58cffeylbY0fAx3hYHdi\",\"part\":{\"id\":\"prt_29b8742f5001wKtv92Wba1lnGi\",\"reason\":\"stop\",\"messageID\":\"msg_29b8734fc001Gn7O8hd0YIRJ3g\",\"sessionID\":\"ses_d647aa58cffeylbY0fAx3hYHdi\",\"type\":\"step-finish\",\"tokens\":{\"total\":67761,\"input\":256,\"output\":84,\"reasoning\":93,\"cache\":{\"write\":0,\"read\":67328}},\"cost\":0.000346584}}\n"
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: summary",
+      "last_failure_at": "2026-12-22T02:14:22Z",
+      "last_reason": "repair_failed_empty_diff",
+      "run_id": 50943645573,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 50943645573,
-  "updated_at": "2026-12-22T02:12:13Z",
+  "updated_at": "2026-12-22T02:14:22Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4599,
   "version": 1
