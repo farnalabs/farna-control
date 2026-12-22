@@ -34,6 +34,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from farna.core.pipeline_engine.error_codes import (
+    EXCEPTION_CLASS_DELIMITERS,
     expand_code_variants,
     known_error_codes,
     map_legacy_code,
@@ -259,21 +260,19 @@ _DIMENSION_LABELS: dict[AnalyticsDimension, Any] = {
 def _raw_exception_class_code_predicate() -> Any:
     """SQL predicate mirroring ``_looks_like_exception_class`` for raw rows.
 
-    The word "class-shaped" means an identifier with at least one uppercase
-    and one lowercase ASCII letter and no obvious delimiter — the historical
-    raw exception class names (``ValueError``, ``SomeMysteryError``) that
-    :func:`map_legacy_code` maps to the ``harness.executor_failed`` fallback.
+    Class-shaped means an ASCII mixed-case spelling with at least one
+    uppercase and one lowercase letter and none of the shared delimiters —
+    the historical raw exception class names (``ValueError``,
+    ``SomeMysteryError``) that :func:`map_legacy_code` maps to the
+    ``harness.executor_failed`` fallback.
     """
     col = RunDailyFact.error_code
+    delimiter_patterns = ["%" + ("\\" + ch if ch in ("%", "_", "\\") else ch) + "%" for ch in EXCEPTION_CLASS_DELIMITERS]
     return sa.and_(
         col.is_not(None),
         sa.func.lower(col) != col,
         sa.func.upper(col) != col,
-        col.notlike("% %"),
-        col.notlike("%-%"),
-        col.notlike("%.%"),
-        col.notlike("%/%"),
-        col.notlike("%:%"),
+        *[col.notlike(pattern, escape="\\") for pattern in delimiter_patterns],
     )
 
 

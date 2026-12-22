@@ -346,6 +346,7 @@ class TestFAR102Filters:
             "DockerError",
             "harness.unknown",
             "some_mystery_code",
+            "SomeError!",
         ]
         with engine.begin() as conn:
             conn.execute(text("CREATE TABLE run_daily_facts (error_code TEXT)"))
@@ -366,7 +367,7 @@ class TestFAR102Filters:
             "executor_failed",
             "executor_setup_failed",
         }
-        assert matched("harness.unknown") == {"harness.unknown", "some_mystery_code"}
+        assert matched("harness.unknown") == {"harness.unknown", "some_mystery_code", "SomeError!"}
 
     def test_error_code_dimension_selects_raw_key(self) -> None:
         stmt, _ = build_facts_query(_query(dimension=AnalyticsDimension.ERROR_CODE))

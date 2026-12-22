@@ -1430,14 +1430,21 @@ def resolve_known_error_code(code: str | None) -> str | None:
     return stripped
 
 
-_EXCEPTION_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Delimiters that disqualify a raw spelling from being class-shaped; shared
+# with the analytics SQL predicate so dimension keys and filters agree.
+EXCEPTION_CLASS_DELIMITERS: str = " \t\r\n" + "!\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~"
 
 
 def _looks_like_exception_class(code: str) -> bool:
-    """True when *code* is shaped like a raw Python exception class name."""
-    if not _EXCEPTION_CLASS_RE.fullmatch(code):
+    """True when *code* is shaped like a raw Python exception class name.
+
+    Mirrored by the analytics SQL predicate (``_raw_exception_class_code_predicate``):
+    a mixed-case identifier with at least one ASCII uppercase and one ASCII
+    lowercase letter and none of the documented delimiter characters.
+    """
+    if not code or any(ch in EXCEPTION_CLASS_DELIMITERS for ch in code):
         return False
-    return any(ch.isupper() for ch in code) and any(ch.islower() for ch in code)
+    return any("A" <= ch <= "Z" for ch in code) and any("a" <= ch <= "z" for ch in code)
 
 
 def _registered_code(value: str) -> str | None:

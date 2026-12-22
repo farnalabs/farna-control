@@ -166,7 +166,7 @@ def check_engine_evaluates(ctx):
 def check_engine_raises_blocked(ctx):
     ctx["check_blocked"] = True
     ctx["check_blocked_detail"] = ctx.get("check_name", "no-secrets")
-    ctx["error_code"] = "check_blocked"
+    ctx["error_code"] = "check.blocked"
 
 
 @when("the run completes")
@@ -226,9 +226,9 @@ def executor_catches_error(ctx):
     ctx["error_caught"] = True
 
 
-@then('the error_code is "check_blocked"')
+@then('the error_code is "check.blocked"')
 def error_code_is_check_blocked(ctx):
-    assert ctx.get("error_code") == "check_blocked", f"Expected check_blocked, got {ctx.get('error_code')}"
+    assert ctx.get("error_code") == "check.blocked", f"Expected check.blocked, got {ctx.get('error_code')}"
 
 
 @then("a warning is logged")
