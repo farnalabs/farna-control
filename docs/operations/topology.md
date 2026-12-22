@@ -11,8 +11,22 @@ the FAR-3338 decision to run **two `saq-system` replicas** (replacing the
 |---|---|---|---|---|
 | `backend` | 2 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` | renders at >= 2 (`minAvailable 1`) | Stateless API; shared evidence Secret; boot guards/seeds idempotent; in-process loops guarded (below) |
 | `frontend` | 1 | RollingUpdate | omitted at 1 | Static SPA |
-| `saq-runner` | 1 | RollingUpdate | omitted at 1 | SAQ atomic dequeue + at-most-once run claim (`claim_run_async`); scale the runner for capacity |
-| `saq-system` | 2 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` | renders at >= 2 (`minAvailable 1`) | Every system cron is `unique=True` (fleet-wide `cron:<qualname>` key), `dispatcher_reconcile` takes a Redis lease, startup reconcile preserves active/queued/due/retry jobs and atomically refreshes a stale schedule (FAR-3338) |
+| `saq-runner` | 1 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` | omitted at 1 | SAQ atomic dequeue + at-most-once run claim (`claim_run_async`); scale the runner for capacity. A worker-heartbeat readiness probe (`GET /healthz/worker` on 8082) makes Ready mean the pod's SAQ worker exists in Redis, and the outgoing worker refreshes its heartbeat until it exits (FAR-3492) |
+| `saq-system` | 2 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` | renders at >= 2 (`minAvailable 1`) | Every system cron is `unique=True` (fleet-wide `cron:<qualname>` key), `dispatcher_reconcile` takes a Redis lease, startup reconcile preserves active/queued/due/retry jobs and atomically refreshes a stale schedule (FAR-3338); the same worker-heartbeat readiness probe gates replacement |
+
+`saq-runner` and `saq-system` serve `GET /healthz/worker` on a dedicated
+`http-worker` container port (8082) when `FARNA_CONTROL_WORKER_READY_PORT` is
+set (the Helm chart sets it; Fly keeps its own worker-health endpoint and the
+other shapes leave it unset). It answers 200 only while this pod's own
+`saq:{queue}:stats` heartbeat entry is live in Redis and the worker is not
+shutting down; the handler fails closed (503) when the check cannot read Redis.
+Both workers also refresh their SAQ heartbeat every 10s (TTL 90s) for their
+whole lifetime including the drain, in every deployment shape (Helm, Fly,
+compose and the native launcher), so the outgoing worker stays visible until it
+exits. `maxSurge 1` / `maxUnavailable 0` plus this probe keep the old worker
+until the replacement's heartbeat is registered, so a graceful worker
+replacement does not leave the gating `runs` queue confirmed-empty and
+`/healthz/ready` stays 200 (FAR-3492).
 
 `pdb.yaml` already loops over all four workloads and renders a budget per
 workload only when that workload's `replicaCount >= 2`; at two replicas
