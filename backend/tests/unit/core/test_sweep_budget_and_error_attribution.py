@@ -446,8 +446,7 @@ class TestHealthCheckSurfacesEnrichedError:
         with (
             patch(
                 "farna.api.routes.health.get_settings",
-                return_value=MagicMock(
-                    redis_url="redis://localhost",
+                return_value=_make_settings(
                     health_redis_timeout_seconds=0,
                     health_timeout_seconds=5.0,
                 ),
@@ -482,8 +481,7 @@ class TestHealthCheckSurfacesEnrichedError:
         with (
             patch(
                 "farna.api.routes.health.get_settings",
-                return_value=MagicMock(
-                    redis_url="redis://localhost",
+                return_value=_make_settings(
                     health_redis_timeout_seconds=0,
                     health_timeout_seconds=5.0,
                 ),
