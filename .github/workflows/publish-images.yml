@@ -278,6 +278,120 @@ jobs:
           echo "Checking image: $IMAGE"
           docker run --rm --entrypoint nginx "$IMAGE" -t
 
+      - name: Smoke check — boot all-in-one stack
+        if: matrix.image == 'all-in-one'
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SMOKE_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          IMAGE="${IMAGE_REF}@${DIGEST}"
+          SUFFIX="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${SMOKE_ARCH}"
+          NETWORK="farna-smoke-net-${SUFFIX}"
+          PG="farna-smoke-pg-${SUFFIX}"
+          REDIS="farna-smoke-redis-${SUFFIX}"
+          APP="farna-smoke-app-${SUFFIX}"
+          HOST_PORT=18080
+          DB_PASSWORD="ci-only-smoke-db-password"
+          LOGS="$(mktemp)"
+          cleanup() {
+            docker rm -f "$APP" "$PG" "$REDIS" >/dev/null 2>&1 || true
+            docker network rm "$NETWORK" >/dev/null 2>&1 || true
+            rm -f "$LOGS"
+          }
+          trap cleanup EXIT
+
+          # The all-in-one entrypoint runs Alembic against Postgres and starts
+          # supervisord with both SAQ workers, which require Redis. Start
+          # disposable dependencies on an isolated network so the image boots
+          # through its REAL entrypoint (no --entrypoint override) and the
+          # smoke proves the stack reaches a serving state.
+          timeout 300 docker pull postgres:16-alpine >/dev/null
+          timeout 300 docker pull redis:8-alpine >/dev/null
+          timeout 30 docker network create "$NETWORK" >/dev/null
+          timeout 120 docker run -d --name "$PG" --network "$NETWORK" \
+            -e POSTGRES_DB=farna_control \
+            -e POSTGRES_USER=farna_control \
+            -e POSTGRES_PASSWORD="$DB_PASSWORD" \
+            postgres:16-alpine >/dev/null
+          timeout 120 docker run -d --name "$REDIS" --network "$NETWORK" \
+            redis:8-alpine >/dev/null
+
+          echo "Waiting for disposable Postgres and Redis..."
+          for attempt in $(seq 1 60); do
+            if timeout 15 docker exec "$PG" pg_isready -h 127.0.0.1 -p 5432 -U farna_control -d farna_control >/dev/null 2>&1 \
+              && [ "$(timeout 15 docker exec "$REDIS" redis-cli ping 2>/dev/null || true)" = "PONG" ]; then
+              echo "Dependencies ready after ${attempt} attempt(s)"
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then
+              echo "::error::disposable Postgres/Redis did not become ready within the bounded window"
+              timeout 30 docker logs "$PG" || true
+              timeout 30 docker logs "$REDIS" || true
+              exit 1
+            fi
+            sleep 2
+          done
+
+          timeout 120 docker run -d --name "$APP" --network "$NETWORK" \
+            -p "127.0.0.1:${HOST_PORT}:80" \
+            -e DATABASE_URL="postgresql+asyncpg://farna_control_app:${DB_PASSWORD}@postgres:5432/farna_control" \
+            -e DATABASE_ADMIN_URL="postgresql+asyncpg://farna_control:${DB_PASSWORD}@postgres:5432/farna_control" \
+            -e FARNA_CONTROL_SYSTEM_DATABASE_URL="postgresql+asyncpg://farna_control_system:${DB_PASSWORD}@postgres:5432/farna_control" \
+            -e REDIS_URL="redis://redis:6379/0" \
+            -e FARNA_CONTROL_PUBLIC_URL="http://127.0.0.1:${HOST_PORT}" \
+            -e FARNA_CONTROL_ENV=production \
+            -e FARNA_CONTROL_FIRST_RUN_SETUP=1 \
+            -e SECRET_KEY="ci-only-placeholder-secret-key-not-for-production" \
+            -e FERNET_KEY="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" \
+            -e SAQ_AUTH_USERNAME=admin \
+            -e SAQ_AUTH_PASSWORD="ci-only-saq-auth-password" \
+            -e SAQ_WORKER_DB_POOL_SIZE=20 \
+            "$IMAGE" >/dev/null
+
+          echo "Polling http://127.0.0.1:${HOST_PORT}/healthz through the bundled nginx..."
+          HEALTHY=0
+          for attempt in $(seq 1 120); do
+            if [ "$(timeout 15 docker inspect -f '{{.State.Running}}' "$APP" 2>/dev/null || true)" != "true" ]; then
+              echo "::error::all-in-one container exited before serving /healthz"
+              break
+            fi
+            if BODY="$(curl -fsS -m 5 "http://127.0.0.1:${HOST_PORT}/healthz" 2>/dev/null)"; then
+              if printf '%s' "$BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+                echo "All-in-one /healthz returned OK after ${attempt} attempt(s): ${BODY}"
+                HEALTHY=1
+                break
+              fi
+            fi
+            sleep 2
+          done
+
+          if [ "$HEALTHY" -ne 1 ]; then
+            echo "::error::all-in-one image did not reach a serving /healthz state within the bounded window"
+            timeout 30 docker ps -a --filter "name=${APP}" || true
+            timeout 30 docker logs "$APP" 2>&1 || true
+            exit 1
+          fi
+
+          timeout 30 docker logs "$APP" > "$LOGS" 2>&1 || true
+          if ! grep -q "Migrations complete." "$LOGS"; then
+            echo "::error::all-in-one entrypoint did not complete database migrations"
+            cat "$LOGS"
+            exit 1
+          fi
+          if ! grep -q "Starting supervisord..." "$LOGS"; then
+            echo "::error::all-in-one entrypoint did not start supervisord"
+            cat "$LOGS"
+            exit 1
+          fi
+          if [ "$(timeout 15 docker inspect -f '{{.State.Running}}' "$APP")" != "true" ]; then
+            echo "::error::all-in-one container exited after the health probe"
+            cat "$LOGS"
+            exit 1
+          fi
+          echo "All-in-one boot smoke passed for ${SMOKE_ARCH}."
+
       - name: Smoke check — nginx -t (frontend)
         if: matrix.image == 'frontend'
         shell: bash
