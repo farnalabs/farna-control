@@ -1,5 +1,194 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-22T21:52:45Z",
+  "attempt": 0,
+  "base_sha": "f7c47987ce060fa2cb21dfb0087b62b6af59daf9",
+  "batch_head_sha": "f7c47987ce060fa2cb21dfb0087b62b6af59daf9",
+  "batch_id": "1797976404-daba4ef1",
+  "branch": "batch/1797976404-daba4ef1",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-22T21:53:25Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
+      "number": 4584,
+      "reason": "base is not main",
+      "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
+    },
+    {
+      "head_sha": "fb41a8af04ed70361d6daa8251430d21d1a5abae",
+      "number": 4604,
+      "reason": "base is not main",
+      "title": "feat(FAR-3515): per-node and composite runner selector"
+    },
+    {
+      "head_sha": "87d95c5de07262d0af2d54972078ef345eef7a3b",
+      "number": 4605,
+      "reason": "base is not main",
+      "title": "feat(FAR-3516): backfill existing agents as published v1"
+    },
+    {
+      "head_sha": "4e9a75f1a70dd8da4460b4723286f9c61c57dcc9",
+      "number": 4606,
+      "reason": "base is not main",
+      "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
+    },
+    {
+      "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
+      "number": 4623,
+      "reason": "base is not main",
+      "title": "feat(FAR-3518): agent and snippet API surfaces, publish/export, permissions and audit"
+    },
+    {
+      "head_sha": "18a368ef6f946eca9405bff4ce5ccd8ef6d22d73",
+      "number": 4624,
+      "reason": "base is not main",
+      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
+    },
+    {
+      "head_sha": "da01580c7bb5a2217373261491f3920e7b141444",
+      "number": 4640,
+      "reason": "not approved",
+      "title": "feat(FAR-3496): add per-account brute-force lockout and cool-down"
+    },
+    {
+      "head_sha": "0993a7ba0fd4138c30ef0b5dfe41a5c89a724bc9",
+      "number": 4641,
+      "reason": "not approved",
+      "title": "fix(FAR-3057): canonicalise run error codes across write paths and consumers"
+    },
+    {
+      "head_sha": "6c15863228c62ce53c05373dde9985072ff3c981",
+      "number": 4639,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-2343): publish multi-arch linux/amd64 and linux/arm64 images"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3241-product-map",
+      "head_sha": "da5cc070c9a562c6c661c47ef720b9d30ab981bd",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "area: frontend",
+        "area: docs",
+        "batch-carry-forward"
+      ],
+      "number": 4554,
+      "title": "docs(FAR-3241): correct SCIM product map, manifest and entitlement description"
+    },
+    {
+      "head_ref": "deliver/far-3494-native-multi-runner-fixes3",
+      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
+      "labels": [
+        "agent-generated",
+        "cant-autofix",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4532,
+      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
+    },
+    {
+      "head_ref": "real-roll-3339",
+      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
+      "labels": [
+        "agent-generated",
+        "cant-autofix",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4547,
+      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
+    },
+    {
+      "head_ref": "dist/far-3512-node-runner-binding",
+      "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "cant-autofix",
+        "changelog: feature",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4583,
+      "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
+    },
+    {
+      "head_ref": "dist/far-3420-key-rotation-revocation",
+      "head_sha": "ba8072ed2a62bac22ce5ad801eea1937ddaf81f9",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4629,
+      "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
+    },
+    {
+      "head_ref": "deliver/far-3498-run-api-keys",
+      "head_sha": "fe5f297452fb996dbe84b4c303136bed5d377a26",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4636,
+      "title": "fix(FAR-3498): hide internal run-scoped API keys from key listings"
+    },
+    {
+      "head_ref": "deliver/far-3545-helm-runners-2",
+      "head_sha": "529ecc9ef0608f8a2058c3accc6c8b2a560d2594",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4637,
+      "title": "feat(FAR-3545): prove two Helm saqRunner replicas in kind"
+    },
+    {
+      "head_ref": "deliver/far-3548-pypi-state",
+      "head_sha": "b3c1c2818b3fc167122d50df1e72259909e6e78d",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci"
+      ],
+      "number": 4638,
+      "title": "fix(FAR-3548): treat clean PyPI 404s as absent and run the state helper from the workflow commit"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-22T21:53:25Z",
   "version": 1
 }
