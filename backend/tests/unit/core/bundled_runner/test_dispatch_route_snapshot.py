@@ -27,6 +27,7 @@ from farna.core.bundled_runner.runner_dispatch import (
 )
 from farna.core.pipeline_engine import node_runner
 from farna.core.runtime_provider.hub import RuntimeProviderHub
+from farna.ports import REFUSAL_PORT_MISMATCH, BindingDecision
 from farna.ports.execution_environment import CAPABILITY_WORKSPACE_EXEC, CAPABILITY_WORKSPACE_TEARDOWN
 from tests.unit.pipeline_engine.conftest import FakeDispatchProvider
 
@@ -213,7 +214,46 @@ async def test_dispatch_route_refuses_provider_missing_required_capability_with_
     assert CAPABILITY_WORKSPACE_TEARDOWN in str(error)
     assert "missing-teardown-provider" in str(error)
     provider.create_workspace.assert_not_awaited()
+    provider.close.assert_awaited_once()
     assert hub.get("e2b") is provider
+
+
+@pytest.mark.asyncio
+async def test_profile_less_snapshot_keeps_legacy_default_route_without_capability_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _live_loader(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("live profile must not be loaded for a profile-less frozen snapshot")
+
+    monkeypatch.setattr(runner_dispatch, "load_environment_profile", _live_loader)
+    snapshots = build_slot_snapshots()
+    run_id = uuid.uuid4()
+    set_run_binding_snapshot(snapshots, run_id=run_id)
+    node_runner.set_conformance_ctx(None, _ORG, _PROFILE_ID, uuid.uuid4(), [], False, run_id)
+    try:
+        route = await node_runner._resolve_sandbox_dispatch_route_for_run({"_org_id": str(_ORG)}, None)
+    finally:
+        clear_run_binding_snapshot()
+        node_runner._conformance_ctx_cv.set(None)
+    assert route.provider_type == "none"
+    assert route.profile is None
+
+
+def test_dispatch_capability_refusal_without_missing_capabilities_names_refusal_code() -> None:
+    decision = BindingDecision(
+        port="execution_environment",
+        eligible=False,
+        refusal_code=REFUSAL_PORT_MISMATCH,
+        missing_required=(),
+        capability_deltas=(),
+        available_capabilities=frozenset(),
+    )
+    error = runner_dispatch._dispatch_capability_refusal(decision, adapter_identity="probe-adapter")
+    assert isinstance(error, SandboxDispatchUnboundError)
+    assert not isinstance(error, SandboxCapabilityRefusedError)
+    assert REFUSAL_PORT_MISMATCH in str(error)
+    assert "probe-adapter" in str(error)
+    assert "execution_environment" in str(error)
 
 
 @pytest.mark.asyncio
