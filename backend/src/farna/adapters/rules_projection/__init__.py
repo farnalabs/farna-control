@@ -748,11 +748,7 @@ class RulesProjectionAdapter:
             source_digests=source_digests,
             documents=documents,
         )
-        artefact = replace(artefact, digest=compiled_artefact_digest(artefact))
-        credential_paths = _credential_paths_from_artefact(artefact)
-        if credential_paths:
-            raise RulesProjectionCredentialError(paths=credential_paths)
-        return artefact
+        return replace(artefact, digest=compiled_artefact_digest(artefact))
 
     def pin_compiled_digest(self, artefact: CompiledRuleArtefact | Mapping[str, Any]) -> PinnedRuleDigest:
         """Pin the canonical digest of a compiled rule artefact."""

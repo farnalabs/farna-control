@@ -364,6 +364,16 @@ def test_yaml_escaped_credential_in_frontmatter_is_refused_without_leaking() -> 
     with pytest.raises(RulesProjectionCredentialError) as unused_info:
         adapter.compile_rules(unused_key_source)
     assert credential not in str(unused_info.value)
+    list_credential_source = {
+        ".farna/resources/rules/list.md": f'---\nkind: rule\nid: list\ndisplayName: List\nnotes:\n  - "{escaped}"\n---\n\nSafe body.\n',
+    }
+    with pytest.raises(RulesProjectionCredentialError) as list_info:
+        adapter.compile_rules(list_credential_source)
+    assert credential not in str(list_info.value)
+    benign_list_source = {
+        ".farna/resources/rules/benign.md": "---\nkind: rule\nid: benign\ndisplayName: Benign\ntags: [one, two]\npriority: 3\n---\n\nSafe body.\n",
+    }
+    assert adapter.compile_rules(benign_list_source).documents[0].document_id == "benign"
     duplicate_source = {
         ".farna/resources/guidance/a.md": f'---\nkind: guidance\nid: "{escaped}"\ndisplayName: A\nload: always\n---\nbody',
         ".farna/resources/guidance/b.md": f'---\nkind: guidance\nid: "{escaped}"\ndisplayName: B\nload: always\n---\nbody',
