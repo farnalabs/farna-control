@@ -15,25 +15,6 @@
       "pr_number": 4626
     }
   ],
-  "conflict_retries": {
-    "1797956138-fb83d15f::4629": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1797956138-fb83d15f",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "15a6097ffePyiHktHW3dw42c\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797958277794,\"sessionID\":\"ses_d615a6097ffePyiHktHW3dw42c\",\"part\":{\"id\":\"prt_29eaa17da0019EFa8InUbjVeWE\",\"messageID\":\"msg_29eaa0912001XrdqaBce7kbHDy\",\"sessionID\":\"ses_d615a6097ffePyiHktHW3dw42c\",\"type\":\"text\",\"text\":\"Cannot resolve safely without violating the forbidden-path constraint: preserving both intents requires updating `backend/tests/architecture/behaviour_bindings_baseline.json` because both branches assigned `run-binding-snapshot-05` to different behaviour text (different fingerprints). That path is explicitly forbidden to edit, so I left all conflict markers untouched and made no changes, per requirement 5. The orchestrator should abort this PR merge and continue.\",\"time\":{\"start\":1797958277082,\"end\":1797958277690}}}\n{\"type\":\"step_finish\",\"timestamp\":1797958277794,\"sessionID\":\"ses_d615a6097ffePyiHktHW3dw42c\",\"part\":{\"id\":\"prt_29eaa1a3f001RKubnU7mDA1hZq\",\"reason\":\"stop\",\"messageID\":\"msg_29eaa0912001XrdqaBce7kbHDy\",\"sessionID\":\"ses_d615a6097ffePyiHktHW3dw42c\",\"type\":\"step-finish\",\"tokens\":{\"total\":98326,\"input\":3795,\"output\":91,\"reasoning\":232,\"cache\":{\"write\":0,\"read\":94208}},\"cost\":0.001045674}}\n"
-      },
-      "forbidden_paths": [
-        "backend/tests/architecture/behaviour_bindings_baseline.json"
-      ],
-      "last_failure_at": "2026-12-22T16:51:17Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4629,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "4b5e6511-42e8-40b9-ace8-cdd0ccdf8fa2",
   "created_at": "2026-12-22T16:15:38Z",
   "dispatched_at": null,
@@ -121,6 +102,18 @@
       "number": 4628,
       "reason": "not approved",
       "title": "feat(FAR-3408): define canonical governance-envelope diff across cells and kit"
+    },
+    {
+      "agent_returncode": 124,
+      "agent_stderr": "agent timed out after 900s",
+      "agent_timed_out": true,
+      "conflict_failure_reason": "conflict_agent_timeout",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "dcb580a2290a4f827e712867cde461f36ea0b61a",
+      "number": 4629,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
     }
   ],
   "included": [
@@ -143,25 +136,9 @@
     "batch_size": 2,
     "max_batch_size": 8
   },
-  "pending_prs": [
-    {
-      "head_ref": "dist/far-3420-key-rotation-revocation",
-      "head_sha": "dcb580a2290a4f827e712867cde461f36ea0b61a",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: none",
-        "db: migrations",
-        "risk: high",
-        "area: backend",
-        "area: docs"
-      ],
-      "number": 4629,
-      "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
-    }
-  ],
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T16:52:29Z",
+  "updated_at": "2026-12-22T17:08:15Z",
   "version": 1
 }
