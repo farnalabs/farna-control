@@ -440,8 +440,8 @@ class RunnerReplicaHarness:
         if not container_ids:
             return False
         created = self._kind_node_created_at(container_ids)
-        if any(created_at < attempt_started for created_at in created):
-            raise HarnessError(f"kind cluster {self.cluster!r} has node containers predating this create attempt; refusing to delete a foreign cluster")
+        if any(created_at <= attempt_started for created_at in created):
+            raise HarnessError(f"kind cluster {self.cluster!r} has node containers at or before this create attempt; refusing to delete a foreign cluster")
         return True
 
     def create_cluster(self) -> None:

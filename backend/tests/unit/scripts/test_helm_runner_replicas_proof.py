@@ -5,6 +5,7 @@ import asyncio
 import json
 import subprocess
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -371,6 +372,33 @@ def test_failed_create_with_new_node_containers_owns_cluster_and_teardown_delete
     assert harness.teardown() == "deleted"
     assert calls[-1][0] == "kind-delete-cluster"
     assert "owned-cluster" in calls[-1][1]
+
+
+def test_failed_create_with_equal_node_timestamp_refuses_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="equal-cluster", context="kind-equal-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    equal_timestamp = "2000-01-01T00:00:00Z"
+    fake = _docker_command_fake(calls, container_ids=["equal-node"], created=[equal_timestamp])
+    monkeypatch.setattr(harness, "command", fake)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: set())
+    fixed = datetime.fromisoformat(equal_timestamp).astimezone(UTC)
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, _tz: Any = None) -> datetime:
+            return fixed
+
+        @classmethod
+        def fromisoformat(cls, value: str) -> datetime:
+            return datetime.fromisoformat(value)
+
+    monkeypatch.setattr(proof, "datetime", _FixedDatetime)
+    with pytest.raises(HarnessError, match="refusing to delete") as exc_info:
+        harness.create_cluster()
+    assert "equal-cluster" in str(exc_info.value)
+    assert harness.cluster_owned is False
+    assert harness.teardown() == "not-created"
+    assert not any(name == "kind-delete-cluster" for name, _ in calls)
 
 
 def test_failed_create_with_foreign_node_containers_refuses_delete(monkeypatch: pytest.MonkeyPatch) -> None:
