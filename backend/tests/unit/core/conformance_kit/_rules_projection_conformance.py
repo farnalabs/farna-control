@@ -35,9 +35,7 @@ from farna.composition_root import (
 )
 from farna.core.capability_manifest import (
     CapabilityManifest,
-    Port,
     load_capability_manifest,
-    port_contract,
     run_capability_probe,
 )
 from farna.core.conformance_kit import (
@@ -466,17 +464,11 @@ def build_rules_projection_adapter_under_test(
     return adapter_under_test, manifest, resolved_adapter
 
 
-def port_contract_events(port: Port) -> tuple[str, ...]:
-    """Convenience accessor for the closed governance-event names of *port*."""
-    return tuple(sorted(port_contract(port).governance_events))
-
-
 __all__ = [
     "RULES_FIXTURE_PACKAGE",
     "build_rules_projection_adapter_under_test",
     "clean_reference_source",
     "drift_wire_replays",
     "load_reference_wire_fixtures",
-    "port_contract_events",
     "replay_rules_record",
 ]

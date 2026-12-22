@@ -203,10 +203,6 @@ src = ["src"]
 exclude = ["*.feature", "tests/connectors/__init__.py", ".semgrep/tests/"]
 
 [tool.ruff.lint]
-# Vulture codes used by inline `# noqa: V105`/`# noqa: V106` comments for
-# test-exercised port capabilities whose production caller lands with a
-# follow-up ticket; declared external so RUF102 accepts the vulture codes.
-external = ["V105", "V106"]
 select = [
     "E", "W",   # pycodestyle
     "F",        # pyflakes (dead code, unused imports — F841 catches uncovered vars, F811 catches redefs)

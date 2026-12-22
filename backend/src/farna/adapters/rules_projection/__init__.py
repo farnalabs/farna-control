@@ -171,11 +171,6 @@ class CompiledRuleArtefact:
     source_digests: tuple[tuple[str, str], ...]
     documents: tuple[CompiledRuleDocument, ...]
 
-    @property  # noqa: V106
-    def recomputed_digest(self) -> str:  # noqa: V106 - exercised by tests and conformance fixtures; workspace-rules caller ships with RULES-01/02/03
-        """Return the canonical digest recomputed from the artefact content."""
-        return _compiled_artefact_digest(self)
-
 
 @dataclass(frozen=True, slots=True)
 class PinnedRuleDigest:
@@ -264,7 +259,7 @@ def _source_digest(files: tuple[RuleSourceFile, ...]) -> tuple[tuple[tuple[str, 
     return pairs, _digest_text(_canonical_json({"files": payload}))
 
 
-def _compiled_artefact_digest(artefact: CompiledRuleArtefact) -> str:
+def compiled_artefact_digest(artefact: CompiledRuleArtefact) -> str:
     payload = {
         "stack_tuple": artefact.stack_tuple,
         "source_digest": artefact.source_digest,
@@ -362,7 +357,7 @@ def _coerce_artefact(value: CompiledRuleArtefact | Mapping[str, Any]) -> Compile
 
 
 def _artefact_integrity_problem(artefact: CompiledRuleArtefact) -> str | None:
-    expected = _compiled_artefact_digest(artefact)
+    expected = compiled_artefact_digest(artefact)
     if artefact.digest != expected:
         return f"compiled rule artefact digest {_masked_text(artefact.digest)!r} does not match its content digest {expected!r}"
     for document in artefact.documents:
@@ -614,6 +609,8 @@ def projected_rules_to_dict(projected: ProjectedRules) -> dict[str, Any]:
 class RulesProjectionAdapter:
     """Adapts bootstrapper-style rule sources to the rules-projection port contract."""
 
+    __all__ = ["manifest", "probe", "compile_rules", "pin_compiled_digest", "detect_drift", "project_rules"]  # noqa: RUF012 - closed capability name list
+
     def __init__(
         self,
         *,
@@ -735,9 +732,9 @@ class RulesProjectionAdapter:
             source_digests=source_digests,
             documents=documents,
         )
-        return replace(artefact, digest=_compiled_artefact_digest(artefact))
+        return replace(artefact, digest=compiled_artefact_digest(artefact))
 
-    def pin_compiled_digest(self, artefact: CompiledRuleArtefact | Mapping[str, Any]) -> PinnedRuleDigest:  # noqa: V105 - port capability exercised by the conformance kit; workspace-rules caller ships with RULES-01/02/03
+    def pin_compiled_digest(self, artefact: CompiledRuleArtefact | Mapping[str, Any]) -> PinnedRuleDigest:
         """Pin the canonical digest of a compiled rule artefact."""
         resolved = _coerce_artefact(artefact)
         credential_paths = _credential_paths_from_artefact(resolved)
@@ -751,7 +748,7 @@ class RulesProjectionAdapter:
             source_digest=resolved.source_digest,
         )
 
-    def detect_drift(  # noqa: V105 - port capability exercised by the conformance kit; workspace-rules caller ships with RULES-01/02/03
+    def detect_drift(
         self,
         source: RuleSource | Mapping[str, str] | None,
         compiled: CompiledRuleArtefact | Mapping[str, Any] | None,
@@ -829,7 +826,7 @@ class RulesProjectionAdapter:
             detail="repository rule source and compiled rule artefact are in sync",
         )
 
-    def project_rules(  # noqa: V105 - port capability exercised by the conformance kit; workspace-rules caller ships with RULES-01/02/03
+    def project_rules(
         self,
         artefact: CompiledRuleArtefact | Mapping[str, Any],
         *,
@@ -897,6 +894,7 @@ __all__ = [
     "RulesProjectionInputError",
     "RulesProjectionIntegrityError",
     "RulesProjectionUnsupportedStackError",
+    "compiled_artefact_digest",
     "compiled_artefact_from_dict",
     "compiled_artefact_to_dict",
     "drift_report_to_dict",
