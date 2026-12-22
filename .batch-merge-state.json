@@ -15,6 +15,25 @@
       "pr_number": 4626
     }
   ],
+  "conflict_retries": {
+    "1797956138-fb83d15f::4629": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1797956138-fb83d15f",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "d615ff08effePd4YMtuEeuQTBA\",\"type\":\"text\",\"text\":\"Resolved all conflicts:\\n\\n- `docs/product-map/core/run-binding-snapshot.md`: preserved the batch branch's `run-binding-snapshot-05` behaviour and QA entry, renumbered the incoming PR's key-lifecycle behaviour to `run-binding-snapshot-06`, and kept both QA entries.\\n- `backend/tests/architecture/behaviour_bindings_baseline.json`: retained the batch `run-binding-snapshot-05` fingerprint and added `run-binding-snapshot-06` via the regenerator.\\n- `docs/product-map/unbound-behaviours.md`: regenerated via `scripts/run_behaviour_bindings_baseline.py --write-baseline --write-report` (840 of 1044 bound).\\n\\nQuick gates: no conflict markers remain; `git diff --check` clean; baseline JSON parses successfully.\",\"time\":{\"start\":1797957699903,\"end\":1797957700626}}}\n{\"type\":\"step_finish\",\"timestamp\":1797957700692,\"sessionID\":\"ses_d615ff08effePd4YMtuEeuQTBA\",\"part\":{\"id\":\"prt_29ea14c15001sTtv0LlMIlfCuB\",\"reason\":\"stop\",\"messageID\":\"msg_29ea1336e0014dLgloco57uIkH\",\"sessionID\":\"ses_d615ff08effePd4YMtuEeuQTBA\",\"type\":\"step-finish\",\"tokens\":{\"total\":68161,\"input\":1451,\"output\":180,\"reasoning\":610,\"cache\":{\"write\":0,\"read\":65920}},\"cost\":0.00088941}}\n"
+      },
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "last_failure_at": "2026-12-22T16:41:40Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4629,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "created_at": "2026-12-22T16:15:38Z",
   "dispatched_at": null,
   "excluded": [
@@ -142,6 +161,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T16:37:26Z",
+  "updated_at": "2026-12-22T16:41:40Z",
   "version": 1
 }
