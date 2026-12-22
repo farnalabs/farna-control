@@ -18,16 +18,16 @@
   "conflict_retries": {
     "1797966326-b8c9f9bc::4554": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1797966326-b8c9f9bc",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "sts/architecture/behaviour_bindings_baseline.json` \u2014 regenerated from the merged product map; SCIM fingerprints match PR #4554, weak SCIM bindings `-04`/`-07` removed.\\n- `docs/product-map/README.md` \u2014 kept `feat-scim` addition and HEAD's `check`/`modulo.checks` plugin wording.\\n- `docs/product-map/auth/scim-provisioning.md` \u2014 merged PR's full SCIM correction and 23 behaviours with HEAD's migration 0387, schema-single-source test citation, built-surface sentence, and QA history entry.\\n- `docs/product-map/unbound-behaviours.md` \u2014 regenerated report (843 of 1047 ticked behaviours bound).\\n\\nQuick gates: no conflict markers; `git diff --check` passed; JSON parsed; `manifest.yaml` parsed; `py_compile` passed on `entitlements.py`; ruff was unavailable.\",\"time\":{\"start\":1797966768863,\"end\":1797966769989}}}\n{\"type\":\"step_finish\",\"timestamp\":1797966770067,\"sessionID\":\"ses_d60d79a85ffeMuKRuYrEwHWJXa\",\"part\":{\"id\":\"prt_29f2baf48001sxhAaCQtuytUIV\",\"reason\":\"stop\",\"messageID\":\"msg_29f2ba078001JMcSgQk6I9ywl7\",\"sessionID\":\"ses_d60d79a85ffeMuKRuYrEwHWJXa\",\"type\":\"step-finish\",\"tokens\":{\"total\":174512,\"input\":707,\"output\":214,\"reasoning\":23,\"cache\":{\"write\":0,\"read\":173568}},\"cost\":0.000768954}}\n"
+        "agent_stdout": "31ab9c00104ICMbo4kLT6n1\",\"sessionID\":\"ses_d60d09ed2ffettcOTj50BHeSF3\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797967168371,\"sessionID\":\"ses_d60d09ed2ffettcOTj50BHeSF3\",\"part\":{\"id\":\"prt_29f31be86001ReuvEfomu3biUX\",\"messageID\":\"msg_29f31ab9c00104ICMbo4kLT6n1\",\"sessionID\":\"ses_d60d09ed2ffettcOTj50BHeSF3\",\"type\":\"text\",\"text\":\"The conflict requires editing `backend/tests/architecture/behaviour_bindings_baseline.json` (a generated ratchet baseline with conflicting `scim-provisioning` fingerprints), which the retry explicitly forbids touching. Per the safe-abort rule, I left all conflicted files and conflict markers untouched so the orchestrator can abort this PR merge.\\n\\nNo files were modified; quick gates on changed files are not applicable.\",\"time\":{\"start\":1797967167110,\"end\":1797967168275}}}\n{\"type\":\"step_finish\",\"timestamp\":1797967168371,\"sessionID\":\"ses_d60d09ed2ffettcOTj50BHeSF3\",\"part\":{\"id\":\"prt_29f31c317001V0iV9ymvtLqAtP\",\"reason\":\"stop\",\"messageID\":\"msg_29f31ab9c00104ICMbo4kLT6n1\",\"sessionID\":\"ses_d60d09ed2ffettcOTj50BHeSF3\",\"type\":\"step-finish\",\"tokens\":{\"total\":65624,\"input\":2126,\"output\":89,\"reasoning\":177,\"cache\":{\"write\":0,\"read\":63232}},\"cost\":0.000668196}}\n"
       },
       "forbidden_paths": [
         "backend/tests/architecture/behaviour_bindings_baseline.json"
       ],
-      "last_failure_at": "2026-12-22T19:12:50Z",
+      "last_failure_at": "2026-12-22T19:19:28Z",
       "last_reason": "conflict_forbidden_paths",
       "pr_number": 4554,
       "timed_out": false,
@@ -175,6 +175,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T19:13:20Z",
+  "updated_at": "2026-12-22T19:19:28Z",
   "version": 1
 }
