@@ -154,11 +154,12 @@ sudo apt update
 sudo apt upgrade            # or: sudo apt install --only-upgrade farna-control
 ```
 
-**Pinning a version.** The repository keeps every released version, so you
+**Pinning a version.** The repository lists and keeps every release that ships
+a `.deb` package (0.3.329 was the first; earlier releases have none), so you
 can stay on one or go back:
 
 ```bash
-apt list -a farna-control                       # every published version
+apt list -a farna-control                       # every version in the repository
 sudo apt install farna-control=<version>        # add --allow-downgrades to go back
 sudo apt-mark hold farna-control                # apt upgrade leaves it alone
 sudo apt-mark unhold farna-control              # follow new releases again
