@@ -1039,7 +1039,7 @@ tampered record fails.
 Run-level packs compose into a **release evidence** manifest: a signed statement
 over an explicit git range (a tag pair or commit range) that aggregates the run
 packs the release covers — each referenced by the SHA-256 of the
-`run-record.json` inside its pack — plus the tickets in the range, the eval
+`run-record.json` inside its pack — plus the tickets in the range, the check
 outcomes, the skipped guardrail seams, every licence-gate waiver with its owner
 and expiry, and a release sign-off recording whether the signer authored a
 change in the window. It is signed with the same Ed25519 key and verified

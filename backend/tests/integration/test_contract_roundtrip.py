@@ -1241,7 +1241,7 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
     },
-    # The Eval -> Check rename sweep (FAR-3306/FAR-3307) changed these handlers
+    # The check rename sweep (FAR-3306/FAR-3307) changed these handlers
     # (renamed modules, identifiers and route paths), so the ratchet requires a
     # deterministic round-trip case for each. They are contract-only samples:
     # the wire shapes are pinned against ``SAMPLE_PAYLOADS`` and the generated
@@ -1307,6 +1307,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/assistant/sessions/{session_id}/stream",
         "method": "post",
         "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/license",
+        "method": "get",
+        "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
     },
 )
 
@@ -2764,7 +2769,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
     },
-    # Deterministic response samples for the Eval -> Check rename sweep
+    # Deterministic response samples for the check rename sweep
     # (FAR-3306/FAR-3307). Every required wire key the OpenAPI schema and the
     # generated frontend type mark non-optional is present.
     "/api/v1/agents/{agent_id}/prompts": [],
@@ -4992,7 +4997,7 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "admin_invitation",
     },
-    # The Eval -> Check rename sweep (FAR-3306/FAR-3307) changed these DELETE
+    # The check rename sweep (FAR-3306/FAR-3307) changed these DELETE
     # handlers; each answers 204 with no body, so they are shaped ``empty``
     # cases and the live case seeds the row through the same real API first.
     {

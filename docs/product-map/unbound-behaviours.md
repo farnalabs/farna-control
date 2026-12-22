@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 818 of 1022 ticked behaviours (434 node, 155 feature, 229 module strength).
+Bound today: 824 of 1028 ticked behaviours (440 node, 155 feature, 229 module strength).
 Weak bindings (module-only): 229. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -112,7 +112,7 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `guardrails-01` - A guardrail is bound as an `EvalDefinition` with `eval_type="guardrail"`;
+- `guardrails-01` - A guardrail is bound as a `Check` with `check_type="guardrail"`;
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `guardrails-02` - Four actions with distinct semantics: `observe` computes + validates +
   - why: behaviour text names no test; only code paths (or nothing) are cited
@@ -270,7 +270,7 @@ Derived status: `partial`
   - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `hitl-gates-21` - Approaching-deadline warning (FAR-1270): while an undecided, unclaimed
   - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `hitl-gates-22` - Conditional HITL: an eval condition decides whether a gate activates at
+- `hitl-gates-22` - Conditional HITL: a check condition decides whether a gate activates at
   - why: behaviour text cites a test artefact that does not resolve to a proving test
 - `hitl-gates-23` - Fire-time decision briefing: a fired gate captures a bounded, redacted
   - why: behaviour text cites a test artefact that does not resolve to a proving test
@@ -291,35 +291,35 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `evals-01` - Five eval types: `model_judge` (LLM-as-judge via ModelBackendHub),
+- `evals-01` - Five check types: `model_judge` (LLM-as-judge via ModelBackendHub),
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-02` - Eval outputs are evaluated against delimited `---BEGIN/END EVALUATED
+- `evals-02` - Check outputs are evaluated against delimited `---BEGIN/END EVALUATED
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-03` - Each eval carries an internal-only `failure_behaviour` (`warn` | `block`);
+- `evals-03` - Each check carries an internal-only `failure_behaviour` (`warn` | `block`);
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-05` - The `/evals` list shows every eval in the organisation in one table
+- `evals-05` - The `/checks` list shows every check in the organisation in one table
   - why: behaviour text cites a test artefact that does not resolve to a proving test
-- `evals-06` - The eval surface is three route-per-tab destinations rendered by the
+- `evals-06` - The check surface is three route-per-tab destinations rendered by the
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-07` - Eval definitions are org-scoped CRUD whose permissions come from the
+- `evals-07` - Check definitions are org-scoped CRUD whose permissions come from the
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-08` - Policy-gate permissions are separate from eval-definition permissions: `gate.create` and `gate.edit` are operator-or-admin, `gate.enforcement.raise` explicitly
+- `evals-08` - Policy-gate permissions are separate from check-definition permissions: `gate.create` and `gate.edit` are operator-or-admin, `gate.enforcement.raise` explicitly
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-11` - Results are queryable per run (`GET /api/v1/runs/{run_id}/evals`) and
+- `evals-11` - Results are queryable per run (`GET /api/v1/runs/{run_id}/checks`) and
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-12` - Leaderboards aggregate pass/fail over a window grouped by pipeline, node,
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-13` - Coverage surfaces: an eval coverage map for a pipeline
+- `evals-13` - Coverage surfaces: a check coverage map for a pipeline
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-14` - Suite orchestration resolves an immutable baseline snapshot and a
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-15` - Suite regression detection delegates to `detect_regressions` and routes
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-16` - Proposal queue: eval-gap feedback records are listed as eval proposals
+- `evals-16` - Proposal queue: check-gap feedback records are listed as check proposals
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-17` - The proposal queue's audience is permissions, not a role check (FAR-2621):
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-18` - The `/evals/editor` view authors evals against a pipeline + node with a
+- `evals-18` - The `/checks/editor` view authors checks against a pipeline + node with a
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/improve/variants.md
@@ -579,7 +579,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 434  Feature: 155  Module (weak): 229
+Node: 440  Feature: 155  Module (weak): 229
 
 ### Weak (module-only) bindings
 
@@ -649,7 +649,7 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
 - `audit-trail-14` - Org-lifecycle audit records survive a hard delete via an org-independent
   - refs: backend/tests/integration/test_system_audit_org_deletion.py, backend/tests/unit/core/test_system_audit_logger.py
 - `audit-trail-15` - Background, cron and boot write paths are audited or explicitly
-  - refs: backend/tests/architecture/test_background_audit_coverage.py, backend/tests/unit/audit_logger/test_background_audit.py, backend/tests/unit/core/test_background_audit_wiring.py, backend/tests/unit/db/test_seed_users.py, backend/tests/unit/core/eval_engine/test_execute_suite_run.py, backend/tests/unit/cli/test_users_cli.py
+  - refs: backend/tests/architecture/test_background_audit_coverage.py, backend/tests/unit/audit_logger/test_background_audit.py, backend/tests/unit/core/test_background_audit_wiring.py, backend/tests/unit/db/test_seed_users.py, backend/tests/unit/core/check_engine/test_execute_check_suite_run.py, backend/tests/unit/cli/test_users_cli.py
 - `audit-trail-16` - The durable org-lifecycle ledger has a system-admin read surface
   - refs: backend/tests/unit/api/test_admin_system_audit.py, backend/tests/unit/crud/test_system_audit_event.py
 - `auth-01` - Login authenticates credentials, resolves org membership, and mints JWT
@@ -713,11 +713,11 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
 - `environments-16` - The binding is exposed on the read and non-REST surfaces (FAR-1599):
   - refs: backend/tests/unit/cli/test_apply_environment_profile.py, backend/tests/unit/api/test_mcp_update_pipeline.py, backend/tests/unit/api/test_snapshot_environment_profile_coercion.py
 - `evals-04` - Policy-gate decision records (`PolicyGateDecision`, FAR-1060 / FAR-1102):
-  - refs: backend/tests/unit/core/eval_engine/test_policy_gate_decision_row.py, backend/tests/unit/core/test_eval_persist_order_failopen.py, backend/tests/unit/db/crud/test_policy_gate_decision_purge.py, backend/tests/integration/api/test_policy_gate_acceptance.py, backend/tests/unit/api/test_admin_housekeeping_decision_block.py
-- `evals-09` - Policy-gate binding (`POST`/`PUT /api/v1/evals/{eval_id}/policy-gate`)
+  - refs: backend/tests/unit/core/check_engine/test_policy_gate_decision_row.py, backend/tests/unit/core/test_check_persist_order_failopen.py, backend/tests/unit/db/crud/test_policy_gate_decision_purge.py, backend/tests/integration/api/test_policy_gate_acceptance.py, backend/tests/unit/api/test_admin_housekeeping_decision_block.py
+- `evals-09` - Policy-gate binding (`POST`/`PUT /api/v1/checks/{check_id}/policy-gate`)
   - refs: backend/tests/unit/core/evidence/test_author_warnings.py
 - `evals-10` - Policy-gate operator control and pin-set integrity (FAR-967 chunk 10):
-  - refs: backend/tests/unit/core/test_policy_gate_pin.py, backend/tests/unit/core/pipeline_engine/test_policy_gate_eval_wiring.py, backend/tests/unit/api/test_policy_gate_routes_coverage.py
+  - refs: backend/tests/unit/core/test_policy_gate_pin.py, backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py, backend/tests/unit/api/test_policy_gate_routes_coverage.py
 - `evidence-store-02` - RLS org-isolation is enforced by the baseline RLS migration
   - refs: backend/tests/architecture/test_evidence_deletion_carveout.py
 - `evidence-store-04` - First production write path (FAR-1293): `append_evidence()` in

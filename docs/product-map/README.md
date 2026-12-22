@@ -290,7 +290,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-air-gap** - Read-only air-gap readiness report over the curated in-perimeter registry - routes: `/admin/air-gap`
 - **feat-update-check** - Opt-in version-notification update check admin surface (running version, latest known release and security advisories, plus the enable/feed/interval/run/import controls) - routes: `/admin/update-check`
 - **feat-sso** - Single sign-on (SSO) - routes: `/settings/sso`
-- **feat-plugins** - Plugin registry (deferred from the MVP nav – hidden via unreleased; see FAR-544). Supports connector, model-backend, eval, and schema-type entry point groups via `farna.connectors`, `farna.model_backends`, `modulo.evals`, and `modulo.schema_types` - routes: `/admin/plugins`
+- **feat-plugins** - Plugin registry (deferred from the MVP nav – hidden via unreleased; see FAR-544). Supports connector, model-backend, check, and schema-type entry point groups via `farna.connectors`, `farna.model_backends`, `modulo.checks`, and `modulo.schema_types` - routes: `/admin/plugins`
 - **feat-audit** - Audit trail and audit log - routes: `/admin/audit`
 - **feat-feedback** - Feedback inbox - routes: `/feedback/inbox`
 - **feat-support** - Canonical support references and redacted, bounded support bundles - routes: `/runs/:id`, `/admin/errors`, `/admin/errors/:id`
@@ -472,7 +472,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > the colocated `features/dashboard/test_dashboard_summary_steps.py` /
 > `test_daily_run_counts_steps.py`, driving the real `dashboard_summary` and
 > `daily_run_counts` route handlers (mock-session dispatch on SQL text):
-> summary widget shape, per-team metrics, eval pass-rate detail, 7-day trend,
+> summary widget shape, per-team metrics, check pass-rate detail, 7-day trend,
 > config warnings, idle folding of `pending`/`claimed` into `idle` with
 > single-counted `total_runs`, the additive `days` `period` block, and the
 > 1..90 `days` bound; day/status-keyed daily counts, cross-status
@@ -509,15 +509,15 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 >
 > **Closed this walk (2026-09-18):** closed `feat-feedback`'s "No standalone BDD
 > step file for the inbox/proposals endpoints" gap (`improve/feedback.md`).
-> Registered `eval/feedback_inbox.feature` into the executing BDD suite from the
+> Registered `check/feedback_inbox.feature` into the executing BDD suite from the
 > new `steps/test_feedback_inbox.py`, driving the real
 > `farna/api/routes/feedback.py` seams with only the FeedbackManager CRUD,
 > RLS (row-level security) and audit seams patched – inbox list with pipeline-name enrichment + the
 > type/status filter passthrough, inbox-item detail, the `/inbox/{id}/review`
 > workflow (`mark_reviewed` → resolved, `dismiss` → dismissed,
 > `create_correction_run` → spawned correction run, invalid action → 422, missing
-> record → 404), `/feedback/{id}/detect-gap` eval-gap reporting, the proposals
-> queue, and `/proposals/{id}/publish` (201 pipeline/node-scoped `EvalDefinition`
+> record → 404), `/feedback/{id}/detect-gap` check-gap reporting, the proposals
+> queue, and `/proposals/{id}/publish` (201 pipeline/node-scoped `CheckDefinition`
 > + resolved transition, 422 non-gap, 409 non-pending, 404 missing).
 > `_ORPHANED_BDD_FEATURES` stays empty.
 >
@@ -584,11 +584,11 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > **Closed this walk (2026-09-20):** closed `feat-variants`'s "BDD scenarios
 > tagged `@awaiting-implementation`" gap (`improve/variants.md`). The
 > sequential-order scenario now drives the REAL `run_variant_batch` seam (runs
-> created in variant insertion order under one `batch_id`) and the eval-coverage
+> created in variant insertion order under one `batch_id`) and the check-coverage
 > draft was re-anchored to the REAL `get_coverage_gaps` seam; the two per-node
-> eval-score / per-token breakdown comparison drafts were removed – they assert
+> check-score / per-token breakdown comparison drafts were removed – they assert
 > a wire shape the product does not ship (`get_batch_compare`'s per-run
-> `eval_pass_rate` / `eval_count` / `total_tokens` / `total_cost_usd` +
+> `check_pass_rate` / `check_count` / `total_tokens` / `total_cost_usd` +
 > frozen-snapshot override-diff contract is already locked by the batch-scope
 > comparison scenarios). No `@awaiting-implementation` scenarios remain.
 > `_ORPHANED_BDD_FEATURES` stays empty.
@@ -1006,7 +1006,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > `frontend/tests/e2e/journeys/run-cancel-journey.spec.ts`,
 > `run-hitl-audit.spec.ts`, `run-manual-output-io.spec.ts`,
 > `runs-filter-journey.spec.ts`; the pipeline editor by
-> `frontend/tests/e2e/pipeline-editor.spec.ts`; eval journeys by
+> `frontend/tests/e2e/pipeline-editor.spec.ts`; check journeys by
 > `frontend/tests/e2e/checks.spec.ts`, `check-pages-empty-states.spec.ts`,
 > `journeys/check-journey.spec.ts`; real-time run events by
 > `frontend/tests/e2e/sse-crossworker-notification.spec.ts` plus the backend
@@ -1074,7 +1074,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > transaction-local RLS scope, `modulo_evidence_retention_deletions_total`
 > counter), and the advisory author-warning checks (`no_producer` /
 > `temporal_ordering` / `recent_undefined`) surfaced on policy-gate binding
-> (`POST`/`PUT /api/v1/evals/{eval_id}/policy-gate`) via `PolicyGateResponse`'s
+> (`POST`/`PUT /api/v1/checks/{check_id}/policy-gate`) via `PolicyGateResponse`'s
 > `warnings` field. The author-warning wire surface is also ticked in the
 > manifest `feat-checks` registry + `improve/checks.md`. `_ORPHANED_BDD_FEATURES`
 > stays empty.
@@ -1212,12 +1212,12 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 
 > **Closed this walk (2026-10-05):** tracked `feat-checks`'s FAR-967 chunk 10
 > policy-gate operator-control + pin-integrity surface –
-> `PATCH /api/v1/evals/{eval_id}/policy-gate/toggle` (admin-only, symmetric
+> `PATCH /api/v1/checks/{check_id}/policy-gate/toggle` (admin-only, symmetric
 > `enabled_at`/`disabled_at` stamping, `policy_gate.toggled` audit, break-glass
 > deny), the run-start `policy_gate_pins_fingerprint` re-verification, and the
 > pin-governed evaluation universe (`_resolve_governed_gate`) – in the manifest
 > feature registry and `improve/checks.md`. Also normalized the
-> `EvalEditorView` policy-gate surface and three `PageHeader` titles from the
+> `CheckEditorView` policy-gate surface and three `PageHeader` titles from the
 > `data-test-id` typo to `data-testid`, registered the now-visible testids in
 > the manifest `elements:` inventory, and added a regression guard
 > (`test_no_data_test_id_typo_in_frontend`) so the typo can never hide a
@@ -1357,9 +1357,9 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > **Closed this walk (2026-10-11):** closed the stale "no production call
 > site" half of `feat-core-evidence-store`'s predicate-language Known Gap
 > (`core/evidence-store.md`), left behind by FAR-1293 (PR #1612) – the
-> evidence store's first production write path. The guardrail/eval persist
-> seam (`db/crud/run.py::_persist_guardrail_eval_results`) appends one
-> `eval_guardrail_<eval_id>` fact per guardrail decision through the single
+> evidence store's first production write path. The guardrail/check persist
+> seam (`db/crud/run.py::_persist_guardrail_check_results`) appends one
+> `check_guardrail_<check_id>` fact per guardrail decision through the single
 > `append_evidence()` write path (`core/check_engine/evidence_layer.py`) with
 > fail-closed key-namespace authorization, so the store is no longer
 > write-dormant. Tracked as a ticked behavior with the `db/crud/run.py` +
@@ -1550,6 +1550,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-core-conformance-kit](core/conformance-kit.md) => PRD N/A
 - [feat-core-detection-only](core/detection-only.md) => PRD 7.6
 - [feat-core-ci-cell-matrix](core/ci-cell-matrix.md) => PRD N/A
+- [feat-core-reference-stack-tuples](core/reference-stack-tuples.md) => PRD N/A
 - [feat-core-run-binding-snapshot](core/run-binding-snapshot.md) => PRD N/A
 - [feat-core-tracker-source-host-bindings](core/tracker-source-host-bindings.md) => PRD N/A
 

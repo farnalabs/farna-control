@@ -244,17 +244,17 @@ Runs on-save (via the REST API's `PUT /{pipeline_id}/graph` endpoint) and pre-ru
 
 **HITL gate configuration**
 
-These checks cover both edge-level `hitl_review_config` and node-level `hitl_config`. Most are save-time only: the description, `subject_path`, `response_contract` and `on_reject` checks run when the graph is saved and do not re-run when a pipeline is triggered. Only the `HITL_EVAL_CONDITION_*` checks also run pre-run, as part of the topology pass.
+These checks cover both edge-level `hitl_review_config` and node-level `hitl_config`. Most are save-time only: the description, `subject_path`, `response_contract` and `on_reject` checks run when the graph is saved and do not re-run when a pipeline is triggered. Only the `HITL_CHECK_CONDITION_*` checks also run pre-run, as part of the topology pass.
 
 | Code | Severity | Rule |
 |---|---|---|
 | `HITL_REVIEW_DESCRIPTION_REQUIRED` | Error | The gate has no human-authored description of at least 20 characters explaining why it exists |
 | `HITL_SUBJECT_PATH_TOO_LONG` | Error | `subject_path` exceeds 500 characters |
 | `HITL_SUBJECT_PATH_INVALID_JMESPATH` | Error | `subject_path` is not valid JMESPath |
-| `HITL_EVAL_CONDITION_MISSING_NAME` | Error | `eval_condition` has no non-empty `eval_name` |
-| `HITL_EVAL_CONDITION_INVALID_THRESHOLD` | Error | `eval_condition.threshold` is not a number |
-| `HITL_EVAL_CONDITION_THRESHOLD_RANGE` | Error | `eval_condition.threshold` is outside 0.0 to 1.0 |
-| `HITL_EVAL_CONDITION_INVALID_OPERATOR` | Error | `eval_condition.operator` is not one of `lt`, `gt`, `lte`, `gte`, `eq`, `neq` |
+| `HITL_CHECK_CONDITION_MISSING_NAME` | Error | `check_condition` has no non-empty `check_name` |
+| `HITL_CHECK_CONDITION_INVALID_THRESHOLD` | Error | `check_condition.threshold` is not a number |
+| `HITL_CHECK_CONDITION_THRESHOLD_RANGE` | Error | `check_condition.threshold` is outside 0.0 to 1.0 |
+| `HITL_CHECK_CONDITION_INVALID_OPERATOR` | Error | `check_condition.operator` is not one of `lt`, `gt`, `lte`, `gte`, `eq`, `neq` |
 | `HITL_RESPONSE_CONTRACT_INVALID` | Error | `response_contract` is not an object |
 | `HITL_RESPONSE_CONTRACT_UNKNOWN_KIND` | Error | `response_contract.kind` is not `approval` or `choice` |
 | `HITL_RESPONSE_CONTRACT_CHOICE_REQUIRES_OPTIONS` | Error | A `choice` contract has no non-empty `options` list |
@@ -294,14 +294,14 @@ These checks cover both edge-level `hitl_review_config` and node-level `hitl_con
 | `COMPOSITE_SUBGRAPH_EDGE_BAD_TARGET` | Error | A sub-edge references an unknown sub-node as its target |
 | `COMPOSITE_SUBGRAPH_GATE_UNSUPPORTED` | Error | A sub-edge carries HITL gate config, which composite sub-pipelines do not support |
 | `COMPOSITE_SUBGRAPH_MASKED_CREDENTIAL` | Error | A credential-bearing node field still holds the read-side mask sentinel instead of a real value |
-| `COMPOSITE_VALIDATION_INVALID_TYPE` | Error | An output validation eval's `type` is not a supported value |
-| `COMPOSITE_VALIDATION_INVALID_BEHAVIOUR` | Error | An output validation eval's `failure_behaviour` is not a supported value |
+| `COMPOSITE_VALIDATION_INVALID_TYPE` | Error | An output validation check's `type` is not a supported value |
+| `COMPOSITE_VALIDATION_INVALID_BEHAVIOUR` | Error | An output validation check's `failure_behaviour` is not a supported value |
 | `COMPOSITE_VALIDATION_RETRIES_RANGE` | Error | `max_validation_retries` is not an integer between 0 and 5 |
-| `COMPOSITE_VALIDATION_REGEX_NO_FIELD` | Error | A `regex` eval has no `config.field` |
-| `COMPOSITE_VALIDATION_REGEX_NO_PATTERN` | Error | A `regex` eval has no `config.pattern` |
-| `COMPOSITE_VALIDATION_REGEX_INVALID` | Error | A `regex` eval's pattern does not compile |
-| `COMPOSITE_VALIDATION_REGEX_INVALID_TYPE` | Error | A `regex` eval's pattern is not a string |
-| `COMPOSITE_VALIDATION_SCHEMA_MISSING` | Error | A `json_schema` eval has neither `config.schema` nor `config.schema_ref` |
+| `COMPOSITE_VALIDATION_REGEX_NO_FIELD` | Error | A `regex` check has no `config.field` |
+| `COMPOSITE_VALIDATION_REGEX_NO_PATTERN` | Error | A `regex` check has no `config.pattern` |
+| `COMPOSITE_VALIDATION_REGEX_INVALID` | Error | A `regex` check's pattern does not compile |
+| `COMPOSITE_VALIDATION_REGEX_INVALID_TYPE` | Error | A `regex` check's pattern is not a string |
+| `COMPOSITE_VALIDATION_SCHEMA_MISSING` | Error | A `json_schema` check has neither `config.schema` nor `config.schema_ref` |
 
 **Guardrails**
 
