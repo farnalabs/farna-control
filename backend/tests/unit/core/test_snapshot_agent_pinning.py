@@ -11,7 +11,15 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from farna.api.routes.composite_templates import _validate_sub_graph_agent_versions
-from farna.api.routes.pipelines import PipelineGraphNode, _validate_node_agent_version_bindings
+from farna.api.routes.pipelines import (
+    PipelineGraphNode,
+    PipelineGraphNodePatch,
+    SnapshotDetailResponse,
+    _build_node_patch_graph,
+    _resolve_graph_references,
+    _snapshot_to_detail_response,
+    _validate_node_agent_version_bindings,
+)
 from farna.cli.apply.models import ApplyGraphNode
 from farna.core.agent_resolution import (
     agent_version_node_compatible,
@@ -58,6 +66,7 @@ from farna.db.models.snapshot_agent_pin import (
     RESOLVED_AGENT_VERSION_FIELD,
     SnapshotAgentPin,
     agent_pin_for_node,
+    agent_version_required_capabilities,
     build_agent_pins_summary,
     parse_agent_pins,
 )
@@ -653,7 +662,10 @@ async def test_build_environment_profile_pins_version_capability_mismatch(monkey
     pipeline = _pipeline(environment_profile_id=profile.id)
     node = _node(agent_version_id=str(VERSION_ID))
     node["_resolved_environment_profile_id"] = str(profile.id)
-    version = _version(required_environment_capabilities=["harness:opencodev1", "gpu"])
+    version = _version(
+        required_environment_capabilities=["harness:opencodev1", "gpu"],
+        resolved_json={"requiredEnvironmentCapabilities": ["harness:opencodev1", "gpu"]},
+    )
     monkeypatch.setattr("farna.db.crud.pipeline_snapshot.resolve_node_environment_profile_binding_for_mint", AsyncMock(return_value=True))
     monkeypatch.setattr("farna.db.crud.pipeline_snapshot._load_profiles_for_pins", AsyncMock(return_value={str(profile.id): profile}))
     monkeypatch.setattr("farna.db.crud.pipeline_snapshot.get_settings", lambda: SimpleNamespace(saq_run_timeout=3300))
@@ -817,7 +829,10 @@ async def test_graph_validator_environment_capabilities_use_live_version_row() -
     await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result)
     assert result.is_valid
 
-    failing_version = _version(required_environment_capabilities=["harness:opencodev1", "gpu"])
+    failing_version = _version(
+        required_environment_capabilities=["harness:opencodev1", "gpu"],
+        resolved_json={"requiredEnvironmentCapabilities": ["harness:opencodev1", "gpu"]},
+    )
     scalars.all.return_value = [failing_version]
     bad_result = ValidationResult()
     await GraphValidator()._check_environment_capabilities(profile.id, graph, session, bad_result)
@@ -1131,12 +1146,22 @@ async def test_api_adapters_raise_422_for_invalid_agent_version_bindings() -> No
 
 
 async def test_resolve_graph_references_validates_agent_version_bindings() -> None:
-    from farna.api.routes.pipelines import _resolve_graph_references
+    from fastapi import HTTPException
 
-    session = AsyncMock()
-    schema_pins, backend_pins = await _resolve_graph_references(session, [], ORG)
+    valid_version = _version()
+    valid_node = PipelineGraphNode.model_validate(_node(agent_version_id=str(VERSION_ID)))
+    session = _FakeSession(versions=[valid_version])
+    schema_pins, backend_pins = await _resolve_graph_references(session, [valid_node], ORG)
     assert not schema_pins
     assert not backend_pins
+    assert any("agent_versions" in sql for sql in session.statements)
+
+    draft_version = _version(status="draft")
+    rejected_session = _FakeSession(versions=[draft_version])
+    with pytest.raises(HTTPException) as exc_info:
+        await _resolve_graph_references(rejected_session, [valid_node], ORG)
+    assert exc_info.value.status_code == 422
+    assert "agent_version_not_published" in str(exc_info.value.detail)
 
 
 async def test_validate_node_agent_version_bindings_skips_non_dict_and_missing_template() -> None:
@@ -1241,7 +1266,7 @@ async def test_build_environment_profile_pins_inline_version_branch(monkeypatch:
     pipeline = _pipeline(environment_profile_id=profile.id)
     node = _node(agent_version_id=str(VERSION_ID))
     node["_resolved_environment_profile_id"] = str(profile.id)
-    version = _version(kind="inline_llm", harness=None, model_class=None, required_environment_capabilities=[])
+    version = _version(kind="inline_llm", harness=None, model_class=None, required_environment_capabilities=[], resolved_json={"requiredEnvironmentCapabilities": []})
     monkeypatch.setattr("farna.db.crud.pipeline_snapshot.resolve_node_environment_profile_binding_for_mint", AsyncMock(return_value=True))
     monkeypatch.setattr("farna.db.crud.pipeline_snapshot._load_profiles_for_pins", AsyncMock(return_value={str(profile.id): profile}))
     monkeypatch.setattr("farna.db.crud.pipeline_snapshot.get_settings", lambda: SimpleNamespace(saq_run_timeout=3300))
@@ -1343,7 +1368,7 @@ async def test_graph_validator_validation_helpers_cover_empty_and_none_branches(
     label, caps = _version_required_capabilities(None, None)
     assert label == "Agent version"
     assert not caps
-    inline = _version(kind="inline_llm", harness=None, model_class=None, required_environment_capabilities=[])
+    inline = _version(kind="inline_llm", harness=None, model_class=None, required_environment_capabilities=[], resolved_json={"requiredEnvironmentCapabilities": []})
     label2, caps2 = _version_required_capabilities(inline, None)
     assert label2 == f"Agent version '{VERSION_ID}'"
     assert not caps2
@@ -1506,3 +1531,201 @@ async def test_agent_version_pin_requires_uuid_node_id() -> None:
         result,
     )
     assert NODE_AGENT_VERSION_INVALID in {issue.code for issue in result.issues}
+
+
+async def test_template_subgraph_allows_schematic_node_ids() -> None:
+    template_id = uuid.uuid4()
+    sub_node = {"id": "n1", "node_type": "sandbox_agent", "agent_version_id": str(VERSION_ID)}
+    template = SimpleNamespace(id=template_id, sub_pipeline_graph_json={"nodes": [sub_node], "edges": []})
+    session = _FakeSession(versions=[_version()], templates=[template])
+    live_nodes = [{"id": "22222222-2222-4222-8222-222222222222", "node_type": "composite", "composite_ref": str(template_id)}]
+    await validate_node_agent_version_bindings(session, live_nodes, ORG)
+
+    template_session = _FakeSession(versions=[_version()])
+    await _validate_sub_graph_agent_versions(template_session, org_id=ORG, graph={"nodes": [sub_node], "edges": []})
+
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _validate_sub_graph_agent_versions(
+            _FakeSession(versions=[_version(status="draft")]),
+            org_id=ORG,
+            graph={"nodes": [sub_node], "edges": []},
+        )
+    assert "agent_version_not_published" in str(exc_info.value.detail)
+
+
+async def test_validate_node_agent_version_bindings_accepts_pydantic_nodes() -> None:
+    node = PipelineGraphNode.model_validate(_node(agent_version_id=str(VERSION_ID)))
+    await validate_node_agent_version_bindings(_FakeSession(versions=[_version()]), [node], ORG)
+    with pytest.raises(AgentVersionBindingError) as exc_info:
+        await validate_node_agent_version_bindings(_FakeSession(versions=[_version(status="draft")]), [node], ORG)
+    assert exc_info.value.error_code == AGENT_VERSION_NOT_PUBLISHED
+
+
+async def test_validate_node_agent_version_bindings_rejects_pydantic_node_type() -> None:
+    agent_node = PipelineGraphNode.model_validate(
+        {
+            "id": NODE_ID,
+            "node_type": "agent",
+            "position": {"x": 0, "y": 0},
+            "agent_id": str(AGENT_ID),
+            "agent_version_id": str(VERSION_ID),
+        }
+    )
+    with pytest.raises(AgentVersionBindingError) as exc_info:
+        await validate_node_agent_version_bindings(_FakeSession(versions=[_version()]), [agent_node], ORG)
+    assert exc_info.value.error_code == AGENT_VERSION_KIND_MISMATCH
+
+
+def test_agent_version_required_capabilities_prefers_resolved_model() -> None:
+    version = _version(
+        required_environment_capabilities=["harness:opencodev1"],
+        resolved_json={"requiredEnvironmentCapabilities": ["harness:opencodev1", "gpu"]},
+    )
+    assert agent_version_required_capabilities(version) == ["harness:opencodev1", "gpu"]
+    fallback = _version(resolved_json=None, required_environment_capabilities=["gpu"])
+    assert agent_version_required_capabilities(fallback) == ["gpu"]
+    empty = _version(resolved_json={}, required_environment_capabilities=None)
+    assert not agent_version_required_capabilities(empty)
+
+
+async def test_inherited_capability_blocks_mint_and_validator(monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = _profile(capabilities_json=["harness:opencodev1"])
+    pipeline = _pipeline(environment_profile_id=profile.id)
+    node = _node(agent_version_id=str(VERSION_ID))
+    node["_resolved_environment_profile_id"] = str(profile.id)
+    version = _version(
+        required_environment_capabilities=["harness:opencodev1"],
+        resolved_json={"requiredEnvironmentCapabilities": ["harness:opencodev1", "gpu"]},
+    )
+    monkeypatch.setattr("farna.db.crud.pipeline_snapshot.resolve_node_environment_profile_binding_for_mint", AsyncMock(return_value=True))
+    monkeypatch.setattr("farna.db.crud.pipeline_snapshot._load_profiles_for_pins", AsyncMock(return_value={str(profile.id): profile}))
+    monkeypatch.setattr("farna.db.crud.pipeline_snapshot.get_settings", lambda: SimpleNamespace(saq_run_timeout=3300))
+    with pytest.raises(AgentVersionBindingError) as mint_exc:
+        await _build_environment_profile_pins(_FakeSession(), pipeline, [node], agent_version_by_node={NODE_ID: version})
+    assert mint_exc.value.error_code == AGENT_VERSION_CAPABILITY_MISMATCH
+
+    pin = build_agent_pins_summary(
+        {
+            NODE_ID: {
+                "node_id": NODE_ID,
+                "agent_id": str(AGENT_ID),
+                "agent_version_id": str(VERSION_ID),
+                "kind": "harness",
+                "harness": "opencodev1",
+                "capabilities": ["harness:opencodev1", "gpu"],
+            }
+        }
+    )
+    env_pins = {"schemaVersion": 1, "leaves": {NODE_ID: {"effective_profile_id": str(profile.id), "scope_source": "node", "profile_runtime_digest": "a" * 64}}}
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=profile)
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(
+        None,
+        {"nodes": [node], "edges": []},
+        session,
+        result,
+        environment_profile_pins_json=env_pins,
+        agent_pins_json=pin,
+    )
+    assert "ENV_MISSING_CAPABILITIES" in {issue.code for issue in result.issues}
+
+    live_result = ValidationResult()
+    live_session = AsyncMock()
+    live_session.get = AsyncMock(return_value=profile)
+    scalars = MagicMock()
+    scalars.all.return_value = [version]
+    execute_result = MagicMock()
+    execute_result.scalars.return_value = scalars
+    live_session.execute = AsyncMock(return_value=execute_result)
+    await GraphValidator()._check_environment_capabilities(profile.id, {"nodes": [node], "edges": []}, live_session, live_result)
+    assert "ENV_MISSING_CAPABILITIES" in {issue.code for issue in live_result.issues}
+
+
+def test_snapshot_detail_response_includes_agent_pins_json() -> None:
+    snap = MagicMock()
+    snap.id = uuid.uuid4()
+    snap.pipeline_id = uuid.uuid4()
+    snap.snapshot_version = 1
+    snap.tag = None
+    snap.notes = None
+    snap.created_at = None
+    snap.account_id = None
+    snap.version_kind = "run"
+    snap.created_kind = "run"
+    snap.draft = False
+    snap.channel = "none"
+    snap.graph_json = {"nodes": [], "edges": []}
+    snap.connector_bindings_json = []
+    snap.schema_pins_json = []
+    snap.prompt_pins_json = []
+    snap.model_backend_pins_json = []
+    snap.environment_profile_pins_json = None
+    snap.agent_pins_json = {"schemaVersion": 1, "nodes": {NODE_ID: {"agent_version_id": str(VERSION_ID)}}}
+    snap.default_autonomy_level = "manual_approval"
+    snap.max_autonomy_level = None
+    snap.run_context_defaults = {}
+    snap.environment_profile_id = None
+    detail = _snapshot_to_detail_response(snap)
+    assert detail.agent_pins_json == snap.agent_pins_json
+
+    legacy = MagicMock()
+    for attr in (
+        "id",
+        "pipeline_id",
+        "snapshot_version",
+        "tag",
+        "notes",
+        "created_at",
+        "account_id",
+        "version_kind",
+        "created_kind",
+        "draft",
+        "channel",
+        "graph_json",
+        "connector_bindings_json",
+        "schema_pins_json",
+        "prompt_pins_json",
+        "model_backend_pins_json",
+        "environment_profile_pins_json",
+        "default_autonomy_level",
+        "max_autonomy_level",
+        "run_context_defaults",
+        "environment_profile_id",
+    ):
+        setattr(legacy, attr, getattr(snap, attr))
+    legacy.agent_pins_json = None
+    legacy_detail = _snapshot_to_detail_response(legacy)
+    assert legacy_detail.agent_pins_json is None
+    coerced = SnapshotDetailResponse(
+        id=snap.id,
+        pipeline_id=snap.pipeline_id,
+        snapshot_version=1,
+        tag=None,
+        notes=None,
+        created_at=None,
+        graph_json={},
+        agent_pins_json=["not-a-dict"],
+    )
+    assert coerced.agent_pins_json is None
+
+
+def test_node_patch_model_can_set_and_clear_agent_version_id() -> None:
+    node_id = uuid.UUID(NODE_ID)
+    stored = [_node()]
+    set_graph = _build_node_patch_graph(
+        stored,
+        [],
+        node_id=node_id,
+        patch=PipelineGraphNodePatch.model_validate({"agent_version_id": str(VERSION_ID)}),
+    )
+    assert str(set_graph.nodes[0].agent_version_id) == str(VERSION_ID)
+    clear_graph = _build_node_patch_graph(
+        [set_graph.nodes[0].model_dump(mode="json")],
+        [],
+        node_id=node_id,
+        patch=PipelineGraphNodePatch.model_validate({"agent_version_id": None}),
+    )
+    assert clear_graph.nodes[0].agent_version_id is None

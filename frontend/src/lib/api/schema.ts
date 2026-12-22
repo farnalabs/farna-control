@@ -20272,6 +20272,8 @@ export interface components {
             description?: string | null;
             /** Environment Profile Id */
             environment_profile_id?: string | null;
+            /** Agent Version Id */
+            agent_version_id?: string | null;
             /**
              * Timeout Seconds
              * @description Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.
@@ -23731,6 +23733,10 @@ export interface components {
             }[] | null;
             /** Environment Profile Pins Json */
             environment_profile_pins_json?: {
+                [key: string]: unknown;
+            } | null;
+            /** Agent Pins Json */
+            agent_pins_json?: {
                 [key: string]: unknown;
             } | null;
             /** Default Autonomy Level */

@@ -13,10 +13,12 @@ import uuid
 from typing import Any
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from farna.auth.jwt import create_access_token
 from farna.core.environment_profile_pinning import AgentVersionBindingError
 from farna.core.graph_validator import GraphValidator
 from farna.db.crud.environment_profile import create_environment_profile
@@ -31,6 +33,19 @@ pytestmark = pytest.mark.integration
 
 NODE_ID = "11111111-1111-1111-1111-111111111111"
 INLINE_NODE_ID = "22222222-2222-2222-2222-222222222222"
+_VALID_32 = "a" * 32
+
+
+def _auth_headers(org_id: uuid.UUID, account_id: uuid.UUID) -> dict[str, str]:
+    token = create_access_token(
+        subject=f"user-{account_id.hex[:8]}",
+        secret_key=_VALID_32,
+        organisation_id=str(org_id),
+        account_id=str(account_id),
+        org_role="admin",
+        client_kind="browser",
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 async def _seed_org(db_engine: AsyncEngine) -> uuid.UUID:
@@ -447,8 +462,32 @@ async def test_mint_rejects_invalid_agent_version_pins_without_rows(db_engine: A
         await _mint(db_engine, org_id, account_id, no_profile_pipeline)
     assert profile_exc.value.error_code == "agent_version_environment_profile_missing"
 
+    inherited_id = await _seed_agent_version(
+        db_engine,
+        org_id,
+        agent_id,
+        version_no=4,
+        resolved_json={"requiredEnvironmentCapabilities": ["harness:opencodev1", "gpu"]},
+        required_environment_capabilities=["harness:opencodev1"],
+    )
+    inherited_pipeline = await _seed_pipeline(db_engine, org_id, account_id, [_sandbox_node(inherited_id)], environment_profile_id=profile_id)
+    with pytest.raises(AgentVersionBindingError) as inherited_exc:
+        await _mint(db_engine, org_id, account_id, inherited_pipeline)
+    assert inherited_exc.value.error_code == "agent_version_capability_mismatch"
+
     async with db_engine.connect() as conn:
-        count = (await conn.execute(text("SELECT count(*) FROM pipeline_snapshots WHERE pipeline_id IN (:a, :b, :c, :d)"), {"a": str(draft_pipeline), "b": str(mismatch_pipeline), "c": str(missing_pipeline), "d": str(no_profile_pipeline)})).scalar_one()
+        count = (
+            await conn.execute(
+                text("SELECT count(*) FROM pipeline_snapshots WHERE pipeline_id IN (:a, :b, :c, :d, :e)"),
+                {
+                    "a": str(draft_pipeline),
+                    "b": str(mismatch_pipeline),
+                    "c": str(missing_pipeline),
+                    "d": str(no_profile_pipeline),
+                    "e": str(inherited_pipeline),
+                },
+            )
+        ).scalar_one()
     assert count == 0
 
 
@@ -573,3 +612,117 @@ async def test_pin_model_round_trip(db_engine: AsyncEngine, tmp_path: Any, monke
     assert row.agent_version_id == version_id
     assert row.snapshot_id == snapshot.id
     assert isinstance(row, SnapshotAgentPin)
+
+
+async def test_graph_save_node_patch_and_snapshot_detail_routes(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", _registry(tmp_path))
+    org_id = await _seed_org(db_engine)
+    account_id = await _seed_account(db_engine, org_id)
+    headers = _auth_headers(org_id, account_id)
+    agent_id = await _seed_agent(db_engine, org_id, account_id)
+    version_id = await _seed_agent_version(db_engine, org_id, agent_id, version_no=1)
+    draft_id = await _seed_agent_version(db_engine, org_id, agent_id, version_no=2, status="draft")
+    profile_id = await _seed_profile(db_engine, org_id, account_id)
+    pipeline_id = await _seed_pipeline(db_engine, org_id, account_id, [], environment_profile_id=profile_id)
+
+    pinned_node = _sandbox_node(version_id, agent_id=agent_id)
+    put = await integration_client.put(
+        f"/api/v1/pipelines/{pipeline_id}/graph",
+        json={"nodes": [pinned_node], "edges": []},
+        headers=headers,
+        timeout=30.0,
+    )
+    assert put.status_code == 200, put.text
+    got = await integration_client.get(f"/api/v1/pipelines/{pipeline_id}/graph", headers=headers, timeout=30.0)
+    assert got.status_code == 200, got.text
+    assert got.json()["nodes"][0]["agent_version_id"] == str(version_id)
+
+    draft_node = _sandbox_node(draft_id, agent_id=agent_id)
+    rejected = await integration_client.put(
+        f"/api/v1/pipelines/{pipeline_id}/graph",
+        json={"nodes": [draft_node], "edges": []},
+        headers=headers,
+        timeout=30.0,
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert "agent_version_not_published" in rejected.text
+
+    patched = await integration_client.patch(
+        f"/api/v1/pipelines/{pipeline_id}/graph/nodes/{NODE_ID}",
+        json={"agent_version_id": None},
+        headers=headers,
+        timeout=30.0,
+    )
+    assert patched.status_code == 200, patched.text
+    cleared = await integration_client.get(f"/api/v1/pipelines/{pipeline_id}/graph", headers=headers, timeout=30.0)
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["nodes"][0].get("agent_version_id") is None
+
+    patched_set = await integration_client.patch(
+        f"/api/v1/pipelines/{pipeline_id}/graph/nodes/{NODE_ID}",
+        json={"agent_version_id": str(version_id)},
+        headers=headers,
+        timeout=30.0,
+    )
+    assert patched_set.status_code == 200, patched_set.text
+
+    snapshot = await _mint(db_engine, org_id, account_id, pipeline_id)
+    assert snapshot is not None
+    detail = await integration_client.get(
+        f"/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot.id}",
+        headers=headers,
+        timeout=30.0,
+    )
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["agent_pins_json"]["nodes"][NODE_ID]["agent_version_id"] == str(version_id)
+
+
+async def test_save_as_composite_rejects_invalid_agent_version(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+) -> None:
+    org_id = await _seed_org(db_engine)
+    account_id = await _seed_account(db_engine, org_id)
+    headers = _auth_headers(org_id, account_id)
+    agent_id = await _seed_agent(db_engine, org_id, account_id)
+    draft_id = await _seed_agent_version(db_engine, org_id, agent_id, version_no=1, status="draft")
+    archived_id = await _seed_agent_version(db_engine, org_id, agent_id, version_no=2, status="archived")
+    for version_id in (draft_id, archived_id):
+        pipeline_id = await _seed_pipeline(db_engine, org_id, account_id, [_sandbox_node(version_id)])
+        resp = await integration_client.post(
+            f"/api/v1/pipelines/{pipeline_id}/save-as-composite",
+            json={"name": "Pinned Invalid Composite", "selected_node_ids": [NODE_ID]},
+            headers=headers,
+            timeout=30.0,
+        )
+        assert resp.status_code == 422, resp.text
+        assert "agent_version_not_published" in resp.text
+
+
+async def test_legacy_snapshot_detail_agent_pins_null(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", _registry(tmp_path))
+    org_id = await _seed_org(db_engine)
+    account_id = await _seed_account(db_engine, org_id)
+    headers = _auth_headers(org_id, account_id)
+    agent_id = await _seed_agent(db_engine, org_id, account_id, kind="inline_llm")
+    pipeline_id = await _seed_pipeline(db_engine, org_id, account_id, [_sandbox_node(None, agent_id=agent_id)])
+    snapshot = await _mint(db_engine, org_id, account_id, pipeline_id)
+    assert snapshot is not None
+    detail = await integration_client.get(
+        f"/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot.id}",
+        headers=headers,
+        timeout=30.0,
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["agent_pins_json"] is None

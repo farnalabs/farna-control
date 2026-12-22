@@ -75,6 +75,7 @@ from farna.db.models.snapshot_agent_pin import (
     AGENT_VERSION_PIN_MISSING,
     NODE_AGENT_VERSION_INVALID,
     agent_pin_for_node,
+    agent_version_required_capabilities,
     parse_agent_pins,
 )
 from farna.db.soft_delete import include_soft_deleted
@@ -625,7 +626,7 @@ def _version_required_capabilities(version: AgentVersion | None, pin_entry: dict
         return f"Agent version '{pin_entry.get('agent_version_id')}'", caps
     if version is None:
         return "Agent version", []
-    caps = [str(cap) for cap in (version.required_environment_capabilities or [])]
+    caps = agent_version_required_capabilities(version)
     if version.kind == "harness" and version.harness:
         caps.append(f"harness:{version.harness}")
     return f"Agent version '{version.id}'", caps

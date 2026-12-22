@@ -68,6 +68,24 @@ def build_agent_pins_summary(pins_by_node: dict[str, dict[str, Any]]) -> dict[st
     }
 
 
+def agent_version_required_capabilities(version: Any) -> list[str]:
+    """Return a version's effective capabilities, preferring the resolver-merged model.
+
+    A child version may inherit capabilities from its parent; the resolved
+    model's ``requiredEnvironmentCapabilities`` is the merged set, while the
+    ``agent_versions.required_environment_capabilities`` column holds only the
+    version's own declaration. Validation and minting must agree with the
+    resolver, so the merged list wins when present and the column is the
+    fallback for legacy or unresolved rows.
+    """
+    resolved = getattr(version, "resolved_json", None)
+    if isinstance(resolved, dict):
+        raw = resolved.get("requiredEnvironmentCapabilities")
+        if isinstance(raw, list):
+            return [str(cap) for cap in raw]
+    return [str(cap) for cap in (getattr(version, "required_environment_capabilities", None) or [])]
+
+
 class SnapshotAgentPin(OrgScoped):
     """Normalised snapshot-to-agent-version pin; integrity truth for replay."""
 

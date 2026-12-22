@@ -126,13 +126,19 @@ def _binding_error(node_id: str, error_code: str, detail: str) -> AgentVersionBi
     return AgentVersionBindingError(f"{error_code}: node '{node_id}' {detail}", error_code=error_code)
 
 
-def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersion]) -> None:
-    raw_version = node.get("agent_version_id")
-    node_id = str(node.get("id") or "")
-    node_type = str(node.get("node_type") or "")
+def _node_field(node: Any, name: str, default: Any = None) -> Any:
+    if isinstance(node, dict):
+        return node.get(name, default)
+    return getattr(node, name, default)
+
+
+def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersion], *, require_uuid_node_id: bool) -> None:
+    raw_version = _node_field(node, "agent_version_id")
+    node_id = str(_node_field(node, "id") or "")
+    node_type = str(_node_field(node, "node_type") or "")
     if node_type not in _ALLOWED_AGENT_VERSION_NODE_TYPES:
         raise _binding_error(node_id, NODE_AGENT_VERSION_INVALID, f"agent_version_id is only allowed on sandbox_agent and agent nodes (node type is {node_type or 'unknown'})")
-    if _parse_uuid_text(node.get("id")) is None:
+    if require_uuid_node_id and _parse_uuid_text(_node_field(node, "id")) is None:
         raise _binding_error(node_id, NODE_AGENT_VERSION_INVALID, "node id must be a UUID when agent_version_id is pinned")
     version_id = _parse_uuid_text(raw_version)
     if version_id is None:
@@ -145,7 +151,7 @@ def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersio
     expected_node_type = AGENT_VERSION_KIND_NODE_TYPES.get(str(getattr(version, "kind", "")))
     if expected_node_type != node_type:
         raise _binding_error(node_id, AGENT_VERSION_KIND_MISMATCH, f"agent_version_id '{version_id}' has kind {getattr(version, 'kind', None)!r}, which is incompatible with node type {node_type!r}")
-    raw_agent_id = node.get("agent_id")
+    raw_agent_id = _node_field(node, "agent_id")
     if raw_agent_id is not None:
         parsed_agent_id = _parse_uuid_text(raw_agent_id)
         if parsed_agent_id is None or parsed_agent_id != getattr(version, "agent_id", None):
@@ -161,26 +167,30 @@ async def validate_node_agent_version_bindings(
     session: Any,
     nodes: list[Any],
     org_id: uuid.UUID,
+    *,
+    require_uuid_node_ids: bool = True,
 ) -> None:
     """Validate declared per-node ``agent_version_id`` bindings across a graph.
 
     Shared by the REST/MCP/template writers, workflow import and collection
     install.  Composite template sub-graphs are walked recursively so a
     template cannot smuggle an unresolvable pin into a consuming pipeline.
+    Template sub-nodes use schematic non-UUID ids re-IDed at expansion, so the
+    UUID-id rule applies only to live/top-level nodes.
     Every pin is resolved by exact id only (there is no runtime "latest").
     """
     from farna.db.models.composite_template import CompositeTemplate
 
-    all_nodes: list[Any] = []
-    queue: list[Any] = list(nodes or [])
+    all_nodes: list[tuple[Any, bool]] = []
+    queue: list[tuple[Any, bool]] = [(node, require_uuid_node_ids) for node in (nodes or [])]
     seen_template_ids: set[uuid.UUID] = set()
     while queue:
-        node = queue.pop(0)
+        node, require_uuid = queue.pop(0)
         if node is None:
             continue
-        all_nodes.append(node)
-        node_type = str(node.get("node_type") or "") if isinstance(node, dict) else str(getattr(node, "node_type", "") or "")
-        raw_ref = node.get("composite_ref") if isinstance(node, dict) else getattr(node, "composite_ref", None)
+        all_nodes.append((node, require_uuid))
+        node_type = str(_node_field(node, "node_type") or "")
+        raw_ref = _node_field(node, "composite_ref")
         if node_type != "composite" and raw_ref is None:
             continue
         template_id = _parse_uuid_text(raw_ref)
@@ -202,20 +212,20 @@ async def validate_node_agent_version_bindings(
         if isinstance(sub_graph, dict):
             sub_nodes = sub_graph.get("nodes")
             if isinstance(sub_nodes, list):
-                queue.extend(sub_nodes)
+                queue.extend((sub_node, False) for sub_node in sub_nodes)
 
-    declared: list[Any] = []
+    declared: list[tuple[Any, bool]] = []
     version_ids: set[uuid.UUID] = set()
-    for node in all_nodes:
-        raw_version = node.get("agent_version_id") if isinstance(node, dict) else getattr(node, "agent_version_id", None)
+    for node, require_uuid in all_nodes:
+        raw_version = _node_field(node, "agent_version_id")
         if raw_version is None:
             continue
-        declared.append(node)
+        declared.append((node, require_uuid))
         parsed = _parse_uuid_text(raw_version)
         if parsed is not None:
             version_ids.add(parsed)
     if not declared:
         return
     versions_by_id = await load_agent_versions(session, org_id, version_ids)
-    for node in declared:
-        _validate_one_binding(node, versions_by_id)
+    for node, require_uuid in declared:
+        _validate_one_binding(node, versions_by_id, require_uuid_node_id=require_uuid)

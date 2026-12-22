@@ -266,7 +266,7 @@ async def _validate_sub_graph_agent_versions(
                 detail=f"agent_version_id is only allowed on sandbox_agent and agent nodes (node '{node_id}' is {node_type or 'unknown'})",
             )
     try:
-        await validate_node_agent_version_bindings(session, raw_nodes, org_id)
+        await validate_node_agent_version_bindings(session, raw_nodes, org_id, require_uuid_node_ids=False)
     except AgentVersionBindingError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

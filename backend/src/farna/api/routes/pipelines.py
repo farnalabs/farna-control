@@ -3847,6 +3847,7 @@ class PipelineGraphNodePatch(BaseModel):
     label: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
     environment_profile_id: uuid.UUID | None = None
+    agent_version_id: uuid.UUID | None = None
     timeout_seconds: int | None = Field(
         default=None,
         ge=60,
@@ -5999,9 +6000,17 @@ async def save_as_composite_endpoint(
             # FAR-3512: saving a sub-graph as a composite template is a
             # template graph writer; run the shared node-binding validation
             # (feature flag, node type, same-org existence) before persisting.
-            from farna.api.routes.composite_templates import _validate_sub_graph_environment_profiles
+            from farna.api.routes.composite_templates import (
+                _validate_sub_graph_agent_versions,
+                _validate_sub_graph_environment_profiles,
+            )
 
             await _validate_sub_graph_environment_profiles(
+                session,
+                org_id=principal.organisation_id,
+                graph={"nodes": sub_graph_nodes, "edges": sub_edges},
+            )
+            await _validate_sub_graph_agent_versions(
                 session,
                 org_id=principal.organisation_id,
                 graph={"nodes": sub_graph_nodes, "edges": sub_edges},
@@ -6180,6 +6189,7 @@ class SnapshotDetailResponse(SnapshotResponse):
     prompt_pins_json: list[dict[str, Any]] | None = None
     model_backend_pins_json: list[dict[str, Any]] | None = None
     environment_profile_pins_json: dict[str, Any] | None = None
+    agent_pins_json: dict[str, Any] | None = None
     default_autonomy_level: str | None = None
     max_autonomy_level: str | None = None
     run_context_defaults: dict[str, Any] | None = None
@@ -6194,6 +6204,11 @@ class SnapshotDetailResponse(SnapshotResponse):
     @field_validator("environment_profile_pins_json", mode="before")
     @classmethod
     def _coerce_environment_profile_pins(cls, value: Any) -> dict[str, Any] | None:
+        return value if isinstance(value, dict) else None
+
+    @field_validator("agent_pins_json", mode="before")
+    @classmethod
+    def _coerce_agent_pins(cls, value: Any) -> dict[str, Any] | None:
         return value if isinstance(value, dict) else None
 
 
@@ -6318,6 +6333,7 @@ def _snapshot_to_detail_response(s: Any) -> SnapshotDetailResponse:
         prompt_pins_json=s.prompt_pins_json,
         model_backend_pins_json=s.model_backend_pins_json,
         environment_profile_pins_json=getattr(s, "environment_profile_pins_json", None),
+        agent_pins_json=getattr(s, "agent_pins_json", None),
         default_autonomy_level=s.default_autonomy_level,
         max_autonomy_level=getattr(s, "max_autonomy_level", None),
         run_context_defaults=s.run_context_defaults,

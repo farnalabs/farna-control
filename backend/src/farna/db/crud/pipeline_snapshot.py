@@ -61,6 +61,7 @@ from farna.db.models.snapshot_agent_pin import (
     NODE_AGENT_VERSION_INVALID,
     RESOLVED_AGENT_VERSION_FIELD,
     SnapshotAgentPin,
+    agent_version_required_capabilities,
     build_agent_pins_summary,
 )
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
@@ -1275,7 +1276,7 @@ async def _build_environment_profile_pins(
     transport_cap = int(get_settings().saq_run_timeout)
 
     def _validate_versioned_profile(node_id: str, version: AgentVersion, profile: Any) -> None:
-        required = [str(cap) for cap in (version.required_environment_capabilities or [])]
+        required = agent_version_required_capabilities(version)
         if version.kind == "harness":
             if not version.harness:
                 raise _agent_version_mint_error(node_id, AGENT_VERSION_HARNESS_UNSUPPORTED, f"pinned harness version '{version.id}' has no harness target")
@@ -1514,11 +1515,8 @@ def _version_mcp_pins(resolved: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _version_capabilities(version: AgentVersion, resolved: dict[str, Any]) -> list[str]:
-    raw = resolved.get("requiredEnvironmentCapabilities")
-    if isinstance(raw, list):
-        return [str(cap) for cap in raw]
-    return [str(cap) for cap in (version.required_environment_capabilities or [])]
+def _version_capabilities(version: AgentVersion) -> list[str]:
+    return agent_version_required_capabilities(version)
 
 
 def _version_model_id(source: _SnapshotSource, node: dict[str, Any], version: AgentVersion) -> str | None:
@@ -1561,7 +1559,7 @@ def _build_agent_pin_entries(source: _SnapshotSource) -> dict[str, dict[str, Any
             "model_class": version.model_class,
             "model_id": _version_model_id(source, node, version),
             "bootstrap_version_requirement": AGENT_BOOTSTRAPPER_VERSION_REQUIREMENT if version.kind == "harness" else None,
-            "capabilities": _version_capabilities(version, resolved),
+            "capabilities": _version_capabilities(version),
             "snippets": _version_snippet_pins(resolved),
             "files": _version_file_pins(resolved),
             "mcp_servers": _version_mcp_pins(resolved),
