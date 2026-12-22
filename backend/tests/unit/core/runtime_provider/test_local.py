@@ -32,6 +32,7 @@ from farna.core.runtime_provider.local import (
     _map_logical_paths_in_text,
     _resolve_workspace_path,
     create_local_provider_from_env,
+    effective_local_concurrency,
 )
 from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxExecutorUnavailableError, local_unsupported_controls
 from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
@@ -858,6 +859,63 @@ class TestSupportsAndEnv:
         monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "not-a-number")
         p = create_local_provider_from_env()
         assert p._max_concurrency == 2
+
+
+class TestEffectiveLocalConcurrency:
+    def test_no_worker_env_returns_total_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
+        monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
+        assert effective_local_concurrency(5) == 5
+
+    def test_total_two_split_across_two_workers(self) -> None:
+        assert effective_local_concurrency(2, worker_count=2, worker_index=0) == 1
+        assert effective_local_concurrency(2, worker_count=2, worker_index=1) == 1
+
+    def test_total_four_split_across_two_workers(self) -> None:
+        assert effective_local_concurrency(4, worker_count=2, worker_index=0) == 2
+        assert effective_local_concurrency(4, worker_count=2, worker_index=1) == 2
+
+    def test_total_three_split_across_two_workers_remainder_to_first(self) -> None:
+        assert effective_local_concurrency(3, worker_count=2, worker_index=0) == 2
+        assert effective_local_concurrency(3, worker_count=2, worker_index=1) == 1
+
+    def test_total_below_worker_count_clamps_to_one_per_worker(self) -> None:
+        assert effective_local_concurrency(1, worker_count=4, worker_index=0) == 1
+        assert effective_local_concurrency(1, worker_count=4, worker_index=1) == 1
+        assert effective_local_concurrency(1, worker_count=4, worker_index=2) == 1
+        assert effective_local_concurrency(1, worker_count=4, worker_index=3) == 1
+        assert effective_local_concurrency(2, worker_count=3, worker_index=2) == 1
+
+    def test_invalid_env_values_fall_back_safely(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "not-a-number")
+        monkeypatch.setenv("SAQ_RUNS_WORKER_INDEX", "bad")
+        assert effective_local_concurrency(5) == 5
+
+        monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
+        monkeypatch.setenv("SAQ_RUNS_WORKER_INDEX", "bad")
+        assert effective_local_concurrency(3) == 2
+
+        monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "-2")
+        assert effective_local_concurrency(4) == 4
+
+    def test_out_of_range_index_falls_back_to_first_worker(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
+        monkeypatch.setenv("SAQ_RUNS_WORKER_INDEX", "9")
+        assert effective_local_concurrency(3) == 2
+
+    def test_create_local_provider_splits_env_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "2")
+        monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
+        monkeypatch.setenv("SAQ_RUNS_WORKER_INDEX", "1")
+        p = create_local_provider_from_env()
+        assert p._max_concurrency == 1
+
+    def test_create_local_provider_default_env_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
+        monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
+        monkeypatch.setenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "4")
+        p = create_local_provider_from_env()
+        assert p._max_concurrency == 4
 
 
 class TestPathRewriteEdges:

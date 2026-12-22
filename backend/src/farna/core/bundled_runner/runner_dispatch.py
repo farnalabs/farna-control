@@ -398,6 +398,13 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
         "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY",
         int(getattr(settings, "max_local_concurrency", 2) or 2),
     )
+    # FAR-3543: split the total across native runs workers. The shared helper
+    # lives in farna.settings (a concrete runtime-provider module cannot be
+    # imported outside core/runtime_provider); with the worker env absent this
+    # is a no-op (count 1) so API-process behaviour is unchanged.
+    from farna.settings import effective_local_concurrency
+
+    concurrency = effective_local_concurrency(concurrency)
     try:
         hub = build_hub(max_local_concurrency=concurrency)
     except ProviderNotConfiguredError as exc:

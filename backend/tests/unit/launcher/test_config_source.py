@@ -271,6 +271,44 @@ def test_pinned_config_persists_saq_auth_password(monkeypatch: pytest.MonkeyPatc
     assert "SAQ_AUTH_USERNAME=admin\n" in rendered
 
 
+def test_runtime_keys_persist_saq_runs_worker_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """FAR-3543: an operator's worker topology/pool override survives config.env."""
+    path = tmp_path / CONFIG_ENV_FILENAME
+    derived = compose_config(_state(), _secrets())
+    monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
+    monkeypatch.delenv("SAQ_WORKER_DB_POOL_SIZE", raising=False)
+    path.write_text(
+        "SAQ_RUNS_WORKER_COUNT=3\nSAQ_WORKER_DB_POOL_SIZE=44\n",
+        encoding="utf-8",
+    )
+
+    resolved = resolve_pinned_runtime_keys(dict(derived), path)
+    assert resolved["SAQ_RUNS_WORKER_COUNT"] == "3"
+    assert resolved["SAQ_WORKER_DB_POOL_SIZE"] == "44"
+
+    monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "4")
+    monkeypatch.setenv("SAQ_WORKER_DB_POOL_SIZE", "55")
+    env_resolved = resolve_pinned_runtime_keys(dict(derived), path)
+    assert env_resolved["SAQ_RUNS_WORKER_COUNT"] == "4"
+    assert env_resolved["SAQ_WORKER_DB_POOL_SIZE"] == "55"
+
+
+def test_pinned_config_preserves_persisted_runs_worker_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
+    monkeypatch.delenv("SAQ_WORKER_DB_POOL_SIZE", raising=False)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / CONFIG_ENV_FILENAME).write_text(
+        "SAQ_RUNS_WORKER_COUNT=3\nSAQ_WORKER_DB_POOL_SIZE=44\n",
+        encoding="utf-8",
+    )
+
+    rendered = write_pinned_env_file(data_dir, _state(), _secrets()).read_text(encoding="utf-8")
+
+    assert "SAQ_RUNS_WORKER_COUNT=3\n" in rendered
+    assert "SAQ_WORKER_DB_POOL_SIZE=44\n" in rendered
+
+
 def test_compose_config_is_password_free_on_state_alone() -> None:
     payload = _state().to_payload()
     joined = repr(payload)

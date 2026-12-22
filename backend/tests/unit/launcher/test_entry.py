@@ -1220,7 +1220,8 @@ def test_saq_gate_reopens_when_the_first_tick_sees_false(monkeypatch: pytest.Mon
     migrated["value"] = True
     clock.advance(0.02)
     supervisor.tick()  # the gate was RE-ASKED (False not memoized) → now True → spawn
-    assert len(spawned) == 2
+    # FAR-3543: two runs workers by default plus the system worker.
+    assert len(spawned) == 3
     assert len(calls) >= 3  # a False answer is re-evaluated, never cached
 
 
@@ -3016,7 +3017,8 @@ def test_head_gate_uses_a_fresh_disposed_engine_per_check(monkeypatch: pytest.Mo
     clock.advance(0.02)
     supervisor.tick()
 
-    assert len(spawned) == 2
+    # FAR-3543: two runs workers by default plus the system worker.
+    assert len(spawned) == 3
     assert len(engines) == 2  # one private engine per check, never a shared pool
     assert all(engine.disposed for engine in engines)
 
@@ -3390,7 +3392,12 @@ def test_saq_children_receive_the_licence_pair() -> None:
     entry_module._add_saq_children(supervisor, settings=object(), composed=pair)
 
     specs = [call.args[0] for call in supervisor.add.call_args_list]
-    assert [spec.env_builder({}) for spec in specs] == [pair, pair]
+    # FAR-3543: two runs workers plus the system worker — every child gets the pair.
+    assert len(specs) == 3
+    for spec in specs:
+        env = spec.env_builder({})
+        assert env["FARNA_CONTROL_LICENSE_KEY"] == "licence"
+        assert env["FARNA_CONTROL_LICENSE_PUBLIC_KEY"] == "anchor"
 
 
 def test_saq_runs_worker_launches_through_the_supervised_wrapper() -> None:
@@ -3414,6 +3421,71 @@ def test_saq_runs_worker_launches_through_the_supervised_wrapper() -> None:
         RUNS_SETTINGS_MODULE,
     ]
     assert specs["saq-system"].argv_builder() == [sys.executable, "-B", "-m", "farna.core.saq_worker"]
+
+
+def test_saq_default_registers_two_runs_workers_and_system() -> None:
+    """FAR-3543: the native launcher defaults to TWO runs workers (not four)."""
+    supervisor = MagicMock()
+
+    entry_module._add_saq_children(supervisor, settings=object(), composed={})
+
+    names = [call.args[0].name for call in supervisor.add.call_args_list]
+    assert names == ["saq-runs", "saq-runs-2", "saq-system"]
+
+
+def test_saq_runs_worker_count_one_registers_single_runs_worker() -> None:
+    supervisor = MagicMock()
+
+    entry_module._add_saq_children(supervisor, settings=SimpleNamespace(saq_runs_worker_count=1), composed={})
+
+    names = [call.args[0].name for call in supervisor.add.call_args_list]
+    assert names == ["saq-runs", "saq-system"]
+
+
+def test_saq_three_runs_workers_share_argv_and_gate_with_unique_names() -> None:
+    """Each runs child gets its own name, index env, and the same argv/gate."""
+    from farna.core.saq_supervised import RUNS_SETTINGS_MODULE
+
+    supervisor = MagicMock()
+
+    entry_module._add_saq_children(supervisor, settings=SimpleNamespace(saq_runs_worker_count=3), composed={})
+
+    specs = [call.args[0] for call in supervisor.add.call_args_list]
+    assert [spec.name for spec in specs] == ["saq-runs", "saq-runs-2", "saq-runs-3", "saq-system"]
+    runs_specs = specs[:3]
+    expected_argv = [sys.executable, "-B", "-m", "farna.core.saq_supervised", RUNS_SETTINGS_MODULE]
+    for index, spec in enumerate(runs_specs):
+        assert spec.argv_builder() == expected_argv
+        assert spec.start_condition is runs_specs[0].start_condition
+        assert spec.shutdown_priority == 0
+        env = spec.env_builder({})
+        assert env["SAQ_RUNS_WORKER_COUNT"] == "3"
+        assert env["SAQ_RUNS_WORKER_INDEX"] == str(index)
+        assert env["SAQ_WORKER_DB_POOL_SIZE"] == "20"
+    system_env = specs[3].env_builder({})
+    assert "SAQ_RUNS_WORKER_COUNT" not in system_env
+    assert "SAQ_RUNS_WORKER_INDEX" not in system_env
+
+
+def test_saq_runs_worker_pool_default_and_operator_override() -> None:
+    """Pool defaults to 20 only when neither inherited env nor composed supplies one."""
+    supervisor = MagicMock()
+    entry_module._add_saq_children(supervisor, settings=object(), composed={})
+    specs = {call.args[0].name: call.args[0] for call in supervisor.add.call_args_list}
+    assert specs["saq-runs"].env_builder({})["SAQ_WORKER_DB_POOL_SIZE"] == "20"
+
+    inherited = specs["saq-runs"].env_builder({"SAQ_WORKER_DB_POOL_SIZE": "33"})
+    assert inherited["SAQ_WORKER_DB_POOL_SIZE"] == "33"
+
+    composed_supervisor = MagicMock()
+    entry_module._add_saq_children(
+        composed_supervisor,
+        settings=object(),
+        composed={"SAQ_WORKER_DB_POOL_SIZE": "44"},
+    )
+    composed_specs = {call.args[0].name: call.args[0] for call in composed_supervisor.add.call_args_list}
+    composed_env = composed_specs["saq-runs"].env_builder({})
+    assert composed_env["SAQ_WORKER_DB_POOL_SIZE"] == "44"
 
 
 def test_boot_establishes_a_discovered_local_docker_socket(

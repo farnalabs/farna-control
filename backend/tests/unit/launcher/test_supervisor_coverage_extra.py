@@ -190,6 +190,147 @@ def test_collect_status_with_runtime_pids(tmp_path: Path):
     assert status["components"]["postgres"]["state"] == "stopped"
 
 
+def test_collect_status_aggregates_multiple_runs_workers(tmp_path: Path):
+    """FAR-3543: every runs worker feeds the single logical saq-runs component."""
+    _write_state_secrets(tmp_path)
+    pid = os.getpid()
+    write_runtime_manifest(
+        tmp_path / RUNTIME_FILENAME,
+        {"saq-runs": pid, "saq-runs-2": pid, "saq-system": pid},
+        extra={"saq_runs_workers_expected": 2},
+    )
+
+    status = collect_status(tmp_path)
+
+    assert set(status["components"]) == {"postgres", "redis", "saq-runs", "saq-system", "api"}
+    saq_runs = status["components"]["saq-runs"]
+    assert saq_runs["alive"] is True
+    assert saq_runs["state"] == "healthy"
+    assert saq_runs["remediation"] is None
+    assert saq_runs["pid"] == pid
+    assert saq_runs["pids"] == {"saq-runs": pid, "saq-runs-2": pid}
+    assert saq_runs["workers"] == 2
+    assert saq_runs["workers_expected"] == 2
+
+
+def test_collect_status_saq_runs_missing_expected_worker_not_alive(tmp_path: Path):
+    _write_state_secrets(tmp_path)
+    pid = os.getpid()
+    write_runtime_manifest(
+        tmp_path / RUNTIME_FILENAME,
+        {"saq-runs": pid},
+        extra={"saq_runs_workers_expected": 2},
+    )
+
+    saq_runs = collect_status(tmp_path)["components"]["saq-runs"]
+
+    assert saq_runs["alive"] is False
+    assert saq_runs["state"] == "stopped"
+    assert saq_runs["workers"] == 1
+    assert "saq-runs-2" in saq_runs["remediation"]
+
+
+def test_collect_status_saq_runs_dead_worker_not_alive(tmp_path: Path):
+    _write_state_secrets(tmp_path)
+    pid = os.getpid()
+    write_runtime_manifest(
+        tmp_path / RUNTIME_FILENAME,
+        {"saq-runs": pid, "saq-runs-2": 999999},
+        extra={"saq_runs_workers_expected": 2},
+    )
+
+    saq_runs = collect_status(tmp_path)["components"]["saq-runs"]
+
+    assert saq_runs["alive"] is False
+    assert saq_runs["state"] == "stopped"
+    assert "not alive" in saq_runs["remediation"]
+    assert "saq-runs-2" in saq_runs["remediation"]
+
+
+def test_collect_status_saq_runs_child_non_transient_failure_surfaces(tmp_path: Path):
+    _write_state_secrets(tmp_path)
+    pid = os.getpid()
+    write_runtime_manifest(
+        tmp_path / RUNTIME_FILENAME,
+        {"saq-runs": pid, "saq-runs-2": pid},
+        extra={
+            "saq_runs_workers_expected": 2,
+            "non_transient_child_failures": {
+                "saq-runs-2": {"exit_code": 48, "detail": "held by PID 4242"},
+            },
+        },
+    )
+
+    status = collect_status(tmp_path)
+
+    saq_runs = status["components"]["saq-runs"]
+    assert "retrying cannot clear" in saq_runs["remediation"]
+    assert "held by PID 4242" in saq_runs["remediation"]
+    assert "saq-runs-2" in status["child_failures"]
+
+
+def test_collect_status_saq_runs_without_expected_uses_observed_count(tmp_path: Path):
+    _write_state_secrets(tmp_path)
+    pid = os.getpid()
+    write_runtime_manifest(
+        tmp_path / RUNTIME_FILENAME,
+        {"saq-runs": pid, "saq-runs-2": pid},
+    )
+
+    saq_runs = collect_status(tmp_path)["components"]["saq-runs"]
+
+    assert saq_runs["alive"] is True
+    assert saq_runs["workers_expected"] == 2
+    assert saq_runs["workers"] == 2
+
+
+def test_collect_status_saq_runs_aggregates_observed_extra_and_primary_fallback(tmp_path: Path):
+    _write_state_secrets(tmp_path)
+    pid = os.getpid()
+    write_runtime_manifest(
+        tmp_path / RUNTIME_FILENAME,
+        {"saq-runs-2": pid, "saq-runs-3": pid},
+        extra={"saq_runs_workers_expected": 2},
+    )
+
+    saq_runs = collect_status(tmp_path)["components"]["saq-runs"]
+
+    assert saq_runs["alive"] is False
+    assert saq_runs["pid"] == pid
+    assert "saq-runs" in saq_runs["remediation"]
+
+
+def test_read_saq_runs_workers_expected_handles_missing_and_malformed(tmp_path: Path):
+    path = tmp_path / RUNTIME_FILENAME
+    assert supervisor_module.read_saq_runs_workers_expected(path) is None
+
+    path.write_text(json.dumps({"extra": "nonsense"}), encoding="utf-8")
+    assert supervisor_module.read_saq_runs_workers_expected(path) is None
+
+    path.write_text(json.dumps({"extra": {"saq_runs_workers_expected": True}}), encoding="utf-8")
+    assert supervisor_module.read_saq_runs_workers_expected(path) is None
+
+    path.write_text(json.dumps({"extra": {"saq_runs_workers_expected": 0}}), encoding="utf-8")
+    assert supervisor_module.read_saq_runs_workers_expected(path) is None
+
+    path.write_text(json.dumps({"extra": {"saq_runs_workers_expected": 2}}), encoding="utf-8")
+    assert supervisor_module.read_saq_runs_workers_expected(path) == 2
+
+
+def test_supervisor_runtime_manifest_persists_expected_runs_workers(tmp_path: Path):
+    from farna.launcher.supervisor import ChildSpec, Supervisor, SupervisorKnobs
+
+    runtime_path = tmp_path / RUNTIME_FILENAME
+    supervisor = Supervisor(SupervisorKnobs(), runtime_path=runtime_path, sleep=lambda _seconds: None)
+    supervisor.add(ChildSpec(name="saq-runs", argv_builder=lambda: ["runs-1"]))
+    supervisor.add(ChildSpec(name="saq-runs-2", argv_builder=lambda: ["runs-2"]))
+    supervisor.add(ChildSpec(name="saq-system", argv_builder=lambda: ["system"]))
+
+    supervisor.shutdown()
+
+    assert supervisor_module.read_saq_runs_workers_expected(runtime_path) == 2
+
+
 def test_component_state():
     assert _component_state(None, None) == "stopped"
     assert _component_state(os.getpid(), 15432) == "healthy"
