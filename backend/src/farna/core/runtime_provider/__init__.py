@@ -1020,25 +1020,20 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
 
     if _e2b_registration_enabled():
         if "e2b" in configured:
-            try:
-                from farna.core.runtime_provider.e2b import E2BRuntimeProvider
+            # The shared gate already proved the module imports.
+            from farna.core.runtime_provider.e2b import E2BRuntimeProvider
 
-                e2b = E2BRuntimeProvider()
-                hub.register("e2b", e2b)
-            except ImportError:
-                _log.warning("E2B dependency not installed; skipping E2B provider")
+            hub.register("e2b", E2BRuntimeProvider())
         else:
             _log.warning("E2B dependency not installed; skipping E2B provider")
 
     if docker_provider_would_register():
         if "runner_docker" in configured:
-            try:
-                from farna.core.runtime_provider.docker import DockerRuntimeProvider
+            # The shared gate already proved the module imports.
+            from farna.core.runtime_provider.docker import DockerRuntimeProvider
 
-                docker = DockerRuntimeProvider()
-                hub.register("runner_docker", docker)
-            except ImportError:
-                _log.warning("Docker dependency not installed; skipping Docker provider")
+            try:
+                hub.register("runner_docker", DockerRuntimeProvider())
             except ValueError as exc:
                 # FAR-1038: TLS validation failure during provider registration
                 # is a configuration error — surface it as a warning (the provider
@@ -1054,13 +1049,10 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
 
     if _kubernetes_registration_enabled():
         if "kubernetes" in configured:
-            try:
-                from farna.core.runtime_provider.k8s import KubernetesRuntimeProvider
+            # The shared gate already proved the module imports.
+            from farna.core.runtime_provider.k8s import KubernetesRuntimeProvider
 
-                kubernetes_provider = KubernetesRuntimeProvider()
-                hub.register("kubernetes", kubernetes_provider)
-            except ImportError:
-                _log.warning("Kubernetes dependency (kubernetes-asyncio) not installed; skipping Kubernetes provider")
+            hub.register("kubernetes", KubernetesRuntimeProvider())
         else:
             _log.warning("Kubernetes dependency (kubernetes-asyncio) not installed; skipping Kubernetes provider")
     elif _env_flag_enabled(_KUBERNETES_ENV_VAR):

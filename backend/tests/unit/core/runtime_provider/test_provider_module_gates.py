@@ -17,7 +17,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from farna.core.runtime_provider import build_hub, configured_runner_providers
+from farna.core.runtime_provider import (
+    _provider_module_importable,
+    build_hub,
+    configured_runner_providers,
+)
 from farna.core.runtime_provider.docker_endpoint import docker_endpoint_unusable_reason
 from farna.db.seed import seed_bundled_runner_profile
 
@@ -116,6 +120,10 @@ async def test_kubernetes_module_import_failure_excluded_from_gate_hub_and_seed(
     assert hub.get("kubernetes") is None
     assert session.add.call_count == 0
     assert session.flush.await_count == 0
+
+
+def test_unknown_provider_type_is_not_importable() -> None:
+    assert _provider_module_importable("not-a-provider") is False
 
 
 def test_docker_endpoint_unusable_reason_scrubs_userinfo(monkeypatch: pytest.MonkeyPatch) -> None:
