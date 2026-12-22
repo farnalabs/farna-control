@@ -26,17 +26,21 @@ from farna.api.routes.health import (
     _check_checkpointer,
     _check_database,
     _check_db_hygiene,
+    _check_dispatcher_reconcile,
     _check_fleet_saq_workers,
     _check_fleet_system_crons,
     _check_migrations,
     _check_redis,
     _check_saq_workers,
     _check_schema_alignment,
+    _check_slot_reconciliation,
     _check_system_crons,
+    _collect_fleet_queues,
     _fetch_latest_deploy_run_url,
     _grade_db_hygiene,
     _live_worker_hostnames,
     _per_check_timeout,
+    _read_cron_heartbeat_freshness,
     evaluate_readiness,
 )
 from farna.core.health_alerts import SEVERE_EVENT_LOOP_STALL_MS
@@ -2898,3 +2902,151 @@ class TestDbHygieneProbeDidNotCompleteIsAdvisory:
         assert empty_hygiene.advisory is True
         assert empty_hygiene.detail is not None
         assert "could not run" in empty_hygiene.detail
+
+
+class _RecordingRedis:
+    """Fake Redis recording reads and whether it was closed."""
+
+    def __init__(self) -> None:
+        self.closed = False
+        self.get_calls = 0
+
+    async def ping(self) -> bool:
+        return True
+
+    async def get(self, _key: str) -> bytes | None:
+        self.get_calls += 1
+        return None
+
+    async def zrangebyscore(self, _key: str, _min_score: int, _max_score: str) -> list[bytes]:
+        return []
+
+    async def mget(self, _members: list[bytes]) -> list[bytes | None]:
+        return []
+
+    def scan_iter(self, _match: str = "*", **_kwargs: Any):
+        async def _gen():
+            for _ in ():
+                yield b""
+
+        return _gen()
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class _HangingRedis:
+    """Fake Redis whose reads never resolve until cancelled by a timeout."""
+
+    def __init__(self) -> None:
+        self.closed = False
+        self._never = asyncio.Event()
+
+    async def ping(self) -> bool:
+        await self._never.wait()
+        return True
+
+    async def get(self, _key: str) -> bytes | None:
+        await self._never.wait()
+        return None
+
+    async def zrangebyscore(self, _key: str, _min_score: int, _max_score: str) -> list[bytes]:
+        await self._never.wait()
+        return []
+
+    async def mget(self, _members: list[bytes]) -> list[bytes | None]:
+        await self._never.wait()
+        return []
+
+    def scan_iter(self, _match: str = "*", **_kwargs: Any):
+        async def _gen():
+            await self._never.wait()
+            yield b""
+
+        return _gen()
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class _ConcurrentProbeRedis:
+    """Fake Redis that only completes a read once both queues have started."""
+
+    def __init__(self) -> None:
+        self.started = 0
+        self.max_concurrent = 0
+        self._both_started = asyncio.Event()
+
+    async def zrangebyscore(self, _key: str, _min_score: int, _max_score: str) -> list[bytes]:
+        self.started += 1
+        self.max_concurrent = max(self.max_concurrent, self.started)
+        if self.started >= 2:
+            self._both_started.set()
+        await asyncio.wait_for(self._both_started.wait(), timeout=1.0)
+        return []
+
+    async def aclose(self) -> None:
+        return None
+
+
+class TestHealthRedisDeadlines:
+    async def test_evaluate_readiness_shares_one_redis_client_per_evaluation(self) -> None:
+        fake = _RecordingRedis()
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake) as from_url,
+            patch("farna.api.routes.health._check_database", AsyncMock(return_value=_ok_check("database"))),
+            patch("farna.api.routes.health._check_checkpointer", AsyncMock(return_value=_ok_check("checkpointer"))),
+            patch("farna.api.routes.health._check_migrations", AsyncMock(return_value=_ok_check("migrations"))),
+            patch("farna.api.routes.health._check_db_hygiene", AsyncMock(return_value=_ok_check("db_hygiene"))),
+        ):
+            result = await evaluate_readiness()
+        assert from_url.call_count == 1
+        assert fake.closed
+        assert "redis" in result.checks
+        assert "saq_workers" in result.checks
+        assert "system_crons" in result.checks
+        assert "dispatcher_reconcile" in result.checks
+        assert "runner_health_probe" in result.checks
+
+    async def test_hung_redis_is_bounded_by_per_check_deadline(self) -> None:
+        settings = _make_settings().model_copy(update={"health_redis_timeout_seconds": 0.05})
+        fake = _HangingRedis()
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.api.routes.health._configured_queues", return_value=["runs", "system"]),
+        ):
+            async with asyncio.timeout(1.0):
+                redis_result = await _check_redis()
+                dispatcher = await _check_dispatcher_reconcile()
+                sweep = await _check_slot_reconciliation()
+                fresh, read_failed = await _read_cron_heartbeat_freshness(settings)
+                hosts, failed = await _collect_fleet_queues()
+        assert redis_result.status == "degraded"
+        assert redis_result.detail is not None
+        assert "timed out after 0.05s" in redis_result.detail
+        assert dispatcher.status == "ok"
+        assert dispatcher.detail is not None
+        assert "redis read failed" in dispatcher.detail
+        assert sweep.status == "ok"
+        assert sweep.detail is not None
+        assert "redis read failed" in sweep.detail
+        assert fresh is False
+        assert read_failed is True
+        assert not hosts
+        assert sorted(failed) == ["runs", "system"]
+
+    async def test_collect_fleet_queues_reads_concurrently(self) -> None:
+        fake = _ConcurrentProbeRedis()
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+            patch("farna.api.routes.health._configured_queues", return_value=["runs", "system"]),
+        ):
+            async with asyncio.timeout(2.0):
+                live, failed = await _collect_fleet_queues()
+        assert fake.started == 2
+        assert fake.max_concurrent == 2
+        assert not failed
+        assert set(live) == {"runs", "system"}

@@ -10,32 +10,14 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 786 of 1002 ticked behaviours (397 node, 155 feature, 234 module strength).
-Weak bindings (module-only): 234. This count is ratcheted shrink-only in the baseline.
+Bound today: 814 of 1018 ticked behaviours (430 node, 155 feature, 229 module strength).
+Weak bindings (module-only): 229. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
 
 Derived status: `partial`
 
-- `product-analytics-06` - Reporting is gated by the instance-level master switch, which the dump
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `product-analytics-09` - Identity and transparency endpoints disclose collection state and allow opt-out
-  - why: behaviour text names no test; only code paths (or nothing) are cited
 - `product-analytics-14` - The frontend event-capture composable is initialized in the app root
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/auth/saml-integration.md
-
-Derived status: `partial`
-
-- `saml-integration-05` - Signed vs unsigned responses fail closed (no silent unsigned response accept)
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/auth/sso-provider-ui.md
-
-Derived status: `partial`
-
-- `sso-provider-ui-08` - Adds/edits/deletes/toggles raise audit events
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/build/determination.md
@@ -369,13 +351,6 @@ Derived status: `partial`
 - `container-deployment-18` - The Kubernetes conformance gate lints the Helm chart on every chart
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
-## docs/product-map/infra/deployment-drain.md
-
-Derived status: `partial`
-
-- `deployment-drain-11` - The production deploy composes the control: it enters the drain before
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
 ## docs/product-map/infra/native-single-install.md
 
 Derived status: `partial`
@@ -388,30 +363,6 @@ Derived status: `partial`
 Derived status: `partial`
 
 - `support-diagnostics-10` - Kubernetes / Helm needs no extra install: the same module runs inside the
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-
-## docs/product-map/library/library-collections.md
-
-Derived status: `partial`
-
-- `library-collections-02` - Uninstall deletes unmodified entities (matching `collection_install_id`) and
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-04` - `compute_runnable` is a pure read-time check: `True` when every
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-05` - Registry-sourced collections restrict agent
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-06` - Each unique `connector_type_id` referenced by any agent in the collection
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-09` - Collection authors cut a new version via
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `library-collections-11` - The collection detail view surfaces the FAR-759 flow: an update-available
-  - why: behaviour text cites a test artefact that does not resolve to a proving test
-
-## docs/product-map/licensing/license.md
-
-Derived status: `partial`
-
-- `license-18` - Both license scopes are durable and the precedence order is explicit
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/monitor/evidence.md
@@ -628,7 +579,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 397  Feature: 155  Module (weak): 234
+Node: 430  Feature: 155  Module (weak): 229
 
 ### Weak (module-only) bindings
 
@@ -811,12 +762,6 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/api/test_library_primitive_masking.py
 - `library-09` - Library collections (FAR-760): a `library_collection` primitive can be created as a
   - refs: backend/tests/unit/api/test_library_collection.py
-- `library-collections-01` - Install resolves manifest pins to visible org primitives, materializes
-  - refs: backend/tests/integration/test_library_collection_lifecycle.py
-- `library-collections-03` - Re-install of the same version is idempotent: missing entities are
-  - refs: backend/tests/integration/test_library_collection_lifecycle.py
-- `library-collections-10` - Installed orgs preview and apply the upgrade (FAR-759, operator-initiated
-  - refs: backend/tests/unit/library_service/test_collection_upgrade.py, backend/tests/unit/library_service/test_collection_upgrade_service.py, backend/tests/unit/library_service/test_install_snapshot.py
 - `license-01` - The license trust anchor is explicit and fails closed (FAR-2091). The
   - refs: backend/tests/unit/core/test_license_anchor.py, backend/tests/unit/api/test_admin_license.py
 - `license-07` - Caller-scoped plan bootstrap: GET `/api/v1/plan` answers 200 for ANY
@@ -1099,7 +1044,3 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/integration/test_trigger_streak_engine_sql.py
 - `trigger-engine-25` - A polling trigger's connector reference is team-scoped at BOTH save and
   - refs: backend/tests/unit/trigger_engine/test_polling_acl.py, backend/tests/unit/api/test_triggers_routes_coverage.py, backend/tests/unit/mcp/test_trigger_crud_tools.py, backend/tests/unit/mcp/test_trigger_mgmt_tools.py
-- `variants-07` - Per-token breakdown comparison across variants ships: each variant's
-  - refs: backend/tests/unit/api/test_variant_batches.py, backend/tests/unit/api/test_variants.py
-- `variants-10` - A terminal `rejected` run (FAR-1487) aggregates exactly like `cancelled`
-  - refs: backend/tests/unit/api/test_variant_batches.py

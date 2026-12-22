@@ -157,6 +157,11 @@
       "workflow": "bombadil-nightly.yml",
       "expected_max_silence_minutes": 2940,
       "note": "FAR-3256 trial: nightly property-based UI fuzz of the read-only demo (04:30 UTC). Two intervals of 1440 min plus an hour of slack."
+    },
+    {
+      "workflow": "failure-injection-rehearsal.yml",
+      "expected_max_silence_minutes": 11520,
+      "note": "Weekly failure-injection rehearsal on the kind/Helm reference topology (Monday 05:47). Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
     }
   ]
 }

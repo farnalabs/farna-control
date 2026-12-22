@@ -18,6 +18,7 @@ from farna.api.middleware.sensitive_mask import (
     _masked_node_fields,
     _scrub_node_secrets,
     is_sensitive_key,
+    mask_binding_snapshot_payload,
     mask_config_json,
     mask_sensitive_value,
     merge_masked_config_json,
@@ -233,6 +234,49 @@ class TestMaskConfigJson:
 
     def test_empty_dict(self) -> None:
         assert not mask_config_json({})
+
+
+class TestMaskBindingSnapshotPayload:
+    def test_masks_sensitive_binding_config_values_without_mutating_the_input(self) -> None:
+        payload = {
+            "schema_version": "1",
+            "slots": [
+                {
+                    "slot": "model_endpoint",
+                    "adapter_identifier": "model_endpoint/custom",
+                    "binding_config": {
+                        "model_backends": [
+                            {
+                                "model_backend_id": "backend-1",
+                                "model_id": "snapshot-model",
+                                "default_params": {"headers": {"Authorization": "Bearer github_pat_abc"}},
+                            }
+                        ]
+                    },
+                },
+                {"slot": "agent_runtime", "binding_config": {}},
+            ],
+        }
+
+        masked = mask_binding_snapshot_payload(payload)
+
+        assert masked is not None
+        model_slot = masked["slots"][0]
+        assert model_slot["adapter_identifier"] == "model_endpoint/custom"
+        backend = model_slot["binding_config"]["model_backends"][0]
+        assert backend["model_id"] == "snapshot-model"
+        assert backend["default_params"]["headers"]["Authorization"] == f"Bearer {SENSITIVE_VALUE_MASK}"
+        # The input payload is untouched.
+        raw_backend = payload["slots"][0]["binding_config"]["model_backends"][0]
+        assert raw_backend["default_params"]["headers"]["Authorization"] == "Bearer github_pat_abc"
+
+    def test_none_and_slotless_payloads_pass_through(self) -> None:
+        assert mask_binding_snapshot_payload(None) is None
+        assert mask_binding_snapshot_payload({"schema_version": "1"}) == {"schema_version": "1"}
+        unchanged = {"schema_version": "1", "slots": ["not-a-slot-dict"]}
+        assert mask_binding_snapshot_payload(unchanged) == unchanged
+        slot_without_config = {"schema_version": "1", "slots": [{"slot": "agent_runtime", "binding_config": None}]}
+        assert mask_binding_snapshot_payload(slot_without_config) == slot_without_config
 
 
 # ---------------------------------------------------------------------------

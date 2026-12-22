@@ -777,6 +777,15 @@ starting the new one, so a brief downtime occurs during upgrades. For
 true zero-downtime, deploy via Fly.io, which performs rolling deployments
 between machine groups.
 
+The "1" above is the functional Compose minimum, not a capacity or HA
+recommendation. Measured read capacity on the reference host (see
+[Capacity with one replica down](./operations/capacity.md)) is about **19 req/s
+per backend replica** and **36 req/s with two**; at the documented 10 req/s load
+one replica runs p95 ~125 ms and two p95 ~96 ms. Run at least **two backend
+replicas** behind a load balancer when the deployment must keep serving through
+an upgrade or a lost replica, and keep PostgreSQL `max_connections` in mind
+before adding a third (two replicas reached 82 of the default 100 connections).
+
 ---
 
 ## Rollback

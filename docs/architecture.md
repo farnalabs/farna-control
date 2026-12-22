@@ -1246,8 +1246,8 @@ contract capability. The snapshot also records the model requested classes and i
 (separate values, never joined) with per-field provenance while served identity is
 recorded unavailable at mint until observed, and the frozen dispatch binding configuration
 (model backend membership/identity/config including fallback chains, eval/model-judge and
-correction backends, run-level variant overrides, and the non-secret identity/config of
-every bound runner-credential backend; frozen environment profile including its Local-tier
+correction backends, run-level variant overrides, and the identity/config of every bound
+runner-credential backend; frozen environment profile including its Local-tier
 runner-binding opt-in; frozen agent connector-grant / capability / conformance /
 runner-binding definitions; frozen connector conformance surfaces). A BEFORE UPDATE
 trigger and ORM listener reject any update after mint. The model backend hub,
@@ -1257,15 +1257,24 @@ manifest and graph-validator model / environment checks resolve from the frozen 
 (loaded or minted once for a legacy run before execution), including after pause and
 resume, so later live model backend membership/config/name, agent
 capability/connector-grant/runner-binding or environment-profile changes or deletion
-cannot alter a minted run's dispatch facts.
+cannot alter a minted run's dispatch facts. Historical reads — the run-detail response (run
+record page and first-run receipt) and the signed evidence-pack run record — render the
+frozen slot values from the immutable `run_binding_snapshots` rows only, never from a live
+adapter, binding or configuration row, and never mint a snapshot on a read path; a legacy run
+with no minted snapshot renders a null snapshot on the run record and omits the field from
+the signed record.
 
 Operator controls remain live and fail closed: model-backend deactivation
 (`status != "active"`) and recorded health errors block a minted run at graph validation,
 the model-backend hub loads only active backends, and a bound runner-credential backend
-must still exist and be active when its credential is resolved. Credentials themselves are
-still read live because the snapshot never stores secrets: model-backend credentials are
-decrypted from the live secrets backend/ciphertext at hub setup, and runner-binding values
-come from the live secret store. Concrete connector-instance credentials, health and
+must still exist and be active when its credential is resolved. Model-backend credentials
+are decrypted from the live secrets backend/ciphertext at hub setup and runner-binding
+values come from the live secret store; those decrypted credentials are not copied into
+the snapshot. The snapshot does freeze the binding configuration verbatim in immutable
+rows — including any credential-shaped values an operator placed in an environment
+profile's `config_json` or a model-backend's `default_params` — and the historical render
+paths apply the canonical config mask so the run-detail response and signed run record
+never render those values raw. Concrete connector-instance credentials, health and
 binding/ACL validation still resolve through the live connector rows at execution setup.
 
 ### Versioned conformance kit and adapter registration
@@ -1315,6 +1324,52 @@ negative-control checks for mutation runs, the import contract and redaction.
 meta-check asserts the matrix shape and rejects a full cross-product job set; the
 architecture suite (`backend/tests/architecture/test_ci_cell_matrix.py`) runs the
 drift check and the meta-check. There is no full cross-product adapter matrix.
+
+The ARCH-05 binding-swap proof lives in
+`backend/src/farna/ci_cell_matrix/cell_execution.py` and the committed
+binding-agnostic reference pipeline definition at
+`backend/src/farna/ci_cell_matrix/pipeline_definition.yaml`. The definition names
+only closed port capabilities, never a binding. The base cell and each
+single-seam-swap cell execute that same definition unchanged: the base cell
+selects the reference contract-reference binding for every port and a swap cell
+selects the reference-derived alternate contract-reference binding for exactly
+its one port, with every other port on its reference binding. The alternate
+binding is derived from the reference contract-reference fixture: its manifest
+clones the reference manifest payload with a distinct adapter identity, digest
+and conformance-kit proof reference, its adapter carries a distinct
+captured-wire fixture, and it reuses the reference capability set, governance
+events, provenance table, fault battery and edge battery. The alternate binding
+is validated by the versioned conformance kit before use, and each node is
+resolved through its selected binding's capability probe and binding decision;
+the contract-reference bindings do not invoke a live adapter. The generated
+block in `docs/ci-cell-matrix.md` records both cells with their binding
+assignment, the unchanged pipeline definition digest, the governance-envelope
+digest computed from the selected bindings' governance envelopes and whether the
+definition matches the base cell. The execution proof rejects a swap cell whose
+pipeline definition or governance-envelope digest does not match the base cell
+or its assigned bindings, whose binding swap moves no binding or a non-swapped
+port, whose pipeline node outcomes do not match the executed definition and
+bindings, or whose cell is missing. The proof covers a reference-derived
+alternate contract-reference fixture and does not claim an independently
+implemented alternate adapter. The pairwise, live parity and negative-control
+cell executions remain separate deliveries.
+
+### Detection-only hooks and projected rules
+
+In-harness hooks and projected rule files are detection or reported data only;
+they are not prevention. `backend/src/farna/detection_only.py` records
+hook and projected-rule outputs with reported provenance naming the author and
+the canonical `detection-only` label, fails closed on a prevention claim, and
+checks recorded evidence. Migration 0388 creates
+the run-scoped `detection_only_outputs` table with CHECK constraints for the
+reported class, the true detection-only flag and the canonical label;
+`GET /api/v1/runs/{run_id}/detection-only-outputs` serves them through the
+org-scoped run loader and fails the response on any prevention claim. The run
+detail page renders the section with Detection only and Reported labels. The
+architecture copy test (`backend/tests/architecture/test_detection_only_copy.py`)
+fails when a prevention claim attaches to the interface copy, the full
+product-map entry, the Vue component template, the API disclosure or the
+detection-only backend docstrings.
 
 ### Boundary exceptions
 

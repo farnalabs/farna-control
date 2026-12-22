@@ -1312,6 +1312,7 @@ async def admin_list_users(
     page_size: int = Query(20, ge=1, le=1000),
     search: str | None = Query(None, min_length=1),
     role: str | None = Query(None, pattern=r"^(admin|operator|runner|viewer)$"),
+    include_deactivated: bool = Query(False),
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> UserListResponse:
@@ -1328,6 +1329,7 @@ async def admin_list_users(
                 page_size=page_size,
                 search=search,
                 role_filter=role,
+                include_deactivated=include_deactivated,
             )
 
     except ProgrammingError:
@@ -1351,12 +1353,15 @@ async def _list_org_accounts(
     page_size: int = 20,
     search: str | None = None,
     role_filter: str | None = None,
+    include_deactivated: bool = False,
 ) -> tuple[list[tuple[Account, OrgMembership]], int]:
     conditions = [OrgMembership.organisation_id == org_id, Account.kind == KIND_HUMAN]
     if search:
         conditions.append(Account.email.ilike(f"%{search}%"))
     if role_filter:
         conditions.append(OrgMembership.role == role_filter)
+    if not include_deactivated:
+        conditions.append(OrgMembership.deactivated_at.is_(None))
 
     count_q = select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions)
     total = (await session.execute(count_q)).scalar() or 0
