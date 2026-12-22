@@ -354,6 +354,27 @@ def test_credential_in_compiled_artefact_metadata_is_refused_by_projection() -> 
         adapter.pin_compiled_digest(leaked_top_level)
     with pytest.raises(RulesProjectionCredentialError):
         adapter.detect_drift(clean_reference_source(), leaked_top_level)
+    leaked_digest = replace(clean, digest=credential)
+    with pytest.raises(RulesProjectionCredentialError) as digest_info:
+        adapter.project_rules(leaked_digest)
+    assert "compiled-rule-artefact:digest" in digest_info.value.paths
+    assert credential not in str(digest_info.value)
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.pin_compiled_digest(leaked_digest)
+    leaked_stack = replace(clean, stack_tuple=credential)
+    with pytest.raises(RulesProjectionCredentialError) as stack_info:
+        adapter.project_rules(leaked_stack)
+    assert "compiled-rule-artefact:stack_tuple" in stack_info.value.paths
+    assert credential not in str(stack_info.value)
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.pin_compiled_digest(leaked_stack)
+    leaked_target_document = replace(clean.documents[0], target_path=f"../{credential}.md")
+    leaked_target = replace(clean, documents=(leaked_target_document, *clean.documents[1:]))
+    leaked_target = replace(leaked_target, digest=leaked_target.recomputed_digest)
+    with pytest.raises(RulesProjectionCredentialError) as target_info:
+        adapter.project_rules(leaked_target)
+    assert credential not in str(target_info.value)
+    assert all(credential not in offending for offending in target_info.value.paths)
 
 
 def test_clean_rule_source_with_benign_token_prose_is_projected() -> None:
