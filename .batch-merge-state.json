@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "bd3ff4088b9bf5eda6dfdb9998fd409e89c246fb",
-  "batch_head_sha": "d0c6d896c01a197cf53ae3c9262b5b20733d0030",
+  "batch_head_sha": "ea9e18c8baf5ce45e19ec45183fb15f771e42b2b",
   "batch_id": "1797966326-b8c9f9bc",
   "branch": "batch/1797966326-b8c9f9bc",
   "checkpointed_at": "2026-12-22T19:05:59Z",
@@ -15,23 +15,6 @@
       "pr_number": 4553
     }
   ],
-  "conflict_retries": {
-    "1797966326-b8c9f9bc::4585": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "batch_id": "1797966326-b8c9f9bc",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "- a registered BDD feature file whose scenarios execute; scenario-level proof.\\n- `module` - the test module as a whole; the weak form, tolerated while backfilling.\\n\\n<<<<<<< HEAD\\nNode: 455  Feature: 155  Module (weak): 229\\n=======\\nNode: 453  Feature: 155  Module (weak): 229\\n>>>>>>> refs/remotes/origin/pr/4585\\n\\n### Weak (module-only) bindings\\n\\nThese behaviours are counted as bound, but only by a whole test module rather than a named\\ntest. The list is ratcheted shrink-only in the baseline: it may not grow.\\n\",\"exit\":0,\"truncated\":false},\"title\":\"sed -n '1,25p;575,595p' docs/product-map/unbound-behaviours.md\",\"time\":{\"start\":1797967740720,\"end\":1797967740741}},\"id\":\"prt_29f3a7e5a0013L1Gy3lTnMDIoJ\",\"sessionID\":\"ses_d60c5d6c3ffeYTRqI4CTF5Uihd\",\"messageID\":\"msg_29f3a7234001ht8bXHoHQMdppD\"}}\n{\"type\":\"step_finish\",\"timestamp\":1797967740793,\"sessionID\":\"ses_d60c5d6c3ffeYTRqI4CTF5Uihd\",\"part\":{\"id\":\"prt_29f3a7f67001z3IYb85SPuQQaf\",\"reason\":\"tool-calls\",\"messageID\":\"msg_29f3a7234001ht8bXHoHQMdppD\",\"sessionID\":\"ses_d60c5d6c3ffeYTRqI4CTF5Uihd\",\"type\":\"step-finish\",\"tokens\":{\"total\":31778,\"input\":3094,\"output\":205,\"reasoning\":191,\"cache\":{\"write\":0,\"read\":28288}},\"cost\":0.000786564}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-22T19:29:02Z",
-      "last_reason": "conflict_unresolved",
-      "pr_number": 4585,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "4eb0ca20-9451-41be-89ca-5b872055158c",
   "created_at": "2026-12-22T19:05:26Z",
   "dispatched_at": null,
@@ -123,13 +106,7 @@
       ],
       "number": 4553,
       "title": "docs(FAR-3240): draft SCIM provisioning, IdP setup guides and security answer bank"
-    }
-  ],
-  "options": {
-    "batch_size": 5,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3537-launcher-env-passthrough",
       "head_sha": "0ffc8058f50567bc2f9708c5f36bcf4754bf468b",
@@ -143,7 +120,13 @@
       ],
       "number": 4585,
       "title": "fix(FAR-3537): pass operator FARNA_CONTROL_* settings through the Windows launcher"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 5,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3420-key-rotation-revocation",
       "head_sha": "dcb580a2290a4f827e712867cde461f36ea0b61a",
@@ -175,6 +158,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T19:30:44Z",
+  "updated_at": "2026-12-22T19:34:54Z",
   "version": 1
 }
