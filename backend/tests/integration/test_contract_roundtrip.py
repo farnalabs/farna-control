@@ -2045,6 +2045,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/runners/status": {
         "aggregate_state": "healthy",
         "engine_configured": True,
+        "execution_engine_configured": True,
         "probe_interval_seconds": 30,
         "staleness_threshold_seconds": 120,
         "machines": [],
