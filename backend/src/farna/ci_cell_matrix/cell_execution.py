@@ -446,7 +446,6 @@ def _cell_governance_envelope(
     bindings_by_port: Mapping[str, CellBinding],
     used_ports: Sequence[str],
 ) -> CellGovernanceEnvelope:
-    """Compose the exact canonical envelope of a cell from its selected bindings."""
     if not used_ports:
         raise CellExecutionError("cell governance envelope requires at least one used port")
     ordered_ports = tuple(port.value for port in Port if port.value in used_ports)

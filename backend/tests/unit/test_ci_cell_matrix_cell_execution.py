@@ -432,11 +432,6 @@ def test_cell_execution_proof_rejects_definition_id_mismatch_and_missing_base_ce
     assert any("requires exactly one base cell, found 0" in problem for problem in no_base_problems)
 
 
-# ---------------------------------------------------------------------------
-# Canonical governance-envelope diff and cell-level negative controls
-# ---------------------------------------------------------------------------
-
-
 def _tracker_port_index() -> int:
     return tuple(port.value for port in Port).index(Port.TRACKER.value)
 
