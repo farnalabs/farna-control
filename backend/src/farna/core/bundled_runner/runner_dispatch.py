@@ -85,7 +85,7 @@ from farna.core.runtime_provider import (
 )
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.core.workspace_labels import EGRESS_POSTURE, NODE_ID, ORG_ID, RUN_ID, stamp
-from farna.ports import BindingDecision, UnboundSlotError
+from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, BindingDecision, UnboundSlotError
 from farna.settings import MAX_NODE_TIMEOUT_SECONDS
 from farna.util import validate_workspace_network
 from farna.util.sandbox_render import TemplateRenderError, render_template
@@ -407,13 +407,14 @@ def _assert_kubernetes_image_ref(profile: Any) -> None:
 
 def _dispatch_capability_refusal(decision: BindingDecision, *, adapter_identity: str) -> SandboxDispatchUnboundError:
     """Map an ineligible execution-environment binding to a named dispatch refusal."""
-    if decision.missing_required:
+    if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY and decision.missing_required:
         return SandboxCapabilityRefusedError(
             adapter_identity=adapter_identity,
             missing_capabilities=decision.missing_required,
         )
+    missing_note = f"; missing required capabilities: {', '.join(decision.missing_required)}" if decision.missing_required else ""
     return SandboxDispatchUnboundError(
-        f"Execution environment binding refused at dispatch ({decision.refusal_code or 'ineligible'}) for adapter '{adapter_identity}' on port '{decision.port}'; no job was started.",
+        f"Execution environment binding refused at dispatch ({decision.refusal_code or 'ineligible'}) for adapter '{adapter_identity}' on port '{decision.port}'{missing_note}; no job was started.",
     )
 
 

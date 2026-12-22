@@ -348,8 +348,27 @@ def _probe_provider(
 
 def test_runtime_adapter_exposes_closed_capability_manifest() -> None:
     provider = cast("RuntimeProvider", _probe_provider())
-    adapter = RuntimeProviderAdapter(provider, adapter_identity="probe-provider", adapter_version="2", adapter_digest=_DIGEST)
-    assert adapter.capability_manifest() == execution_environment_capability_manifest(
+    default_adapter = build_execution_environment_adapter(provider, adapter_version="2")
+    default_manifest = default_adapter.capability_manifest()
+    assert default_manifest.port == Port.EXECUTION_ENVIRONMENT
+    assert default_manifest.contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
+    assert default_manifest.adapter.identifier == "probe-provider"
+    assert default_manifest.adapter.version == "2"
+    assert default_manifest.adapter.digest.startswith("sha256:")
+    assert set(default_manifest.required_capabilities) == EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+    assert CAPABILITY_LOG_TAIL in default_manifest.optional_capabilities
+    assert CAPABILITY_LOG_TAIL in default_manifest.supported_capabilities
+    assert default_adapter.capability_manifest() == default_manifest
+
+    explicit_adapter = RuntimeProviderAdapter(
+        provider,
+        adapter_identity="probe-provider",
+        adapter_version="2",
+        adapter_digest=_DIGEST,
+    )
+    explicit_manifest = explicit_adapter.capability_manifest()
+    assert explicit_manifest.adapter.digest == _DIGEST
+    assert explicit_manifest == execution_environment_capability_manifest(
         provider,
         adapter_version="2",
         adapter_digest=_DIGEST,

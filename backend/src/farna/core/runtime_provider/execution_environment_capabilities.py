@@ -8,6 +8,8 @@ provider abstraction and port contracts (never a concrete adapter).
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -95,19 +97,41 @@ def build_execution_environment_manifest(
     )
 
 
+def _adapter_content_digest(
+    *,
+    identifier: str,
+    version: str,
+    contract_version: str,
+    required_capabilities: tuple[str, ...],
+    optional_capabilities: tuple[str, ...],
+) -> str:
+    """Deterministic adapter digest for a runtime adapter with no supplied digest."""
+    payload = {
+        "identifier": identifier,
+        "version": version,
+        "contract_version": contract_version,
+        "required_capabilities": list(required_capabilities),
+        "optional_capabilities": list(optional_capabilities),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return f"sha256:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
+
+
 def build_execution_environment_capability_manifest(
     provider: object,
     *,
     adapter_identity: str,
     contract_version: str = EXECUTION_ENVIRONMENT_CONTRACT_VERSION,
     adapter_version: str = "1",
-    adapter_digest: str,
+    adapter_digest: str = "",
 ) -> CapabilityManifest:
     """Build the closed, validated execution-environment capability manifest.
 
     The closed manifest rejects an unknown contract version, an incompatible
     major version or an undeclared capability with a named capability-manifest
-    error naming the port, contract version and adapter.
+    error naming the port, contract version and adapter. When no adapter digest
+    was supplied, a deterministic content digest of the adapter identity and
+    declared capabilities is recorded instead of failing on an unnamed one.
     """
     legacy = build_execution_environment_manifest(
         provider,
@@ -115,6 +139,13 @@ def build_execution_environment_capability_manifest(
         contract_version=contract_version,
         adapter_version=adapter_version,
         adapter_digest=adapter_digest,
+    )
+    digest = legacy.adapter_digest or _adapter_content_digest(
+        identifier=legacy.adapter_identity,
+        version=legacy.adapter_version,
+        contract_version=legacy.contract_version,
+        required_capabilities=legacy.required_capabilities,
+        optional_capabilities=legacy.optional_capabilities,
     )
     contract = port_contract(Port(legacy.port))
     return load_capability_manifest(
@@ -124,7 +155,7 @@ def build_execution_environment_capability_manifest(
             "adapter": {
                 "identifier": legacy.adapter_identity,
                 "version": legacy.adapter_version,
-                "digest": legacy.adapter_digest,
+                "digest": digest,
             },
             "required_capabilities": list(legacy.required_capabilities),
             "optional_capabilities": list(legacy.optional_capabilities),

@@ -27,7 +27,7 @@ from farna.core.bundled_runner.runner_dispatch import (
 )
 from farna.core.pipeline_engine import node_runner
 from farna.core.runtime_provider.hub import RuntimeProviderHub
-from farna.ports import REFUSAL_PORT_MISMATCH, BindingDecision
+from farna.ports import REFUSAL_PORT_MISMATCH, REFUSAL_PROBE_FAILED, BindingDecision
 from farna.ports.execution_environment import CAPABILITY_WORKSPACE_EXEC, CAPABILITY_WORKSPACE_TEARDOWN
 from tests.unit.pipeline_engine.conftest import FakeDispatchProvider
 
@@ -254,6 +254,20 @@ def test_dispatch_capability_refusal_without_missing_capabilities_names_refusal_
     assert REFUSAL_PORT_MISMATCH in str(error)
     assert "probe-adapter" in str(error)
     assert "execution_environment" in str(error)
+
+    probe_failed = BindingDecision(
+        port="execution_environment",
+        eligible=False,
+        refusal_code=REFUSAL_PROBE_FAILED,
+        missing_required=(CAPABILITY_WORKSPACE_EXEC,),
+        capability_deltas=(),
+        available_capabilities=frozenset(),
+    )
+    probe_error = runner_dispatch._dispatch_capability_refusal(probe_failed, adapter_identity="probe-adapter")
+    assert isinstance(probe_error, SandboxDispatchUnboundError)
+    assert not isinstance(probe_error, SandboxCapabilityRefusedError)
+    assert REFUSAL_PROBE_FAILED in str(probe_error)
+    assert CAPABILITY_WORKSPACE_EXEC in str(probe_error)
 
 
 @pytest.mark.asyncio

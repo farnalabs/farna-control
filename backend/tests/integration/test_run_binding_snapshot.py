@@ -634,10 +634,11 @@ async def test_live_environment_binding_change_after_mint_does_not_alter_executi
         assert original_execution["capability_deltas"]
 
         async with db_engine.begin() as conn:
-            await conn.execute(
+            updated = await conn.execute(
                 text("UPDATE environment_profiles SET name = 'changed-live-binding', provider_type = 'local', image_ref = 'changed:image', capabilities_json = CAST(:caps AS json), config_json = CAST(:cfg AS json) WHERE id = :id"),
                 {"id": str(profile_id), "caps": json.dumps(["changed.capability"]), "cfg": json.dumps({"changed": True})},
             )
+        assert updated.rowcount == 1
 
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)

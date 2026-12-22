@@ -1238,7 +1238,8 @@ capability set through the same binding decision and fails closed with
 route is returned; the run-scoped dispatch seam checks the frozen
 execution-environment slot's pinned capabilities the same way before resolving
 a route, so a bound snapshot missing a required capability refuses before any
-provider or workspace is created.
+workspace or job is created (a selected live provider is probed only, never
+provisioned).
 
 
 Each run also records an immutable run binding snapshot (`backend/src/farna/binding_snapshot/`,
@@ -1285,7 +1286,7 @@ cannot alter a minted run's dispatch facts. Dispatch also refuses a bound run wh
 pinned execution-environment slot lacks a required capability, and a selected live
 provider whose probe lacks one, with the named `SandboxCapabilityRefusedError`
 (code `missing_required_capability`, mapped to the `sandbox.dispatch_unbound`
-error code) before any provider, workspace or job is created; changing the live
+error code) before any workspace or job is created; changing the live
 environment binding after mint leaves the historical snapshot unchanged.
 Historical reads — the run-detail response (run
 record page and first-run receipt) and the signed evidence-pack run record — render the
