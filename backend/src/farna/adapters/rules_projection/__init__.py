@@ -139,9 +139,9 @@ class RuleSource:
                 raise RulesProjectionInputError("rule source paths must be non-empty strings")
             path = raw_path.strip()
             if path in seen_paths:
-                raise RulesProjectionInputError(f"rule source repeats path {path!r}")
+                raise RulesProjectionInputError(f"rule source repeats path {_masked_text(path)!r}")
             if not isinstance(raw_content, str):
-                raise RulesProjectionInputError(f"rule source {path!r} content must be text")
+                raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} content must be text")
             seen_paths.add(path)
             entries.append(RuleSourceFile(path=path, content=raw_content))
         entries.sort(key=lambda entry: entry.path)
@@ -245,6 +245,10 @@ def _digest_text(text: str) -> str:
     return f"sha256:{hashlib.sha256(text.encode('utf-8')).hexdigest()}"
 
 
+def _masked_text(text: str) -> str:
+    return mask_secret_values_in_text(text)
+
+
 def _canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -335,7 +339,7 @@ def _validate_projected_paths(artefact: CompiledRuleArtefact) -> None:
     for document in artefact.documents:
         if not _is_safe_compiled_target(document.target_path):
             raise RulesProjectionInputError(
-                f"compiled rule document target path {document.target_path!r} is outside the projected workspace rule paths",
+                f"compiled rule document target path {_masked_text(document.target_path)!r} is outside the projected workspace rule paths",
             )
 
 
@@ -358,11 +362,11 @@ def _coerce_artefact(value: CompiledRuleArtefact | Mapping[str, Any]) -> Compile
 def _artefact_integrity_problem(artefact: CompiledRuleArtefact) -> str | None:
     expected = _compiled_artefact_digest(artefact)
     if artefact.digest != expected:
-        return f"compiled rule artefact digest {artefact.digest!r} does not match its content digest {expected!r}"
+        return f"compiled rule artefact digest {_masked_text(artefact.digest)!r} does not match its content digest {expected!r}"
     for document in artefact.documents:
         expected_content_digest = _digest_text(document.content)
         if document.content_digest != expected_content_digest:
-            return f"compiled rule document {document.target_path!r} content digest does not match its content"
+            return f"compiled rule document {_masked_text(document.target_path)!r} content digest does not match its content"
     return None
 
 
@@ -375,22 +379,22 @@ def _validate_artefact_integrity(artefact: CompiledRuleArtefact) -> None:
 def _parse_frontmatter(path: str, content: str) -> tuple[dict[str, Any], str]:
     lines = content.splitlines(keepends=True)
     if not lines or lines[0].strip() != _FRONTMATTER_DELIMITER:
-        raise RulesProjectionInputError(f"rule source {path!r} is missing YAML frontmatter")
+        raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} is missing YAML frontmatter")
     closing_index: int | None = None
     for index in range(1, len(lines)):
         if lines[index].strip() == _FRONTMATTER_DELIMITER:
             closing_index = index
             break
     if closing_index is None:
-        raise RulesProjectionInputError(f"rule source {path!r} has unterminated YAML frontmatter")
+        raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} has unterminated YAML frontmatter")
     raw_frontmatter = "".join(lines[1:closing_index])
     body = "".join(lines[closing_index + 1 :])
     try:
         parsed = yaml.safe_load(raw_frontmatter)
     except yaml.YAMLError as exc:
-        raise RulesProjectionInputError(f"rule source {path!r} frontmatter is not valid YAML: {exc}") from exc
+        raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} frontmatter is not valid YAML: {exc}") from exc
     if not isinstance(parsed, Mapping):
-        raise RulesProjectionInputError(f"rule source {path!r} frontmatter must be a mapping")
+        raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} frontmatter must be a mapping")
     return {str(key): value for key, value in parsed.items()}, body
 
 
@@ -400,7 +404,7 @@ def _frontmatter_text(data: Mapping[str, Any], key: str, path: str, *, required:
         return raw.strip()
     if not required and raw is None:
         return ""
-    raise RulesProjectionInputError(f"rule source {path!r} frontmatter must record a non-empty {key!r}")
+    raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} frontmatter must record a non-empty {key!r}")
 
 
 def _document_spec(file: RuleSourceFile) -> _DocumentSpec | None:
@@ -414,11 +418,11 @@ def _document_spec(file: RuleSourceFile) -> _DocumentSpec | None:
     data, body = _parse_frontmatter(path, file.content)
     kind = _frontmatter_text(data, "kind", path)
     if kind != expected_kind:
-        raise RulesProjectionInputError(f"rule source {path!r} must declare kind {expected_kind!r}, got {kind!r}")
+        raise RulesProjectionInputError(f"rule source {_masked_text(path)!r} must declare kind {expected_kind!r}, got {kind!r}")
     document_id = _frontmatter_text(data, "id", path)
     if not _is_safe_document_id(document_id):
         raise RulesProjectionInputError(
-            f"rule source {path!r} id must contain only letters, digits, dots, underscores and dashes",
+            f"rule source {_masked_text(path)!r} id must contain only letters, digits, dots, underscores and dashes",
         )
     display_name = _frontmatter_text(data, "displayName", path, required=False) or document_id
     load: str | None = None
@@ -426,7 +430,7 @@ def _document_spec(file: RuleSourceFile) -> _DocumentSpec | None:
         load = _frontmatter_text(data, "load", path)
         if load not in _GUIDANCE_LOAD_VALUES:
             raise RulesProjectionInputError(
-                f"guidance source {path!r} load must be one of: {', '.join(sorted(_GUIDANCE_LOAD_VALUES))}",
+                f"guidance source {_masked_text(path)!r} load must be one of: {', '.join(sorted(_GUIDANCE_LOAD_VALUES))}",
             )
     return _DocumentSpec(
         source_path=path,
@@ -479,7 +483,7 @@ def _render_documents(specs: tuple[_DocumentSpec, ...]) -> tuple[CompiledRuleDoc
     targets = [document.target_path for document in standalone]
     if len(targets) != len(set(targets)):
         duplicate = next(target for target in targets if targets.count(target) > 1)
-        raise RulesProjectionInputError(f"rule source declares duplicate target path {duplicate!r}")
+        raise RulesProjectionInputError(f"rule source declares duplicate target path {_masked_text(duplicate)!r}")
     documents = list(standalone)
     if always_guidance:
         documents.append(_agents_document(always_guidance))
@@ -667,7 +671,7 @@ class RulesProjectionAdapter:
                 contract_version=self._contract_version,
                 observed_capabilities=frozenset(),
                 succeeded=False,
-                detail=f"rules projection supports only {supported}; stack tuple {self._stack_tuple!r} is not supported",
+                detail=f"rules projection supports only {supported}; stack tuple {_masked_text(self._stack_tuple)!r} is not supported",
             )
         supported_capabilities = self.manifest().supported_capabilities
         observed = frozenset(capability for capability, method_name in _CAPABILITY_METHODS if capability in supported_capabilities and callable(getattr(self, method_name, None)))
@@ -699,13 +703,13 @@ class RulesProjectionAdapter:
         stack_tuple: str | None = None,
     ) -> CompiledRuleArtefact:
         """Compile rule sources into a read-only compiled rule artefact."""
-        resolved_stack = self._resolve_stack_tuple(stack_tuple)
         normalized = _coerce_rule_source(source)
-        if not normalized.files:
-            raise RulesProjectionInputError("rule source is empty")
         credential_paths = _credential_paths_from_files(normalized.files)
         if credential_paths:
             raise RulesProjectionCredentialError(paths=credential_paths)
+        resolved_stack = self._resolve_stack_tuple(stack_tuple)
+        if not normalized.files:
+            raise RulesProjectionInputError("rule source is empty")
         documents = _render_documents(_document_specs(normalized))
         source_digests, source_digest = _source_digest(normalized.files)
         artefact = CompiledRuleArtefact(
@@ -816,11 +820,11 @@ class RulesProjectionAdapter:
         stack_tuple: str | None = None,
     ) -> ProjectedRules:
         """Project compiled rule documents into reported detection-only workspace files."""
-        resolved_stack = self._resolve_stack_tuple(stack_tuple)
         resolved = _coerce_artefact(artefact)
         credential_paths = _credential_paths_from_artefact(resolved)
         if credential_paths:
             raise RulesProjectionCredentialError(paths=credential_paths)
+        resolved_stack = self._resolve_stack_tuple(stack_tuple)
         if resolved.stack_tuple != resolved_stack:
             raise RulesProjectionUnsupportedStackError(
                 f"compiled rule artefact targets stack tuple {resolved.stack_tuple!r}; this projection supports {resolved_stack!r}",

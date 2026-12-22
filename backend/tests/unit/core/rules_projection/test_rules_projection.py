@@ -278,6 +278,8 @@ def test_credential_seeded_rule_source_is_refused_and_never_projected(credential
     assert error.paths == (".farna/resources/rules/leak.md",)
     assert ".farna/resources/rules/leak.md" in str(error)
     assert credential not in str(error)
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.compile_rules(source, stack_tuple="typescript-pnpm-vitest")
 
 
 def test_credential_shaped_rule_source_path_is_refused_without_leaking_it() -> None:
@@ -292,6 +294,15 @@ def test_credential_shaped_rule_source_path_is_refused_without_leaking_it() -> N
     assert credential not in str(error)
     assert all(credential not in offending for offending in error.paths)
     assert error.paths
+    with pytest.raises(RulesProjectionInputError) as duplicate_info:
+        adapter.compile_rules({f" {credential} ": "first", credential: "second"})
+    assert credential not in str(duplicate_info.value)
+    with pytest.raises(RulesProjectionInputError) as content_info:
+        adapter.compile_rules({credential: cast("Any", 7)})
+    assert credential not in str(content_info.value)
+    credential_probe = build_rules_projection_adapter(stack_tuple=credential).probe()
+    assert credential_probe.succeeded is False
+    assert credential not in credential_probe.detail
 
 
 def test_credential_in_non_document_rule_source_is_refused() -> None:
@@ -320,6 +331,8 @@ def test_credential_carrying_compiled_artefact_is_refused_by_projection_pin_and_
         adapter.project_rules(tampered)
     assert exc_info.value.paths == (tampered.documents[0].target_path,)
     assert credential not in str(exc_info.value)
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.project_rules(tampered, stack_tuple="typescript-pnpm-vitest")
     with pytest.raises(RulesProjectionCredentialError):
         adapter.pin_compiled_digest(tampered)
     with pytest.raises(RulesProjectionCredentialError):
