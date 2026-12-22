@@ -1234,6 +1234,15 @@ class Settings(BaseSettings):
     auth_max_attempts: int = Field(10, ge=1, validation_alias="FARNA_CONTROL_AUTH_MAX_ATTEMPTS")
     auth_window_seconds: int = Field(60, validation_alias="FARNA_CONTROL_AUTH_WINDOW_SECONDS")
 
+    # Per-account failed-login lockout. Durable in PostgreSQL so the
+    # cool-down survives a restart and works without Redis; the per-IP sliding
+    # window above remains Redis-backed.
+    auth_account_lockout_enabled: bool = Field(True, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_ENABLED")
+    auth_account_max_attempts: int = Field(5, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS")
+    auth_account_window_seconds: int = Field(900, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS")
+    auth_account_lockout_seconds: int = Field(900, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS")
+    auth_account_max_lockout_seconds: int = Field(3600, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS")
+
     # Structured logging level (default: INFO). Per-module override via FARNA_CONTROL_LOG_LEVEL_<MODULE>.
     log_level: str = Field("INFO", validation_alias="FARNA_CONTROL_LOG_LEVEL")
 
@@ -1859,6 +1868,13 @@ class Settings(BaseSettings):
     def stripe_enabled(self) -> bool:
         """True when both Stripe keys are configured (purchase fulfilment active)."""
         return bool(self.stripe_secret_key and self.stripe_webhook_secret)
+
+    @model_validator(mode="after")
+    def _validate_auth_account_lockout(self) -> "Settings":
+        """The per-account cool-down ceiling must not sit below its base."""
+        if self.auth_account_max_lockout_seconds < self.auth_account_lockout_seconds:
+            raise ValueError(f"FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS must be >= FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS ({self.auth_account_max_lockout_seconds} < {self.auth_account_lockout_seconds})")
+        return self
 
     @model_validator(mode="after")
     def _fallback_hitl_cancel_grace_env(self) -> "Settings":

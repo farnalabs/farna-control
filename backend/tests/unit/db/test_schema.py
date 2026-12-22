@@ -66,6 +66,12 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # before any org context exists, so it carries no organisation_id and
         # deliberately has no RLS.
         "schema_release",
+        # login_lockouts (FAR-3496) is the global pre-auth per-account
+        # failed-login lockout state, keyed by a normalised-email hash. It is
+        # read before any organisation is known, and an unknown email must be
+        # tracked identically to a real account (no enumeration oracle), so it
+        # carries no organisation_id and deliberately has no RLS.
+        "login_lockouts",
     }
 )
 
@@ -87,6 +93,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "licence_gate_baselines",
         "licence_gate_verdicts",
         "licence_gate_waivers",
+        "login_lockouts",
         "observation_captures",
         "organisation_cost_state",
         "organisations",
@@ -143,6 +150,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "licence_gate_waivers",
         "lifecycle_maps",
         "lifecycle_map_stages",
+        "login_lockouts",
         "mcp_servers",
         "mcp_setup_tokens",
         "metrics_staging",
