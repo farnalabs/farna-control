@@ -462,6 +462,17 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_model_backend_endpoint_api_v1_model_backends__backend_id__get",
     },
     {
+        # FAR-3483 changed ``readiness`` (single-flight coalescing); FAR-3028
+        # added its first-readiness boot-timing emit. A live call needs a
+        # healthy Redis/worker/cron environment and answers 503 when any of them
+        # is unavailable, which a DB-only fixed-sample harness cannot guarantee,
+        # so the wire shape is pinned deterministically against
+        # ``ReadinessResponse``.
+        "path": "/healthz/ready",
+        "method": "get",
+        "operation_id": "readiness_healthz_ready_get",
+    },
+    {
         # FAR-3288 changed ``seed_examples`` (the legacy progress update was
         # retired). A live call needs a configured model backend, which the
         # fixed-sample harness does not seed, so the wire shape is pinned
@@ -496,14 +507,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/rotation/status",
         "method": "get",
         "operation_id": "rotation_status_api_v1_admin_rotation_status_get",
-    },
-    {
-        # FAR-3028 changed ``readiness`` (first-readiness boot-timing emit). A
-        # live call needs a fully healthy stack (SAQ workers, Redis, migrations)
-        # to answer 200, so pin its ReadinessResponse wire shape deterministically.
-        "path": "/healthz/ready",
-        "method": "get",
-        "operation_id": "readiness_healthz_ready_get",
     },
     {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
@@ -1355,6 +1358,16 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
 }
 
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    # FAR-3483 pinned ``readiness`` (GET /healthz/ready) deterministically;
+    # the sample carries every required ``ReadinessResponse`` key.
+    "/healthz/ready": {
+        "status": "ok",
+        "version": "1.0.0",
+        "uptime_seconds": 1.5,
+        "checks": {
+            "database": {"status": "ok", "latency_ms": 1.2, "detail": "connected"},
+        },
+    },
     "/api/v1/admin/update-check": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/config": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/run": _UPDATE_CHECK_STATUS_SAMPLE,
