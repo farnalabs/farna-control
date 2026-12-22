@@ -27,7 +27,7 @@ from typing import Any, Final
 import yaml
 
 from farna.core.capability_manifest import CapabilityManifest, Port, load_capability_manifest
-from farna.core.secret_patterns import mask_secret_values_in_text
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, is_sensitive_key, mask_secret_values_in_text
 from farna.detection_only import (
     DETECTION_ONLY_LABEL,
     DetectionOnlyOutput,
@@ -62,6 +62,16 @@ _GUIDANCE_SOURCE_DIR: Final[str] = ".farna/resources/guidance/"
 _FRONTMATTER_DELIMITER: Final[str] = "---"
 _GUIDANCE_LOAD_VALUES: Final[frozenset[str]] = frozenset({"always", "scoped"})
 _SAFE_DOCUMENT_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_SENSITIVE_ASSIGNMENT_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?i)(?P<key>\"?[A-Za-z_][A-Za-z0-9_.\-]*\"?)\s*[:=]\s*(?P<value>\"[^\"]*\"|'[^']*'|\S+)",
+)
+_BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?i)\bBearer\s+([^\s\"'}]+)")
+_PLACEHOLDER_CONNECTION_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?i)[a-z][a-z0-9+.\-]*://[^\s:/@]*:(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]+\}|\{\{[^}]+\}\})@",
+)
+_BENIGN_BEARER_MAX_LENGTH: Final[int] = 16
+_PLACEHOLDER_BEARER_VALUES: Final[frozenset[str]] = frozenset({"redacted", "tombstone"})
+_PROSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keys", "credentials", "secrets", "tokens", "passwords"})
 _SAFE_RULE_TARGET_PREFIX: Final[str] = ".farna-rules/"
 _SAFE_GUIDANCE_TARGET_PREFIX: Final[str] = ".farna-guidance/"
 _AGENTS_TARGET_PATH: Final[str] = "AGENTS.md"
@@ -280,15 +290,81 @@ def compiled_artefact_digest(artefact: CompiledRuleArtefact) -> str:
     return _digest_text(_canonical_json(payload))
 
 
+def _strip_benign_bearer_prose(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(1)
+        cleaned = token.strip(".,;:()[]{}\"'`")
+        if cleaned.lower() in _PLACEHOLDER_BEARER_VALUES or cleaned == SENSITIVE_VALUE_MASK:
+            return f"BearerX {token}"
+        if cleaned.startswith(("$", "{{")):
+            return f"BearerX {token}"
+        if len(cleaned) < _BENIGN_BEARER_MAX_LENGTH and mask_secret_values_in_text(cleaned) == cleaned:
+            return f"BearerX {token}"
+        return match.group(0)
+
+    return _BEARER_PATTERN.sub(_replace, text)
+
+
+def _is_placeholder_assignment_value(value: str) -> bool:
+    stripped = value.strip().strip("\"'`.,;:!?")
+    if not stripped:
+        return True
+    if stripped.lower() in _PLACEHOLDER_BEARER_VALUES:
+        return True
+    if stripped == SENSITIVE_VALUE_MASK:
+        return True
+    if stripped.startswith("<") and stripped.endswith(">"):
+        return True
+    return stripped.startswith(("$", "{{"))
+
+
+def _looks_like_assignment_secret(value: str) -> bool:
+    stripped = value.strip().strip("\"'`.,;:!?")
+    if not stripped or " " in stripped:
+        return False
+    if any(character.isdigit() for character in stripped):
+        return True
+    if any(character in "_-./+=" for character in stripped):
+        return True
+    return len(stripped) >= 16
+
+
+def _has_sensitive_assignment(text: str) -> bool:
+    for line in text.splitlines():
+        for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(line):
+            key = match.group("key").strip("\"'")
+            normalized_key = key.lower().replace("-", "_").replace(" ", "_")
+            if normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS:
+                continue
+            if not is_sensitive_key(key):
+                continue
+            value = match.group("value")
+            if _is_placeholder_assignment_value(value):
+                continue
+            if _looks_like_assignment_secret(value):
+                return True
+    return False
+
+
 def _has_credential(text: str) -> bool:
-    return mask_secret_values_in_text(text) != text
+    scrubbed = _PLACEHOLDER_CONNECTION_PATTERN.sub("placeholder-connection", text)
+    scrubbed = _strip_benign_bearer_prose(scrubbed)
+    return mask_secret_values_in_text(scrubbed) != scrubbed or _has_sensitive_assignment(text)
 
 
 def _credential_in_value(value: Any) -> bool:
     if isinstance(value, str):
         return _has_credential(value)
     if isinstance(value, Mapping):
-        return any(_credential_in_value(key) or _credential_in_value(item) for key, item in value.items())
+        for key, item in value.items():
+            if isinstance(key, str) and is_sensitive_key(key):
+                if isinstance(item, str) and not _is_placeholder_assignment_value(item):
+                    return True
+                if isinstance(item, (Mapping, list, tuple, set, frozenset)) and bool(item):
+                    return True
+            if _credential_in_value(key) or _credential_in_value(item):
+                return True
+        return False
     if isinstance(value, (list, tuple, set, frozenset)):
         return any(_credential_in_value(item) for item in value)
     return False
@@ -436,7 +512,7 @@ def _document_spec(file: RuleSourceFile) -> _DocumentSpec | None:
     display_name = _frontmatter_text(data, "displayName", path, required=False) or document_id
     load: str | None = None
     if kind == "guidance":
-        load = _frontmatter_text(data, "load", path)
+        load = _frontmatter_text(data, "load", path, required=False) or "always"
         if load not in _GUIDANCE_LOAD_VALUES:
             raise RulesProjectionInputError(
                 f"guidance source {_masked_text(path)!r} load must be one of: {', '.join(sorted(_GUIDANCE_LOAD_VALUES))}",
