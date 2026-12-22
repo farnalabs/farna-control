@@ -138,9 +138,6 @@ _RUNTIME_KEY_NAMES: tuple[str, ...] = (
     "FERNET_KEY",
     "SAQ_AUTH_USERNAME",
     "SAQ_AUTH_PASSWORD",
-    # Native SAQ runs worker topology + pool override. Persisted so
-    # an operator's config.env value is not wiped on the next boot; env still
-    # outranks the persisted value (resolve_pinned_runtime_keys precedence).
     "SAQ_RUNS_WORKER_COUNT",
     "SAQ_WORKER_DB_POOL_SIZE",
     ANALYTICS_ENDPOINT_URL_KEY,

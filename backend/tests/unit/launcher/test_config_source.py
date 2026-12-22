@@ -272,7 +272,7 @@ def test_pinned_config_persists_saq_auth_password(monkeypatch: pytest.MonkeyPatc
 
 
 def test_runtime_keys_persist_saq_runs_worker_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """FAR-3543: an operator's worker topology/pool override survives config.env."""
+    """An operator's config.env worker topology and pool override is preserved."""
     path = tmp_path / CONFIG_ENV_FILENAME
     derived = compose_config(_state(), _secrets())
     monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)

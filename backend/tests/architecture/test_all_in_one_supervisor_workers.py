@@ -12,11 +12,6 @@ execute** in the production compose deployment - the product's core function
 was inert while the API reported healthy. The root ``docker-compose.yml``
 carried the worker services all along; the all-in-one artifact did not.
 
-FAR-3543 adds a SECOND ``runs`` worker program (``saq-runs-2``) beside
-``saq-runs``, with the ``saq-system`` worker unchanged, so the default all-in-one
-image runs three SAQ worker processes and the default 2 runs-worker capacity is
-the same across native, root/local compose and the packaged stack.
-
 This test pins the fix structurally. It fails on the pre-fix file three ways:
 
 1. ``supervisord.conf`` declares no SAQ program at all;

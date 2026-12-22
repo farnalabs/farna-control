@@ -11,8 +11,8 @@ handing it back.
 release image it is not sufficient on its own: supervisord also caps each
 child at its own ``stopwaitsecs`` (default 10s) and stops the programs
 SEQUENTIALLY, so the container window must exceed the SUM of the programs'
-windows (three SAQ worker programs since FAR-3543: ``saq-runs``,
-``saq-runs-2``, ``saq-system``). These tests pin both halves, plus the packaged
+windows (three SAQ worker programs: ``saq-runs``, ``saq-runs-2``,
+``saq-system``). These tests pin both halves, plus the packaged
 release bundle (which is generated from ``docker-compose.prod.yml`` by
 ``scripts/package_compose_release.py`` and must carry the window through).
 """
@@ -72,8 +72,6 @@ _WORKER_SERVICES: list[tuple[Path, str]] = [
     (_COEXISTENCE_COMPOSE, "to-app"),
 ]
 
-#: (compose file, service) pairs running an all-in-one image whose container
-#: grace must also exceed supervisord's sequential stop budget.
 _ALL_IN_ONE_SERVICES: list[tuple[Path, str]] = [
     (_PROD_COMPOSE, "farna-control"),
     (_COEXISTENCE_COMPOSE, "from-app"),
@@ -174,8 +172,8 @@ def test_all_in_one_container_window_exceeds_supervisords_sequential_budget(comp
     """The container grace must exceed the SUM of the programs' stop windows.
 
     supervisord stops its programs one after another, so the container-level
-    window has to cover three SAQ worker windows (two runs workers + the system
-    worker since FAR-3543) plus the API and nginx windows, or Docker SIGKILLs
+    window has to cover three SAQ worker windows (two runs workers and the
+    system worker) plus the API and nginx windows, or Docker SIGKILLs
     supervisord (and the workers) mid-handback.
     """
     budget = _supervisord_stop_budget_seconds()

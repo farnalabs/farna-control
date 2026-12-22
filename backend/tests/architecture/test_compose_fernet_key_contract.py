@@ -67,8 +67,6 @@ _HISTORICAL_LITERALS = (
 
 #: ``${VAR:?message}`` - the only interpolation form allowed for the key.
 _REQUIRED_REF = re.compile(r"^\$\{FERNET_KEY:\?(?P<message>.+)\}$")
-#: ``${VAR:-default}`` - compose falls back to the default when VAR is unset,
-#: which is what Settings receives from the resolved environment.
 _DEFAULT_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}")
 
 

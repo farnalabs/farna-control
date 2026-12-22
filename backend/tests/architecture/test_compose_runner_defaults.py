@@ -1,28 +1,3 @@
-"""Architecture test: default two SAQ runs workers across Compose and the image.
-
-FAR-3543. The native launcher defaults to two ``runs`` workers (via
-``SAQ_RUNS_WORKER_COUNT`` in ``Settings``); the container paths must match:
-
-* ``docker-compose.yml`` (root stack) and ``docker-compose.local.yml`` scale
-  ``saq-runner`` to two replicas by default and pass the same count to the
-  worker so the deployment-wide local-agent concurrency total is split across
-  workers rather than multiplied;
-* both worker services in those files default ``SAQ_WORKER_DB_POOL_SIZE`` to
-  20 so the connection budget (2 runs x 20 + system 20 + API pool 30 = 90)
-  stays within the bundled Postgres default ``max_connections=100``;
-* the all-in-one image's ``supervisord.conf`` runs two distinct ``runs``
-  worker programs (``saq-runs`` and ``saq-runs-2``, indexes 0 and 1, separate
-  logs) and leaves ``saq-system`` without a count/index;
-* ``deploy/compose/docker-compose.prod.yml`` and the coexistence stack give the
-  all-in-one container a 420s stop window that exceeds supervisord's 405s
-  sequential stop budget (3 x 120s workers + 35s API + 10s nginx);
-* the packaged release bundle keeps that stop window and its quickstart
-  describes two runs workers plus the system worker.
-
-Run from ``backend/``:
-``uv run pytest tests/architecture/test_compose_runner_defaults.py``.
-"""
-
 from __future__ import annotations
 
 import configparser
@@ -126,7 +101,7 @@ def _program_environment(parser: configparser.ConfigParser, program: str) -> dic
 
 @pytest.mark.parametrize("compose_path", _COMPOSE_WITH_RUNS_REPLICAS, ids=[p.name for p in _COMPOSE_WITH_RUNS_REPLICAS])
 def test_saq_runner_defaults_to_two_replicas(compose_path: Path) -> None:
-    """Root and local compose default saq-runner to two runs workers (FAR-3543)."""
+    """Root and local compose default saq-runner to two runs workers."""
     service = _service(compose_path, "saq-runner")
     deploy = service.get("deploy")
     assert isinstance(deploy, dict), f"{compose_path.name}: saq-runner must declare deploy.replicas"
