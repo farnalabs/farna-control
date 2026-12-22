@@ -24,7 +24,6 @@ import logging
 import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Self
 from unittest.mock import AsyncMock
 
 import pytest
