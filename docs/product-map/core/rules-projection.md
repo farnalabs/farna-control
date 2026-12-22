@@ -37,10 +37,11 @@ its own fixture and single-seam swap cell.
 
 Projected rule files are reported, detection-only data. Every projected file
 carries reported provenance naming the binding as author and the canonical
-detection-only label, with a corresponding detection-only output record. A credential-shaped value in rule source (path or content) or in a compiled
-artefact (content or metadata) is not accepted: the operation fails closed with
-a named error naming only the offending path, masked when the path itself is
-credential-shaped, and never the credential value. Compiled rule targets are
+detection-only label, with a corresponding detection-only output record. Known credential value formats and sensitive-key assignments in rule source
+(path, content or parsed frontmatter) or in a compiled artefact (content or
+metadata) are refused: the operation fails closed with a named error naming
+only the offending path, masked when the path itself is credential-shaped, and
+never the credential value. Compiled rule targets are
 confined to `AGENTS.md`, `.farna-rules/` and `.farna-guidance/`, and a document
 id is validated before it can become a target path. Projecting rules leaves the out-of-process sandbox floor properties (baked policy
 bundle identity, version and digest, policy application decisions, workspace

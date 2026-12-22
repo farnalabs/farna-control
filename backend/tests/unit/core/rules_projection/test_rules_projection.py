@@ -6,6 +6,7 @@ import hashlib
 import traceback
 import uuid
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -304,6 +305,15 @@ def test_detect_drift_names_all_four_states() -> None:
     assert "hunter2" not in str(spaced_project.value)
     spaced_probe = build_rules_projection_adapter(stack_tuple=spaced_stack).probe()
     assert "hunter2" not in spaced_probe.detail
+    camel_stack = "Use apiKey: hunter2"
+    camel_probe = build_rules_projection_adapter(stack_tuple=camel_stack).probe()
+    assert "hunter2" not in camel_probe.detail
+    with pytest.raises(RulesProjectionCredentialError) as camel_drift:
+        adapter.detect_drift(None, replace(compiled, stack_tuple=camel_stack))
+    assert "hunter2" not in str(camel_drift.value)
+    with pytest.raises(RulesProjectionCredentialError) as camel_project:
+        adapter.project_rules(replace(compiled, stack_tuple=camel_stack))
+    assert "hunter2" not in str(camel_project.value)
     placeholder_stack = "password: <placeholder>"
     with pytest.raises(RulesProjectionUnsupportedStackError) as drift_placeholder:
         adapter.detect_drift(None, replace(compiled, stack_tuple=placeholder_stack))
@@ -384,6 +394,12 @@ def test_sensitive_assignment_in_rule_source_path_is_masked_in_error() -> None:
     with pytest.raises(RulesProjectionCredentialError) as multiline_info:
         adapter.compile_rules(multiline_source)
     assert "line2secret" not in str(multiline_info.value)
+    camel_path = ".farna/resources/rules/Use apiKey: hunter2.md"
+    camel_source = clean_reference_source()
+    camel_source[camel_path] = "---\nkind: rule\nid: camel-path\ndisplayName: Camel path\n---\n\nSafe body.\n"
+    with pytest.raises(RulesProjectionCredentialError) as camel_path_info:
+        adapter.compile_rules(camel_source)
+    assert "hunter2" not in str(camel_path_info.value)
     spaced_path = ".farna/resources/rules/database  url: hunter2.md"
     spaced_source = clean_reference_source()
     spaced_source[spaced_path] = "---\nkind: rule\nid: spaced-path\ndisplayName: Spaced path\n---\n\nSafe body.\n"
@@ -404,6 +420,16 @@ def test_malformed_yaml_error_does_not_echo_a_sensitive_value() -> None:
     rendered_traceback = "".join(traceback.format_exception(type(error), error, error.__traceback__))
     assert "supersecretword" not in rendered_traceback
     assert error.__cause__ is None
+
+
+def test_empty_escaped_sensitive_frontmatter_values_are_not_credentials() -> None:
+    adapter = _adapter()
+    escaped_key = '"\\u0061\\u0070\\u0069\\u005f\\u006b\\u0065\\u0079"'
+    source = {
+        ".farna/resources/rules/empty-list.md": f"---\nkind: rule\nid: empty-list\ndisplayName: Empty list\n{escaped_key}: []\n---\n\nSafe body.\n",
+        ".farna/resources/rules/empty-null.md": f"---\nkind: rule\nid: empty-null\ndisplayName: Empty null\n{escaped_key}: null\n---\n\nSafe body.\n",
+    }
+    assert {"empty-list", "empty-null"} <= {document.document_id for document in adapter.compile_rules(source).documents}
 
 
 def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
@@ -666,6 +692,12 @@ def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() 
         "api\tkey: hunter2",
         "accessToken: hunter2",
         "clientSecret: hunter2",
+        "Use apiKey: hunter2 in the client.",
+        "Set accessToken: hunter2 in config.",
+        "export apiKey=letmein",
+        "Here clientSecret=letmein works",
+        "databaseUrl: hunter2",
+        "databaseURL: hunter2",
         "password:\n  hunter2",
     ):
         body_secret = _rule_source_with_body(body, rule_id="body-secret")
@@ -926,3 +958,14 @@ def test_compiled_artefact_type_and_detection_only_output_serialisation() -> Non
     assert serialised["files"][0]["provenance_class"] == "reported"
     assert serialised["detection_only_outputs"][0]["label"] == DETECTION_ONLY_LABEL
     assert serialised["detection_only_outputs"][0]["source_kind"] == DetectionSourceKind.PROJECTED_RULE_FILE.value
+
+
+def test_repository_farna_sources_compile_and_project() -> None:
+    repo_root = Path(__file__).resolve().parents[5]
+    files = {path.relative_to(repo_root).as_posix(): path.read_text(encoding="utf-8") for path in sorted(repo_root.glob(".farna/**/*")) if path.is_file() and path.suffix in {".md", ".yaml", ".jsonc"}}
+    adapter = _adapter()
+    artefact = adapter.compile_rules(files)
+    assert artefact.documents
+    projected = adapter.project_rules(artefact)
+    assert projected.files
+    assert not check_detection_only_evidence(projected.detection_only_outputs)

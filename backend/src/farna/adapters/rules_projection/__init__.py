@@ -87,6 +87,7 @@ _CREDENTIAL_ASSIGNMENT_KEY_EXACT: Final[frozenset[str]] = frozenset(
         "credentials",
         "apikey",
         "database_url",
+        "databaseurl",
     },
 )
 _CREDENTIAL_ASSIGNMENT_KEY_SUFFIXES: Final[tuple[str, ...]] = (
@@ -109,7 +110,7 @@ def _normalize_assignment_key(key: str) -> str:
     return re.sub(r"[\s-]+", "_", key.strip().lower())
 
 
-def _is_sensitive_assignment_key(key: str) -> bool:
+def _is_sensitive_key_window(key: str) -> bool:
     normalized = _normalize_assignment_key(key)
     if normalized in _CREDENTIAL_ASSIGNMENT_KEY_EXACT:
         return True
@@ -118,6 +119,11 @@ def _is_sensitive_assignment_key(key: str) -> bool:
     if "_" not in normalized:
         return is_sensitive_key(normalized)
     return False
+
+
+def _is_sensitive_assignment_key(key: str) -> bool:
+    words = key.strip("\"'").split()
+    return any(_is_sensitive_key_window(" ".join(words[start:])) for start in range(len(words)))
 
 
 def _is_plural_sensitive_key(normalized_key: str) -> bool:
