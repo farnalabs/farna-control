@@ -66,6 +66,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1239,6 +1240,53 @@ def _head_check_engine(settings: Any) -> Any:
     return create_async_engine(engine_url, poolclass=NullPool, connect_args=connect_args)
 
 
+def _saq_runs_worker_count(settings: Any) -> int:
+    raw_worker_count = getattr(settings, "saq_runs_worker_count", 2)
+    try:
+        runs_worker_count = int(raw_worker_count)
+    except (TypeError, ValueError):
+        runs_worker_count = 2
+    return max(1, min(4, runs_worker_count))
+
+
+def _saq_runs_worker_name(index: int) -> str:
+    return "saq-runs" if index == 0 else f"saq-runs-{index + 1}"
+
+
+def _saq_child_env(base: dict[str, str], composed: dict[str, str]) -> dict[str, str]:
+    env = dict(base)
+    for key in _SAQ_CHILD_ENV_KEYS:
+        if composed.get(key):
+            env[key] = composed[key]
+    if not env.get("SAQ_WORKER_DB_POOL_SIZE"):
+        env["SAQ_WORKER_DB_POOL_SIZE"] = "20"
+    return env
+
+
+def _saq_runs_child_env(
+    base: dict[str, str],
+    *,
+    composed: dict[str, str],
+    runs_worker_count: int,
+    index: int,
+) -> dict[str, str]:
+    env = _saq_child_env(base, composed)
+    env["SAQ_RUNS_WORKER_COUNT"] = str(runs_worker_count)
+    env["SAQ_RUNS_WORKER_INDEX"] = str(index)
+    return env
+
+
+def _saq_system_child_env(
+    base: dict[str, str],
+    *,
+    composed: dict[str, str],
+) -> dict[str, str]:
+    env = _saq_child_env(base, composed)
+    env.pop("SAQ_RUNS_WORKER_COUNT", None)
+    env.pop("SAQ_RUNS_WORKER_INDEX", None)
+    return env
+
+
 def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) -> None:
     """Register the SAQ workers; they spawn only at migration-head readiness.
 
@@ -1270,36 +1318,7 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
             head_cache[0] = asyncio.run(_check_head())
         return head_cache[0]
 
-    raw_worker_count = getattr(settings, "saq_runs_worker_count", 2)
-    try:
-        runs_worker_count = int(raw_worker_count)
-    except (TypeError, ValueError):
-        runs_worker_count = 2
-    runs_worker_count = max(1, min(4, runs_worker_count))
-
-    def _child_env(base: dict[str, str]) -> dict[str, str]:
-        env = dict(base)
-        for key in _SAQ_CHILD_ENV_KEYS:
-            if composed.get(key):
-                env[key] = composed[key]
-        if not env.get("SAQ_WORKER_DB_POOL_SIZE"):
-            env["SAQ_WORKER_DB_POOL_SIZE"] = "20"
-        return env
-
-    def _runs_child_env(index: int) -> Callable[[dict[str, str]], dict[str, str]]:
-        def _build(base: dict[str, str]) -> dict[str, str]:
-            env = _child_env(base)
-            env["SAQ_RUNS_WORKER_COUNT"] = str(runs_worker_count)
-            env["SAQ_RUNS_WORKER_INDEX"] = str(index)
-            return env
-
-        return _build
-
-    def _system_child_env(base: dict[str, str]) -> dict[str, str]:
-        env = _child_env(base)
-        env.pop("SAQ_RUNS_WORKER_COUNT", None)
-        env.pop("SAQ_RUNS_WORKER_INDEX", None)
-        return env
+    runs_worker_count = _saq_runs_worker_count(settings)
 
     # The runs worker is launched through saq_supervised: `python -m saq` owns
     # its own __main__, so it is the only worker that cannot arm the kernel
@@ -1310,11 +1329,20 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
 
     runs_argv = [sys.executable, "-B", "-m", "farna.core.saq_supervised", RUNS_SETTINGS_MODULE]
     system_argv = [sys.executable, "-B", "-m", "farna.core.saq_worker"]
-    child_defs: list[tuple[str, list[str], Callable[[dict[str, str]], dict[str, str]]]] = []
-    for index in range(runs_worker_count):
-        name = "saq-runs" if index == 0 else f"saq-runs-{index + 1}"
-        child_defs.append((name, runs_argv, _runs_child_env(index)))
-    child_defs.append(("saq-system", system_argv, _system_child_env))
+    child_defs: list[tuple[str, list[str], Callable[[dict[str, str]], dict[str, str]]]] = [
+        (
+            _saq_runs_worker_name(index),
+            runs_argv,
+            partial(
+                _saq_runs_child_env,
+                composed=composed,
+                runs_worker_count=runs_worker_count,
+                index=index,
+            ),
+        )
+        for index in range(runs_worker_count)
+    ]
+    child_defs.append(("saq-system", system_argv, partial(_saq_system_child_env, composed=composed)))
 
     for name, module_argv, env_builder in child_defs:
 
