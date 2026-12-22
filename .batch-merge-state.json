@@ -7,6 +7,25 @@
   "checkpointed_at": "2026-12-22T21:53:36Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "conflict_retries": {
+    "1797976404-daba4ef1::4532": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1797976404-daba4ef1",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "line-heartbeat.json`: kept both `failure-injection-rehearsal.yml` and `native-runner-matrix.yml` entries.\\n- `backend/src/farna/core/runtime_provider/__init__.py`: kept provider helper functions and adopted PR's `build_hub(max_local_concurrency: int | None = None)` signature.\\n- `backend/src/farna/core/runtime_provider/local.py`: consolidated on `resolve_max_local_concurrency()` and applied `effective_local_concurrency` worker split.\\n- `backend/tests/architecture/test_workflow_structure.py`: took main's removal of obsolete merge-queue tests.\\n- `docs/configuration-reference.md`: combined both concurrency-row descriptions.\\n\\nQuick gates: `py_compile` passed, JSON parsed, `git diff --check` passed; no conflict markers remain. Ruff was unavailable.\",\"time\":{\"start\":1797977099385,\"end\":1797977099960}}}\n{\"type\":\"step_finish\",\"timestamp\":1797977100037,\"sessionID\":\"ses_d6038afe6ffe5a1vZSAKWRjiqt\",\"part\":{\"id\":\"prt_29fc94ebb001Y7mbV1Fyx6BRn5\",\"reason\":\"stop\",\"messageID\":\"msg_29fc93d3d001Jecc1ggWJSm1XH\",\"sessionID\":\"ses_d6038afe6ffe5a1vZSAKWRjiqt\",\"type\":\"step-finish\",\"tokens\":{\"total\":112960,\"input\":491,\"output\":191,\"reasoning\":406,\"cache\":{\"write\":0,\"read\":111872}},\"cost\":0.000767466}}\n"
+      },
+      "forbidden_paths": [
+        ".github/pipeline-heartbeat.json"
+      ],
+      "last_failure_at": "2026-12-22T22:05:00Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4532,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "continuation_run_id": "6ea3b2c1-0800-4fea-8a37-3b6647995e67",
   "created_at": "2026-12-22T21:53:25Z",
   "dispatched_at": null,
@@ -192,6 +211,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T21:59:26Z",
+  "updated_at": "2026-12-22T22:05:00Z",
   "version": 1
 }
