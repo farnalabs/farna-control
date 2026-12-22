@@ -1249,8 +1249,8 @@ with no claimed capabilities and a named `unbound` delta for every contract capa
 (separate values, never joined) with per-field provenance while served identity is
 recorded unavailable at mint until observed, and the frozen dispatch binding configuration
 (model backend membership/identity/config including fallback chains, eval/model-judge and
-correction backends, run-level variant overrides, and the non-secret identity/config of
-every bound runner-credential backend; frozen environment profile including its Local-tier
+correction backends, run-level variant overrides, and the identity/config of every bound
+runner-credential backend; frozen environment profile including its Local-tier
 runner-binding opt-in; frozen agent connector-grant / capability / conformance /
 runner-binding definitions; frozen connector conformance surfaces). A BEFORE UPDATE
 trigger and ORM listener reject any update after mint. The model backend hub,
@@ -1260,15 +1260,24 @@ manifest and graph-validator model / environment checks resolve from the frozen 
 (loaded or minted once for a legacy run before execution), including after pause and
 resume, so later live model backend membership/config/name, agent
 capability/connector-grant/runner-binding or environment-profile changes or deletion
-cannot alter a minted run's dispatch facts.
+cannot alter a minted run's dispatch facts. Historical reads — the run-detail response (run
+record page and first-run receipt) and the signed evidence-pack run record — render the
+frozen slot values from the immutable `run_binding_snapshots` rows only, never from a live
+adapter, binding or configuration row, and never mint a snapshot on a read path; a legacy run
+with no minted snapshot renders a null snapshot on the run record and omits the field from
+the signed record.
 
 Operator controls remain live and fail closed: model-backend deactivation
 (`status != "active"`) and recorded health errors block a minted run at graph validation,
 the model-backend hub loads only active backends, and a bound runner-credential backend
-must still exist and be active when its credential is resolved. Credentials themselves are
-still read live because the snapshot never stores secrets: model-backend credentials are
-decrypted from the live secrets backend/ciphertext at hub setup, and runner-binding values
-come from the live secret store. Concrete connector-instance credentials, health and
+must still exist and be active when its credential is resolved. Model-backend credentials
+are decrypted from the live secrets backend/ciphertext at hub setup and runner-binding
+values come from the live secret store; those decrypted credentials are not copied into
+the snapshot. The snapshot does freeze the binding configuration verbatim in immutable
+rows — including any credential-shaped values an operator placed in an environment
+profile's `config_json` or a model-backend's `default_params` — and the historical render
+paths apply the canonical config mask so the run-detail response and signed run record
+never render those values raw. Concrete connector-instance credentials, health and
 binding/ACL validation still resolve through the live connector rows at execution setup.
 
 ### Versioned conformance kit and adapter registration

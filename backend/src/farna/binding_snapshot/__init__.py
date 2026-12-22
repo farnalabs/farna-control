@@ -12,6 +12,11 @@ from farna.binding_snapshot.build import (
     frozen_model_backends,
     frozen_runner_binding_backends,
 )
+from farna.binding_snapshot.historical import (
+    binding_snapshot_payload,
+    load_run_binding_snapshot_in_session,
+    load_run_binding_snapshots_in_session,
+)
 from farna.binding_snapshot.mint import (
     ensure_run_binding_snapshot,
     ensure_run_binding_snapshot_in_session,
@@ -53,6 +58,7 @@ __all__ = [
     "SnapshotProvenanceClass",
     "adapter_digest",
     "base_cell_slot_manifests",
+    "binding_snapshot_payload",
     "build_slot_snapshots",
     "clear_run_binding_snapshot",
     "ensure_run_binding_snapshot",
@@ -63,6 +69,8 @@ __all__ = [
     "frozen_runner_binding_backends",
     "get_run_binding_snapshot",
     "get_run_binding_snapshot_run_id",
+    "load_run_binding_snapshot_in_session",
+    "load_run_binding_snapshots_in_session",
     "mint_run_binding_snapshot_in_session",
     "set_run_binding_snapshot",
     "slot_snapshot",
