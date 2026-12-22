@@ -79,6 +79,16 @@ const OWNED_SUBPAGES: Array<{ owner: string; subpages: RouteFixture[] }> = [
     ],
   },
   {
+    owner: '/agents',
+    subpages: [
+      { path: '/agents/snippets', name: 'agent-snippets' },
+      { path: '/agents/new', name: 'agent-create' },
+      { path: '/agents/agent-1', name: 'agent-detail' },
+      { path: '/agents/agent-1/edit', name: 'agent-edit' },
+      { path: '/agents/agent-1/versions', name: 'agent-versions' },
+    ],
+  },
+  {
     owner: '/runs',
     subpages: [{ path: '/runs/run-1', name: 'run-detail' }],
   },
@@ -137,6 +147,7 @@ const SINGLE_PAGE_CASES = [
   '/analytics',
   '/pipelines',
   '/library',
+  '/agents',
   '/runs',
   '/schemas',
   '/admin/costs',
