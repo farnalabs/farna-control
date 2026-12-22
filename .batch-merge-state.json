@@ -7,6 +7,25 @@
   "checkpointed_at": "2026-12-22T21:53:36Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "conflict_retries": {
+    "1797976404-daba4ef1::4547": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1797976404-daba4ef1",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "cache\":{\"write\":0,\"read\":36864}},\"cost\":0.000248142}}\n{\"type\":\"step_start\",\"timestamp\":1797978166095,\"sessionID\":\"ses_d6027379fffeGMZF5a7La5bhO0\",\"part\":{\"id\":\"prt_29fd9934a001bENfyE8N36cste\",\"messageID\":\"msg_29fd98bea0017LZSppDvSDEIoA\",\"sessionID\":\"ses_d6027379fffeGMZF5a7La5bhO0\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797978166534,\"sessionID\":\"ses_d6027379fffeGMZF5a7La5bhO0\",\"part\":{\"id\":\"prt_29fd993ad00103h5LQnqaS5vXR\",\"messageID\":\"msg_29fd98bea0017LZSppDvSDEIoA\",\"sessionID\":\"ses_d6027379fffeGMZF5a7La5bhO0\",\"type\":\"text\",\"text\":\"Resolved `.github/pipeline-heartbeat.json`: kept the batch branch\u2019s current pipeline list and added the incoming `real-roll-rehearsal.yml` entry. JSON parse and `git diff --check` pass; no conflict markers remain.\",\"time\":{\"start\":1797978166189,\"end\":1797978166487}}}\n{\"type\":\"step_finish\",\"timestamp\":1797978166534,\"sessionID\":\"ses_d6027379fffeGMZF5a7La5bhO0\",\"part\":{\"id\":\"prt_29fd994db001oBN4wYoLTrOWAj\",\"reason\":\"stop\",\"messageID\":\"msg_29fd98bea0017LZSppDvSDEIoA\",\"sessionID\":\"ses_d6027379fffeGMZF5a7La5bhO0\",\"type\":\"step-finish\",\"tokens\":{\"total\":37338,\"input\":406,\"output\":53,\"reasoning\":15,\"cache\":{\"write\":0,\"read\":36864}},\"cost\":0.000212292}}\n"
+      },
+      "forbidden_paths": [
+        ".github/pipeline-heartbeat.json"
+      ],
+      "last_failure_at": "2026-12-22T22:22:46Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4547,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "continuation_run_id": "7fae0f3a-0493-4e98-910e-d426c4d35cf1",
   "created_at": "2026-12-22T21:53:25Z",
   "dispatched_at": null,
@@ -192,6 +211,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T22:18:28Z",
+  "updated_at": "2026-12-22T22:22:46Z",
   "version": 1
 }
