@@ -1129,3 +1129,21 @@ def test_router_no_match_registry_entry_and_aliases():
     # canonical code must not break this assertion (review feedback).
     assert {"router.no_match", "router_no_match", "NoMatchingConditionError"} <= expand_code_variants("router.no_match")
     assert {"router.no_match", "router_no_match", "NoMatchingConditionError"} <= known_error_codes()
+
+
+def test_egress_token_mint_denied_exception_class_name_maps_to_broker_token_denied():
+    """KEYS-04: ``EgressTokenMintDeniedError`` publishes its class name via
+    ``type(exc).__name__`` on the terminal failure path. It must resolve to
+    ``egress.broker_token_denied`` — never ``harness.unknown`` — and the alias
+    stays pinned to the real exception class."""
+    from farna.core.egress_broker import EgressTokenMintDeniedError
+
+    raw_name = "EgressTokenMintDeniedError"
+    assert EgressTokenMintDeniedError.__name__ == raw_name
+    assert EgressTokenMintDeniedError.error_code == "egress.broker_token_denied"
+    assert map_legacy_code(raw_name) == "egress.broker_token_denied"
+    assert map_legacy_code(raw_name) != "harness.unknown"
+    assert LEGACY_ALIASES[raw_name] == "egress.broker_token_denied"
+    assert raw_name not in ERROR_CODE_REGISTRY
+    assert not error_code_map_conflicts()
+    assert is_retryable("egress.broker_token_denied") is False
