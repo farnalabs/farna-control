@@ -1195,7 +1195,7 @@ def _hostnames_from_worker_blobs(raw: Iterable[bytes | str | None]) -> set[str]:
     return hostnames
 
 
-async def _live_worker_hostnames(queue_name: str) -> set[str]:
+async def _live_worker_hostnames(queue_name: str, settings: Settings | None = None) -> set[str]:
     """Read live worker hostnames for *queue_name* from SAQ worker metadata.
 
     Live = a ``saq:{queue}:stats`` zset entry whose expiry score is in the
@@ -1215,11 +1215,11 @@ async def _live_worker_hostnames(queue_name: str) -> set[str]:
     raised error as undeterminable (bounded fail-open) instead of letting it
     masquerade as a dead queue (ADR 043 Decision 3).
     """
-    settings = get_settings()
-    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
+    resolved = settings if settings is not None else get_settings()
+    timeout = _per_check_timeout(resolved, "health_redis_timeout_seconds")
 
     async def _probe() -> set[str]:
-        async with _health_redis(settings) as r:
+        async with _health_redis(resolved) as r:
             stats_key = f"saq:{queue_name}:stats"
             now_ms = int(time.time() * 1000)
             member_keys = await r.zrangebyscore(stats_key, now_ms, "+inf")
@@ -1266,7 +1266,7 @@ async def _collect_fleet_queues(settings: Settings) -> tuple[dict[str, set[str]]
 
     async def _read_queue(qname: str) -> tuple[str, set[str], bool]:
         try:
-            return qname, await _live_worker_hostnames(qname), True
+            return qname, await _live_worker_hostnames(qname, settings), True
         except asyncio.CancelledError:
             raise
         except Exception as exc:

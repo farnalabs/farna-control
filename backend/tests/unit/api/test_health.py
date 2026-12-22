@@ -1188,7 +1188,7 @@ class TestCheckSaqWorkersPerQueue:
             patch("farna.api.routes.health._live_worker_hostnames") as live,
         ):
 
-            async def _live_side_effect(qname: str) -> set[str]:
+            async def _live_side_effect(qname: str, *_args: Any) -> set[str]:
                 return live_by_queue.get(qname, set())
 
             live.side_effect = _live_side_effect
@@ -1236,7 +1236,7 @@ class TestCheckSaqWorkersPerQueue:
         """FAR-3507: an unreadable system queue with a healthy runs queue is
         advisory degraded — never escalates to unavailable."""
 
-        async def _mixed(qname: str) -> set[str]:
+        async def _mixed(qname: str, *_args: Any) -> set[str]:
             if qname == "system":
                 raise RuntimeError("redis down for system")
             return {"machine-a"}
@@ -1332,7 +1332,7 @@ class TestCheckSaqWorkersPerQueue:
         classification must stay confirmed-empty, not degrade into
         undeterminable-only."""
 
-        async def _mixed(qname: str) -> set[str]:
+        async def _mixed(qname: str, *_args: Any) -> set[str]:
             if qname == "runs":
                 return set()
             raise RuntimeError("redis down for system")
@@ -1510,7 +1510,7 @@ class TestCheckFleetSaqWorkers:
             patch("farna.api.routes.health._live_worker_hostnames") as live,
         ):
 
-            async def _live_side_effect(qname: str) -> set[str]:
+            async def _live_side_effect(qname: str, *_args: Any) -> set[str]:
                 return live_by_queue.get(qname, set())
 
             live.side_effect = _live_side_effect
@@ -1582,7 +1582,7 @@ class TestCheckSaqWorkersProcessGroup:
             patch.dict("os.environ", env, clear=False),
         ):
 
-            async def _live_side_effect(qname: str) -> set[str]:
+            async def _live_side_effect(qname: str, *_args: Any) -> set[str]:
                 return live_by_queue.get(qname, set())
 
             live.side_effect = _live_side_effect
