@@ -213,7 +213,7 @@ class ModuloCredentialIssuer:
                 )
                 if denial is not None:
                     _log.warning(
-                        "credential_issuer.modulo_mint_denied",
+                        "credential_issuer.mint_denied",
                         extra={
                             "run_id": str(run_id),
                             "node_id": node_id,

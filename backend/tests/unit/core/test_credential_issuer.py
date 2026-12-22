@@ -234,7 +234,7 @@ class TestModuloCredentialIssuer:
             patch("farna.auth.api_key.mint_run_api_key", new=mint),
             patch("farna.db.crud.run.get_run_api_key_ttl_seconds", new=AsyncMock(return_value=1800)),
         ):
-            issued = await ModuloCredentialIssuer().issue_for_run(
+            issued = await default_credential_issuer().issue_for_run(
                 session_factory=factory,
                 org_id=_ORG_ID,
                 run_id=_RUN_ID,
@@ -253,7 +253,7 @@ class TestModuloCredentialIssuer:
             patch("farna.auth.api_key.mint_run_api_key", new=mint),
             patch("farna.db.crud.run.get_run_api_key_ttl_seconds", new=AsyncMock(return_value=1800)),
         ):
-            issued = await ModuloCredentialIssuer().issue_for_run(
+            issued = await default_credential_issuer().issue_for_run(
                 session_factory=factory,
                 org_id=_ORG_ID,
                 run_id=_RUN_ID,
