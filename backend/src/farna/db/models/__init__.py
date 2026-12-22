@@ -1,5 +1,6 @@
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
+from farna.db.models.agent_bundle_grant import AgentBundleGrant
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
 from farna.db.models.agent_version import (
     AgentVersion,
@@ -142,6 +143,7 @@ __all__ = [
     "SCHEMA_RELEASE_ROW_ID",
     "Account",
     "Agent",
+    "AgentBundleGrant",
     "AgentRunnerBinding",
     "AgentVersion",
     "AgentVersionFile",

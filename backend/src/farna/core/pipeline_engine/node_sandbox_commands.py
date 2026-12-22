@@ -1370,3 +1370,43 @@ async def _exec_clear_dispatch_marker(ctx: _SandboxExecContext) -> None:
         org_id=ctx.org_id,
         run_id=ctx.run_id,
     )
+    try:
+        from farna.core.agent_bundle_grants import revoke_agent_bundle_grants_for_attempt_with_factory
+
+        await revoke_agent_bundle_grants_for_attempt_with_factory(
+            ctx.session_factory,
+            org_id=ctx.org_id,
+            run_id=ctx.run_id,
+            attempt_id=ctx.attempt_key,
+            reason="node_completed",
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "sandbox_agent.agent_bundle_grant_revoke_failed",
+            extra={"node_id": ctx.node_id, "run_id": ctx.run_id},
+            exc_info=True,
+        )
+
+
+async def _exec_inject_agent_bundle_grant(
+    ctx: _SandboxExecContext,
+    sandbox_envs: dict[str, str],
+    *,
+    agent_version_id: str | None,
+) -> None:
+    """Mint and inject reserved bundle-fetch env vars for a pinned node."""
+    from farna.core.agent_bundle_grants import inject_agent_bundle_grant_env
+
+    await inject_agent_bundle_grant_env(
+        sandbox_envs,
+        session_factory=ctx.session_factory,
+        org_id=ctx.org_id,
+        run_id=ctx.run_id,
+        node_id=ctx.node_id,
+        attempt_id=ctx.attempt_key,
+        agent_version_id=agent_version_id,
+        sandbox_timeout=ctx.sandbox_timeout,
+        provider_type=ctx.provider,
+    )

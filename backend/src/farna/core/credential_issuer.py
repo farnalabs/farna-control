@@ -144,6 +144,20 @@ class CredentialIssuer(Protocol):
         """Revoke every credential linked to *run_id*; returns the count revoked."""
         ...  # pragma: no cover - Protocol stub body, never executed
 
+    async def issue_agent_bundle_grant(
+        self,
+        *,
+        session_factory: Callable[..., Any] | None,
+        org_id: str | uuid.UUID,
+        run_id: str | uuid.UUID,
+        node_id: str | uuid.UUID,
+        attempt_id: str,
+        agent_version_id: str | uuid.UUID,
+        sandbox_timeout: int,
+    ) -> Any:
+        """Mint a fail-closed per-attempt agent bundle-fetch grant."""
+        ...  # pragma: no cover - Protocol stub body, never executed
+
     def describe(self) -> Mapping[str, str]:
         """Provider metadata (name + provenance + evidence kind) for run telemetry."""
         ...  # pragma: no cover - Protocol stub body, never executed
@@ -268,6 +282,43 @@ class ModuloCredentialIssuer:
         from farna.auth.api_key import revoke_run_api_key
 
         return await revoke_run_api_key(session, run_id=run_id, org_id=org_id)
+
+    async def issue_agent_bundle_grant(
+        self,
+        *,
+        session_factory: Callable[..., Any] | None,
+        org_id: str | uuid.UUID,
+        run_id: str | uuid.UUID,
+        node_id: str | uuid.UUID,
+        attempt_id: str,
+        agent_version_id: str | uuid.UUID,
+        sandbox_timeout: int,
+    ) -> Any:
+        """Mint a dedicated agent bundle-fetch grant, failing closed on any error."""
+        from farna.core.agent_bundle_grants import AgentBundleGrantError, mint_agent_bundle_grant
+
+        if session_factory is None:
+            raise AgentBundleGrantError("agent_bundle_grant_context_missing", "session factory is required for bundle grant minting")
+        try:
+            return await mint_agent_bundle_grant(
+                session_factory,
+                org_id=org_id,
+                run_id=run_id,
+                node_id=node_id,
+                attempt_id=attempt_id,
+                agent_version_id=agent_version_id,
+                sandbox_timeout=sandbox_timeout,
+            )
+        except asyncio.CancelledError:
+            raise
+        except AgentBundleGrantError:
+            raise
+        except Exception as exc:
+            _log.exception(
+                "credential_issuer.bundle_grant_mint_failed",
+                extra={"run_id": str(run_id), "node_id": str(node_id), "org_id": str(org_id)},
+            )
+            raise AgentBundleGrantError("agent_bundle_grant_mint_failed", type(exc).__name__) from exc
 
     def describe(self) -> Mapping[str, str]:
         """Provider metadata for run telemetry (never carries a secret)."""

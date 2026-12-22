@@ -95,14 +95,17 @@ async def _revoke_credentials(
     org_id: uuid.UUID,
     session_factory: Callable[..., Any],
 ) -> int:
-    """Revoke every per-run key linked to the run. Raises on failure (fail-closed)."""
+    """Revoke every per-run key and bundle grant linked to the run. Raises on failure (fail-closed)."""
     from farna.auth.api_key import revoke_run_api_key
+    from farna.core.agent_bundle_grants import revoke_agent_bundle_grants_for_run
     from farna.db.rls import set_rls_execution_context, set_rls_org
 
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_id)
         await set_rls_execution_context(session)
-        return await revoke_run_api_key(session, run_id=run_id, org_id=org_id)
+        keys_revoked = await revoke_run_api_key(session, run_id=run_id, org_id=org_id)
+        grants_revoked = await revoke_agent_bundle_grants_for_run(session, org_id=org_id, run_id=run_id)
+        return keys_revoked + grants_revoked
 
 
 async def _destroy_run_workspaces(run_id: uuid.UUID) -> dict[str, int]:

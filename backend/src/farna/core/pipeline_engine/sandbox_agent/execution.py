@@ -72,6 +72,7 @@ from farna.core.pipeline_engine.node_sandbox_commands import (
     _build_no_output_message,
     _build_sandbox_envs,
     _emit_script_span_event,
+    _exec_inject_agent_bundle_grant,
     _exec_issue_run_credential_for_sandbox,
     _exec_store_script_lease,
     _SandboxExecContext,
@@ -1857,6 +1858,7 @@ async def _sandbox_prepare_exec_environment(
     start_time: float,
     watchdog: _SandboxWatchdog,
     wallclock_budget_seconds: int | None,
+    agent_version_id: str | None = None,
 ) -> dict[str, str]:
     """Build the command environment, claim the script lease, issue a credential.
 
@@ -1939,6 +1941,11 @@ async def _sandbox_prepare_exec_environment(
         if _issued_credential is not None:
             sandbox_envs["FARNA_CONTROL_API_KEY"] = _issued_credential.secret
             sandbox_envs[RUN_CREDENTIAL_PROVENANCE_ENV] = _issued_credential.provenance
+        await _exec_inject_agent_bundle_grant(
+            _exec_ctx,
+            sandbox_envs,
+            agent_version_id=agent_version_id,
+        )
         assert_no_provider_credentials_in_container(environment=sandbox_envs)
     finally:
         _state.script_lease_claimed = _script_lease_claimed
@@ -2186,6 +2193,7 @@ class _SandboxPrepareCommandRequest:
     wallclock_budget_seconds: int | None
     loop_intercept_config: LoopInterceptConfig | None
     _resolved_provider: str
+    node_def: dict[str, Any] = field(default_factory=dict)
 
 
 async def _sandbox_prepare_command(
@@ -2230,6 +2238,7 @@ async def _sandbox_prepare_command(
         start_time=start_time,
         watchdog=_runtime.watchdog,
         wallclock_budget_seconds=wallclock_budget_seconds,
+        agent_version_id=request.node_def.get("_resolved_agent_version_id"),
     )
     _bridge_wrapped_command = await _sandbox_wrap_command_with_bridge(
         _state,
@@ -2504,6 +2513,7 @@ async def _sandbox_apply_policy_and_exec(
                     wallclock_budget_seconds=wallclock_budget_seconds,
                     loop_intercept_config=loop_intercept_config,
                     _resolved_provider=_resolved_provider,
+                    node_def=node_def,
                 ),
             )
             cmd_result, stall_reason = await _sandbox_exec_command(

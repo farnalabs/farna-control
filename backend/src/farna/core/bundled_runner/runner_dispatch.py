@@ -1515,6 +1515,19 @@ async def _resolve_sandbox_envs_with_script_setup(
     if issued is not None:
         sandbox_envs["FARNA_CONTROL_API_KEY"] = issued.secret
         sandbox_envs[RUN_CREDENTIAL_PROVENANCE_ENV] = issued.provenance
+    from farna.core.agent_bundle_grants import inject_agent_bundle_grant_env
+
+    await inject_agent_bundle_grant_env(
+        sandbox_envs,
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=node_def.get("node_id") or node_def.get("id", ""),
+        attempt_id=attempt_key,
+        agent_version_id=node_def.get("_resolved_agent_version_id"),
+        sandbox_timeout=sandbox_timeout,
+        provider_type=provider,
+    )
     assert_no_provider_credentials_in_container(environment=sandbox_envs)
 
     return sandbox_envs, script_lease_claimed
@@ -2614,4 +2627,17 @@ async def _teardown_and_clear(
                 run_id=run_id,
             ),
             log_event="runner_dispatch.dispatch_marker_clear_failed",
+        )
+    if _attempt_key:
+        from farna.core.agent_bundle_grants import revoke_agent_bundle_grants_for_attempt_with_factory
+
+        await _teardown_one_resource(
+            revoke_agent_bundle_grants_for_attempt_with_factory(
+                session_factory,
+                org_id=org_id,
+                run_id=run_id,
+                attempt_id=_attempt_key,
+                reason="node_completed",
+            ),
+            log_event="runner_dispatch.agent_bundle_grant_revoke_failed",
         )

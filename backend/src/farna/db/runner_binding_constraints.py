@@ -24,6 +24,8 @@ import re
 RESERVED_ENV_VARS: frozenset[str] = frozenset(
     {
         "FARNA_CONTROL_API_KEY",
+        "FARNA_CONTROL_URL",
+        "FARNA_CONTROL_AGENT_BUNDLE_TOKEN",
         "FARNA_CONTROL_RUN_ID",
         "FARNA_CONTROL_PIPELINE_ID",
         "FARNA_CONTROL_ORG_ID",
