@@ -22,7 +22,12 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 ASSERTIONS = REPO_ROOT / "scripts" / "native-stack-assertions.sh"
 
 
-def _run(tmp_path: Path, body: str) -> subprocess.CompletedProcess[str]:
+def _run(
+    tmp_path: Path,
+    body: str,
+    *,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     bash = shutil.which("bash")
     assert bash is not None, "bash is required to run the shared native script"
     script = 'set -euo pipefail\nsource "$1"\nNS_LOG_TAG="test"\n' + body
@@ -32,7 +37,89 @@ def _run(tmp_path: Path, body: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         timeout=30,
+        env=env,
     )
+
+
+def _fake_tool(directory: Path, name: str, *, exit_code: int, marker: str) -> None:
+    """Install an executable fake command that records its argv and exits."""
+    directory.mkdir(parents=True, exist_ok=True)
+    tool = directory / name
+    tool.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" > "{marker}"\nexit {exit_code}\n',
+        encoding="utf-8",
+    )
+    tool.chmod(0o755)
+
+
+def test_with_timeout_prefers_timeout_then_gtimeout(tmp_path: Path) -> None:
+    marker = tmp_path / "argv.txt"
+    timeout_bin = tmp_path / "timeout-bin"
+    _fake_tool(timeout_bin, "timeout", exit_code=42, marker=str(marker))
+    _fake_tool(timeout_bin, "gtimeout", exit_code=43, marker=str(marker))
+    result = _run(
+        tmp_path,
+        'rc=0\nns_with_timeout 7 true || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+        env={"PATH": str(timeout_bin)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "rc=42" in result.stdout, "the timeout utility must be preferred when present"
+    lines = marker.read_text(encoding="utf-8").splitlines()
+    assert lines == ["--kill-after=10", "7", "true"], lines
+
+    marker.unlink()
+    gtimeout_bin = tmp_path / "gtimeout-bin"
+    _fake_tool(gtimeout_bin, "gtimeout", exit_code=43, marker=str(marker))
+    result = _run(
+        tmp_path,
+        'rc=0\nns_with_timeout 7 true || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+        env={"PATH": str(gtimeout_bin)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "rc=43" in result.stdout, "gtimeout must be used when timeout is absent"
+    lines = marker.read_text(encoding="utf-8").splitlines()
+    assert lines == ["--kill-after=10", "7", "true"], lines
+
+
+@pytest.mark.skipif(shutil.which("python3") is None, reason="python3 is required for the fallback wrapper")
+def test_with_timeout_python_fallback_times_out_and_kills_the_child(tmp_path: Path) -> None:
+    # A restricted PATH with python3 but no timeout/gtimeout: the macOS shape.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python = shutil.which("python3")
+    assert python is not None
+    (bin_dir / "python3").symlink_to(python)
+    pid_file = tmp_path / "child.pid"
+    child_code = 'import os, sys, time; open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(30)'
+    body = (
+        "start=$SECONDS\n"
+        "rc=0\n"
+        f'ns_with_timeout 1 "{python}" -c \'{child_code}\' "$2/child.pid" || rc=$?\n'
+        "elapsed=$((SECONDS - start))\n"
+        'printf "rc=%s elapsed=%s\\n" "$rc" "$elapsed"\n'
+        '[ "$rc" -eq 124 ]\n'
+        '[ "$elapsed" -le 5 ]\n'
+        'IFS= read -r child_pid < "$2/child.pid"\n'
+        'if kill -0 "$child_pid" 2>/dev/null; then echo "child survived the timeout" >&2; exit 9; fi\n'
+    )
+    result = _run(tmp_path, body, env={"PATH": str(bin_dir)})
+    assert result.returncode == 0, result.stderr
+    assert "rc=124" in result.stdout, result.stdout
+    assert pid_file.read_text(encoding="utf-8").strip().isdigit()
+
+
+def test_with_timeout_fails_closed_when_no_mechanism_exists(tmp_path: Path) -> None:
+    empty = tmp_path / "empty-bin"
+    empty.mkdir()
+    result = _run(
+        tmp_path,
+        'rc=0\nns_with_timeout 5 true || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+        env={"PATH": str(empty)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "rc=127" in result.stdout, result.stdout
+    assert "ERROR" in result.stderr
+    assert "no timeout mechanism" in result.stderr
 
 
 def test_cleanup_refuses_an_unclaimed_existing_directory(tmp_path: Path) -> None:

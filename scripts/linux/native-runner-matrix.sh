@@ -20,9 +20,16 @@
 #   4. runs the matrix suite (backend/tests/native/test_native_runner_matrix.py)
 #      against the installed app:
 #        - frozen/bundled MXC executor resolved from <install_root>/mxc/
+#        - the launcher's native default of TWO saq-runs workers (no
+#          SAQ_RUNS_WORKER_COUNT override), each splitting the deployment-wide
+#          local concurrency total (default 2) to an effective per-worker
+#          semaphore of 1 (host total 2)
 #        - Matrix A: 4 local MXC nodes over 2 profiles under org cap 2 (a
 #          cap-sized admission batch first, then the overflow triggered into
-#          the held cap) plus the cap-absent semaphore behaviour
+#          the held cap), plus the cap-absent host-capacity proof: five runs
+#          with SAQ_WORKER_CONCURRENCY=3 force BOTH two workers to take work
+#          (a worker can hold at most 3 SAQ jobs), so the two per-worker
+#          semaphores of 1 give a real host peak of 2
 #        - Matrix B: a seeded Bundled Runner (Docker) node, a mixed local+Docker
 #          pair under cap 2, and the mixed pair binding at cap 1
 #   5. stops the launcher
@@ -92,6 +99,20 @@ mkdir -p -- "${HOME}"
 # the launcher discovers the local Docker engine itself, the MXC executor resolves
 # from <install_root>/mxc/, and the org cap is whatever the test sets via the API.
 ns_scrub_install_env
+# The runs-worker count is the NATIVE DEFAULT (2, SAQ_RUNS_WORKER_COUNT unset):
+# the launcher composes the count/index pair per child and the local
+# concurrency total (FARNA_CONTROL_MAX_LOCAL_CONCURRENCY default 2) splits to
+# one per worker, host total 2. Clear any inherited override so the default is
+# what is proved.
+unset SAQ_RUNS_WORKER_COUNT SAQ_RUNS_WORKER_INDEX
+# SAQ job concurrency per worker is pinned to 3 for the proof (an operator
+# setting, default 5). With two workers that is 6 SAQ job slots, so the
+# cap-absent five-run scenario still admits all five live dispatch markers
+# (6 >= 5) while NO single worker can hold all five runs (max 3 each) - the
+# pigeonhole guarantee that both workers take work, making the two-worker
+# host peak of 2 (one per worker semaphore) deterministic instead of a
+# scheduling race.
+export SAQ_WORKER_CONCURRENCY=3
 # Shorten the pending re-enqueue/retry knobs for the proof. The capacity-parked
 # runs are re-dispatched by the installed app's shipped dispatcher_reconcile
 # cron (60s tick) once the finished SAQ job record for the denied attempt has
@@ -179,6 +200,9 @@ export FARNA_NATIVE_MATRIX_DATA_DIR="${DATA_DIR}"
 export FARNA_NATIVE_MATRIX_INSTALL_ROOT="${INSTALL_ROOT}"
 export FARNA_NATIVE_MATRIX_ADMIN_EMAIL="${ADMIN_EMAIL}"
 export FARNA_NATIVE_MATRIX_ADMIN_PASSWORD="${ADMIN_PASSWORD}"
+# The installed CLI's status read is the product surface the suite asserts the
+# worker launch topology (two runs workers, one pid each) from.
+export FARNA_NATIVE_MATRIX_CLI="${CLI}"
 (
   cd -- "${REPO_ROOT}/backend"
   uv run --no-build --no-sync pytest tests/native/test_native_runner_matrix.py --tb=short -q --timeout=900 -o log_cli=true --log-cli-level=INFO -W error::pytest.PytestUnraisableExceptionWarning --disable-warnings

@@ -469,10 +469,25 @@ Controls runner-slot reservation for sandbox-agent dispatches (FAR-594 D8).
 | `FARNA_CONTROL_RUNNER_MACHINE_ID` | No | `""` | Deployment-identity label for the runner workspace reconciler. When empty, falls back to the machine hostname. Used to scope container orphan sweeps to a single deployment. |
 
 **Observed runner concurrency on a native Linux install (FAR-3494).** The native
-install runs one `saq-runs` worker set in one process, with the org cap and the
-local runner limit both applying inside it. The proof separates deterministic
-assertions (from the product's own database/engine records) from sampled
-observations:
+launcher starts TWO `saq-runs` workers by default (`SAQ_RUNS_WORKER_COUNT`
+unset, Settings default 2; child names `saq-runs` and `saq-runs-2`). The
+deployment-wide local-agent concurrency total
+(`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`, default 2) is split across them by
+`effective_local_concurrency`: with count 2 and total 2 each worker's effective
+limit is 1, so the host total is 2 (the sum across the workers), not one
+process-wide semaphore of 2. The proof asserts the topology and the split from
+runtime product evidence: `farna-control status --json` reports both runs
+workers alive with distinct pids; each worker's `/proc/<pid>/environ` carries
+`SAQ_RUNS_WORKER_COUNT=2`, its own `SAQ_RUNS_WORKER_INDEX` (0/1) and no
+`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` override; and the shipped split resolves
+to an effective per-worker limit of 1 for each, host total 2. The matrix pins
+`SAQ_WORKER_CONCURRENCY=3` (an operator setting; default 5) so the two workers
+offer 6 SAQ job slots: all five runs in the cap-absent scenario are claimed at
+once (live markers reach 5), while no single worker can hold more than 3, so by
+pigeonhole BOTH workers provably take work and the two per-worker semaphores of
+1 give a deterministic host execution peak of 2. The proof separates
+deterministic assertions (from the product's own database/engine records) from
+sampled observations:
 
 - **Org cap 2, two local MXC profiles, four `sandbox_agent` nodes:** the runs are
   triggered in two stages so the cap binds deterministically. An admission batch
@@ -485,7 +500,12 @@ observations:
   - *Sampled maxima (0.2s DB poll, 0.2s `/proc` poll):* the live dispatch-marker
     population reached 2 and was never sampled above 2; at most 2 real bundled
     MXC executor processes (`<install_root>/mxc/lxc-exec`) were observed
-    overlapping. These are samples, not a zero-tolerance claim.
+    overlapping, and no single worker parent pid ever overlapped more than its
+    effective per-worker limit of 1. These are samples, not a zero-tolerance
+    claim. Both admission runs may land on the same worker (whose per-worker
+    semaphore of 1 then serialises them), so this scenario asserts the org-cap
+    UPPER bound only; the exact host total of 2 is proved by the cap-absent
+    scenario below, where both workers are forced to hold work.
   - *Read from product records (deterministic):* the overflow runs were waited
     into `runs.status='pending'` with `runs.error_code='org_capacity_limited'`
     (the claim-time admission demotion). That state persists for the re-dispatch
@@ -511,17 +531,20 @@ observations:
     slower backstop (5-minute sweep, 12-minute stranded-redispatch TTL, so up
     to ~17 minutes). The test asserts the parked and re-claimed records and the
     completed end state; it does not observe the cron invocation.
-- **Org cap absent (key removed, flag off):** the org gate is OFF - the
-  sampled live dispatch-marker population reached 5 (above the absent-key
-  default of 4, so a flag-on default cap would have parked one run), no
-  capacity denial or park was recorded, and no run recorded a `capacity.org`
-  reset. Every run's
-  `claim_count` stayed 1 (product record: no run was re-claimed). Real execution
-  was observed bounded by the local provider's semaphore at
-  `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2; sampled `/proc` peak of 2).
-  The semaphore contract itself (shared per event loop and configured limit,
-  abort-aware queue wait, no slot leak) is pinned deterministically by the
-  local-provider unit tests.
+- **Org cap absent (key removed, flag off) - the two-worker host-total proof:**
+  the org gate is OFF - the sampled live dispatch-marker population reached 5
+  (above the absent-key default of 4, so a flag-on default cap would have parked
+  one run), no capacity denial or park was recorded, and no run recorded a
+  `capacity.org` reset. Every run's `claim_count` stayed 1 (product record: no
+  run was re-claimed). With `SAQ_WORKER_CONCURRENCY=3` and five runs, the five
+  runs were claimed by the two distinct runs-worker identities (runs'
+  `claimed_by` records match the two launcher pids), so both workers were
+  working; each worker's effective local semaphore of 1 bounded its overlapping
+  bundled executor processes at 1 (parent-pid attribution), and the host
+  sampled `/proc` peak reached exactly 2 with the two distinct worker parent
+  pids - the sum of the two per-worker limits. The semaphore contract itself
+  (shared per event loop and configured limit, abort-aware queue wait, no slot
+  leak) is pinned deterministically by the local-provider unit tests.
 - **Docker runner on the native install:** the launcher discovered the local
   Docker engine at boot and set `FARNA_CONTROL_DOCKER_HOST`; Runners status
   reported `engine_configured`, `local_runner_proven` and

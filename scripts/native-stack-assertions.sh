@@ -41,7 +41,11 @@
 #      nil-UUID orphan org
 #   e. an authenticated GET /api/v1/pipelines answers 200
 #
-# Requires bash (3.2+ is fine), python3, curl, openssl, timeout. Exit 0 = all passed.
+# Requires bash (3.2+ is fine), python3, curl, openssl. Bounded commands use
+# GNU `timeout` when present (Linux/coreutils containers), else `gtimeout`
+# (coreutils on macOS/Homebrew), else a python3 wrapper that kills the child
+# on expiry and returns 124 - never an unbounded run while a mechanism exists.
+# Exit 0 = all passed.
 
 set -euo pipefail
 
@@ -50,9 +54,10 @@ set -euo pipefail
 # ===========================================================================
 # Sourcing sets shell options and the NS_* defaults and defines these helpers.
 # Callers set NS_LOG_TAG (and optionally NS_DIAG_TAIL_LINES) before using
-# them. Long-running commands run through ns_with_timeout (which fails closed
-# when timeout is unavailable); the shared stop waits for every PID the stack
-# reported and terminates only those still alive.
+# them. Long-running commands run through ns_with_timeout (timeout -> gtimeout
+# -> python3 wrapper; fails closed only when no bounded mechanism exists); the
+# shared stop waits for every PID the stack reported and terminates only those
+# still alive.
 
 NS_LOG_TAG="${NS_LOG_TAG:-native}"
 NS_DIAG_TAIL_LINES="${NS_DIAG_TAIL_LINES:-60}"
@@ -63,11 +68,60 @@ ns_log() { printf '[%s %s] %s\n' "${NS_LOG_TAG}" "$(date -u +%H:%M:%S)" "$*"; }
 ns_with_timeout() {
   local seconds="$1"
   shift
-  if ! command -v timeout >/dev/null 2>&1; then
-    printf '[%s] ERROR: the timeout utility is required for bounded commands but is not on PATH\n' "${NS_LOG_TAG}" >&2
-    return 127
+  local rc=0
+  if command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=10 "${seconds}" "$@" || rc=$?
+    return "${rc}"
   fi
-  timeout --kill-after=10 "${seconds}" "$@"
+  if command -v gtimeout >/dev/null 2>&1; then
+    gtimeout --kill-after=10 "${seconds}" "$@" || rc=$?
+    return "${rc}"
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    # macOS hosts (including GitHub macOS runners) have no coreutils `timeout`.
+    # This wrapper keeps the GNU semantics the callers rely on: the child runs
+    # in its own process group, expiry sends SIGTERM then SIGKILL after 10s
+    # (`--kill-after=10`), and expiry returns 124. It never runs unbounded.
+    python3 - "${seconds}" "$@" <<'PY' || rc=$?
+import os
+import signal
+import subprocess
+import sys
+
+seconds = float(sys.argv[1])
+command = sys.argv[2:]
+if not command:
+    print("ns_with_timeout: no command given", file=sys.stderr)
+    sys.exit(2)
+try:
+    child = subprocess.Popen(command, start_new_session=True)
+except OSError as exc:
+    print(f"ns_with_timeout: could not start {command[0]!r}: {exc}", file=sys.stderr)
+    sys.exit(127)
+try:
+    status = child.wait(timeout=seconds)
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        child.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait()
+    sys.exit(124)
+if status < 0:
+    sys.exit(128 - status)
+sys.exit(status)
+PY
+    return "${rc}"
+  fi
+  printf '[%s] ERROR: no timeout mechanism is available (need timeout, gtimeout or python3 on PATH) for bounded commands\n' "${NS_LOG_TAG}" >&2
+  return 127
 }
 
 # The CLI's own detached handshake waits up to 300s
@@ -197,6 +251,9 @@ ns_cleanup_workdir() {
   fi
   NS_CLEANUP_TOKEN=""
   NS_CLEANUP_PATH=""
+  # Read by the sourced callers (scripts/linux/native-runner-matrix.sh), which
+  # the linter does not see when analysing this file standalone.
+  # shellcheck disable=SC2034
   NS_CLAIMED_WORKDIR=""
 }
 

@@ -106,6 +106,7 @@ class NativeMatrixConfig:
     install_root: Path
     admin_email: str
     admin_password: str
+    cli: Path | None = None
 
     @classmethod
     def from_env(cls) -> NativeMatrixConfig | None:
@@ -116,6 +117,7 @@ class NativeMatrixConfig:
         install_root = os.environ.get("FARNA_NATIVE_MATRIX_INSTALL_ROOT", "").strip()
         email = os.environ.get("FARNA_NATIVE_MATRIX_ADMIN_EMAIL", "").strip()
         password = os.environ.get("FARNA_NATIVE_MATRIX_ADMIN_PASSWORD", "").strip()
+        cli = os.environ.get("FARNA_NATIVE_MATRIX_CLI", "").strip()
         missing = [
             name
             for name, value in (
@@ -134,6 +136,7 @@ class NativeMatrixConfig:
             install_root=Path(install_root),
             admin_email=email,
             admin_password=password,
+            cli=Path(cli) if cli else None,
         )
 
     @property
@@ -158,6 +161,57 @@ class NativeMatrixConfig:
             return self.launcher_log_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return ""
+
+
+async def launcher_status(config: NativeMatrixConfig) -> dict[str, Any]:
+    """Read the installed CLI's ``status --json`` product record (bounded 30s).
+
+    This is the launcher's own child/health surface: the ``saq-runs`` component
+    reports the runs-worker names, pids, observed count and expected count.
+    """
+    cli = config.cli
+    if cli is None:
+        raise NativeMatrixError("FARNA_NATIVE_MATRIX_CLI is not configured; the worker-topology proof needs the installed CLI's status --json")
+    if not cli.is_file():
+        raise NativeMatrixError(f"the configured native matrix CLI does not exist: {cli}")
+    proc = await asyncio.create_subprocess_exec(
+        str(cli),
+        "status",
+        "--json",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+    except TimeoutError as exc:
+        proc.kill()
+        await proc.communicate()
+        raise NativeMatrixError(f"'farna-control status --json' did not answer within 30s: {cli}") from exc
+    if proc.returncode != 0:
+        raise NativeMatrixError(f"'farna-control status --json' exited {proc.returncode}: {stderr.decode('utf-8', errors='replace')[:1000]}")
+    try:
+        parsed = json.loads(stdout.decode("utf-8"))
+    except ValueError as exc:
+        raise NativeMatrixError(f"'farna-control status --json' returned unparseable JSON: {stdout[:1000]!r}") from exc
+    if not isinstance(parsed, dict):
+        raise NativeMatrixError(f"'farna-control status --json' returned a non-object payload: {type(parsed).__name__}")
+    return parsed
+
+
+def read_proc_environ(pid: int) -> dict[str, str]:
+    """Parse ``/proc/<pid>/environ`` into a mapping (NUL-separated KEY=VALUE)."""
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError as exc:
+        raise NativeMatrixError(f"cannot read /proc/{pid}/environ for worker {pid}: {exc}") from exc
+    env: dict[str, str] = {}
+    for entry in raw.split(b"\0"):
+        if not entry:
+            continue
+        key, sep, value = entry.decode("utf-8", errors="replace").partition("=")
+        if sep:
+            env[key] = value
+    return env
 
 
 # ---------------------------------------------------------------------------
@@ -370,6 +424,23 @@ async def run_status_and_errors(
     return {row[0]: (row[1], row[2]) for row in rows}
 
 
+async def run_claimed_by(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, str | None]:
+    """Read each run's ``runs.claimed_by`` product record (worker identity).
+
+    The executor stamps ``hostname:pid`` of the worker process that claimed and
+    executed the run (``_WORKER_ID``), so the set of values names the worker
+    processes that did the work.
+    """
+    from sqlalchemy import select
+
+    from farna.db.models import Run
+
+    stmt = select(Run.id, Run.claimed_by).where(Run.id.in_(run_ids))
+    async with engine.connect() as conn:
+        rows = (await conn.execute(stmt)).all()
+    return {row[0]: row[1] for row in rows}
+
+
 async def seed_stale_terminal_marker(engine: Any, run_id: uuid.UUID, *, provider: str) -> str:
     """Stamp a deliberately stale non-fence marker on a terminal run.
 
@@ -532,6 +603,7 @@ class MxcExecution:
 
     container_id: str
     pid: int
+    parent_pid: int
     workspace_dir: str
     profile_id: str | None
     executor_path: str
@@ -570,6 +642,11 @@ class MxcProcessObserver:
         self.executor_paths_seen: set[str] = set()
         self.peak_concurrent = 0
         self.peak_container_ids: frozenset[str] = frozenset()
+        #: Parent process ids of the executions alive at the peak sample.
+        self.peak_parent_pids: frozenset[int] = frozenset()
+        #: Highest concurrent executor count observed under each parent pid
+        #: (the SAQ runs worker that spawned it).
+        self.per_parent_peak: dict[int, int] = {}
         self.samples = 0
 
     async def start(self) -> None:
@@ -593,7 +670,7 @@ class MxcProcessObserver:
     def _sample_once(self) -> None:
         self.samples += 1
         now = time.time()
-        live_now: dict[str, tuple[int, str, str | None, str]] = {}
+        live_now: dict[str, tuple[int, int, str, str | None, str]] = {}
         proc = Path("/proc")
         if not proc.is_dir():
             return
@@ -632,13 +709,17 @@ class MxcProcessObserver:
                 continue
             if not Path(workspace_dir).name.startswith(WORKSPACE_DIR_PREFIX):
                 continue
-            live_now[container_id] = (pid, workspace_dir, _profile_id_from_workspace(workspace_dir), str(resolved))
-        for container_id, (pid, workspace_dir, profile_id, executor_path) in live_now.items():
+            parent_pid = self._parent_pid(pid)
+            if parent_pid is None:
+                continue
+            live_now[container_id] = (pid, parent_pid, workspace_dir, _profile_id_from_workspace(workspace_dir), str(resolved))
+        for container_id, (pid, parent_pid, workspace_dir, profile_id, executor_path) in live_now.items():
             existing = self.executions.get(container_id)
             if existing is None:
                 self.executions[container_id] = MxcExecution(
                     container_id=container_id,
                     pid=pid,
+                    parent_pid=parent_pid,
                     workspace_dir=workspace_dir,
                     profile_id=profile_id,
                     executor_path=executor_path,
@@ -647,9 +728,30 @@ class MxcProcessObserver:
                 )
             else:
                 existing.last_seen = now
+        per_parent_now: dict[int, int] = {}
+        for _pid, parent_pid, _workspace_dir, _profile_id, _executor_path in live_now.values():
+            per_parent_now[parent_pid] = per_parent_now.get(parent_pid, 0) + 1
+        for parent_pid, count in per_parent_now.items():
+            if count > self.per_parent_peak.get(parent_pid, 0):
+                self.per_parent_peak[parent_pid] = count
         if len(live_now) > self.peak_concurrent:
             self.peak_concurrent = len(live_now)
             self.peak_container_ids = frozenset(live_now)
+            self.peak_parent_pids = frozenset(per_parent_now)
+
+    @staticmethod
+    def _parent_pid(pid: int) -> int | None:
+        """The executor process's parent pid (the SAQ worker that spawned it)."""
+        try:
+            status_text = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        for line in status_text.splitlines():
+            if line.startswith("PPid:"):
+                fields = line.split()
+                if len(fields) >= 2 and fields[1].isdigit():
+                    return int(fields[1])
+        return None
 
     @staticmethod
     def _config_argument(args: list[str]) -> str | None:

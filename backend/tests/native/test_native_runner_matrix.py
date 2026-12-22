@@ -12,6 +12,19 @@ What it proves, all from real runtime evidence:
   launcher establishes a LOCAL Docker endpoint at boot (Runners status reports
   the local sandbox proven and the engine configured; the seeded Bundled Runner
   (Docker) profile is dispatchable);
+* **Native default: two ``saq-runs`` workers, split local concurrency**: the
+  launcher starts two runs workers (``SAQ_RUNS_WORKER_COUNT`` unset, default
+  2; child names ``saq-runs`` and ``saq-runs-2``). Asserted from product
+  records at runtime: ``farna-control status --json`` reports both workers
+  alive with distinct pids; each worker's ``/proc/<pid>/environ`` carries
+  ``SAQ_RUNS_WORKER_COUNT=2`` and its own ``SAQ_RUNS_WORKER_INDEX`` (0/1) with
+  no ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`` override; the shipped
+  ``effective_local_concurrency(2, worker_count=2, worker_index=i)`` is 1 per
+  worker, so the deployment-wide total of 2 is a per-worker semaphore of 1 and
+  a host total of 2. The scenario proves both halves from runtime evidence:
+  the per-worker semaphore bounds each worker's overlapping executor processes
+  at 1 (parent-pid attribute), and the host reaches 2 with the two distinct
+  worker parents.
 * **Matrix A (cap 2, two local MXC profiles)**: four sandbox_agent nodes across
   two local MXC profiles, triggered in two stages so the cap binds
   deterministically: an admission batch of exactly ``cap`` runs first (each
@@ -21,14 +34,23 @@ What it proves, all from real runtime evidence:
   into the sustained parked state (``pending`` + ``org_capacity_limited``) and
   re-claimed after the re-dispatch TTL. Sampled maxima (0.2s DB poll, 0.2s
   ``/proc`` poll): the live dispatch-marker population reaches 2 and is never
-  sampled above 2, and at most 2 REAL bundled-executor processes overlap. All
+  sampled above 2, and at most 2 REAL bundled-executor processes overlap (the
+  org cap; the two admission runs may both land on either worker, so the
+  exact host-capacity-2 reach is proved by the cap-absent scenario below,
+  where SAQ job concurrency guarantees both workers take work). All
   four complete, each runs once in its own workspace, both profiles' workspaces
   are used, and no dispatch marker leaks (after terminal or after the shipped
   reconciliation sweep);
 * **Matrix A (cap absent)**: with no org cap the gate does not hold the five
-  runs (sampled markers reach 5) and the local provider's process-wide
-  semaphore bounds real executions at ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``
-  (default 2); every run is claimed exactly once (product records);
+  runs (sampled markers reach 5). The matrix pins ``SAQ_WORKER_CONCURRENCY=3``
+  (operator setting) so two workers offer 6 SAQ job slots: all five runs are
+  claimed at once (live markers reach 5, above the absent-key default 4) while
+  no single worker can hold all five (max 3 each), so BOTH workers provably
+  execute work. Each worker's effective local semaphore is 1, so the real
+  host execution peak is exactly 2, reached with the two distinct worker
+  parent pids, and no single worker parent ever overlaps two executions; the
+  runs' ``claimed_by`` records name exactly those two worker identities; every
+  run is claimed exactly once (product records);
 * **Matrix B (Docker)**: a sandbox_agent node runs through the seeded Bundled
   Runner (Docker) profile - the Docker engine records the workspace container
   create/start/exec, the node output proves the in-container command ran, and
@@ -63,6 +85,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from farna.db.crud.run import ERROR_CODE_ORG_CAPACITY_LIMITED
+from farna.settings import effective_local_concurrency
 from tests.docker._two_worker_harness import claim_counts, wait_for_completed_attempts
 from tests.native._native_matrix import (
     DockerEngineObserver,
@@ -71,7 +94,10 @@ from tests.native._native_matrix import (
     NativeMatrixConfig,
     NativeMatrixError,
     container_absent,
+    launcher_status,
     marker_bearing_run_ids,
+    read_proc_environ,
+    run_claimed_by,
     run_diagnostics,
     sample_markers_until_terminal,
     script_node,
@@ -245,6 +271,73 @@ def _intervals_overlap(first: tuple[float, float], second: tuple[float, float]) 
     return max(first[0], second[0]) < min(first[1], second[1])
 
 
+async def _wait_for_two_runs_workers(matrix_config: NativeMatrixConfig, *, deadline_seconds: float = 90.0) -> dict[str, Any]:
+    """Wait until the installed CLI reports BOTH default runs workers alive.
+
+    The ``saq-runs`` component is the launcher's own product record: it lists
+    the worker child names and pids, the observed alive count and the expected
+    count. The native default is two runs workers (``SAQ_RUNS_WORKER_COUNT``
+    unset, Settings default 2).
+    """
+    deadline = time.monotonic() + deadline_seconds
+    last_component: dict[str, Any] | None = None
+    while time.monotonic() < deadline:
+        status = await launcher_status(matrix_config)
+        component = (status.get("components") or {}).get("saq-runs")
+        if isinstance(component, dict):
+            last_component = component
+            pids = component.get("pids")
+            if component.get("alive") is True and component.get("workers") == 2 and component.get("workers_expected") == 2 and isinstance(pids, dict) and len(pids) == 2:
+                return component
+        await asyncio.sleep(1.0)
+    raise NativeMatrixError(f"the installed launcher did not report two alive saq-runs workers within {deadline_seconds:.0f}s; last component={last_component}")
+
+
+async def _assert_default_two_worker_split(matrix_config: NativeMatrixConfig) -> tuple[dict[str, int], dict[str, int]]:
+    """Assert the launcher's native two-worker topology and per-worker limits.
+
+    Returns ``(pids_by_name, per_worker_limit_by_name)``. Every fact comes from
+    runtime evidence: the CLI's status product record for the two worker child
+    pids, each worker's own ``/proc/<pid>/environ`` for the count/index split
+    env the launcher composed, and the shipped split resolver applied to that
+    real total/count/index.
+    """
+    component = await _wait_for_two_runs_workers(matrix_config)
+    raw_pids = component.get("pids")
+    assert isinstance(raw_pids, dict), f"the saq-runs status carries no pid map: {component}"
+    pids = {str(name): int(pid) for name, pid in raw_pids.items()}
+    assert set(pids) == {"saq-runs", "saq-runs-2"}, f"the native default must launch saq-runs and saq-runs-2, status reported {sorted(pids)}"
+    assert len(set(pids.values())) == 2, f"the two runs workers must have distinct pids, status reported {pids}"
+    expected_index = {"saq-runs": 0, "saq-runs-2": 1}
+    limits: dict[str, int] = {}
+    worker_envs: dict[str, dict[str, str]] = {}
+    for name, index in expected_index.items():
+        env = read_proc_environ(pids[name])
+        worker_envs[name] = {
+            "SAQ_RUNS_WORKER_COUNT": env.get("SAQ_RUNS_WORKER_COUNT", ""),
+            "SAQ_RUNS_WORKER_INDEX": env.get("SAQ_RUNS_WORKER_INDEX", ""),
+            "SAQ_WORKER_CONCURRENCY": env.get("SAQ_WORKER_CONCURRENCY", ""),
+            "MAX_LOCAL_OVERRIDE": env.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", ""),
+        }
+        assert env.get("SAQ_RUNS_WORKER_COUNT") == "2", f"worker {name} (pid {pids[name]}) does not carry the native default count 2: {worker_envs[name]}"
+        assert env.get("SAQ_RUNS_WORKER_INDEX") == str(index), f"worker {name} (pid {pids[name]}) carries the wrong worker index: {worker_envs[name]}"
+        assert env.get("SAQ_WORKER_CONCURRENCY") == "3", f"worker {name} (pid {pids[name]}) does not carry the matrix-pinned SAQ job concurrency 3: {worker_envs[name]}"
+        assert "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY" not in env, f"worker {name} (pid {pids[name]}) carries an explicit local-concurrency override; this scenario proves the default total of 2: {env.get('FARNA_CONTROL_MAX_LOCAL_CONCURRENCY')!r}"
+        limits[name] = effective_local_concurrency(2, worker_count=2, worker_index=index)
+    assert limits == {"saq-runs": 1, "saq-runs-2": 1}, f"each of the two workers must get a local-concurrency share of 1 from total 2, got {limits}"
+    assert sum(limits.values()) == 2, f"the host local-concurrency total (sum across workers) must be 2, got {sum(limits.values())}"
+    _log_evidence(
+        "worker split",
+        {
+            "worker_pids": pids,
+            "per_worker_limits": limits,
+            "host_total": sum(limits.values()),
+            "worker_envs": worker_envs,
+        },
+    )
+    return pids, limits
+
+
 # ---------------------------------------------------------------------------
 # Preconditions: the native install's bundled executor and Docker path
 # ---------------------------------------------------------------------------
@@ -367,6 +460,8 @@ async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
             "peak_live_markers": observation.peak,
             "marker_samples": observation.samples,
             "peak_mxc_executions": observer.peak_concurrent,
+            "peak_mxc_parents": sorted(observer.peak_parent_pids),
+            "per_parent_peak": dict(sorted(observer.per_parent_peak.items())),
             "mxc_samples": observer.samples,
             "executions": len(observer.executions),
             "distinct_workspaces": len(workspaces),
@@ -392,11 +487,18 @@ async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
     # batch was triggered (product-record live markers, a sustained state).
     assert len(cap_held_markers) == cap, f"the admission batch held {len(cap_held_markers)} live marker(s), expected the cap of {cap}: {cap_held_markers}"
 
-    # 3. The REAL bundled executor followed the same bound: at most 2 executions
-    #    overlapped, and it was reached. Process evidence from /proc, not a mock.
+    # 3. The REAL bundled executor followed the same bound: never more than the
+    #    cap of 2 executions overlapped, and no single worker parent overlapped
+    #    more than its effective per-worker semaphore of 1. Process evidence
+    #    from /proc, not a mock. The exact host-total reach of 2 (both workers
+    #    busy at once) is proved deterministically in the cap-absent scenario:
+    #    here the two admission runs may both land on either worker, in which
+    #    case that worker's per-worker semaphore of 1 serialises them, so an
+    #    exact-peak assertion would be a scheduling race.
     assert observer.samples > 0, "the MXC process observer never sampled"
     assert observer.peak_concurrent <= cap, f"{observer.peak_concurrent} bundled MXC executions overlapped, above the cap of {cap} (containers: {sorted(observer.peak_container_ids)})"
-    assert observer.peak_concurrent == cap, f"bundled MXC executions only reached {observer.peak_concurrent} of the cap of {cap}\n{diagnostics}"
+    assert observer.peak_concurrent >= 1, "the bundled MXC executor never ran during the cap=2 scenario"
+    assert max(observer.per_parent_peak.values(), default=0) <= 1, f"one SAQ runs worker overlapped more than one bundled MXC execution at once (per-worker semaphore is 1): {observer.per_parent_peak}"
     assert observer.executor_paths_seen == {str(matrix_config.bundled_executor.resolve())}, f"executions did not all resolve the bundled executor under <install_root>/mxc: {sorted(observer.executor_paths_seen)}"
 
     # 4. Each of the four runs executed exactly once, in its own workspace.
@@ -454,7 +556,8 @@ async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
 
 
 # ---------------------------------------------------------------------------
-# Matrix A (cap absent): no org gate; the local semaphore bounds at the default
+# Matrix A (cap absent): no org gate; the native two-worker split bounds real
+# execution at the default host total of 2 (1 per worker)
 # ---------------------------------------------------------------------------
 
 
@@ -472,7 +575,14 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
     assert contract.get("is_default") is True, f"the absent-key default must report is_default=true: {contract}"
     raw_default = os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "").strip()
     assert raw_default in ("", "2"), f"FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is {raw_default!r}; this scenario proves the documented default of 2"
-    expected_local_concurrency = 2
+    # The deployment-wide default total is 2. The native launcher starts TWO
+    # runs workers by default (SAQ_RUNS_WORKER_COUNT unset -> Settings 2), and
+    # each splits the total to an effective per-worker semaphore of 1, so the
+    # host total is the sum across the two workers: 2. Assert the topology and
+    # the split from product records/status and each worker's own env first.
+    worker_pids, worker_limits = await _assert_default_two_worker_split(matrix_config)
+    expected_host_concurrency = sum(worker_limits.values())
+    assert expected_host_concurrency == 2, f"expected the two-worker host local-concurrency total to be 2, got {expected_host_concurrency}"
 
     suffix = uuid.uuid4().hex[:8]
     profile_id = await api.create_local_profile(f"native-matrix-local-nocap-{suffix}")
@@ -493,10 +603,12 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
     attempts = await wait_for_completed_attempts(matrix_engine, run_ids, deadline_seconds=120.0)
     statuses = observation.statuses
     claims = await claim_counts(matrix_engine, run_ids)
+    claimed_by = await run_claimed_by(matrix_engine, run_ids)
     markers_after_terminal = await marker_bearing_run_ids(matrix_engine, run_ids)
     diagnostics = await run_diagnostics(matrix_engine, run_ids)
     workspaces = {execution.workspace_dir for execution in observer.executions.values()}
     resets = [row for row in attempts if row.terminal_reason == "reset"]
+    worker_identities = {identity for identity in claimed_by.values() if identity}
     _log_evidence(
         "A cap absent",
         {
@@ -504,9 +616,15 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
             "statuses": sorted(statuses.values()),
             "peak_live_markers": observation.peak,
             "peak_mxc_executions": observer.peak_concurrent,
+            "peak_mxc_parents": sorted(observer.peak_parent_pids),
+            "per_parent_peak": dict(sorted(observer.per_parent_peak.items())),
+            "worker_pids": worker_pids,
+            "per_worker_limits": worker_limits,
+            "expected_host_local_concurrency": expected_host_concurrency,
+            "worker_identities": sorted(worker_identities),
+            "claimed_by": {str(key): value for key, value in claimed_by.items()},
             "executions": len(observer.executions),
             "distinct_workspaces": len(workspaces),
-            "expected_local_concurrency": expected_local_concurrency,
             "claims": sorted(claims.values()),
         },
     )
@@ -520,11 +638,25 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
     # would park one; peak 5 proves the gate is genuinely absent here.
     assert observation.peak == 5, f"with no org cap the live dispatch-marker population should reach 5, saw {observation.peak}\n{diagnostics}"
 
-    # The local provider's process-wide semaphore bounds REAL executions at the
-    # documented default (2) even though five runs hold dispatch markers.
+    # The matrix pins SAQ_WORKER_CONCURRENCY=3, so the two workers offer 6 SAQ
+    # job slots (>= 5) and NO single worker can hold all five runs (max 3
+    # each): by pigeonhole BOTH workers hold work, which makes the two-worker
+    # host peak below deterministic instead of a scheduling race.
+    assert len(worker_identities) == 2, f"the five runs must have been claimed by the two distinct runs workers; claimed_by={ {str(k): v for k, v in claimed_by.items()} }"
+    assert all(claimed_by.get(run_id) for run_id in run_ids), f"a run carries no claimed_by worker identity: { {str(k): v for k, v in claimed_by.items()} }"
+    claim_pids = {identity.rsplit(":", 1)[-1] for identity in worker_identities}
+    assert claim_pids == {str(pid) for pid in worker_pids.values()}, f"runs.claimed_by identities {sorted(worker_identities)} do not name the launcher's two runs-worker pids {sorted(worker_pids.values())}"
+
+    # Each worker's effective semaphore is 1 (from the split asserted above).
+    # Real process evidence from /proc: at most one bundled executor process
+    # per worker parent overlapped, the host peak reached 2 (the sum across the
+    # two workers), and the peak sample carried the two distinct worker pids.
     assert observer.samples > 0, "the MXC process observer never sampled"
-    assert observer.peak_concurrent <= expected_local_concurrency, f"real MXC executions peaked at {observer.peak_concurrent}, above the documented default {expected_local_concurrency} (semaphore did not bound)"
-    assert observer.peak_concurrent == expected_local_concurrency, f"real MXC executions only reached {observer.peak_concurrent} of the default {expected_local_concurrency}\n{diagnostics}"
+    assert observer.peak_concurrent <= expected_host_concurrency, f"real MXC executions peaked at {observer.peak_concurrent}, above the two-worker host total {expected_host_concurrency}"
+    assert observer.peak_concurrent == expected_host_concurrency, f"real MXC executions only reached {observer.peak_concurrent} of the two-worker host total {expected_host_concurrency}\n{diagnostics}"
+    assert max(observer.per_parent_peak.values(), default=0) <= 1, f"one SAQ runs worker overlapped more than one bundled MXC execution at once (effective per-worker semaphore is 1): {observer.per_parent_peak}"
+    assert set(observer.per_parent_peak) == set(worker_pids.values()), f"the observed MXC parent pids {sorted(observer.per_parent_peak)} are not exactly the two runs-worker pids {sorted(worker_pids.values())}"
+    assert set(observer.peak_parent_pids) == set(worker_pids.values()), f"the peak overlapped MXC executions did not come from both runs workers: peak parents={sorted(observer.peak_parent_pids)} worker pids={sorted(worker_pids.values())}"
     assert observer.executor_paths_seen == {str(matrix_config.bundled_executor.resolve())}, f"unexpected executor paths observed: {sorted(observer.executor_paths_seen)}"
     assert len(observer.executions) == 5, f"expected 5 real MXC executions, observed {len(observer.executions)}"
     assert len(workspaces) == 5, f"expected 5 distinct MXC workspaces, observed {len(workspaces)}"

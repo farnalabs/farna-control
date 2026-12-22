@@ -476,13 +476,22 @@ least 1, so a total below the worker count yields one per worker — lower
   shared `_backend_stack.py`). It is not run on an ordinary runner-surface PR,
   because it is minutes of real Docker work.
 - **A native Linux install runs two local MXC profiles plus a Docker runner under
-  one org cap** (`scripts/linux/native-runner-matrix.sh`,
+  one org cap, on the launcher's default two `saq-runs` workers** (`scripts/linux/native-runner-matrix.sh`,
   `backend/tests/native/test_native_runner_matrix.py`). The proof installs the
   real built bundle through the trusted checked-out `scripts/install.sh
   --from-file` (never an installer extracted from the tarball, so the signed
   manifest is verified against the repo's trusted key), boots it, and drives the
-  installed app over its API, database and Docker engine. It separates sampled
-  observations from deterministic assertions:
+  installed app over its API, database and Docker engine. The native launcher
+  starts two `saq-runs` workers by default (`SAQ_RUNS_WORKER_COUNT` unset,
+  Settings default 2; children `saq-runs` and `saq-runs-2`), and each worker
+  gets the deployment-wide local concurrency total (default 2) split by
+  `effective_local_concurrency` into an effective per-worker semaphore of 1,
+  host total 2. The proof asserts that topology and split from runtime product
+  records (`farna-control status --json` reports both workers alive with
+  distinct pids; each worker's `/proc/<pid>/environ` carries
+  `SAQ_RUNS_WORKER_COUNT=2` and its own `SAQ_RUNS_WORKER_INDEX` 0/1 with no
+  local-concurrency override; the split resolves to 1 per worker, host total 2).
+  It separates sampled observations from deterministic assertions:
   - with an org `sandbox_concurrency_limit` of 2 and four `sandbox_agent` nodes
     across two local MXC environment profiles, triggered in two stages: an
     admission batch of exactly `cap` (2) runs is triggered concurrently first
@@ -491,10 +500,14 @@ least 1, so a total below the worker count yields one per worker — lower
     live dispatch markers are read from the database holding the cap, the
     remaining runs are triggered into the held cap. *Sampled maxima* (0.2s DB
     poll, 0.2s `/proc` poll): the live dispatch-marker population reached 2 and
-    was never sampled above 2, and at most 2 real bundled-executor processes
-    (`<install_root>/mxc/lxc-exec`) were seen overlapping. *Read from product
-    records (deterministic):* the overflow runs were waited into the sustained
-    parked state `runs.status='pending'` with
+    was never sampled above 2, at most 2 real bundled-executor processes
+    (`<install_root>/mxc/lxc-exec`) were seen overlapping, and no single worker
+    parent pid ever overlapped more than its effective per-worker limit of 1
+    (both admission runs may land on the same worker, so this scenario asserts
+    the org-cap upper bound; the exact host total of 2 is proved by the
+    cap-absent scenario below, where both workers are forced to hold work).
+    *Read from product records (deterministic):* the overflow runs were waited
+    into the sustained parked state `runs.status='pending'` with
     `runs.error_code='org_capacity_limited'` (held for the ~300s re-dispatch
     TTL); after completion every parked run had `claim_count >= 2` and the
     admission batch had `claim_count == 1`, so the parked set is exactly the
@@ -515,9 +528,15 @@ least 1, so a total below the worker count yields one per worker — lower
     `RUNNER_CAPACITY_GATE_ENABLED=false`) the org gate is OFF - the sampled live
     dispatch-marker population reached 5 (above the absent-key default of 4,
     proving no default gate enforced), with no capacity denial or park, and
-    every run's `claim_count` stayed 1 (no re-claim) - while the local provider's
-    semaphore bounded observed executions at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`
-    (default 2; sampled `/proc` peak 2);
+    every run's `claim_count` stayed 1 (no re-claim). The matrix pins
+    `SAQ_WORKER_CONCURRENCY=3` (an operator setting), so the two workers offer 6
+    SAQ job slots: all five runs are claimed at once while no single worker can
+    hold more than 3, so by pigeonhole BOTH workers take work (the runs'
+    `claimed_by` records name exactly the two runs-worker identities). Each
+    worker's effective per-worker semaphore of 1 bounded its overlapping bundled
+    executor processes at 1 (parent-pid attribution), and the sampled `/proc`
+    host peak reached exactly 2 with the two distinct worker parent pids - the
+    sum of the two per-worker limits, the two-worker host total;
   - on the same install the launcher discovered the local Docker engine at boot
     and set `FARNA_CONTROL_DOCKER_HOST`; the seeded Bundled Runner (Docker)
     profile executed a `sandbox_agent` node in a real workspace container
@@ -540,9 +559,10 @@ least 1, so a total below the worker count yields one per worker — lower
   `main`. It never runs on `pull_request`; the bundle job receiving the signing
   secret is gated to `refs/heads/main`, and a standalone `dispatch-guard` job
   fails any manual dispatch from another ref instead of letting it conclude
-  success with the bundle and matrix jobs skipped. The native
-  supervisor still runs one `saq-runs` worker set; multiple executor workers on
-  native remain out of scope.
+  success with the bundle and matrix jobs skipped. The native launcher starts
+  two `saq-runs` workers by default (`SAQ_RUNS_WORKER_COUNT` unset, Settings
+  default 2; range 1-4) and the proof above exercises that default split; two
+  or more runs workers on one native install are no longer out of scope.
 - The capacity gate admits at most `sandbox_concurrency_limit` concurrent
   sandbox dispatches even when independent database sessions race it, with
   per-org isolation (`backend/tests/integration/test_runner_capacity_gate.py`).

@@ -1,19 +1,32 @@
 name: "Native: runner matrix proof (local MXC + Docker under one org cap)"
 
 # FAR-3494: prove a NATIVE install runs multiple runners at once under one org
-# capacity cap:
+# capacity cap on the launcher's default TWO saq-runs workers:
+#   * Native default - SAQ_RUNS_WORKER_COUNT is left unset (Settings default 2),
+#     so the launcher starts saq-runs and saq-runs-2. Each worker gets the
+#     deployment-wide local concurrency total (FARNA_CONTROL_MAX_LOCAL_CONCURRENCY,
+#     default 2) split by effective_local_concurrency into an effective
+#     per-worker semaphore of 1, host total 2; asserted from `farna-control
+#     status --json` worker pids, each worker's /proc/<pid>/environ split env,
+#     and the shipped split resolver.
 #   * Matrix A - two local MXC environment profiles, org cap 2, four
 #     sandbox_agent nodes triggered in two stages (an admission batch of
 #     exactly cap=2 runs, then the remaining two while the batch's live markers
-#     hold the cap): the sampled live dispatch-marker population and the real
-#     bundled-executor processes (observed from /proc) peak at 2 and are never
-#     sampled above it; the overflow runs are waited into the sustained parked
-#     state and re-claimed from product records; all four complete, each
+#     hold the cap): the sampled live dispatch-marker population reaches 2 and
+#     is never sampled above it; at most 2 real bundled-executor processes
+#     (observed from /proc) overlap and no single worker parent exceeds its
+#     per-worker limit of 1; the overflow runs are waited into the sustained
+#     parked state and re-claimed from product records; all four complete, each
 #     executes once in its own workspace, both profiles are used, capacity
 #     denials recover, and no marker leaks (terminal or after the shipped
-#     reconciliation sweep). The cap-absent behaviour is recorded too (no org
-#     gate; the local provider's process-wide semaphore bounds at
-#     FARNA_CONTROL_MAX_LOCAL_CONCURRENCY, default 2).
+#     reconciliation sweep).
+#   * Matrix A (cap absent) - no org gate (live markers reach 5, above the
+#     default 4) and the deterministic two-worker host-total proof: the matrix
+#     pins SAQ_WORKER_CONCURRENCY=3 (two workers = 6 SAQ job slots), so all five
+#     runs are claimed at once while no single worker can hold more than 3 -
+#     both workers provably take work, each bounded by its per-worker semaphore
+#     of 1, and the sampled /proc host peak reaches exactly 2 with the two
+#     distinct worker parent pids.
 #   * Matrix B - a sandbox_agent node through the seeded Bundled Runner (Docker)
 #     profile (real container create/start/exec + teardown from the engine), a
 #     mixed local MXC + Docker pair under the same cap 2, and the mixed pair
