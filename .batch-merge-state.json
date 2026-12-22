@@ -7,19 +7,91 @@
   "checkpointed_at": "2026-12-22T20:10:39Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1797970225-5cf769a9::4583": {
+  "continuation_run_id": "46e50472-b2e8-4e82-8285-9d18dfa536ca",
+  "created_at": "2026-12-22T20:10:26Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
+      "number": 4584,
+      "reason": "base is not main",
+      "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
+    },
+    {
+      "head_sha": "fb41a8af04ed70361d6daa8251430d21d1a5abae",
+      "number": 4604,
+      "reason": "base is not main",
+      "title": "feat(FAR-3515): per-node and composite runner selector"
+    },
+    {
+      "head_sha": "87d95c5de07262d0af2d54972078ef345eef7a3b",
+      "number": 4605,
+      "reason": "base is not main",
+      "title": "feat(FAR-3516): backfill existing agents as published v1"
+    },
+    {
+      "head_sha": "4e9a75f1a70dd8da4460b4723286f9c61c57dcc9",
+      "number": 4606,
+      "reason": "base is not main",
+      "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
+    },
+    {
+      "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
+      "number": 4623,
+      "reason": "base is not main",
+      "title": "feat(FAR-3518): agent and snippet API surfaces, publish/export, permissions and audit"
+    },
+    {
+      "head_sha": "18a368ef6f946eca9405bff4ce5ccd8ef6d22d73",
+      "number": 4624,
+      "reason": "base is not main",
+      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
+    },
+    {
+      "head_sha": "fe5f297452fb996dbe84b4c303136bed5d377a26",
+      "number": 4636,
+      "reason": "not approved",
+      "title": "fix(FAR-3498): hide internal run-scoped API keys from key listings"
+    },
+    {
       "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1797970225-5cf769a9",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": ",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797974398851,\"sessionID\":\"ses_d6060a2dfffetCDF61FNKH14yM\",\"part\":{\"id\":\"prt_29fa0152a001kKtt11MIYhBwno\",\"messageID\":\"msg_29fa00ea9001stmnq38LB0gNGR\",\"sessionID\":\"ses_d6060a2dfffetCDF61FNKH14yM\",\"type\":\"text\",\"text\":\"Resolved `backend/src/farna/core/housekeeping.py` conflict by combining both intents:\\n\\n- Uses incoming `collect_environment_profile_references` for used-profile detection across pipeline graphs, composite templates, and snapshots.\\n- Preserves the batch branch exemption for seeded Docker and named Kubernetes runner profiles.\\n\\nQuick gates on touched file passed: `git diff --check`, `python3 -m py_compile`, `uvx ruff@0.15.18 check`, and `ruff format --check`. No conflict markers remain.\",\"time\":{\"start\":1797974398250,\"end\":1797974398798}}}\n{\"type\":\"step_finish\",\"timestamp\":1797974398852,\"sessionID\":\"ses_d6060a2dfffetCDF61FNKH14yM\",\"part\":{\"id\":\"prt_29fa01752001vddpaDPfdyGc73\",\"reason\":\"stop\",\"messageID\":\"msg_29fa00ea9001stmnq38LB0gNGR\",\"sessionID\":\"ses_d6060a2dfffetCDF61FNKH14yM\",\"type\":\"step-finish\",\"tokens\":{\"total\":36664,\"input\":905,\"output\":109,\"reasoning\":25,\"cache\":{\"write\":0,\"read\":35625}},\"cost\":0.000323025}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-22T21:19:59Z",
-      "last_reason": "conflict_failed_quick_gate",
-      "pr_number": 4583,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "\"messageID\":\"msg_29f79b248001z8ZKhxQhIx5hKg\",\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797971886881,\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"part\":{\"id\":\"prt_29f79c1e7001cCWjhVD0qiSMWQ\",\"messageID\":\"msg_29f79b248001z8ZKhxQhIx5hKg\",\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"type\":\"text\",\"text\":\"Resolved conflicts in:\\n- `backend/src/farna/core/runtime_provider/__init__.py`\\n- `backend/src/farna/core/runtime_provider/local.py`\\n- `backend/tests/architecture/test_workflow_structure.py`\\n- `docs/configuration-reference.md`\\n\\nLeft `.github/pipeline-heartbeat.json` untouched per forbidden-path rule.\\n\\nQuick gates passed: `py_compile`, `git diff --check`, `ruff check`, `ruff format --check`.\",\"time\":{\"start\":1797971886567,\"end\":1797971886809}}}\n{\"type\":\"step_finish\",\"timestamp\":1797971886881,\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"part\":{\"id\":\"prt_29f79c2df001co7MDmMmJTyGkk\",\"reason\":\"stop\",\"messageID\":\"msg_29f79b248001z8ZKhxQhIx5hKg\",\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"type\":\"step-finish\",\"tokens\":{\"total\":107428,\"input\":4855,\"output\":101,\"reasoning\":113,\"cache\":{\"write\":0,\"read\":102359}},\"cost\":0.001163727}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        ".github/pipeline-heartbeat.json"
+      ],
+      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
+      "number": 4532,
+      "reason": "merge conflict unresolved",
+      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": ":\"step_start\",\"timestamp\":1797972697355,\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"part\":{\"id\":\"prt_29f862105001zRrQkWzxyTbjuw\",\"messageID\":\"msg_29f861726001W7ogUcn6uq2xqu\",\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797972698036,\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"part\":{\"id\":\"prt_29f862229001nQIgP6Q0Lh94qm\",\"messageID\":\"msg_29f861726001W7ogUcn6uq2xqu\",\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"type\":\"text\",\"text\":\"Cannot resolve safely: the only conflicted path, `.github/pipeline-heartbeat.json`, is explicitly forbidden to edit, and the previous attempt already failed for modifying it. Left the working tree and conflict markers untouched; the orchestrator should abort this PR merge.\",\"time\":{\"start\":1797972697641,\"end\":1797972697996}}}\n{\"type\":\"step_finish\",\"timestamp\":1797972698036,\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"part\":{\"id\":\"prt_29f862390001pWwfrTaE7leFux\",\"reason\":\"stop\",\"messageID\":\"msg_29f861726001W7ogUcn6uq2xqu\",\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"type\":\"step-finish\",\"tokens\":{\"total\":25982,\"input\":2067,\"output\":55,\"reasoning\":52,\"cache\":{\"write\":0,\"read\":23808}},\"cost\":0.000445674}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        ".github/pipeline-heartbeat.json"
+      ],
+      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
+      "number": 4547,
+      "reason": "merge conflict unresolved",
+      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "_start\",\"timestamp\":1797974821574,\"sessionID\":\"ses_d6059d77affet3OCN1G0JbiII3\",\"part\":{\"id\":\"prt_29fa68ac0001W6H4di90xEIxHc\",\"messageID\":\"msg_29fa6841d001DqDR6qcDWgLGmQ\",\"sessionID\":\"ses_d6059d77affet3OCN1G0JbiII3\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797974822588,\"sessionID\":\"ses_d6059d77affet3OCN1G0JbiII3\",\"part\":{\"id\":\"prt_29fa68db90019mi1WttqpavoXr\",\"messageID\":\"msg_29fa6841d001DqDR6qcDWgLGmQ\",\"sessionID\":\"ses_d6059d77affet3OCN1G0JbiII3\",\"type\":\"text\",\"text\":\"Resolved `backend/src/farna/core/housekeeping.py` combining the incoming `collect_environment_profile_references` scan with the seeded Docker and named Kubernetes runner profile exemptions. No conflict markers remain; `git diff --check` and `py_compile` passed (ruff unavailable).\",\"time\":{\"start\":1797974822329,\"end\":1797974822535}}}\n{\"type\":\"step_finish\",\"timestamp\":1797974822588,\"sessionID\":\"ses_d6059d77affet3OCN1G0JbiII3\",\"part\":{\"id\":\"prt_29fa68e8b001feOf7peS3bQTE7\",\"reason\":\"stop\",\"messageID\":\"msg_29fa6841d001DqDR6qcDWgLGmQ\",\"sessionID\":\"ses_d6059d77affet3OCN1G0JbiII3\",\"type\":\"step-finish\",\"tokens\":{\"total\":33605,\"input\":698,\"output\":59,\"reasoning\":108,\"cache\":{\"write\":0,\"read\":32740}},\"cost\":0.00030312}}\n",
+      "conflict_failure_reason": "conflict_failed_quick_gate",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
+      "number": 4583,
       "quick_gate": {
         "changed_paths": [
           "backend/pyproject.toml",
@@ -114,85 +186,8 @@
           }
         ]
       },
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
-  "continuation_run_id": "46e50472-b2e8-4e82-8285-9d18dfa536ca",
-  "created_at": "2026-12-22T20:10:26Z",
-  "dispatched_at": null,
-  "excluded": [
-    {
-      "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
-      "number": 4584,
-      "reason": "base is not main",
-      "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
-    },
-    {
-      "head_sha": "fb41a8af04ed70361d6daa8251430d21d1a5abae",
-      "number": 4604,
-      "reason": "base is not main",
-      "title": "feat(FAR-3515): per-node and composite runner selector"
-    },
-    {
-      "head_sha": "87d95c5de07262d0af2d54972078ef345eef7a3b",
-      "number": 4605,
-      "reason": "base is not main",
-      "title": "feat(FAR-3516): backfill existing agents as published v1"
-    },
-    {
-      "head_sha": "4e9a75f1a70dd8da4460b4723286f9c61c57dcc9",
-      "number": 4606,
-      "reason": "base is not main",
-      "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
-    },
-    {
-      "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
-      "number": 4623,
-      "reason": "base is not main",
-      "title": "feat(FAR-3518): agent and snippet API surfaces, publish/export, permissions and audit"
-    },
-    {
-      "head_sha": "18a368ef6f946eca9405bff4ce5ccd8ef6d22d73",
-      "number": 4624,
-      "reason": "base is not main",
-      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
-    },
-    {
-      "head_sha": "fe5f297452fb996dbe84b4c303136bed5d377a26",
-      "number": 4636,
-      "reason": "not approved",
-      "title": "fix(FAR-3498): hide internal run-scoped API keys from key listings"
-    },
-    {
-      "agent_returncode": 0,
-      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-      "agent_stdout": "\"messageID\":\"msg_29f79b248001z8ZKhxQhIx5hKg\",\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797971886881,\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"part\":{\"id\":\"prt_29f79c1e7001cCWjhVD0qiSMWQ\",\"messageID\":\"msg_29f79b248001z8ZKhxQhIx5hKg\",\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"type\":\"text\",\"text\":\"Resolved conflicts in:\\n- `backend/src/farna/core/runtime_provider/__init__.py`\\n- `backend/src/farna/core/runtime_provider/local.py`\\n- `backend/tests/architecture/test_workflow_structure.py`\\n- `docs/configuration-reference.md`\\n\\nLeft `.github/pipeline-heartbeat.json` untouched per forbidden-path rule.\\n\\nQuick gates passed: `py_compile`, `git diff --check`, `ruff check`, `ruff format --check`.\",\"time\":{\"start\":1797971886567,\"end\":1797971886809}}}\n{\"type\":\"step_finish\",\"timestamp\":1797971886881,\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"part\":{\"id\":\"prt_29f79c2df001co7MDmMmJTyGkk\",\"reason\":\"stop\",\"messageID\":\"msg_29f79b248001z8ZKhxQhIx5hKg\",\"sessionID\":\"ses_d6087f4d0ffe0zIxExRdj2rVX2\",\"type\":\"step-finish\",\"tokens\":{\"total\":107428,\"input\":4855,\"output\":101,\"reasoning\":113,\"cache\":{\"write\":0,\"read\":102359}},\"cost\":0.001163727}}\n",
-      "conflict_failure_reason": "conflict_forbidden_paths",
-      "conflict_retry_attempts": 3,
-      "conflict_retry_limit": 3,
-      "forbidden_paths": [
-        ".github/pipeline-heartbeat.json"
-      ],
-      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
-      "number": 4532,
       "reason": "merge conflict unresolved",
-      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
-    },
-    {
-      "agent_returncode": 0,
-      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-      "agent_stdout": ":\"step_start\",\"timestamp\":1797972697355,\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"part\":{\"id\":\"prt_29f862105001zRrQkWzxyTbjuw\",\"messageID\":\"msg_29f861726001W7ogUcn6uq2xqu\",\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797972698036,\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"part\":{\"id\":\"prt_29f862229001nQIgP6Q0Lh94qm\",\"messageID\":\"msg_29f861726001W7ogUcn6uq2xqu\",\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"type\":\"text\",\"text\":\"Cannot resolve safely: the only conflicted path, `.github/pipeline-heartbeat.json`, is explicitly forbidden to edit, and the previous attempt already failed for modifying it. Left the working tree and conflict markers untouched; the orchestrator should abort this PR merge.\",\"time\":{\"start\":1797972697641,\"end\":1797972697996}}}\n{\"type\":\"step_finish\",\"timestamp\":1797972698036,\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"part\":{\"id\":\"prt_29f862390001pWwfrTaE7leFux\",\"reason\":\"stop\",\"messageID\":\"msg_29f861726001W7ogUcn6uq2xqu\",\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"type\":\"step-finish\",\"tokens\":{\"total\":25982,\"input\":2067,\"output\":55,\"reasoning\":52,\"cache\":{\"write\":0,\"read\":23808}},\"cost\":0.000445674}}\n",
-      "conflict_failure_reason": "conflict_forbidden_paths",
-      "conflict_retry_attempts": 3,
-      "conflict_retry_limit": 3,
-      "forbidden_paths": [
-        ".github/pipeline-heartbeat.json"
-      ],
-      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
-      "number": 4547,
-      "reason": "merge conflict unresolved",
-      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
+      "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
     }
   ],
   "included": [
@@ -232,23 +227,6 @@
   },
   "pending_prs": [
     {
-      "head_ref": "dist/far-3512-node-runner-binding",
-      "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "cant-autofix",
-        "changelog: feature",
-        "db: migrations",
-        "risk: high",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4583,
-      "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
-    },
-    {
       "head_ref": "dist/far-3420-key-rotation-revocation",
       "head_sha": "05d58ab371591ba0379560374a9fc0a1a6a0ffaa",
       "labels": [
@@ -266,6 +244,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T21:23:24Z",
+  "updated_at": "2026-12-22T21:27:06Z",
   "version": 1
 }
