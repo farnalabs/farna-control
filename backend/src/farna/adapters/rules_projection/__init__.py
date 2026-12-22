@@ -715,11 +715,11 @@ class RulesProjectionAdapter:
     def pin_compiled_digest(self, artefact: CompiledRuleArtefact | Mapping[str, Any]) -> PinnedRuleDigest:  # noqa: V105 - port capability exercised by the conformance kit; workspace-rules caller ships with RULES-01/02/03
         """Pin the canonical digest of a compiled rule artefact."""
         resolved = _coerce_artefact(artefact)
-        self._resolve_stack_tuple(resolved.stack_tuple)
-        _validate_artefact_integrity(resolved)
         credential_paths = _credential_paths_from_artefact(resolved)
         if credential_paths:
             raise RulesProjectionCredentialError(paths=credential_paths)
+        self._resolve_stack_tuple(resolved.stack_tuple)
+        _validate_artefact_integrity(resolved)
         return PinnedRuleDigest(
             stack_tuple=resolved.stack_tuple,
             artefact_digest=resolved.digest,
@@ -806,15 +806,15 @@ class RulesProjectionAdapter:
         """Project compiled rule documents into reported detection-only workspace files."""
         resolved_stack = self._resolve_stack_tuple(stack_tuple)
         resolved = _coerce_artefact(artefact)
+        credential_paths = _credential_paths_from_artefact(resolved)
+        if credential_paths:
+            raise RulesProjectionCredentialError(paths=credential_paths)
         if resolved.stack_tuple != resolved_stack:
             raise RulesProjectionUnsupportedStackError(
                 f"compiled rule artefact targets stack tuple {resolved.stack_tuple!r}; this projection supports {resolved_stack!r}",
             )
         _validate_projected_paths(resolved)
         _validate_artefact_integrity(resolved)
-        credential_paths = _credential_paths_from_artefact(resolved)
-        if credential_paths:
-            raise RulesProjectionCredentialError(paths=credential_paths)
         files = tuple(
             ProjectedRuleFile(
                 path=document.target_path,
