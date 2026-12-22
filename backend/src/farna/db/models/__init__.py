@@ -86,6 +86,7 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_folder import PipelineFolder
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.policy_gate_decision import PolicyGateDecision
 from farna.db.models.primitive_abuse_report import PrimitiveAbuseReport
@@ -213,6 +214,7 @@ __all__ = [
     "PipelineEdge",
     "PipelineFolder",
     "PipelineSnapshot",
+    "PolicyDecisionRecord",
     "PolicyGate",
     "PolicyGateDecision",
     "PrimitiveAbuseReport",

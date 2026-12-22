@@ -110,6 +110,8 @@ def _classify_statement(stmt: Any, params: dict[str, Any]) -> str:
     bindparams = getattr(stmt, "_bindparams", {})
     if not keys and {"rid", "code"} <= set(bindparams) and bindparams["code"].value == ERROR_CODE_PIPELINE_CAPACITY:
         return "capacity_mark"
+    if not keys and set(bindparams) == {"rid"} and "SELECT status FROM runs" in raw:
+        return "capacity_status"
     raise AssertionError(f"Unrouted raw-SQL statement: {raw[:160]!r} params={params!r}")
 
 
@@ -175,14 +177,15 @@ class _MockSession:
             return self._results.pop(0)
         if kind in {"set_config", "orm_write"}:
             return MagicMock()
-        # Statement rows. Keyed on the operation identity; a test wanting a
-        # terminalizer to collect N rows configures terminalizer_rows under
-        # its key. The marker/capacity-mark/backstop kinds historically fell
-        # in the old "UPDATE runs SET" branch with dispatch_failed's
-        # (empty-by-default) rows — the mapping preserves that.
+        if kind == "capacity_status":
+            r.scalar_one_or_none.return_value = "pending"
+            return r
+        if kind == "capacity_mark":
+            r.all.return_value = []
+            r.rowcount = 1
+            return r
         rows_key = {
             "clear_dispatch_marker": "dispatch_failed",
-            "capacity_mark": "dispatch_failed",
             "dispatch_failed": "dispatch_failed",
             "claim_cap": "claim_cap_exhausted",
             "mid_graph_wedge": "no_progress",
@@ -1674,7 +1677,6 @@ class TestNoSaqEvictionRedispatch:
         redis_client.delete.assert_not_called()
         redis_client.zrem.assert_not_called()
         redis_client.lrem.assert_not_called()
-        # The original deterministic key was re-checked before enqueue.
         q.job.assert_awaited_with(f"run:{RUN_EVICTED}")
         reenqueue.assert_awaited_once()
         assert reenqueue.await_args.args[0] == "runs"

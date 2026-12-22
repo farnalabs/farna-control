@@ -13483,12 +13483,31 @@ export interface components {
             reference: string;
         };
         /**
+         * BindingSnapshotIdentityResponse
+         * @description The snapshot-level identity of the frozen binding snapshot (SNAP-05).
+         */
+        BindingSnapshotIdentityResponse: {
+            /** Run Id */
+            run_id?: string | null;
+            /** Minted At */
+            minted_at?: string | null;
+            /** Snapshot Digest */
+            snapshot_digest: string;
+        };
+        /**
          * BindingSnapshotResponse
          * @description The mint-time binding snapshot a historical read resolves against.
          */
         BindingSnapshotResponse: {
             /** Schema Version */
             schema_version: string;
+            snapshot_identity?: components["schemas"]["BindingSnapshotIdentityResponse"] | null;
+            /** Snapshot Identity Provenance */
+            snapshot_identity_provenance?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
             /** Slots */
             slots: components["schemas"]["BindingSnapshotSlotResponse"][];
         };
@@ -22932,6 +22951,11 @@ export interface components {
              * @default true
              */
             engine_configured: boolean;
+            /**
+             * Execution Engine Configured
+             * @default true
+             */
+            execution_engine_configured: boolean;
             /** Probe Interval Seconds */
             probe_interval_seconds: number;
             /** Staleness Threshold Seconds */

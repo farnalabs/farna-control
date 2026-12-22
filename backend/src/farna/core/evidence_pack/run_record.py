@@ -118,8 +118,9 @@ def build_run_record(
 
     ``binding_snapshot`` is the historical read projection rendered from the
     immutable ``run_binding_snapshots`` rows (SNAP-02) — never a live adapter,
-    binding or configuration row. It is included only when the run has a minted
-    snapshot; a legacy run with none keeps the historical record shape.
+    binding or configuration row — including its snapshot-level identity and
+    per-field provenance (SNAP-05). It is included only when the run has a
+    minted snapshot; a legacy run with none keeps the historical record shape.
     """
     record: dict[str, Any] = {
         "record_version": RUN_RECORD_VERSION,

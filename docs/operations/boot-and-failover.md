@@ -65,7 +65,7 @@ Real examples (from the final Compose cold run below):
   documented command) to the first HTTP 200 on
   `http://127.0.0.1:18080/healthz/ready`, polled every 0.5 s.
 - Failover: same Compose project and same Postgres/Redis volumes, after the
-  stack had served a complete first boot. The app container (API and both SAQ
+  stack had served a complete first boot. The app container (API and its SAQ
   workers) is killed with `docker rm -f` to simulate node loss, then replaced
   with `docker compose up -d --no-deps farna-control`; time is from the start of
   the start command to the first `/healthz/ready` 200.
@@ -89,7 +89,7 @@ Final run (code with all fixes in this change):
 | Container start → entrypoint migrations start | 0.969 s | container entrypoint runs `python -m farna.db.bootstrap_role` first |
 | Migrations block (fresh database) | 19.241 s | alignment check 4.960 s; snapshot decision 1.731 s; Alembic chain 12.550 s |
 | Evidence key prep + `Starting supervisord...` | 0.343 s | new key minted on the fresh volume |
-| Supervisord start → backend process spawned | 1.267 s | backend/nginx/saq-runs/saq-system spawned together |
+| Supervisord start → backend process spawned | 1.267 s | backend/nginx/SAQ worker programs spawned together |
 | Backend process start → config ready (`process_start_to_config`) | 28.735 s | Python imports of `farna.api.main` |
 | `role_bootstrap` (lifespan, pre-connectivity) | 0.200 s | FAR-3028 ordering change |
 | `role_bootstrap` (inside migrations fast-path) | 0.204 s | existing idempotent call |
@@ -188,7 +188,7 @@ organisations row count was 3 before and 3 after (data persisted).
 | New container start → entrypoint migrations start | 1.116 s | entrypoint `bootstrap_role` first |
 | Entrypoint migration/no-op block | 16.325 s | alignment 5.917 s; snapshot check 3.784 s; Alembic `upgrade heads` no-op 6.625 s |
 | Evidence key validation + `Starting supervisord...` | 0.296 s | was 6.8–6.9 s before the FAR-3028 crypto-import fix |
-| Supervisord start → backend spawned | 1.242 s | all four programs spawned |
+| Supervisord start → backend spawned | 1.242 s | all supervisord programs spawned |
 | Backend process start → config ready (`process_start_to_config`) | 27.907 s | Python imports |
 | `role_bootstrap` (pre-connectivity) / `role_bootstrap` (in migrations) | 0.337 s / 0.481 s | idempotent |
 | `migrations` check (at head fast-path) | 0.783 s | no Alembic run in the lifespan |
@@ -210,7 +210,7 @@ pre-fix container). The final run shows that phase at 0.296 s.
 Confirmed holding. In the final failover run:
 
 - The Compose entrypoint runs `python -m farna.db.bootstrap_role` before
-  `/entrypoint.sh` (so before supervisord and both SAQ workers), and the
+  `/entrypoint.sh` (so before supervisord and the SAQ workers), and the
   lifespan re-runs it before/after migrations.
 - At the first readiness 200: `dispatcher_reconcile` was `ok`
   (`last_run_at` on the new node) and `runner_health_probe` was `ok`;

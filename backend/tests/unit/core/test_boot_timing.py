@@ -230,7 +230,7 @@ async def test_readiness_route_emits_first_readiness_total(
     ok_result = health_routes.ReadinessResponse(status="ok", version="0.0.0-test", uptime_seconds=0.1, checks={})
     monkeypatch.setattr(health_routes, "evaluate_readiness", AsyncMock(return_value=ok_result))
     with caplog.at_level(logging.INFO, logger=_LOGGER):
-        result = await health_routes.readiness(Response())
+        result = await health_routes.readiness(Response(), None)
     assert result is ok_result
     triggers = [record.trigger for record in _records(caplog, "startup.timing.total")]
     assert triggers == ["first_readiness"]
@@ -247,7 +247,7 @@ async def test_readiness_route_does_not_emit_total_when_unavailable(
     monkeypatch.setattr(health_routes, "evaluate_readiness", AsyncMock(return_value=unavailable))
     response = Response()
     with caplog.at_level(logging.INFO, logger=_LOGGER):
-        result = await health_routes.readiness(response)
+        result = await health_routes.readiness(response, None)
     assert result is unavailable
     assert response.status_code == 503
     assert not _records(caplog, "startup.timing.total")

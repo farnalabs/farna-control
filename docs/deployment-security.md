@@ -511,7 +511,7 @@ trivy image --severity CRITICAL,HIGH ghcr.io/farnalabs/farna-control:<version>
 
 Every published image runs as a non-root user by default. The user differs by
 image, because the all-in-one image runs nginx and supervisord alongside the
-API and both SAQ workers:
+API and its SAQ workers:
 
 ```dockerfile
 # backend/Dockerfile (ghcr.io/farnalabs/farna-control/backend)

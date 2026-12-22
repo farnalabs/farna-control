@@ -176,6 +176,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "parameter_sets",
         "pipeline_snapshots",
         "pipelines",
+        "policy_decisions",
         "policy_gate_decisions",
         "policy_gates",
         "primitive_abuse_reports",

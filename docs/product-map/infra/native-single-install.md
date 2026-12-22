@@ -311,6 +311,16 @@ curl -s -o /dev/null -w '%{http_code}\n' 'https://<your-domain>/install.sh?versi
       `::test_staging_twice_is_byte_identical_and_never_nests`,
       `::test_launcher_clean_environment_contract`).
       <!-- behaviour: native-single-install-12 | tests: backend/tests/unit/scripts/test_windows_artifact_provenance.py::test_pins_are_strict_and_consistent -->
+- [x] The Windows launcher builds the packaged runtime's child environment
+      from a fixed allowlist rather than inheriting the launching process's
+      environment: it forwards only an explicit operator-safe
+      `FARNA_CONTROL_*` passthrough allowlist (logging, readiness health
+      timeouts and hygiene thresholds, token/session and stream timeouts, auth
+      throttling and observability) and drops every other inherited variable,
+      including secrets and `FARNA_CONTROL_FIRST_RUN_SETUP`
+      (`test_env_contract.py::test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env`,
+      `test_native_shim_env_contract.py::test_shim_extractors_find_the_shipped_names`).
+      <!-- behaviour: native-single-install-29 | tests: backend/tests/unit/launcher/test_env_contract.py::test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env, backend/tests/unit/launcher/test_native_shim_env_contract.py::test_shim_extractors_find_the_shipped_names -->
 - [x] The Windows Inno Setup installer copies the bundle launcher, creates
       Start Menu and optional desktop shortcuts, and deliberately registers no
       Windows service (`sc.exe` is never invoked and there is no uninstall run

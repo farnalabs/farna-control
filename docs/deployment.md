@@ -381,9 +381,41 @@ CORS_MAX_AGE=3600
 
 This section states the executor scaling model exactly as it stands, separating
 what is proved from what is not. It applies to every deployment mode; the
-worker split is the same whether the two `saq` programs run under one
-container's `supervisord` (Compose) or as separate `saq-runner` / `saq-system`
-Deployments (Helm / Compose `saq-runner` service).
+worker roles are the same whether they run under one container's `supervisord`
+(the all-in-one image) or as separate `saq-runner` / `saq-system` Deployments
+(Helm / the split-service Compose files).
+
+**Default runs-worker count (FAR-3543).** The default deployment runs **two
+`saq-runs` workers** and **one `saq-system` worker**:
+
+- the native launcher starts two `saq-runs` children plus one `saq-system`
+  child; `SAQ_RUNS_WORKER_COUNT` defaults to `2` (range 1-4) and
+  `SAQ_RUNS_WORKER_INDEX` is set per runs child;
+- the root `docker-compose.yml` and `docker-compose.local.yml` set the
+  `saq-runner` service to `deploy.replicas: ${SAQ_RUNS_WORKER_COUNT:-2}` and
+  pass the same count to the worker; set `SAQ_RUNS_WORKER_COUNT=1` in the
+  project `.env` to run one;
+- the packaged all-in-one image runs `saq-runs` and `saq-runs-2` under
+  supervisord beside the unchanged single `saq-system` program.
+
+Helm's `saqRunner.replicaCount` and Fly's single machine stay at **1**: more
+than one runner on separate machines is not live-proven (see *What is not yet
+proved* below). The native launcher defaults every SAQ worker's Postgres pool
+to 20 (both runs workers plus the system worker), and the root, local, prod and
+coexistence Compose files default every SAQ worker to 20 (Settings' 65 default
+is sized for Fly's larger Postgres). In both the native and the
+Compose/all-in-one stacks the three SAQ worker pools total 60 (3 x 20), plus
+the API's 30-connection pool ceiling (20 + 10 overflow) = 90 <= the bundled
+Postgres `max_connections=100`; the system cron engine's separate pool
+(30-connection ceiling, ~1 real) fits in the remaining headroom. An operator
+`SAQ_WORKER_DB_POOL_SIZE` value in `config.env` or the environment overrides the
+native default. Raising `SAQ_RUNS_WORKER_COUNT` to 4 requires a higher Postgres
+`max_connections` / pool sizing.
+
+An existing native or root/local Compose deployment gains the second runs
+worker on upgrade unless pinned to 1 (`SAQ_RUNS_WORKER_COUNT=1` in the native
+launcher's `config.env` or the project `.env`). The packaged all-in-one image
+always starts both in-image runs programs.
 
 **Two queues, two roles.**
 
@@ -403,12 +435,21 @@ without double-executing a run. The per-org ceiling on concurrent sandbox
 dispatches is enforced by the atomic capacity gate
 (`farna.core.runner_capacity.acquire_runner_dispatch_slot`), which is scoped
 per organisation (`sandbox_concurrency_limit`) and counts live dispatch markers
-rather than containers.
+rather than containers. The deployment-wide local-agent concurrency total
+(`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`) is split across the runs workers by
+`SAQ_RUNS_WORKER_COUNT` and `SAQ_RUNS_WORKER_INDEX`, so adding a worker does not
+multiply that total. With `SAQ_RUNS_WORKER_INDEX` set, each worker gets
+`total // count` plus one for the first `total % count` workers. Identical
+Compose replicas share one environment and carry no index, so each replica gets
+the floor `total // count` instead; the replicas then never exceed the total
+while the total is at least the worker count. Every worker is clamped to at
+least 1, so a total below the worker count yields one per worker — lower
+`SAQ_RUNS_WORKER_COUNT` to reduce it.
 
 **What is proved today.**
 
 - **Two real runner workers, one queue, one engine, one cap**, end to end
-  (`backend/tests/docker/test_two_runners_capacity_e2e.py`). The proof boots
+  (FAR-3278; `backend/tests/docker/test_two_runners_capacity_e2e.py`). The proof boots
   Postgres and Redis, runs the real migration chain, starts two
   `python -m saq farna.core.saq_worker.runs_settings` worker processes (each with
   its own log file) on the one `runs` queue, and queues four runs behind an
@@ -696,7 +737,8 @@ docker compose -f docker-compose.prod.yml -f runner-all-in-one.yml up -d
 
 The overlay adds a filtered, digest-pinned Docker socket proxy (no published
 host ports; the engine socket is mounted read-only) and points the all-in-one
-`farna-control` container - the API and both SAQ workers - at it through
+`farna-control` container - the API and all three SAQ workers (two runs workers
+plus the system worker) - at it through
 `FARNA_CONTROL_DOCKER_HOST`. It also declares a dedicated workspace bridge under
 a fixed engine-side name, so provisioned workspaces attach to it and never join
 the stack's default network.
@@ -720,21 +762,29 @@ more than one pull request still applies. See
 for the endpoint allowlist and the container hardening defaults.
 
 **What runs.** The `farna-control` service runs the **all-in-one image**: one
-container whose `supervisord` starts the API (`uvicorn`), `nginx`, and **both
-SAQ queue workers** - `saq-runs` executes pipeline runs and `saq-system` owns
-the `system` queue (`fire_due_triggers`, i.e. every cron and polling trigger,
-plus the system crons). The workers run *inside* the application container
+container whose `supervisord` starts the API (`uvicorn`), `nginx`, and **all
+three SAQ worker programs** - `saq-runs` and `saq-runs-2` are two independent
+consumers of the `runs` queue that execute pipeline runs (the default two runs
+workers, FAR-3543), and `saq-system` owns the `system` queue
+(`fire_due_triggers`, i.e. every cron and polling trigger, plus the system
+crons). The workers run *inside* the application container
 deliberately: that is what guarantees they receive exactly the same environment
 the API receives (compose `environment:` + the project `.env`), with no second
 copy of `DATABASE_URL` / `SECRET_KEY` / `FERNET_KEY` to fall out of sync. It is
 also why the image is "all-in-one" rather than an API-only artifact.
+
+An existing deployment upgrading to the two-worker image starts the second
+`runs` program automatically; each SAQ worker defaults its Postgres pool to 20
+so the three worker pools + API pool (90 connections) fit the bundled Postgres
+100-connection limit, with the system cron engine's ~1 real connection inside
+the remaining headroom.
 
 Worker output lands beside the API and nginx logs, under
 `/var/log/supervisor/` inside the container:
 
 ```bash
 docker compose -f deploy/compose/docker-compose.prod.yml exec farna-control \
-  tail -f /var/log/supervisor/saq-runs.out.log     # also: saq-system.*, backend.*, nginx.*
+  tail -f /var/log/supervisor/saq-runs.out.log     # also: saq-runs-2.*, saq-system.*, backend.*, nginx.*
 ```
 
 The native single-install script is a *different* path - it installs a
@@ -742,7 +792,10 @@ self-contained bundle (own Python runtime, PostgreSQL, Redis) for a workstation
 or single machine without Docker; it does not bootstrap this Compose stack.
 Download it to a file and run it rather than streaming it into a shell:
 `install.sh` verifies every download's sha256 before executing anything, and a
-`curl ... | bash` pipe skips that verification entirely. A deployment whose
+`curl ... | bash` pipe skips that verification entirely. The Linux installer
+accepts a pre-MXC bundle with no `mxc/` directory (leaving any already-installed
+executor tree untouched); a bundle that carries or declares `mxc/` must contain
+a valid, verifiable executor tree. A deployment whose
 reverse proxy publishes the installer entry point serves it at a stable URL; the
 GitHub raw URL always works as a fallback. The stable URL ships in the bundled
 Caddy config (`deploy/caddy/Caddyfile`), the Fly nginx ingress
@@ -783,7 +836,7 @@ branch. The Helm frontend configmap
 | Database | PostgreSQL 16 (separate container) |
 | Application + web tier | uvicorn + nginx inside the single `farna-control` container, under supervisord |
 | Task scheduling | SAQ system-worker cron (`fire_due_triggers`) - the `saq-system` program in the **same** container's supervisord |
-| Task queue | SAQ Redis queue, consumed by the `saq-runs` program in the **same** container's supervisord |
+| Task queue | SAQ Redis queue, consumed by the two `saq-runs` programs (`saq-runs`, `saq-runs-2`) in the **same** container's supervisord |
 | Rate limiting | Redis sliding window |
 | Concurrency | Single backend replica, multiple simultaneous requests |
 
@@ -811,12 +864,14 @@ operator sees the pressure before any enqueue is refused. If you point
 `REDIS_URL` at an external/managed Redis, that instance's bound and eviction
 policy are yours to set.
 
-The two queue workers are **not** separate compose services here - they are
+The queue workers are **not** separate compose services here - they are
 supervisord programs inside the `farna-control` container
-(`deploy/supervisor/supervisord.conf`), which is what keeps the deployment
+(`deploy/supervisor/supervisord.conf`): two runs workers (`saq-runs` and
+`saq-runs-2`, with `SAQ_RUNS_WORKER_COUNT="2"` and indexes 0/1) plus one system
+worker (`saq-system`). That is what keeps the deployment
 "all-in-one": one artifact, one environment, no duplicated credentials block.
-They run the same commands the root `docker-compose.yml` uses for its
-separate `saq-runner` / `saq-system` services. On an existing deployment
+They run the same commands the root `docker-compose.yml` uses for its separate
+`saq-runner` (two replicas by default since FAR-3543) / `saq-system` services. On an existing deployment
 whose `.env` predates this, add the now-required variables before upgrading
 (`FARNA_CONTROL_DB_PASSWORD`, `SAQ_AUTH_USERNAME`, `SAQ_AUTH_PASSWORD`) - a database
 already initialized on the old `changeme` default keeps that value until you
@@ -881,10 +936,17 @@ with the single `alembic upgrade heads` and the 2026-11-26 run re-validated the
 chart. `deploy/helm/farna-control/README.md` §Validation Status carries the full
 evidence and the open follow-ups.
 
-Also observed on that fresh install and owned separately (FAR-2803, not fixed):
-the boot seed logs an RLS rejection for `environment_profiles` and leaves the
-table empty, so a fresh install currently ships no default environment profiles.
-It did not block readiness or the pipeline run above.
+The 2026-11-26 run also observed (FAR-2803, since fixed): the boot seed logged an
+RLS rejection for `environment_profiles` and left the table empty. Current
+behaviour (FAR-2803 + FAR-3490) seeds a runner profile only for the execution
+engines configured on the install: **Bundled Runner (Docker)** when a Docker
+endpoint is configured and passes the FAR-1038 TLS gate, **Kubernetes Runner**
+when `FARNA_CONTROL_KUBERNETES_ENABLED` is enabling and the `kubernetes-asyncio`
+SDK is available, and no shipped profile for E2B (profile-less default route). A
+default chart with no engine configured therefore ships no seeded environment
+profile; configure an engine (see "First Run: Configure an Execution Engine" in
+`deploy/helm/farna-control/README.md`) and restart so the boot seed creates the
+matching profile.
 
 One further limitation is by design for now and is **not** validated behaviour:
 the chart takes no pre-upgrade database snapshot (FAR-2675 is open), so a failed

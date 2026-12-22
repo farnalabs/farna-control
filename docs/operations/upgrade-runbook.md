@@ -221,12 +221,30 @@ cleanly handed back. Per shape:
 | Fly | top-level `kill_timeout` + `WORKER_DRAIN_DEADLINE_S` (see `deploy/fly/`) | Pinned by `tests/architecture/test_deploy_worker_shutdown.py` |
 | Helm | `saqRunner.terminationGracePeriodSeconds: 180` | Above the 90s ceiling + handback |
 | Compose (split services) | `stop_grace_period: 180s` on `saq-runner` and `saq-system` | Same ceiling + handback |
-| Compose (all-in-one bundle) | `stop_grace_period: 300s` on `farna-control`, and `stopwaitsecs=120` on each SAQ program in `deploy/supervisor/supervisord.conf` | supervisord stops its programs sequentially, so the container window must exceed the SUM (2 × 120s workers + 35s API + 10s nginx) |
+| Compose (all-in-one bundle) | `stop_grace_period: 420s` on `farna-control`, and `stopwaitsecs=120` on each SAQ program in `deploy/supervisor/supervisord.conf` | supervisord stops its programs sequentially, so the container window must exceed the SUM (3 × 120s workers + 35s API + 10s nginx = 405s worst case since FAR-3543; 420s leaves 15s headroom) |
 
 Docker's default stop timeout is 10s, which SIGKILLs the worker mid-drain and
 orphans every in-flight run. All four compose shapes now declare a window, and
 `tests/architecture/test_compose_stop_grace.py` fails if one shrinks below the
 drain ceiling — or if the packaged release bundle loses it.
+
+**Upgrade behaviour: a second runs worker (FAR-3543).** The default is now two
+`saq-runs` workers plus the unchanged one `saq-system` worker. An existing
+native install and the root/local Compose stacks gain the second runs worker on
+upgrade unless pinned to one with `SAQ_RUNS_WORKER_COUNT=1` (native launcher
+`config.env`, or the project `.env` for root/local Compose); the packaged
+all-in-one image always starts both in-image `saq-runs` programs. The second
+worker is an extra Python process, so budget its memory/CPU and note the
+connection math: the native launcher defaults EVERY native SAQ worker's
+`SAQ_WORKER_DB_POOL_SIZE` to 20 (both runs workers plus the system worker), and
+the Compose files set every SAQ worker to 20, so in both stacks 2 runs + 1
+system (60) plus the API's 30-connection pool ceiling = 90 <= the bundled
+Postgres `max_connections=100`, leaving headroom for the system cron engine's
+~1 real connection. An operator `SAQ_WORKER_DB_POOL_SIZE` value in `config.env`
+or the environment overrides the native default.
+`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` is a deployment-wide total split across
+the runs workers (`SAQ_RUNS_WORKER_COUNT` / `SAQ_RUNS_WORKER_INDEX`), so the
+second worker does not double the local-agent concurrency total.
 
 - Only an exact `active` value of `true` holds anything. A failure to read the
   flag fails closed: an unreadable drain state never silently admits a sandbox
@@ -598,6 +616,23 @@ carries the exact injections, error counts and contract boundary.
 | Restart the single volatile Redis instance (SIGTERM; NOT failover) | Redis back 3.9s, but readiness 503 until 85.3s and Service refused connections from ~29s; 16 transport failures, 0 5xx; Redis keys 48 -> 30 | 85.3s readiness | 0 committed rows lost; volatile queue keys lost | outside contract (HA/persistent Redis required) |
 | Fail Postgres during the pre-upgrade migration Job | old release served after DB restore; schema stayed at K=0378 (no partial objects); fix-forward to 0384 in 198.7s; no chart snapshot | DB restored 49.1s; steady 247.8s | 0 committed rows lost | inside contract |
 
+FAR-3492 (2026-12-22) reproduced and fixed both worker-era findings. The
+node-drain timeout was a cold first API request: the first `/api/v1/...`
+request on a fresh API process built the OpenAPI query-contract index
+synchronously on the event loop (~8-18s), so the first request to the
+replacement backend pod timed out the 5s client. Readiness now builds that
+index off the event loop before reporting Ready; the targeted re-run recorded
+1804/1804 primary and readiness 200 responses (0 transport errors, 0 5xx, 0
+readiness 503) with drain 33.3s. The worker-replacement readiness flap was the
+replacement saq-runner pod being Ready before its SAQ heartbeat registered;
+`saq-runner`/`saq-system` now gate readiness on `/healthz/worker` (only 200
+once the worker heartbeat exists) with `maxSurge 1` / `maxUnavailable 0` and
+the worker refreshes its heartbeat until it exits; the targeted re-run
+recorded 309/309 primary and readiness 200 responses. The node-drain defect
+row above is therefore historical and resolved; details and before/after
+numbers are in
+[failure-injection-rehearsal.md](failure-injection-rehearsal.md#far-3492-targeted-re-run-2026-12-22).
+
 Infrastructure the customer must operate for these numbers: a Kubernetes
 cluster with two or more nodes, two backend replicas spread across nodes plus
 the PDB and drain grace, customer-operated HA PostgreSQL with durable storage
@@ -605,9 +640,9 @@ and promotion (for a real failover RTO/RPO - this rehearsal only restarts a
 single instance), customer-operated Redis HA/persistence (for queue durability
 - the volatile restart loses keys), and an out-of-band `pg_dump` /
 `farna-control backup` before a schema-changing Helm upgrade until FAR-2675
-adds a pre-upgrade snapshot to the chart. The node-drain defect and the
-fresh-install environment-binding gap are recorded as findings in the rehearsal
-report.
+adds a pre-upgrade snapshot to the chart. The node-drain timeout is fixed
+(FAR-3492); the fresh-install environment-binding gap remains a finding in the
+rehearsal report.
 
 **Frontend rollout and asset window (FAR-3337).** The frontend defaults to
 **two replicas** with `maxSurge 1` / `maxUnavailable 0`, `minReadySeconds 5`, a
@@ -638,8 +673,9 @@ determine whether this API can serve requests:
 
 | Check | During a worker rollout | Gates traffic (can 503)? |
 |---|---|---|
-| `database`, `redis`, `checkpointer`, `migrations`, `db_hygiene` | normal | yes (`migrations`/`db_hygiene` degrade only; they never 503) |
-| `saq_workers` - `runs` queue | new runner registers before the old worker's SAQ stats entry expires in the normal case | yes, per the ADR 043 determination contract |
+| `database`, `checkpointer`, `migrations`, `db_hygiene` | normal | yes (`migrations`/`db_hygiene` degrade only; they never 503) |
+| `redis` (PING) | normal | no - reports `degraded` (HTTP 200) when unreachable, never `unavailable` |
+| `saq_workers` - `runs` queue | the replacement saq-runner pod is Ready only after its own SAQ heartbeat registers (`/healthz/worker`) and the old worker refreshes its heartbeat until it exits (FAR-3492), so the queue stays covered through a roll | yes, per the ADR 043 determination contract |
 | `saq_workers` - `system` queue | missing while the single `saq-system` pod is replaced | no - reports `degraded` (HTTP 200), never `unavailable` |
 | `system_crons` (`fire_due_triggers` heartbeat) | stale until the new system worker's first cron tick | no - reports `degraded` (HTTP 200), never `unavailable` |
 | `dispatcher_reconcile` | degraded past 180s | only at its `unavailable` tier (5 min, FAR-199) |
@@ -690,6 +726,75 @@ it changes system-worker concurrency semantics. `dispatcher_reconcile` still
 gates at its 5-minute unavailable tier (FAR-199), so a system-worker outage
 longer than five minutes still turns readiness unavailable.
 
+### Readiness during a Redis outage and restart (FAR-3491)
+
+Redis is a single shared dependency, so an unreachable or freshly-restarted
+Redis is observed by every backend replica at the same moment. Readiness
+separates a **confirmed-bad** reading from an **undeterminable** one for every
+Redis-backed check:
+
+| Check | Redis unreachable (read fails) | Redis reachable, empty / missing | Gates traffic (can 503)? |
+|---|---|---|---|
+| `redis` (PING) | `degraded` | `ok` once reachable | no |
+| `saq_workers` - `runs` queue | `degraded` for the first 300s of a sustained outage (never advances the confirmed-empty probe counter), then `unavailable` | `degraded` inside the Redis store-restart grace, then the normal confirmed-empty probe grace (4 probes) | yes - confirmed-empty, or a sustained (300s) store outage |
+| `dispatcher_reconcile` | `ok` (fail-open) | present-but-stale past 300s gates; a missing key reports `degraded` inside the store-restart grace and `unavailable` (never-run) after it | yes - stale / never-run outside the grace |
+| `saq_workers` - `system` queue, `system_crons` | `degraded` | `degraded` | no (FAR-3507) |
+| advisory sweeps | `ok` (fail-open) | `degraded` on a missing/stale key after warm-up | no |
+
+The rule applies the ADR 072 principle (a normal transient state reports
+`degraded` and stays ready): a shared-dependency blip that makes every
+replica report the same failure must not remove every Service endpoint, because
+that turns a short dependency outage into an API outage that outlasts it. An
+unreachable Redis is **undeterminable** about the deployment — it is not
+evidence the worker pool is dead — so the `runs` queue's read failure reports
+`degraded` and never advances the confirmed-empty probe counter
+(`confirmed-empty` still fails closed after its grace tier, because the store
+answered). The ADR 043 Decision 3 bounded fail-open is kept: once the store
+outage has been sustained for 300s (`_UNDETERMINABLE_STORE_OUTAGE_SECONDS`) the
+check reports `unavailable` (503). The grace is time-based rather than the
+shared 4-probe counter because per-request pollers (the launcher, the rehearsal
+client) age 4 probes in seconds; the ADR text in `devtools` should be amended
+to describe the sustained-outage window. The fault stays loud: `redis` is
+`degraded`, the aggregate is `degraded`, and the `health_readiness_alert` cron
+alerts on sustained degradation.
+
+A volatile Redis restart also wipes the liveness keys the checks read (the SAQ
+`worker_info` heartbeat zset and the `dispatcher_reconcile` stats key). A read
+can therefore succeed and be empty/missing until the workers re-register or
+the next system-cron tick rewrites the key. The **store-restart grace**
+(`_REDIS_RESTART_GRACE_SECONDS` = 240s, keyed on the Redis server's own
+`uptime_in_seconds`) treats an empty/missing reading in that window as lost
+metadata (`degraded`, non-gating) instead of confirmed-empty / never-run. The
+240s window is longer than both repopulation cadences (SAQ `worker_info` 89s,
+`dispatcher_reconcile` 60s cron tick) and the worst healthy reconcile
+inter-stamp gap (the 95s inner budget plus one 60s tick = 155s, bounded at
+179s with the 119s maximum budget), so the keys have a full cadence to return
+before the grace closes; after it, an empty queue or missing stats key gates
+again. A present-but-stale `dispatcher_reconcile` reading is never
+graced — it is content.
+
+Measured on the targeted `redis-restart` kind rehearsal (FAR-3140 harness,
+`--cases redis-restart`, 2026-12-22, two backend replicas, volatile single-instance
+Redis):
+
+| Metric | Before FAR-3491 | After FAR-3491 |
+|---|---|---|
+| Redis restored | 3.862s | 1.72s |
+| Readiness HTTP 503 samples | 201 (request loop) | 0 |
+| Service endpoints | 2 -> 0 at 27.2s -> 2 at ~52.7s | 2 throughout |
+| Client connection errors | 13 | 0 |
+| HTTP 5xx | 0 | 0 |
+| Readiness 200 restored | 52.0s | n/a — never left 200 (first 200 after injection 0.01s) |
+
+Volatile Redis keys are still reset by the restart (45 keys before; 0-30 observed after, depending on sampling instant) and committed Postgres state was
+intact in both runs. Queue durability and availability across a Redis failure
+still require customer-operated Redis HA/persistence (Sentinel/Cluster with AOF
+or equivalent); this change stops the API traffic gate from amplifying a brief
+Redis blip into a Service-wide outage. The aggregate readiness body remains
+`degraded` while the SAQ heartbeat and reconcile stats keys repopulate (bounded
+by the 89s / 60s cadences), returning to `ok` once they are back; traffic is
+served throughout.
+
 ## Compose (single server)
 
 The production compose file is `deploy/compose/docker-compose.prod.yml`. The
@@ -702,11 +807,10 @@ selects the release. If you deploy from the bundle, use the new bundle's
 
 **What is true today.** Compose stops the old container before starting the new
 one, so an upgrade has brief downtime and is not a rolling update. The service
-sets no `stop_grace_period`, so Docker's 10 second default applies and can
-SIGKILL the container before the SAQ worker drain completes; a deploy can
-therefore orphan an in-flight run, which the reconciler later re-dispatches.
-A stop window sized to the worker drain is FAR-3135. The pre-upgrade snapshot
-is automatic when a migration is pending.
+declares `stop_grace_period: 420s` (sized to supervisord's 405s sequential stop
+budget across two runs workers, the system worker, the API and nginx; FAR-3135 /
+FAR-3543), so a stop lets the SAQ workers drain and hand back in-flight work.
+The pre-upgrade snapshot is automatic when a migration is pending.
 
 1. **Run the preflight from a container of the target image**, with the service
    entrypoint overridden. The image's own entrypoint runs `bootstrap_role` and
