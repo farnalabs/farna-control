@@ -1,4 +1,7 @@
 # syntax=docker/dockerfile:1.29
+# FAR-3337: override this at publication time with the previous frontend image
+# digest. The nginx base is an intentional first-publication fallback.
+ARG PREVIOUS_FRONTEND_IMAGE=nginx:alpine
 FROM node:26-alpine AS build
 WORKDIR /app
 COPY package.json pnpm-lock.yaml .npmrc pnpm-workspace.yaml ./
@@ -29,11 +32,62 @@ ARG VITE_DATADOG_RUM_CLIENT_TOKEN=""
 ARG VITE_GRAFANA_FARO_URL=""
 ENV VITE_GRAFANA_FARO_URL=${VITE_GRAFANA_FARO_URL}
 RUN VITE_DATADOG_RUM_CLIENT_TOKEN="${VITE_DATADOG_RUM_CLIENT_TOKEN}" pnpm run build
+# FAR-3337: record the asset filenames this build emitted so the next release
+# retains exactly one previous build's hashed chunks (not every older build's,
+# which would grow the image without bound).
+RUN mkdir -p /app/dist/assets && \
+    cd /app/dist/assets && \
+    find . -type f | sed 's#^\./##' | sort > /app/current-assets.txt
+
+# FAR-3337: the previous published frontend image whose hashed assets are
+# retained for one release window. The default is the same nginx base image
+# (which has no /assets directory), so a build without the arg behaves exactly
+# as before. The publish workflow passes the previous published image digest.
+ARG PREVIOUS_FRONTEND_IMAGE=nginx:alpine
+FROM ${PREVIOUS_FRONTEND_IMAGE} AS previous-frontend
 
 FROM nginx:alpine
 RUN apk add --no-cache ca-certificates libcap tzdata
+# Stage the previous image's /usr/share/nginx tree (html + the non-served
+# .farna-assets manifest) before merging. The manifest lives OUTSIDE the web
+# root so nginx never serves it.
+COPY --from=previous-frontend /usr/share/nginx/ /tmp/previous-nginx/
 COPY --from=build /app/dist /usr/share/nginx/html
-RUN rm /etc/nginx/conf.d/default.conf
+COPY --from=build /app/current-assets.txt /tmp/current-assets.txt
+# FAR-3337: merge the previous build's hashed assets into the new assets
+# directory so a tab loaded before a roll still resolves its old chunk names.
+# Only files listed in the previous build's own manifest are copied, so the
+# image retains one previous build rather than an ever-growing history. A
+# previous image published before this manifest existed falls back to copying
+# all of its /assets entries for that single transition.
+RUN set -e; \
+    copied=0; \
+    if [ -s /tmp/previous-nginx/.farna-assets ]; then \
+      while IFS= read -r rel; do \
+        [ -n "$rel" ] || continue; \
+        src="/tmp/previous-nginx/html/assets/$rel"; \
+        dst="/usr/share/nginx/html/assets/$rel"; \
+        if [ -f "$src" ] && [ ! -e "$dst" ]; then \
+          mkdir -p "$(dirname "$dst")"; \
+          cp "$src" "$dst"; \
+          copied=$((copied + 1)); \
+        fi; \
+      done < /tmp/previous-nginx/.farna-assets; \
+    elif [ -d /tmp/previous-nginx/html/assets ]; then \
+      for src in $(find /tmp/previous-nginx/html/assets -type f); do \
+        rel="${src#/tmp/previous-nginx/html/assets/}"; \
+        dst="/usr/share/nginx/html/assets/$rel"; \
+        if [ ! -e "$dst" ]; then \
+          mkdir -p "$(dirname "$dst")"; \
+          cp "$src" "$dst"; \
+          copied=$((copied + 1)); \
+        fi; \
+      done; \
+    fi; \
+    echo "FAR-3337: retained ${copied} previous frontend asset(s)"; \
+    cp /tmp/current-assets.txt /usr/share/nginx/.farna-assets; \
+    rm -rf /tmp/previous-nginx /tmp/current-assets.txt && \
+    rm /etc/nginx/conf.d/default.conf
 COPY <<'EOF' /etc/nginx/conf.d/default.conf
 # SCIM 2.0 provisioning front-door rate limit (FAR-3235). A DEDICATED zone, so an
 # IdP full-sync burst can never consume the capacity the UI/API relies on and the
@@ -48,6 +102,18 @@ server {
     server_name _;
     root /usr/share/nginx/html;
     index index.html;
+
+    # FAR-3337: hashed Vite assets. The previous build's hashed chunks are
+    # retained in this image for one release window (see the copy step above).
+    # A missing hashed asset must return 404, never the SPA index.html — a 200
+    # HTML answer to a JavaScript import makes the failure opaque, while a 404
+    # triggers the client's one-shot chunk recovery. `^~` keeps this prefix
+    # ahead of the SPA catch-all.
+    location ^~ /assets/ {
+        try_files $uri =404;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
 
     location / {
         try_files $uri $uri/ /index.html;
@@ -95,6 +161,10 @@ server {
     # catch-all and be answered 200 HTML (the FAR-2956 symptom). Redirect it into
     # the trailing-slash prefix that the SCIM location serves.
     location = /scim {
+        # Keep the redirect relative so the client preserves the scheme, host
+        # and published port it used (FAR-3493); an absolute Location is built
+        # from nginx's own listen port (80), breaking port-mapped front doors.
+        absolute_redirect off;
         return 308 /scim/;
     }
 

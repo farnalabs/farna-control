@@ -78,15 +78,15 @@ from farna.api.mcp_server import (
     copy_library_primitive,
     create_agent,
     create_api_key,
+    create_check_definition,
     create_connector,
-    create_eval_definition,
     create_model_backend,
     create_pipeline,
     create_schema,
     create_secret,
     create_trigger,
+    delete_check_definition,
     delete_connector,
-    delete_eval_definition,
     delete_pipeline,
     delete_secret,
     delete_trigger,
@@ -95,12 +95,12 @@ from farna.api.mcp_server import (
     get_integration_status,
     get_org_config,
     get_pipeline_graph_tool,
-    get_run_evals,
+    get_run_checks,
     get_run_output,
     get_trigger,
     infer_schema,
     list_api_keys,
-    list_eval_definitions,
+    list_check_definitions,
     list_housekeeping,
     list_pipelines_tool,
     list_runs,
@@ -118,7 +118,7 @@ from farna.api.mcp_server import (
     search_documentation,
     search_library,
     set_org_triggers_paused,
-    update_eval_definition,
+    update_check_definition,
     update_parameter_schema,
     update_parameter_set,
     update_pipeline_graph,
@@ -133,7 +133,7 @@ from farna.core.analytics.builder import (
     AnalyticsTriggerType,
 )
 from farna.core.analytics.service import AnalyticsParams
-from farna.core.eval_engine.policy_gate import PolicyGateBindingViolationError
+from farna.core.check_engine.policy_gate import PolicyGateBindingViolationError
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -173,8 +173,8 @@ def _mock_session() -> AsyncMock:
     # TestTriggerToolGaps.test_delete_trigger_soft_delete_returns_none, whose
     # un-patched _pipeline_team_gate reaches the guard via
     # pipeline_team_scope_team_blind. Type it as a MagicMock returning True.
-    # ``add`` is the other sync method in the FAR-1629 family: the eval
-    # create/update chain (eval_engine.eval_definition_write) calls
+    # ``add`` is the other sync method in the FAR-1629 family: the check
+    # create/update chain (check_engine.check_definition_write) calls
     # ``session.add(...)`` non-awaited on these doubles, which a bare-AsyncMock
     # child turns into a dangling coroutine.
     session.in_transaction = MagicMock(return_value=True)
@@ -1547,9 +1547,9 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             result = await get_run_output(run_id=str(uuid.uuid4()), node_id="n")
         assert result["error"] == "server_error"
 
-    async def test_get_run_evals_internal_error(self) -> None:
-        with patch.object(ms, "_get_run_evals_impl", side_effect=RuntimeError("boom")):
-            result = await get_run_evals(run_id=str(uuid.uuid4()))
+    async def test_get_run_checks_internal_error(self) -> None:
+        with patch.object(ms, "_get_run_checks_impl", side_effect=RuntimeError("boom")):
+            result = await get_run_checks(run_id=str(uuid.uuid4()))
         assert result["error"] == "server_error"
 
     async def test_cancel_run_internal_error(self) -> None:
@@ -1562,7 +1562,7 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             result = await ms.list_pending_hitl()
         assert result["error"] == "server_error"
 
-    async def test_list_eval_definitions_internal_error(self) -> None:
+    async def test_list_check_definitions_internal_error(self) -> None:
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch(
@@ -1570,18 +1570,22 @@ class TestSimpleToolErrorHandlers(_AuthContext):
                 new=AsyncMock(side_effect=RuntimeError("boom")),
             ),
         ):
-            result = await list_eval_definitions()
+            result = await list_check_definitions()
         assert result["error"] == "server_error"
 
     async def test_create_model_backend_error_envelopes(self) -> None:
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
+            patch("farna.db.crud.model_backend.get_model_backend_by_name_for_update", new=AsyncMock(return_value=None)),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
             patch.object(ms, "db_create_model_backend", side_effect=ProgrammingError("s", {}, Exception())),
         ):
             result = await create_model_backend(name="n", display_name="d", provider="openai", model_id="m")
         assert result["error"] == "migration_required"
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
+            patch("farna.db.crud.model_backend.get_model_backend_by_name_for_update", new=AsyncMock(return_value=None)),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
             patch.object(ms, "db_create_model_backend", side_effect=RuntimeError("boom")),
         ):
             result = await create_model_backend(name="n", display_name="d", provider="openai", model_id="m")
@@ -1602,6 +1606,8 @@ class TestSimpleToolErrorHandlers(_AuthContext):
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "_session") as session_cm,
+            patch("farna.db.crud.model_backend.get_model_backend_by_name_for_update", new=AsyncMock(return_value=None)),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
             patch.object(ms, "db_create_model_backend", new=create_mock),
             patch(
                 "farna.core.mcp_setup_handoff.create_handoff",
@@ -1650,6 +1656,8 @@ class TestSimpleToolErrorHandlers(_AuthContext):
         mb.status = "pending_setup"
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
+            patch("farna.db.crud.model_backend.get_model_backend_by_name_for_update", new=AsyncMock(return_value=None)),
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
             patch.object(ms, "db_create_model_backend", new=AsyncMock(return_value=mb)),
             patch("farna.core.mcp_setup_handoff.create_handoff", new=AsyncMock(return_value={})),
             patch.object(ms, "_session"),
@@ -2346,7 +2354,12 @@ class TestTriggerPipelinePaths(_AuthContext):
         assert err is not None
         assert err["error"] == "snapshot_failed"
 
-    async def test_create_manual_run_empty_graph(self) -> None:
+    async def test_create_manual_run_empty_graph_propagates_refusal(self) -> None:
+        """FAR-3381: an empty graph is refused after the snapshot row exists,
+        so the refusal must escape the session body (rollback) rather than
+        return an error dict that commits the snapshot."""
+        from farna.api.mcp_tools.runs import _EmptyPipelineGraphError
+
         pipeline = MagicMock()
         pipeline.owner_team_id = None
         snapshot = MagicMock()
@@ -2357,10 +2370,71 @@ class TestTriggerPipelinePaths(_AuthContext):
                 "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
                 new=AsyncMock(return_value=snapshot),
             ),
+            pytest.raises(_EmptyPipelineGraphError) as exc_info,
         ):
-            _run_id, _thread_id, err = await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
-        assert err is not None
-        assert err["error"] == "validation_failed"
+            await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
+        assert "no nodes" in str(exc_info.value)
+
+    async def test_create_manual_run_unbound_slot_propagates_refusal(self) -> None:
+        """FAR-3381: the refusal escapes _create_manual_run so the enclosing
+        _session transaction unwinds and the snapshot rolls back with it."""
+        from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+        from farna.ports import UnboundSlotError
+
+        pipeline = MagicMock()
+        pipeline.owner_team_id = None
+        snapshot = MagicMock()
+        snapshot.graph_json = {"nodes": [{"id": "n1"}]}
+        snapshot.environment_profile_id = uuid.uuid4()
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        with (
+            patch.object(ms, "get_pipeline", new=AsyncMock(return_value=pipeline)),
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+                new=AsyncMock(return_value=snapshot),
+            ),
+            patch(
+                "farna.db.crud.run.create_run",
+                new=AsyncMock(side_effect=error),
+            ),
+            pytest.raises(UnboundSlotError) as exc_info,
+        ):
+            await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
+        assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement in str(exc_info.value)
+
+    async def test_create_manual_run_binding_refusal_propagates_refusal(self) -> None:
+        """FAR-3381: same for BindingRefusedError — no error-dict return inside
+        the transaction (which would commit the snapshot)."""
+        from farna.ports import BindingDecision, BindingRefusedError
+
+        pipeline = MagicMock()
+        pipeline.owner_team_id = None
+        snapshot = MagicMock()
+        snapshot.graph_json = {"nodes": [{"id": "n1"}]}
+        snapshot.environment_profile_id = uuid.uuid4()
+        decision = BindingDecision(
+            port="execution_environment",
+            eligible=False,
+            refusal_code="missing_required_capability",
+            missing_required=("workspace.exec",),
+            capability_deltas=(),
+            available_capabilities=frozenset(),
+        )
+        error = BindingRefusedError(decision, adapter_identity="adapter")
+        with (
+            patch.object(ms, "get_pipeline", new=AsyncMock(return_value=pipeline)),
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+                new=AsyncMock(return_value=snapshot),
+            ),
+            patch(
+                "farna.db.crud.run.create_run",
+                new=AsyncMock(side_effect=error),
+            ),
+            pytest.raises(BindingRefusedError) as exc_info,
+        ):
+            await _create_manual_run(_mock_session(), _ORG_ID, uuid.uuid4(), str(uuid.uuid4()), {})
+        assert "workspace.exec" in str(exc_info.value)
 
     async def test_impl_invalid_pipeline_id(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
@@ -2436,6 +2510,46 @@ class TestTriggerPipelinePaths(_AuthContext):
             result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
         assert result["error"] == "storage_exhausted"
 
+    async def test_empty_graph_refusal_mapping(self) -> None:
+        """FAR-3381: the post-snapshot empty-graph refusal is caught at the
+        tool level so the snapshot rolls back, while keeping the envelope."""
+        from farna.api.mcp_tools.runs import _EmptyPipelineGraphError
+
+        pipeline_id = str(uuid.uuid4())
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=_EmptyPipelineGraphError(pipeline_id)):
+            result = await ms.trigger_pipeline(pipeline_id=pipeline_id)
+        assert result["error"] == "validation_failed"
+        assert "no nodes" in result["detail"]
+
+    async def test_unbound_slot_error_mapping(self) -> None:
+        """FAR-3381: binding refusals are caught at the tool level (like
+        PipelineNotRunnableError) so the _session transaction unwinds."""
+        from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+        from farna.ports import UnboundSlotError
+
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=error):
+            result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result["error"] == "binding_unbound"
+        assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement in result["detail"]
+
+    async def test_binding_refused_error_mapping(self) -> None:
+        from farna.ports import BindingDecision, BindingRefusedError
+
+        decision = BindingDecision(
+            port="execution_environment",
+            eligible=False,
+            refusal_code="missing_required_capability",
+            missing_required=("workspace.exec",),
+            capability_deltas=(),
+            available_capabilities=frozenset(),
+        )
+        error = BindingRefusedError(decision, adapter_identity="adapter")
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=error):
+            result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result["error"] == "binding_refused"
+        assert "workspace.exec" in result["detail"]
+
     async def test_migration_required_mapping(self) -> None:
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=ProgrammingError("s", {}, Exception())):
             result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
@@ -2448,7 +2562,7 @@ class TestTriggerPipelinePaths(_AuthContext):
 
 
 # ---------------------------------------------------------------------------
-# Eval definition tools
+# Check definition tools
 # ---------------------------------------------------------------------------
 
 
@@ -2474,7 +2588,7 @@ def _typed_judge_config() -> dict:
     }
 
 
-class TestEvalDefinitionTools(_AdminContext):
+class TestCheckDefinitionTools(_AdminContext):
     def test_assert_failure_behaviour_rejects_unknown(self) -> None:
         # FAR-1103 chunk 5a retired the helper; the symbol must not reappear
         # without restoring its validation coverage alongside it.
@@ -2485,12 +2599,12 @@ class TestEvalDefinitionTools(_AdminContext):
 
     async def test_create_auth_expired(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=False)):
-            result = await create_eval_definition(pipeline_id=str(uuid.uuid4()), name="n", eval_type="model_judge")
+            result = await create_check_definition(pipeline_id=str(uuid.uuid4()), name="n", check_type="model_judge")
         assert result["error"] == "auth_expired"
 
     async def test_create_rejects_blank_name(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await create_eval_definition(pipeline_id=str(uuid.uuid4()), name="  ", eval_type="model_judge")
+            result = await create_check_definition(pipeline_id=str(uuid.uuid4()), name="  ", check_type="model_judge")
         assert result["error"] == "invalid_name"
 
     async def test_create_rejects_bad_failure_behaviour(self) -> None:
@@ -2498,33 +2612,33 @@ class TestEvalDefinitionTools(_AdminContext):
         # shell no longer accepts the parameter, so the call fails rather than
         # silently applying an unvalidated behaviour.
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await create_eval_definition(pipeline_id=str(uuid.uuid4()), name="n", eval_type="model_judge", failure_behaviour="retry")
+            result = await create_check_definition(pipeline_id=str(uuid.uuid4()), name="n", check_type="model_judge", failure_behaviour="retry")
         assert result.get("error"), result
 
     async def test_create_rejects_bad_pass_threshold(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await create_eval_definition(pipeline_id=str(uuid.uuid4()), name="n", eval_type="model_judge", pass_threshold=2.0)
+            result = await create_check_definition(pipeline_id=str(uuid.uuid4()), name="n", check_type="model_judge", pass_threshold=2.0)
         assert result["error"] == "invalid_pass_threshold"
 
     async def test_create_rejects_invalid_pipeline_id(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await create_eval_definition(pipeline_id="nope", name="n", eval_type="model_judge")
+            result = await create_check_definition(pipeline_id="nope", name="n", check_type="model_judge")
         assert result["error"] == "invalid_id"
 
     async def test_create_rejects_invalid_node_id(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await create_eval_definition(pipeline_id=str(uuid.uuid4()), node_id="nope", name="n", eval_type="model_judge")
+            result = await create_check_definition(pipeline_id=str(uuid.uuid4()), node_id="nope", name="n", check_type="model_judge")
         assert result["error"] == "invalid_id"
 
     async def test_create_guardrail_validation_failure(self) -> None:
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch(
-                "farna.core.eval_engine.eval_definition_write.validate_guardrail_request",
+                "farna.core.check_engine.check_definition_write.validate_guardrail_request",
                 side_effect=StarletteHTTPException(422, "bad guardrail"),
             ),
         ):
-            result = await create_eval_definition(pipeline_id=str(uuid.uuid4()), name="n", eval_type="guardrail", config_json={})
+            result = await create_check_definition(pipeline_id=str(uuid.uuid4()), name="n", check_type="guardrail", config_json={})
         assert result["error"] == "validation_failed"
 
     async def test_create_pipeline_not_found(self) -> None:
@@ -2532,10 +2646,10 @@ class TestEvalDefinitionTools(_AdminContext):
         session.execute.return_value = _make_execute_result(scalar_one_or_none=None)
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
-            patch("farna.api.routes.evals._validate_guardrail_request", return_value=None),
+            patch("farna.api.routes.checks._validate_guardrail_request", return_value=None),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await create_eval_definition(pipeline_id=str(uuid.uuid4()), name="n", eval_type="model_judge")
+            result = await create_check_definition(pipeline_id=str(uuid.uuid4()), name="n", check_type="model_judge")
         assert result["error"] == "pipeline_not_found"
 
     @pytest.mark.parametrize(
@@ -2557,14 +2671,14 @@ class TestEvalDefinitionTools(_AdminContext):
             session.execute.side_effect = exc
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
-            patch("farna.api.routes.evals._validate_guardrail_request", return_value=None),
-            patch("farna.api.routes.evals._eval_def_to_dict", return_value={"id": "x"}),
+            patch("farna.api.routes.checks._validate_guardrail_request", return_value=None),
+            patch("farna.api.routes.checks._check_def_to_dict", return_value={"id": "x"}),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await create_eval_definition(
+            result = await create_check_definition(
                 pipeline_id=str(uuid.uuid4()),
                 name="n",
-                eval_type="model_judge",
+                check_type="model_judge",
                 config_json=_typed_judge_config(),
             )
         assert result["error"] == expected
@@ -2575,14 +2689,14 @@ class TestEvalDefinitionTools(_AdminContext):
         session.execute.return_value = _make_execute_result(scalar_one_or_none=pipeline)
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
-            patch("farna.api.routes.evals._validate_guardrail_request", return_value=None),
+            patch("farna.api.routes.checks._validate_guardrail_request", return_value=None),
             patch(
-                "farna.api.routes.evals._eval_def_to_dict",
+                "farna.api.routes.checks._check_def_to_dict",
                 side_effect=StarletteHTTPException(500, "serialize fail"),
             ),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await create_eval_definition(pipeline_id=str(uuid.uuid4()), name="n", eval_type="model_judge")
+            result = await create_check_definition(pipeline_id=str(uuid.uuid4()), name="n", check_type="model_judge")
         assert result["error"] == "validation_failed"
 
     async def test_create_policy_gate_binding_violation(self) -> None:
@@ -2593,75 +2707,75 @@ class TestEvalDefinitionTools(_AdminContext):
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch(
-                "farna.core.eval_engine.eval_definition_write.create_or_update_eval",
+                "farna.core.check_engine.check_definition_write.create_or_update_check",
                 side_effect=PolicyGateBindingViolationError([{"exclusion": "node_id_mismatch"}]),
             ),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await create_eval_definition(pipeline_id=str(uuid.uuid4()), name="n", eval_type="model_judge")
+            result = await create_check_definition(pipeline_id=str(uuid.uuid4()), name="n", check_type="model_judge")
         assert result["error"] == "validation_failed"
         assert "PolicyGate binding violation" in result["detail"]
 
     async def test_update_auth_expired(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=False)):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()))
+            result = await update_check_definition(check_id=str(uuid.uuid4()))
         assert result["error"] == "auth_expired"
 
     async def test_update_policy_gate_binding_violation(self) -> None:
         """A binding violation from the shared helper maps to the MCP
         ``validation_failed`` envelope on the update path."""
-        eval_def = MagicMock()
-        eval_def.eval_type = "model_judge"
-        eval_def.failure_behaviour = "warn"
-        eval_def.config_json = {}
+        check_def = MagicMock()
+        check_def.check_type = "model_judge"
+        check_def.failure_behaviour = "warn"
+        check_def.config_json = {}
         session = _mock_session()
-        session.execute.return_value = _make_execute_result(scalar_one_or_none=eval_def)
+        session.execute.return_value = _make_execute_result(scalar_one_or_none=check_def)
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch(
-                "farna.core.eval_engine.eval_definition_write.create_or_update_eval",
+                "farna.core.check_engine.check_definition_write.create_or_update_check",
                 side_effect=PolicyGateBindingViolationError([{"exclusion": "node_id_mismatch"}]),
             ),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()), name="n")
+            result = await update_check_definition(check_id=str(uuid.uuid4()), name="n")
         assert result["error"] == "validation_failed"
         assert "PolicyGate binding violation" in result["detail"]
 
-    async def test_update_rejects_bad_eval_type(self) -> None:
+    async def test_update_rejects_bad_check_type(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()), eval_type="bogus")
-        assert result["error"] == "invalid_eval_type"
+            result = await update_check_definition(check_id=str(uuid.uuid4()), check_type="bogus")
+        assert result["error"] == "invalid_check_type"
 
     async def test_update_rejects_bad_failure_behaviour(self) -> None:
         # Retired from the public tool signature (FAR-1103 chunk 5a): the tool
         # shell no longer accepts the parameter, so the call fails rather than
         # silently applying an unvalidated behaviour.
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()), failure_behaviour="retry")
+            result = await update_check_definition(check_id=str(uuid.uuid4()), failure_behaviour="retry")
         assert result.get("error"), result
 
     async def test_update_rejects_bad_pass_threshold(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()), pass_threshold=-0.5)
+            result = await update_check_definition(check_id=str(uuid.uuid4()), pass_threshold=-0.5)
         assert result["error"] == "invalid_pass_threshold"
 
     async def test_update_rejects_blank_name(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()), name="  ")
+            result = await update_check_definition(check_id=str(uuid.uuid4()), name="  ")
         assert result["error"] == "invalid_name"
 
     async def test_update_rejects_overlong_name(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()), name="x" * 256)
+            result = await update_check_definition(check_id=str(uuid.uuid4()), name="x" * 256)
         assert result["error"] == "invalid_name"
 
     async def test_update_rejects_invalid_ids(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await update_eval_definition(eval_id="nope")
+            result = await update_check_definition(check_id="nope")
         assert result["error"] == "invalid_id"
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()), node_id="nope")
+            result = await update_check_definition(check_id=str(uuid.uuid4()), node_id="nope")
         assert result["error"] == "invalid_id"
 
     async def test_update_not_found(self) -> None:
@@ -2671,34 +2785,34 @@ class TestEvalDefinitionTools(_AdminContext):
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()), name="n")
-        assert result["error"] == "eval_definition_not_found"
+            result = await update_check_definition(check_id=str(uuid.uuid4()), name="n")
+        assert result["error"] == "check_definition_not_found"
 
     async def test_update_full_success(self) -> None:
-        eval_def = MagicMock()
-        eval_def.eval_type = "model_judge"
-        eval_def.failure_behaviour = "warn"
-        eval_def.config_json = _typed_judge_config()
-        eval_def.version = 1
+        check_def = MagicMock()
+        check_def.check_type = "model_judge"
+        check_def.failure_behaviour = "warn"
+        check_def.config_json = _typed_judge_config()
+        check_def.version = 1
         session = _mock_session()
-        session.execute.return_value = _make_execute_result(scalar_one_or_none=eval_def)
+        session.execute.return_value = _make_execute_result(scalar_one_or_none=check_def)
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
-            patch("farna.api.routes.evals._validate_guardrail_request", return_value=None),
-            patch("farna.api.routes.evals._eval_def_to_dict", return_value={"id": "x"}),
+            patch("farna.api.routes.checks._validate_guardrail_request", return_value=None),
+            patch("farna.api.routes.checks._check_def_to_dict", return_value={"id": "x"}),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await update_eval_definition(
-                eval_id=str(uuid.uuid4()),
+            result = await update_check_definition(
+                check_id=str(uuid.uuid4()),
                 node_id=str(uuid.uuid4()),
                 name="new-name",
-                eval_type="model_judge",
+                check_type="model_judge",
                 config_json=_typed_judge_config(),
                 pass_threshold=0.5,
                 suite_id="suite-1",
             )
         assert result == {"id": "x"}
-        assert eval_def.version == 2
+        assert check_def.version == 2
 
     async def test_create_rejects_a_legacy_judge_config_and_surfaces_the_code(self) -> None:
         """MCP must return the D8 code + remediation, not a log constant."""
@@ -2710,10 +2824,10 @@ class TestEvalDefinitionTools(_AdminContext):
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await create_eval_definition(
+            result = await create_check_definition(
                 pipeline_id=str(uuid.uuid4()),
                 name="legacy-judge",
-                eval_type="model_judge",
+                check_type="model_judge",
                 config_json=legacy,
             )
 
@@ -2723,30 +2837,30 @@ class TestEvalDefinitionTools(_AdminContext):
 
     async def test_update_rejects_a_legacy_judge_edit_and_surfaces_the_code(self) -> None:
         legacy = {"field": "output", "model_backend_id": str(uuid.uuid4())}
-        eval_def = MagicMock()
-        eval_def.id = uuid.uuid4()
-        eval_def.pipeline_id = uuid.uuid4()
-        eval_def.account_id = uuid.uuid4()
-        eval_def.node_id = None
-        eval_def.name = "legacy-judge"
-        eval_def.eval_type = "model_judge"
-        eval_def.config_json = legacy
-        eval_def.version = 1
-        eval_def.pass_threshold = None
-        eval_def.suite_id = None
-        eval_def.eval_suite_id = None
+        check_def = MagicMock()
+        check_def.id = uuid.uuid4()
+        check_def.pipeline_id = uuid.uuid4()
+        check_def.account_id = uuid.uuid4()
+        check_def.node_id = None
+        check_def.name = "legacy-judge"
+        check_def.check_type = "model_judge"
+        check_def.config_json = legacy
+        check_def.version = 1
+        check_def.pass_threshold = None
+        check_def.suite_id = None
+        check_def.check_suite_id = None
         session = _mock_session()
         session.execute.side_effect = [
-            _make_execute_result(scalar_one_or_none=eval_def),  # _load_eval_def
+            _make_execute_result(scalar_one_or_none=check_def),  # _load_check_def
             _make_execute_result(scalar_one_or_none=None),  # PolicyGate lookup
-            _make_execute_result(scalar_one_or_none=eval_def),  # judge chokepoint: stored row
+            _make_execute_result(scalar_one_or_none=check_def),  # judge chokepoint: stored row
         ]
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await update_eval_definition(
-                eval_id=str(uuid.uuid4()),
+            result = await update_check_definition(
+                check_id=str(uuid.uuid4()),
                 config_json={**legacy, "instructions": "changed"},
             )
 
@@ -2755,39 +2869,39 @@ class TestEvalDefinitionTools(_AdminContext):
         assert result["hint"]
 
     async def test_update_guardrail_validation_failure(self) -> None:
-        eval_def = MagicMock()
-        eval_def.eval_type = "guardrail"
-        eval_def.failure_behaviour = "warn"
-        eval_def.config_json = {}
+        check_def = MagicMock()
+        check_def.check_type = "guardrail"
+        check_def.failure_behaviour = "warn"
+        check_def.config_json = {}
         session = _mock_session()
-        session.execute.return_value = _make_execute_result(scalar_one_or_none=eval_def)
+        session.execute.return_value = _make_execute_result(scalar_one_or_none=check_def)
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch(
-                "farna.core.eval_engine.eval_definition_write.validate_guardrail_request",
+                "farna.core.check_engine.check_definition_write.validate_guardrail_request",
                 side_effect=StarletteHTTPException(422, "bad guardrail"),
             ),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()), config_json={"action": "bogus"})
+            result = await update_check_definition(check_id=str(uuid.uuid4()), config_json={"action": "bogus"})
         assert result["error"] == "validation_failed"
 
     async def test_update_outer_http_exception(self) -> None:
-        eval_def = MagicMock()
-        eval_def.eval_type = "model_judge"
-        eval_def.failure_behaviour = "warn"
-        eval_def.config_json = {}
+        check_def = MagicMock()
+        check_def.check_type = "model_judge"
+        check_def.failure_behaviour = "warn"
+        check_def.config_json = {}
         session = _mock_session()
-        session.execute.return_value = _make_execute_result(scalar_one_or_none=eval_def)
+        session.execute.return_value = _make_execute_result(scalar_one_or_none=check_def)
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch(
-                "farna.core.eval_engine.eval_definition_write.create_or_update_eval",
+                "farna.core.check_engine.check_definition_write.create_or_update_check",
                 side_effect=StarletteHTTPException(422, "stamp fail"),
             ),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()), name="n")
+            result = await update_check_definition(check_id=str(uuid.uuid4()), name="n")
         assert result["error"] == "validation_failed"
 
     @pytest.mark.parametrize(
@@ -2810,31 +2924,31 @@ class TestEvalDefinitionTools(_AdminContext):
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await update_eval_definition(eval_id=str(uuid.uuid4()), name="n")
+            result = await update_check_definition(check_id=str(uuid.uuid4()), name="n")
         assert result["error"] == expected
 
     async def test_delete_auth_expired(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=False)):
-            result = await delete_eval_definition(eval_id=str(uuid.uuid4()))
+            result = await delete_check_definition(check_id=str(uuid.uuid4()))
         assert result["error"] == "auth_expired"
 
     async def test_delete_invalid_id(self) -> None:
         with patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)):
-            result = await delete_eval_definition(eval_id="nope")
+            result = await delete_check_definition(check_id="nope")
         assert result["error"] == "invalid_id"
 
     async def test_delete_guardrail_soft_audit_failure_is_swallowed(self) -> None:
-        eval_def = MagicMock()
-        eval_def.eval_type = "guardrail"
-        eval_def.name = "gatekeeper"
+        check_def = MagicMock()
+        check_def.check_type = "guardrail"
+        check_def.name = "gatekeeper"
         session = _mock_session()
-        session.execute.return_value = _make_execute_result(scalar_one_or_none=eval_def)
+        session.execute.return_value = _make_execute_result(scalar_one_or_none=check_def)
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch("farna.core.audit_logger.append_audit_event", side_effect=RuntimeError("audit down")),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await delete_eval_definition(eval_id=str(uuid.uuid4()))
+            result = await delete_check_definition(check_id=str(uuid.uuid4()))
         assert result["soft_deleted"] is True
         assert result["hard_deleted"] is False
 
@@ -2848,17 +2962,17 @@ class TestEvalDefinitionTools(_AdminContext):
         ],
     )
     async def test_delete_error_envelopes(self, exc: Exception, expected: str) -> None:
-        # The eval-load query raises the injected DB error, so the tool-shell
+        # The check-load query raises the injected DB error, so the tool-shell
         # envelope mapping (IntegrityError->conflict, etc.) is exercised. The
         # integrity-error-swallowed hard-delete branch is covered separately by
-        # test_eval_redirect_unit.py::test_hard_delete_blocked_by_decisions.
+        # test_check_redirect_unit.py::test_hard_delete_blocked_by_decisions.
         session = _mock_session()
         session.execute.side_effect = exc
         with (
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch.object(ms, "_session", return_value=_make_session_context(session)),
         ):
-            result = await delete_eval_definition(eval_id=str(uuid.uuid4()))
+            result = await delete_check_definition(check_id=str(uuid.uuid4()))
         assert result["error"] == expected
 
 

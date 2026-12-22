@@ -26,6 +26,21 @@ GIT_HOOK_CONTEXT_VARS: tuple[str, ...] = (
     "GIT_COMMON_DIR",
 )
 
+PREPUSH_CONFIRM_ENV: dict[str, str] = {
+    "tests": "FARNA_PUSH_CONFIRM_TESTS",
+    "coverage": "FARNA_PUSH_CONFIRM_COVERAGE",
+    "reviewed": "FARNA_PUSH_CONFIRM_REVIEWED",
+}
+
+PREPUSH_CONFIRM_FLAGS: dict[str, str] = {
+    "--confirm-tests": PREPUSH_CONFIRM_ENV["tests"],
+    "--confirm-coverage": PREPUSH_CONFIRM_ENV["coverage"],
+    "--confirm-reviewed": PREPUSH_CONFIRM_ENV["reviewed"],
+}
+
+PIPELINE_EXEMPTION_ENV = "FARNA_PUSH_PIPELINE_EXEMPTION"
+PIPELINE_EXEMPTIONS: tuple[str, ...] = ("merge-conflict", "deadline-safeguard")
+
 
 def strip_git_hook_context_vars(env: Mapping[str, str]) -> dict[str, str]:
     """Return a copy of *env* without the git hook-context variables."""

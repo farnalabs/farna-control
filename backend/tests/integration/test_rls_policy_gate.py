@@ -152,14 +152,15 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 
 # The tenant-table census is deliberate: if a table drops out of RLS (or a new
 # tenant table appears without one), the count changes and this gate must be
-# updated as a reviewed act rather than silently drifting. Currently 106 public
+# updated as a reviewed act rather than silently drifting. Currently 112 public
 # tables carry both ``relrowsecurity`` and ``organisation_id`` (0368 moved the
 # last two application-owned tables in; 0382 adds ``onboarding_dismissal``;
-# 0384 adds ``policy_decisions``; the
-# three runtime-managed LangGraph checkpoint tables still carry
+# 0389 adds ``policy_decisions``; migration 0386's R1 expand-only Eval->Check
+# migration adds six org-scoped Check tables alongside the retained legacy
+# tables; the three runtime-managed LangGraph checkpoint tables still carry
 # ``organisation_id`` without RLS and are outside ADR 070's invariant by
 # definition).
-_EXPECTED_TENANT_TABLE_COUNT = 106
+_EXPECTED_TENANT_TABLE_COUNT = 112
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {
@@ -898,7 +899,7 @@ _ORG_GUC_OUTSIDE_CENSUS: frozenset[str] = frozenset({"collection_install_entity"
 
 
 async def test_policy_decisions_enables_and_forces_row_level_security(db_engine: AsyncEngine) -> None:
-    """Migration 0384 must ENABLE and FORCE RLS on policy_decisions.
+    """Migration 0389 must ENABLE and FORCE RLS on policy_decisions.
 
     FORCE matters because the table's owner (farna_control_migrate) bypasses
     ENABLE-only RLS; removing the FORCE statement from the migration leaves

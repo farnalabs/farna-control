@@ -39,8 +39,9 @@ if TYPE_CHECKING:
     from farna.core.runtime_provider import RuntimeProvider
 
 from farna.core.agent_event_evidence import _event_part
+from farna.core.check_engine import CheckEngine
 from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV
-from farna.core.eval_engine import EvalEngine
+from farna.core.egress_broker import assert_no_provider_credentials_in_container
 from farna.core.guardrails.loop_intercept import LoopInterceptConfig
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.event_broker import RunEventBroker, get_registry
@@ -1881,11 +1882,8 @@ async def _sandbox_prepare_exec_environment(
         # farna-reviewbot PAT, not the default GITHUB_TOKEN identity).
         # The reserved-prefix validator already prevents overriding
         # FARNA_CONTROL_* vars, so update() below is the sanctioned override.
-        # FAR-592 (D6): ``_runner_bindings`` was resolved BEFORE the sandbox
-        # was created (see the provision-time block above the
-        # ``AsyncSandbox.create`` loop) and merges between the profile
-        # creds and the node envs — THE NODE WINS (see _build_sandbox_envs
-        # docstring for the deliberate precedence).
+        # Resolved runner bindings stay host-side on the egress broker; the
+        # container environment receives only the per-run broker token.
         sandbox_envs = _build_sandbox_envs(
             run_id=run_id,
             pipeline_id=pipeline_id,
@@ -1894,6 +1892,8 @@ async def _sandbox_prepare_exec_environment(
             sandbox_mode=sandbox_mode,
             env_vars_extra=env_vars_extra,
             runner_bindings=_runner_bindings,
+            sandbox_timeout=_exec_ctx.sandbox_timeout,
+            provider_type=_exec_ctx.provider,
         )
         sandbox_envs = {**_schema_dir_for_sandbox, **sandbox_envs}
         # FAR-296 Phase 4a: wall-clock spend budget — non-tick path. A very
@@ -1939,6 +1939,7 @@ async def _sandbox_prepare_exec_environment(
         if _issued_credential is not None:
             sandbox_envs["FARNA_CONTROL_API_KEY"] = _issued_credential.secret
             sandbox_envs[RUN_CREDENTIAL_PROVENANCE_ENV] = _issued_credential.provenance
+        assert_no_provider_credentials_in_container(environment=sandbox_envs)
     finally:
         _state.script_lease_claimed = _script_lease_claimed
     return sandbox_envs
@@ -1999,7 +2000,7 @@ async def _sandbox_wrap_command_with_bridge(
                 )
                 if bridge_defs:
                     _bridge_server = LoopInterceptCallbackServer(
-                        engine=EvalEngine(),
+                        engine=CheckEngine(),
                         definitions=bridge_defs,
                         config=loop_intercept_config,
                         audit_sink=partial(

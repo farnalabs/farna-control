@@ -57,6 +57,7 @@ from farna.core.pipeline_engine.node_runner import (
     make_sandbox_agent_fn,
 )
 from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
+from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 from farna.core.runtime_provider import (
     ExecProcess,
     ExecResult,
@@ -526,7 +527,7 @@ async def test_provider_rate_limit_enters_the_existing_backoff_then_queue_timeou
     )
 
     with (
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
         pytest.raises(SandboxQueueTimeoutError) as excinfo,
     ):
         await make_sandbox_agent_fn(_base_node_def())(_run_state())
@@ -549,7 +550,7 @@ async def test_provider_wrapped_sdk_rate_limit_still_backs_off(monkeypatch: pyte
     dispatch = install_fake_dispatch(monkeypatch, ref="sbx-wrapped-429", create_exception=wrapped)
 
     with (
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
         pytest.raises(SandboxQueueTimeoutError),
     ):
         await make_sandbox_agent_fn(_base_node_def())(_run_state())
@@ -669,7 +670,7 @@ async def test_cost_estimate_stamps_through_the_sanctioned_helper(monkeypatch: p
     fixture = {"status": "completed", "summary": "done", "cost_estimate_usd": 1.25}
     encoded = json.dumps(fixture).encode()
 
-    monkeypatch.setattr(nr, "_compute_sandbox_cost", _pinned)
+    monkeypatch.setattr(sandbox_interpretation, "_compute_sandbox_cost", _pinned)
     _install_log_tail(monkeypatch)
     fake_file_io.files["/home/user/output.json"] = encoded
     install_fake_dispatch(monkeypatch, ref="sbx-cost-on", exit_code=0)

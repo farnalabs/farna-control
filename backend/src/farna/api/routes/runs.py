@@ -46,6 +46,7 @@ from farna.api.dependencies import (
 )
 from farna.api.middleware.sensitive_mask import (
     is_sensitive_key,
+    mask_binding_snapshot_payload,
     mask_sensitive_value,
 )
 from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
@@ -55,7 +56,12 @@ from farna.api.services.run_application import ManualRunCommand, create_manual_r
 from farna.api.team_scope import enforce_run_start_team_gate, resolve_trigger_run_team_scope
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
+from farna.binding_snapshot.historical import (
+    binding_snapshot_payload,
+    load_run_binding_snapshot_in_session,
+)
 from farna.core.audit_coverage import audited
+from farna.core.capability_manifest.provenance import ProvenanceRecord
 from farna.core.cost_controller.breakdown.params import compute_run_warnings, compute_run_warnings_count
 from farna.core.dispatch import dispatch_run
 from farna.core.exceptions import (
@@ -93,6 +99,7 @@ from farna.core.pipeline_engine.recovery import (
 )
 from farna.core.pipeline_engine.workspace_input_audit import AUDIT_NODE_ID
 from farna.core.rate_limiter import TokenBucketRegistry
+from farna.core.run_field_provenance import build_run_field_provenance
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
 from farna.core.run_provenance import run_provenance_fields
 from farna.core.secret_patterns import mask_secret_values_in_text
@@ -332,6 +339,30 @@ async def _do_get_run_with_gate(
         if not await run_visible_to_principal(session, principal, run):
             raise RunNotFoundError(run_id)
         return run, await _run_gate_fired(session, run)
+
+
+async def _do_get_binding_snapshot(
+    factory: async_sessionmaker[AsyncSession],
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+) -> dict[str, Any] | None:
+    """Load a run's minted binding snapshot for a historical read (SNAP-02).
+
+    Reads ONLY the immutable ``run_binding_snapshots`` rows for the run, scoped
+    through the run's organisation — never a live adapter, binding or
+    configuration row, and never minting one on this read path. Returns ``None``
+    for a legacy run with no snapshot rows. Callers authorise the run first
+    (``get_run_status`` calls ``_do_get_run_with_gate`` and its ADR 070 §4 scope
+    clamp before this read).
+    """
+    async with factory() as session, session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        snapshots = await load_run_binding_snapshot_in_session(
+            session,
+            org_id=principal.organisation_id,
+            run_id=run_id,
+        )
+    return mask_binding_snapshot_payload(binding_snapshot_payload(snapshots))
 
 
 async def _do_get_child_run_rollup(
@@ -1185,6 +1216,48 @@ class TriggerRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class BindingSnapshotCapabilityDeltaResponse(BaseModel):
+    """One named capability delta recorded on a snapshot slot."""
+
+    port: str
+    contract_version: str
+    adapter_identifier: str
+    adapter_version: str
+    capability: str
+    required: bool
+    reason: str
+    effect: str
+    reference: str
+
+
+class BindingSnapshotSlotResponse(BaseModel):
+    """One immutable slot row rendered for a historical read (SNAP-02)."""
+
+    slot: str
+    contract_version: str
+    adapter_identifier: str
+    adapter_version: str
+    adapter_digest: str
+    manifest_digest: str
+    resolved_capabilities: list[str]
+    capability_deltas: list[BindingSnapshotCapabilityDeltaResponse]
+    model_requested_classes: list[str]
+    model_requested_identities: list[str]
+    model_served_identities: list[str]
+    model_identity_origins: list[str]
+    # Per-field provenance exactly as recorded on the snapshot row
+    # (provenance_class plus only the qualifier the class requires).
+    model_identity_provenance: dict[str, dict[str, str]]
+    binding_config: dict[str, Any]
+
+
+class BindingSnapshotResponse(BaseModel):
+    """The mint-time binding snapshot a historical read resolves against."""
+
+    schema_version: str
+    slots: list[BindingSnapshotSlotResponse]
+
+
 class RunResponse(BaseModel):
     run_id: uuid.UUID
     status: str
@@ -1292,6 +1365,17 @@ class RunResponse(BaseModel):
     # derived from ``execution_origin`` via ``core.provenance``; additive and
     # always present alongside ``execution_origin``.
     provenance: str | None = None
+    # FAR-3410 / PROV-04: per-field provenance table for the run record —
+    # observed, derived with method, reported with author or unavailable with
+    # reason, one record per field. Additive/nullable.
+    field_provenance: list[ProvenanceRecord] | None = None
+    # SNAP-02: the immutable mint-time binding snapshot rendered for this
+    # historical read (slot adapter identity/capabilities, model identity with
+    # provenance, frozen binding configuration). Read ONLY from the run's
+    # ``run_binding_snapshots`` rows — never a live adapter, binding or
+    # configuration row. NULL for a legacy run with no minted snapshot (and on
+    # creation responses, which are not historical reads).
+    binding_snapshot: BindingSnapshotResponse | None = None
     trigger_actor: str | None = None
     trigger_id: uuid.UUID | None = None
     heartbeat_at: datetime | None = None
@@ -1518,6 +1602,7 @@ def _build_run_response(
     workspace_inputs: list[dict[str, Any]] | None = None,
     deadline_triage: list[dict[str, Any]] | None = None,
     outputs_json: dict[str, Any] | None = None,
+    binding_snapshot: dict[str, Any] | None = None,
 ) -> RunResponse:
     """Build a RunResponse from a Run ORM entity, populating derived fields.
 
@@ -1525,6 +1610,8 @@ def _build_run_response(
     needs an open-transaction session for the FAR-583 markers read).
     *outputs_json* is the reassembled outputs dict for the run (FAR-147), used
     to extract the legacy agent verdict.
+    *binding_snapshot* is the historical read projection rendered from the run's
+    immutable snapshot rows (SNAP-02); it is never derived from live config.
     """
     ctx = ctx or _RunDisplayContext()
     token_consumption = _resolve_token_consumption(run)
@@ -1592,6 +1679,8 @@ def _build_run_response(
         # shared serializer (FAR-1565) so this surface can never hand-roll its
         # own copy or drift from the others.
         **run_provenance_fields(run),
+        field_provenance=build_run_field_provenance(run),
+        binding_snapshot=binding_snapshot,
         trigger_id=ctx.trigger_id if ctx.trigger_id is not None else getattr(run, "trigger_id", None),
         heartbeat_at=ctx.heartbeat_at if ctx.heartbeat_at is not None else getattr(run, "heartbeat_at", None),
         # FAR-1862: the reconciler's dispatch-state inputs, additive/nullable.
@@ -2035,6 +2124,7 @@ async def get_run_status(
         # qa M15: run + gate_fired derive in ONE transaction (the removed
         # second-txn helper re-opened a session and re-SELECTed the run).
         run, gate_fired = await _run_with_retry(lambda: _do_get_run_with_gate(factory, principal, run_id))
+        binding_snapshot = await _run_with_retry(lambda: _do_get_binding_snapshot(factory, principal, run_id))
         child_cost, child_count = await _run_with_retry(lambda: _do_get_child_run_rollup(factory, principal, run_id))
         otlp_endpoint = await _do_get_otel_endpoint(factory, principal.organisation_id)
         trigger_actor, capacity, child_runs = await _run_with_retry(lambda: _do_get_run_observability(factory, principal, run))
@@ -2103,6 +2193,7 @@ async def get_run_status(
         workspace_inputs=workspace_inputs,
         deadline_triage=deadline_triage,
         outputs_json=outputs_json,
+        binding_snapshot=binding_snapshot,
     )
 
 
@@ -2857,9 +2948,10 @@ async def get_run_logs(
     tail); no raw payload is added.
 
     Credential scrubbing: a retained workspace tail is agent-authored text from
-    a sandbox that runs with ``GITHUB_TOKEN`` / ``OPENCODE_API_KEY`` injected, so
-    it can embed a credential (a tokenized ``git push`` URL is the canonical
-    case). The tail is masked at capture
+    a sandbox that runs with ``GITHUB_TOKEN`` and a per-run egress broker token
+    injected (provider credentials stay host-side on the broker), so it can
+    embed a credential (a tokenized ``git push`` URL is the canonical case).
+    The tail is masked at capture
     (``node_runner._read_log_tail_via_provider``), and the excerpt is ALSO
     scrubbed here with the canonical value masker so a tail stored by an older
     release — or by any writer that bypassed the seam — can never be served
@@ -3634,7 +3726,7 @@ async def recover_run_node(
 
 # ---------------------------------------------------------------------------
 # Guardrail override (FAR-208 item 6) — the ONLY remediation for a
-# guardrail-blocked terminal run (recover_node refuses eval_blocked runs)
+# guardrail-blocked terminal run (recover_node refuses check_blocked runs)
 # ---------------------------------------------------------------------------
 
 
@@ -3682,13 +3774,13 @@ async def _do_guardrail_override(
         )
     except GuardrailOverrideRejectedError as exc:
         # Still-violating supplied input — re-block safe default. The
-        # run stays terminal eval_failed; 422 = the supplied input is
+        # run stays terminal check_failed; 422 = the supplied input is
         # unprocessable for this run.
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)[:200]) from exc
     except GuardrailOverrideNoCheckpointError as exc:
         # FAR-1711 (M1) fail-closed: the run started a node but has no
         # resumable checkpoint, so a ``resume_run`` would re-execute it
-        # (FAR-1649). The run stays terminal eval_blocked and the
+        # (FAR-1649). The run stays terminal check_blocked and the
         # operator gets a distinct 409 rather than a silently-burned
         # run. Re-calling this endpoint returns the SAME 409 — a
         # ``first_node_dispatched`` thread with no root checkpoint
@@ -3707,7 +3799,7 @@ async def _redispatch_guardrail_override(*, run_id: uuid.UUID, org_id: uuid.UUID
 
     FAR-1711: the re-dispatch job type is the ONE shared predicate
     ``guardrail_override`` owns (it also chose the flip target), so the route
-    never re-derives it from a magic status string. A node-STARTED eval-blocked
+    never re-derives it from a magic status string. A node-STARTED check-blocked
     run was left ``running`` (the recover-node lock status) and must be
     re-dispatched as ``resume_run`` — checkpoint resume, never re-execution
     (FAR-1649). The genuine zero-node block stays ``pending`` and is
@@ -3754,7 +3846,7 @@ async def guardrail_override_run(
 ) -> GuardrailOverrideResponse:
     """Remediate a guardrail-blocked run with operator-supplied input.
 
-    A guardrail block is TERMINAL ``eval_failed`` (error_code ``eval_blocked``)
+    A guardrail block is TERMINAL ``check_failed`` (error_code ``check_blocked``)
     with NO HITL gate, and the generic recover endpoint refuses such runs. The
     override is the ONLY remediation: it re-runs the guardrail pass on the
     supplied ``input_data`` (re-block safe default — a still-violating input is
@@ -3762,7 +3854,7 @@ async def guardrail_override_run(
     payload, flips the run with ``is_replay=True``, and re-dispatches it. The
     flip target and job type branch on node progress (FAR-1711): a node-
     STARTED run (durable ``first_node_dispatched`` phase — a node-scoped
-    ``block`` eval terminalizes from a completed node) flips to ``running``
+    ``block`` check terminalizes from a completed node) flips to ``running``
     and is re-dispatched as ``resume_run`` (checkpoint resume — FAR-1649:
     never re-execute a node-started run); the genuine zero-node block (run-
     level interception at creation, NULL / pre-node phase) flips to
@@ -3772,7 +3864,7 @@ async def guardrail_override_run(
     resumable checkpoint (``GuardrailOverrideNoCheckpointError``, FAR-1711
     M1 — the reachable case is a non-interactive pipeline, which never
     persists one): resuming it would silently re-execute it, so the run is
-    left terminal eval_blocked rather than burned. The checkpoint never
+    left terminal check_blocked rather than burned. The checkpoint never
     appears later, so re-calling this endpoint returns the same 409 — the
     remediation for such a run is a NEW run, not another override attempt.
 

@@ -26,9 +26,10 @@ from farna.core.pipeline_engine.error_codes import (
     _CODE_SANDBOX_NO_OUTPUT_JSON,
     ERROR_CODE_REGISTRY,
     LEGACY_ALIASES,
+    is_check_blocked_code,
     map_legacy_code,
 )
-from farna.core.pipeline_engine.model_backend_errors import NON_RETRYABLE_PROVIDER_CODES
+from farna.core.pipeline_engine.model_backend_errors import RETRY_REFUSED_PROVIDER_CODES
 from farna.core.pipeline_engine.retry_compensation import (
     RETRY_SCHEDULE_DEFAULT_DELAY_SECONDS,
     RETRY_SCHEDULE_DEFAULT_MULTIPLIER,
@@ -51,10 +52,13 @@ _log = logging.getLogger(__name__)
 #                 / "node.deadline_exceeded" / "node.runaway"
 #   - "failure":  any other "failed" terminal status (excluding sandbox-agent
 #                 hang deaths — error_code "node_cancelled" + "likely hung")
-#   - "eval_failed": run terminalized "eval_failed" / error_code "eval_blocked"
-#                 / "eval.blocked" — safe to re-dispatch because the FAR-228
+#   - "check_failed": run terminalized "check_failed" / error_code "check_blocked"
+#                 / "check.blocked" — safe to re-dispatch because the FAR-228
 #                 idempotency gate (guard A) skips an already-delivered node.
-_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "eval_failed"})
+#                 "eval_failed" is the legacy stored event spelling (0386 is
+#                 expand-only and does not rewrite retry_policy.on), accepted
+#                 read-both.
+_RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "check_failed", "eval_failed"})
 
 # ---------------------------------------------------------------------------
 # Backoff schedule for a retry_policy re-dispatch (FAR-136 / FAR-525).
@@ -89,7 +93,7 @@ _RETRY_BACKOFF_DEFAULT_MULTIPLIER = float(RETRY_SCHEDULE_DEFAULT_MULTIPLIER)
 _ERROR_CODE_AGENT_FAILED = "agent.failed"
 _ERROR_CODE_NODE_TIMEOUT = "node.timeout"
 _ERROR_CODE_NODE_DEADLINE_EXCEEDED = "node.deadline_exceeded"
-_ERROR_CODE_EVAL_BLOCKED = "eval.blocked"
+_ERROR_CODE_CHECK_BLOCKED = "check.blocked"
 _ERROR_CODE_SCRIPT_SIDE_EFFECT_UNKNOWN = "script.side_effect_unknown"
 _ERROR_CODE_HARNESS_IDEMPOTENCY_GATE = "harness.idempotency_gate"
 # FAR-592 (D6 F2): the Local-tier refusal is TERMINAL (deterministic config
@@ -134,23 +138,22 @@ _NEVER_RETRYABLE_SCRIPT_RAW: frozenset[str] = frozenset(
 )
 
 # ---------------------------------------------------------------------------
-# FAR-1800 / FAR-2006: provider BILLING faults are non-retryable by nature — the
-# provider account is out of funds (HTTP 402) or the model is disabled for the
-# key, so every retry re-hits the same wall and only burns a sandbox dispatch.
-# Excluded from ``failure`` policy retries exactly like the script-mode terminal
-# codes.
+# FAR-1800 / FAR-2006 / FAR-3247: provider REFUSAL faults are non-retryable by
+# nature — the provider account is out of funds (HTTP 402), the key is refused
+# (401), the model is disabled, or the balance is gone — so every retry re-hits
+# the same wall and only burns a sandbox dispatch. The retry-refusal set is the
+# SINGLE source ``RETRY_REFUSED_PROVIDER_CODES`` (in ``model_backend_errors``),
+# shared with the node-level ``runtime_retry.failure_event`` selector so the two
+# paths cannot diverge: previously ``model_disabled`` was honoured on the
+# run-level path but retried on the node-level path because each consulted a
+# different list.
 #
-# DELIBERATELY NARROW: this is NOT "every registry-non-retryable code". The
+# DELIBERATELY NARROW: that set is NOT "every registry-non-retryable code". The
 # registry also marks ``agent.stall`` and ``agent.failed`` non-retryable, yet a
 # run-level ``failure``/``stall`` policy is allowed to retry those (the operator
-# explicitly asked for it, and a fixed prompt/backend can recover). Only the
-# billing/provisioning refusal class is refused outright.
-_NEVER_RETRYABLE_PROVIDER_CODES: frozenset[str] = frozenset(
-    {
-        "model.insufficient_funds",
-        "model_disabled",
-    }
-)
+# explicitly asked for it, and a fixed prompt/backend can recover). It covers
+# only the classifier-emitted provider refusal class.
+# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -225,14 +228,16 @@ def _timeout_event_matches(event_set: set[Any], code: str, mapped: str) -> bool:
     return "timeout" in event_set and (code in ("node_timeout", "TimeoutError") or mapped in (_ERROR_CODE_NODE_TIMEOUT, "node.runaway", _ERROR_CODE_NODE_DEADLINE_EXCEEDED))
 
 
-def _eval_failed_event_matches(event_set: set[Any], final_status: str, code: str, mapped: str) -> bool:
-    """``eval_failed`` event matches a guardrail/eval-blocked outcome.
+def _check_failed_event_matches(event_set: set[Any], final_status: str, code: str, mapped: str) -> bool:
+    """``check_failed`` event matches a guardrail/check-blocked outcome.
 
-    The executor terminalizes an ``EvalBlockedError`` as final_status
-    ``"eval_failed"`` with raw error_code ``"eval_blocked"`` (which maps to the
-    canonical ``eval.blocked``), so all three spellings match the event.
+    The executor terminalizes an ``CheckBlockedError`` as final_status
+    ``"check_failed"`` with raw error_code ``"check_blocked"`` (which maps to the
+    canonical ``check.blocked``), so all three spellings match the event. The
+    legacy event key ``"eval_failed"`` and the legacy stored error_code
+    ``"eval_blocked"`` are accepted read-both for pre-rename pipelines/rows.
     """
-    return "eval_failed" in event_set and (final_status == "eval_failed" or code == "eval_blocked" or mapped == _ERROR_CODE_EVAL_BLOCKED)
+    return ("check_failed" in event_set or "eval_failed" in event_set) and (final_status in ("check_failed", "eval_failed") or is_check_blocked_code(code) or mapped == _ERROR_CODE_CHECK_BLOCKED)
 
 
 def _failure_event_matches(
@@ -267,14 +272,13 @@ def _failure_event_matches(
     # spelling the generic catch publishes.
     if mapped in _NEVER_RETRYABLE_SCRIPT_CODES or code in _NEVER_RETRYABLE_SCRIPT_RAW:
         return False
-    # FAR-2006: a provider credential / funding refusal (401 / 402) is
-    # permanent. A ``failure`` policy must never re-dispatch it — three
-    # attempts on a 402 is pure waste (~10 min each) and a whole night ran at
-    # zero throughput that way. The shared constant is the same set the two
-    # retry paths use, so this exclusion cannot drift from them.
-    # FAR-1800: main's narrower billing/provisioning set (``model_disabled``)
-    # is kept alongside it, and matched on the raw code spelling too.
-    if mapped in NON_RETRYABLE_PROVIDER_CODES or mapped in _NEVER_RETRYABLE_PROVIDER_CODES or code in _NEVER_RETRYABLE_PROVIDER_CODES:
+    # FAR-2006 / FAR-3247: a provider credential / funding / disabled-model
+    # refusal is permanent. A ``failure`` policy must never re-dispatch it —
+    # three attempts on a 402 is pure waste (~10 min each) and a whole night ran
+    # at zero throughput that way. This consults the SAME single set the
+    # node-level ``failure_event`` selector uses (``RETRY_REFUSED_PROVIDER_CODES``),
+    # so the run-level and node-level selectors cannot drift apart.
+    if mapped in RETRY_REFUSED_PROVIDER_CODES:
         return False
     # FAR-136 Gap 2: exclude sandbox-agent hang deaths.
     is_cancel = code == "node_cancelled" or mapped == "node.cancelled"
@@ -299,8 +303,8 @@ def retry_after_policy(
                         and its dotted registry spelling both resolve to
                         ``node.deadline_exceeded``)
       - ``"failure"``:  ``final_status == "failed"`` and not a stall/timeout outcome
-      - ``"eval_failed"``: ``final_status == "eval_failed"`` or the code resolves
-                        to ``eval.blocked`` (legacy ``eval_blocked`` included).
+      - ``"check_failed"``: ``final_status == "check_failed"`` or the code resolves
+                        to ``check.blocked`` (legacy ``check_blocked`` included).
                         Re-dispatch is safe for delivery nodes: the FAR-228
                         idempotency gate (guard A) returns the skipped envelope
                         when a delivery_done-marked node re-executes.
@@ -373,7 +377,7 @@ def retry_after_policy(
         return max_retries
     if _timeout_event_matches(event_set, code, mapped):
         return max_retries
-    if _eval_failed_event_matches(event_set, final_status, code, mapped):
+    if _check_failed_event_matches(event_set, final_status, code, mapped):
         return max_retries
     if _failure_event_matches(event_set, final_status, code, mapped, error_detail):
         return max_retries
@@ -1246,13 +1250,12 @@ __all__ = [
     "NO_OUTPUT_TRANSIENT_MAX_BUDGET_FRACTION",
     "NO_OUTPUT_TRANSIENT_SIGNAL_ATTR",
     "_ERROR_CODE_AGENT_FAILED",
-    "_ERROR_CODE_EVAL_BLOCKED",
+    "_ERROR_CODE_CHECK_BLOCKED",
     "_ERROR_CODE_HARNESS_IDEMPOTENCY_GATE",
     "_ERROR_CODE_NODE_DEADLINE_EXCEEDED",
     "_ERROR_CODE_NODE_TIMEOUT",
     "_ERROR_CODE_SANDBOX_TIER_REFUSED",
     "_ERROR_CODE_SCRIPT_SIDE_EFFECT_UNKNOWN",
-    "_NEVER_RETRYABLE_PROVIDER_CODES",
     "_NEVER_RETRYABLE_SCRIPT_CODES",
     "_NEVER_RETRYABLE_SCRIPT_RAW",
     "_RETRY_BACKOFF_BASE_SECONDS",
@@ -1268,7 +1271,7 @@ __all__ = [
     "_attempt_elapsed_seconds",
     "_attempt_started_at",
     "_can_fenced_requeue",
-    "_eval_failed_event_matches",
+    "_check_failed_event_matches",
     "_failure_class_attempt_cap",
     "_failure_event_matches",
     "_graph_has_script_mode",

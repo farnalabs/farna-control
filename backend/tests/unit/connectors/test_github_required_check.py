@@ -424,7 +424,7 @@ async def test_commit_status_publishes_context_state_and_description(connector: 
             "repo": REPO,
             "sha": SHA,
             "state": "failure",
-            "description": "Farna Control verdict: 2 evals failed",
+            "description": "Farna Control verdict: 2 checks failed",
         },
     )
     result = await connector.write(payload)
@@ -432,7 +432,7 @@ async def test_commit_status_publishes_context_state_and_description(connector: 
     sent = json.loads(route.calls.last.request.content)
     assert sent["state"] == "failure"
     assert sent["context"] == REQUIRED_CHECK_CONTEXT
-    assert sent["description"] == "Farna Control verdict: 2 evals failed"
+    assert sent["description"] == "Farna Control verdict: 2 checks failed"
 
     assert result["check"]["state"] == "failure"
     assert result["check"]["context"] == REQUIRED_CHECK_CONTEXT

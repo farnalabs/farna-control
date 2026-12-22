@@ -10,6 +10,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from farna.ports.bindings import (
+    SLOT_EXECUTION_ENVIRONMENT,
+    UNBOUND_SLOT_ERROR_CODE,
+    SlotRequirement,
+    UnboundSlotError,
+)
+
 REFUSAL_PORT_MISMATCH = "port_mismatch"
 REFUSAL_CONTRACT_VERSION_MISMATCH = "contract_version_mismatch"
 REFUSAL_PROBE_FAILED = "probe_failed"
@@ -82,3 +89,41 @@ class BindingRefusedError(RuntimeError):
         super().__init__(
             f"Binding refused ({self.code}) for adapter '{adapter_identity}' on port '{decision.port}'; missing required capabilities: {missing}",
         )
+
+
+def binding_refusal_message(decision: BindingDecision) -> str:
+    """Build the operator-facing refusal sentence for an ineligible binding."""
+    if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY:
+        missing = ", ".join(decision.missing_required)
+        return f"This execution environment does not provide required capabilities: {missing}."
+    if decision.refusal_code == REFUSAL_PORT_MISMATCH:
+        return "This execution environment binding did not match the execution-environment port."
+    if decision.refusal_code == REFUSAL_CONTRACT_VERSION_MISMATCH:
+        return "This execution environment binding uses an incompatible contract version."
+    if decision.refusal_code == REFUSAL_PROBE_FAILED:
+        return "The execution environment capability probe failed."
+    if decision.refusal_code == REFUSAL_UNDECLARED_CAPABILITY:
+        return "The execution environment capability probe reported undeclared capabilities."
+    return "This execution environment binding cannot satisfy the required capabilities."
+
+
+__all__ = [
+    "DELTA_REASON_NOT_DECLARED",
+    "DELTA_REASON_NOT_OBSERVED",
+    "DELTA_REASON_PROBE_FAILED",
+    "REFUSAL_CONTRACT_VERSION_MISMATCH",
+    "REFUSAL_MISSING_REQUIRED_CAPABILITY",
+    "REFUSAL_PORT_MISMATCH",
+    "REFUSAL_PROBE_FAILED",
+    "REFUSAL_UNDECLARED_CAPABILITY",
+    "SLOT_EXECUTION_ENVIRONMENT",
+    "UNBOUND_SLOT_ERROR_CODE",
+    "BindingDecision",
+    "BindingRefusedError",
+    "CapabilityDelta",
+    "CapabilityManifest",
+    "CapabilityProbeResult",
+    "SlotRequirement",
+    "UnboundSlotError",
+    "binding_refusal_message",
+]

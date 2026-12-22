@@ -47,6 +47,7 @@ from farna.core.bundled_runner.runner_dispatch import (
 )
 from farna.core.pipeline_engine import node_runner
 from farna.core.pipeline_engine.node_runner import SandboxTierRefusedError
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.util import WorkspaceNetworkValidationError
@@ -145,6 +146,12 @@ def disable_air_gap() -> Generator[None, None, None]:
     RuntimeConfigStore.reset()
 
 
+@pytest.fixture(autouse=True)
+def _default_e2b_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bound e2b profile routes are now selected at dispatch; register a fake key."""
+    monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "unit-e2b-api-key")
+
+
 # ---------------------------------------------------------------------------
 # Route resolution
 # ---------------------------------------------------------------------------
@@ -165,11 +172,18 @@ async def test_missing_session_factory_resolves_none_route() -> None:
 
 async def test_e2b_profile_resolves_e2b_route() -> None:
     route = await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("e2b")), _ORG, _PROFILE_ID)
-    assert route.provider_type == "e2b"
-    assert route.profile is not None
-    assert route.provider is None
-    # The e2b route keeps the node's own template_id; no image override.
-    assert route.image_ref_override is None
+    try:
+        assert route.provider_type == "e2b"
+        assert route.profile is not None
+        # Selection happens in the composition root at route resolution; the
+        # selected provider is carried so node_runner reuses it.
+        assert route.provider is not None
+        assert route.hub is not None
+        # The e2b route keeps the node's own template_id; no image override.
+        assert route.image_ref_override is None
+    finally:
+        if route.hub is not None:
+            await route.hub.aclose()
 
 
 async def test_local_without_sandbox_setting_is_dispatch_unbound() -> None:
@@ -284,18 +298,20 @@ async def test_local_dispatch_egress_posture(
         )
         provisioned = await node_runner._sandbox_create_workspace(
             exec_ctx,
-            node_id="n1",
-            run_id="",
-            org_id="",
-            template_id="local",
-            sandbox_mode="llm",
-            sandbox_timeout=30,
-            resource_limits=None,
-            _metadata=metadata,
-            _egress_resolved=egress_resolved,
-            _route_provider=route.provider,
-            _route_image_ref="local",
-            _resolved_provider="local",
+            node_runner._SandboxCreateWorkspaceRequest(
+                node_id="n1",
+                run_id="",
+                org_id="",
+                template_id="local",
+                sandbox_mode="llm",
+                sandbox_timeout=30,
+                resource_limits=None,
+                _metadata=metadata,
+                _egress_resolved=egress_resolved,
+                _route_provider=route.provider,
+                _route_image_ref="local",
+                _resolved_provider="local",
+            ),
         )
         sandbox_id = provisioned.sandbox_id
         assert sandbox_id in route.provider._workspaces
@@ -1234,8 +1250,8 @@ async def test_sandbox_impl_runner_docker_validates_profile_timeout_cap(monkeypa
     fake_hub = MagicMock()
     fake_hub.resolve.return_value = MagicMock()
     monkeypatch.setattr("farna.core.bundled_runner.runner_dispatch.build_hub", lambda **_: fake_hub)
-    monkeypatch.setattr(node_runner, "_run_conformance_gate", AsyncMock())
-    monkeypatch.setattr(node_runner, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", AsyncMock())
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
 
     try:
         with pytest.raises(SandboxDispatchTimeoutValidationError, match="301"):
@@ -1373,10 +1389,10 @@ async def test_air_gap_on_refuses_legacy_e2b_sandbox_impl_without_bound_profile(
     profile -> the historical "none" default route) must be refused by the node
     guard before any provider or sandbox is created."""
     node_runner._conformance_ctx_cv.set(None)
-    monkeypatch.setattr(node_runner, "_run_conformance_gate", AsyncMock())
-    monkeypatch.setattr(node_runner, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", AsyncMock())
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
     provision = AsyncMock()
-    monkeypatch.setattr(node_runner, "_sandbox_provision_and_materialise", provision)
+    monkeypatch.setattr(sandbox_entrypoint, "_sandbox_provision_and_materialise", provision)
 
     config = _bare_sandbox_config(_session_factory_returning(None))
 

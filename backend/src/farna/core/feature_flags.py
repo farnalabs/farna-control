@@ -63,6 +63,30 @@ class FeatureFlag:
         """
         return "team" if entitlement_key_for_flag(self.name) is not None else "community"
 
+    @property
+    def display_name(self) -> str:
+        """Authoritative human-facing name for this flag.
+
+        Code-owned, keyed by the flag name — never derived by title-casing the
+        internal identifier in a client, so acronyms (MCP, SSO, SCIM) keep
+        their true casing and a DB catalogue row cannot drop or spoof it.
+        """
+        return feature_display_name(self.name)
+
+    @property
+    def category(self) -> str:
+        """The flag's Admin Features grouping: optional / core / not_configurable.
+
+        Code-owned and fail-closed: an unclassified or unknown flag resolves to
+        ``not_configurable``, never to a safely configurable category.
+        """
+        return feature_category(self.name)
+
+    @property
+    def non_configurable_reason(self) -> str | None:
+        """Why the organisation cannot alter this flag here, or ``None`` when it can."""
+        return feature_non_configurable_reason(self.name)
+
 
 # FAR-3311: where an effective flag state came from. Served per-flag on the
 # ``GET /api/v1/plan`` payload so a client can tell "disabled on this instance"
@@ -101,8 +125,12 @@ class FlagResolution:
 _KNOWN_FLAGS: list[FeatureFlag] = [
     # ── Community tier ─────────────────────────────────────────────────
     FeatureFlag(
+        # check-rename: this is a PERSISTED feature-flag key stored in org
+        # plan/feature overrides. It is deliberately NOT renamed with the
+        # Eval->Check entity rename - a stored override must never disappear
+        # because of a vocabulary change. Keep the stored key ``eval_system``.
         name="eval_system",
-        description="Built-in eval runner for LLM output quality gates",
+        description="Built-in check runner for LLM output quality gates",
     ),
     FeatureFlag(
         name="webhook_trigger",
@@ -412,10 +440,146 @@ HARD_DISABLED_FLAGS: frozenset[str] = frozenset({"assistant"})
 # plan-only ``require_feature("assistant")`` gate — otherwise the payload the
 # SPA reads would report the flag active while every API call answers 402.
 #
-# Today this set equals ``HARD_DISABLED_FLAGS``. It is kept as its own name
-# because the two are different layers: a future flag could be
-# org-non-overridable yet still licence-enableable.
-NON_ORG_OVERRIDABLE_FLAGS: frozenset[str] = HARD_DISABLED_FLAGS
+# FAR-3443: DECOUPLED from ``HARD_DISABLED_FLAGS``. Today both sets contain
+# ``assistant``, but they are different layers: ``HARD_DISABLED_FLAGS`` is the
+# Alpha release gate that is lifted when the assistant returns, while this set
+# is the durable "system-wide only, no organisation override" policy that MUST
+# keep containing ``assistant`` after the lift. Aliasing the two would silently
+# open an org-override path the moment the Alpha hard-disable is removed.
+NON_ORG_OVERRIDABLE_FLAGS: frozenset[str] = frozenset({"assistant"})
+
+
+# FAR-3443: system-wide assistant capability tiers.
+#
+# The assistant is enabled/disabled and capability-limited SYSTEM-WIDE (per-user
+# enablement and per-user model backends are future work). The policy is stored
+# in ``system_config`` under ``ASSISTANT_CAPABILITY_POLICY_KEY`` as
+# ``{"tier": "<value>"}``. Tiers are ordered, additive capability sets:
+#
+#   disabled  -> no capabilities (the default switch value)
+#   chat_only -> chat only; no UI reading, no edits
+#   ui_read   -> chat + read the UI (page context / manifest navigation tools)
+#   full      -> chat + UI reading + edits (MCP tools)
+#
+# ALPHA LIFT PROCEDURE - FAR-3443 - do not skip a step:
+#   1. Remove ``"assistant"`` from ``HARD_DISABLED_FLAGS``.
+#   2. Remove ``"assistant"`` from ``DEFAULT_OFF_FLAGS``.
+#   3. KEEP ``"assistant"`` in ``NON_ORG_OVERRIDABLE_FLAGS`` — the assistant is
+#      system-wide only and never organisation-overridable.
+#   4. The stored policy tier (default ``disabled``) is the switch: a fresh
+#      install has the assistant off until a system admin selects a tier on
+#      the Features page (PUT /api/v1/admin/feature-flags/assistant-capability).
+# Until step 1 happens the hard-disable wins: effective tier is always
+# ``disabled`` and a non-disabled tier write is rejected (409) by the admin API.
+ASSISTANT_FLAG_NAME = "assistant"
+ASSISTANT_CAPABILITY_CHAT = "chat"
+ASSISTANT_CAPABILITY_UI_READ = "ui_read"
+ASSISTANT_CAPABILITY_EDIT = "edit"
+ASSISTANT_CAPABILITIES: tuple[str, ...] = (
+    ASSISTANT_CAPABILITY_CHAT,
+    ASSISTANT_CAPABILITY_UI_READ,
+    ASSISTANT_CAPABILITY_EDIT,
+)
+
+ASSISTANT_CAPABILITY_TIER_DISABLED = "disabled"
+ASSISTANT_CAPABILITY_TIER_CHAT_ONLY = "chat_only"
+ASSISTANT_CAPABILITY_TIER_UI_READ = "ui_read"
+ASSISTANT_CAPABILITY_TIER_FULL = "full"
+ASSISTANT_CAPABILITY_TIERS: tuple[str, ...] = (
+    ASSISTANT_CAPABILITY_TIER_DISABLED,
+    ASSISTANT_CAPABILITY_TIER_CHAT_ONLY,
+    ASSISTANT_CAPABILITY_TIER_UI_READ,
+    ASSISTANT_CAPABILITY_TIER_FULL,
+)
+ASSISTANT_CAPABILITY_TIER_CAPABILITIES: dict[str, frozenset[str]] = {
+    ASSISTANT_CAPABILITY_TIER_DISABLED: frozenset(),
+    ASSISTANT_CAPABILITY_TIER_CHAT_ONLY: frozenset({ASSISTANT_CAPABILITY_CHAT}),
+    ASSISTANT_CAPABILITY_TIER_UI_READ: frozenset({ASSISTANT_CAPABILITY_CHAT, ASSISTANT_CAPABILITY_UI_READ}),
+    ASSISTANT_CAPABILITY_TIER_FULL: frozenset({ASSISTANT_CAPABILITY_CHAT, ASSISTANT_CAPABILITY_UI_READ, ASSISTANT_CAPABILITY_EDIT}),
+}
+ASSISTANT_CAPABILITY_POLICY_KEY = "assistant_capability_policy"
+
+
+def assistant_capability_tier_from_stored(value: Any) -> str:
+    """Parse the stored ``assistant_capability_policy`` value into a tier.
+
+    Accepts the durable ``{"tier": "..."}`` mapping (and, defensively, a bare
+    tier string). Any missing, malformed or unknown value resolves to
+    ``disabled`` so junk in ``system_config`` can never enable the assistant.
+    """
+    raw: Any = value.get("tier") if isinstance(value, Mapping) else value
+    if isinstance(raw, str):
+        candidate = raw.strip().lower()
+        if candidate in ASSISTANT_CAPABILITY_TIER_CAPABILITIES:
+            return candidate
+    return ASSISTANT_CAPABILITY_TIER_DISABLED
+
+
+def effective_assistant_capability_tier(stored_tier: str | None) -> str:
+    """The effective assistant tier given the stored tier.
+
+    Returns ``disabled`` while ``assistant`` is in ``HARD_DISABLED_FLAGS``
+    (the Alpha gate wins over any stored policy), otherwise the canonical
+    stored tier (unknown / ``None`` -> ``disabled``).
+    """
+    if ASSISTANT_FLAG_NAME in HARD_DISABLED_FLAGS:
+        return ASSISTANT_CAPABILITY_TIER_DISABLED
+    return assistant_capability_tier_from_stored(stored_tier)
+
+
+def assistant_capabilities_for_tier(tier: str) -> frozenset[str]:
+    """The capability set granted by one tier (unknown tier -> empty)."""
+    return ASSISTANT_CAPABILITY_TIER_CAPABILITIES.get(tier, frozenset())
+
+
+def assistant_capability_list(tier: str) -> list[str]:
+    """The capabilities granted by ``tier`` in canonical order (for API payloads)."""
+    capabilities = assistant_capabilities_for_tier(tier)
+    return [capability for capability in ASSISTANT_CAPABILITIES if capability in capabilities]
+
+
+def assistant_capability_tier_for_plan(plan_ctx: Any) -> str:
+    """Resolve the assistant capability tier reported by a plan context.
+
+    A real plan context reports a validated tier string. Fails closed:
+    - a raising tier getter or an unrecognised tier string is ``disabled``;
+    - a context without a usable tier getter (including a bare test double
+      whose auto-created getter returns a non-string, or ``AllFeaturesPlanContext``)
+      may fall back to the legacy ``feature_enabled("assistant")`` check, but
+      at most ``chat_only`` — never ``ui_read`` or ``edit``;
+    - a missing/false assistant feature or raising feature check is ``disabled``.
+    """
+    getter = getattr(plan_ctx, "assistant_capability_tier", None)
+    if callable(getter):
+        try:
+            reported = getter()
+        except Exception:
+            logger.warning("feature_flags.assistant_capability_tier_read_failed", exc_info=True)
+            return ASSISTANT_CAPABILITY_TIER_DISABLED
+        if isinstance(reported, str):
+            candidate = reported.strip().lower()
+            if candidate in ASSISTANT_CAPABILITY_TIER_CAPABILITIES:
+                return candidate
+            return ASSISTANT_CAPABILITY_TIER_DISABLED
+    feature_enabled = getattr(plan_ctx, "feature_enabled", None)
+    if callable(feature_enabled):
+        try:
+            if bool(feature_enabled(ASSISTANT_FLAG_NAME)):
+                return ASSISTANT_CAPABILITY_TIER_CHAT_ONLY
+        except Exception:
+            logger.warning("feature_flags.assistant_feature_read_failed", exc_info=True)
+            return ASSISTANT_CAPABILITY_TIER_DISABLED
+    return ASSISTANT_CAPABILITY_TIER_DISABLED
+
+
+def assistant_capabilities_for_plan(plan_ctx: Any) -> frozenset[str]:
+    """The assistant capabilities a plan context grants."""
+    return assistant_capabilities_for_tier(assistant_capability_tier_for_plan(plan_ctx))
+
+
+def assistant_capability_enabled(plan_ctx: Any, capability: str) -> bool:
+    """Whether a plan context grants one assistant capability."""
+    return capability in assistant_capabilities_for_plan(plan_ctx)
 
 
 # FAR-2302: the curated set of flags an ORGANISATION ADMIN may set for their
@@ -428,6 +592,159 @@ NON_ORG_OVERRIDABLE_FLAGS: frozenset[str] = HARD_DISABLED_FLAGS
 # flag (telemetry/metrics export) must be left
 # ``org_admin_settable=False`` (the default) until it is deliberately opened.
 ORG_ADMIN_SETTABLE_FLAGS: frozenset[str] = frozenset(flag.name for flag in _KNOWN_FLAGS if flag.org_admin_settable)
+
+
+# ---------------------------------------------------------------------------
+# FAR-3488: authoritative display and grouping metadata for the customer-facing
+# feature catalogue (the Admin Features page). Code-owned and keyed by flag
+# name, never read from the DB catalogue or inferred from the identifier by a
+# client — so the display text and grouping are the same on every install and a
+# DB row can neither drop nor spoof them.
+# ---------------------------------------------------------------------------
+
+#: The three Admin Features groupings. ``optional`` and ``core`` are the flags
+#: an organisation administrator may configure here; every other visible flag is
+#: ``not_configurable`` with an explicit reason.
+FEATURE_CATEGORY_OPTIONAL = "optional"
+FEATURE_CATEGORY_CORE = "core"
+FEATURE_CATEGORY_NOT_CONFIGURABLE = "not_configurable"
+FEATURE_CATEGORIES: tuple[str, ...] = (
+    FEATURE_CATEGORY_OPTIONAL,
+    FEATURE_CATEGORY_CORE,
+    FEATURE_CATEGORY_NOT_CONFIGURABLE,
+)
+
+#: Why a flag is not configurable on the Admin Features page. An
+#: enum key, not prose, so the UI maps each case to its own explanation.
+FEATURE_NOT_CONFIGURABLE_TEAM_ENTITLEMENT = "team_entitlement"
+FEATURE_NOT_CONFIGURABLE_HARD_DISABLED = "hard_disabled"
+FEATURE_NOT_CONFIGURABLE_CONTROLLED_ELSEWHERE = "controlled_elsewhere"
+FEATURE_NOT_CONFIGURABLE_SYSTEM_ADMIN_ONLY = "system_admin_only"
+FEATURE_NOT_CONFIGURABLE_NON_OVERRIDABLE = "non_overridable"
+FEATURE_NOT_CONFIGURABLE_UNCLASSIFIED = "unclassified"
+FEATURE_NOT_CONFIGURABLE_REASONS: tuple[str, ...] = (
+    FEATURE_NOT_CONFIGURABLE_TEAM_ENTITLEMENT,
+    FEATURE_NOT_CONFIGURABLE_HARD_DISABLED,
+    FEATURE_NOT_CONFIGURABLE_CONTROLLED_ELSEWHERE,
+    FEATURE_NOT_CONFIGURABLE_SYSTEM_ADMIN_ONLY,
+    FEATURE_NOT_CONFIGURABLE_NON_OVERRIDABLE,
+    FEATURE_NOT_CONFIGURABLE_UNCLASSIFIED,
+)
+
+#: Initial grouping of the organisation-configurable flags. The two
+#: sets together are exactly the ``org_admin_settable`` flags; any flag not in
+#: either is ``not_configurable``, which is what makes an unclassified flag fail
+#: closed rather than defaulting to safely configurable.
+OPTIONAL_FEATURE_FLAGS: frozenset[str] = frozenset(
+    {
+        "api_key_grants",
+        "autonomy_gating",
+        "library_collection",
+        "system_maps",
+    }
+)
+CORE_FEATURE_FLAGS: frozenset[str] = frozenset(
+    {
+        "dashboard_charts",
+        "analytics_page",
+        "user_scoped_mcp_keys",
+        "webhook_notification_log",
+    }
+)
+
+#: Flags whose organisation control lives on a dedicated, better-labelled
+#: surface rather than this page's per-feature org select.
+FEATURE_CONTROLLED_ELSEWHERE_FLAGS: frozenset[str] = frozenset({"mcp_human_linked_hitl_authority"})
+
+#: Authoritative human-facing feature names with true acronym casing. Explicit
+#: for every known flag so a client never derives the label from the identifier.
+FEATURE_DISPLAY_NAMES: dict[str, str] = {
+    "eval_system": "Eval system",
+    "webhook_trigger": "Webhook trigger",
+    "mcp_server": "MCP server",
+    "dashboard_charts": "Dashboard charts",
+    "web_vitals_analytics": "Web Vitals analytics",
+    "assistant": "Assistant",
+    "model_backend_management": "Model backend management",
+    "user_management": "User management",
+    "observability": "Observability",
+    "email_config": "Email configuration",
+    "environment_profiles": "Environment profiles",
+    "schema_version_history": "Schema version history",
+    "sso": "Single sign-on (SSO)",
+    "team_rbac": "Team RBAC",
+    "audit_viewer": "Audit viewer",
+    "admin_spend_limits": "Spend limits",
+    "admin_cost_controls": "Cost controls",
+    "scim": "SCIM provisioning",
+    "admin_cost_breakdown": "Cost breakdown",
+    "admin_run_retention": "Run retention",
+    "error_tracking": "Error tracking",
+    "error_forwarders": "Error forwarders",
+    "rate_limits": "Rate limits",
+    "runtime_config": "Runtime configuration",
+    "plugin_management": "Plugin management",
+    "analytics_page": "Analytics page",
+    "user_scoped_mcp_keys": "User-scoped MCP keys",
+    "api_key_grants": "API key grants",
+    "sso_unrestricted_provisioning": "SSO unrestricted provisioning",
+    "lifecycle_map_journeys": "Lifecycle Map journeys",
+    "system_maps": "System Maps",
+    "system_maps_read": "System Maps read model",
+    "webhook_notification_log": "Webhook notification log",
+    "library_collection": "Library collections",
+    "autonomy_gating": "Autonomy gating",
+    "mcp_human_linked_hitl_authority": "MCP human-linked HITL authority",
+}
+
+
+def feature_display_name(flag_name: str) -> str:
+    """The authoritative display name for ``flag_name``.
+
+    Every known flag has an explicit entry; an unknown (DB-catalogue-only)
+    name falls back to the raw identifier rather than an invented title-cased
+    label, so no acronym is ever mangled.
+    """
+    return FEATURE_DISPLAY_NAMES.get(flag_name, flag_name)
+
+
+def feature_category(flag_name: str) -> str:
+    """The Admin Features grouping for ``flag_name`` (fail-closed).
+
+    Only the explicitly classified optional/core sets are configurable
+    categories. Any other name — including an unknown or unclassified one —
+    returns ``not_configurable`` so a missing classification is never exposed
+    as safely configurable.
+    """
+    if flag_name in OPTIONAL_FEATURE_FLAGS:
+        return FEATURE_CATEGORY_OPTIONAL
+    if flag_name in CORE_FEATURE_FLAGS:
+        return FEATURE_CATEGORY_CORE
+    return FEATURE_CATEGORY_NOT_CONFIGURABLE
+
+
+def feature_non_configurable_reason(flag_name: str) -> str | None:
+    """Why ``flag_name`` is not configurable here, or ``None`` when it is.
+
+    ``None`` for the optional/core categories. For a ``not_configurable`` flag
+    the reason is derived from the established controls, in priority order:
+    hard-disabled, non-overridable, a dedicated control elsewhere, a Team
+    entitlement, otherwise system-administrator-only. An unknown name resolves
+    to ``unclassified`` (fail closed) — never to a configurable event.
+    """
+    if feature_category(flag_name) != FEATURE_CATEGORY_NOT_CONFIGURABLE:
+        return None
+    if flag_name in HARD_DISABLED_FLAGS:
+        return FEATURE_NOT_CONFIGURABLE_HARD_DISABLED
+    if flag_name in NON_ORG_OVERRIDABLE_FLAGS:
+        return FEATURE_NOT_CONFIGURABLE_NON_OVERRIDABLE
+    if flag_name in FEATURE_CONTROLLED_ELSEWHERE_FLAGS:
+        return FEATURE_NOT_CONFIGURABLE_CONTROLLED_ELSEWHERE
+    if entitlement_for_flag(flag_name) is not None:
+        return FEATURE_NOT_CONFIGURABLE_TEAM_ENTITLEMENT
+    if any(flag.name == flag_name for flag in _KNOWN_FLAGS):
+        return FEATURE_NOT_CONFIGURABLE_SYSTEM_ADMIN_ONLY
+    return FEATURE_NOT_CONFIGURABLE_UNCLASSIFIED
 
 
 class CommunityTier:
@@ -469,6 +786,14 @@ class CommunityTier:
         """The commercial capabilities this plan grants (FAR-2665)."""
         return self._registry.entitlements
 
+    def assistant_capability_tier(self) -> str:
+        """The effective system-wide assistant capability tier.
+
+        A synchronous registry is not loaded from the DB, so it defaults to
+        ``disabled`` (the stored-policy default).
+        """
+        return self._registry.assistant_capability_tier()
+
 
 class LicenseKeyTier:
     """Licensed plan — activates features based on license tier and explicit feature list.
@@ -484,9 +809,20 @@ class LicenseKeyTier:
             entitlements=granted_entitlements(license_data.tier, license_data.features),
         )
 
+    def _assistant_policy_grants_chat(self) -> bool:
+        """Whether the system-wide assistant policy grants the chat capability.
+
+        FAR-3443: the stored policy tier (default disabled) is the assistant's
+        system-wide switch once the Alpha hard-disable is lifted. A licence
+        naming ``assistant`` must not override a policy that disables it.
+        """
+        return self._registry.assistant_capability_enabled(ASSISTANT_CAPABILITY_CHAT)
+
     def feature_enabled(self, name: str) -> bool:
         # FAR-2993: a licence naming a hard-disabled flag must never enable it.
         if name in HARD_DISABLED_FLAGS:
+            return False
+        if name == ASSISTANT_FLAG_NAME and not self._assistant_policy_grants_chat():
             return False
         flag = self._registry.get_flag(name)
         if flag is None:
@@ -498,14 +834,16 @@ class LicenseKeyTier:
         return self._registry.is_instance_available(name)
 
     def list_enabled_features(self) -> list[FeatureFlag]:
-        return [f for f in self._registry.list_flags() if (f.currently_active or f.name in self._features) and f.name not in HARD_DISABLED_FLAGS]
+        policy_blocked = not self._assistant_policy_grants_chat()
+        return [f for f in self._registry.list_flags() if (f.currently_active or f.name in self._features) and f.name not in HARD_DISABLED_FLAGS and not (policy_blocked and f.name == ASSISTANT_FLAG_NAME)]
 
     def list_all_features(self) -> list[FeatureFlag]:
         """Every known flag; licence-named features read active regardless of tier state.
 
         A hard-disabled flag stays inactive even when the licence names it.
         """
-        return [replace(flag, currently_active=True) if flag.name in self._features and flag.name not in HARD_DISABLED_FLAGS else flag for flag in self._registry.list_flags()]
+        policy_blocked = not self._assistant_policy_grants_chat()
+        return [replace(flag, currently_active=True) if flag.name in self._features and flag.name not in HARD_DISABLED_FLAGS and not (policy_blocked and flag.name == ASSISTANT_FLAG_NAME) else flag for flag in self._registry.list_flags()]
 
     def tier(self) -> str:
         return self._registry.current_tier
@@ -516,6 +854,10 @@ class LicenseKeyTier:
     def entitlements(self) -> frozenset[str]:
         """The commercial capabilities this plan grants (FAR-2665)."""
         return self._registry.entitlements
+
+    def assistant_capability_tier(self) -> str:
+        """The effective system-wide assistant capability tier."""
+        return self._registry.assistant_capability_tier()
 
 
 class PlanContext(Protocol):
@@ -534,6 +876,8 @@ class PlanContext(Protocol):
     def has_license_key(self) -> bool: ...
 
     def entitlements(self) -> frozenset[str]: ...  # pragma: no cover - Protocol stub body, never executed
+
+    def assistant_capability_tier(self) -> str: ...  # pragma: no cover - Protocol stub body, never executed
 
 
 class DbPlanContext:
@@ -594,6 +938,10 @@ class DbPlanContext:
     def instance_available(self, name: str) -> bool:
         """Whether the INSTANCE layer leaves ``name`` available on this install."""
         return self._registry.is_instance_available(name)
+
+    def assistant_capability_tier(self) -> str:
+        """The effective system-wide assistant capability tier."""
+        return self._registry.assistant_capability_tier()
 
 
 def _verified_license_key(raw_key: str, error_log: str) -> LicenseData | None:
@@ -1122,6 +1470,12 @@ def effective_flag_resolutions(
         # (catalog ``is_active``), never from ``currently_active``, which also
         # folds entitlement and default-OFF.
         resolution = resolve_flag_for_flag(flag, org_override)
+        # FAR-3443: the system-wide assistant capability policy must agree with
+        # the API gates. When the plan grants no assistant chat capability the
+        # plan payload reports the assistant inactive even if some entitlement
+        # or test double would otherwise resolve it on.
+        if flag.name == ASSISTANT_FLAG_NAME and not assistant_capability_enabled(plan_ctx, ASSISTANT_CAPABILITY_CHAT):
+            resolution = FlagResolution(active=False, source=FLAG_SOURCE_DEFAULT)
         # Keep the original flag object when the resolver leaves its state
         # unchanged (the pre-FAR-3312 no-override path did), and copy only when
         # the effective value differs so the plan context's registry state is
@@ -1241,12 +1595,52 @@ class FeatureFlagRegistry:
         self._entitlements = frozenset(entitlements) if entitlements is not None else granted_entitlements(current_tier)
         self._flags = [FeatureFlag(**asdict(f)) for f in _KNOWN_FLAGS]
         self._inactive_flags: set[str] = set()
+        # FAR-3443: effective system-wide assistant capability tier. Synchronous
+        # registries (and an unloaded registry) default to ``disabled``; only
+        # ``_load_catalog`` -> ``_load_assistant_capability_tier`` reads the
+        # stored policy from ``system_config``.
+        self._assistant_capability_tier: str = effective_assistant_capability_tier(ASSISTANT_CAPABILITY_TIER_DISABLED)
         # The process-global registry is used by readers that hold only a flag
         # name (no request-scoped PlanContext). Those readers must still see
         # the durable catalog instance kill switch, so resolve_flag_resolution
         # refreshes the catalog availability from the DB before composing.
         self._catalog_backed = False
         self._refresh()
+
+    def assistant_capability_tier(self) -> str:
+        """The effective system-wide assistant capability tier.
+
+        Re-applies the Alpha hard-disable rule so the effective tier is always
+        ``disabled`` while ``assistant`` is in ``HARD_DISABLED_FLAGS``.
+        """
+        return effective_assistant_capability_tier(self._assistant_capability_tier)
+
+    def assistant_capability_enabled(self, capability: str) -> bool:
+        """Whether the effective assistant tier grants one capability."""
+        return capability in assistant_capabilities_for_tier(self.assistant_capability_tier())
+
+    async def _load_assistant_capability_tier(self, session: Any) -> None:
+        """Load the stored assistant capability policy from ``system_config``.
+
+        FAR-3443: the policy tier defaults to ``disabled`` and fails closed on
+        any read/parse failure — a DB blip must never enable the assistant.
+        Runs inside the caller's active transaction (``_load_catalog``).
+        """
+        from sqlalchemy import select
+
+        from farna.db.models.system_config import SystemConfig
+
+        try:
+            result = await session.execute(select(SystemConfig).where(SystemConfig.key == ASSISTANT_CAPABILITY_POLICY_KEY))
+            reader = getattr(result, "scalar_one_or_none", None)
+            # Defensive: a test double whose result reader is async cannot be
+            # awaited here; treat it as no stored policy (fail closed).
+            row = reader() if callable(reader) and not asyncio.iscoroutinefunction(reader) else None
+            stored = assistant_capability_tier_from_stored(getattr(row, "value", None) if row is not None else None)
+        except Exception:
+            logger.warning("feature_flags.assistant_capability_policy_read_failed", exc_info=True)
+            stored = ASSISTANT_CAPABILITY_TIER_DISABLED
+        self._assistant_capability_tier = effective_assistant_capability_tier(stored)
 
     @property
     def entitlements(self) -> frozenset[str]:
@@ -1299,6 +1693,7 @@ class FeatureFlagRegistry:
                 for f in db_flags
             ]
             self._inactive_flags = {f["name"] for f in db_flags if not f["is_active"]}
+        await self._load_assistant_capability_tier(session)
 
     async def load_from_db(self, session: Any) -> None:
         """Replace hardcoded flag data with DB-backed data from tier_catalog / feature_flag_catalog.
@@ -1414,11 +1809,19 @@ class FeatureFlagRegistry:
         # ``feature_overrides`` / system ``set_override``) can turn them on, and
         # never for a ``HARD_DISABLED_FLAGS`` member (FAR-2993).
         inactive: set[str] = getattr(self, "_inactive_flags", set()) | DEFAULT_OFF_FLAGS | HARD_DISABLED_FLAGS
+        assistant_tier = effective_assistant_capability_tier(getattr(self, "_assistant_capability_tier", ASSISTANT_CAPABILITY_TIER_DISABLED))
+        assistant_chat_enabled = ASSISTANT_CAPABILITY_CHAT in assistant_capabilities_for_tier(assistant_tier)
 
         for flag in self._flags:
             # FAR-2993: hard-disabled means no override (org OR system) can turn
             # it on — checked first and never reachable by the override below.
             if flag.name in HARD_DISABLED_FLAGS:
+                flag.currently_active = False
+                continue
+            # FAR-3443: once the Alpha hard-disable is lifted the system-wide
+            # capability tier (default disabled) is the assistant's switch. A
+            # tier without chat capability keeps the flag off for every layer.
+            if flag.name == ASSISTANT_FLAG_NAME and not assistant_chat_enabled:
                 flag.currently_active = False
                 continue
             if flag.name in inactive:

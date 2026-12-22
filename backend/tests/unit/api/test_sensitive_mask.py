@@ -18,6 +18,7 @@ from farna.api.middleware.sensitive_mask import (
     _masked_node_fields,
     _scrub_node_secrets,
     is_sensitive_key,
+    mask_binding_snapshot_payload,
     mask_config_json,
     mask_sensitive_value,
     merge_masked_config_json,
@@ -233,6 +234,49 @@ class TestMaskConfigJson:
 
     def test_empty_dict(self) -> None:
         assert not mask_config_json({})
+
+
+class TestMaskBindingSnapshotPayload:
+    def test_masks_sensitive_binding_config_values_without_mutating_the_input(self) -> None:
+        payload = {
+            "schema_version": "1",
+            "slots": [
+                {
+                    "slot": "model_endpoint",
+                    "adapter_identifier": "model_endpoint/custom",
+                    "binding_config": {
+                        "model_backends": [
+                            {
+                                "model_backend_id": "backend-1",
+                                "model_id": "snapshot-model",
+                                "default_params": {"headers": {"Authorization": "Bearer github_pat_abc"}},
+                            }
+                        ]
+                    },
+                },
+                {"slot": "agent_runtime", "binding_config": {}},
+            ],
+        }
+
+        masked = mask_binding_snapshot_payload(payload)
+
+        assert masked is not None
+        model_slot = masked["slots"][0]
+        assert model_slot["adapter_identifier"] == "model_endpoint/custom"
+        backend = model_slot["binding_config"]["model_backends"][0]
+        assert backend["model_id"] == "snapshot-model"
+        assert backend["default_params"]["headers"]["Authorization"] == f"Bearer {SENSITIVE_VALUE_MASK}"
+        # The input payload is untouched.
+        raw_backend = payload["slots"][0]["binding_config"]["model_backends"][0]
+        assert raw_backend["default_params"]["headers"]["Authorization"] == "Bearer github_pat_abc"
+
+    def test_none_and_slotless_payloads_pass_through(self) -> None:
+        assert mask_binding_snapshot_payload(None) is None
+        assert mask_binding_snapshot_payload({"schema_version": "1"}) == {"schema_version": "1"}
+        unchanged = {"schema_version": "1", "slots": ["not-a-slot-dict"]}
+        assert mask_binding_snapshot_payload(unchanged) == unchanged
+        slot_without_config = {"schema_version": "1", "slots": [{"slot": "agent_runtime", "binding_config": None}]}
+        assert mask_binding_snapshot_payload(slot_without_config) == slot_without_config
 
 
 # ---------------------------------------------------------------------------
@@ -454,14 +498,55 @@ class TestRevealEndpoint:
         )
         assert resp.status_code in (401, 403)
 
-    def test_reveal_requires_admin_role(self, client: TestClient) -> None:
-        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(username="runner", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="runner")
+    @pytest.mark.parametrize("org_role", ["viewer", "runner", "operator"])
+    def test_reveal_denies_non_admin_roles_with_exact_permission(self, client: TestClient, org_role: str) -> None:
+        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+            username=org_role,
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role=org_role,
+            is_system_admin=False,
+        )
         resp = client.post(
             "/api/v1/admin/sensitive/reveal",
             json={"resource_type": "sso_provider", "resource_id": str(uuid.uuid4())},
         )
         assert resp.status_code == 403
-        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(username="admin", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="admin")
+        assert resp.json()["detail"] == "Permission 'admin.sensitive.manage' requires org admin role"
+
+    def test_reveal_allows_org_admin(self, client: TestClient) -> None:
+        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+            username="org-admin",
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role="admin",
+            is_system_admin=False,
+        )
+        self._setup_session_execute({"endpoint": "http://otel:4317"})
+        with patch("farna.api.middleware.sensitive_mask.Redis.from_url", side_effect=RuntimeError("offline")):
+            resp = client.post(
+                "/api/v1/admin/sensitive/reveal",
+                json={"resource_type": "observability", "resource_id": str(uuid.uuid4())},
+            )
+        assert resp.status_code == 200
+        assert json.loads(resp.json()["value"]) == {"endpoint": "http://otel:4317"}
+
+    def test_reveal_allows_system_admin_regardless_of_org_role(self, client: TestClient) -> None:
+        app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+            username="system-admin",
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role="runner",
+            is_system_admin=True,
+        )
+        self._setup_session_execute({"endpoint": "http://otel:4317"})
+        with patch("farna.api.middleware.sensitive_mask.Redis.from_url", side_effect=RuntimeError("offline")):
+            resp = client.post(
+                "/api/v1/admin/sensitive/reveal",
+                json={"resource_type": "observability", "resource_id": str(uuid.uuid4())},
+            )
+        assert resp.status_code == 200
+        assert json.loads(resp.json()["value"]) == {"endpoint": "http://otel:4317"}
 
     def _setup_session_execute(self, return_value: MagicMock | None) -> None:
         session = _session_holder[0]

@@ -49,17 +49,17 @@ PINNED_AWAITING_IMPLEMENTATION: dict[str, frozenset[str]] = {
             "Alice reverts a step replacement when the agent underperforms",
             "Alice's team owns pipeline config but QA can only view",
             "Alice's SOC 2 auditor reviews HITL evidence",
-            "Alice adds automated evals before increasing agent autonomy",
+            "Alice adds automated checks before increasing agent autonomy",
         }
     ),
     "tests/bdd/features/personas/elena-engineering-director.feature": frozenset(
         {
             "Elena sees a consolidated org dashboard",
             "Elena sees token spend by team and pipeline",
-            "Elena spots a quality regression in her eval dashboard",
-            "Elena decides between models based on eval comparison",
+            "Elena spots a quality regression in her check dashboard",
+            "Elena decides between models based on check comparison",
             "Elena receives a weekly quality report via Slack",
-            "Elena aligns eval suites with team OKRs",
+            "Elena aligns check suites with team OKRs",
             "Elena sees whether HITL effort is decreasing over time",
         }
     ),
@@ -70,10 +70,10 @@ PINNED_AWAITING_IMPLEMENTATION: dict[str, frozenset[str]] = {
             "Priya integrates Okta SSO with JIT provisioning",
             "Priya isolates teams so they only see their own pipelines",
             "Priya A/B tests Claude Sonnet vs GPT-4o on the same pipeline",
-            "Priya enforces minimum eval thresholds per team",
+            "Priya enforces minimum check thresholds per team",
             "Priya's pipelines fail over when a model provider has an outage",
             "Priya sees org-wide adoption metrics",
-            "Priya's HITL rejections grow the eval suite automatically",
+            "Priya's HITL rejections grow the check suite automatically",
         }
     ),
 }
@@ -258,10 +258,9 @@ def test_no_workflow_self_reports_to_the_retired_lifecycle_map_endpoint():
     """No GitHub Actions workflow may POST a ``workflow_self_report`` payload to
     ``.../journeys/self-report``. That endpoint is gated behind developer mode
     and the lifecycle-map surface retires at GA, so the POST cannot succeed
-    against a default deployment; the dead plumbing was deleted from
-    ``merge-queue.yml`` (FAR-2691) after ``ci.yml`` and ``deploy.yml``. This
-    guard keeps it from drifting back — reintroducing the step would restore a
-    call that fails against any normal deployment."""
+    against a default deployment; the dead plumbing was deleted from every
+    workflow (FAR-2691). This guard keeps it from drifting back — reintroducing
+    the step would restore a call that fails against any normal deployment."""
     violations = []
     workflows = REPO / ".github" / "workflows"
     for path in sorted((*workflows.glob("*.yml"), *workflows.glob("*.yaml"))):

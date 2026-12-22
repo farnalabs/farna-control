@@ -4,7 +4,7 @@ The dashboard's existing evidence drives ``GET /api/v1/dashboard/summary``,
 ``/trends`` and ``/daily-run-counts`` through mocked sessions — every
 aggregation query is answered by a canned row set, so the SQL itself (org
 scoping, the ``org_level_predicate()`` ledger filter, the pending → ``idle``
-fold, the eval join, the ``?days=`` period windows) never executes
+fold, the check join, the ``?days=`` period windows) never executes
 against a database.
 
 This module runs the same routes through the ASGI app against a
@@ -17,7 +17,7 @@ database can make:
 * ``?days=`` period windows must be computed from ``run_daily_facts.run_date``
   day buckets with an exclusive end (``[today - days, today)``), current vs
   previous compared over equal-length windows;
-* the ``idle`` fold, per-team metrics, eval pass-rate join, recent-runs
+* the ``idle`` fold, per-team metrics, check pass-rate join, recent-runs
   projection and cross-org isolation must survive the real SQL and RLS.
 """
 
@@ -32,6 +32,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.auth.jwt import create_access_token
+from farna.vocab_compat import to_storage_status
 
 pytestmark = pytest.mark.integration
 
@@ -151,7 +152,7 @@ async def _seed_run(
                 "ih": uuid.uuid4().hex + uuid.uuid4().hex[:32],
                 "thread": f"{org_id}:{run_id}",
                 "rn": run_number,
-                "st": status,
+                "st": to_storage_status(status),
             },
         )
     return run_id
@@ -207,33 +208,33 @@ async def _seed_ledger(
         )
 
 
-async def _seed_eval(engine: AsyncEngine, org_id: uuid.UUID, pipeline_id: uuid.UUID, user_id: uuid.UUID) -> uuid.UUID:
-    eval_id = uuid.uuid4()
+async def _seed_check(engine: AsyncEngine, org_id: uuid.UUID, pipeline_id: uuid.UUID, user_id: uuid.UUID) -> uuid.UUID:
+    check_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, node_id, name, eval_type, config_json, account_id) VALUES (:id, :oid, :pid, NULL, 'Dash Eval', 'model_judge', '{}'::jsonb, :aid)"),
-            {"id": str(eval_id), "oid": str(org_id), "pid": str(pipeline_id), "aid": str(user_id)},
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, account_id) VALUES (:id, :oid, :pid, NULL, 'Dash Check', 'model_judge', '{}'::jsonb, :aid)"),
+            {"id": str(check_id), "oid": str(org_id), "pid": str(pipeline_id), "aid": str(user_id)},
         )
-    return eval_id
+    return check_id
 
 
-async def _seed_eval_result(
+async def _seed_check_result(
     engine: AsyncEngine,
     org_id: uuid.UUID,
     run_id: uuid.UUID,
-    eval_id: uuid.UUID,
+    check_id: uuid.UUID,
     *,
     passed: bool,
     evaluated_at: datetime | None = None,
 ) -> None:
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO eval_results (id, organisation_id, run_id, eval_id, passed, outcome, score, evaluated_at) VALUES (:id, :oid, :rid, :eid, :passed, :outcome, :score, COALESCE(:at, now()))"),
+            text("INSERT INTO check_results (id, organisation_id, run_id, check_id, passed, outcome, score, evaluated_at) VALUES (:id, :oid, :rid, :eid, :passed, :outcome, :score, COALESCE(:at, now()))"),
             {
                 "id": str(uuid.uuid4()),
                 "oid": str(org_id),
                 "rid": str(run_id),
-                "eid": str(eval_id),
+                "eid": str(check_id),
                 "passed": passed,
                 "outcome": "pass" if passed else "fail",
                 "score": 1.0 if passed else 0.0,
@@ -314,7 +315,7 @@ async def _seed_feedback(
 
 
 class TestSummary:
-    async def test_counts_status_fold_teams_and_evals(
+    async def test_counts_status_fold_teams_and_checks(
         self,
         integration_client: AsyncClient,
         db_engine: AsyncEngine,
@@ -324,7 +325,7 @@ class TestSummary:
         Covers: per-status counts with the pending -> idle fold (a claimed run
         is in flight and stays its own status), the
         ``total_runs`` single-count invariant, active-pipeline count, the
-        per-team breakdown with its eval enrichment, the eval pass-rate join,
+        per-team breakdown with its check enrichment, the check pass-rate join,
         the 7-day trend projection, recent runs, and the no-model-backend
         config warning — all read by the route under RLS.
         """
@@ -340,7 +341,7 @@ class TestSummary:
             "pending",
             "claimed",
             "cancelled",
-            "eval_failed",
+            "check_failed",
             "stalled",
             "rejected",
             "budget_exceeded",
@@ -360,9 +361,9 @@ class TestSummary:
                 )
             )
 
-        eval_id = await _seed_eval(db_engine, org_id, pipeline_id, user_id)
-        await _seed_eval_result(db_engine, org_id, run_ids[0], eval_id, passed=True)
-        await _seed_eval_result(db_engine, org_id, run_ids[2], eval_id, passed=False)
+        check_id = await _seed_check(db_engine, org_id, pipeline_id, user_id)
+        await _seed_check_result(db_engine, org_id, run_ids[0], check_id, passed=True)
+        await _seed_check_result(db_engine, org_id, run_ids[2], check_id, passed=False)
 
         payload = await _get(integration_client, org_id, user_id, "/api/v1/dashboard/summary")
 
@@ -370,7 +371,7 @@ class TestSummary:
         counts = payload["run_counts_by_status"]
         assert counts["complete"] == 1, f"complete runs missing from status counts: {counts}"
         assert counts["cancelled"] == 1, f"cancelled run missing from status counts: {counts}"
-        assert counts["eval_failed"] == 1, f"eval_failed run missing from status counts: {counts}"
+        assert counts["check_failed"] == 1, f"check_failed run missing from status counts: {counts}"
         assert counts["stalled"] == 1, f"stalled run missing from status counts: {counts}"
         assert counts["rejected"] == 1, f"rejected run missing from status counts: {counts}"
         assert counts["budget_exceeded"] == 1, f"budget_exceeded run missing from status counts: {counts}"
@@ -390,7 +391,7 @@ class TestSummary:
         assert team["run_counts_by_status"]["failed"] == 1, f"team breakdown lost the failed run: {team}"
         assert team["run_counts_by_status"]["idle"] == 1, f"team breakdown lost the idle fold: {team}"
         assert team["run_counts_by_status"]["cancelled"] == 1, f"team breakdown lost cancelled: {team}"
-        assert team["run_counts_by_status"]["eval_failed"] == 1, f"team breakdown lost eval_failed: {team}"
+        assert team["run_counts_by_status"]["check_failed"] == 1, f"team breakdown lost check_failed: {team}"
         assert team["run_counts_by_status"]["stalled"] == 1, f"team breakdown lost stalled: {team}"
         assert team["run_counts_by_status"]["rejected"] == 1, f"team breakdown lost rejected: {team}"
         assert team["run_counts_by_status"]["budget_exceeded"] == 1, f"team breakdown lost budget_exceeded: {team}"
@@ -399,18 +400,18 @@ class TestSummary:
         assert team["total_runs"] == sum(team_counts[status] for status in team_counts if status not in {"idle", "pending", "hitl_parked", "completed"}) + team_counts["idle"], f"team buckets must reconcile with team total: {team}"
         assert team["total_runs"] == payload["total_runs"], f"team total must reconcile with org total: {team}"
 
-        eval_rate = payload["eval_pass_rate"]
-        assert eval_rate is not None, "seeded eval results must produce a pass-rate block"
-        assert eval_rate["overall_pass_rate"] == 50.0, f"expected 1 of 2 evals to pass: {eval_rate}"
-        assert eval_rate["total_evals"] == 2, f"both eval results must count: {eval_rate}"
-        assert eval_rate["passed_evals"] == 1, f"exactly one eval passed: {eval_rate}"
-        per_pipeline = eval_rate["per_pipeline"]
-        assert str(pipeline_id) in per_pipeline, f"per-pipeline eval stats missing: {per_pipeline}"
+        check_rate = payload["check_pass_rate"]
+        assert check_rate is not None, "seeded check results must produce a pass-rate block"
+        assert check_rate["overall_pass_rate"] == 50.0, f"expected 1 of 2 checks to pass: {check_rate}"
+        assert check_rate["total_checks"] == 2, f"both check results must count: {check_rate}"
+        assert check_rate["passed_checks"] == 1, f"exactly one check passed: {check_rate}"
+        per_pipeline = check_rate["per_pipeline"]
+        assert str(pipeline_id) in per_pipeline, f"per-pipeline check stats missing: {per_pipeline}"
         assert per_pipeline[str(pipeline_id)]["pass_rate"] == 50.0, f"per-pipeline pass rate wrong: {per_pipeline}"
-        team_eval = team.get("eval_pass_rate")
-        assert team_eval is not None, "team metrics must carry the eval enrichment"
-        assert team_eval["total_evals"] == 2, f"team eval total wrong: {team_eval}"
-        assert team_eval["pass_rate"] == 50.0, f"team eval pass rate wrong: {team_eval}"
+        team_check = team.get("check_pass_rate")
+        assert team_check is not None, "team metrics must carry the check enrichment"
+        assert team_check["total_checks"] == 2, f"team check total wrong: {team_check}"
+        assert team_check["pass_rate"] == 50.0, f"team check pass rate wrong: {team_check}"
 
         today = datetime.now(UTC).date()
         trend = payload["trend"]
@@ -519,7 +520,7 @@ class TestSummary:
         assert failed_status["previous"] == 1, f"previous window holds the failed fact: {failed_status}"
         assert failed_status["delta_pct"] == -100.0, f"1 -> 0 is a 100% drop: {failed_status}"
 
-        assert metrics["eval_pass_rate"]["current"] is None, "no eval results seeded — pass rate is undefined"
+        assert metrics["check_pass_rate"]["current"] is None, "no check results seeded — pass rate is undefined"
         spend = metrics["spend"]
         assert spend["current"] == 0.0, f"no ledger rows seeded — spend is zero: {spend}"
         assert spend["delta_pct"] is None, f"zero spend baseline has no delta: {spend}"
@@ -552,12 +553,12 @@ class TestTrends:
         integration_client: AsyncClient,
         db_engine: AsyncEngine,
     ) -> None:
-        """The trend series must be computed from real ledger/eval/HITL/feedback rows.
+        """The trend series must be computed from real ledger/check/HITL/feedback rows.
 
         Same org-level ledger invariant as the summary test: the seeded team
         row for today must NOT be added into ``run_counts``/``token_spend``.
         HITL decisions are grouped by ``decision_at`` day; the rejection-rate
-        smoothing and eval/rejection correlation are computed over the real
+        smoothing and check/rejection correlation are computed over the real
         series.
         """
         org_id = await _seed_org(db_engine, "trends")
@@ -571,9 +572,9 @@ class TestTrends:
         await _seed_ledger(db_engine, org_id, today, run_count=5, spend_usd=12.5)
         await _seed_ledger(db_engine, org_id, today, run_count=2, spend_usd=3.0, team_id=team_id)
 
-        eval_id = await _seed_eval(db_engine, org_id, pipeline_id, user_id)
-        await _seed_eval_result(db_engine, org_id, run_id, eval_id, passed=True)
-        await _seed_eval_result(db_engine, org_id, run_id, eval_id, passed=False)
+        check_id = await _seed_check(db_engine, org_id, pipeline_id, user_id)
+        await _seed_check_result(db_engine, org_id, run_id, check_id, passed=True)
+        await _seed_check_result(db_engine, org_id, run_id, check_id, passed=False)
 
         noon = datetime(today.year, today.month, today.day, 12, 0, tzinfo=UTC)
         await _seed_hitl_decision(
@@ -611,12 +612,12 @@ class TestTrends:
         spend_entry = payload["token_spend"][0]
         assert spend_entry["total_spend_usd"] == 12.5, f"trends token_spend must sum ONLY the team_id IS NULL ledger row (got {spend_entry['total_spend_usd']}, expected 12.5)"
 
-        assert len(payload["eval_pass_rates"]) == 1, f"only one eval date seeded: {payload['eval_pass_rates']}"
-        eval_entry = payload["eval_pass_rates"][0]
-        assert eval_entry["date"] == today.isoformat(), f"eval series must key the seeded date: {eval_entry}"
-        assert eval_entry["total_evals"] == 2, f"both eval results must count: {eval_entry}"
-        assert eval_entry["passed_evals"] == 1, f"exactly one eval passed: {eval_entry}"
-        assert eval_entry["pass_rate"] == 50.0, f"pass rate wrong: {eval_entry}"
+        assert len(payload["check_pass_rates"]) == 1, f"only one check date seeded: {payload['check_pass_rates']}"
+        check_entry = payload["check_pass_rates"][0]
+        assert check_entry["date"] == today.isoformat(), f"check series must key the seeded date: {check_entry}"
+        assert check_entry["total_checks"] == 2, f"both check results must count: {check_entry}"
+        assert check_entry["passed_checks"] == 1, f"exactly one check passed: {check_entry}"
+        assert check_entry["pass_rate"] == 50.0, f"pass rate wrong: {check_entry}"
 
         hitl_volume = payload["hitl_volume"]
         assert len(hitl_volume) == 7, f"hitl_volume must zero-fill the window: {hitl_volume}"
@@ -632,7 +633,7 @@ class TestTrends:
 
         correlation_today = next(e for e in payload["correlation"] if e["date"] == today.isoformat())
         assert correlation_today["rejection_rate"] == 50.0, f"correlation rejection leg wrong: {correlation_today}"
-        assert correlation_today["eval_pass_rate"] == 50.0, f"correlation eval leg wrong: {correlation_today}"
+        assert correlation_today["check_pass_rate"] == 50.0, f"correlation check leg wrong: {correlation_today}"
 
         feedback_today = next(e for e in payload["feedback_volume"] if e["date"] == today.isoformat())
         assert feedback_today["feedback_count"] == 1, f"feedback record missing: {feedback_today}"
@@ -654,8 +655,8 @@ class TestTrends:
         pipeline_x = await _seed_pipeline(db_engine, org_x, user_x, "iso-x")
         snapshot_x = await _seed_snapshot(db_engine, org_x, pipeline_x)
         run_x = await _seed_run(db_engine, org_x, pipeline_x, snapshot_x, status="complete", run_number=1)
-        eval_x = await _seed_eval(db_engine, org_x, pipeline_x, user_x)
-        await _seed_eval_result(db_engine, org_x, run_x, eval_x, passed=True)
+        check_x = await _seed_check(db_engine, org_x, pipeline_x, user_x)
+        await _seed_check_result(db_engine, org_x, run_x, check_x, passed=True)
         await _seed_ledger(db_engine, org_x, datetime.now(UTC).date(), run_count=42, spend_usd=9.99)
 
         org_y = await _seed_org(db_engine, "iso-y")
@@ -665,7 +666,7 @@ class TestTrends:
 
         assert not payload["run_counts"], f"org Y must not see org X's ledger rows: {payload['run_counts']}"
         assert not payload["token_spend"], f"org Y must not see org X's spend: {payload['token_spend']}"
-        assert not payload["eval_pass_rates"], f"org Y must not see org X's evals: {payload['eval_pass_rates']}"
+        assert not payload["check_pass_rates"], f"org Y must not see org X's checks: {payload['check_pass_rates']}"
         assert {entry["total_decisions"] for entry in payload["hitl_volume"]} == {0}, "org Y must see an all-zero HITL volume grid"
         assert payload["feedback_volume"][-1]["feedback_count"] == 0, "org Y must see zero feedback today"
 

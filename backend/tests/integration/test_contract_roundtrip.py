@@ -74,6 +74,7 @@ from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token, decode_principal
 from farna.core.evidence_pack import EvidenceSigningError
+from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -166,19 +167,29 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
     },
     {"path": "/api/v1/me/settings", "method": "get", "operation_id": "get_user_settings_api_v1_me_settings_get"},
     {
+        # The caller's own sidebar feature-visibility preferences: a fresh
+        # account has none, so the live read is the empty map.
+        "path": "/api/v1/me/feature-visibility",
+        "method": "get",
+        "operation_id": "get_feature_visibility_api_v1_me_feature_visibility_get",
+    },
+    {
+        # The write sample sets one preference on the fresh write_org account
+        # and echoes the stored map.
+        "path": "/api/v1/me/feature-visibility/{flag_name}",
+        "request_path": "/api/v1/me/feature-visibility/webhook_notification_log",
+        "method": "put",
+        "operation_id": "update_feature_visibility_api_v1_me_feature_visibility__flag_name__put",
+        "request_json": {"value": "hide"},
+        "expected_status": 200,
+    },
+    {
         # FAR-3283 added ``get_first_run_readiness``. A fresh org answers 200
         # with an honest not-ready readiness body, so the live case needs no
         # seeding beyond the shared admin principal.
         "path": "/api/v1/onboarding/first-run",
         "method": "get",
         "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
-    },
-    {
-        # FAR-3284 made the status read resolve the caller's own dismissal.
-        # A fresh org answers 200 with the six-action checklist.
-        "path": "/api/v1/onboarding/status",
-        "method": "get",
-        "operation_id": "get_onboarding_status_api_v1_onboarding_status_get",
     },
     {
         # FAR-3284 made dismissal a per-account record. The write sample's
@@ -202,6 +213,15 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "path": "/api/v1/admin/audit/verification-key",
         "method": "get",
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
+    },
+    {
+        # FLOOR-03: the detection-only outputs read returns reported provenance
+        # labels and detection-only wording; the seed records one hook output so
+        # the live response carries a real item.
+        "path": "/api/v1/runs/{run_id}/detection-only-outputs",
+        "method": "get",
+        "operation_id": "list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get",
+        "seed": "detection_only_run",
     },
     {
         "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
@@ -428,6 +448,40 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3497 added ``pipeline_count`` to the model backend read responses.
+        # The list route is only live-callable against an org with a seeded
+        # backend and the detail route needs a real backend id, so pin both
+        # wire shapes deterministically against ``ModelBackendResponse``.
+        "path": "/api/v1/model-backends",
+        "method": "get",
+        "operation_id": "list_model_backends_endpoint_api_v1_model_backends_get",
+    },
+    {
+        "path": "/api/v1/model-backends/{backend_id}",
+        "method": "get",
+        "operation_id": "get_model_backend_endpoint_api_v1_model_backends__backend_id__get",
+    },
+    {
+        # FAR-3483 changed ``readiness`` (single-flight coalescing); FAR-3028
+        # added its first-readiness boot-timing emit. A live call needs a
+        # healthy Redis/worker/cron environment and answers 503 when any of them
+        # is unavailable, which a DB-only fixed-sample harness cannot guarantee,
+        # so the wire shape is pinned deterministically against
+        # ``ReadinessResponse``.
+        "path": "/healthz/ready",
+        "method": "get",
+        "operation_id": "readiness_healthz_ready_get",
+    },
+    {
+        # FAR-3288 changed ``seed_examples`` (the legacy progress update was
+        # retired). A live call needs a configured model backend, which the
+        # fixed-sample harness does not seed, so the wire shape is pinned
+        # deterministically against ``SeedExamplesResponse``.
+        "path": "/api/v1/onboarding/seed-examples",
+        "method": "post",
+        "operation_id": "seed_examples_api_v1_onboarding_seed_examples_post",
+    },
+    {
         # FAR-3072 changed ``issue_license`` (the email now carries the derived
         # public key and renewal wording). A live call needs a system-admin
         # principal and a matching signing keypair, so the wire shape is pinned
@@ -435,6 +489,24 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/license/issue",
         "method": "post",
         "operation_id": "issue_license_api_v1_admin_license_issue_post",
+    },
+    {
+        "path": "/api/v1/api-keys/{key_id}",
+        "method": "put",
+        "operation_id": "update_api_key_endpoint_api_v1_api_keys__key_id__put",
+    },
+    {
+        "path": "/api/v1/api-keys/{key_id}",
+        "method": "delete",
+        "operation_id": "revoke_api_key_endpoint_api_v1_api_keys__key_id__delete",
+    },
+    {
+        # FAR-3418 added the privileged rotation permission to the status route.
+        # A live call requires the system-admin permission setup, so pin its
+        # response wire shape deterministically.
+        "path": "/api/v1/admin/rotation/status",
+        "method": "get",
+        "operation_id": "rotation_status_api_v1_admin_rotation_status_get",
     },
     {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
@@ -504,6 +576,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "test_trigger_api_v1_triggers__trigger_id__test_post",
     },
     {
+        "path": "/api/v1/triggers/{trigger_id}/slack",
+        "method": "post",
+        "operation_id": "receive_slack_event_api_v1_triggers__trigger_id__slack_post",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}",
+        "method": "post",
+        "operation_id": "replay_webhook_api_v1_triggers__trigger_id__webhook_replay__event_id__post",
+    },
+    {
         # FAR-2800 changed ``get_system_map_overview_endpoint`` (a 400 -> 422
         # on mutually exclusive revision_id/at). The live case needs a
         # published system map with a revision, which a fixed-sample harness
@@ -547,11 +629,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_evidence_endpoint_api_v1_evidence__evidence_id__get",
     },
     {
-        # ADR 070 §4 changed this route (the eval results are a run child
-        # reached by the run id).
-        "path": "/api/v1/runs/{run_id}/evals",
+        "path": "/api/v1/runs/{run_id}",
         "method": "get",
-        "operation_id": "list_run_evals_api_v1_runs__run_id__evals_get",
+        "operation_id": "get_run_status_api_v1_runs__run_id__get",
+    },
+    {
+        # ADR 070 §4 changed this route (the check results are a run child
+        # reached by the run id).
+        "path": "/api/v1/runs/{run_id}/checks",
+        "method": "get",
+        "operation_id": "list_run_checks_api_v1_runs__run_id__checks_get",
     },
     {
         # The credential-scrubbing fix changed ``get_run_logs`` (the retained
@@ -614,13 +701,13 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     },
     {
         # FAR-366 changed ``update_policy_gate`` (the PUT extracted into small
-        # helpers). A live call needs a seeded eval plus its live gate and an
+        # helpers). A live call needs a seeded check plus its live gate and an
         # advisory-lock-capable session, which a fixed-sample harness cannot
         # seed without a per-route fixture, so the response wire shape is pinned
         # deterministically against ``PolicyGateResponse``.
-        "path": "/api/v1/evals/{eval_id}/policy-gate",
+        "path": "/api/v1/checks/{check_id}/policy-gate",
         "method": "put",
-        "operation_id": "update_policy_gate_api_v1_evals__eval_id__policy_gate_put",
+        "operation_id": "update_policy_gate_api_v1_checks__check_id__policy_gate_put",
     },
     {
         # FAR-2924 added the provenance-graded activity report read. Its handler
@@ -742,6 +829,49 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "set_user_context_source_api_v1_me_assistant_context_sources__source_key__put",
     },
     {
+        # FAR-3443 added the system model backend binding to the assistant
+        # configuration. A live call needs a system-admin principal and seeded
+        # org config, so the success wire shape is pinned deterministically
+        # against ``AssistantConfigResponse``.
+        "path": "/api/v1/admin/assistant/config",
+        "method": "get",
+        "operation_id": "get_assistant_config_api_v1_admin_assistant_config_get",
+    },
+    {
+        # Same FAR-3443 binding on the admin config write route.
+        "path": "/api/v1/admin/assistant/config",
+        "method": "put",
+        "operation_id": "update_assistant_config_api_v1_admin_assistant_config_put",
+    },
+    {
+        # FAR-3443 added the system-wide assistant capability tier policy.
+        "path": "/api/v1/admin/feature-flags/assistant-capability",
+        "method": "get",
+        "operation_id": "get_assistant_capability_api_v1_admin_feature_flags_assistant_capability_get",
+    },
+    {
+        # Same FAR-3443 policy on the write route.
+        "path": "/api/v1/admin/feature-flags/assistant-capability",
+        "method": "put",
+        "operation_id": "set_assistant_capability_api_v1_admin_feature_flags_assistant_capability_put",
+    },
+    {
+        # FAR-3443 added the client-facing effective capability read.
+        "path": "/api/v1/me/assistant/capabilities",
+        "method": "get",
+        "operation_id": "get_assistant_capabilities_api_v1_me_assistant_capabilities_get",
+    },
+    {
+        # FAR-3443 resolved the capability tier inside ``stream_chat`` and
+        # FAR-3440 removed the UI navigation tooling and the
+        # ``exclude_navigation_tools`` request flag. A live call needs a seeded
+        # owned session and the fake stream model, so the response is pinned
+        # deterministically here.
+        "path": "/api/v1/assistant/sessions/{session_id}/stream",
+        "method": "post",
+        "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
+    },
+    {
         # FAR-3038 added the first-run setup status read. It is DB-backed (the
         # answer depends on whether a human account exists), so a live call is
         # not deterministic in a shared integration database. Its success wire
@@ -820,19 +950,19 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "admin_dashboard_summary_api_v1_admin_dashboard_summary_get",
     },
     {
-        "path": "/api/v1/admin/evals/dashboard",
+        "path": "/api/v1/admin/checks/dashboard",
         "method": "get",
-        "operation_id": "eval_dashboard_api_v1_admin_evals_dashboard_get",
+        "operation_id": "check_dashboard_api_v1_admin_checks_dashboard_get",
     },
     {
-        "path": "/api/v1/admin/evals/okr-progress/{suite_id}",
+        "path": "/api/v1/admin/checks/okr-progress/{suite_id}",
         "method": "get",
-        "operation_id": "okr_progress_api_v1_admin_evals_okr_progress__suite_id__get",
+        "operation_id": "okr_progress_api_v1_admin_checks_okr_progress__suite_id__get",
     },
     {
-        "path": "/api/v1/admin/evals/regressions",
+        "path": "/api/v1/admin/checks/regressions",
         "method": "get",
-        "operation_id": "eval_regressions_api_v1_admin_evals_regressions_get",
+        "operation_id": "check_regressions_api_v1_admin_checks_regressions_get",
     },
     {
         "path": "/api/v1/admin/hitl/overdue",
@@ -1105,6 +1235,78 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
     },
+    # The check rename sweep (FAR-3306/FAR-3307) changed these handlers
+    # (renamed modules, identifiers and route paths), so the ratchet requires a
+    # deterministic round-trip case for each. They are contract-only samples:
+    # the wire shapes are pinned against ``SAMPLE_PAYLOADS`` and the generated
+    # frontend type.
+    {"path": "/api/v1/agents/{agent_id}/prompts", "method": "get", "operation_id": "list_prompt_versions_api_v1_agents__agent_id__prompts_get"},
+    {"path": "/api/v1/agents/{agent_id}/prompts/{version}", "method": "get", "operation_id": "get_prompt_version_endpoint_api_v1_agents__agent_id__prompts__version__get"},
+    {"path": "/api/v1/check-coverage-gap", "method": "get", "operation_id": "check_coverage_gap_api_v1_check_coverage_gap_get"},
+    {"path": "/api/v1/check-datasets", "method": "get", "operation_id": "list_check_datasets_api_v1_check_datasets_get"},
+    {"path": "/api/v1/check-datasets/{dataset_id}", "method": "get", "operation_id": "get_check_dataset_api_v1_check_datasets__dataset_id__get"},
+    {"path": "/api/v1/check-suites", "method": "get", "operation_id": "list_check_suites_api_v1_check_suites_get"},
+    {"path": "/api/v1/check-suites/{suite_id}", "method": "get", "operation_id": "get_check_suite_api_v1_check_suites__suite_id__get"},
+    {"path": "/api/v1/checks", "method": "get", "operation_id": "list_check_definitions_api_v1_checks_get"},
+    {"path": "/api/v1/checks/coverage", "method": "get", "operation_id": "check_coverage_api_v1_checks_coverage_get"},
+    {"path": "/api/v1/checks/findings/{finding_id}", "method": "get", "operation_id": "get_finding_api_v1_checks_findings__finding_id__get"},
+    {"path": "/api/v1/checks/leaderboard", "method": "get", "operation_id": "check_leaderboard_api_v1_checks_leaderboard_get"},
+    {"path": "/api/v1/checks/{check_id}", "method": "get", "operation_id": "get_check_definition_api_v1_checks__check_id__get"},
+    {"path": "/api/v1/checks/{check_id}/acceptance-rate", "method": "get", "operation_id": "get_acceptance_rate_api_v1_checks__check_id__acceptance_rate_get"},
+    {"path": "/api/v1/checks/{check_id}/mute-policy", "method": "get", "operation_id": "get_mute_policy_api_v1_checks__check_id__mute_policy_get"},
+    {"path": "/api/v1/checks/{check_id}/policy-gate", "method": "get", "operation_id": "get_policy_gate_api_v1_checks__check_id__policy_gate_get"},
+    {"path": "/api/v1/checks/{check_id}/timeseries", "method": "get", "operation_id": "check_timeseries_api_v1_checks__check_id__timeseries_get"},
+    {"path": "/api/v1/compliance/evidence-index", "method": "get", "operation_id": "get_evidence_index_endpoint_api_v1_compliance_evidence_index_get"},
+    {"path": "/api/v1/dashboard/summary", "method": "get", "operation_id": "dashboard_summary_api_v1_dashboard_summary_get"},
+    {"path": "/api/v1/dashboard/trends", "method": "get", "operation_id": "dashboard_trends_api_v1_dashboard_trends_get"},
+    {"path": "/api/v1/feedback/proposals", "method": "get", "operation_id": "list_check_proposals_api_v1_feedback_proposals_get"},
+    {"path": "/api/v1/guardrails/config", "method": "get", "operation_id": "get_guardrail_config_api_v1_guardrails_config_get"},
+    {"path": "/api/v1/guardrails/config/drift", "method": "get", "operation_id": "get_guardrail_drift_api_v1_guardrails_config_drift_get"},
+    {"path": "/api/v1/variant-groups/batches/{batch_id}/compare", "method": "get", "operation_id": "batch_compare_api_v1_variant_groups_batches__batch_id__compare_get"},
+    {"path": "/api/v1/agents/{agent_id}", "method": "patch", "operation_id": "update_agent_endpoint_api_v1_agents__agent_id__patch"},
+    {"path": "/api/v1/check-datasets/{dataset_id}", "method": "patch", "operation_id": "update_check_dataset_api_v1_check_datasets__dataset_id__patch"},
+    {"path": "/api/v1/check-suites/{suite_id}", "method": "patch", "operation_id": "update_check_suite_api_v1_check_suites__suite_id__patch"},
+    {"path": "/api/v1/checks/{check_id}/mute-policy", "method": "patch", "operation_id": "update_mute_policy_api_v1_checks__check_id__mute_policy_patch"},
+    {"path": "/api/v1/checks/{check_id}/policy-gate/toggle", "method": "patch", "operation_id": "toggle_policy_gate_api_v1_checks__check_id__policy_gate_toggle_patch"},
+    {"path": "/api/v1/agents/{agent_id}/prompts/{version}/apply", "method": "post", "operation_id": "apply_optimized_prompt_api_v1_agents__agent_id__prompts__version__apply_post"},
+    {"path": "/api/v1/agents/{agent_id}/prompts/{version}/optimize", "method": "post", "operation_id": "optimize_prompt_api_v1_agents__agent_id__prompts__version__optimize_post"},
+    {"path": "/api/v1/check-datasets", "method": "post", "operation_id": "create_check_dataset_api_v1_check_datasets_post"},
+    {"path": "/api/v1/check-suites", "method": "post", "operation_id": "create_check_suite_api_v1_check_suites_post"},
+    {"path": "/api/v1/checks", "method": "post", "operation_id": "create_check_definition_api_v1_checks_post"},
+    {"path": "/api/v1/checks/compare", "method": "post", "operation_id": "compare_checks_api_v1_checks_compare_post"},
+    {"path": "/api/v1/checks/findings/{finding_id}/resolve", "method": "post", "operation_id": "resolve_finding_api_v1_checks_findings__finding_id__resolve_post"},
+    {"path": "/api/v1/checks/from-run", "method": "post", "operation_id": "create_check_from_run_api_v1_checks_from_run_post"},
+    {"path": "/api/v1/checks/{check_id}/mute-policy/unmute", "method": "post", "operation_id": "unmute_definition_endpoint_api_v1_checks__check_id__mute_policy_unmute_post"},
+    {"path": "/api/v1/checks/{check_id}/policy-gate", "method": "post", "operation_id": "create_policy_gate_api_v1_checks__check_id__policy_gate_post"},
+    {"path": "/api/v1/feedback/proposals/{record_id}/publish", "method": "post", "operation_id": "publish_check_proposal_api_v1_feedback_proposals__record_id__publish_post"},
+    {"path": "/api/v1/feedback/{record_id}/detect-gap", "method": "post", "operation_id": "detect_check_gap_api_v1_feedback__record_id__detect_gap_post"},
+    {"path": "/api/v1/guardrails/config/apply", "method": "post", "operation_id": "apply_guardrail_config_api_v1_guardrails_config_apply_post"},
+    {"path": "/api/v1/guardrails/config/drift/check", "method": "post", "operation_id": "post_guardrail_drift_check_api_v1_guardrails_config_drift_check_post"},
+    {"path": "/api/v1/guardrails/config/import", "method": "post", "operation_id": "import_guardrail_config_api_v1_guardrails_config_import_post"},
+    {"path": "/api/v1/guardrails/config/propose", "method": "post", "operation_id": "propose_guardrail_config_api_v1_guardrails_config_propose_post"},
+    {"path": "/api/v1/guardrails/config/reject", "method": "post", "operation_id": "reject_guardrail_config_api_v1_guardrails_config_reject_post"},
+    {"path": "/api/v1/pipelines/{pipeline_id}/quality-report", "method": "post", "operation_id": "trigger_quality_report_api_v1_pipelines__pipeline_id__quality_report_post"},
+    {"path": "/api/v1/runs/{run_id}/guardrail-override", "method": "post", "operation_id": "guardrail_override_run_api_v1_runs__run_id__guardrail_override_post"},
+    {"path": "/api/v1/system-maps/discover", "method": "post", "operation_id": "discover_system_map_api_v1_system_maps_discover_post"},
+    {"path": "/api/v1/system-maps/{map_id}/revisions", "method": "post", "operation_id": "create_system_map_revision_endpoint_api_v1_system_maps__map_id__revisions_post"},
+    {"path": "/api/v1/variant-groups", "method": "post", "operation_id": "create_group_api_v1_variant_groups_post"},
+    {"path": "/api/v1/checks/suites/{suite_id}/alerting", "method": "put", "operation_id": "update_suite_alerting_api_v1_checks_suites__suite_id__alerting_put"},
+    {"path": "/api/v1/checks/{check_id}", "method": "put", "operation_id": "update_check_definition_api_v1_checks__check_id__put"},
+    {"path": "/api/v1/variant-groups/{group_id}", "method": "put", "operation_id": "update_group_api_v1_variant_groups__group_id__put"},
+    {
+        # FAR-3440 changed ``stream_chat`` (removed UI navigation tooling and the
+        # ``exclude_navigation_tools`` request flag). The route streams SSE through
+        # a free-form ``unknown`` 200 response, so a live call is not a JSON
+        # sample; pin its contract deterministically instead.
+        "path": "/api/v1/assistant/sessions/{session_id}/stream",
+        "method": "post",
+        "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/license",
+        "method": "get",
+        "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1166,6 +1368,16 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
 }
 
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    # FAR-3483 pinned ``readiness`` (GET /healthz/ready) deterministically;
+    # the sample carries every required ``ReadinessResponse`` key.
+    "/healthz/ready": {
+        "status": "ok",
+        "version": "1.0.0",
+        "uptime_seconds": 1.5,
+        "checks": {
+            "database": {"status": "ok", "latency_ms": 1.2, "detail": "connected"},
+        },
+    },
     "/api/v1/admin/update-check": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/config": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/run": _UPDATE_CHECK_STATUS_SAMPLE,
@@ -1179,6 +1391,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "tier": "team",
         "features": ["team"],
         "org_id": "00000000-0000-0000-0000-000000000001",
+    },
+    # FAR-3418 added the privileged rotation permission to ``rotation_status``;
+    # its 200 body is ``RotationStatusResponse``. Pinned deterministically here.
+    "/api/v1/admin/rotation/status": {
+        "rotation_in_progress": False,
+        "last_rotation_result": None,
     },
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.
@@ -1211,6 +1429,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     # every required wire key; a created pipeline has no graph yet and the two
     # node conversions return the graph they just rewrote, so empty lists are
     # the honest minimal ``PipelineGraphResponse``.
+    "/api/v1/triggers/{trigger_id}/slack": {"run_id": "00000000-0000-0000-0000-000000000030", "status": "accepted"},
+    "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}": {"run_id": "00000000-0000-0000-0000-000000000030", "status": "accepted"},
     "/api/v1/pipelines": {
         "id": "00000000-0000-0000-0000-000000000030",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
@@ -1276,30 +1496,14 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "dismissed": False,
         "should_show": True,
     },
-    # FAR-3284 ``get_onboarding_status`` returns the six-action checklist and
-    # the caller's own dismissal state.
-    "/api/v1/onboarding/status": {
-        "is_first_run": True,
-        "progress_pct": 16.7,
-        "completed_actions": ["login"],
-        "skipped_actions": [],
-        "dismissed": False,
-        "actions": [
-            {
-                "id": "login",
-                "title": "Log in",
-                "description": "Authenticate to access the platform.",
-                "order": 1,
-                "icon": "log-in",
-                "route": "/login",
-                "completed": True,
-                "skipped": False,
-                "auto_check": True,
-            },
-        ],
-    },
     # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
     "/api/v1/onboarding/dismiss": {"dismissed": True},
+    # FAR-3288 ``seed_examples`` returns the three created primitive ids.
+    "/api/v1/onboarding/seed-examples": {
+        "agent_id": "00000000-0000-0000-0000-000000000021",
+        "schema_id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000023",
+    },
     "/api/v1/me": {
         "user": {"username": "someone"},
         "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "Org", "settings": {}},
@@ -1310,6 +1514,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "is_system_admin": False,
         "must_change_password": False,
     },
+    "/api/v1/me/feature-visibility": {"preferences": {}},
+    "/api/v1/me/feature-visibility/{flag_name}": {"preferences": {"webhook_notification_log": "hide"}},
     "/api/v1/auth/me": {
         "id": "00000000-0000-0000-0000-000000000003",
         "email": "someone@example.com",
@@ -1493,6 +1699,46 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
     },
+    "/api/v1/runs/{run_id}": {
+        "run_id": "00000000-0000-0000-0000-000000000010",
+        "status": "pending",
+        "pipeline_id": "00000000-0000-0000-0000-000000000011",
+        "langgraph_thread_id": "contract-roundtrip-thread",
+        "child_runs_cost_usd": "0.000000",
+        "child_runs_count": 0,
+        "aggregate_cost_usd": "0.000000",
+        "gate_fired": False,
+        "binding_snapshot": {
+            "schema_version": "1",
+            "slots": [
+                {
+                    "slot": "model_endpoint",
+                    "contract_version": "1.0",
+                    "adapter_identifier": "model_endpoint/custom",
+                    "adapter_version": "1",
+                    "adapter_digest": "sha256:" + "a" * 64,
+                    "manifest_digest": "sha256:" + "b" * 64,
+                    "resolved_capabilities": ["completion.invoke"],
+                    "capability_deltas": [],
+                    "model_requested_classes": ["builder"],
+                    "model_requested_identities": ["snapshot-model"],
+                    "model_served_identities": [],
+                    "model_identity_origins": ["node_model_class"],
+                    "model_identity_provenance": {
+                        "model_requested_classes": {
+                            "provenance_class": "derived",
+                            "method": "run_snapshot.graph_json.nodes.model_class",
+                        },
+                    },
+                    "binding_config": {
+                        "model_backends": [
+                            {"model_backend_id": "backend-1", "model_id": "snapshot-model"},
+                        ],
+                    },
+                },
+            ],
+        },
+    },
     "/api/v1/triggers/{trigger_id}/test": {
         "event_id": "00000000-0000-0000-0000-000000000010",
         "run_id": None,
@@ -1602,6 +1848,17 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "verified": True,
         "integrity_ok": True,
     },
+    "/api/v1/api-keys/{key_id}": {
+        "id": "00000000-0000-0000-0000-000000000021",
+        "name": "Contract Roundtrip API Key",
+        "role": "operator",
+        "team_id": None,
+        "expires_at": None,
+    },
+    "delete /api/v1/api-keys/{key_id}": {
+        "id": "00000000-0000-0000-0000-000000000021",
+        "revoked": True,
+    },
     "/api/v1/environment-profiles": {
         "id": "00000000-0000-0000-0000-000000000020",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
@@ -1698,7 +1955,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "rejection_reason": "Recorded by the contract round-trip",
         "feedback_status": "pending",
         "feedback_handler_type": "human",
-        "eval_gap": None,
+        "check_gap": None,
         "correction_run_id": None,
     },
     "/api/v1/variant-groups/{group_id}/run": {
@@ -1716,10 +1973,10 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "count": 1,
         "batch_id": "00000000-0000-0000-0000-000000000032",
-        "has_evals": False,
+        "has_checks": False,
     },
-    # Populated nested rows, so both checkers reach the run and eval shapes (a
-    # freshly re-fired live batch has no eval results yet).
+    # Populated nested rows, so both checkers reach the run and check shapes (a
+    # freshly re-fired live batch has no check results yet).
     "/api/v1/variant-batches/{batch_id}/re-fire": {
         "batch_id": "00000000-0000-0000-0000-000000000032",
         "name": "baseline comparison",
@@ -1739,9 +1996,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "total_cost_usd": 0.25,
                 "total_tokens": 42,
                 "node_token_usage": {_RUN_START_NODE_ID: {"total_tokens": 42}},
-                "eval_results": [
+                "check_results": [
                     {
-                        "eval_id": "00000000-0000-0000-0000-000000000035",
+                        "check_id": "00000000-0000-0000-0000-000000000035",
                         "node_id": None,
                         "passed": True,
                         "score": 1.0,
@@ -1785,13 +2042,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "updated_at": "2026-01-02T03:04:05Z",
         "action": None,
     },
-    "/api/v1/runs/{run_id}/evals": {
+    "/api/v1/runs/{run_id}/checks": {
         "items": [
             {
                 "id": "00000000-0000-0000-0000-000000000040",
                 "run_id": "00000000-0000-0000-0000-000000000004",
                 "node_id": None,
-                "eval_id": "00000000-0000-0000-0000-000000000041",
+                "check_id": "00000000-0000-0000-0000-000000000041",
                 "outcome": "pass",
                 "passed": True,
                 "score": 0.9,
@@ -1880,6 +2137,53 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "base_url_providers": ["openai"],
     },
+    "/api/v1/model-backends": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000a1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "contract-backend",
+                "display_name": "Contract Backend",
+                "provider": "openai",
+                "model_id": "gpt-4",
+                "has_credentials": True,
+                "base_url": None,
+                "default_params": {},
+                "visibility": "org",
+                "owner_team_id": None,
+                "tier": "native",
+                "fallback_backend_ids": None,
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2025-01-01T00:00:00Z",
+                "updated_at": "2025-01-01T00:00:00Z",
+                "validation_level": None,
+                "pipeline_count": 2,
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/model-backends/{backend_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-backend",
+        "display_name": "Contract Backend",
+        "provider": "openai",
+        "model_id": "gpt-4",
+        "has_credentials": True,
+        "base_url": None,
+        "default_params": {},
+        "visibility": "org",
+        "owner_team_id": None,
+        "tier": "native",
+        "fallback_backend_ids": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2025-01-01T00:00:00Z",
+        "updated_at": "2025-01-01T00:00:00Z",
+        "validation_level": None,
+        "pipeline_count": 3,
+    },
     "/api/v1/runners/status": {
         "aggregate_state": "healthy",
         "engine_configured": True,
@@ -1905,9 +2209,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "run_id": "00000000-0000-0000-0000-0000000000a5",
         "status": "accepted",
     },
-    "/api/v1/evals/{eval_id}/policy-gate": {
+    "/api/v1/checks/{check_id}/policy-gate": {
         "id": "00000000-0000-0000-0000-0000000000c1",
-        "eval_id": "00000000-0000-0000-0000-0000000000c2",
+        "check_id": "00000000-0000-0000-0000-0000000000c2",
         "action": "warn",
         "evaluation_mode": "automatic",
         "version": 2,
@@ -2135,6 +2439,64 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "is_overridden": True,
         }
     ],
+    # FAR-3443 assistant capability and model backend configuration samples.
+    "/api/v1/admin/assistant/config": {
+        "system_prompt": "You are Assistant.",
+        "additional_guidance": None,
+        "access_list": {"user_ids": [], "team_ids": [], "org_roles": ["admin"]},
+        "default_provider": "anthropic",
+        "default_model": "claude-sonnet-4-20250514",
+        "default_context_window": 200000,
+        "allowed_providers": ["anthropic"],
+        "allowed_models": ["claude-sonnet-4-20250514"],
+        "model_backend_id": None,
+    },
+    "put /api/v1/admin/assistant/config": {
+        "system_prompt": "You are Assistant.",
+        "additional_guidance": None,
+        "access_list": {"user_ids": [], "team_ids": [], "org_roles": ["admin"]},
+        "default_provider": "anthropic",
+        "default_model": "claude-sonnet-4-20250514",
+        "default_context_window": 200000,
+        "allowed_providers": ["anthropic"],
+        "allowed_models": ["claude-sonnet-4-20250514"],
+        "model_backend_id": None,
+    },
+    "/api/v1/admin/feature-flags/assistant-capability": {
+        "stored_tier": "disabled",
+        "effective_tier": "disabled",
+        "hard_disabled": True,
+        "capabilities": [],
+        "tiers": [
+            {"value": "disabled", "capabilities": []},
+            {"value": "chat_only", "capabilities": ["chat"]},
+            {"value": "ui_read", "capabilities": ["chat", "ui_read"]},
+            {"value": "full", "capabilities": ["chat", "ui_read", "edit"]},
+        ],
+    },
+    "put /api/v1/admin/feature-flags/assistant-capability": {
+        "stored_tier": "disabled",
+        "effective_tier": "disabled",
+        "hard_disabled": True,
+        "capabilities": [],
+        "tiers": [
+            {"value": "disabled", "capabilities": []},
+            {"value": "chat_only", "capabilities": ["chat"]},
+            {"value": "ui_read", "capabilities": ["chat", "ui_read"]},
+            {"value": "full", "capabilities": ["chat", "ui_read", "edit"]},
+        ],
+    },
+    "/api/v1/me/assistant/capabilities": {
+        "tier": "disabled",
+        "enabled": False,
+        "capabilities": [],
+        "ui_read": False,
+        "edits": False,
+    },
+    "/api/v1/assistant/sessions/{session_id}/stream": {
+        "event": "done",
+        "data": {"message_id": "00000000-0000-0000-0000-0000000000f1"},
+    },
     # The FERNET_KEY canonicalisation fix changed ``rotate_key``; its 202 body
     # is ``RotateKeyResponse``. A live call would start a real cross-org
     # re-encryption, so the wire shape is pinned deterministically here.
@@ -2171,7 +2533,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "prompt_version_history": [],
         "model_backend_id": "00000000-0000-0000-0000-000000000054",
         "connector_type_refs": [],
-        "evals": None,
+        "checks": None,
         "retry_policy": {},
         "token_budget": None,
         "max_input_length": None,
@@ -2189,9 +2551,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     # type). Multi-method paths also get a qualified "<method> <path>" key.
     "/api/v1/admin/billing/overview": {"plan_tier": "", "total_users": 0, "total_teams": 0, "total_pipelines": 0, "total_runs_this_month": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/dashboard/summary": {},  # FAR-3177 admin round-trip
-    "/api/v1/admin/evals/dashboard": {"summary": {"total_results": 0, "passed": 0, "failed": 0, "pass_rate": 0, "total_definitions": 0}, "trend": [], "by_type": [], "coverage_gaps": [], "recent_results": []},  # FAR-3177 admin round-trip
-    "/api/v1/admin/evals/okr-progress/{suite_id}": {"suite_id": "", "suite_name": "", "current_score": 0, "pass_threshold": 0, "trend": [], "trend_direction": "", "days_to_target": 0, "breach": False},  # FAR-3177 admin round-trip
-    "/api/v1/admin/evals/regressions": {"alerts": [], "total_regressions": 0, "threshold": 0, "recent_window_ratio": 0, "lookback_days": 0},  # FAR-3177 admin round-trip
+    "/api/v1/admin/checks/dashboard": {"summary": {"total_results": 0, "passed": 0, "failed": 0, "pass_rate": 0, "total_definitions": 0}, "trend": [], "by_type": [], "coverage_gaps": [], "recent_results": []},  # FAR-3177 admin round-trip
+    "/api/v1/admin/checks/okr-progress/{suite_id}": {"suite_id": "", "suite_name": "", "current_score": 0, "pass_threshold": 0, "trend": [], "trend_direction": "", "days_to_target": 0, "breach": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/checks/regressions": {"alerts": [], "total_regressions": 0, "threshold": 0, "recent_window_ratio": 0, "lookback_days": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/hitl/overdue": {"claims": []},  # FAR-3177 admin round-trip
     "/api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},  # FAR-3177 admin round-trip
     "get /api/v1/admin/org": {"id": "", "name": "", "slug": "", "created_at": ""},
@@ -2344,6 +2706,28 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "override": True,
         "position": "available",
     },
+    "/api/v1/runs/{run_id}/detection-only-outputs": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "detection_only": True,
+        "label": "detection-only",
+        "provenance_class": "reported",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+        "outputs": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000b1",
+                "run_id": "00000000-0000-0000-0000-0000000000a1",
+                "source_kind": "in_harness_hook",
+                "source_name": "pre-commit",
+                "output": {"violations": 1},
+                "summary": "Hook reported one finding.",
+                "author": "harness-runner",
+                "provenance_class": "reported",
+                "detection_only": True,
+                "label": "detection-only",
+                "recorded_at": "2026-12-19T12:00:00Z",
+            }
+        ],
+    },
     "/api/v1/plan": {
         "license": {"tier": "community"},
         "dev_mode": False,
@@ -2365,6 +2749,250 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "flags": ["assistant"],
             }
         ],
+    },
+    # Deterministic response samples for the check rename sweep
+    # (FAR-3306/FAR-3307). Every required wire key the OpenAPI schema and the
+    # generated frontend type mark non-optional is present.
+    "/api/v1/agents/{agent_id}/prompts": [],
+    "/api/v1/agents/{agent_id}/prompts/{version}": {
+        "version": "1",
+        "template": "contract-roundtrip",
+        "created_at": "2026-01-02T03:04:05Z",
+        "notes": "contract-roundtrip",
+    },
+    "/api/v1/check-coverage-gap": {},
+    "/api/v1/check-datasets": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "get /api/v1/check-datasets": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "/api/v1/check-datasets/{dataset_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "version": 0,
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "visibility": "contract-roundtrip",
+    },
+    "/api/v1/check-suites": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "get /api/v1/check-suites": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "/api/v1/check-suites/{suite_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "version": 0,
+        "visibility": "contract-roundtrip",
+    },
+    "get /api/v1/checks": {"items": [], "total": 0, "page": 0, "page_size": 0},
+    "/api/v1/checks/coverage": {},
+    "/api/v1/checks/findings/{finding_id}": {},
+    "/api/v1/checks/leaderboard": {},
+    "/api/v1/checks/{check_id}": {},
+    "/api/v1/checks/{check_id}/acceptance-rate": {"check_id": "00000000-0000-0000-0000-0000000000a1", "acceptance_rate": 0, "total_resolved": 0},
+    "/api/v1/checks/{check_id}/mute-policy": {
+        "check_id": "00000000-0000-0000-0000-0000000000a1",
+        "should_mute": False,
+        "acceptance_rate": 0,
+        "total_outcomes": 0,
+        "reason": "contract-roundtrip",
+        "is_muted": False,
+    },
+    "get /api/v1/checks/{check_id}/mute-policy": {
+        "check_id": "00000000-0000-0000-0000-0000000000a1",
+        "should_mute": False,
+        "acceptance_rate": 0,
+        "total_outcomes": 0,
+        "reason": "contract-roundtrip",
+        "is_muted": False,
+    },
+    "/api/v1/checks/{check_id}/timeseries": {},
+    "/api/v1/compliance/evidence-index": {
+        "pack_version": "1",
+        "pack_content_hash": "contract-roundtrip-hash",
+        "pack_published_at": "2026-01-02T03:04:05Z",
+        "generated_at": "2026-01-02T03:04:05Z",
+        "period_from": None,
+        "period_to": None,
+        "product_version": "contract-roundtrip",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "framework_ids": [],
+        "coverage": {},
+        "complete": False,
+        "missing_artifact_types": [],
+        "artifacts": [],
+    },
+    "/api/v1/dashboard/summary": {},
+    "/api/v1/dashboard/trends": {},
+    "/api/v1/feedback/proposals": {},
+    "/api/v1/guardrails/config": {"config_yaml": "version: 1\n", "status": "contract-roundtrip"},
+    "/api/v1/guardrails/config/drift": {"status": "contract-roundtrip"},
+    "/api/v1/variant-groups/batches/{batch_id}/compare": {"batch_id": "00000000-0000-0000-0000-0000000000a1", "has_checks": False},
+    "/api/v1/agents/{agent_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "description": None,
+        "is_executable": False,
+        "input_schema_id": None,
+        "input_schema_version": None,
+        "output_schema_id": None,
+        "output_schema_version": None,
+        "prompt_template": "contract-roundtrip",
+        "prompt_version_history": [],
+        "model_backend_id": None,
+        "connector_type_refs": [],
+        "checks": None,
+        "retry_policy": {},
+        "token_budget": None,
+        "max_input_length": None,
+        "library_id": None,
+        "prompt_always_visible": False,
+        "required_environment_capabilities": [],
+        "template_id": None,
+        "agent_commands": None,
+        "created_by": "contract-roundtrip",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "patch /api/v1/checks/{check_id}/mute-policy": {"check_id": "00000000-0000-0000-0000-0000000000a1", "is_muted": False},
+    "/api/v1/checks/{check_id}/policy-gate/toggle": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "check_id": "00000000-0000-0000-0000-0000000000a1",
+        "action": "contract-roundtrip",
+        "version": 0,
+        "enabled": False,
+        "evaluation_mode": "contract-roundtrip",
+    },
+    "/api/v1/agents/{agent_id}/prompts/{version}/apply": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "description": None,
+        "is_executable": False,
+        "input_schema_id": None,
+        "input_schema_version": None,
+        "output_schema_id": None,
+        "output_schema_version": None,
+        "prompt_template": "contract-roundtrip",
+        "prompt_version_history": [],
+        "model_backend_id": None,
+        "connector_type_refs": [],
+        "checks": None,
+        "retry_policy": {},
+        "token_budget": None,
+        "max_input_length": None,
+        "library_id": None,
+        "prompt_always_visible": False,
+        "required_environment_capabilities": [],
+        "template_id": None,
+        "agent_commands": None,
+        "created_by": "contract-roundtrip",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/prompts/{version}/optimize": {
+        "suggested_prompt": "contract-roundtrip",
+        "rationale": "contract-roundtrip",
+        "analysis": "contract-roundtrip",
+        "version": "1",
+    },
+    "post /api/v1/check-datasets": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "version": 0,
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "visibility": "contract-roundtrip",
+    },
+    "post /api/v1/check-suites": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "version": 0,
+        "visibility": "contract-roundtrip",
+    },
+    "/api/v1/checks": {},
+    "/api/v1/checks/compare": {},
+    "/api/v1/checks/findings/{finding_id}/resolve": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "finding_id": "00000000-0000-0000-0000-0000000000a1",
+        "finding_source": "contract-roundtrip",
+        "check_id": "00000000-0000-0000-0000-0000000000a1",
+        "resolution": "contract-roundtrip",
+    },
+    "/api/v1/checks/from-run": {},
+    "/api/v1/checks/{check_id}/mute-policy/unmute": {"check_id": "00000000-0000-0000-0000-0000000000a1", "is_muted": False},
+    "/api/v1/feedback/proposals/{record_id}/publish": {},
+    "/api/v1/feedback/{record_id}/detect-gap": {},
+    "/api/v1/guardrails/config/apply": {
+        "applied": False,
+        "hash": "contract-roundtrip-hash",
+        "applied_at": "2026-01-02T03:04:05Z",
+        "status": "contract-roundtrip",
+    },
+    "/api/v1/guardrails/config/drift/check": {"status": "contract-roundtrip"},
+    "/api/v1/guardrails/config/import": {
+        "imported": False,
+        "hash": "contract-roundtrip-hash",
+        "applied_at": "2026-01-02T03:04:05Z",
+        "status": "contract-roundtrip",
+    },
+    "/api/v1/guardrails/config/propose": {"proposed": False, "hash": "contract-roundtrip-hash", "diff": [], "status": "contract-roundtrip"},
+    "/api/v1/guardrails/config/reject": {"rejected": False, "status": "contract-roundtrip"},
+    "/api/v1/pipelines/{pipeline_id}/quality-report": {"period": {}, "summary": {}, "week_over_week": {}, "trend": [], "check_breakdown": {}, "deliveries": []},
+    "/api/v1/runs/{run_id}/guardrail-override": {"run_id": "00000000-0000-0000-0000-0000000000a1", "status": "contract-roundtrip", "action": "contract-roundtrip"},
+    "/api/v1/system-maps/discover": {
+        "sources_inspected": [],
+        "node_count": 0,
+        "edge_count": 0,
+        "inferred_nodes": [],
+        "inferred_edges": [],
+        "skipped": [],
+        "warnings": [],
+        "draft_map_id": "00000000-0000-0000-0000-0000000000a1",
+        "draft_revision_id": "00000000-0000-0000-0000-0000000000a1",
+        "draft_revision_number": 0,
+        "published": False,
+    },
+    "/api/v1/system-maps/{map_id}/revisions": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-0000000000a1",
+        "system_map_id": "00000000-0000-0000-0000-0000000000a1",
+        "revision_number": 0,
+        "status": "contract-roundtrip",
+        "content_json": {},
+        "published_at": None,
+        "deleted_at": None,
+        "deleted_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/variant-groups": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "pipeline_id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "description": None,
+        "variants": [],
+        "selection_strategy": "contract-roundtrip",
+        "run_count": 0,
+        "max_concurrent_runs": 0,
+        "degraded_checks": False,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/checks/suites/{suite_id}/alerting": {
+        "suite_id": "00000000-0000-0000-0000-0000000000a1",
+        "baseline_window": None,
+        "minimum_delta": None,
+        "cooldown": None,
+    },
+    "/api/v1/variant-groups/{group_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "pipeline_id": "00000000-0000-0000-0000-0000000000a1",
+        "name": "contract-roundtrip",
+        "description": None,
+        "variants": [],
+        "selection_strategy": "contract-roundtrip",
+        "run_count": 0,
+        "max_concurrent_runs": 0,
+        "degraded_checks": False,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
     },
 }
 
@@ -2447,13 +3075,16 @@ async def rerun_source_run(
     org_id, account_id = write_org
     pipeline_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -2461,6 +3092,7 @@ async def rerun_source_run(
                 "name": f"contract-rerun-{pipeline_id.hex[:8]}",
                 "uid": str(account_id),
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
             },
         )
 
@@ -2935,6 +3567,10 @@ MACHINE_ONLY_ROUTES: frozenset[str] = frozenset(
         "delete /scim/v2/Users/{user_id}",
         "get /scim/v2/Groups",
         "get /scim/v2/Groups/{group_id}",
+        "get /scim/v2/ResourceTypes",
+        "get /scim/v2/ResourceTypes/{resource_type_id}",
+        "get /scim/v2/Schemas",
+        "get /scim/v2/Schemas/{schema_id}",
         "get /scim/v2/ServiceProviderConfig",
         "get /scim/v2/Users",
         "get /scim/v2/Users/{user_id}",
@@ -3882,13 +4518,16 @@ async def _seed_webhook_trigger(
     pipeline_id = uuid.uuid4()
     trigger_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -3896,6 +4535,7 @@ async def _seed_webhook_trigger(
                 "name": f"contract-webhook-{pipeline_id.hex[:8]}",
                 "uid": str(account_id),
                 "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
             },
         )
         await conn.execute(
@@ -3932,13 +4572,16 @@ async def _seed_run_start(
     pipeline_id = uuid.uuid4()
     name = f"contract-run-start-{pipeline_id.hex[:8]}"
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, "
                 "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
+                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
                 "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org')",
+                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -3946,13 +4589,29 @@ async def _seed_run_start(
                 "name": name,
                 "uid": str(account_id),
                 "graph": json.dumps([{"id": _RUN_START_NODE_ID, "node_type": "manual", "position": {"x": 0, "y": 0}}]),
+                "profile": str(profile_id),
             },
         )
 
     triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
     assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
     run_id = triggered.json()["run_id"]
-    if seed == "run":
+    if seed in {"run", "detection_only_run"}:
+        if seed == "detection_only_run":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.detection_only import record_hook_output_for_run
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                record_hook_output_for_run(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    hook_name="pre-commit",
+                    output={"violations": 1},
+                    author="harness-runner",
+                    summary="Hook reported one finding.",
+                )
         return url.replace("{run_id}", run_id)
     if seed == "failed_run":
         async with db_engine.connect() as conn, conn.begin():
@@ -4151,6 +4810,21 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert principal.account_id == account_id, f"rotated token is for {principal.account_id}, not {account_id}"
         assert principal.is_system_admin is False, "the sample account is not a system admin"
 
+    if sample["path"] == "/api/v1/runs/{run_id}/detection-only-outputs":
+        # FLOOR-03 SEMANTIC round-trip: the live response labels detection-only
+        # with reported provenance and attaches no prevention claim.
+        assert body["label"] == "detection-only"
+        assert body["provenance_class"] == "reported"
+        assert body["detection_only"] is True
+        assert body["outputs"]
+        item = body["outputs"][0]
+        assert item["label"] == "detection-only"
+        assert item["provenance_class"] == "reported"
+        assert item["detection_only"] is True
+        assert item["author"] == "harness-runner"
+        assert item["source_kind"] == "in_harness_hook"
+        assert not find_prevention_claims(json.dumps(body))
+
 
 async def test_live_valid_invite_token_reports_the_invited_identity(
     integration_client: AsyncClient,
@@ -4303,6 +4977,53 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "admin_revoke_invitation_api_v1_admin_users_invitations__invitation_id__delete",
         "response_shape": "empty",
         "seed": "admin_invitation",
+    },
+    # The check rename sweep (FAR-3306/FAR-3307) changed these DELETE
+    # handlers; each answers 204 with no body, so they are shaped ``empty``
+    # cases and the live case seeds the row through the same real API first.
+    {
+        "path": "/api/v1/check-datasets/{dataset_id}",
+        "request_path": "/api/v1/check-datasets/{dataset_id}",
+        "method": "delete",
+        "operation_id": "delete_check_dataset_api_v1_check_datasets__dataset_id__delete",
+        "response_shape": "empty",
+        "seed": "check_dataset",
+    },
+    {
+        "path": "/api/v1/check-suites/{suite_id}",
+        "request_path": "/api/v1/check-suites/{suite_id}",
+        "method": "delete",
+        "operation_id": "delete_check_suite_api_v1_check_suites__suite_id__delete",
+        "response_shape": "empty",
+        "seed": "check_suite",
+    },
+    {
+        "path": "/api/v1/checks/{check_id}",
+        "request_path": "/api/v1/checks/{check_id}",
+        "method": "delete",
+        "operation_id": "delete_check_definition_api_v1_checks__check_id__delete",
+        "response_shape": "empty",
+        "seed": "check_definition",
+    },
+    {
+        "path": "/api/v1/checks/{check_id}/policy-gate",
+        "request_path": "/api/v1/checks/{check_id}/policy-gate",
+        "method": "delete",
+        "operation_id": "delete_policy_gate_api_v1_checks__check_id__policy_gate_delete",
+        "response_shape": "empty",
+        "seed": "check_policy_gate",
+    },
+    {
+        # FAR-3462 removed the retired per-node reference scan from this
+        # delete handler; it answers 204 with no body, so it is a shaped
+        # ``empty`` case. The live case seeds the row through the same real
+        # API first (``seed``).
+        "path": "/api/v1/node-categories/{category_id}",
+        "request_path": "/api/v1/node-categories/{category_id}",
+        "method": "delete",
+        "operation_id": "delete_node_category_endpoint_api_v1_node_categories__category_id__delete",
+        "response_shape": "empty",
+        "seed": "node_category",
     },
 )
 
@@ -4786,6 +5507,55 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/admin/users/invite -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{invitation_id}", seeded.json()["id"])
+    elif sample.get("seed") == "check_dataset":
+        seeded = await integration_client.post(
+            "/api/v1/check-datasets",
+            json={"name": f"contract-dataset-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/check-datasets -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{dataset_id}", seeded.json()["id"])
+    elif sample.get("seed") == "check_suite":
+        seeded = await integration_client.post(
+            "/api/v1/check-suites",
+            json={"name": f"contract-suite-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/check-suites -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{suite_id}", seeded.json()["id"])
+    elif sample.get("seed") in {"check_definition", "check_policy_gate"}:
+        seeded_pipeline = await integration_client.post(
+            "/api/v1/pipelines",
+            json={"name": f"contract-pipeline-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_pipeline.status_code == 201, f"seed POST /api/v1/pipelines -> {seeded_pipeline.status_code}: {seeded_pipeline.text}"
+        check_body = {
+            "pipeline_id": seeded_pipeline.json()["id"],
+            "name": f"contract-check-{uuid.uuid4().hex[:8]}",
+            "check_type": "regex",
+            "config_json": {"pattern": ".", "field": "content"},
+        }
+        if sample.get("seed") == "check_policy_gate":
+            # A node-scoped check lands with a live PolicyGate, which is what
+            # the delete sample removes.
+            check_body["node_id"] = str(uuid.uuid4())
+        seeded_check = await integration_client.post(
+            "/api/v1/checks",
+            json=check_body,
+            headers=headers,
+        )
+        assert seeded_check.status_code == 201, f"seed POST /api/v1/checks -> {seeded_check.status_code}: {seeded_check.text}"
+        check_id = seeded_check.json()["id"]
+        url = url.replace("{check_id}", check_id)
+    elif sample.get("seed") == "node_category":
+        seeded = await integration_client.post(
+            "/api/v1/node-categories",
+            json={"name": f"contract-node-category-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/node-categories -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{category_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

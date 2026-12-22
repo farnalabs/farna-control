@@ -54,6 +54,8 @@ from langgraph.checkpoint.base import (
 )
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
+from farna.migration_gate.checkpointer import CHECKPOINTER_MIGRATION_VERSION
+
 _CHECKPOINT_SELECT_SQL = """
 SELECT
     organisation_id,
@@ -184,6 +186,45 @@ _MIGRATION_SQL: list[str] = [
     "ALTER TABLE checkpoint_blobs ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();",
     "ALTER TABLE checkpoint_writes ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();",
 ]
+
+#: :data:`CHECKPOINTER_MIGRATION_VERSION` (imported from
+#: ``farna.migration_gate.checkpointer`` so the readiness module can read it
+#: without pulling LangGraph into the API layer) is the highest index in
+#: :data:`_MIGRATION_SQL` that :meth:`setup` records in ``checkpoint_migrations``.
+#: The database's recorded version is ``SELECT MAX(v) FROM checkpoint_migrations``;
+#: readiness (ADR 072) compares the two and reports any skew as ``degraded``,
+#: never ``unavailable``.
+#:
+#: Statement indices are the existing ``checkpoint_migrations.v`` convention
+#: (the LangGraph base class records one row per migration index). Never
+#: reorder or remove an existing ``_MIGRATION_SQL`` entry: append new additive
+#: entries, recorded as the next higher index, and bump the version constant.
+#: Additive-only is enforced by
+#: the checkpointer DDL expand-only unit test using the same
+#: ``farna.migration_gate`` classifier as the Alembic gate.
+#:
+#: The autovacuum tuning statements are deliberately NOT versioned: they are
+#: performance reloptions, not schema shape, and a tuning failure is a logged
+#: warning that must not manufacture a false version skew.
+
+#: Dedicated (int4, int4) advisory-lock key that serialises concurrent pod
+#: boots running the checkpointer DDL (multi-replica rollouts). Distinct from
+#: the migration lock (72001, 1), the integration-fixture lock (72002, 1) and
+#: the bootstrap lock (72003, 1). ``pg_try_advisory_lock`` + bounded polling is
+#: the codebase convention: a bare blocking ``pg_advisory_lock`` under a client
+#: timeout races server-side acquisition against the client.
+_CHECKPOINTER_DDL_LOCK_KEY: tuple[int, int] = (72004, 1)
+_CHECKPOINTER_DDL_LOCK_POLL_ATTEMPTS = 240
+_CHECKPOINTER_DDL_LOCK_POLL_INTERVAL = 0.5
+
+_ACQUIRE_DDL_LOCK_SQL = "SELECT pg_try_advisory_lock(%s, %s) AS acquired"
+_RELEASE_DDL_LOCK_SQL = "SELECT pg_advisory_unlock(%s, %s)"
+_RECORD_MIGRATION_VERSION_SQL = "INSERT INTO checkpoint_migrations (v) VALUES (%s) ON CONFLICT (v) DO NOTHING"
+
+
+class _CheckpointerDDLLockTimeoutError(RuntimeError):
+    """Raised when the checkpointer DDL advisory lock cannot be acquired in time."""
+
 
 # ---------------------------------------------------------------------------
 # Per-table autovacuum tuning for the runtime-created checkpoint tables
@@ -485,6 +526,31 @@ class ModuloPostgresSaver(AsyncPostgresSaver):
     # Override: setup — run modified migrations
     # ------------------------------------------------------------------
 
+    async def _acquire_ddl_lock(self, cur: Any) -> None:
+        """Acquire the checkpointer DDL advisory lock with bounded polling.
+
+        Serialises concurrent pod boots so two replicas cannot race the same
+        DDL. Raises :class:`_CheckpointerDDLLockTimeoutError` when the budget
+        is exhausted — a boot that could not take the lock logs
+        ``startup.checkpointer_init_failed`` and readiness reports the
+        checkpointer degraded rather than proceeding unlocked.
+        """
+        for attempt in range(_CHECKPOINTER_DDL_LOCK_POLL_ATTEMPTS):
+            await cur.execute(_ACQUIRE_DDL_LOCK_SQL, _CHECKPOINTER_DDL_LOCK_KEY)
+            row = await cur.fetchone()
+            if row is not None and row["acquired"]:
+                return
+            if attempt + 1 < _CHECKPOINTER_DDL_LOCK_POLL_ATTEMPTS:
+                await asyncio.sleep(_CHECKPOINTER_DDL_LOCK_POLL_INTERVAL)
+        timeout = _CHECKPOINTER_DDL_LOCK_POLL_ATTEMPTS * _CHECKPOINTER_DDL_LOCK_POLL_INTERVAL
+        raise _CheckpointerDDLLockTimeoutError(
+            f"Timed out after {timeout:g}s waiting for the checkpointer DDL advisory lock {_CHECKPOINTER_DDL_LOCK_KEY}",
+        )
+
+    async def _release_ddl_lock(self, cur: Any) -> None:
+        """Release the checkpointer DDL advisory lock held on this connection."""
+        await cur.execute(_RELEASE_DDL_LOCK_SQL, _CHECKPOINTER_DDL_LOCK_KEY)
+
     async def setup(self) -> None:
         """Run Modulo-specific migrations, then the boot-time autovacuum tuning.
 
@@ -493,6 +559,24 @@ class ModuloPostgresSaver(AsyncPostgresSaver):
         EXISTS``, re-``SET`` of the same reloptions). Runs after alembic has
         finished — see :func:`_checkpoint_autovacuum_sql` for why the
         checkpoint tables' tuning has to live here.
+
+        Concurrency: the whole DDL run is serialised under the dedicated
+        :data:`_CHECKPOINTER_DDL_LOCK_KEY` advisory lock, so two pods booting
+        together cannot race the same DDL (the second waits for the first and
+        then re-runs the idempotent statements).
+
+        Versioning: after each successful schema-DDL statement its index is
+        recorded in ``checkpoint_migrations.v`` with ``ON CONFLICT DO NOTHING``.
+        The database's ``MAX(v)`` is therefore the version record readiness
+        compares with :data:`CHECKPOINTER_MIGRATION_VERSION`; an older image
+        booted against a newer database reads a higher ``MAX(v)`` and reports
+        ahead, degraded (ADR 072).
+
+        The DDL list is frozen additive-only: new entries may only expand the
+        schema, never drop, rename, narrow, set NOT NULL on an existing table,
+        or build a non-concurrent index on a populated table. That rule is
+        enforced by ``TestCheckpointerDDLIsExpandOnly`` using the shared
+        ``farna.migration_gate`` classifier.
 
         Failure policy — Python is the logging site:
 
@@ -512,17 +596,30 @@ class ModuloPostgresSaver(AsyncPostgresSaver):
         reach nobody — the exact silent-skip this logging site replaces.
         """
         async with self._cursor() as cur:
-            for migration in self.MIGRATIONS:
+            await self._acquire_ddl_lock(cur)
+            try:
+                for index, migration in enumerate(self.MIGRATIONS):
+                    try:
+                        await cur.execute(migration)
+                    except Exception as exc:
+                        table = _autovacuum_tuning_target(migration)
+                        if table is None:
+                            raise
+                        _log.warning(
+                            "checkpoint.autovacuum_tuning_failed",
+                            extra={"table": table, "error": str(exc)[:300]},
+                        )
+                        continue
+                    if index <= CHECKPOINTER_MIGRATION_VERSION:
+                        await cur.execute(_RECORD_MIGRATION_VERSION_SQL, (index,))
+            finally:
                 try:
-                    await cur.execute(migration)
-                except Exception as exc:
-                    table = _autovacuum_tuning_target(migration)
-                    if table is None:
-                        raise
-                    _log.warning(
-                        "checkpoint.autovacuum_tuning_failed",
-                        extra={"table": table, "error": str(exc)[:300]},
-                    )
+                    await self._release_ddl_lock(cur)
+                except Exception:
+                    # Best-effort release after the DDL run: the lock is
+                    # connection-scoped and drops with the connection, so a
+                    # release failure must never mask the setup outcome.
+                    _log.warning("checkpoint.ddl_lock_release_failed", exc_info=True)
 
     # ------------------------------------------------------------------
     # Override: aget_tuple — filter by org_id

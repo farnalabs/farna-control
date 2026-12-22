@@ -40,6 +40,10 @@ with helpers the train uses to reason about it:
     versions. ``fingerprint-guard`` compares it with fingerprints recorded on
     earlier failures to avoid re-validating an unchanged deterministic failure,
     with a bounded TTL so the queue can never be wedged by stale evidence.
+    ``check_known_failing_guard`` applies the same recorded markers to the
+    pre-build composition inputs (base SHA, ordered source heads, asset hashes
+    and environment), so admission can park an unchanged known-failing
+    composition before spending a full validation.
 
 ``attribute``
     Map failing test files to admitted PRs conservatively. Attribution is
@@ -79,6 +83,47 @@ TRANSIENT_EXIT_CODES = frozenset({124, 137, 143})
 FINGERPRINT_MARKER_PREFIX = "<!-- merge-train-failure-fingerprint:"
 FINGERPRINT_MARKER_RE = re.compile(r"<!--\s*merge-train-failure-fingerprint:([0-9a-f]{64}):([0-9a-f]{64}):(\d+)\s*-->")
 
+#: Marker on the admission-side comment that parks an unchanged known-failing
+#: composition. Carries the composition's inputs fingerprint AND the recorded
+#: failure-marker epoch of the cycle being parked, so a repeat run within one
+#: cycle does not re-post the notice while a new failure cycle does.
+PARK_MARKER_PREFIX = "<!-- merge-train-known-failing-park:"
+PARK_MARKER_RE = re.compile(r"<!--\s*merge-train-known-failing-park:([0-9a-f]{64}):(\d+)\s*-->")
+
+#: Marker carried in the same durable failure-record comment as the failure
+#: fingerprint: the previously failing test selection a later candidate can be
+#: preflighted with, plus the validation job(s) that observed the failure (the
+#: environment provenance). Removing the record comment removes the selection
+#: too. An empty selection still emits this marker so a newer record clears an
+#: older selection instead of letting it survive.
+FAILING_FILES_MARKER_PREFIX = "<!-- merge-train-failing-files:"
+FAILING_FILES_MARKER_RE = re.compile(r"<!--\s*merge-train-failing-files:([0-9a-f]{64}):([0-9a-f]{64}):(\d+):([A-Za-z0-9._/\-,]*)(?::([A-Za-z0-9._,\-]*))?\s*-->")
+_JOB_NAME_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
+
+#: Validation jobs whose environment the bounded targeted preflight reproduces.
+#: Any failure originating in another job (integration, tier1b, bdd,
+#: backend-non-unit, ...) is never preflighted and falls back to full
+#: validation, because running its tests in the minimal preflight environment
+#: would turn a missing service into a misleading "reliable" test failure.
+BACKEND_UNIT_JOBS = frozenset({"backend-unit"})
+FRONTEND_UNIT_JOBS = frozenset({"frontend", "frontend-unit-parity"})
+PREFLIGHT_SUPPORTED_JOBS = BACKEND_UNIT_JOBS | FRONTEND_UNIT_JOBS
+
+#: Marker recording a targeted preflight outcome. It carries the composition's
+#: inputs fingerprint so a changed input invalidates a cached result.
+PREFLIGHT_MARKER_PREFIX = "<!-- merge-train-preflight:"
+PREFLIGHT_MARKER_RE = re.compile(r"<!--\s*merge-train-preflight:([0-9a-f]{64}):(passed|failed):(\d+)\s*-->")
+
+#: The only repo-relative test paths a bounded targeted preflight may execute.
+#: Only the suites the minimal preflight environment can actually run are
+#: allowed: backend unit tests (no Postgres/Redis needed) and frontend vitest
+#: specs under frontend/src (the Playwright e2e specs under frontend/tests are
+#: NOT vitest and must never be selected).
+TEST_SELECTION_RE = re.compile(
+    r"^(?:backend/tests/unit/(?:[A-Za-z0-9._\-]+/)*test_[A-Za-z0-9._\-]+\.py"
+    r"|frontend/src/(?:[A-Za-z0-9._\-]+/)*[A-Za-z0-9._\-]+\.(?:spec|test)\.(?:ts|tsx|js|jsx))$"
+)
+
 #: A repo-relative path: no drive letters, URLs, absolute roots or parent escapes.
 _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
 
@@ -87,6 +132,14 @@ _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
 #: absolute paths so a relative path that merely contains a nested ``scripts/``
 #: or ``frontend/`` directory is never truncated.
 _WORKSPACE_MARKER_RE = re.compile(r"/(?=(?:backend|frontend|scripts|\.github)/)")
+
+
+def append_github_output(path: Path | str | None, pairs: Sequence[tuple[str, str]]) -> None:
+    """Append ``key=value`` lines to a GitHub Actions output file, if given."""
+    if not path:
+        return
+    with Path(path).open("a", encoding="utf-8") as handle:
+        handle.writelines(f"{key}={value}\n" for key, value in pairs)
 
 
 def _round_seconds(value: Any) -> float:
@@ -367,6 +420,52 @@ def parse_heads(raw_heads: str) -> list[list[Any]]:
     return heads
 
 
+def _asset_versions(repo_root: Path, assets: Sequence[str]) -> dict[str, str]:
+    """Content hashes of the workflow/script files that shape validation."""
+    workflow_versions: dict[str, str] = {}
+    for asset in assets:
+        asset_path = repo_root / asset
+        if not asset_path.is_file():
+            raise FileNotFoundError(f"fingerprint asset missing: {asset}")
+        workflow_versions[asset] = f"sha256:{_sha256_file(asset_path)}"
+    return workflow_versions
+
+
+def _normalised_heads(heads: Sequence[Sequence[Any]]) -> list[list[Any]]:
+    return [[int(n), str(sha)] for n, sha in heads]
+
+
+def compute_inputs_fingerprint(
+    *,
+    base_sha: str,
+    heads: Sequence[Sequence[Any]],
+    repo_root: Path,
+    assets: Sequence[str],
+    environment: dict[str, str],
+) -> dict[str, Any]:
+    """Compute the pre-build composition fingerprint (no composed tree yet).
+
+    ``inputs_fingerprint`` covers base SHA + ordered source heads + asset
+    versions + environment. It is the exact same value ``compute_fingerprint``
+    derives for the same inputs, so admission can compare a candidate
+    composition against recorded failure markers BEFORE the train branch is
+    composed, without needing the composed tree SHA.
+    """
+    workflow_versions = _asset_versions(repo_root, assets)
+    inputs_payload = {
+        "base_sha": base_sha.strip(),
+        "ordered_heads": _normalised_heads(heads),
+        "workflow_versions": workflow_versions,
+        "environment": {str(k): str(v) for k, v in sorted(environment.items())},
+    }
+    inputs_fingerprint = _sha256_bytes(canonical_json(inputs_payload).encode("utf-8"))
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "inputs_fingerprint": inputs_fingerprint,
+        "components": inputs_payload,
+    }
+
+
 def compute_fingerprint(
     *,
     base_sha: str,
@@ -383,17 +482,11 @@ def compute_fingerprint(
     Asset versions are content hashes of the workflow and script files that
     shape validation, so a workflow change invalidates a recorded fingerprint.
     """
-    workflow_versions: dict[str, str] = {}
-    for asset in assets:
-        asset_path = repo_root / asset
-        if not asset_path.is_file():
-            raise FileNotFoundError(f"fingerprint asset missing: {asset}")
-        workflow_versions[asset] = f"sha256:{_sha256_file(asset_path)}"
     components: dict[str, Any] = {
         "base_sha": base_sha.strip(),
-        "ordered_heads": [[int(n), str(sha)] for n, sha in heads],
+        "ordered_heads": _normalised_heads(heads),
         "tree_sha": tree_sha.strip(),
-        "workflow_versions": workflow_versions,
+        "workflow_versions": _asset_versions(repo_root, assets),
         "environment": {str(k): str(v) for k, v in sorted(environment.items())},
     }
     inputs_payload = {k: components[k] for k in ("base_sha", "ordered_heads", "workflow_versions", "environment")}
@@ -405,6 +498,16 @@ def compute_fingerprint(
         "train_fingerprint": train_fingerprint,
         "components": components,
     }
+
+
+def format_park_marker(inputs_fingerprint: str, recorded_epoch: int) -> str:
+    """Render the admission park-comment marker for one failure-marker cycle."""
+    return f"{PARK_MARKER_PREFIX}{inputs_fingerprint}:{recorded_epoch} -->"
+
+
+def has_park_marker(comments: Sequence[dict[str, Any]], inputs_fingerprint: str, recorded_epoch: int) -> bool:
+    """True when a comment carries the park marker for this composition cycle."""
+    return any(match.group(1) == inputs_fingerprint and int(match.group(2)) == recorded_epoch for comment in comments for match in PARK_MARKER_RE.finditer(str(comment.get("body") or "")))
 
 
 def format_marker(inputs_fingerprint: str, train_fingerprint: str, recorded_epoch: int) -> str:
@@ -429,6 +532,242 @@ def parse_markers(comments: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     return markers
 
 
+def is_valid_selection_path(path: str) -> bool:
+    """True when ``path`` is an allowed bounded-preflight test file path."""
+    return bool(TEST_SELECTION_RE.fullmatch(str(path or "")))
+
+
+def selection_path(failing_file: str) -> str | None:
+    """Map a normalised failing-test file to a repo-root selection path.
+
+    Evidence records backend files with a leading ``backend/`` stripped
+    (``tests/unit/test_x.py``); the targeted preflight runs from the package
+    working directory, so it needs the repo-root form (``backend/tests/...``).
+    Anything outside the bounded allowlist is dropped rather than guessed.
+    """
+    raw = str(failing_file or "").strip().strip("`'\"").replace("\\", "/")
+    while raw.startswith("./"):
+        raw = raw[2:]
+    if not raw or raw.startswith("/") or ".." in raw.split("/"):
+        return None
+    if not raw.startswith(("backend/", "frontend/")):
+        if raw.endswith(".py"):
+            raw = f"backend/{raw}"
+        else:
+            return None
+    if not is_valid_selection_path(raw):
+        return None
+    return raw
+
+
+def selection_paths(failing_files: Iterable[str]) -> list[str]:
+    """Return the valid repo-root test selection paths for ``failing_files``."""
+    return sorted({path for item in failing_files if (path := selection_path(str(item))) is not None})
+
+
+def _valid_fingerprint(value: str) -> bool:
+    return bool(re.fullmatch(r"[0-9a-f]{64}", value or ""))
+
+
+def _normalise_origin_jobs(origin_jobs: Iterable[str] | None) -> list[str]:
+    """Return sorted, validated job-name strings (unknown shapes dropped)."""
+    jobs: set[str] = set()
+    for item in origin_jobs or ():
+        name = str(item or "").strip()
+        if name and _JOB_NAME_RE.fullmatch(name):
+            jobs.add(name)
+    return sorted(jobs)
+
+
+def format_failing_files_marker(
+    inputs_fingerprint: str,
+    train_fingerprint: str,
+    recorded_epoch: int,
+    files: Iterable[str],
+    origin_jobs: Iterable[str] | None = None,
+) -> str:
+    """Render the failing-test selection marker for a recorded failure.
+
+    ``origin_jobs`` records the validation job(s) that observed the failure so
+    a later preflight can require an environment match. An empty selection is
+    still rendered (with an empty file list) so the newest record clears any
+    older recorded selection.
+    """
+    selected = selection_paths(files)
+    jobs = _normalise_origin_jobs(origin_jobs)
+    return f"{FAILING_FILES_MARKER_PREFIX}{inputs_fingerprint}:{train_fingerprint}:{int(recorded_epoch)}:{','.join(selected)}:{','.join(jobs)} -->"
+
+
+def format_failure_record(
+    inputs_fingerprint: str,
+    train_fingerprint: str,
+    recorded_epoch: int,
+    files: Iterable[str],
+    origin_jobs: Iterable[str] | None = None,
+) -> str:
+    """Render the durable failure-record comment body (fingerprint + selection).
+
+    Both markers live in ONE comment so deleting the record removes the
+    previously failing selection with it. The failing-files marker is ALWAYS
+    emitted, even with an empty selection, so a newer failure clears an older
+    selection instead of leaving it to be picked up by a later composition.
+    """
+    if not _valid_fingerprint(inputs_fingerprint) or not _valid_fingerprint(train_fingerprint):
+        raise ValueError("failure record requires 64-character hex fingerprints")
+    lines = [
+        format_marker(inputs_fingerprint, train_fingerprint, recorded_epoch),
+        format_failing_files_marker(inputs_fingerprint, train_fingerprint, recorded_epoch, files, origin_jobs),
+    ]
+    return "\n".join(lines)
+
+
+def parse_failing_files_markers(comments: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract recorded failing-test selections and origins from PR comments."""
+    markers: list[dict[str, Any]] = []
+    for comment in comments:
+        body = str(comment.get("body") or "")
+        for match in FAILING_FILES_MARKER_RE.finditer(body):
+            files = [entry for entry in match.group(4).split(",") if is_valid_selection_path(entry)]
+            jobs = [entry for entry in (match.group(5) or "").split(",") if _JOB_NAME_RE.fullmatch(entry)]
+            markers.append(
+                {
+                    "inputs_fingerprint": match.group(1),
+                    "train_fingerprint": match.group(2),
+                    "recorded_epoch": int(match.group(3)),
+                    "files": sorted(set(files)),
+                    "origin_jobs": sorted(set(jobs)),
+                }
+            )
+    return markers
+
+
+def latest_failing_selection(comments: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the most recent recorded failing-test selection, or ``None``.
+
+    Selection is a hint for a targeted preflight, not a verdict: it remains
+    usable when the composition fingerprint changed (moved main, new push,
+    asset change, TTL expiry) so the re-admitted candidate can be preflighted.
+
+    Selection is scoped to the NEWEST failure-record epoch across BOTH marker
+    kinds: a newer failure record with an empty selection (a clearing marker),
+    or a newer failure-fingerprint marker with no failing-files marker at all
+    (a legacy-shaped record), returns ``None`` so an older selection from an
+    unrelated failure is never reused.
+    """
+    fingerprint_markers = parse_markers(comments)
+    file_markers = parse_failing_files_markers(comments)
+    epochs = [marker["recorded_epoch"] for marker in fingerprint_markers] + [marker["recorded_epoch"] for marker in file_markers]
+    if not epochs:
+        return None
+    latest_epoch = max(epochs)
+    latest = [marker for marker in file_markers if marker["recorded_epoch"] == latest_epoch]
+    files = sorted({name for marker in latest for name in marker["files"]})
+    if not latest or not files:
+        return None
+    jobs = sorted({job for marker in latest for job in marker["origin_jobs"]})
+    return {
+        "inputs_fingerprint": latest[0]["inputs_fingerprint"],
+        "train_fingerprint": latest[0]["train_fingerprint"],
+        "recorded_epoch": latest_epoch,
+        "files": files,
+        "origin_jobs": jobs,
+    }
+
+
+def selection_environment(path: str) -> str | None:
+    """Classify an allowed preflight path by the job environment it needs."""
+    if path.startswith("backend/tests/unit/"):
+        return "backend"
+    if path.startswith("frontend/src/"):
+        return "frontend"
+    return None
+
+
+def preflight_environment_reason(selection: Iterable[str], origin_jobs: Iterable[str] | None) -> str | None:
+    """Return why a recorded selection cannot be preflighted, or ``None``.
+
+    The bounded preflight job only reproduces the backend-unit and frontend
+    vitest environments. A selection is eligible ONLY when it is non-empty and
+    every originating job matches those environments (and each file belongs to
+    the corresponding job). Anything else falls back to full validation.
+    """
+    selected = [path for path in selection if is_valid_selection_path(path)]
+    if not selected:
+        return "no valid target test selection for the preflight"
+    origins = set(_normalise_origin_jobs(origin_jobs))
+    if not origins:
+        return "recorded failure has no originating validation job; full validation will run"
+    unsupported = sorted(origins - PREFLIGHT_SUPPORTED_JOBS)
+    if unsupported:
+        return f"originating validation job(s) {', '.join(unsupported)} are not reproduced by the bounded preflight environment; full validation will run"
+    environments = {selection_environment(path) for path in selected}
+    if "backend" in environments and not (origins & BACKEND_UNIT_JOBS):
+        return "recorded selection includes backend unit tests but did not originate in the backend-unit job; full validation will run"
+    if "frontend" in environments and not (origins & FRONTEND_UNIT_JOBS):
+        return "recorded selection includes frontend unit tests but did not originate in a frontend unit job; full validation will run"
+    return None
+
+
+def format_preflight_marker(inputs_fingerprint: str, outcome: str, recorded_epoch: int) -> str:
+    """Render the durable targeted-preflight outcome marker."""
+    if outcome not in ("passed", "failed"):
+        raise ValueError(f"invalid preflight outcome: {outcome!r}")
+    if not _valid_fingerprint(inputs_fingerprint):
+        raise ValueError("preflight marker requires a 64-character hex inputs fingerprint")
+    return f"{PREFLIGHT_MARKER_PREFIX}{inputs_fingerprint}:{outcome}:{int(recorded_epoch)} -->"
+
+
+def format_preflight_record(
+    inputs_fingerprint: str,
+    outcome: str,
+    recorded_epoch: int,
+    *,
+    reason: str = "",
+    failing_files: Iterable[str] = (),
+) -> str:
+    """Render the durable commentary body recording a preflight outcome."""
+    marker = format_preflight_marker(inputs_fingerprint, outcome, recorded_epoch)
+    lines = [
+        "Merge train targeted preflight record (diagnostic evidence only; never a substitute for full validation).",
+        f"- Outcome: {outcome}",
+    ]
+    selected = selection_paths(failing_files)
+    if selected:
+        lines.append(f"- Failing test files: {', '.join(selected)}")
+    if reason:
+        lines.append(f"- Reason: {' '.join(str(reason).split())}")
+    lines.extend(["", marker])
+    return "\n".join(lines)
+
+
+def parse_preflight_markers(comments: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract recorded targeted-preflight outcomes from PR comments."""
+    markers: list[dict[str, Any]] = []
+    for comment in comments:
+        body = str(comment.get("body") or "")
+        markers.extend(
+            {
+                "inputs_fingerprint": match.group(1),
+                "outcome": match.group(2),
+                "recorded_epoch": int(match.group(3)),
+            }
+            for match in PREFLIGHT_MARKER_RE.finditer(body)
+        )
+    return markers
+
+
+def latest_preflight_outcome(comments: Sequence[dict[str, Any]], inputs_fingerprint: str) -> dict[str, Any] | None:
+    """Return the latest preflight outcome for ``inputs_fingerprint`` only.
+
+    A marker recorded for a different inputs fingerprint (a changed base, head,
+    asset or environment) is ignored, so a changed input invalidates it.
+    """
+    matching = [marker for marker in parse_preflight_markers(comments) if marker["inputs_fingerprint"] == inputs_fingerprint]
+    if not matching:
+        return None
+    return max(matching, key=lambda marker: marker["recorded_epoch"])
+
+
 def _comment_epoch(comment: dict[str, Any], marker_epoch: int) -> int:
     """Return the marker epoch, falling back to the comment's created_at."""
     if marker_epoch > 0:
@@ -443,37 +782,109 @@ def _comment_epoch(comment: dict[str, Any], marker_epoch: int) -> int:
     return 0
 
 
-def _matching_marker_ages(
-    current: dict[str, Any],
-    comments: Sequence[dict[str, Any]],
+def _marker_ages(
+    match: re.Match[str],
+    comment: dict[str, Any],
     *,
+    inputs_fingerprint: Any,
+    train_fingerprint: Any,
     now_epoch: int,
     future_skew_seconds: int,
-) -> Iterable[int]:
+) -> tuple[int, int] | None:
+    """Return ``(age_seconds, recorded_epoch)`` for a matching marker, else None."""
+    inputs_fp, train_fp, marker_epoch = match.group(1), match.group(2), int(match.group(3))
+    if inputs_fp != inputs_fingerprint:
+        return None
+    if train_fingerprint is not None and train_fp != train_fingerprint:
+        return None
+    recorded = _comment_epoch(comment, marker_epoch)
+    if recorded <= 0:
+        return None
+    age = now_epoch - recorded
+    if age < -future_skew_seconds:
+        return None
+    return max(age, 0), recorded
+
+
+def _matching_marker_ages(
+    *,
+    inputs_fingerprint: Any,
+    train_fingerprint: Any,
+    comments: Sequence[dict[str, Any]],
+    now_epoch: int,
+    future_skew_seconds: int,
+) -> Iterable[tuple[int, int]]:
+    """Yield ``(age_seconds, recorded_epoch)`` of every matching failure marker.
+
+    ``train_fingerprint=None`` matches on the inputs fingerprint alone, which is
+    what admission can compute before the train branch is composed.
+    """
     for comment in comments:
         body = str(comment.get("body") or "")
         for match in FINGERPRINT_MARKER_RE.finditer(body):
-            inputs_fp, train_fp, marker_epoch = match.group(1), match.group(2), int(match.group(3))
-            if inputs_fp != current.get("inputs_fingerprint") or train_fp != current.get("train_fingerprint"):
-                continue
-            recorded = _comment_epoch(comment, marker_epoch)
-            if recorded <= 0:
-                continue
-            age = now_epoch - recorded
-            if age < -future_skew_seconds:
-                continue
-            yield max(age, 0)
+            marker_age = _marker_ages(
+                match,
+                comment,
+                inputs_fingerprint=inputs_fingerprint,
+                train_fingerprint=train_fingerprint,
+                now_epoch=now_epoch,
+                future_skew_seconds=future_skew_seconds,
+            )
+            if marker_age is not None:
+                yield marker_age
 
 
-def _fresh_and_expired_ages(ages: Iterable[int], ttl_seconds: int) -> tuple[int | None, int | None]:
+def _fresh_and_expired_ages(
+    marker_ages: Iterable[tuple[int, int]],
+    ttl_seconds: int,
+) -> tuple[int | None, int | None, int | None]:
     fresh_age: int | None = None
+    fresh_epoch: int | None = None
     expired_age: int | None = None
-    for age in ages:
+    for age, epoch in marker_ages:
         if age <= ttl_seconds:
-            fresh_age = age if fresh_age is None else min(fresh_age, age)
-        else:
-            expired_age = age if expired_age is None else min(expired_age, age)
-    return fresh_age, expired_age
+            if fresh_age is None or age < fresh_age:
+                fresh_age = age
+                fresh_epoch = epoch
+        elif expired_age is None or age < expired_age:
+            expired_age = age
+    return fresh_age, fresh_epoch, expired_age
+
+
+def _guard_verdict(
+    marker_ages: Iterable[tuple[int, int]],
+    *,
+    ttl_minutes: int,
+    fresh_label: str,
+    none_label: str,
+) -> dict[str, Any]:
+    ttl_seconds = max(1, ttl_minutes) * 60
+    fresh_age, fresh_epoch, expired_age = _fresh_and_expired_ages(marker_ages, ttl_seconds)
+    if fresh_age is not None:
+        return {
+            "blocked": True,
+            "reason": f"{fresh_label} recorded {fresh_age // 60}m ago (within the {ttl_minutes}m liveness window)",
+            "age_seconds": fresh_age,
+            "recorded_epoch": fresh_epoch,
+        }
+    if expired_age is not None:
+        return {
+            "blocked": False,
+            "reason": f"recorded failure fingerprint is {expired_age // 60}m old (outside the {ttl_minutes}m liveness window) - revalidating",
+            "age_seconds": expired_age,
+            "recorded_epoch": None,
+        }
+    return {
+        "blocked": False,
+        "reason": f"no matching recorded {none_label} - revalidating",
+        "age_seconds": None,
+        "recorded_epoch": None,
+    }
+
+
+#: A future-dated marker (clock skew, or a planted comment) is invalid: never
+#: let it extend a block beyond the TTL.
+_FUTURE_SKEW_SECONDS = 300
 
 
 def check_fingerprint_guard(
@@ -490,25 +901,38 @@ def check_fingerprint_guard(
     (new base, head, tree, workflow or environment) or an expired marker allows
     revalidation - the bounded escape for changed inputs and liveness.
     """
-    ttl_seconds = max(1, ttl_minutes) * 60
-    # A future-dated marker (clock skew, or a planted comment) is invalid: never
-    # let it extend the block beyond the TTL.
-    future_skew_seconds = 300
-    ages = _matching_marker_ages(current, comments, now_epoch=now_epoch, future_skew_seconds=future_skew_seconds)
-    fresh_age, expired_age = _fresh_and_expired_ages(ages, ttl_seconds)
-    if fresh_age is not None:
-        return {
-            "blocked": True,
-            "reason": f"identical failure fingerprint recorded {fresh_age // 60}m ago (within the {ttl_minutes}m liveness window)",
-            "age_seconds": fresh_age,
-        }
-    if expired_age is not None:
-        return {
-            "blocked": False,
-            "reason": f"recorded failure fingerprint is {expired_age // 60}m old (outside the {ttl_minutes}m liveness window) - revalidating",
-            "age_seconds": expired_age,
-        }
-    return {"blocked": False, "reason": "no matching recorded failure fingerprint - revalidating", "age_seconds": None}
+    ages = _matching_marker_ages(
+        inputs_fingerprint=current.get("inputs_fingerprint"),
+        train_fingerprint=current.get("train_fingerprint"),
+        comments=comments,
+        now_epoch=now_epoch,
+        future_skew_seconds=_FUTURE_SKEW_SECONDS,
+    )
+    return _guard_verdict(ages, ttl_minutes=ttl_minutes, fresh_label="identical failure fingerprint", none_label="failure fingerprint")
+
+
+def check_known_failing_guard(
+    inputs_fingerprint: str,
+    comments: Sequence[dict[str, Any]],
+    *,
+    ttl_minutes: int,
+    now_epoch: int,
+) -> dict[str, Any]:
+    """Decide whether an unchanged recorded known-failing composition is parked.
+
+    Admission does not have the composed tree SHA yet, so this matches the
+    recorded failure markers on the ``inputs_fingerprint`` alone: base SHA,
+    ordered pinned source heads, asset hashes and environment. Any change to one
+    of those inputs, an expired marker, or a removed marker allows revalidation.
+    """
+    ages = _matching_marker_ages(
+        inputs_fingerprint=inputs_fingerprint,
+        train_fingerprint=None,
+        comments=comments,
+        now_epoch=now_epoch,
+        future_skew_seconds=_FUTURE_SKEW_SECONDS,
+    )
+    return _guard_verdict(ages, ttl_minutes=ttl_minutes, fresh_label="known-failing composition", none_label="known-failing composition")
 
 
 # --- attribution ---------------------------------------------------------
@@ -522,13 +946,18 @@ def normalise_repo_path(path: str) -> str:
     return value.removeprefix("backend/")
 
 
-def _collect_failing_files(evidence_payloads: Sequence[dict[str, Any]]) -> set[str]:
+def collect_failing_files(evidence_payloads: Sequence[dict[str, Any]]) -> set[str]:
+    """Return the normalised failing/error test files across evidence payloads."""
     failing_files: set[str] = set()
     for payload in evidence_payloads:
         for entry in payload.get("tests") or []:
             if entry.get("outcome") in FAILURE_OUTCOMES and entry.get("file"):
                 failing_files.add(normalise_repo_path(str(entry["file"])))
     return failing_files
+
+
+#: Backwards-compatible private alias used inside this module.
+_collect_failing_files = collect_failing_files
 
 
 def _map_failing_files(failing_files: set[str], per_pr: dict[str, set[str]]) -> tuple[dict[str, list[int]], set[int]]:
@@ -563,7 +992,7 @@ def attribute_failures(
     record and EVERY failing file is touched by at least one admitted PR. An
     empty or missing failure set, or any unattributed failing file, is unknown.
     """
-    failing_files = _collect_failing_files(evidence_payloads)
+    failing_files = collect_failing_files(evidence_payloads)
     per_pr: dict[str, set[str]] = {str(num): {normalise_repo_path(f) for f in (files or [])} for num, files in pr_files.items()}
     attributed, implicated = _map_failing_files(failing_files, per_pr)
     unattributed = sorted(f for f in failing_files if f not in attributed)
@@ -739,6 +1168,40 @@ def _cli_attribute(args: argparse.Namespace) -> int:
     return 0
 
 
+def _split_files(raw: str) -> list[str]:
+    return [token for token in re.split(r"[\s,;]+", str(raw or "")) if token]
+
+
+def _split_jobs(raw: str) -> list[str]:
+    return [token for token in re.split(r"[\s,;]+", str(raw or "")) if token]
+
+
+def _cli_failure_record(args: argparse.Namespace) -> int:
+    print(
+        format_failure_record(
+            args.inputs_fingerprint,
+            args.train_fingerprint,
+            args.epoch,
+            _split_files(args.files),
+            _split_jobs(args.jobs),
+        )
+    )
+    return 0
+
+
+def _cli_preflight_record(args: argparse.Namespace) -> int:
+    print(
+        format_preflight_record(
+            args.inputs_fingerprint,
+            args.outcome,
+            args.epoch,
+            reason=args.reason,
+            failing_files=_split_files(args.files),
+        )
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Merge-train structured test evidence helper")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -785,6 +1248,22 @@ def build_parser() -> argparse.ArgumentParser:
     attr.add_argument("--pr-files", required=True)
     attr.add_argument("--out", default="")
     attr.set_defaults(func=_cli_attribute)
+
+    failure_record = sub.add_parser("failure-record", help="Render the durable failure-record comment body")
+    failure_record.add_argument("--inputs-fingerprint", required=True)
+    failure_record.add_argument("--train-fingerprint", required=True)
+    failure_record.add_argument("--epoch", type=int, required=True)
+    failure_record.add_argument("--files", default="")
+    failure_record.add_argument("--jobs", default="", help="validation job(s) that observed the failure")
+    failure_record.set_defaults(func=_cli_failure_record)
+
+    preflight_record = sub.add_parser("preflight-record", help="Render a durable targeted-preflight outcome comment")
+    preflight_record.add_argument("--inputs-fingerprint", required=True)
+    preflight_record.add_argument("--outcome", required=True)
+    preflight_record.add_argument("--epoch", type=int, required=True)
+    preflight_record.add_argument("--reason", default="")
+    preflight_record.add_argument("--files", default="")
+    preflight_record.set_defaults(func=_cli_preflight_record)
 
     return parser
 

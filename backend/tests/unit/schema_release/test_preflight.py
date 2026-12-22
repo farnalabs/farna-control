@@ -72,7 +72,7 @@ def _additive(revision: str = "0376_run_events") -> MigrationImpact:
     return MigrationImpact(revision=revision, path=revision + ".py", additive=True, reason="")
 
 
-def _non_additive(revision: str = "0375_eval_collection_pins") -> MigrationImpact:
+def _non_additive(revision: str = "0375_check_collection_pins") -> MigrationImpact:
     return MigrationImpact(revision=revision, path=revision + ".py", additive=False, reason="blocking-index: creates a non-concurrent index")
 
 
@@ -271,7 +271,7 @@ def test_non_additive_migration_is_surfaced_with_reason_and_rolling_is_not_safe(
     assert "Rolling upgrade:   NOT safe across this boundary" in text
     assert "Stop-start:        may still be attempted" in text
     assert "This does not mean the direct upgrade fails." in text
-    assert "non-additive  0375_eval_collection_pins: blocking-index" in text
+    assert "non-additive  0375_check_collection_pins: blocking-index" in text
     # The additive migration is listed as additive, never with a reason.
     assert "additive      0376_run_events" in text
 

@@ -54,7 +54,7 @@ async def seeded_env(
     key, and the pipeline's mutable graph state (nodes/edges/snapshots) must be
     reset so each test starts from an empty graph.
     """
-    # Seed via raw SQL (matches test_evals_redirect pattern)
+    # Seed via raw SQL (matches test_checks_redirect pattern)
     async with db_engine.begin() as conn:
         await conn.execute(
             text("DELETE FROM pipeline_edges WHERE pipeline_id = :pid"),

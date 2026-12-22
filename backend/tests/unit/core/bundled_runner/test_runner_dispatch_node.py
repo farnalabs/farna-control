@@ -89,8 +89,17 @@ class _FakeOutput:
 
 def _patch_node_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     """Replace every ``farna.core.pipeline_engine.node_runner`` symbol that
-    ``runner_dispatch`` imports with a deterministic test double."""
+    ``runner_dispatch`` imports - and every ``sandbox_agent.entrypoint``
+    global that a moved shared helper resolves - with a deterministic test
+    double.
+
+    ``runner_dispatch`` imports its seams from ``node_runner`` lazily at call
+    time, while helpers implemented in ``sandbox_agent.entrypoint`` (such as
+    ``_resolve_stdout_cap``) resolve their module globals from ``entrypoint``.
+    Stub both namespaces for any symbol the entrypoint module exposes.
+    """
     import farna.core.pipeline_engine.node_runner as nrm
+    import farna.core.pipeline_engine.sandbox_agent.entrypoint as sandbox_entrypoint
 
     stubs: dict[str, object] = {
         "_MAX_ARTIFACT_LOG": 2000,
@@ -136,6 +145,8 @@ def _patch_node_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     for name, val in stubs.items():
         monkeypatch.setattr(nrm, name, val, raising=False)
+        if hasattr(sandbox_entrypoint, name):
+            monkeypatch.setattr(sandbox_entrypoint, name, val, raising=False)
 
 
 @pytest.fixture
@@ -325,65 +336,78 @@ async def test_resolve_sandbox_envs_fail_open_when_credential_issuance_returns_n
 
     monkeypatch.setattr(nrm, "_sandbox_issue_run_credential_for_sandbox", AsyncMock(return_value=None))
     envs, _claimed = await runner_dispatch._resolve_sandbox_envs_with_script_setup(
-        node_def={"node_id": "node-1", "capability_scope": {}},
-        run_id="run-1",
-        pipeline_id="pipe-1",
-        org_id=str(uuid.uuid4()),
-        sandbox_mode="llm",
-        state={},
-        session_factory=lambda: _session_cm(),
-        wallclock_budget_seconds=None,
-        start_time=0.0,
-        attempt_key="attempt-key",
-        sandbox_timeout=60,
-        input_json="{}",
-        provider="runner_docker",
+        runner_dispatch._SandboxEnvSetupRequest(
+            node_def={"node_id": "node-1", "capability_scope": {}},
+            run_id="run-1",
+            pipeline_id="pipe-1",
+            org_id=str(uuid.uuid4()),
+            sandbox_mode="llm",
+            state={},
+            session_factory=lambda: _session_cm(),
+            wallclock_budget_seconds=None,
+            start_time=0.0,
+            attempt_key="attempt-key",
+            sandbox_timeout=60,
+            input_json="{}",
+            provider="runner_docker",
+        )
     )
     assert "FARNA_CONTROL_API_KEY" not in envs
     assert "FARNA_CONTROL_CREDENTIAL_PROVENANCE" not in envs
 
 
-async def test_resolve_sandbox_envs_injects_runner_binding(patch_node_runner, monkeypatch) -> None:
-    """FAR-3003: a per-agent model-backend binding reaches the runner env.
-
-    The bundled runner must resolve bindings through the SAME
-    ``_sandbox_resolve_runner_bindings`` seam the E2B path uses; before the
-    fix it dropped them, so OpenCode saw no ``OPENCODE_API_KEY`` and exited 1.
-    The node ``env_vars_extra`` still wins on a collision.
-    """
+async def test_resolve_sandbox_envs_replaces_runner_binding_with_broker_token(patch_node_runner, monkeypatch) -> None:
+    """A per-agent binding is retained host-side and the runner env carries only the token."""
     import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import (
+        EGRESS_BROKER_TOKEN_ENV,
+        default_egress_broker,
+        reset_default_egress_broker,
+    )
 
+    reset_default_egress_broker()
     agent_id = uuid.uuid4()
-    resolve_bindings = AsyncMock(return_value={"OPENCODE_API_KEY": "stanza-secret", "GH_TOKEN": "binding-token"})
+    resolve_bindings = AsyncMock(return_value={"OPENCODE_API_KEY": "stanza-secret"})
     monkeypatch.setattr(nrm, "_sandbox_resolve_runner_bindings", resolve_bindings)
     monkeypatch.setattr(nrm, "_build_sandbox_envs", _real_build_sandbox_envs)
     monkeypatch.setattr(nrm, "resolve_env_var_refs", AsyncMock(return_value={"GH_TOKEN": "node-token"}))
 
     envs, _claimed = await runner_dispatch._resolve_sandbox_envs_with_script_setup(
-        node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}},
-        run_id="run-1",
-        pipeline_id="pipe-1",
-        org_id=str(uuid.uuid4()),
-        sandbox_mode="llm",
-        state={},
-        session_factory=lambda: _session_cm(),
-        wallclock_budget_seconds=None,
-        start_time=0.0,
-        attempt_key="attempt-key",
-        sandbox_timeout=60,
-        input_json="{}",
-        provider="runner_docker",
+        runner_dispatch._SandboxEnvSetupRequest(
+            node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}},
+            run_id="run-1",
+            pipeline_id="pipe-1",
+            org_id=str(uuid.uuid4()),
+            sandbox_mode="llm",
+            state={},
+            session_factory=lambda: _session_cm(),
+            wallclock_budget_seconds=None,
+            start_time=0.0,
+            attempt_key="attempt-key",
+            sandbox_timeout=60,
+            input_json="{}",
+            provider="runner_docker",
+        )
     )
-    assert envs["OPENCODE_API_KEY"] == "stanza-secret"
-    # THE NODE WINS (the sanctioned override still works on this tier).
+    assert "OPENCODE_API_KEY" not in envs
+    assert "stanza-secret" not in envs.values()
+    assert EGRESS_BROKER_TOKEN_ENV in envs
     assert envs["GH_TOKEN"] == "node-token"
     assert str(resolve_bindings.await_args.kwargs["agent_id"]) == str(agent_id)
+    host_credentials = default_egress_broker().resolve_host_credentials(
+        envs[EGRESS_BROKER_TOKEN_ENV],
+        run_id="run-1",
+        audience="model-egress",
+    )
+    assert host_credentials["OPENCODE_API_KEY"] == "stanza-secret"
 
 
-async def test_run_bundled_runner_node_passes_runner_binding_to_exec(patch_node_runner, monkeypatch) -> None:
-    """FAR-3003 end-to-end: the binding is in the environment the runner executes with."""
+async def test_run_bundled_runner_node_never_passes_provider_key_to_exec(patch_node_runner, monkeypatch) -> None:
+    """End-to-end: the binding stays host-side and the exec environment has only the token."""
     import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import EGRESS_BROKER_TOKEN_ENV, reset_default_egress_broker
 
+    reset_default_egress_broker()
     agent_id = uuid.uuid4()
     monkeypatch.setattr(
         nrm,
@@ -393,11 +417,112 @@ async def test_run_bundled_runner_node_passes_runner_binding_to_exec(patch_node_
     monkeypatch.setattr(nrm, "_build_sandbox_envs", _real_build_sandbox_envs)
 
     provider = _FakeProvider()
-    cfg = _config(node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}})
+    cfg = _config(
+        sandbox_mode="llm",
+        agent_prompt_template="Do the thing",
+        node_def={"node_id": "node-1", "agent_id": str(agent_id), "capability_scope": {}},
+    )
     await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
 
     assert provider.stream_environments
-    assert provider.stream_environments[0]["OPENCODE_API_KEY"] == "stanza-secret"
+    exec_env = provider.stream_environments[0]
+    assert "OPENCODE_API_KEY" not in exec_env
+    assert "stanza-secret" not in exec_env.values()
+    assert EGRESS_BROKER_TOKEN_ENV in exec_env
+
+
+async def test_run_bundled_runner_node_rejects_seeded_provider_key_in_context_files(patch_node_runner, monkeypatch) -> None:
+    """Negative seed: a provider key value in a context file fails closed before workspace creation."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import ProviderCredentialLeakError
+
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"OPENCODE_API_KEY": "seeded-provider-key"}),
+    )
+    provider = _FakeProvider()
+    cfg = _config(context_files={"config.env": "key=seeded-provider-key"})
+    with pytest.raises(ProviderCredentialLeakError, match="files"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
+
+
+async def test_run_bundled_runner_node_rejects_seeded_provider_key_in_agent_commands(patch_node_runner, monkeypatch) -> None:
+    """Negative seed: a provider key seeded into agent_commands fails closed pre-workspace."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import ProviderCredentialLeakError
+
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"OPENCODE_API_KEY": "seeded-provider-key"}),
+    )
+    provider = _FakeProvider()
+    cfg = _config(
+        agent_command="OPENAI_API_KEY=seeded-provider-key opencode run",
+        node_def={"agent_commands": ["OPENAI_API_KEY=seeded-provider-key opencode run"], "capability_scope": {}},
+    )
+    with pytest.raises(ProviderCredentialLeakError, match="files"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
+
+
+async def test_run_bundled_runner_node_rejects_seeded_provider_key_before_exec(patch_node_runner, monkeypatch) -> None:
+    """Negative seed: a provider key in node env vars fails closed before any exec."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import ProviderCredentialLeakError, reset_default_egress_broker
+
+    reset_default_egress_broker()
+    monkeypatch.setattr(nrm, "_build_sandbox_envs", _real_build_sandbox_envs)
+    monkeypatch.setattr(nrm, "resolve_env_var_refs", AsyncMock(return_value={"OPENAI_API_KEY": "seeded-provider-key"}))
+
+    provider = _FakeProvider()
+    cfg = _config(node_def={"node_id": "node-1", "capability_scope": {}})
+    with pytest.raises(ProviderCredentialLeakError, match="environment"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.stream_environments
+
+
+async def test_run_bundled_runner_node_refuses_script_mode_binding_before_provisioning(patch_node_runner, monkeypatch) -> None:
+    """Script-mode runner bindings fail closed before any workspace is created."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import EgressBrokerBindingUnsupportedError
+
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"OPENCODE_API_KEY": "binding-key"}),
+    )
+    provider = _FakeProvider()
+    cfg = _config(
+        sandbox_mode="script",
+        node_def={"node_id": "node-1", "agent_id": str(uuid.uuid4()), "capability_scope": {}},
+    )
+    with pytest.raises(EgressBrokerBindingUnsupportedError, match="script-mode sandbox"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
+
+
+async def test_run_bundled_runner_node_refuses_unmediated_binding_before_provisioning(patch_node_runner, monkeypatch) -> None:
+    """Unsupported runner-binding targets fail closed before any workspace is created."""
+    import farna.core.pipeline_engine.node_runner as nrm
+    from farna.core.egress_broker import EgressBrokerBindingUnsupportedError
+
+    monkeypatch.setattr(
+        nrm,
+        "_sandbox_resolve_runner_bindings",
+        AsyncMock(return_value={"CUSTOM_SECRET": "binding-key"}),
+    )
+    provider = _FakeProvider()
+    cfg = _config(
+        sandbox_mode="llm",
+        agent_prompt_template="Hello {{ input.q }}",
+        node_def={"node_id": "node-1", "agent_id": str(uuid.uuid4()), "capability_scope": {}},
+    )
+    with pytest.raises(EgressBrokerBindingUnsupportedError, match="no mediated egress broker provider endpoint"):
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert not provider.created
 
 
 async def test_run_bundled_runner_node_fails_closed_without_policy_decision(patch_node_runner) -> None:
@@ -529,8 +654,8 @@ async def test_run_schema_validation_failure_llm_retryable_real_schema(patch_nod
     output schema (a required field such as ``pr_url`` missing) raises the
     retryable :class:`SandboxNodeFailedError` — ``runtime_retry`` re-dispatches
     the node in a fresh sandbox — instead of returning the synthetic ``status=
-    failed`` envelope that completed the node non-retryably and eval-blocked the
-    run (``EvalBlockedError`` is a never-retryable control flow fault)."""
+    failed`` envelope that completed the node non-retryably and check-blocked the
+    run (``CheckBlockedError`` is a never-retryable control flow fault)."""
     import farna.core.pipeline_engine.node_runner as nrm
     from farna.core.pipeline_engine import runtime_retry
 

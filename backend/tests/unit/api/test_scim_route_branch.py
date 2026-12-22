@@ -120,11 +120,19 @@ def test_user_to_scim_location():
     assert f"/scim/v2/Users/{account.id}" in result["meta"]["location"]
 
 
-def test_user_to_scim_external_id():
-    """externalId matches the account id."""
+def test_user_to_scim_omits_external_id_when_unset():
+    """A user with no stored externalId omits the attribute (never the internal id)."""
     account = _make_account()
     result = _user_to_scim(account, "https://control.farna.dev")
-    assert result["externalId"] == str(account.id)
+    assert "externalId" not in result
+
+
+def test_user_to_scim_echoes_stored_external_id():
+    """externalId is the stored IdP value, never the internal account UUID."""
+    account = _make_account()
+    result = _user_to_scim(account, "https://control.farna.dev", external_id="idp-user-1")
+    assert result["externalId"] == "idp-user-1"
+    assert result["externalId"] != str(account.id)
 
 
 # ---------------------------------------------------------------------------
@@ -174,11 +182,25 @@ def test_group_to_scim_location():
     assert f"/scim/v2/Groups/{group.id}" in result["meta"]["location"]
 
 
-def test_group_to_scim_external_id():
-    """externalId matches the group id."""
+def test_group_to_scim_omits_external_id_when_unset():
+    """A group with no stored externalId omits the attribute (never the internal id)."""
     group = _make_group()
     result = _group_to_scim(group, [], "https://control.farna.dev")
-    assert result["externalId"] == str(group.id)
+    assert "externalId" not in result
+
+
+def test_group_to_scim_echoes_stored_external_id():
+    """externalId is the stored IdP value, never the internal team UUID."""
+    group = _make_group()
+    result = _group_to_scim(group, [], "https://control.farna.dev", external_id="idp-group-1")
+    assert result["externalId"] == "idp-group-1"
+    assert result["externalId"] != str(group.id)
+
+
+def test_stored_external_id_ignores_non_string_attribute():
+    """A test double's unconfigured attribute is not rendered as an externalId."""
+    assert scim_routes._stored_external_id(MagicMock()) is None
+    assert scim_routes._stored_external_id(_make_group()) is None
 
 
 # ---------------------------------------------------------------------------

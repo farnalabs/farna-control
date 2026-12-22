@@ -11,8 +11,8 @@ URLs (mounted under ``/api/v1/guardrails/config``):
 
 The workflow is git-style: **propose** → **diff** → **apply**. Apply/reject
 are the admin-only "merge"/"discard" steps that reconcile the live
-``eval_type='guardrail'`` ``Eval`` rows the shipped interception seam
-consumes — gated by the same admin check as the direct eval-definition API;
+``check_type='guardrail'`` ``Check`` rows the shipped interception seam
+consumes — gated by the same admin check as the direct check-definition API;
 the config-as-code layer is an authoring/source-of-truth seam on top, never a
 change to the engine's semantics. Every state-changing step emits an audit
 event (summary payloads only — never raw config content).
@@ -23,8 +23,8 @@ organisation) directly as the org's APPLIED state without a propose/review
 round-trip — the source org already reviewed the policy. Validation and
 collision handling mirror ``apply``.
 
-Chunk 3b cutover: writes target ``evals`` (via ``create_or_update_eval``),
-reads load from ``evals``, and deletes are soft-deletes on ``Eval`` rows.
+Chunk 3b cutover: writes target ``checks`` (via ``create_or_update_check``),
+reads load from ``checks``, and deletes are soft-deletes on ``Check`` rows.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
-from farna.core.eval_engine import EvalDefinition
+from farna.core.check_engine import CheckDefinition
 from farna.core.guardrails import GuardrailConfigError, to_engine_definition
 from farna.core.guardrails.config import (
     ConfigChange,
@@ -62,11 +62,11 @@ from farna.core.guardrails.config import (
 )
 from farna.core.guardrails.materialise import upsert_org_guardrail_rows
 from farna.db.crud.guardrail_config import get_guardrail_pin, set_guardrail_pin
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.pipeline import Pipeline
 from farna.db.rls import set_rls_org, set_rls_user_context
 
-_CODE_EVAL_DEFINITION_CREATE = "eval.definition.create"
+_CODE_CHECK_DEFINITION_CREATE = "check.definition.create"
 _CODE_GUARDRAIL_MANAGE = "guardrail.manage"
 
 
@@ -138,10 +138,10 @@ class GuardrailDriftResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-async def _load_guardrail_definitions(session: AsyncSession, org_id: uuid.UUID) -> list[EvalDefinition]:
+async def _load_guardrail_definitions(session: AsyncSession, org_id: uuid.UUID) -> list[CheckDefinition]:
     """Load the org's LAYER-OWNED guardrail rows as engine DTOs.
 
-    Reads from the ``evals`` table (chunk 3b cutover). Only ``node_id IS NULL``
+    Reads from the ``checks`` table (chunk 3b cutover). Only ``node_id IS NULL``
     rows are included — the org-level rows that apply creates/updates/deletes.
     Node-bound rows authored via the graph-save flow are deliberately excluded
     so the drift/export boundary matches the apply ownership boundary: a
@@ -150,21 +150,21 @@ async def _load_guardrail_definitions(session: AsyncSession, org_id: uuid.UUID) 
     (``db/crud/run.py``) loads its own rows independently and is unaffected —
     node-bound guardrails are still enforced at the edge.
 
-    Guardrails pin ``failure_behaviour='warn'`` — the ``Eval`` table has no
+    Guardrails pin ``failure_behaviour='warn'`` — the ``Check`` table has no
     ``failure_behaviour`` column; the DTO default is used.
     """
     rows = (
         (
             await session.execute(
-                select(Eval).where(
-                    Eval.organisation_id == org_id,
-                    Eval.eval_type == "guardrail",
-                    Eval.node_id.is_(None),
+                select(Check).where(
+                    Check.organisation_id == org_id,
+                    Check.check_type == "guardrail",
+                    Check.node_id.is_(None),
                     # FAR-309 PR B: a soft-deleted guardrail is no longer a live
                     # row — it must not appear in the export/drift surface (its
                     # removal IS the drift, surfaced via the interception skip
                     # path instead).
-                    Eval.deleted_at.is_(None),
+                    Check.deleted_at.is_(None),
                 )
             )
         )
@@ -235,18 +235,18 @@ async def _load_pipeline_guardrail_rows_by_name(
     session: AsyncSession,
     pipeline: Pipeline,
     org_id: uuid.UUID,
-) -> tuple[Pipeline, dict[str, Eval]]:
+) -> tuple[Pipeline, dict[str, Check]]:
     """Load one pipeline's live guardrail rows keyed by the config id (name).
 
-    Reads from the ``evals`` table (chunk 3b cutover). The shared CRUD
-    ``load_pipeline_guardrail_rows`` now also reads ``evals``.
+    Reads from the ``checks`` table (chunk 3b cutover). The shared CRUD
+    ``load_pipeline_guardrail_rows`` now also reads ``checks``.
     """
     result = await session.execute(
-        select(Eval).where(
-            Eval.pipeline_id == pipeline.id,
-            Eval.organisation_id == org_id,
-            Eval.eval_type == "guardrail",
-            Eval.deleted_at.is_(None),
+        select(Check).where(
+            Check.pipeline_id == pipeline.id,
+            Check.organisation_id == org_id,
+            Check.check_type == "guardrail",
+            Check.deleted_at.is_(None),
         )
     )
     rows = list(result.scalars().all())
@@ -254,7 +254,7 @@ async def _load_pipeline_guardrail_rows_by_name(
 
 
 def _pipeline_collisions(
-    rows_by_name: dict[str, Eval],
+    rows_by_name: dict[str, Check],
     proposed_by_id: dict[str, Any],
     existing: list[str],
 ) -> list[str]:
@@ -274,7 +274,7 @@ def _pipeline_collisions(
 async def _apply_guardrail_upserts(
     session: AsyncSession,
     pipeline: Pipeline,
-    rows_by_name: dict[str, Eval],
+    rows_by_name: dict[str, Check],
     proposed_by_id: dict[str, Any],
     config_set: GuardrailConfigSet,
     org_id: uuid.UUID,
@@ -300,16 +300,16 @@ async def _apply_guardrail_upserts(
 
 
 async def _apply_guardrail_deletes(  # NOSONAR S7503 - async seam
-    rows_by_name: dict[str, Eval],
+    rows_by_name: dict[str, Check],
     proposed_by_id: dict[str, Any],
     account_id: uuid.UUID,
 ) -> None:
     """Soft-delete guardrail rows the config-as-code layer owns and no longer proposes.
 
-    Guardrails have no ``PolicyGate``, so only the ``Eval`` row is soft-deleted
+    Guardrails have no ``PolicyGate``, so only the ``Check`` row is soft-deleted
     (``deleted_at`` + ``deleted_by`` stamped). Node-bound guardrails authored
     via the graph-save flow (``node_id`` set) are NOT config-as-code's to
-    reconcile — deleting them would silently strip guardrails the evals API
+    reconcile — deleting them would silently strip guardrails the checks API
     bound to pipeline nodes. Stays inside the existing single reconciliation
     transaction.
     """
@@ -329,12 +329,12 @@ async def _reconcile_guardrail_rows(
     """Reconcile the org's live guardrail rows to match *config_set*.
 
     The org-level config is bound to EVERY (non-deleted) pipeline so the
-    shipped interception seam — which loads ``eval_type='guardrail'`` rows per
+    shipped interception seam — which loads ``check_type='guardrail'`` rows per
     ``pipeline_id`` — enforces it at the ingestion edge of every run. Rows are
-    keyed by the stable config ``id`` (stored as the eval ``name``), making
+    keyed by the stable config ``id`` (stored as the check ``name``), making
     re-imports idempotent: present ids are upserted, absent ids are deleted.
 
-    Reads from the ``evals`` table (chunk 3b cutover). Returns the list of
+    Reads from the ``checks`` table (chunk 3b cutover). Returns the list of
     proposed ids that collided with a node-bound row and therefore could NOT
     be materialized. Collisions are detected BEFORE any mutation — a single
     colliding pipeline fails the whole apply (the caller turns this into a
@@ -354,7 +354,7 @@ async def _reconcile_guardrail_rows(
         .scalars()
         .all()
     )
-    pipelines_rows: list[tuple[Pipeline, dict[str, Eval]]] = []
+    pipelines_rows: list[tuple[Pipeline, dict[str, Check]]] = []
     colliding: list[str] = []
     for pipeline in pipelines:
         entry = await _load_pipeline_guardrail_rows_by_name(session, pipeline, org_id)
@@ -394,7 +394,7 @@ async def _store_pin(session: AsyncSession, org_id: uuid.UUID, pin: GuardrailPin
 @handle_db_errors("guardrail_config.get")
 async def get_guardrail_config(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission("eval.list"),
+    principal: TenantPrincipal = require_permission("check.list"),
 ) -> GuardrailConfigResponse:
     """Export the org's applied guardrail config as YAML + pin metadata.
 
@@ -487,7 +487,7 @@ async def get_guardrail_config_elevated(
 async def propose_guardrail_config(
     req: ProposeGuardrailConfigRequest,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_CODE_EVAL_DEFINITION_CREATE),
+    principal: TenantPrincipal = require_permission(_CODE_CHECK_DEFINITION_CREATE),
 ) -> GuardrailProposalResponse:
     """Validate + hash a proposed config set, diff it, and store the proposal."""
     try:
@@ -554,15 +554,15 @@ async def propose_guardrail_config(
 @handle_db_errors("guardrail_config.apply")
 async def apply_guardrail_config(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_CODE_EVAL_DEFINITION_CREATE),
+    principal: TenantPrincipal = require_permission(_CODE_CHECK_DEFINITION_CREATE),
 ) -> GuardrailApplyResponse:
     """Apply the pending proposal — the approve/merge step (admin only).
 
-    Reconciles the live ``Eval`` rows to the proposed set and moves
+    Reconciles the live ``Check`` rows to the proposed set and moves
     the pin to a clean applied state. 409 when there is no proposal to apply.
     Guardrails are safety controls, so the reconcile is gated by the same
-    admin-only check the direct eval-definition API enforces (evals.py) — an
-    operator with ``eval.definition.create`` must not be able to mutate these
+    admin-only check the direct check-definition API enforces (checks.py) — an
+    operator with ``check.definition.create`` must not be able to mutate these
     rows through the config seam when the direct API denies it.
     """
     if principal.org_role != "admin":
@@ -645,12 +645,12 @@ async def apply_guardrail_config(
 @handle_db_errors("guardrail_config.reject")
 async def reject_guardrail_config(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_CODE_EVAL_DEFINITION_CREATE),
+    principal: TenantPrincipal = require_permission(_CODE_CHECK_DEFINITION_CREATE),
 ) -> GuardrailRejectResponse:
     """Discard the pending proposal (admin only). 409 when none exists.
 
     Rejecting discards a proposed safety-control change, so it is gated by the
-    same admin-only check as apply and the direct eval-definition API.
+    same admin-only check as apply and the direct check-definition API.
     """
     if principal.org_role != "admin":
         raise HTTPException(
@@ -694,7 +694,7 @@ async def reject_guardrail_config(
 async def import_guardrail_config(
     req: ProposeGuardrailConfigRequest,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_CODE_EVAL_DEFINITION_CREATE),
+    principal: TenantPrincipal = require_permission(_CODE_CHECK_DEFINITION_CREATE),
 ) -> GuardrailImportResponse:
     """Import an org guardrail config directly as the APPLIED state (admin only).
 
@@ -705,7 +705,7 @@ async def import_guardrail_config(
     (``GET /guardrails/config/elevated``) is the export side: it returns the
     full unmasked YAML an operator copies into this endpoint.
 
-    Semantics mirror ``apply``: the live ``eval_type='guardrail'`` rows (plus
+    Semantics mirror ``apply``: the live ``check_type='guardrail'`` rows (plus
     the org-level knobs) are reconciled to the imported set, collisions with
     node-bound rows fail closed with 409 before any mutation, and the pin is
     stored as a CLEAN applied snapshot. The transport is the YAML itself —
@@ -795,7 +795,7 @@ async def import_guardrail_config(
 @handle_db_errors("guardrail_config.drift")
 async def get_guardrail_drift(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission("eval.list"),
+    principal: TenantPrincipal = require_permission("check.list"),
 ) -> GuardrailDriftResponse:
     """Recompute drift between the live rows and the applied pin."""
     async with session.begin():
@@ -832,7 +832,7 @@ async def get_guardrail_drift(
 @handle_db_errors("guardrail_config.drift_check")
 async def post_guardrail_drift_check(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_CODE_EVAL_DEFINITION_CREATE),
+    principal: TenantPrincipal = require_permission(_CODE_CHECK_DEFINITION_CREATE),
 ) -> GuardrailDriftResponse:
     """Recompute drift AND persist the transition + audit (admin only).
 

@@ -126,7 +126,7 @@ _SCOPE_CONNECTOR_LIST = "connector.list"  # nosec B105 — permission scope name
 _SCOPE_PARAMETER_SCHEMA_LIST = "parameter_schema.list"  # nosec B105 — permission scope name, not a credential
 _SCOPE_HITL_LIST = "hitl.list"  # nosec B105 — permission scope name, not a credential
 _SCOPE_PIPELINE_UPDATE = "pipeline.update"  # nosec B105 — permission scope name, not a credential
-_SCOPE_EVAL_LIST = "eval.list"  # nosec B105 — permission scope name, not a credential
+_SCOPE_CHECK_LIST = "check.list"  # nosec B105 — permission scope name, not a credential
 _SCOPE_AUDIT_MANAGE = "audit.manage"  # nosec B105 — permission scope name, not a credential
 
 _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
@@ -183,11 +183,11 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     "create_model_backend": ToolRequirement("model_backend.create"),
     "update_model_backend": ToolRequirement("model_backend.update"),
     "list_runs": ToolRequirement("run.list"),
-    "get_run_evals": ToolRequirement("run.evals"),
-    "list_eval_definitions": ToolRequirement(_SCOPE_EVAL_LIST),
-    "create_eval_definition": ToolRequirement("eval.definition.create"),
-    "update_eval_definition": ToolRequirement("eval.definition.update"),
-    "delete_eval_definition": ToolRequirement("eval.definition.delete"),
+    "get_run_checks": ToolRequirement("run.checks"),
+    "list_check_definitions": ToolRequirement(_SCOPE_CHECK_LIST),
+    "create_check_definition": ToolRequirement("check.definition.create"),
+    "update_check_definition": ToolRequirement("check.definition.update"),
+    "delete_check_definition": ToolRequirement("check.definition.delete"),
     "list_triggers": ToolRequirement("trigger.list"),
     "get_trigger": ToolRequirement("trigger.list"),
     "update_trigger": ToolRequirement("trigger.update"),
@@ -264,7 +264,7 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     # FAR-696: governance-entity read/list tools. Each maps to the SAME
     # permission key as the corresponding REST route (team.list /
     # user.list / audit.manage / admin.notification.manage /
-    # lifecycle_map.list / plugin.list / sso.manage / eval.list /
+    # lifecycle_map.list / plugin.list / sso.manage / check.list /
     # schema.list / pipeline.list).
     "list_teams": ToolRequirement("team.list"),
     "list_users": ToolRequirement("user.list"),
@@ -282,8 +282,8 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     "get_lifecycle_map": ToolRequirement("lifecycle_map.list"),
     "list_plugins": ToolRequirement("plugin.list"),
     "list_sso_providers": ToolRequirement("sso.manage"),
-    "list_eval_suites": ToolRequirement(_SCOPE_EVAL_LIST),
-    "get_eval_suite": ToolRequirement(_SCOPE_EVAL_LIST),
+    "list_check_suites": ToolRequirement(_SCOPE_CHECK_LIST),
+    "get_check_suite": ToolRequirement(_SCOPE_CHECK_LIST),
     "get_schema_versions": ToolRequirement("schema.list"),
     "get_pipeline_diff": ToolRequirement("pipeline.list"),
     # Explicit read-only tools (pinned at viewer via ``resource.read_only``).

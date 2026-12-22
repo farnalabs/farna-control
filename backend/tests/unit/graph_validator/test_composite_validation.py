@@ -1,8 +1,8 @@
 """Unit tests for composite node and output-validation checks.
 
 Covers ``_check_composite_nodes`` (COMPOSITE_* codes) and the
-output-validation helpers (``_check_output_validation``, ``_check_regex_eval``,
-``_check_json_schema_eval``).
+output-validation helpers (``_check_output_validation``, ``_check_regex_check``,
+``_check_json_schema_check``).
 """
 
 import uuid
@@ -151,7 +151,7 @@ def _template_session() -> AsyncMock:
 async def test_output_validation_retries_too_high():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"max_validation_retries": 6, "eval_definitions": []}),
+            _composite_with_output_validation({"max_validation_retries": 6, "check_definitions": []}),
         ],
         "edges": [],
     }
@@ -163,7 +163,7 @@ async def test_output_validation_retries_too_high():
 async def test_output_validation_retries_negative():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"max_validation_retries": -1, "eval_definitions": []}),
+            _composite_with_output_validation({"max_validation_retries": -1, "check_definitions": []}),
         ],
         "edges": [],
     }
@@ -175,7 +175,7 @@ async def test_output_validation_retries_negative():
 async def test_output_validation_retries_bool():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"max_validation_retries": True, "eval_definitions": []}),
+            _composite_with_output_validation({"max_validation_retries": True, "check_definitions": []}),
         ],
         "edges": [],
     }
@@ -187,7 +187,7 @@ async def test_output_validation_retries_bool():
 async def test_output_validation_retries_valid():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"max_validation_retries": 3, "eval_definitions": []}),
+            _composite_with_output_validation({"max_validation_retries": 3, "check_definitions": []}),
         ],
         "edges": [],
     }
@@ -197,14 +197,14 @@ async def test_output_validation_retries_valid():
 
 
 # ---------------------------------------------------------------------------
-# Output validation — eval type / behaviour
+# Output validation — check type / behaviour
 # ---------------------------------------------------------------------------
 
 
-async def test_output_validation_invalid_eval_type():
+async def test_output_validation_invalid_check_type():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": [{"id": "e1", "name": "e1", "type": "rubber_stamp"}]}),
+            _composite_with_output_validation({"check_definitions": [{"id": "e1", "name": "e1", "type": "rubber_stamp"}]}),
         ],
         "edges": [],
     }
@@ -216,7 +216,7 @@ async def test_output_validation_invalid_eval_type():
 async def test_output_validation_invalid_behaviour():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": [{"id": "e1", "name": "e1", "type": "regex", "failure_behaviour": "explode"}]}),
+            _composite_with_output_validation({"check_definitions": [{"id": "e1", "name": "e1", "type": "regex", "failure_behaviour": "explode"}]}),
         ],
         "edges": [],
     }
@@ -230,7 +230,7 @@ async def test_output_validation_valid_type_and_behaviour():
         "nodes": [
             _composite_with_output_validation(
                 {
-                    "eval_definitions": [
+                    "check_definitions": [
                         {
                             "id": "e1",
                             "name": "e1",
@@ -250,14 +250,14 @@ async def test_output_validation_valid_type_and_behaviour():
 
 
 # ---------------------------------------------------------------------------
-# Output validation — regex evals
+# Output validation — regex checks
 # ---------------------------------------------------------------------------
 
 
-async def test_regex_eval_missing_field():
+async def test_regex_check_missing_field():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": [{"id": "e1", "type": "regex", "config": {"pattern": "^ok$"}}]}),
+            _composite_with_output_validation({"check_definitions": [{"id": "e1", "type": "regex", "config": {"pattern": "^ok$"}}]}),
         ],
         "edges": [],
     }
@@ -266,10 +266,10 @@ async def test_regex_eval_missing_field():
     assert "COMPOSITE_VALIDATION_REGEX_NO_FIELD" in _codes(result)
 
 
-async def test_regex_eval_missing_pattern():
+async def test_regex_check_missing_pattern():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": [{"id": "e1", "type": "regex", "config": {"field": "result"}}]}),
+            _composite_with_output_validation({"check_definitions": [{"id": "e1", "type": "regex", "config": {"field": "result"}}]}),
         ],
         "edges": [],
     }
@@ -278,10 +278,10 @@ async def test_regex_eval_missing_pattern():
     assert "COMPOSITE_VALIDATION_REGEX_NO_PATTERN" in _codes(result)
 
 
-async def test_regex_eval_empty_pattern():
+async def test_regex_check_empty_pattern():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": [{"id": "e1", "type": "regex", "config": {"field": "r", "pattern": ""}}]}),
+            _composite_with_output_validation({"check_definitions": [{"id": "e1", "type": "regex", "config": {"field": "r", "pattern": ""}}]}),
         ],
         "edges": [],
     }
@@ -290,10 +290,10 @@ async def test_regex_eval_empty_pattern():
     assert "COMPOSITE_VALIDATION_REGEX_NO_PATTERN" in _codes(result)
 
 
-async def test_regex_eval_invalid_pattern():
+async def test_regex_check_invalid_pattern():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": [{"id": "e1", "type": "regex", "config": {"field": "r", "pattern": "["}}]}),
+            _composite_with_output_validation({"check_definitions": [{"id": "e1", "type": "regex", "config": {"field": "r", "pattern": "["}}]}),
         ],
         "edges": [],
     }
@@ -302,10 +302,10 @@ async def test_regex_eval_invalid_pattern():
     assert "COMPOSITE_VALIDATION_REGEX_INVALID" in _codes(result)
 
 
-async def test_regex_eval_non_string_pattern():
+async def test_regex_check_non_string_pattern():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": [{"id": "e1", "type": "regex", "config": {"field": "r", "pattern": 123}}]}),
+            _composite_with_output_validation({"check_definitions": [{"id": "e1", "type": "regex", "config": {"field": "r", "pattern": 123}}]}),
         ],
         "edges": [],
     }
@@ -314,10 +314,10 @@ async def test_regex_eval_non_string_pattern():
     assert "COMPOSITE_VALIDATION_REGEX_INVALID_TYPE" in _codes(result)
 
 
-async def test_regex_eval_valid_config():
+async def test_regex_check_valid_config():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": [{"id": "e1", "type": "regex", "config": {"field": "r", "pattern": "^ok$"}}]}),
+            _composite_with_output_validation({"check_definitions": [{"id": "e1", "type": "regex", "config": {"field": "r", "pattern": "^ok$"}}]}),
         ],
         "edges": [],
     }
@@ -327,14 +327,14 @@ async def test_regex_eval_valid_config():
 
 
 # ---------------------------------------------------------------------------
-# Output validation — json_schema evals
+# Output validation — json_schema checks
 # ---------------------------------------------------------------------------
 
 
-async def test_json_schema_eval_missing_schema():
+async def test_json_schema_check_missing_schema():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": [{"id": "e1", "type": "json_schema", "config": {}}]}),
+            _composite_with_output_validation({"check_definitions": [{"id": "e1", "type": "json_schema", "config": {}}]}),
         ],
         "edges": [],
     }
@@ -343,10 +343,10 @@ async def test_json_schema_eval_missing_schema():
     assert "COMPOSITE_VALIDATION_SCHEMA_MISSING" in _codes(result)
 
 
-async def test_json_schema_eval_with_inline_schema():
+async def test_json_schema_check_with_inline_schema():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": [{"id": "e1", "type": "json_schema", "config": {"schema": {"type": "object"}}}]}),
+            _composite_with_output_validation({"check_definitions": [{"id": "e1", "type": "json_schema", "config": {"schema": {"type": "object"}}}]}),
         ],
         "edges": [],
     }
@@ -355,10 +355,10 @@ async def test_json_schema_eval_with_inline_schema():
     assert "COMPOSITE_VALIDATION_SCHEMA_MISSING" not in _codes(result)
 
 
-async def test_json_schema_eval_with_schema_ref():
+async def test_json_schema_check_with_schema_ref():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": [{"id": "e1", "type": "json_schema", "config": {"schema_ref": "abc"}}]}),
+            _composite_with_output_validation({"check_definitions": [{"id": "e1", "type": "json_schema", "config": {"schema_ref": "abc"}}]}),
         ],
         "edges": [],
     }
@@ -368,14 +368,14 @@ async def test_json_schema_eval_with_schema_ref():
 
 
 # ---------------------------------------------------------------------------
-# eval_definitions not a list
+# check_definitions not a list
 # ---------------------------------------------------------------------------
 
 
-async def test_eval_definitions_not_list_skipped():
+async def test_check_definitions_not_list_skipped():
     graph = {
         "nodes": [
-            _composite_with_output_validation({"eval_definitions": "oops"}),
+            _composite_with_output_validation({"check_definitions": "oops"}),
         ],
         "edges": [],
     }

@@ -1,28 +1,28 @@
 """FAR-1106 chunk-6 real-Postgres acceptance tests for the /policy-gate routes.
 
-Mirrors the HTTP idiom of ``test_evals_redirect.py``: real migrations
+Mirrors the HTTP idiom of ``test_checks_redirect.py``: real migrations
 (testcontainers Postgres), real ASGI HTTP client, superuser engine for
 seeding + white-box row assertions, ``app_engine`` (``SET ROLE
 modulo_integration_app``) backing every API call so tenant RLS applies.
 
 Coverage map (internal spec section 7; criteria numbering only):
 
-* criterion 5  cross-tenant eval hidden: POST/GET → 404 "Eval definition
+* criterion 5  cross-tenant check hidden: POST/GET → 404 "Check definition
 *              not found" with no identifier leakage (spec-5 divergence
-*              note: the route's org-filtered eval lookup returns 404
+*              note: the route's org-filtered check lookup returns 404
 *              BEFORE ``validate_binding`` can ever see org mismatch, so
 *              the validator's own cross-tenancy branch stays covered by
 *              tests/unit/core/test_chunk3_read_cutover.py instead)
-* criterion 6  guardrail-typed eval → NOW BINDABLE (FAR-1107 chunk 8 retired
-*              the ``guardrail_eval`` exclusion; POST 201 + PUT 200)
-* criterion 7  suite-scoped eval (node_id NULL) → generic 400 (POST);
-*              PUT on the (gated-but-invalid) eval → 404 contract
-* criterion 8  node_id mismatch (gate vs eval) → generic 400 (PUT), gate row untouched
+* criterion 6  guardrail-typed check → NOW BINDABLE (FAR-1107 chunk 8 retired
+*              the ``guardrail_check`` exclusion; POST 201 + PUT 200)
+* criterion 7  suite-scoped check (node_id NULL) → generic 400 (POST);
+*              PUT on the (gated-but-invalid) check → 404 contract
+* criterion 8  node_id mismatch (gate vs check) → generic 400 (PUT), gate row untouched
 * criterion 9  structured violation context ONLY in the WARNING log on
-*              logger ``farna.api.routes.evals`` — HTTP body carries the
-*              generic message, no exclusion names / org ids / eval id.
-*              Triggered via a suite-scoped eval: chunk 8 retired the
-*              guardrail_eval exclusion, so it is no longer a POST-path
+*              logger ``farna.api.routes.checks`` — HTTP body carries the
+*              generic message, no exclusion names / org ids / check id.
+*              Triggered via a suite-scoped check: chunk 8 retired the
+*              guardrail_check exclusion, so it is no longer a POST-path
 *              violation
 * criterion 10 create → delete → create replaces (exactly one live gate)
 * criterion 11 advisory-lock serialization positive + no-lock negative
@@ -31,9 +31,9 @@ Coverage map (internal spec section 7; criteria numbering only):
 * criterion 18 version bumps 1→2→3 monotonically with pre_version_raw snapshot
 
 White-box facts used below (verified against
-``backend/src/farna/api/routes/evals.py``): routes mount under ``/api/v1``,
+``backend/src/farna/api/routes/checks.py``): routes mount under ``/api/v1``,
 POST→201, PUT/GET→200, DELETE→204, binding 400 detail =
-``Policy gate binding is invalid. Check the eval configuration.``
+``Policy gate binding is invalid. Check the check configuration.``
 """
 
 import asyncio
@@ -60,15 +60,15 @@ _PASSWORD = "pg6-password-1"
 
 # Message constants replicated from the route module (private there; expected
 # values pinned here so a change in the shipped copy fails loudly).
-_MSG_EVAL_NOT_FOUND = "Eval definition not found"
-_MSG_GATE_NOT_FOUND = "Policy gate not found for this eval"
-_MSG_BINDING_400 = "Policy gate binding is invalid. Check the eval configuration."
+_MSG_CHECK_NOT_FOUND = "Check definition not found"
+_MSG_GATE_NOT_FOUND = "Policy gate not found for this check"
+_MSG_BINDING_400 = "Policy gate binding is invalid. Check the check configuration."
 _VIOLATION_LOG_MSG = "Policy gate binding violation"
-_EVALS_LOGGER = "farna.api.routes.evals"
+_CHECKS_LOGGER = "farna.api.routes.checks"
 
 
 # ---------------------------------------------------------------------------
-# Seed helpers (superuser engine; mirrors test_evals_redirect.py)
+# Seed helpers (superuser engine; mirrors test_checks_redirect.py)
 # ---------------------------------------------------------------------------
 
 
@@ -116,36 +116,36 @@ async def _seed_pipeline(engine: AsyncEngine, org_id: uuid.UUID, account_id: uui
     return pipeline_id
 
 
-async def _seed_eval(
+async def _seed_check(
     engine: AsyncEngine,
     org_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     account_id: uuid.UUID,
     *,
-    eval_type: str,
+    check_type: str,
     node_id: uuid.UUID | None,
 ) -> uuid.UUID:
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, node_id, name, account_id, eval_type, config_json) VALUES (:id, :oid, :pid, :nid, :name, :aid, :etype, '{}'::json)"),
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, account_id, check_type, config_json) VALUES (:id, :oid, :pid, :nid, :name, :aid, :etype, '{}'::json)"),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
                 "nid": str(node_id) if node_id is not None else None,
-                "name": f"eval-{eval_id.hex[:8]}",
+                "name": f"check-{check_id.hex[:8]}",
                 "aid": str(account_id),
-                "etype": eval_type,
+                "etype": check_type,
             },
         )
-    return eval_id
+    return check_id
 
 
 async def _seed_gate(
     engine: AsyncEngine,
     org_id: uuid.UUID,
-    eval_id: uuid.UUID,
+    check_id: uuid.UUID,
     node_id: uuid.UUID,
     *,
     action: str = "warn",
@@ -154,8 +154,8 @@ async def _seed_gate(
     gate_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO policy_gates (id, organisation_id, eval_id, node_id, action) VALUES (:id, :oid, :eid, :nid, :action)"),
-            {"id": str(gate_id), "oid": str(org_id), "eid": str(eval_id), "nid": str(node_id), "action": action},
+            text("INSERT INTO policy_gates (id, organisation_id, check_id, node_id, action) VALUES (:id, :oid, :eid, :nid, :action)"),
+            {"id": str(gate_id), "oid": str(org_id), "eid": str(check_id), "nid": str(node_id), "action": action},
         )
     return gate_id
 
@@ -163,17 +163,17 @@ async def _seed_gate(
 async def _load_gates(
     engine: AsyncEngine,
     org_id: uuid.UUID,
-    eval_id: uuid.UUID,
+    check_id: uuid.UUID,
     *,
     live_only: bool = True,
 ) -> list[tuple]:
     """White-box gate rows; (id, action, version, deleted_at is not null)."""
     if live_only:
-        stmt = text("SELECT id, action, version, deleted_at FROM policy_gates WHERE organisation_id = :oid AND eval_id = :eid AND deleted_at IS NULL ORDER BY created_at")
+        stmt = text("SELECT id, action, version, deleted_at FROM policy_gates WHERE organisation_id = :oid AND check_id = :eid AND deleted_at IS NULL ORDER BY created_at")
     else:
-        stmt = text("SELECT id, action, version, deleted_at FROM policy_gates WHERE organisation_id = :oid AND eval_id = :eid ORDER BY created_at")
+        stmt = text("SELECT id, action, version, deleted_at FROM policy_gates WHERE organisation_id = :oid AND check_id = :eid ORDER BY created_at")
     async with engine.connect() as conn:
-        rows = (await conn.execute(stmt, {"oid": str(org_id), "eid": str(eval_id)})).all()
+        rows = (await conn.execute(stmt, {"oid": str(org_id), "eid": str(check_id)})).all()
     return [(r[0], r[1], r[2], r[3] is not None) for r in rows]
 
 
@@ -273,21 +273,21 @@ async def env(db_engine: AsyncEngine, client: AsyncClient) -> AsyncGenerator[_En
 
 
 # ---------------------------------------------------------------------------
-# criterion 5 — cross-tenant eval hidden, no identifier leakage
+# criterion 5 — cross-tenant check hidden, no identifier leakage
 # ---------------------------------------------------------------------------
 
 
-async def test_pg_spec_c5_cross_tenant_eval_is_hidden_with_no_identifier_leakage(
+async def test_pg_spec_c5_cross_tenant_check_is_hidden_with_no_identifier_leakage(
     db_engine: AsyncEngine,
     client: AsyncClient,
     env: _Env,
 ) -> None:
-    """Org B's admin must get 404 "Eval definition not found" on org A's eval.
+    """Org B's admin must get 404 "Check definition not found" on org A's check.
 
     GET + POST both return the generic 404 with NO identifier leakage (the
-    eval id, org ids, or any cross_* violation name).  This is the API-
+    check id, org ids, or any cross_* violation name).  This is the API-
     surface contract; the validator's own cross-tenancy branch never fires
-    here because the org-filtered eval lookup short-circuits first.
+    here because the org-filtered check lookup short-circuits first.
     """
     other_org_id = await _seed_org(db_engine)
     other_acc_id = await _seed_admin(db_engine, other_org_id, _PASSWORD)
@@ -295,69 +295,69 @@ async def test_pg_spec_c5_cross_tenant_eval_is_hidden_with_no_identifier_leakage
     other_headers = await _login(client, db_engine, other_acc_id)
 
     node_id = uuid.uuid4()
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="regex", node_id=node_id)
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="regex", node_id=node_id)
 
-    got = await client.get(f"/api/v1/evals/{eval_id}/policy-gate", headers=other_headers)
+    got = await client.get(f"/api/v1/checks/{check_id}/policy-gate", headers=other_headers)
     assert got.status_code == 404, f"GET: {got.status_code} {got.text}"
-    assert got.json()["detail"] == _MSG_EVAL_NOT_FOUND
+    assert got.json()["detail"] == _MSG_CHECK_NOT_FOUND
 
-    create = await client.post(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "warn"}, headers=other_headers)
+    create = await client.post(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "warn"}, headers=other_headers)
     assert create.status_code == 404, create.text
-    assert create.json()["detail"] == _MSG_EVAL_NOT_FOUND
+    assert create.json()["detail"] == _MSG_CHECK_NOT_FOUND
 
     # No identifier leakage in any body
     for resp_text in (create.text,):
-        assert str(eval_id) not in resp_text
+        assert str(check_id) not in resp_text
         assert str(env.org_id) not in resp_text
         assert str(other_org_id) not in resp_text
         assert "cross_tenancy" not in resp_text
 
     # Nothing was persisted for org B
-    gates = await _load_gates(db_engine, env.org_id, eval_id)
+    gates = await _load_gates(db_engine, env.org_id, check_id)
     assert len(gates) == 0
-    gates_other = await _load_gates(db_engine, other_org_id, eval_id)
+    gates_other = await _load_gates(db_engine, other_org_id, check_id)
     assert len(gates_other) == 0
 
 
 # ---------------------------------------------------------------------------
-# criterion 6 — guardrail-typed eval is now BINDABLE (exclusion retired)
+# criterion 6 — guardrail-typed check is now BINDABLE (exclusion retired)
 #
 # FAR-1107 chunk 8 made the Policy Gate the single enforcement authority for
-# guardrails and retired the ``guardrail_eval`` binding exclusion, so an
-# otherwise-valid binding on a guardrail-typed eval now succeeds (201/200).
-# Criterion 6's original "guardrail eval -> generic 400" contract is retired;
+# guardrails and retired the ``guardrail_check`` binding exclusion, so an
+# otherwise-valid binding on a guardrail-typed check now succeeds (201/200).
+# Criterion 6's original "guardrail check -> generic 400" contract is retired;
 # the residual exclusions are suite-scoped (criterion 7) and node_id mismatch
 # (criterion 8), covered at unit level by
-# tests/unit/core/eval_engine/test_policy_gate.py::TestC7GuardrailBindingPermitted.
+# tests/unit/core/check_engine/test_policy_gate.py::TestC7GuardrailBindingPermitted.
 # ---------------------------------------------------------------------------
 
 
-async def test_pg_spec_c6_guardrail_eval_binds_on_create(db_engine: AsyncEngine, client: AsyncClient, env: _Env) -> None:
+async def test_pg_spec_c6_guardrail_check_binds_on_create(db_engine: AsyncEngine, client: AsyncClient, env: _Env) -> None:
     node_id = uuid.uuid4()
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="guardrail", node_id=node_id)
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="guardrail", node_id=node_id)
 
-    resp = await client.post(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
+    resp = await client.post(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
     assert resp.status_code == 201, resp.text
     assert resp.json()["action"] == "warn"
 
     # Chunk 8 binds guardrails, so the gate row persists live
-    gates = await _load_gates(db_engine, env.org_id, eval_id, live_only=False)
+    gates = await _load_gates(db_engine, env.org_id, check_id, live_only=False)
     assert len(gates) == 1
     assert gates[0][1] == "warn"
 
 
-async def test_pg_spec_c6_update_variant_guardrail_eval_binds_on_update(db_engine: AsyncEngine, client: AsyncClient, env: _Env) -> None:
-    """PUT variant: a pre-seeded gate on a guardrail eval now accepts the update."""
+async def test_pg_spec_c6_update_variant_guardrail_check_binds_on_update(db_engine: AsyncEngine, client: AsyncClient, env: _Env) -> None:
+    """PUT variant: a pre-seeded gate on a guardrail check now accepts the update."""
     node_id = uuid.uuid4()
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="guardrail", node_id=node_id)
-    gate_id = await _seed_gate(db_engine, env.org_id, eval_id, node_id, action="warn")
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="guardrail", node_id=node_id)
+    gate_id = await _seed_gate(db_engine, env.org_id, check_id, node_id, action="warn")
 
-    resp = await client.put(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "block"}, headers=env.headers)
+    resp = await client.put(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "block"}, headers=env.headers)
     assert resp.status_code == 200, resp.text
     assert resp.json()["action"] == "block"
 
     # The seeded gate is updated in place (same id, action flipped, version bumped)
-    gates = await _load_gates(db_engine, env.org_id, eval_id, live_only=True)
+    gates = await _load_gates(db_engine, env.org_id, check_id, live_only=True)
     assert len(gates) == 1
     assert str(gates[0][0]) == str(gate_id)
     assert gates[0][1] == "block"
@@ -365,44 +365,44 @@ async def test_pg_spec_c6_update_variant_guardrail_eval_binds_on_update(db_engin
 
 
 # ---------------------------------------------------------------------------
-# criterion 7 — suite-scoped eval (node_id NULL) rejected with generic 400
+# criterion 7 — suite-scoped check (node_id NULL) rejected with generic 400
 # ---------------------------------------------------------------------------
 
 
-async def test_pg_spec_c7_suite_scoped_eval_rejected_on_create(db_engine: AsyncEngine, client: AsyncClient, env: _Env) -> None:
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="regex", node_id=None)
+async def test_pg_spec_c7_suite_scoped_check_rejected_on_create(db_engine: AsyncEngine, client: AsyncClient, env: _Env) -> None:
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="regex", node_id=None)
 
-    resp = await client.post(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "block"}, headers=env.headers)
+    resp = await client.post(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "block"}, headers=env.headers)
     assert resp.status_code == 400, resp.text
-    assert resp.json()["detail"] == "Policy gate binding is invalid. Check the eval configuration."
+    assert resp.json()["detail"] == "Policy gate binding is invalid. Check the check configuration."
 
-    gates = await _load_gates(db_engine, env.org_id, eval_id, live_only=False)
+    gates = await _load_gates(db_engine, env.org_id, check_id, live_only=False)
     assert len(gates) == 0
 
-    # PUT contract on the same ungated eval: 404 "Policy gate not found for this eval"
-    put = await client.put(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
+    # PUT contract on the same ungated check: 404 "Policy gate not found for this check"
+    put = await client.put(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
     assert put.status_code == 404, put.text
     assert put.json()["detail"] == _MSG_GATE_NOT_FOUND
 
 
 # ---------------------------------------------------------------------------
-# criterion 8 — node_id mismatch (gate vs eval) rejected on PUT
+# criterion 8 — node_id mismatch (gate vs check) rejected on PUT
 # ---------------------------------------------------------------------------
 
 
 async def test_pg_spec_c8_node_id_mismatch_gate_rejected_on_update(db_engine: AsyncEngine, client: AsyncClient, env: _Env) -> None:
-    eval_node = uuid.uuid4()
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="regex", node_id=eval_node)
+    check_node = uuid.uuid4()
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="regex", node_id=check_node)
     drifting_node = uuid.uuid4()
-    assert drifting_node != eval_node
-    await _seed_gate(db_engine, env.org_id, eval_id, drifting_node, action="warn")
+    assert drifting_node != check_node
+    await _seed_gate(db_engine, env.org_id, check_id, drifting_node, action="warn")
 
-    resp = await client.put(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "block"}, headers=env.headers)
+    resp = await client.put(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "block"}, headers=env.headers)
     assert resp.status_code == 400, resp.text
-    assert resp.json()["detail"] == "Policy gate binding is invalid. Check the eval configuration."
+    assert resp.json()["detail"] == "Policy gate binding is invalid. Check the check configuration."
 
     # The seeded gate row is untouched (action and version unchanged)
-    gates = await _load_gates(db_engine, env.org_id, eval_id, live_only=True)
+    gates = await _load_gates(db_engine, env.org_id, check_id, live_only=True)
     assert len(gates) == 1
     assert gates[0][1] == "warn"
     assert int(gates[0][2]) == 1
@@ -419,16 +419,16 @@ async def test_pg_spec_c9_violation_context_only_in_logs_not_http_body(
     env: _Env,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # A suite-scoped eval (node_id NULL) is a still-live binding exclusion
-    # (FAR-1107 chunk 8 retired only the guardrail_eval exclusion), so it is
+    # A suite-scoped check (node_id NULL) is a still-live binding exclusion
+    # (FAR-1107 chunk 8 retired only the guardrail_check exclusion), so it is
     # the POST-path trigger for the structured-violation-log contract.
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="regex", node_id=None)
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="regex", node_id=None)
 
-    caplog.set_level(logging.WARNING, logger=_EVALS_LOGGER)
-    resp = await client.post(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
+    caplog.set_level(logging.WARNING, logger=_CHECKS_LOGGER)
+    resp = await client.post(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
     assert resp.status_code == 400, resp.text
 
-    records = [r for r in caplog.records if r.name == _EVALS_LOGGER and r.getMessage() == _VIOLATION_LOG_MSG]
+    records = [r for r in caplog.records if r.name == _CHECKS_LOGGER and r.getMessage() == _VIOLATION_LOG_MSG]
     assert len(records) == 1, f"expected exactly one violation record, got {records}"
     violations = getattr(records[0], "violations", None)
     assert isinstance(violations, list)
@@ -438,15 +438,15 @@ async def test_pg_spec_c9_violation_context_only_in_logs_not_http_body(
     body = resp.text
     for banned in (
         "cross_tenancy",
-        "suite_scoped_eval",
-        "guardrail_eval",
+        "suite_scoped_check",
+        "guardrail_check",
         "node_id_mismatch",
         str(env.org_id),
         str(env.account_id),
-        str(eval_id),
+        str(check_id),
     ):
         assert banned not in body, f"leaked {banned!r} in HTTP body: {body}"
-    assert body.count("Policy gate binding is invalid. Check the eval configuration.") == 1
+    assert body.count("Policy gate binding is invalid. Check the check configuration.") == 1
 
 
 # ---------------------------------------------------------------------------
@@ -456,21 +456,21 @@ async def test_pg_spec_c9_violation_context_only_in_logs_not_http_body(
 
 async def test_pg_spec_c10_recreate_after_delete_leaves_single_live_gate(db_engine: AsyncEngine, client: AsyncClient, env: _Env) -> None:
     node_id = uuid.uuid4()
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="regex", node_id=node_id)
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="regex", node_id=node_id)
 
-    first = await client.post(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
+    first = await client.post(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
     assert first.status_code == 201, first.text
     first_id = first.json()["id"]
 
-    deleted = await client.delete(f"/api/v1/evals/{eval_id}/policy-gate", headers=env.headers)
+    deleted = await client.delete(f"/api/v1/checks/{check_id}/policy-gate", headers=env.headers)
     assert deleted.status_code == 204, deleted.text
 
-    second = await client.post(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "block"}, headers=env.headers)
+    second = await client.post(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "block"}, headers=env.headers)
     assert second.status_code == 201, second.text
     second_id = second.json()["id"]
     assert second_id != first_id
 
-    rows = await _load_gates(db_engine, env.org_id, eval_id, live_only=False)
+    rows = await _load_gates(db_engine, env.org_id, check_id, live_only=False)
     assert len(rows) == 2, f"expected 1 live + 1 soft-deleted gate, got {rows}"
     live = [r for r in rows if not r[3]]
     assert len(live) == 1
@@ -478,9 +478,9 @@ async def test_pg_spec_c10_recreate_after_delete_leaves_single_live_gate(db_engi
     assert live[0][1] == "block"
 
     # Re-DELETE soft-deletes the replacement (204), then a further DELETE → 404
-    redo = await client.delete(f"/api/v1/evals/{eval_id}/policy-gate", headers=env.headers)
+    redo = await client.delete(f"/api/v1/checks/{check_id}/policy-gate", headers=env.headers)
     assert redo.status_code == 204, redo.text
-    gone = await client.delete(f"/api/v1/evals/{eval_id}/policy-gate", headers=env.headers)
+    gone = await client.delete(f"/api/v1/checks/{check_id}/policy-gate", headers=env.headers)
     assert gone.status_code == 404, gone.text
     assert gone.json()["detail"] == _MSG_GATE_NOT_FOUND
 
@@ -509,10 +509,10 @@ async def test_pg_spec_c11_concurrent_creates_serialize_via_advisory_lock(db_eng
     serialises them so each later writer observes the committed live gate and
     is refused with HTTP 409 rather than racing the partial-unique index.
     """
-    from farna.api.routes import evals as evals_module  # local import; avoid app import at module scope
+    from farna.api.routes import checks as checks_module  # local import; avoid app import at module scope
 
     node_id = uuid.uuid4()
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="regex", node_id=node_id)
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="regex", node_id=node_id)
     principal = _principal(env)
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
@@ -520,8 +520,8 @@ async def test_pg_spec_c11_concurrent_creates_serialize_via_advisory_lock(db_eng
     async def _writer(action: str) -> str | HTTPException:
         try:
             async with factory() as session, session.begin():
-                gate = await evals_module._create_gate(
-                    eval_id,
+                gate = await checks_module._create_gate(
+                    check_id,
                     {"action": action, "node_id": node_id},
                     session,
                     principal,
@@ -537,7 +537,7 @@ async def test_pg_spec_c11_concurrent_creates_serialize_via_advisory_lock(db_eng
     assert len(conflicts) == 2, f"the other two must be refused, got {outcomes}"
     assert all(exc.status_code == 409 for exc in conflicts)
 
-    rows = await _load_gates(db_engine, env.org_id, eval_id, live_only=False)
+    rows = await _load_gates(db_engine, env.org_id, check_id, live_only=False)
     live = [r for r in rows if not r[3]]
     assert len(rows) == 1, f"only the winning create persisted a row, got {len(rows)}"
     assert len(live) == 1, f"exactly one live gate expected, got {rows}"
@@ -550,26 +550,26 @@ async def test_pg_spec_c11_negative_without_lock_second_writer_dies_with_unique_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Without the advisory lock the second writer hits the partial-unique index."""
-    from farna.api.routes import evals as evals_module
+    from farna.api.routes import checks as checks_module
 
     node_id = uuid.uuid4()
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="regex", node_id=node_id)
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="regex", node_id=node_id)
     principal = _principal(env)
 
-    async def _bypass(_eval_id: uuid.UUID, _session: AsyncSession, fn: object) -> object:
+    async def _bypass(_check_id: uuid.UUID, _session: AsyncSession, fn: object) -> object:
         return await fn()
 
-    monkeypatch.setattr(evals_module, "with_gate_advisory_lock", _bypass)
+    monkeypatch.setattr(checks_module, "with_gate_advisory_lock", _bypass)
 
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
 
     session_a = factory()
     await session_a.begin()
-    await evals_module._create_gate(eval_id, {"action": "warn", "node_id": node_id}, session_a, principal)  # uncommitted
+    await checks_module._create_gate(check_id, {"action": "warn", "node_id": node_id}, session_a, principal)  # uncommitted
 
     session_b = factory()
     await session_b.begin()
-    task_b = asyncio.create_task(evals_module._create_gate(eval_id, {"action": "warn", "node_id": node_id}, session_b, principal))
+    task_b = asyncio.create_task(checks_module._create_gate(check_id, {"action": "warn", "node_id": node_id}, session_b, principal))
     try:
         await asyncio.sleep(0.5)  # writer B is now blocked on A's uncommitted index entry
         await session_a.commit()  # release B's block → writer B raises UNIQUE violation
@@ -582,7 +582,7 @@ async def test_pg_spec_c11_negative_without_lock_second_writer_dies_with_unique_
         await session_a.close()
         await session_b.close()
 
-    rows = await _load_gates(db_engine, env.org_id, eval_id, live_only=False)
+    rows = await _load_gates(db_engine, env.org_id, check_id, live_only=False)
     live = [r for r in rows if not r[3]]
     assert len(live) == 1, f"writer A's gate is the only live row, got {rows}"
 
@@ -594,15 +594,15 @@ async def test_pg_spec_c11_negative_without_lock_second_writer_dies_with_unique_
 
 async def test_pg_spec_c12_delete_soft_deletes_row_with_audit_trail(db_engine: AsyncEngine, client: AsyncClient, env: _Env) -> None:
     node_id = uuid.uuid4()
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="regex", node_id=node_id)
-    created = await client.post(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="regex", node_id=node_id)
+    created = await client.post(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
     assert created.status_code == 201, created.text
     gate_id = created.json()["id"]
 
-    resp = await client.delete(f"/api/v1/evals/{eval_id}/policy-gate", headers=env.headers)
+    resp = await client.delete(f"/api/v1/checks/{check_id}/policy-gate", headers=env.headers)
     assert resp.status_code == 204, resp.text
 
-    rows = await _load_gates(db_engine, env.org_id, eval_id, live_only=False)
+    rows = await _load_gates(db_engine, env.org_id, check_id, live_only=False)
     assert len(rows) == 1
     assert str(rows[0][0]) == str(gate_id)
     assert rows[0][3] is True, "the row must persist soft-deleted, not hard-deleted"
@@ -613,7 +613,7 @@ async def test_pg_spec_c12_delete_soft_deletes_row_with_audit_trail(db_engine: A
     assert str(deleted_by) == str(env.account_id)
 
     # GET now returns the not-found contract
-    gone = await client.get(f"/api/v1/evals/{eval_id}/policy-gate", headers=env.headers)
+    gone = await client.get(f"/api/v1/checks/{check_id}/policy-gate", headers=env.headers)
     assert gone.status_code == 404, gone.text
     assert gone.json()["detail"] == _MSG_GATE_NOT_FOUND
 
@@ -634,13 +634,13 @@ async def test_pg_spec_c12_fk_restrict_blocks_hard_delete_with_decision_records(
     plain UPDATE-soft-delete cannot trigger).
     """
     node_id = uuid.uuid4()
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="regex", node_id=node_id)
-    gate_id = await _seed_gate(db_engine, env.org_id, eval_id, node_id, action="warn")
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="regex", node_id=node_id)
+    gate_id = await _seed_gate(db_engine, env.org_id, check_id, node_id, action="warn")
 
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, eval_id, resolved_action) VALUES (:id, :oid, :gid, :eid, 'warn')"),
-            {"id": str(uuid.uuid4()), "oid": str(env.org_id), "gid": str(gate_id), "eid": str(eval_id)},
+            text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, check_id, resolved_action) VALUES (:id, :oid, :gid, :eid, 'warn')"),
+            {"id": str(uuid.uuid4()), "oid": str(env.org_id), "gid": str(gate_id), "eid": str(check_id)},
         )
 
     async with db_engine.begin() as conn:
@@ -684,7 +684,7 @@ def _expected_pre_version_raw(*, action: str, evaluation_mode: str) -> dict[str,
     assertion below fails loudly, naming the fields, if the model gains or
     loses one.
     """
-    from farna.api.routes.evals import PolicyGateUpdateRequest  # local import; avoid app import at module scope
+    from farna.api.routes.checks import PolicyGateUpdateRequest  # local import; avoid app import at module scope
 
     pinned: dict[str, str | None] = {"action": action, "evaluation_mode": evaluation_mode, "reason": None}
     model_fields = list(PolicyGateUpdateRequest.model_fields)
@@ -694,16 +694,16 @@ def _expected_pre_version_raw(*, action: str, evaluation_mode: str) -> dict[str,
 
 async def test_pg_spec_c18_versions_bump_monotonically_with_snapshot(db_engine: AsyncEngine, client: AsyncClient, env: _Env) -> None:
     node_id = uuid.uuid4()
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="regex", node_id=node_id)
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="regex", node_id=node_id)
 
-    first = await client.post(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
+    first = await client.post(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
     assert first.status_code == 201, first.text
     body = first.json()
     assert body["version"] == 1
     assert body["action"] == "warn"
     assert body["pre_version_raw"] is None  # a fresh gate has nothing to snapshot
 
-    second = await client.put(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "block"}, headers=env.headers)
+    second = await client.put(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "block"}, headers=env.headers)
     assert second.status_code == 200, second.text
     body2 = second.json()
     assert body2["version"] == 2
@@ -714,8 +714,8 @@ async def test_pg_spec_c18_versions_bump_monotonically_with_snapshot(db_engine: 
     assert body2["pre_version_raw"] == _expected_pre_version_raw(action="warn", evaluation_mode="automatic")
 
     third = await client.put(
-        f"/api/v1/evals/{eval_id}/policy-gate",
-        json={"action": "warn", "reason": "Restore advisory-only enforcement for this eval."},
+        f"/api/v1/checks/{check_id}/policy-gate",
+        json={"action": "warn", "reason": "Restore advisory-only enforcement for this check."},
         headers=env.headers,
     )
     assert third.status_code == 200, third.text
@@ -724,21 +724,21 @@ async def test_pg_spec_c18_versions_bump_monotonically_with_snapshot(db_engine: 
     assert body3["pre_version_raw"] == _expected_pre_version_raw(action="block", evaluation_mode="automatic")
 
     # DB state mirrors the API surface
-    rows = await _load_gates(db_engine, env.org_id, eval_id, live_only=True)
+    rows = await _load_gates(db_engine, env.org_id, check_id, live_only=True)
     assert len(rows) == 1
     assert int(rows[0][2]) == 3
 
     # GET surfaces the same live state
-    got = await client.get(f"/api/v1/evals/{eval_id}/policy-gate", headers=env.headers)
+    got = await client.get(f"/api/v1/checks/{check_id}/policy-gate", headers=env.headers)
     assert got.status_code == 200, got.text
     assert got.json()["version"] == 3
     assert got.json()["action"] == "warn"
 
-    # Extra contract while here: a 404 for a nonexistent eval id (unknown gate)
+    # Extra contract while here: a 404 for a nonexistent check id (unknown gate)
     missing = uuid.uuid4()
-    got_missing = await client.get(f"/api/v1/evals/{missing}/policy-gate", headers=env.headers)
+    got_missing = await client.get(f"/api/v1/checks/{missing}/policy-gate", headers=env.headers)
     assert got_missing.status_code == 404, got_missing.text
-    assert got_missing.json()["detail"] == _MSG_EVAL_NOT_FOUND
+    assert got_missing.json()["detail"] == _MSG_CHECK_NOT_FOUND
 
 
 async def test_pg_spec_toggle_gate_disable_reenable_roundtrip(db_engine: AsyncEngine, client: AsyncClient, env: _Env) -> None:
@@ -749,8 +749,8 @@ async def test_pg_spec_toggle_gate_disable_reenable_roundtrip(db_engine: AsyncEn
     untouched (a toggle is state, not an edit), and the
     ``policy_gate.toggled`` audit event lands."""
     node_id = uuid.uuid4()
-    eval_id = await _seed_eval(db_engine, env.org_id, env.pipeline_id, env.account_id, eval_type="regex", node_id=node_id)
-    created = await client.post(f"/api/v1/evals/{eval_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
+    check_id = await _seed_check(db_engine, env.org_id, env.pipeline_id, env.account_id, check_type="regex", node_id=node_id)
+    created = await client.post(f"/api/v1/checks/{check_id}/policy-gate", json={"action": "warn"}, headers=env.headers)
     assert created.status_code == 201, created.text
     gate_id = created.json()["id"]
     assert created.json()["enabled"] is True
@@ -766,7 +766,7 @@ async def test_pg_spec_toggle_gate_disable_reenable_roundtrip(db_engine: AsyncEn
         return row[0], row[1], row[2], int(row[3])
 
     # ── disable ────────────────────────────────────────────────────────────
-    disabled = await client.patch(f"/api/v1/evals/{eval_id}/policy-gate/toggle", json={"enabled": False}, headers=env.headers)
+    disabled = await client.patch(f"/api/v1/checks/{check_id}/policy-gate/toggle", json={"enabled": False}, headers=env.headers)
     assert disabled.status_code == 200, disabled.text
     body = disabled.json()
     assert body["id"] == gate_id
@@ -781,7 +781,7 @@ async def test_pg_spec_toggle_gate_disable_reenable_roundtrip(db_engine: AsyncEn
     assert version == 1, "a toggle must not bump the gate version"
 
     # ── re-enable ──────────────────────────────────────────────────────────
-    reenabled = await client.patch(f"/api/v1/evals/{eval_id}/policy-gate/toggle", json={"enabled": True}, headers=env.headers)
+    reenabled = await client.patch(f"/api/v1/checks/{check_id}/policy-gate/toggle", json={"enabled": True}, headers=env.headers)
     assert reenabled.status_code == 200, reenabled.text
     body2 = reenabled.json()
     assert body2["enabled"] is True

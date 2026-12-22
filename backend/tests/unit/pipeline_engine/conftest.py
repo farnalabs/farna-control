@@ -33,6 +33,31 @@ from farna.core.runtime_provider import (
 
 
 @pytest.fixture(autouse=True)
+def _binding_snapshot_for_mocked_sessions(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Provide a frozen snapshot to executor tests that drive mocked sessions.
+
+    The executor now loads the run's immutable binding snapshot before
+    validation and hub setup; hand-built session doubles have no snapshot rows
+    to return, so the mocked-session seam supplies a valid complete snapshot
+    (the real persistence behaviour is covered by the binding-snapshot tests
+    and integration suite).
+    """
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot
+    from farna.core.pipeline_engine.executor_parts import hubs as hubs_mod
+    from farna.core.pipeline_engine.executor_parts import run_execute as run_execute_mod
+
+    snapshots = build_slot_snapshots()
+
+    async def _ensure_snapshot(*_args: Any, **_kwargs: Any) -> tuple[Any, ...]:
+        return snapshots
+
+    monkeypatch.setattr(run_execute_mod, "ensure_run_binding_snapshot_in_session", _ensure_snapshot)
+    monkeypatch.setattr(hubs_mod, "ensure_run_binding_snapshot_in_session", _ensure_snapshot)
+    yield
+    clear_run_binding_snapshot()
+
+
+@pytest.fixture(autouse=True)
 def _resume_pipeline_capacity_admits(monkeypatch: pytest.MonkeyPatch) -> None:
     """Admit the resume-time pipeline capacity gate for this directory (FAR-2705).
 
@@ -295,3 +320,4 @@ def _interrupt_without_graph_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("farna.core.pipeline_engine.node_runner.interrupt", raise_interrupt)
     monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.interrupt", raise_interrupt)
+    monkeypatch.setattr("farna.core.pipeline_engine.sandbox_agent.entrypoint.interrupt", raise_interrupt)

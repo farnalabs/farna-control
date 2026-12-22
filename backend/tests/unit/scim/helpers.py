@@ -114,6 +114,20 @@ def make_user(**overrides: object) -> MagicMock:
     user.auth_provider = overrides.get("auth_provider", "scim")
     user.created_at = overrides.get("created_at", NOW)
     user.updated_at = overrides.get("updated_at", NOW)
+    user.scim_external_id = overrides.get("external_id")
+    user.scim_display_name = overrides.get("scim_display_name")
+    user.scim_name_given = overrides.get("scim_name_given")
+    user.scim_name_middle = overrides.get("scim_name_middle")
+    user.scim_name_family = overrides.get("scim_name_family")
+    user.scim_name_formatted = overrides.get("scim_name_formatted")
+    user.scim_emails = overrides.get("scim_emails")
+    user.scim_department = overrides.get("scim_department")
+    user.scim_division = overrides.get("scim_division")
+    user.scim_organization = overrides.get("scim_organization")
+    user.scim_employee_number = overrides.get("scim_employee_number")
+    user.scim_manager_value = overrides.get("scim_manager_value")
+    user.scim_created_at = overrides.get("scim_created_at")
+    user.scim_updated_at = overrides.get("scim_updated_at")
     return user
 
 
@@ -127,6 +141,7 @@ def make_team(**overrides: object) -> MagicMock:
     team.created_by = overrides.get("created_by", USER_ID)
     team.created_at = overrides.get("created_at", NOW)
     team.updated_at = overrides.get("updated_at", NOW)
+    team.scim_external_id = overrides.get("scim_external_id")
     return team
 
 

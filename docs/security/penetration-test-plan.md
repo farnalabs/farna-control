@@ -22,7 +22,7 @@ This document defines the methodology, schedule, scope, and reporting framework 
 |---|---|---|
 | **Backend API** | FastAPI REST endpoints (all routes under `/api/v1/`, `/auth/`, `/mcp/`, `/ws/`) | `control.farna.dev` (staging & production) |
 | **MCP Server** | JSON-RPC over SSE for agent tool invocation, including tool authorization, scope enforcement, and input validation | MCP endpoint on `control.farna.dev` |
-| **WebSocket Gateway** | Real-time agent session streaming, HITL approval channels, eval result streaming | `wss://control.farna.dev/ws/` |
+| **WebSocket Gateway** | Real-time agent session streaming, HITL approval channels, check result streaming | `wss://control.farna.dev/ws/` |
 | **Frontend SPA** | Vue 3 single-page application (all routes), including OIDC redirect flows, session handling, and CSRF token management | `control.farna.dev` |
 | **SSO Flows** | OIDC (Google, GitHub, Azure AD) and SAML (Okta, OneLogin): handshake, callback handling, token exchange, session creation | `control.farna.dev/auth/` |
 | **CI/CD Pipeline** | Hosted Ubicloud GitHub Actions runner (ubicloud-standard-2); workflow definitions, secret injection, artifact handling | `github.com/farnalabs/farna-control` |
@@ -133,7 +133,7 @@ Testing follows the **OWASP Web Security Testing Guide (WSTG) v5.0** with additi
 - **IDOR**: Insecure direct object reference in all CRUD endpoints (`/projects/{id}`, `/agents/{id}`, `/tasks/{id}`)
 - **MCP scope bypass**: Agent attempting to call tools outside its authorized scope
 - **HITL bypass**: Human-in-the-loop approval gate bypass via concurrent session manipulation or approval token replay
-- **Eval gate bypass**: Evaluation gate circumvention by direct API call or altering eval state
+- **Check gate bypass**: Check gate circumvention by direct API call or altering check state
 
 ### 3.6 Input Validation Testing (WSTG-INPV)
 
@@ -170,9 +170,9 @@ Testing follows the **OWASP Web Security Testing Guide (WSTG) v5.0** with additi
 
 ### 3.9 Business Logic Testing (WSTG-BUS)
 
-- Workflow bypass: skipping eval steps, approval gates, or compliance checks
+- Workflow bypass: skipping check steps, approval gates, or compliance checks
 - Concurrent session race conditions: double spending of agent credits, duplicate task creation
-- State machine manipulation: transitioning eval states out of order
+- State machine manipulation: transitioning check states out of order
 - Resource exhaustion: creating excessive projects, agents, or tasks to exhaust rate limits or storage
 - Pricing/billing manipulation (token count tampering, usage meter bypass)
 - Webhook replay and idempotency failures

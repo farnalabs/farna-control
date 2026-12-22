@@ -193,6 +193,20 @@ def pinned_env_file() -> str | Path | None:
     return _pinned_env_file
 
 
+@lru_cache(maxsize=1)
+def _cached_socket_hostname() -> str:
+    """Resolve (and cache) the platform hostname syscall.
+
+    The resolved identity is evaluated on every readiness tick and SAQ failure
+    path; ``socket.gethostname()`` is a synchronous syscall that must not run
+    repeatedly on the event loop. The process hostname cannot change beneath a
+    running process, so caching the syscall result is safe; tests that patch
+    ``socket.gethostname`` clear this cache via
+    ``_cached_socket_hostname.cache_clear()``.
+    """
+    return socket.gethostname()
+
+
 def resolve_instance_identity() -> str:
     """Platform-neutral per-instance identity (ADR 043 / FAR-1158).
 
@@ -207,7 +221,7 @@ def resolve_instance_identity() -> str:
     across every deployment substrate, so a deployment that declares nothing
     still resolves correctly (ADR 043 Decision 5).
     """
-    return os.environ.get("HOSTNAME") or socket.gethostname() or "unknown"
+    return os.environ.get("HOSTNAME") or _cached_socket_hostname() or "unknown"
 
 
 def set_first_boot_guard(guard: Callable[[], None] | None) -> None:
@@ -336,6 +350,10 @@ class Settings(BaseSettings):
     work_item_refs_cap: int = Field(100, validation_alias="FARNA_CONTROL_WORK_ITEM_REFS_CAP")
 
     public_url: str = Field("http://localhost:8000", validation_alias="FARNA_CONTROL_PUBLIC_URL")
+    # Container-reachable base URL for the control-plane egress broker proxy.
+    # Empty falls back to ``public_url`` (with a loopback rewrite to
+    # host.docker.internal for local Docker workspaces).
+    egress_broker_url: str = Field("", validation_alias="FARNA_CONTROL_EGRESS_BROKER_URL")
     # Browser-facing frontend base URL for post-login redirects (SSO) and
     # MCP OAuth authorize links.  In the standard self-host topology nginx
     # serves the SPA and the API on one origin, so ``public_url`` is

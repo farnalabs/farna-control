@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -11,10 +12,21 @@ from farna.adapters.execution_environment import (
     EXECUTION_ENVIRONMENT_PORT,
     RuntimeProviderAdapter,
 )
-from farna.composition_root import (
+from farna.composition_root.execution_environment import (
     build_execution_environment_adapter,
+    execution_environment_capability_manifest,
     execution_environment_refusal_message,
+    register_execution_environment_adapter,
     require_execution_environment_binding,
+)
+from farna.core.capability_manifest import Port, port_contract
+from farna.core.conformance_kit import (
+    KIT_COMPONENTS,
+    AdapterRegistrationBlockedError,
+    ConformanceKitRegistry,
+    contract_reference_adapter,
+    record_kit_result,
+    run_conformance_kit,
 )
 from farna.core.runtime_provider import RuntimeProvider
 from farna.ports import (
@@ -77,6 +89,35 @@ def test_build_adapter_uses_provider_identity() -> None:
     assert adapter.adapter_identity == "bare-test-provider"
     assert adapter.manifest().contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
     assert adapter.manifest().adapter_identity == "bare-test-provider"
+
+
+@pytest.mark.asyncio
+async def test_adapter_forwards_workspace_operations_to_the_bound_provider() -> None:
+    class _Provider(_BareProvider):
+        def __init__(self) -> None:
+            self.calls: list[tuple[Any, ...]] = []
+
+        async def create_workspace(self, spec: Any) -> str:
+            self.calls.append(("create", spec))
+            return "ws-forwarded"
+
+        async def exec_command(self, provider_ref: str, command: list[str], **kwargs: Any) -> Any:
+            self.calls.append(("exec", provider_ref, command, kwargs))
+            return "exec-result"
+
+        async def destroy_workspace(self, provider_ref: str) -> None:
+            self.calls.append(("destroy", provider_ref))
+
+    provider = _Provider()
+    adapter = RuntimeProviderAdapter(cast("RuntimeProvider", provider), adapter_identity="forwarding-provider")
+    assert await adapter.create_workspace({"spec": 1}) == "ws-forwarded"
+    assert await adapter.exec_command("ws-forwarded", ["echo", "hi"], cmd_timeout=30) == "exec-result"
+    await adapter.destroy_workspace("ws-forwarded")
+    assert provider.calls == [
+        ("create", {"spec": 1}),
+        ("exec", "ws-forwarded", ["echo", "hi"], {"cmd_timeout": 30}),
+        ("destroy", "ws-forwarded"),
+    ]
 
 
 def test_build_adapter_falls_back_to_class_name() -> None:
@@ -202,3 +243,84 @@ def test_refusal_messages_are_specific_per_code(refusal_code: str, expected_frag
         available_capabilities=frozenset(),
     )
     assert expected_fragment in execution_environment_refusal_message(decision)
+
+
+def test_probe_fails_closed_when_provider_attribute_raises() -> None:
+    class _RaisingProvider:
+        provider_id = "raising-provider"
+
+        @property
+        def exec_command(self) -> Any:
+            raise RuntimeError("capability probe exploded")
+
+    adapter = RuntimeProviderAdapter(cast("RuntimeProvider", _RaisingProvider()), adapter_identity="raising")
+    probe = adapter.probe()
+    assert probe.succeeded is False
+    assert not probe.observed_capabilities
+    assert "RuntimeError: capability probe exploded" in probe.detail
+
+
+_DIGEST = "sha256:" + "3" * 64
+
+
+def test_capability_manifest_builds_closed_manifest_for_bound_provider() -> None:
+    manifest = execution_environment_capability_manifest(
+        cast("RuntimeProvider", _IsolatingProvider()),
+        adapter_version="2",
+        adapter_digest=_DIGEST,
+    )
+    assert manifest.port == Port.EXECUTION_ENVIRONMENT
+    assert manifest.contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
+    assert manifest.adapter.identifier == "isolating-provider"
+    assert manifest.adapter.version == "2"
+    assert manifest.adapter.digest == _DIGEST
+    assert manifest.required_capabilities == (
+        CAPABILITY_WORKSPACE_CREATE,
+        CAPABILITY_WORKSPACE_EXEC,
+        CAPABILITY_WORKSPACE_FILE_READ,
+        CAPABILITY_WORKSPACE_FILE_WRITE,
+        CAPABILITY_WORKSPACE_TEARDOWN,
+    )
+    assert manifest.optional_capabilities == (CAPABILITY_ISOLATION_ENFORCE, CAPABILITY_LOG_TAIL)
+    assert manifest.observability_events == tuple(sorted(port_contract(Port.EXECUTION_ENVIRONMENT).governance_events))
+    assert not manifest.degraded_modes
+    assert not manifest.adapter_private_events
+    assert not manifest.proof_references
+    assert manifest.claimable_as_supported() is False
+
+
+def _passing_kit_result(manifest: Any) -> Any:
+    reference = contract_reference_adapter(manifest.port)
+    adapter = replace(reference, manifest=manifest, exercised_capabilities=tuple(sorted(manifest.supported_capabilities)))
+    result = run_conformance_kit(adapter)
+    assert result.passed is True
+    return result
+
+
+def test_register_execution_environment_adapter_uses_passing_kit_gate() -> None:
+    provider = cast("RuntimeProvider", _IsolatingProvider())
+    manifest = execution_environment_capability_manifest(
+        provider,
+        adapter_version="1",
+        adapter_digest=_DIGEST,
+    )
+    result = _passing_kit_result(manifest)
+    registry = ConformanceKitRegistry()
+    with pytest.raises(AdapterRegistrationBlockedError):
+        register_execution_environment_adapter(
+            provider,
+            registry,
+            adapter_version="1",
+            adapter_digest=_DIGEST,
+        )
+    record_kit_result(registry, result)
+    registration = register_execution_environment_adapter(
+        provider,
+        registry,
+        adapter_version="1",
+        adapter_digest=_DIGEST,
+    )
+    assert registration.adapter_identifier == "isolating-provider"
+    assert registration.adapter_digest == _DIGEST
+    assert registration.kit_result_digest == result.kit_result_digest
+    assert registration.kit_components == KIT_COMPONENTS

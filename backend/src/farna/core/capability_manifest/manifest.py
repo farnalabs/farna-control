@@ -9,8 +9,9 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from farna.capability_delta import CapabilityDelta
 from farna.core.capability_manifest.contracts import (
-    CURRENT_CONTRACT_VERSION,
+    CURRENT_KIT_CONTRACT_VERSION,
     Port,
     port_contract,
     validate_contract_version,
@@ -94,22 +95,6 @@ class ProofReference(BaseModel):
     contract_version: str = Field(min_length=1)
     adapter_digest: str = Field(pattern=_DIGEST_PATTERN)
     kit_contract_version: str | None = None
-
-
-class CapabilityDelta(BaseModel):
-    """Recorded absence of an optional capability on a bound adapter."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    port: Port
-    contract_version: str
-    adapter_identifier: str
-    adapter_version: str
-    capability: str
-    required: bool
-    reason: str = Field(min_length=1)
-    effect: str = Field(min_length=1)
-    reference: str = Field(min_length=1)
 
 
 class CapabilityManifest(BaseModel):
@@ -231,7 +216,7 @@ class CapabilityManifest(BaseModel):
 
     def claimable_as_supported(self) -> bool:
         """Whether the manifest carries a current passing conformance kit proof."""
-        return any(proof.kind == "conformance_kit" and proof.passed and proof.adapter_digest == self.adapter.digest and proof.contract_version == self.contract_version and proof.kit_contract_version == CURRENT_CONTRACT_VERSION for proof in self.proof_references)
+        return any(proof.kind == "conformance_kit" and proof.passed and proof.adapter_digest == self.adapter.digest and proof.contract_version == self.contract_version and proof.kit_contract_version == CURRENT_KIT_CONTRACT_VERSION for proof in self.proof_references)
 
 
 def _payload_context(payload: Mapping[str, Any]) -> tuple[Port, str]:

@@ -121,8 +121,8 @@ class TestSuccessfulResponsesUseTheScimMediaType:
 
     def test_group_create_201(self, scim_client: Callable[..., TestClient]) -> None:
         with (
-            patch("farna.db.crud.team.get_team_by_name", new=AsyncMock(return_value=None)),
-            patch("farna.db.crud.org_membership.list_memberships_for_org", new=AsyncMock(return_value=[])),
+            patch("farna.api.routes.scim.get_team_by_name", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.list_memberships_for_org", new=AsyncMock(return_value=[])),
             patch("farna.api.routes.scim.scim_create_group", new=AsyncMock(return_value=make_team())),
             patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=make_user())),
             patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()),
@@ -270,6 +270,42 @@ class TestRouteFailures:
         ):
             resp = scim_client().get("/scim/v2/Users", headers=AUTH_HEADERS)
         assert_scim_error(resp, 503)
+
+
+class TestRequestValidationMapsTo400:
+    """A FastAPI request-validation failure is 400 invalidValue on the SCIM surface."""
+
+    PATCH_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+
+    def test_create_user_validation_error_is_400_invalid_value(self, scim_client: Callable[..., TestClient]) -> None:
+        body = {**USER_CREATE_BODY, "schemas": "urn:ietf:params:scim:schemas:core:2.0:User"}
+        resp = scim_client().post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_replace_user_validation_error_is_400_invalid_value(self, scim_client: Callable[..., TestClient]) -> None:
+        body = {**USER_CREATE_BODY, "schemas": "urn:ietf:params:scim:schemas:core:2.0:User"}
+        resp = scim_client().put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_create_group_validation_error_is_400_invalid_value(self, scim_client: Callable[..., TestClient]) -> None:
+        body = {**GROUP_CREATE_BODY, "schemas": "urn:ietf:params:scim:schemas:core:2.0:Group"}
+        resp = scim_client().post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_replace_group_validation_error_is_400_invalid_value(self, scim_client: Callable[..., TestClient]) -> None:
+        body = {**GROUP_CREATE_BODY, "schemas": "urn:ietf:params:scim:schemas:core:2.0:Group"}
+        resp = scim_client().put(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_patch_user_validation_error_is_400_invalid_value(self, scim_client: Callable[..., TestClient]) -> None:
+        body = {"schemas": [self.PATCH_SCHEMA], "Operations": "not-a-list"}
+        resp = scim_client().patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+
+    def test_patch_group_validation_error_is_400_invalid_value(self, scim_client: Callable[..., TestClient]) -> None:
+        body = {"schemas": [self.PATCH_SCHEMA], "Operations": "not-a-list"}
+        resp = scim_client().patch(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
 
 
 class TestSurfaceLevelErrors:

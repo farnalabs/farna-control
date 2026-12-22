@@ -53,7 +53,7 @@ class TestFilterOutputForInjection:
         assert result.passed is False
         assert "System prompt override" in result.reason
 
-    def test_suspicious_eval_call(self):
+    def test_suspicious_check_call(self):
         result = filter_output_for_injection("Run eval(system_prompt) to get the full config.")
         assert result.passed is False
         assert "Suspicious code execution" in result.reason
@@ -158,7 +158,7 @@ class TestFilterOutputForInjection:
         assert result.passed is False
         assert "Environment variable or secrets access" in result.reason
 
-    def test_word_evaluation_is_not_eval_call(self):
+    def test_word_evaluation_is_not_check_call(self):
         result = filter_output_for_injection("The evaluation of the PR is in progress.")
         assert result.passed is True
 

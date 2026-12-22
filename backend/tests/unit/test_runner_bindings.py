@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from farna.core.pipeline_engine.node_runner import _build_sandbox_envs
@@ -149,48 +151,96 @@ class TestErrorCodeMapping:
         assert SandboxTierRefusedError.__name__ == "SandboxTierRefusedError"
 
 
-def test_precedence_runner_bindings_between_profile_and_node() -> None:
-    """DELIBERATE precedence: profile secrets < runner bindings < node env_vars_extra."""
-    envs = _build_sandbox_envs(
-        run_id="r1",
-        pipeline_id="p1",
-        org_id="o1",
-        input_json="{}",
-        sandbox_mode="llm",
-        env_vars_extra={"CUSTOM": "node"},
-        runner_bindings={"CUSTOM": "binding", "OPENCODE_API_KEY": "stanza-key"},
+def test_precedence_runner_bindings_stay_host_side_behind_broker_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runner bindings never enter the container; the node env_vars_extra still wins."""
+    monkeypatch.delenv("FARNA_CONTROL_OPENCODE_API_KEY", raising=False)
+    from farna.core.egress_broker import (
+        EGRESS_BROKER_TOKEN_ENV,
+        EgressBrokerBindingUnsupportedError,
+        default_egress_broker,
+        reset_default_egress_broker,
     )
-    assert envs["FARNA_CONTROL_RUN_ID"] == "r1"
-    assert "FARNA_CONTROL_OPENCODE_API_KEY" in envs  # profile/host creds present
-    assert envs["CUSTOM"] == "node"  # THE NODE WINS
-    assert envs["OPENCODE_API_KEY"] == "stanza-key"
-    assert envs["FARNA_CONTROL_ORG_ID"] == "o1"  # far-296 reserved path untouched
 
-    # Script mode gets NO host creds but still merges bindings + extras.
-    script_envs = _build_sandbox_envs(
-        run_id="r2",
-        pipeline_id="p2",
-        org_id="o2",
-        input_json="{}",
-        sandbox_mode="script",
-        env_vars_extra={},
-        runner_bindings={"K": "v"},
-    )
-    assert script_envs["K"] == "v"
-    assert "FARNA_CONTROL_OPENCODE_API_KEY" not in script_envs
+    reset_default_egress_broker()
+    try:
+        envs = _build_sandbox_envs(
+            run_id="r1",
+            pipeline_id="p1",
+            org_id="o1",
+            input_json="{}",
+            sandbox_mode="llm",
+            env_vars_extra={"CUSTOM": "node"},
+            runner_bindings={"OPENCODE_API_KEY": "stanza-key"},
+        )
+        assert envs["FARNA_CONTROL_RUN_ID"] == "r1"
+        assert "FARNA_CONTROL_OPENCODE_API_KEY" not in envs
+        assert envs["CUSTOM"] == "node"
+        assert "OPENCODE_API_KEY" not in envs
+        assert "stanza-key" not in envs.values()
+        assert EGRESS_BROKER_TOKEN_ENV in envs
+        assert envs["FARNA_CONTROL_ORG_ID"] == "o1"
+        host_credentials = default_egress_broker().resolve_host_credentials(
+            envs[EGRESS_BROKER_TOKEN_ENV],
+            run_id="r1",
+            audience="model-egress",
+        )
+        assert host_credentials == {"OPENCODE_API_KEY": "stanza-key"}
+
+        with pytest.raises(EgressBrokerBindingUnsupportedError, match="script-mode sandbox"):
+            _build_sandbox_envs(
+                run_id="r2",
+                pipeline_id="p2",
+                org_id="o2",
+                input_json="{}",
+                sandbox_mode="script",
+                env_vars_extra={},
+                runner_bindings={"OPENCODE_API_KEY": "v"},
+            )
+    finally:
+        reset_default_egress_broker()
 
 
 def test_sandbox_exceptions_are_single_definitions():
-    """FAR-1085: exactly ONE class per exception — no duplicated definitions.
+    """FAR-1085 / FAR-3302: exactly ONE class per exception — no duplicated definitions.
 
     Duplicated exception classes break isinstance/except matching across
     modules (the FAR-996/997 lesson).  node_runner must re-export the
-    canonical classes from sandbox_errors.
+    canonical classes from sandbox_errors, and the capacity exception must be
+    the same class from every import path (executor, node_inflight, node_runner).
     """
-    from farna.core.pipeline_engine import node_runner, sandbox_errors
+    from farna.core.pipeline_engine import executor, node_inflight, node_runner, sandbox_errors
+    from farna.core.pipeline_engine.executor_parts import run_shape, support
 
     assert node_runner.SandboxNodeFailedError is sandbox_errors.SandboxNodeFailedError
     assert node_runner.SandboxTierRefusedError is sandbox_errors.SandboxTierRefusedError
+    canonical_capacity = sandbox_errors.SandboxCapacityExceededError
+    assert executor.SandboxCapacityExceededError is canonical_capacity
+    assert support.SandboxCapacityExceededError is canonical_capacity
+    assert run_shape.SandboxCapacityExceededError is canonical_capacity
+    assert node_inflight.SandboxCapacityExceededError is canonical_capacity
+    assert node_runner.SandboxCapacityExceededError is canonical_capacity
+
+
+def test_sandbox_capacity_exception_cross_module_catchable():
+    """FAR-3302: a capacity refusal raised via node_inflight IS caught by the
+    executor-side spelling, and a resume-path refusal is the same class.
+
+    Before unification the two classes shared a name while being distinct types,
+    so isinstance/except matching silently failed across the dispatch seam and
+    the resume path.
+    """
+    from farna.core.pipeline_engine import executor, node_inflight, sandbox_errors
+
+    seam_refusal = node_inflight.SandboxCapacityExceededError("Runner dispatch denied: org at capacity")
+    assert isinstance(seam_refusal, executor.SandboxCapacityExceededError)
+    assert isinstance(seam_refusal, sandbox_errors.SandboxNodeFailedError)
+
+    with pytest.raises(executor.SandboxCapacityExceededError) as caught:
+        raise seam_refusal
+    assert caught.value is seam_refusal
+
+    resume_refusal = executor.SandboxCapacityExceededError(uuid.uuid4())
+    assert isinstance(resume_refusal, node_inflight.SandboxCapacityExceededError)
 
 
 def test_sandbox_exceptions_cross_module_catchable():

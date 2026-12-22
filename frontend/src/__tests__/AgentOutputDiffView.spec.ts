@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { nextTick } from 'vue'
+import { createRouter, createWebHistory, useRoute } from 'vue-router'
+import { nextTick, reactive } from 'vue'
 
 vi.mock('../lib/api/client', () => ({
   api: {
@@ -509,5 +509,106 @@ describe('AgentOutputDiffView', () => {
     expect(selects[0].props('options')).toEqual([
       { value: 'run-1', label: 'Alpha — failed (2026-01-02T03:04:05Z)' },
     ])
+  })
+})
+
+describe('AgentOutputDiffView deep-link prefill (FAR-3434)', () => {
+  type MockRoute = { query: Record<string, unknown> }
+
+  function setQuery(query: Record<string, unknown>): MockRoute {
+    const route = reactive<MockRoute>({ query: { ...query } })
+    vi.mocked(useRoute).mockReturnValue(route as unknown as ReturnType<typeof useRoute>)
+    return route
+  }
+
+  function inputValue(wrapper: ReturnType<typeof mount>, testid: string): string {
+    return (wrapper.find(`[data-testid="${testid}"]`).element as HTMLInputElement).value
+  }
+
+  afterEach(() => {
+    vi.mocked(useRoute).mockReturnValue({ query: {} } as unknown as ReturnType<typeof useRoute>)
+  })
+
+  it('prefills run A and optional run B from the query', async () => {
+    setQuery({ run_a: 'run-a', run_b: 'run-b' })
+    router.push('/runs/diff?run_a=run-a&run_b=run-b')
+    await router.isReady()
+    const wrapper = mount(AgentOutputDiffView, {
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+    await nextTick()
+
+    expect(inputValue(wrapper, 'diff-run-id-a')).toBe('run-a')
+    expect(inputValue(wrapper, 'diff-run-id-b')).toBe('run-b')
+    wrapper.unmount()
+  })
+
+  it('prefills run A and leaves run B empty when run_b is absent', async () => {
+    setQuery({ run_a: '  run-a  ' })
+    router.push('/runs/diff?run_a=run-a')
+    await router.isReady()
+    const wrapper = mount(AgentOutputDiffView, {
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+    await nextTick()
+
+    expect(inputValue(wrapper, 'diff-run-id-a')).toBe('run-a')
+    expect(inputValue(wrapper, 'diff-run-id-b')).toBe('')
+    wrapper.unmount()
+  })
+
+  it('ignores malformed query params without crashing', async () => {
+    setQuery({ run_a: ['one', 'two'], run_b: '   ' })
+    router.push('/runs/diff?run_a=one&run_a=two')
+    await router.isReady()
+    const wrapper = mount(AgentOutputDiffView, {
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+    await nextTick()
+
+    expect(inputValue(wrapper, 'diff-run-id-a')).toBe('')
+    expect(inputValue(wrapper, 'diff-run-id-b')).toBe('')
+    wrapper.unmount()
+  })
+
+  it('does not overwrite values the user has typed when the query changes', async () => {
+    const route = setQuery({ run_a: 'run-a', run_b: 'run-b' })
+    router.push('/runs/diff?run_a=run-a&run_b=run-b')
+    await router.isReady()
+    const wrapper = mount(AgentOutputDiffView, {
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+    await nextTick()
+
+    await wrapper.find('[data-testid="diff-run-id-a"]').setValue('typed-a')
+    await wrapper.find('[data-testid="diff-run-id-b"]').setValue('typed-b')
+    route.query = { run_a: 'other-a', run_b: 'other-b' }
+    await nextTick()
+
+    expect(inputValue(wrapper, 'diff-run-id-a')).toBe('typed-a')
+    expect(inputValue(wrapper, 'diff-run-id-b')).toBe('typed-b')
+    wrapper.unmount()
+  })
+
+  it('fills an empty field when the query changes after mount', async () => {
+    const route = setQuery({})
+    router.push('/runs/diff')
+    await router.isReady()
+    const wrapper = mount(AgentOutputDiffView, {
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+    await nextTick()
+
+    route.query = { run_a: 'late-a', run_b: 'late-b' }
+    await nextTick()
+
+    expect(inputValue(wrapper, 'diff-run-id-a')).toBe('late-a')
+    expect(inputValue(wrapper, 'diff-run-id-b')).toBe('late-b')
+    wrapper.unmount()
   })
 })

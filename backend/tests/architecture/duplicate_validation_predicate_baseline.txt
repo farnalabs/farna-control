@@ -33,15 +33,14 @@
 # Regenerate after untangling a group:
 #   cd backend && uv run python scripts/update_duplicate_validation_predicate_baseline.py
 {"block": ["api/mcp_tools/secrets_api_keys.py:_parse_api_key_expires_at", "api/routes/api_keys.py:_parse_expires_at"]}
-{"block": ["api/routes/health.py:_configured_queues", "core/watchdog/worker_liveness.py:_configured_queues"]}
 {"block": ["core/pipeline_execution.py:_utc_or_none", "db/crud/token_family.py:_as_utc_aware"]}
 {"block": ["core/trigger_engine/__init__.py:_store_raw_payload", "core/trigger_engine/slack_app_mention.py:_store_raw_payload"]}
 {"block": ["db/crud/run.py:_get_dialect_name", "db/rls.py:_ensure_active_transaction"]}
 {"constant": "_AGENT_SOURCE", "modules": ["core/lifecycle_map/reconcile.py", "db/crud/run.py"], "value": "agent"}
 {"constant": "_ALGORITHM", "modules": ["auth/jwt.py", "auth/oauth.py"], "value": "HS256"}
 {"constant": "_CODE_AUDIT_MANAGE", "modules": ["api/routes/admin_system_audit.py", "api/routes/audit.py"], "value": "audit.manage"}
+{"constant": "_CODE_CHECK_DEFINITION_CREATE", "modules": ["api/routes/checks.py", "api/routes/guardrail_config.py"], "value": "check.definition.create"}
 {"constant": "_CODE_COST_MANAGE", "modules": ["api/mcp_server.py", "api/routes/cost_components.py", "api/routes/costs.py", "api/routes/pipelines.py"], "value": "cost.manage"}
-{"constant": "_CODE_EVAL_DEFINITION_CREATE", "modules": ["api/routes/evals.py", "api/routes/guardrail_config.py"], "value": "eval.definition.create"}
 {"constant": "_CODE_GUARDRAIL_MANAGE", "modules": ["api/routes/guardrail_config.py", "api/routes/pipelines.py"], "value": "guardrail.manage"}
 {"constant": "_CODE_NOTIFICATIONS_ENDPOINT_TABLE_MISSING", "modules": ["api/routes/admin_notifications.py", "api/routes/notifications.py"], "value": "notifications.endpoint_table_missing"}
 {"constant": "_DEFAULT_IMAGE", "modules": ["core/runtime_provider/docker.py", "core/runtime_provider/k8s.py"], "value": "python:3.13-slim"}
@@ -68,11 +67,10 @@
 {"constant": "_SQL_SET_STATEMENT_TIMEOUT", "modules": ["core/analytics/guardrails.py", "core/analytics/service.py", "db/crud/run_retention.py"], "value": "SELECT set_config('statement_timeout', :ms, true)"}
 {"constant": "_SQL_SET_TIMEZONE_UTC", "modules": ["core/analytics/guardrails.py", "core/analytics/maintenance.py", "core/analytics/service.py"], "value": "SELECT set_config('timezone', 'UTC', true)"}
 {"constant": "_TENANT_COLUMN", "modules": ["db/repositories/generic.py", "db/rls.py"], "value": "organisation_id"}
-{"constant": "_VISIBILITY_PATTERN", "modules": ["api/routes/evals.py", "api/routes/library.py"], "value": "^(org|team)$"}
+{"constant": "_VISIBILITY_PATTERN", "modules": ["api/routes/checks.py", "api/routes/library.py"], "value": "^(org|team)$"}
 {"detail": "Cron expression is required", "modules": ["api/mcp_tools/triggers.py", "api/routes/triggers.py"]}
 {"detail": "expires_at must be in the future", "modules": ["api/mcp_tools/secrets_api_keys.py", "api/routes/api_keys.py", "api/routes/service_accounts.py"]}
 {"detail": "owner_team_id is required when visibility is 'team'", "modules": ["api/routes/pipelines.py", "api/team_scope.py"]}
-{"near_body": ["api/routes/admin.py:_list_org_accounts", "api/routes/service_accounts.py:_list_service_accounts"]}
 {"near_body": ["api/routes/analytics.py:_csv_stream_line", "api/routes/audit.py:_csv_stream_line"]}
 {"near_body": ["api/routes/composite_templates.py:_mask_sub_pipeline_graph", "api/routes/pipelines.py:_masked_snapshot_graph"]}
 {"near_body": ["core/cleanup_jobs/trigger_events_cleanup.py:cleanup_old_trigger_events", "core/cleanup_jobs/webhook_dedup_cleanup.py:cleanup_old_webhook_events"]}

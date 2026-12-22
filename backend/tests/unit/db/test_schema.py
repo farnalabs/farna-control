@@ -46,6 +46,14 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # row: every read resolves the parent run under the caller's
         # organisation context first, then filters by ``run_id``.
         "observation_captures",
+        # detection_only_outputs (FLOOR-03) is an aggregate child of the
+        # org-scoped ``runs`` row: every read resolves the parent run under the
+        # caller's organisation context first, then filters by ``run_id``.
+        "detection_only_outputs",
+        # run_binding_snapshots (SNAP-01) is an immutable aggregate child of the
+        # org-scoped ``runs`` row: every read resolves the parent run under the
+        # caller's organisation context first, then filters by ``run_id``.
+        "run_binding_snapshots",
         # organisation_cost_state (FAR-1833) is a one-row-per-org child keyed by
         # ``org_id`` (its primary key), not ``organisation_id``, so it is outside
         # the generic organisation_id sweep. It STILL enables its own ``org_id``
@@ -74,6 +82,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "collection_install_entity",
         "continuous_improvement_coverage",
         "continuous_improvement_findings",
+        "detection_only_outputs",
         "feature_flag_catalog",
         "licence_gate_baselines",
         "licence_gate_verdicts",
@@ -81,6 +90,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "observation_captures",
         "organisation_cost_state",
         "organisations",
+        "run_binding_snapshots",
         "run_events",
         "schema_release",
         "system_audit_events",
@@ -107,17 +117,18 @@ def test_initial_schema_contains_required_tables() -> None:
         "continuous_improvement_findings",
         "cost_components",
         "deleted_defaults",
+        "detection_only_outputs",
         "dismissals",
         "environment_profiles",
         "error_events",
         "error_forwarder_configs",
         "error_groups",
         "error_notification_rules",
-        "eval_cases",
-        "eval_datasets",
-        "eval_results",
-        "eval_suites",
-        "evals",
+        "check_cases",
+        "check_datasets",
+        "check_results",
+        "check_suites",
+        "checks",
         "evidence",
         "evidence_redaction_rules",
         "external_agents",
@@ -171,6 +182,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "assistant_context_sources",
         "assistant_skills",
         "run_attempts",
+        "run_binding_snapshots",
         "run_daily_facts",
         "run_events",
         "run_evidence",
@@ -186,7 +198,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "secrets",
         "spend_anomalies",
         "sso_providers",
-        "suite_runs",
+        "check_suite_runs",
         "system_audit_events",
         "system_config",
         "system_maps",
@@ -231,7 +243,7 @@ def test_initial_schema_includes_forward_compatible_fields() -> None:
     ):
         assert {"owner_team_id", "visibility"} <= set(tables[name].c.keys())
 
-    assert tables["agents"].c.evals.nullable
+    assert tables["agents"].c.checks.nullable
     assert {
         "id",
         "pipeline_id",

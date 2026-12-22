@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fast-lane classifier and guardrails for the merge-queue.
+"""Fast-lane classifier and guardrails for the merge pipeline.
 
 Classifies a PR's changed paths into class-A (test-infra only) or class-B
 (everything else). When a PR carries the ``fast-lane:test-infra`` label, the
@@ -33,7 +33,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -136,6 +136,36 @@ def _safe_pr(pr_number: int | str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _landed_at_epoch(pr: Mapping[str, object]) -> int | None:
+    """Return the landing epoch for a closed PR, or ``None`` when it did not land.
+
+    A directly merged PR lands at ``mergedAt``. FAR-3473: a fast-lane PR may
+    land as a reviewed source in a merge-train batch (closed with the
+    ``landed-via-batch`` label), in which case it lands at ``closedAt``.
+    A manually closed PR without the label never consumes a cap slot.
+    """
+    raw_labels = pr.get("labels")
+    label_names = {str(entry.get("name") or "").lower() for entry in raw_labels if isinstance(entry, dict)} if isinstance(raw_labels, Sequence) and not isinstance(raw_labels, (str, bytes)) else set()
+    batch_delivered = "landed-via-batch" in label_names
+    merged_at = pr.get("mergedAt")
+    if not merged_at and batch_delivered:
+        merged_at = pr.get("closedAt")
+    if not merged_at or not isinstance(merged_at, str):
+        return None
+    try:
+        return int(datetime.fromisoformat(merged_at).timestamp())
+    except (ValueError, TypeError):
+        return None
+
+
+def _is_fast_lane_landing(pr: Mapping[str, object], since: int) -> bool:
+    epoch = _landed_at_epoch(pr)
+    if epoch is None or epoch < since:
+        return False
+    title = pr.get("title", "")
+    return isinstance(title, str) and "[auto-merge: test-infra]" in title.lower()
+
+
 def check_cap(
     repo: str,
     cap: int,
@@ -156,8 +186,11 @@ def check_cap(
         return False, f"cap check denied (fail-closed): invalid repo {repo!r}"
 
     since = int(time.time()) - (window_hours * 3600)
-    # Find merged PRs in the window that carry fast-lane:test-infra and the
-    # [auto-merge: test-infra] marker in the squash title.
+    # FAR-3473: fast-lane PRs may land as reviewed sources in a merge-train
+    # batch (closed with the landed-via-batch label instead of merged), so
+    # count both directly merged PRs and batch-delivered source PRs. Each
+    # counts at its merge time or, for a batch-delivered source, its close
+    # time.
     cmd = [
         "gh",
         "pr",
@@ -165,11 +198,11 @@ def check_cap(
         "--repo",
         safe_repo,
         "--state",
-        "merged",
+        "closed",
         "--limit",
         "100",
         "--json",
-        "number,title,mergedAt",
+        "number,title,mergedAt,closedAt,labels",
     ]
     try:
         result = subprocess.run(
@@ -186,22 +219,7 @@ def check_cap(
     except (subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         return False, f"cap check denied (fail-closed): {exc}"
 
-    count = 0
-    for pr in prs:
-        merged_at = pr.get("mergedAt")
-        if not merged_at:
-            continue
-        # Parse ISO-8601 timestamp to epoch
-        try:
-            dt = datetime.fromisoformat(merged_at)
-            merged_epoch = int(dt.timestamp())
-        except (ValueError, TypeError):
-            continue
-        if merged_epoch < since:
-            continue
-        title = pr.get("title", "")
-        if "[auto-merge: test-infra]" in title.lower():
-            count += 1
+    count = sum(1 for pr in prs if isinstance(pr, Mapping) and _is_fast_lane_landing(pr, since))
 
     if count >= cap:
         return False, f"fast-lane cap reached: {count}/{cap} in last {window_hours}h"
@@ -291,11 +309,7 @@ def _suspension_read_failure(stderr: str) -> tuple[bool, str] | None:
         # looking like a transient API error.  Fix: authenticate the
         # classifier step with a token that can read variables (the
         # reviewer PAT), mirroring fast-lane-suspension.yml.
-        return False, (
-            "suspension check denied (fail-closed): token cannot read repository "
-            f"variables — authenticate the classifier with a variables-read token "
-            f"(FARNA_CONTROL_REVIEWBOT_TOKEN): {stderr.strip()}"
-        )
+        return False, (f"suspension check denied (fail-closed): token cannot read repository variables — authenticate the classifier with a variables-read token (FARNA_CONTROL_REVIEWBOT_TOKEN): {stderr.strip()}")
     return None
 
 
@@ -440,15 +454,9 @@ def _check_removed_assertions(diff: str) -> list[str]:
             removed_asserts += "assert" in line
 
     if removed_funcs > added_funcs:
-        violations.append(
-            f"test-function count decreased: -{removed_funcs} removed, "
-            f"+{added_funcs} added (net {added_funcs - removed_funcs})"
-        )
+        violations.append(f"test-function count decreased: -{removed_funcs} removed, +{added_funcs} added (net {added_funcs - removed_funcs})")
     if removed_asserts > added_asserts:
-        violations.append(
-            f"assert-line count decreased: -{removed_asserts} removed, "
-            f"+{added_asserts} added (net {added_asserts - removed_asserts})"
-        )
+        violations.append(f"assert-line count decreased: -{removed_asserts} removed, +{added_asserts} added (net {added_asserts - removed_asserts})")
     return violations
 
 
@@ -719,7 +727,7 @@ def check_sha_pinning(
 def _build_parser() -> argparse.ArgumentParser:
     """Build the fast-lane classifier argument parser."""
     parser = argparse.ArgumentParser(
-        description="Fast-lane classifier and guardrails for the merge-queue.",
+        description="Fast-lane classifier and guardrails for the merge pipeline.",
     )
     parser.add_argument(
         "--pr-number",
@@ -809,8 +817,7 @@ def _fetch_pr_paths(
         # PR #1373: `gh pr diff` exceeded the 30s bound and painted a red
         # `fast-lane-eligible`). Fail open to "ineligible" with a warning.
         print(
-            f"::warning::fast-lane: could not fetch PR diff in time ({exc}); "
-            f"treating PR #{pr_number} as not fast-lane eligible (standard lane)",
+            f"::warning::fast-lane: could not fetch PR diff in time ({exc}); treating PR #{pr_number} as not fast-lane eligible (standard lane)",
             file=sys.stderr,
         )
         return None, 1

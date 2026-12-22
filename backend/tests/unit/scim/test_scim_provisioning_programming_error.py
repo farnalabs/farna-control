@@ -8,6 +8,7 @@ Verifies all 12 SCIM route handlers return correct error status codes:
 
 import uuid
 from collections.abc import Callable
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -62,7 +63,7 @@ _SCIM_ROUTES: list[tuple[str, str, str, str | None, object]] = [
     ("patch_user", "PATCH", "/scim/v2/Users/{id}", "farna.api.routes.scim.scim_get_user", PATCH_USER_BODY),
     ("delete_user", "DELETE", "/scim/v2/Users/{id}", "farna.api.routes.scim.scim_delete_user_by_id", None),
     ("list_groups", "GET", "/scim/v2/Groups", "farna.api.routes.scim.scim_list_groups", None),
-    ("create_group", "POST", "/scim/v2/Groups", "farna.db.crud.team.get_team_by_name", GROUP_CREATE_BODY),
+    ("create_group", "POST", "/scim/v2/Groups", "farna.api.routes.scim.get_team_by_name", GROUP_CREATE_BODY),
     ("get_group", "GET", "/scim/v2/Groups/{id}", "farna.api.routes.scim.scim_get_group", None),
     ("replace_group", "PUT", "/scim/v2/Groups/{id}", "farna.api.routes.scim.scim_get_group", GROUP_CREATE_BODY),
     ("patch_group", "PATCH", "/scim/v2/Groups/{id}", "farna.api.routes.scim.scim_get_group", PATCH_USER_BODY),
@@ -114,8 +115,13 @@ class TestScimDatabaseErrors:
             side_effect = ValueError("mock ValueError")
 
         url = url_template.format(id=entity_id) if entity_id else url_template
+        # FAR-3228: DELETE resolves a live human account before calling
+        # scim_delete_user_by_id; the strict mock session has no real row, so
+        # supply a live account instead of letting it look already-tombstoned.
+        live_user_patch = patch("farna.api.routes.scim.scim_get_user", return_value=make_user()) if route_name == "delete_user" else nullcontext()
 
         with (
+            live_user_patch,
             patch(mock_target, side_effect=side_effect, new_callable=AsyncMock),
             patch("farna.api.routes.scim.set_rls_org"),
             patch("farna.api.routes.scim.assert_not_last_admin", new_callable=AsyncMock),
@@ -167,6 +173,7 @@ class TestGetBaseUrl:
     def test_get_user_returns_500(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.get(f"/scim/v2/Users/{USER_ID}", headers=AUTH_HEADERS)

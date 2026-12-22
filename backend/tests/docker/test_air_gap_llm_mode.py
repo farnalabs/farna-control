@@ -415,6 +415,7 @@ class _RecordingProvider(_EntrypointNeutralisedProvider):
         workspace_labels: dict[str, str],
         *,
         allow_root_user: bool = False,
+        egress_broker_enabled: bool = False,
     ) -> dict[str, Any]:
         self.network_modes.append(network_mode)
         return super()._build_container_config(
@@ -424,6 +425,7 @@ class _RecordingProvider(_EntrypointNeutralisedProvider):
             network_mode,
             workspace_labels,
             allow_root_user=allow_root_user,
+            egress_broker_enabled=egress_broker_enabled,
         )
 
 

@@ -36,7 +36,7 @@ test_test_suite_quality.py EXCLUDED_PACKAGES an added package
 .semgrepignore                               an added entry
 sonar-project.properties coverage.exclusions an added pattern
 sonar-issue-baseline.json                    a RAISED unresolved-issue count
-read_credential_jwt_only_allowlist.txt       an added route, or a changed kind
+read_credential_jwt_only_allowlist.txt       an added non-SCIM route, or a changed kind
 backend/tests/architecture/transport_policy_baseline.json
                                              an added violation fingerprint
 backend/tests/architecture/contract_roundtrip_baseline.json
@@ -47,6 +47,8 @@ backend/tests/architecture/mutation_survivor_baseline.json
    .kill_rate                                a LOWERED kill-rate floor
 backend/tests/architecture/mutation_survivor_baseline.json
    .equivalent_survivors                     an entry missing its justification/owner
+frontend/scripts/check-eslint-suppressions.mjs
+   + frontend/eslint-suppressions.json       a raised BASELINE or per-file count not attributable to a base-side change
 ===========================================  ==================================
 
 Tightening any of them passes: a removed entry, a lowered count, a raised
@@ -90,13 +92,19 @@ The read-credential allowlist (``read_credential_jwt_only_allowlist.txt``,
 FAR-2727) is compared PER ENTRY, keyed by ``(method, path)`` - not per count. A
 count-only ratchet would let one route be swapped for another (remove A, add B)
 while the frozen total held, which is exactly the loosening that matters: an
-added route tolerates a read that does not accept an ``mk_`` key. The entry's
-``kind`` (``jwt_only`` or ``shared_secret``) describes which non-``mk_``
-credential the route trusts, so a KIND change on an existing route is reported
-as a loosening and needs a human decision: both kinds reject ``mk_`` keys, so
-neither direction is a tightening, and the "moved to ``jwt_only``" case is the
-one this guard exists to make visible. The freeform ``reason`` is documentation,
-not identity, so rewording it passes. The file header freezes the counts it was
+added route tolerates a read that does not accept an ``mk_`` key. The exception
+is a new ``shared_secret`` route under the SCIM mount (``/scim/v2/``): SCIM is
+a machine-only channel whose only credential is the shared secret, so a new
+SCIM read cannot accept an ``mk_`` key by design and declaring it does not
+widen an existing route's credential surface. Any other added route (including
+a new ``jwt_only`` read or a shared-secret route outside SCIM) is still a
+loosening. The entry's ``kind`` (``jwt_only`` or ``shared_secret``) describes
+which non-``mk_`` credential the route trusts, so a KIND change on an existing
+route is reported as a loosening and needs a human decision: both kinds reject
+``mk_`` keys, so neither direction is a tightening, and the "moved to
+``jwt_only``" case is the one this guard exists to make visible. The freeform
+``reason`` is documentation, not identity, so rewording it passes. The file
+header freezes the counts it was
 created with; the parser asserts ``jwt_only`` and ``shared_secret`` each equal
 the parsed entries of that kind (and so their sum equals the entry count) and
 that ``read routes total`` equals ``jwt_only + shared_secret + any_credential +
@@ -113,8 +121,42 @@ adding an uncovered route is a loosening: otherwise an agent could dodge the
 round-trip ratchet - which asks whether a PR that changed a route's handler has
 a case - by adding that route to the baseline. Removing one is a tightening.
 
+The ESLint suppression baseline (FAR-3184) is a coupled pair: the
+``@typescript-eslint/no-explicit-any`` per-file counts in
+``frontend/eslint-suppressions.json`` and the ``const BASELINE = N`` constant in
+``frontend/scripts/check-eslint-suppressions.mjs`` that the JS gate caps their
+total against. Raising the constant, or raising any file's count, is a
+loosening - EXCEPT a re-snapshot attributable to base-side (main) changes since
+the fork point: every source file whose count rose must have been changed on
+the base side (between the branch's original fork point and the base revision)
+and must NOT be touched by this change's own diff, and a raised BASELINE must
+be backed by that per-file growth (no added headroom above the counted total).
+Such an attributed re-snapshot passes and prints the attributable files and the
+merge-base evidence. The fork point is recovered by walking the branch-side
+parents of any base merge, so a branch that merged main still compares against
+its original fork rather than collapsing onto the base tip. A rise in a file
+this change touched, or a rise with no corresponding per-file growth, fails. ``eslint-suppressions.json`` keys are paths relative to
+``frontend/``; they are normalised to repo-relative paths before comparing with
+the git diffs.
+
+Reviewed rename map
+-------------------
+A pure symbol/file/route rename can move an existing baseline entry from one
+key to another without loosening the gate (for example ``evals.py:compare_evals``
+becoming ``checks.py:compare_checks``). The reviewed map
+``scripts/ratchet-renames.json`` records those renames explicitly, each with a
+ticket, a reason and evidence. The guard validates every mapping against the
+base and working-tree parses before applying it: the old key must exist in the
+base and be absent from the working tree, the new key must be absent from the
+base and present in the working tree. Missing/ambiguous/duplicate/chained
+mappings fail closed. A validated mapping rewrites the BASE key to the new key
+preserving its prior count/allowance/kind before the normal comparator runs, so
+the comparison still catches any increased count, added member or changed kind.
+A missing map file means no renames were declared; a present but malformed map
+fails closed.
+
 Base revision
--------------
+------------
 The base is resolved once, in this order, and the choice is printed so a reader
 can see what was compared:
 
@@ -218,18 +260,37 @@ from typing import Any
 #: The shrink-only counted baseline the legacy ``--baseline`` mode inspects.
 DEFAULT_BASELINE = "backend/tests/architecture/brand_consistency_baseline.txt"
 
+#: The reviewed old->new rename map applied before ratchet comparisons.
+RENAMES_PATH = "scripts/ratchet-renames.json"
+
 #: Environment hint the CI workflow passes for a push event.
 BASE_ENV_VAR = "RATCHET_BASE_REV"
 
 #: The single-commit parent revision, used as a documented fallback base.
 _PARENT_REV = "HEAD^"
 
+#: The second parent of a pull_request merge-ref checkout (the PR head).
+_HEAD_SECOND_PARENT = "HEAD^2"
+
 _ARCH = "backend/tests/architecture"
 
 _PYPROJECT_TOML = "backend/pyproject.toml"
 
+#: FAR-3184: the ``@typescript-eslint/no-explicit-any`` bulk-suppression ratchet
+#: is a coupled pair - the JS gate's ``const BASELINE = N`` and the committed
+#: per-file counts it caps.
+_ESLINT_SUPPRESSIONS_SCRIPT = "frontend/scripts/check-eslint-suppressions.mjs"
+_ESLINT_SUPPRESSIONS_JSON = "frontend/eslint-suppressions.json"
+_ESLINT_SUPPRESSED_RULE = "@typescript-eslint/no-explicit-any"
+_FRONTEND_PREFIX = "frontend/"
+
 #: The shrink-only read-credential allowlist introduced by FAR-2727.
 _READ_CREDENTIAL_ALLOWLIST = "backend/tests/unit/api/read_credential_jwt_only_allowlist.txt"
+
+#: The SCIM protocol mount prefix. New shared-secret routes under it are a
+#: sanctioned addition (SCIM is a machine-only channel whose only credential is
+#: the shared secret, so a new SCIM read cannot accept an mk_ key by design).
+_SCIM_ROUTE_PREFIX = "/scim/v2/"
 
 #: FAR-2706: the reviewed mutation baseline. One file carries three reviewed
 #: sections, each its own ratchet key: ``survivors`` (ratchet
@@ -345,7 +406,7 @@ def _resolve_base(repo_root: Path, explicit: str | None) -> tuple[str, str]:
     if not base_ref and hint and _rev_exists(repo_root, hint):
         return hint, f"{BASE_ENV_VAR} (push event's previous tip)"
 
-    if _rev_exists(repo_root, "HEAD^2"):
+    if _rev_exists(repo_root, _HEAD_SECOND_PARENT):
         return _PARENT_REV, "HEAD^ (first parent of the PR merge commit; origin/<base> was not fetched)"
 
     if _rev_exists(repo_root, _PARENT_REV):
@@ -916,6 +977,300 @@ class ReadCredentialAllowlist:
     counts: dict[str, int]
 
 
+# ---------------------------------------------------------------------------
+# Reviewed rename map (pure renames must not look like loosenings)
+# ---------------------------------------------------------------------------
+_RENAMES_TICKET_RE = re.compile(r"^FAR-\d+$")
+_RENAME_REQUIRED_FIELDS = ("ratchet", "old", "new", "ticket", "reason", "evidence")
+_RENAME_KEY_KINDS = {
+    "read-credential-allowlist": "route",
+    "duplicate-validation-predicate": "pair3",
+}
+
+
+@dataclass(frozen=True)
+class RenameMapping:
+    """One reviewed old-key -> new-key rename for a single ratchet."""
+
+    ratchet: str
+    old: Any
+    new: Any
+    ticket: str
+    reason: str
+    evidence: str
+
+
+def _normalize_route_rename_key(value: Any, *, source: str) -> tuple[str, str]:
+    """Validate and split a ``METHOD /path`` route mapping key."""
+    if not isinstance(value, str):
+        raise RatchetError(f"{source}: route mapping key must be a 'METHOD /path' string, got {value!r}")
+    method, separator, path = value.partition(" ")
+    if not separator or not method or not path or " " in path or "\t" in value:
+        raise RatchetError(f"{source}: route mapping key {value!r} must name a full 'METHOD /path' pair")
+    if method != method.upper() or not method.isalpha() or not path.startswith("/"):
+        raise RatchetError(f"{source}: route mapping key {value!r} must be an uppercase HTTP method followed by an absolute path")
+    return method, path
+
+
+def _normalize_pair3_rename_key(value: Any, *, source: str) -> tuple[str, str, str]:
+    """Validate a ``[family, left, right]`` predicate mapping key."""
+    if not isinstance(value, list) or len(value) != 3 or not all(isinstance(part, str) and part for part in value):
+        raise RatchetError(f"{source}: duplicate-predicate mapping key must be a 3-element list [family, left, right], got {value!r}")
+    family, left, right = value
+    return family, left, right
+
+
+def _normalize_rename_key(ratchet_key: str, value: Any, *, source: str) -> Any:
+    """Validate and normalize a mapping key for *ratchet_key*.
+
+    Most ratchets key on a plain string. The read-credential allowlist keys on
+    ``(method, path)`` and must map full method/path pairs (never a bare path),
+    and the duplicate-validation-predicate baseline keys on a
+    ``(family, left, right)`` member tuple.
+    """
+    kind = _RENAME_KEY_KINDS.get(ratchet_key, "string")
+    if kind == "route":
+        return _normalize_route_rename_key(value, source=source)
+    if kind == "pair3":
+        return _normalize_pair3_rename_key(value, source=source)
+    if not isinstance(value, str) or not value:
+        raise RatchetError(f"{source}: mapping key must be a non-empty string, got {value!r}")
+    return value
+
+
+def _rename_mapping_fields(index: int, raw: Any, *, source: str) -> dict[str, Any]:
+    prefix = f"{source}: mappings[{index}]"
+    if not isinstance(raw, dict):
+        raise RatchetError(f"{prefix}: mapping must be a JSON object, got {raw!r}")
+    missing = [field for field in _RENAME_REQUIRED_FIELDS if field not in raw]
+    if missing:
+        raise RatchetError(f"{prefix}: missing required field(s) {missing}")
+    unknown = sorted(set(raw) - set(_RENAME_REQUIRED_FIELDS))
+    if unknown:
+        raise RatchetError(f"{prefix}: unknown field(s) {unknown}")
+    for field in _RENAME_REQUIRED_FIELDS:
+        if field in {"old", "new"}:
+            continue
+        value = raw[field]
+        if not isinstance(value, str) or not value.strip():
+            raise RatchetError(f"{prefix}: field {field!r} must be a non-empty string, got {value!r}")
+    return raw
+
+
+def _rename_mapping_ratchet(index: int, ratchet_key: str, *, source: str, known: set[str]) -> None:
+    if ratchet_key not in known:
+        raise RatchetError(f"{source}: mappings[{index}]: unknown ratchet {ratchet_key!r}")
+
+
+def _rename_mapping_pair(
+    index: int,
+    ratchet_key: str,
+    raw: dict[str, Any],
+    *,
+    source: str,
+) -> tuple[Any, Any]:
+    old = _normalize_rename_key(ratchet_key, raw["old"], source=f"{source}: mappings[{index}]")
+    new = _normalize_rename_key(ratchet_key, raw["new"], source=f"{source}: mappings[{index}]")
+    if old == new:
+        raise RatchetError(f"{source}: mappings[{index}]: old and new keys must differ ({old!r})")
+    return old, new
+
+
+def _rename_mapping(
+    index: int,
+    raw: Any,
+    *,
+    source: str,
+    known: set[str],
+) -> RenameMapping:
+    fields = _rename_mapping_fields(index, raw, source=source)
+    ratchet_key = fields["ratchet"]
+    _rename_mapping_ratchet(index, ratchet_key, source=source, known=known)
+    ticket = fields["ticket"]
+    if not _RENAMES_TICKET_RE.match(ticket):
+        raise RatchetError(f"{source}: mappings[{index}]: ticket must look like FAR-1234, got {ticket!r}")
+    old, new = _rename_mapping_pair(index, ratchet_key, fields, source=source)
+    return RenameMapping(
+        ratchet=ratchet_key,
+        old=old,
+        new=new,
+        ticket=ticket,
+        reason=fields["reason"],
+        evidence=fields["evidence"],
+    )
+
+
+def _check_rename_mapping_conflicts(ratchet_key: str, mappings: list[RenameMapping], *, source: str) -> None:
+    """Reject duplicate, ambiguous and chained mappings within one ratchet."""
+    seen: set[tuple[Any, Any]] = set()
+    old_to_new: dict[Any, Any] = {}
+    new_to_old: dict[Any, Any] = {}
+    for mapping in mappings:
+        pair = (mapping.old, mapping.new)
+        if pair in seen:
+            raise RatchetError(f"{source}: duplicate rename mapping for [{ratchet_key}] {mapping.old!r} -> {mapping.new!r}")
+        seen.add(pair)
+        if mapping.old in old_to_new and old_to_new[mapping.old] != mapping.new:
+            raise RatchetError(f"{source}: ambiguous rename mapping for [{ratchet_key}] old key {mapping.old!r} maps to both {old_to_new[mapping.old]!r} and {mapping.new!r}")
+        if mapping.new in new_to_old and new_to_old[mapping.new] != mapping.old:
+            raise RatchetError(f"{source}: ambiguous rename mapping for [{ratchet_key}] new key {mapping.new!r} is claimed by both {new_to_old[mapping.new]!r} and {mapping.old!r}")
+        old_to_new[mapping.old] = mapping.new
+        new_to_old[mapping.new] = mapping.old
+    chained = sorted(map(str, set(old_to_new) & set(new_to_old)))
+    if chained:
+        raise RatchetError(f"{source}: chained rename mapping(s) for [{ratchet_key}]: {chained} appear as both old and new keys")
+
+
+def parse_rename_mappings(text: str, *, source: str = RENAMES_PATH) -> dict[str, tuple[RenameMapping, ...]]:
+    """Parse and validate the reviewed rename map JSON.
+
+    Raises ``RatchetError`` on malformed JSON, a missing required field, a
+    missing/unknown ratchet, an invalid key shape, duplicate/ambiguous/chained
+    mappings. Key proofs against the actual base/current baseline are checked
+    later by ``_apply_rename_mappings`` where both parses are available.
+    """
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"{source}: not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RatchetError(f"{source}: expected a JSON object")
+    if payload.get("version") != 1:
+        raise RatchetError(f"{source}: expected 'version': 1, got {payload.get('version')!r}")
+    if "mappings" not in payload:
+        raise RatchetError(f"{source}: missing required field 'mappings'")
+    unknown_top = sorted(set(payload) - {"version", "mappings"})
+    if unknown_top:
+        raise RatchetError(f"{source}: unknown top-level field(s) {unknown_top}")
+    raw_mappings = payload["mappings"]
+    if not isinstance(raw_mappings, list):
+        raise RatchetError(f"{source}: 'mappings' must be a list")
+    known = {ratchet.key for ratchet in RATCHETS}
+    grouped: dict[str, list[RenameMapping]] = {}
+    for index, raw in enumerate(raw_mappings):
+        mapping = _rename_mapping(index, raw, source=source, known=known)
+        grouped.setdefault(mapping.ratchet, []).append(mapping)
+    for ratchet_key, mappings in grouped.items():
+        _check_rename_mapping_conflicts(ratchet_key, mappings, source=source)
+    return {ratchet_key: tuple(mappings) for ratchet_key, mappings in grouped.items()}
+
+
+def _load_rename_mappings(repo_root: Path) -> dict[str, tuple[RenameMapping, ...]]:
+    """Load the working tree's reviewed rename map; absent means no renames."""
+    path = repo_root / RENAMES_PATH
+    if not path.exists():
+        return {}
+    if not path.is_file():
+        raise RatchetError(f"rename map {RENAMES_PATH!r} exists but is not a regular file")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RatchetError(f"could not read rename map {RENAMES_PATH!r}: {exc}") from exc
+    return parse_rename_mappings(text, source=RENAMES_PATH)
+
+
+def _rename_keys_of(value: Any, *, ratchet_key: str) -> set[Any]:
+    if isinstance(value, ReadCredentialAllowlist):
+        return set(value.entries)
+    if isinstance(value, dict):
+        return set(value)
+    if isinstance(value, (set, frozenset)):
+        return set(value)
+    raise RatchetError(f"ratchet {ratchet_key!r} does not support rename mappings (unsupported parsed shape {type(value).__name__})")
+
+
+def _load_inherited_rename_keys(repo_root: Path, rev: str) -> frozenset[tuple[str, Any, Any]]:
+    """Mappings that already existed in the base revision's rename map.
+
+    An inherited mapping whose old key is gone from both base and current is a
+    durable historical record (the rename landed): there is nothing to remap.
+    Mappings introduced by THIS change are never skipped - they must pass the
+    full old/new proof. A malformed base map is treated as no inherited map so
+    the current branch's mappings are still checked strictly.
+    """
+    try:
+        base_text = read_baseline_at_rev(repo_root, rev, RENAMES_PATH)
+    except RatchetError:
+        return frozenset()
+    if base_text is None:
+        return frozenset()
+    try:
+        parsed = parse_rename_mappings(base_text, source=f"{RENAMES_PATH}@{rev}")
+    except RatchetError:
+        return frozenset()
+    return frozenset((mapping.ratchet, mapping.old, mapping.new) for mappings in parsed.values() for mapping in mappings)
+
+
+def _drop_inherited_retired_mappings(
+    ratchet_key: str,
+    base: Any,
+    current: Any,
+    mappings: tuple[RenameMapping, ...],
+    inherited_rename_keys: frozenset[tuple[str, Any, Any]],
+) -> tuple[RenameMapping, ...]:
+    """Drop inherited mappings whose old key is already gone from base and current."""
+    if not inherited_rename_keys or not mappings:
+        return mappings
+    base_keys = _rename_keys_of(base, ratchet_key=ratchet_key)
+    current_keys = _rename_keys_of(current, ratchet_key=ratchet_key)
+    return tuple(mapping for mapping in mappings if not ((mapping.ratchet, mapping.old, mapping.new) in inherited_rename_keys and mapping.old not in base_keys and mapping.old not in current_keys))
+
+
+def _validate_rename_mapping_proofs(
+    ratchet_key: str,
+    base: Any,
+    current: Any,
+    mappings: tuple[RenameMapping, ...],
+) -> None:
+    """Prove each mapping is a pure rename between the base and current parses."""
+    base_keys = _rename_keys_of(base, ratchet_key=ratchet_key)
+    current_keys = _rename_keys_of(current, ratchet_key=ratchet_key)
+    for mapping in mappings:
+        if mapping.old not in base_keys:
+            raise RatchetError(f"[{ratchet_key}] rename mapping old key {mapping.old!r} is missing from the base baseline")
+        if mapping.old in current_keys:
+            raise RatchetError(f"[{ratchet_key}] rename mapping old key {mapping.old!r} is still present in the working tree")
+        if mapping.new in base_keys:
+            raise RatchetError(f"[{ratchet_key}] rename mapping new key {mapping.new!r} is already present in the base baseline")
+        if mapping.new not in current_keys:
+            raise RatchetError(f"[{ratchet_key}] rename mapping new key {mapping.new!r} is missing from the working tree")
+
+
+def _apply_rename_mappings(
+    ratchet_key: str,
+    base: Any,
+    current: Any,
+    mappings: tuple[RenameMapping, ...],
+) -> Any:
+    """Validate *mappings* and rewrite the BASE keys old -> new before comparison.
+
+    Rewriting the base preserves the prior count/allowance/kind under the new
+    key, so the comparator still fails any raised count, added member or changed
+    kind on the renamed key.
+    """
+    if not mappings:
+        return base
+    _validate_rename_mapping_proofs(ratchet_key, base, current, mappings)
+    if isinstance(base, ReadCredentialAllowlist):
+        entries = dict(base.entries)
+        for mapping in mappings:
+            kind = entries.pop(mapping.old)
+            entries[mapping.new] = kind
+        return ReadCredentialAllowlist(entries=entries, counts=dict(base.counts))
+    if isinstance(base, dict):
+        renamed = dict(base)
+        for mapping in mappings:
+            renamed[mapping.new] = renamed.pop(mapping.old)
+        return renamed
+    if isinstance(base, frozenset):
+        entries = set(base)
+        for mapping in mappings:
+            entries.remove(mapping.old)
+            entries.add(mapping.new)
+        return frozenset(entries)
+    raise RatchetError(f"ratchet {ratchet_key!r} does not support rename mappings (unsupported parsed shape {type(base).__name__})")
+
+
 def _transport_violation_entry(node: str, entry: Any, source: str) -> tuple[str, str, str]:
     """Validate one violations entry and return its ``(node, kind, fingerprint)`` token."""
     if not isinstance(entry, dict):
@@ -1202,12 +1557,17 @@ def _complexity_budget_loosenings(base: dict[str, dict[str, int]], current: dict
 
 
 def _read_credential_loosenings(base: ReadCredentialAllowlist, current: ReadCredentialAllowlist) -> list[str]:
-    """An added route, or a changed kind on an existing route, is a loosening.
+    """An added non-SCIM route, or a changed kind on an existing route, is a loosening.
 
-    The reason text is deliberately not compared: it is documentation, not the
-    allowance. A removed route is a tightening and passes.
+    A new ``shared_secret`` route under the SCIM mount is the sanctioned
+    exception: SCIM is a machine-only channel whose only credential is the
+    shared secret, so a new SCIM read cannot accept an ``mk_`` key by design
+    and declaring it does not widen an existing route's credential surface.
+    Any other added route is still a loosening. The reason text is deliberately
+    not compared: it is documentation, not the allowance. A removed route is a
+    tightening and passes.
     """
-    findings = [f"ADDED {current.entries[key]} {key[0]} {key[1]}: route not in the base allowlist (a new non-mk_ read is a loosening)" for key in sorted(current.entries.keys() - base.entries.keys())]
+    findings = [f"ADDED {current.entries[key]} {key[0]} {key[1]}: route not in the base allowlist (a new non-mk_ read is a loosening)" for key in sorted(current.entries.keys() - base.entries.keys()) if not (current.entries[key] == "shared_secret" and key[1].startswith(_SCIM_ROUTE_PREFIX))]
     findings.extend(f"CHANGED {key[0]} {key[1]}: kind {base.entries[key]} -> {current.entries[key]} (a credential-surface change needs a human decision)" for key in sorted(base.entries.keys() & current.entries.keys()) if current.entries[key] != base.entries[key])
     return findings
 
@@ -1295,6 +1655,316 @@ def _mypy_loosenings(base: dict[str, dict[str, Any]], current: dict[str, dict[st
     return findings
 
 
+_ESLINT_BASELINE_ASSIGN_RE = re.compile(r"^const\s+BASELINE\s*=\s*(?P<value>[^;\s]+)\s*;?$")
+
+
+def _parse_eslint_baseline_constant(text: str, source: str) -> int:
+    """The single ``const BASELINE = <int>`` constant in the ESLint suppression gate."""
+    found: list[tuple[int, str]] = []
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        code = raw.split("//", 1)[0].strip()
+        if not code or code.startswith(("*", "/*")):
+            continue
+        match = _ESLINT_BASELINE_ASSIGN_RE.match(code)
+        if match is not None:
+            found.append((lineno, match.group("value").strip()))
+    if len(found) != 1:
+        raise RatchetError(f"{source}: expected exactly one 'const BASELINE = <int>' assignment, found {len(found)}")
+    lineno, literal = found[0]
+    if not literal.isdigit():
+        raise RatchetError(f"{source}:{lineno}: BASELINE value {literal!r} is not a non-negative integer")
+    return int(literal)
+
+
+def _parse_eslint_suppression_rule_count(file_key: str, rules: object, source: str) -> int:
+    """The suppression count for *file_key* after validating its rule map."""
+    if not isinstance(rules, dict):
+        raise RatchetError(f"{source}: {file_key!r} entry must be an object keyed by rule")
+    unexpected = sorted(rule for rule in rules if rule != _ESLINT_SUPPRESSED_RULE)
+    if unexpected:
+        raise RatchetError(f"{source}: {file_key!r} suppresses rule(s) {unexpected}; only {_ESLINT_SUPPRESSED_RULE!r} may be suppressed")
+    rule_entry = rules.get(_ESLINT_SUPPRESSED_RULE)
+    if rule_entry is None:
+        return 0
+    if not isinstance(rule_entry, dict):
+        raise RatchetError(f"{source}: {file_key!r}.{_ESLINT_SUPPRESSED_RULE} must be an object with a 'count'")
+    count = rule_entry.get("count")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise RatchetError(f"{source}: {file_key!r}.{_ESLINT_SUPPRESSED_RULE}.count must be a non-negative integer, got {count!r}")
+    return count
+
+
+def _parse_eslint_suppression_counts(text: str, source: str) -> dict[str, int]:
+    """The per-source-file ``@typescript-eslint/no-explicit-any`` counts."""
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RatchetError(f"{source}: not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RatchetError(f"{source}: expected a JSON object keyed by source file")
+    counts: dict[str, int] = {}
+    for file_key, rules in payload.items():
+        if not isinstance(file_key, str) or not file_key:
+            raise RatchetError(f"{source}: suppression entry key {file_key!r} must be a non-empty file path")
+        counts[file_key] = _parse_eslint_suppression_rule_count(file_key, rules, source)
+    return counts
+
+
+@dataclass(frozen=True)
+class EslintSuppressionBaseline:
+    """The coupled halves of the no-explicit-any bulk-suppression ratchet."""
+
+    baseline: int
+    counts: dict[str, int]
+    total: int
+
+
+def _ratchet_source_label(source: str, path: str) -> str:
+    """Name *path* while keeping any ``@rev`` suffix carried by *source*."""
+    if "@" in source:
+        return f"{path}@{source.split('@', 1)[1]}"
+    return path
+
+
+def _parse_eslint_suppression_ratchet(texts: dict[str, str], source: str) -> EslintSuppressionBaseline:
+    """Parse the ``const BASELINE`` constant and the per-file suppression counts."""
+    missing = [path for path in (_ESLINT_SUPPRESSIONS_SCRIPT, _ESLINT_SUPPRESSIONS_JSON) if path not in texts]
+    if missing:
+        raise RatchetError(f"{source}: missing eslint suppression ratchet file(s): {missing}")
+    baseline = _parse_eslint_baseline_constant(
+        texts[_ESLINT_SUPPRESSIONS_SCRIPT],
+        source=_ratchet_source_label(source, _ESLINT_SUPPRESSIONS_SCRIPT),
+    )
+    counts = _parse_eslint_suppression_counts(
+        texts[_ESLINT_SUPPRESSIONS_JSON],
+        source=_ratchet_source_label(source, _ESLINT_SUPPRESSIONS_JSON),
+    )
+    return EslintSuppressionBaseline(baseline=baseline, counts=counts, total=sum(counts.values()))
+
+
+def _frontend_repo_path(suppression_key: str) -> str:
+    """Repo-relative source path for a key in ``eslint-suppressions.json``."""
+    cleaned = suppression_key.replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.lstrip("/")
+    if cleaned.startswith(_FRONTEND_PREFIX):
+        return cleaned
+    return f"{_FRONTEND_PREFIX}{cleaned}"
+
+
+def _eslint_increased_files(base: EslintSuppressionBaseline, current: EslintSuppressionBaseline) -> dict[str, tuple[int, int]]:
+    """Source files whose no-explicit-any count rose: ``{path: (before, now)}``."""
+    increased: dict[str, tuple[int, int]] = {}
+    for path in sorted(current.counts):
+        before = base.counts.get(path, 0)
+        now = current.counts[path]
+        if now > before:
+            increased[path] = (before, now)
+    return increased
+
+
+def _eslint_suppression_loosenings(base: EslintSuppressionBaseline, current: EslintSuppressionBaseline) -> list[str]:
+    """Pure direction: any raised BASELINE or per-file count is a loosening.
+
+    The attribution-aware check (``_eslint_suppression_attribution``) replaces
+    this in the live guard so a rise explainable by base-side (main) changes
+    passes; this is the unconditional direction the registry pins.
+    """
+    findings: list[str] = []
+    if current.baseline > base.baseline:
+        findings.append(f"RAISED BASELINE: {current.baseline} > {base.baseline}")
+    for path, (before, now) in _eslint_increased_files(base, current).items():
+        findings.append(f"RAISED {path}: suppression count {now} > {before}")
+    return findings
+
+
+@dataclass(frozen=True)
+class _AttributionContext:
+    """What this change touched, and what the base side changed since it diverged."""
+
+    merge_base: str
+    pr_touched: frozenset[str]
+    base_changed: frozenset[str]
+
+
+def _diff_name_only(repo_root: Path, *revs: str) -> frozenset[str]:
+    result = _git(repo_root, "diff", "--name-only", *revs)
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip()
+        raise RatchetError(f"could not list changed files for 'git diff --name-only {' '.join(revs)}': {detail}")
+    return frozenset(line.strip() for line in result.stdout.splitlines() if line.strip())
+
+
+def _merge_base(repo_root: Path, left: str, right: str) -> str:
+    result = _git(repo_root, "merge-base", _validated_git_arg(left, "revision"), _validated_git_arg(right, "revision"))
+    if result.returncode != 0 or not result.stdout.strip():
+        detail = result.stderr.strip() or "no common ancestor"
+        raise RatchetError(f"could not determine the merge base of {left!r} and {right!r}: {detail}")
+    return result.stdout.strip()
+
+
+def _is_ancestor(repo_root: Path, ancestor: str, descendant: str) -> bool:
+    result = _git(repo_root, "merge-base", "--is-ancestor", _validated_git_arg(ancestor, "revision"), _validated_git_arg(descendant, "revision"))
+    if result.returncode not in (0, 1):
+        detail = result.stderr.strip() or f"exit {result.returncode}"
+        raise RatchetError(f"could not compare {ancestor!r} and {descendant!r} for ancestry: {detail}")
+    return result.returncode == 0
+
+
+def _commit_parents(repo_root: Path, rev: str) -> tuple[str, ...]:
+    """Parent SHAs of *rev*; empty tuple for a root commit."""
+    result = _git(repo_root, "rev-list", "--parents", "-n", "1", _validated_git_arg(rev, "revision"))
+    if result.returncode != 0 or not result.stdout.strip():
+        detail = result.stderr.strip() or "no commit"
+        raise RatchetError(f"could not read the parents of {rev!r}: {detail}")
+    return tuple(result.stdout.strip().split()[1:])
+
+
+def _first_branch_parent(repo_root: Path, parents: tuple[str, ...], base: str) -> str:
+    """The first parent that is not already reachable from the base tip."""
+    for parent in parents:
+        if not _is_ancestor(repo_root, parent, base):
+            return parent
+    return parents[0]
+
+
+def _branch_fork_point(repo_root: Path, branch_tip: str, base: str) -> str:
+    """The commit where the branch originally forked from the base.
+
+    A plain ``merge-base(base, branch)`` collapses onto the base tip once the
+    branch has merged the base into itself (a routine Branch Fixer action),
+    hiding every base-side change between the original fork and that merge.
+    Walk the branch's first-parent lineage instead: at a base merge continue
+    through the branch-side parent, and stop at the first commit already
+    reachable from the base tip - the original fork point.
+    """
+    current = _validated_git_arg(branch_tip, "revision")
+    while not _is_ancestor(repo_root, current, base):
+        parents = _commit_parents(repo_root, current)
+        if not parents:
+            raise RatchetError(f"reached root commit {current[:12]} without finding a fork point from {base!r}")
+        current = _first_branch_parent(repo_root, parents, base) if len(parents) > 1 else parents[0]
+    return current
+
+
+def _merge_parent_sides(repo_root: Path, rev: str) -> tuple[str, str] | None:
+    """``(pr_tip, base_tip)`` when HEAD is a merge commit, else ``None``.
+
+    GitHub's pull_request checkout is a merge commit whose first parent is the
+    base branch tip and whose second parent is the PR head. A branch that
+    merged the base into itself is the reverse (first parent PR, second base),
+    so ancestry against *rev* disambiguates the two. When the base has advanced
+    past the parent it contributed, neither parent is a descendant of *rev*;
+    the base-side parent is then the one that is an ancestor of *rev*. For a
+    branch-side merge the PR tip is ``HEAD`` itself: a merge commit can carry
+    conflict-resolution or follow-up edits that a first-parent-only diff hides.
+    """
+    if not _rev_exists(repo_root, _HEAD_SECOND_PARENT):
+        return None
+    first = _git(repo_root, "rev-parse", "HEAD^1")
+    second = _git(repo_root, "rev-parse", _HEAD_SECOND_PARENT)
+    if first.returncode != 0 or second.returncode != 0:
+        raise RatchetError("HEAD has a second parent but its parents could not be resolved")
+    head_first = first.stdout.strip()
+    head_second = second.stdout.strip()
+    if _is_ancestor(repo_root, rev, head_first):
+        return head_second, head_first
+    if _is_ancestor(repo_root, rev, head_second):
+        return "HEAD", head_second
+    if _is_ancestor(repo_root, head_first, rev):
+        return head_second, head_first
+    if _is_ancestor(repo_root, head_second, rev):
+        return "HEAD", head_second
+    return head_second, head_first
+
+
+def _attribution_context(repo_root: Path, rev: str) -> _AttributionContext:
+    """Resolve the PR-side and base-side changed-file sets for attribution."""
+    rev = _validated_git_arg(rev, "revision")
+    sides = _merge_parent_sides(repo_root, rev)
+    if sides is not None:
+        pr_tip, base_tip = sides
+        pr_merge_base = _merge_base(repo_root, base_tip, pr_tip)
+    else:
+        pr_tip = "HEAD"
+        pr_merge_base = _merge_base(repo_root, rev, pr_tip)
+    pr_committed = _diff_name_only(repo_root, pr_merge_base, pr_tip)
+    # The original fork point, not the latest merge base: once the branch has
+    # merged the base, merge-base(base, branch) collapses onto the base tip and
+    # would hide every base-side change since the fork.
+    fork_point = _branch_fork_point(repo_root, pr_tip, rev)
+    base_changed = _diff_name_only(repo_root, fork_point, rev)
+    # Uncommitted working-tree edits belong to this change, never the base side.
+    pr_uncommitted = _diff_name_only(repo_root, "HEAD")
+    return _AttributionContext(
+        merge_base=fork_point,
+        pr_touched=frozenset(pr_committed | pr_uncommitted),
+        base_changed=frozenset(base_changed),
+    )
+
+
+def _eslint_rise_disposition(
+    path: str,
+    before: int,
+    now: int,
+    context: _AttributionContext,
+    rev: str,
+) -> tuple[bool, str]:
+    """Classify one increased suppression count as a finding or attributed evidence."""
+    repo_path = _frontend_repo_path(path)
+    if repo_path in context.pr_touched:
+        return (
+            True,
+            f"RAISED {path}: suppression count {now} > {before} in a file this change touches ({repo_path}); a rise in a file the PR changed is not attributable to the base side",
+        )
+    if repo_path not in context.base_changed:
+        return (
+            True,
+            f"RAISED {path}: suppression count {now} > {before}, but {repo_path} was not changed on the base side since the merge base {context.merge_base[:12]} against {rev} (no base-side change explains this rise)",
+        )
+    return (
+        False,
+        f"ATTRIBUTED {path}: suppression count {before} -> {now} follows a base-side change to {repo_path} since the merge base {context.merge_base[:12]} (file not touched by this change; base {rev})",
+    )
+
+
+def _eslint_suppression_attribution(
+    repo_root: Path,
+    rev: str,
+    base: EslintSuppressionBaseline,
+    current: EslintSuppressionBaseline,
+) -> tuple[list[str], list[str]]:
+    """Validate a BASELINE or per-file suppression rise against base-side parentage.
+
+    A rise is allowed only when every source file whose suppression count rose
+    was changed on the base side since the merge base and was NOT touched by
+    this change's own diff. A raised BASELINE must be backed by per-file growth
+    (no added headroom above the counted total). A tightening passes without
+    consulting git.
+    """
+    increased = _eslint_increased_files(base, current)
+    baseline_raised = current.baseline > base.baseline
+    if not increased and not baseline_raised:
+        return [], []
+
+    findings: list[str] = []
+    evidence: list[str] = []
+    if increased:
+        context = _attribution_context(repo_root, rev)
+        for path, (before, now) in increased.items():
+            is_finding, line = _eslint_rise_disposition(path, before, now, context, rev)
+            (findings if is_finding else evidence).append(line)
+    elif baseline_raised:
+        findings.append(f"RAISED BASELINE: {current.baseline} > {base.baseline}, with no per-file suppression-count growth in {_ESLINT_SUPPRESSIONS_JSON} (a rise with no corresponding per-file growth is not attributable to a base-side change)")
+    if baseline_raised and increased:
+        base_slack = base.baseline - base.total
+        current_slack = current.baseline - current.total
+        if current_slack > base_slack:
+            findings.append(f"RAISED BASELINE: {current.baseline} > {base.baseline} adds {current_slack - base_slack} unit(s) of headroom not backed by attributable per-file growth (total {base.total} -> {current.total}; slack {base_slack} -> {current_slack})")
+    return findings, evidence
+
+
 @dataclass(frozen=True)
 class Ratchet:
     """One ratchet file, its parser, and its explicit loosening direction."""
@@ -1302,12 +1972,24 @@ class Ratchet:
     key: str
     path: str
     description: str
-    parse: Callable[[str, str], Any]
+    parse: Callable[[str, str], Any] | None
     loosenings: Callable[[Any, Any], list[str]]
     #: Counted baselines whose entries name tracked files: an entry for a file
     #: that did not exist at the base revision is a legitimate new-file
     #: baseline (see ``_without_new_file_entries``), never a loosening.
     allow_new_file_entries: bool = False
+    #: Additional files coupled to ``path`` (a paired ratchet reads every path
+    #: in ``(path, *extra_paths)`` from the working tree and the base revision).
+    extra_paths: tuple[str, ...] = ()
+    #: Parser for a coupled ratchet: ``(texts_by_path, source) -> parsed``.
+    parse_files: Callable[[dict[str, str], str], Any] | None = None
+    #: Git-aware check replacing ``loosenings`` when set:
+    #: ``(repo_root, rev, base, current) -> (findings, evidence)``.
+    context_check: Callable[[Path, str, Any, Any], tuple[list[str], list[str]]] | None = None
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        return (self.path, *self.extra_paths)
 
 
 RATCHETS: tuple[Ratchet, ...] = (
@@ -1454,6 +2136,16 @@ RATCHETS: tuple[Ratchet, ...] = (
         allow_new_file_entries=True,
     ),
     Ratchet(
+        "eslint-suppression-baseline",
+        _ESLINT_SUPPRESSIONS_SCRIPT,
+        "no-explicit-any bulk-suppression BASELINE and per-file counts (raise = looser unless attributable to a base-side change in a file this PR did not touch)",
+        None,
+        _eslint_suppression_loosenings,
+        extra_paths=(_ESLINT_SUPPRESSIONS_JSON,),
+        parse_files=_parse_eslint_suppression_ratchet,
+        context_check=_eslint_suppression_attribution,
+    ),
+    Ratchet(
         "read-credential-allowlist",
         _READ_CREDENTIAL_ALLOWLIST,
         "read routes exempt from mk_ capability (added route or changed kind = looser)",
@@ -1531,6 +2223,8 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
     """Legacy single-ratchet mode: the counted brand baseline, unchanged."""
     try:
         rev, why = _resolve_base(repo_root, explicit_base)
+        rename_mappings = _load_rename_mappings(repo_root)
+        inherited_rename_keys = _load_inherited_rename_keys(repo_root, rev)
 
         baseline_path = repo_root / baseline_rel
         if not baseline_path.is_file():
@@ -1548,14 +2242,25 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
         print(f"ratchet-baseline guard: FAILED CLOSED - {exc}", file=sys.stderr)
         return 1
 
+    brand_mappings = rename_mappings.get("brand-consistency", ()) if baseline_rel == DEFAULT_BASELINE else ()
     try:
         base = parse_baseline(base_text, source=f"{baseline_rel}@{rev}")
     except RatchetError as exc:
+        if brand_mappings:
+            print(f"ratchet-baseline guard: FAILED CLOSED - {baseline_rel}: rename mapping(s) declared but the base {rev} is unreadable: {exc}", file=sys.stderr)
+            return 1
         _print_unreadable_base(baseline_rel, rev, why, exc)
         print(f"ratchet-baseline guard: OK - {baseline_rel} skipped: no comparison is possible against an unreadable base.", file=sys.stderr)
         return 0
 
-    comparison_current = _without_new_file_entries(repo_root, rev, base, current)
+    try:
+        if brand_mappings:
+            brand_mappings = _drop_inherited_retired_mappings("brand-consistency", base, current, brand_mappings, inherited_rename_keys)
+            base = _apply_rename_mappings("brand-consistency", base, current, brand_mappings)
+        comparison_current = _without_new_file_entries(repo_root, rev, base, current)
+    except RatchetError as exc:
+        print(f"ratchet-baseline guard: FAILED CLOSED - {baseline_rel}: {exc}", file=sys.stderr)
+        return 1
     added, raised = compare(base, comparison_current)
     if added or raised:
         _print_failure(baseline_rel, rev, why, added, raised)
@@ -1585,45 +2290,99 @@ def _print_unreadable_base(ratchet_key: str, rev: str, why: str, exc: RatchetErr
     )
 
 
-def _check_ratchet(repo_root: Path, rev: str, why: str, ratchet: Ratchet) -> tuple[str, list[str]]:
+def _read_working_tree_texts(repo_root: Path, ratchet: Ratchet) -> dict[str, str]:
+    """Read every file belonging to *ratchet* from the working tree."""
+    return {path: _read_working_tree(repo_root, path) for path in ratchet.paths}
+
+
+def _parse_ratchet_texts(ratchet: Ratchet, texts: dict[str, str], source: str) -> Any:
+    """Parse *ratchet*'s text(s) with its single-file or coupled parser."""
+    if ratchet.parse_files is not None:
+        return ratchet.parse_files(texts, source=source)
+    parser = ratchet.parse
+    if parser is None:
+        raise RatchetError(f"ratchet {ratchet.key!r} has no parser configured (neither parse nor parse_files)")
+    return parser(texts[ratchet.path], source=source)
+
+
+def _compare_ratchet_against_base(
+    repo_root: Path,
+    rev: str,
+    ratchet: Ratchet,
+    base: Any,
+    current: Any,
+    mappings: tuple[RenameMapping, ...],
+    inherited_rename_keys: frozenset[tuple[str, Any, Any]],
+) -> tuple[list[str], list[str]]:
+    """Apply rename mappings and compare one parsed ratchet against its base."""
+    mappings = _drop_inherited_retired_mappings(ratchet.key, base, current, mappings, inherited_rename_keys)
+    base = _apply_rename_mappings(ratchet.key, base, current, mappings)
+    comparison_current = _without_new_file_entries(repo_root, rev, base, current) if ratchet.allow_new_file_entries else current
+    if ratchet.context_check is not None:
+        return ratchet.context_check(repo_root, rev, base, comparison_current)
+    return ratchet.loosenings(base, comparison_current), []
+
+
+def _check_ratchet(
+    repo_root: Path,
+    rev: str,
+    why: str,
+    ratchet: Ratchet,
+    rename_mappings: dict[str, tuple[RenameMapping, ...]] | None = None,
+    inherited_rename_keys: frozenset[tuple[str, Any, Any]] = frozenset(),
+) -> tuple[str, list[str]]:
     """Classify one ratchet against the base, isolating its fail/skip branches.
 
     Returns ``(status, findings)`` where status is one of ``"fatal"`` (already
     reported; the caller must fail), ``"introduced"``, ``"skipped"``, ``"ok"``
     or ``"loosened"``.
     """
+    mappings = tuple((rename_mappings or {}).get(ratchet.key, ()))
     # A malformed WORKING-TREE file is this change's doing: fail closed.
     try:
-        current = ratchet.parse(_read_working_tree(repo_root, ratchet.path), source=ratchet.path)
+        current = _parse_ratchet_texts(ratchet, _read_working_tree_texts(repo_root, ratchet), source=ratchet.path)
     except RatchetError as exc:
         print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: {exc}", file=sys.stderr)
         return "fatal", []
 
     # A git failure reading a resolved base is a hard failure.
     try:
-        base_text = read_baseline_at_rev(repo_root, rev, ratchet.path)
+        raw_base = {path: read_baseline_at_rev(repo_root, rev, path) for path in ratchet.paths}
     except RatchetError as exc:
         print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: {exc}", file=sys.stderr)
         return "fatal", []
 
-    if base_text is None:
+    if raw_base[ratchet.path] is None:
+        if mappings:
+            print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: rename mapping(s) declared but the ratchet does not exist at base {rev}; old keys cannot be proved", file=sys.stderr)
+            return "fatal", []
         return "introduced", []
 
-    # A malformed BASE file is not this change's doing: warn and skip.
+    # A malformed BASE file (or a companion file absent at the base) is not
+    # this change's doing: warn and skip - unless a rename mapping targets it,
+    # in which case the required base proof is impossible.
     try:
-        base = ratchet.parse(base_text, source=f"{ratchet.path}@{rev}")
+        absent_companions = sorted(path for path, text in raw_base.items() if text is None)
+        if absent_companions:
+            raise RatchetError(f"companion ratchet file(s) {absent_companions} are absent at {rev!r} while {ratchet.path!r} exists; the base is not a complete baseline")
+        base = _parse_ratchet_texts(ratchet, {path: text for path, text in raw_base.items() if text is not None}, source=f"{ratchet.path}@{rev}")
     except RatchetError as exc:
+        if mappings:
+            print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: rename mapping(s) declared but the base {rev} is unreadable: {exc}", file=sys.stderr)
+            return "fatal", []
         _print_unreadable_base(ratchet.key, rev, why, exc)
         return "skipped", []
 
     try:
-        comparison_current = _without_new_file_entries(repo_root, rev, base, current) if ratchet.allow_new_file_entries else current
-        findings = ratchet.loosenings(base, comparison_current)
+        findings, evidence = _compare_ratchet_against_base(repo_root, rev, ratchet, base, current, mappings, inherited_rename_keys)
     except RatchetError as exc:
         # A working-tree-side comparison failure (e.g. an unclassified mypy
         # option polarity) is the change's own defect: still fail closed.
         print(f"ratchet-baseline guard: FAILED CLOSED - [{ratchet.key}] {ratchet.path}: {exc}", file=sys.stderr)
         return "fatal", []
+
+    for line in evidence:
+        print(f"ratchet-baseline guard: [{ratchet.key}] {line}", file=sys.stderr)
 
     if findings:
         return "loosened", findings
@@ -1635,6 +2394,8 @@ def _run_all(repo_root: Path, explicit_base: str | None) -> int:
     """Check every enabled ratchet against one base revision."""
     try:
         rev, why = _resolve_base(repo_root, explicit_base)
+        rename_mappings = _load_rename_mappings(repo_root)
+        inherited_rename_keys = _load_inherited_rename_keys(repo_root, rev)
     except RatchetError as exc:
         print(f"ratchet-baseline guard: FAILED CLOSED - {exc}", file=sys.stderr)
         return 1
@@ -1645,7 +2406,7 @@ def _run_all(repo_root: Path, explicit_base: str | None) -> int:
     skipped: list[Ratchet] = []
 
     for ratchet in RATCHETS:
-        status, findings = _check_ratchet(repo_root, rev, why, ratchet)
+        status, findings = _check_ratchet(repo_root, rev, why, ratchet, rename_mappings, inherited_rename_keys)
         if status == "fatal":
             return 1
         if status == "introduced":

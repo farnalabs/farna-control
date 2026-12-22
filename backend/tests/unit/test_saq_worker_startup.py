@@ -854,6 +854,53 @@ class TestRunSystemWebStartupFailure:
 
         web.run_app.assert_called_once()
 
+    async def test_worker_start_returning_raises_aiohttp_graceful_exit(self) -> None:
+        """FAR-3507: SAQ ``Worker.start`` returns after SIGTERM stops the worker.
+
+        Worker.start installs its own SIGTERM handler (``event.set``) over
+        aiohttp's graceful-exit handler, so without this exit the web app keeps
+        serving forever and the process is SIGKILLed at the grace period
+        (measured 180s). ``_start_system_worker`` must raise aiohttp's
+        ``GracefulExit`` after the worker returns AND disconnect the queue.
+        """
+        from aiohttp.web import GracefulExit
+
+        queue = MagicMock()
+        queue.connect = AsyncMock()
+        queue.disconnect = AsyncMock()
+        worker = MagicMock()
+        worker.queue = queue
+        worker.cron_jobs = []
+        worker.start = AsyncMock(return_value=None)
+        startup_failure: list[Exception] = []
+
+        with pytest.raises(GracefulExit):
+            await sw._start_system_worker(worker, MagicMock(), startup_failure)
+
+        assert not startup_failure
+        queue.connect.assert_awaited_once()
+        queue.disconnect.assert_awaited_once()
+
+    async def test_worker_start_failure_does_not_raise_graceful_exit(self) -> None:
+        """A startup failure still stops the loop and records the failure — it
+        exits non-zero through the existing startup_failure path, not as a
+        clean graceful exit."""
+        queue = MagicMock()
+        queue.connect = AsyncMock()
+        queue.disconnect = AsyncMock()
+        worker = MagicMock()
+        worker.queue = queue
+        worker.cron_jobs = []
+        worker.start = AsyncMock(side_effect=RuntimeError("startup hook refused"))
+        loop = MagicMock()
+        startup_failure: list[Exception] = []
+
+        await sw._start_system_worker(worker, loop, startup_failure)
+
+        assert [type(exc) for exc in startup_failure] == [RuntimeError]
+        loop.stop.assert_called_once()
+        queue.disconnect.assert_awaited_once()
+
     async def test_cooldown_cancelled_error_is_reraised(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A cancellation while setting the cooldown propagates untouched."""
         monkeypatch.setattr(sw, "_make_session_factory", MagicMock())

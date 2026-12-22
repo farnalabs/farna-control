@@ -133,6 +133,89 @@ class TestRunExecutorCapacityDeferred:
         defer.assert_awaited_once()
         assert defer.await_args.kwargs["claim_token"] == "tok-7"
 
+    async def test_seam_raised_capacity_error_is_deferred(self) -> None:
+        """FAR-3302: a dispatch-gate capacity refusal raised inside the REAL
+        resume stream must escape ``executor.resume`` to the deferral handler
+        instead of being swallowed as a generic failed stream, so a committed
+        HITL decision is preserved."""
+        from farna.core.pipeline_engine import node_inflight
+        from farna.core.pipeline_engine.executor import PipelineExecutor
+
+        seam_refusal = node_inflight.SandboxCapacityExceededError("Runner dispatch denied: org at capacity")
+        assert isinstance(seam_refusal, SandboxCapacityExceededError)
+
+        run_id = uuid.uuid4()
+        run = MagicMock()
+        run.pipeline_id = uuid.uuid4()
+        run.snapshot_id = uuid.uuid4()
+        run.langgraph_thread_id = str(uuid.uuid4())
+        snapshot = MagicMock()
+        snapshot.policy_gate_pins_json = []
+        pipeline = MagicMock()
+        pipeline.name = "test-pipeline"
+
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+        begin = MagicMock()
+        begin.__aenter__ = AsyncMock(return_value=None)
+        begin.__aexit__ = AsyncMock(return_value=False)
+        session.begin = MagicMock(return_value=begin)
+
+        compiled = MagicMock()
+        compiled.aupdate_state = AsyncMock()
+        executor = PipelineExecutor(MagicMock())
+        executor._session_factory = MagicMock(return_value=session)
+        executor._checkpointer_conn_string = "sqlite:///test.db"
+        executor._resume_load_and_validate = AsyncMock(return_value=(run, snapshot, {"nodes": []}, {}))
+        executor._resume_load_check_defs = AsyncMock(return_value={})
+        executor._resume_prepare_second_transaction = AsyncMock(return_value=(pipeline, {"guard": MagicMock(), "pipeline_retry_policy": None, "run_number": 1}))
+        executor._resume_compile_graph = MagicMock(return_value=(compiled, MagicMock()))
+        executor._resume_setup_runtime = AsyncMock(return_value=(MagicMock(), None))
+        executor._resume_cleanup_and_finalize = AsyncMock()
+        executor._teardown_resume_runtime = AsyncMock()
+        executor._stream_graph = AsyncMock(side_effect=seam_refusal)
+
+        checkpointer_scope = MagicMock()
+        checkpointer_scope.__aenter__ = AsyncMock(return_value=MagicMock())
+        checkpointer_scope.__aexit__ = AsyncMock(return_value=False)
+        settings_mock = MagicMock(
+            fernet_key="test-fernet-key-not-for-production=",
+            saq_setup_grace_seconds=0.05,
+            saq_node_default_timeout_seconds=1200,
+        )
+
+        engine = MagicMock()
+        with (
+            patch.object(pe, "get_settings", return_value=settings_mock),
+            patch.object(pe, "heartbeat_loop", new_callable=AsyncMock),
+            patch.object(pe, "fail_run_terminal", new_callable=AsyncMock) as fail,
+            patch.object(pe, "defer_capacity_denied_run_to_awaiting_human", new_callable=AsyncMock, return_value=True) as defer,
+            patch("farna.core.pipeline_engine.executor._checkpointer_scope", return_value=checkpointer_scope),
+            patch("farna.settings.get_settings", return_value=settings_mock),
+        ):
+            result = await pe.run_executor_with_watchdog(  # type: ignore[arg-type]
+                engine,
+                run_id=str(run_id),
+                org_id=str(ORG),
+                executor=executor,
+                job=None,
+                claim_token="tok-seam",
+                hitl_decision_resume=True,
+                execute_fn=lambda: executor.resume(
+                    run_id=run_id,
+                    org_id=ORG,
+                    resume_data={"action": "approved"},
+                    claim_token="tok-seam",
+                ),
+            )
+
+        assert result == {"status": "capacity_deferred"}
+        fail.assert_not_awaited()
+        defer.assert_awaited_once()
+        assert defer.await_args.kwargs["claim_token"] == "tok-seam"
+        executor._resume_cleanup_and_finalize.assert_not_awaited()
+
     async def test_non_hitl_resume_capacity_error_terminal_fails(self) -> None:
         """FAR-1831 M2: a NON-HITL resume (node recovery / FAR-1728 guardrail
         override) carries no committed HITL decision, so parking it in

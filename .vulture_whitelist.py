@@ -232,7 +232,7 @@ __all__ = [
     "delivered_at",
     "checkpointer",
     "input_hash",
-    "deleted_by",  # eval_definitions write-only audit column (set on soft-delete, FAR-309 PR B)
+    "deleted_by",  # Check (checks) write-only audit column (set on soft-delete, FAR-309 PR B)
     "catalog_json",  # LibrarySyncState (FAR-363) write-only cache column - consumed by the future library browser
     "last_synced_at",  # LibrarySyncState (FAR-363) write-only sync-stamp column
     "last_success_at",  # LibrarySyncState (FAR-363) write-only success-stamp column
@@ -468,7 +468,7 @@ __all__ = [
     "should_notify_terminal_failure",  # streaming.py run_failed gate
     "merge_recovered_token_usage",  # run_execute.py retry token merge
     "set_conformance_ctx",  # run_execute.py conformance context
-    "struct_hash_with_eval_defs",  # run_execute.py graph-cache key
+    "struct_hash_with_check_defs",  # run_execute.py graph-cache key
     "fire_agent_signal",  # run_execute.py agent_signal dispatch
     "_failure_build_sha",  # run_execute.py failure attribution
     "_failure_column",  # run_execute.py failure attribution
@@ -493,4 +493,8 @@ __all__ = [
     #     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE contract). ---
     "dwSize",  # PROCESSENTRY32W.dwSize (Toolhelp32 struct-size contract)
     "LimitFlags",  # JOBOBJECT_BASIC_LIMIT_INFORMATION.LimitFlags (kill-on-close)
+    # --- Migration 0380 whole-token object-rename mirror; exercised by its
+    #     focused unit test (vulture scans src/ only, so the test call site is
+    #     invisible). ---
+    "_rename_object_name",
 ]

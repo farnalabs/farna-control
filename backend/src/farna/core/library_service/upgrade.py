@@ -41,27 +41,27 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.eval_engine.eval_definition_write import _apply_eval_update
+from farna.core.check_engine.check_definition_write import _apply_check_update
 from farna.core.library_service.install import (
     _PIN_TYPE_ORDER,
     _schema_definition_from_content,
+    check_entity_fingerprint,
+    check_pin_definition,
+    check_pin_name,
     compute_entity_fingerprint,
-    create_eval_from_pin,
-    eval_entity_fingerprint,
-    eval_pin_definition,
-    eval_pin_name,
+    create_check_from_pin,
 )
 from farna.db.models.agent import Agent
+from farna.db.models.check import Check
 from farna.db.models.collection_install import CollectionInstall
-from farna.db.models.eval import Eval
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.schema import Schema, SchemaVersion
 from farna.db.soft_delete import include_soft_deleted
 
 __all__ = [
+    "CheckPinDriftError",
     "CollectionUpgradeError",
-    "EvalPinDriftError",
     "NoUpdateAvailableError",
     "UpgradeInstallNotFoundError",
     "detect_collection_update",
@@ -82,12 +82,12 @@ class NoUpdateAvailableError(CollectionUpgradeError):
     """Raised when an upgrade is requested but no newer published version exists."""
 
 
-class EvalPinDriftError(CollectionUpgradeError):
-    """The eval pin set no longer matches what the install actually wrote.
+class CheckPinDriftError(CollectionUpgradeError):
+    """The check pin set no longer matches what the install actually wrote.
 
-    A scheduled/manual upgrade must not silently no-op when a tracked eval pin
-    has drifted (the installed eval row is gone, or a changed pin no longer
-    resolves to an ``eval`` primitive). Repairing that automatically would
+    A scheduled/manual upgrade must not silently no-op when a tracked check pin
+    has drifted (the installed check row is gone, or a changed pin no longer
+    resolves to an ``check`` primitive). Repairing that automatically would
     discard provenance, so the update refuses and names the drift.
     """
 
@@ -105,6 +105,11 @@ def _version_key(version: str | None) -> tuple[int, ...]:
         return tuple(int(x) for x in version.split("."))
     except ValueError:
         return (0,)
+
+
+def _normalise_pin_type(primitive_type: str) -> str:
+    """Map the legacy stored ``eval`` pin type to the logical ``check`` type."""
+    return "check" if primitive_type == "eval" else primitive_type
 
 
 def _pins_from_manifest(manifest_pins: list[dict[str, Any]] | None) -> list[dict[str, str]]:
@@ -141,7 +146,7 @@ def _snapshot_pins(install: CollectionInstall, collection: LibraryPrimitive) -> 
                 {
                     "slug": slug,
                     "version": str(pin.get("version", "")),
-                    "primitive_type": str(pin.get("primitive_type", "")),
+                    "primitive_type": _normalise_pin_type(str(pin.get("primitive_type", ""))),
                 }
             )
         return out
@@ -163,7 +168,12 @@ def _pin_entity_map(install: CollectionInstall) -> dict[str, dict[str, list[str]
     for slug, per_type in raw.items():
         if not isinstance(per_type, dict):
             continue
-        out[str(slug)] = {str(etype): [str(eid) for eid in ids] for etype, ids in per_type.items() if isinstance(ids, list)}
+        merged: dict[str, list[str]] = {}
+        for etype, ids in per_type.items():
+            if not isinstance(ids, list):
+                continue
+            merged.setdefault(_normalise_pin_type(str(etype)), []).extend(str(eid) for eid in ids)
+        out[str(slug)] = merged
     return out
 
 
@@ -281,10 +291,10 @@ _BUCKET_BY_TYPE = {
     "agent": "agents",
     "workflow": "pipelines",
     "pipeline_template": "pipelines",
-    # FAR-2971: pinned evals reconcile into their own bucket; without an
+    # FAR-2971: pinned checks reconcile into their own bucket; without an
     # explicit entry they would fall through to "pipelines" and be reported as
     # a structural pipeline change.
-    "eval": "evals",
+    "check": "checks",
 }
 
 
@@ -303,9 +313,9 @@ def _action_for_change(change: str, entities: list[dict[str, Any]]) -> str:
     """Resolve the operator action for a pin from its change and entities."""
     if change != "changed":
         return _ACTION_BY_CHANGE[change]
-    # FAR-2971: a changed, unmodified eval pin is APPLIED by ``upgrade_collection``
-    # (through the shared eval update path), so it is "upgrade", never "report".
-    upgradable = any(not e["modified"] and e["entity_type"] in ("schema", "agent", "eval") for e in entities)
+    # FAR-2971: a changed, unmodified check pin is APPLIED by ``upgrade_collection``
+    # (through the shared check update path), so it is "upgrade", never "report".
+    upgradable = any(not e["modified"] and e["entity_type"] in ("schema", "agent", "check") for e in entities)
     if upgradable:
         return "upgrade"
     only_structural = bool(entities) and any(e["entity_type"] == "pipeline" for e in entities)
@@ -408,18 +418,18 @@ def build_collection_delta(
     """Build the per-entity-type update delta (pure function).
 
     ``entity_states`` maps entity id → ``unmodified`` / ``modified`` /
-    ``missing``. Buckets are schemas / agents / evals / pipelines; a
+    ``missing``. Buckets are schemas / agents / checks / pipelines; a
     workflow/pipeline_template pin lands in the pipelines bucket and carries
     the pipeline entity plus its embedded schema/agent entities.
     """
-    delta: dict[str, list[dict[str, Any]]] = {"schemas": [], "agents": [], "evals": [], "pipelines": []}
+    delta: dict[str, list[dict[str, Any]]] = {"schemas": [], "agents": [], "checks": [], "pipelines": []}
 
     old_by_slug = {p["slug"]: p for p in old_pins}
     new_by_slug = {p["slug"]: p for p in new_pins}
-    types_by_slug: dict[str, str] = {p["slug"]: p.get("primitive_type", "") for p in old_pins if p.get("primitive_type")}
+    types_by_slug: dict[str, str] = {p["slug"]: _normalise_pin_type(p.get("primitive_type", "")) for p in old_pins if p.get("primitive_type")}
     for p in new_pins:
         if p.get("primitive_type"):
-            types_by_slug.setdefault(p["slug"], p["primitive_type"])
+            types_by_slug.setdefault(p["slug"], _normalise_pin_type(p["primitive_type"]))
 
     for slug in dict.fromkeys([*old_by_slug, *new_by_slug]):
         old = old_by_slug.get(slug)
@@ -460,10 +470,10 @@ async def _entity_exists(
     if entity_type == "pipeline":
         stmt = include_soft_deleted(select(Pipeline).where(Pipeline.id == entity_id))
         return await session.scalar(stmt)
-    if entity_type == "eval":
-        # Soft-delete filtered on purpose: a removed eval definition is "missing"
+    if entity_type == "check":
+        # Soft-delete filtered on purpose: a removed check definition is "missing"
         # drift for the pin that installed it.
-        return await session.get(Eval, entity_id)
+        return await session.get(Check, entity_id)
     return None
 
 
@@ -476,7 +486,7 @@ async def _content_drifted(
 ) -> bool:
     """Whether a stamped schema/agent's content drifted from its snapshot."""
     stored = fingerprints.get(eid)
-    if not stored or etype not in ("schema", "agent", "eval"):
+    if not stored or etype not in ("schema", "agent", "check"):
         return False
     current = await compute_entity_fingerprint(session, org_id, etype, uuid.UUID(eid))
     return current is not None and current != stored
@@ -502,8 +512,8 @@ async def _classify_entity(
     if entity is None:
         states[eid] = "missing"
         return
-    if etype == "eval":
-        # An Eval row carries no collection_install_id stamp; its ownership is
+    if etype == "check":
+        # An Check row carries no collection_install_id stamp; its ownership is
         # the installed pipeline it is scoped to, and its content (type,
         # config, threshold, name) is fingerprinted at install. EITHER a
         # re-bound pipeline OR operator content drift means preserve it.
@@ -542,65 +552,65 @@ async def _classify_entities(
     return states
 
 
-def _assert_existing_eval_pin_healthy(
+def _assert_existing_check_pin_healthy(
     old: dict[str, str],
     new_by_slug: dict[str, dict[str, str]],
     pin_entity_ids: dict[str, dict[str, list[str]]],
     entity_states: dict[str, str],
     new_pin_prims: dict[str, LibraryPrimitive],
 ) -> None:
-    """Validate one already-pinned eval against the incoming pin set."""
+    """Validate one already-pinned check against the incoming pin set."""
     slug = old["slug"]
-    recorded = (pin_entity_ids.get(slug) or {}).get("eval") or []
+    recorded = (pin_entity_ids.get(slug) or {}).get("check") or []
     if not recorded:
-        raise EvalPinDriftError(f"Eval pin '{slug}' has no installed eval recorded; the install's pin set has drifted")
+        raise CheckPinDriftError(f"Check pin '{slug}' has no installed check recorded; the install's pin set has drifted")
     missing = [eid for eid in recorded if entity_states.get(eid) == "missing"]
     if missing:
-        raise EvalPinDriftError(f"Eval pin '{slug}' points at an installed eval that no longer exists ({', '.join(missing)}); the pin set has drifted")
+        raise CheckPinDriftError(f"Check pin '{slug}' points at an installed check that no longer exists ({', '.join(missing)}); the pin set has drifted")
     new = new_by_slug.get(slug)
     if new is None:
         # Removed pin: reported by the delta, never silently deleted.
         return
-    new_type = new.get("primitive_type", "")
-    if new_type and new_type != "eval":
-        raise EvalPinDriftError(f"Eval pin '{slug}' now resolves to '{new_type}', not an eval primitive; the pin set has drifted")
+    new_type = _normalise_pin_type(new.get("primitive_type", ""))
+    if new_type and new_type != "check":
+        raise CheckPinDriftError(f"Check pin '{slug}' now resolves to '{new_type}', not an check primitive; the pin set has drifted")
     if slug not in new_pin_prims:
-        raise EvalPinDriftError(f"Eval pin '{slug}@{new.get('version', '')}' no longer resolves to a visible eval primitive; the pin set has drifted")
+        raise CheckPinDriftError(f"Check pin '{slug}@{new.get('version', '')}' no longer resolves to a visible check primitive; the pin set has drifted")
 
 
-def _assert_added_eval_pins_healthy(
+def _assert_added_check_pins_healthy(
     old_slugs: set[str],
     new_pins: list[dict[str, str]],
     new_pin_prims: dict[str, LibraryPrimitive],
 ) -> None:
-    """Validate that every newly-added eval pin resolves to a visible primitive."""
+    """Validate that every newly-added check pin resolves to a visible primitive."""
     for new in new_pins:
-        if new.get("primitive_type") == "eval" and new["slug"] not in old_slugs and new["slug"] not in new_pin_prims:
-            raise EvalPinDriftError(f"Eval pin '{new['slug']}@{new.get('version', '')}' does not resolve to a visible eval primitive; the pin set has drifted")
+        if _normalise_pin_type(new.get("primitive_type", "")) == "check" and new["slug"] not in old_slugs and new["slug"] not in new_pin_prims:
+            raise CheckPinDriftError(f"Check pin '{new['slug']}@{new.get('version', '')}' does not resolve to a visible check primitive; the pin set has drifted")
 
 
-def _assert_eval_pins_healthy(
+def _assert_check_pins_healthy(
     old_pins: list[dict[str, str]],
     new_pins: list[dict[str, str]],
     pin_entity_ids: dict[str, dict[str, list[str]]],
     entity_states: dict[str, str],
     new_pin_prims: dict[str, LibraryPrimitive],
 ) -> None:
-    """Refuse the update when a tracked eval pin has drifted.
+    """Refuse the update when a tracked check pin has drifted.
 
     Drift is any state in which applying the pin set would be a silent no-op or
-    a silent recreation: a recorded eval entity is gone, or a changed eval pin
-    no longer resolves to an eval primitive at the pinned version. The caller
+    a silent recreation: a recorded check entity is gone, or a changed check pin
+    no longer resolves to an check primitive at the pinned version. The caller
     repairs the entry or the install; the update does not guess.
     """
     new_by_slug = {p["slug"]: p for p in new_pins}
-    old_slugs = {p["slug"] for p in old_pins if p.get("primitive_type") == "eval"}
+    old_slugs = {p["slug"] for p in old_pins if _normalise_pin_type(p.get("primitive_type", "")) == "check"}
     for old in old_pins:
-        if old.get("primitive_type") == "eval":
-            _assert_existing_eval_pin_healthy(old, new_by_slug, pin_entity_ids, entity_states, new_pin_prims)
-    # An added eval pin must resolve too; otherwise the update would report an
+        if _normalise_pin_type(old.get("primitive_type", "")) == "check":
+            _assert_existing_check_pin_healthy(old, new_by_slug, pin_entity_ids, entity_states, new_pin_prims)
+    # An added check pin must resolve too; otherwise the update would report an
     # added pin it can never apply.
-    _assert_added_eval_pins_healthy(old_slugs, new_pins, new_pin_prims)
+    _assert_added_check_pins_healthy(old_slugs, new_pins, new_pin_prims)
 
 
 async def _pipeline_state(
@@ -635,7 +645,7 @@ async def _legacy_add_pin(
     prim, resolved_type = await _resolve_pin_primitive(session, org_id, pin["slug"], pin["version"])
     if prim is None:
         return
-    use_type = pin.get("primitive_type", "") or resolved_type
+    use_type = _normalise_pin_type(pin.get("primitive_type", "") or resolved_type)
     id_map = id_maps.get(use_type)
     if id_map is None:
         return
@@ -683,7 +693,7 @@ async def detect_collection_update(
           "current_version": str | None,
           "available_version": str | None,
           "available_version_id": uuid | None,
-          "delta": {"schemas": [...], "agents": [...], "evals": [...], "pipelines": [...]} | None,
+          "delta": {"schemas": [...], "agents": [...], "checks": [...], "pipelines": [...]} | None,
           "warnings": [str, ...],
         }
 
@@ -760,7 +770,7 @@ def _agent_pin_content_fields(content: dict[str, Any]) -> dict[str, Any]:
         "prompt_template": content.get("prompt_template", ""),
         "description": content.get("description"),
         "connector_type_refs": content.get("connector_type_refs", []),
-        "evals": content.get("evals"),
+        "checks": content.get("checks"),
         "retry_policy": content.get("retry_policy"),
         "token_budget": content.get("token_budget"),
         "input_schema_slug": content.get("input_schema"),
@@ -846,7 +856,7 @@ async def _reconcile_agent_entity(
 ) -> bool:
     """Rewrite an unmodified installed agent's content from new pin content.
 
-    Identity (name) is stable; prompt, description, connector refs, evals,
+    Identity (name) is stable; prompt, description, connector refs, checks,
     retry policy, token budget and schema references are reconciled. A prompt
     that fails the git-content pinning check is skipped with a warning
     (fail-loud, never silently rewritten).
@@ -869,7 +879,7 @@ async def _reconcile_agent_entity(
     agent.prompt_template = prompt
     agent.description = fields["description"]
     agent.connector_type_refs = fields["connector_type_refs"] or []
-    agent.evals = fields["evals"]
+    agent.checks = fields["checks"]
     agent.retry_policy = fields["retry_policy"] or {}
     agent.token_budget = fields["token_budget"]
 
@@ -931,19 +941,19 @@ class _CollectionReconciler:
         self.reported: list[dict[str, str]] = []
 
     async def reconcile_delta(self, delta: dict[str, list[dict[str, Any]]]) -> None:
-        """Reconcile changed pins: schemas first (agents may reference them), then agents, evals, then workflows."""
-        for bucket in ("schemas", "agents", "evals", "pipelines"):
+        """Reconcile changed pins: schemas first (agents may reference them), then agents, checks, then workflows."""
+        for bucket in ("schemas", "agents", "checks", "pipelines"):
             for entry in delta.get(bucket, []):
                 await self._reconcile_entry(entry)
 
     async def _reconcile_entry(self, entry: dict[str, Any]) -> None:
         change = entry["change"]
         slug = entry["slug"]
-        # FAR-2971: eval pins are applied (added/changed) or reported (removed);
+        # FAR-2971: check pins are applied (added/changed) or reported (removed);
         # the generic added/removed early-return below would silently skip a
-        # new eval pin.
-        if entry["entity_type"] == "eval":
-            await self._reconcile_eval_pin(entry, slug, self._new_pin_prims.get(slug) if slug else None)
+        # new check pin.
+        if entry["entity_type"] == "check":
+            await self._reconcile_check_pin(entry, slug, self._new_pin_prims.get(slug) if slug else None)
             return
         if change in ("added", "removed"):
             self.reported.append({"slug": slug or "", "change": change, "entity_type": entry["entity_type"]})
@@ -959,76 +969,76 @@ class _CollectionReconciler:
         elif ptype in ("workflow", "pipeline_template"):
             await self._reconcile_embedded_pin(entry, slug, new_prim)
 
-    async def _reconcile_eval_pin(self, entry: dict[str, Any], slug: str, new_prim: LibraryPrimitive | None) -> None:
-        """Apply an eval pin to the installed pipeline, or report its removal.
+    async def _reconcile_check_pin(self, entry: dict[str, Any], slug: str, new_prim: LibraryPrimitive | None) -> None:
+        """Apply an check pin to the installed pipeline, or report its removal.
 
-        Added pins are materialised; changed pins rewrite an UNMODIFIED eval row
-        in place (id stays stable); operator-modified evals are preserved;
+        Added pins are materialised; changed pins rewrite an UNMODIFIED check row
+        in place (id stays stable); operator-modified checks are preserved;
         removed pins are reported, never deleted (deletion is uninstall's job).
         """
         if entry["change"] == "removed":
-            self.reported.append({"slug": slug or "", "change": "removed", "entity_type": "eval"})
+            self.reported.append({"slug": slug or "", "change": "removed", "entity_type": "check"})
             return
         if entry["change"] == "unchanged":
             return
         if new_prim is None:
-            raise EvalPinDriftError(f"Eval pin '{slug}' could not be resolved at version {entry.get('to_version')}; the pin set has drifted")
-        definition = eval_pin_definition(new_prim)
+            raise CheckPinDriftError(f"Check pin '{slug}' could not be resolved at version {entry.get('to_version')}; the pin set has drifted")
+        definition = check_pin_definition(new_prim)
         pipeline_id = self._pipeline_id
         if not pipeline_id:
-            raise EvalPinDriftError(f"Eval pin '{slug}' cannot be applied: the install records no pipeline")
-        entity_ids = [ent["entity_id"] for ent in entry["entities"] if ent["entity_type"] == "eval"]
+            raise CheckPinDriftError(f"Check pin '{slug}' cannot be applied: the install records no pipeline")
+        entity_ids = [ent["entity_id"] for ent in entry["entities"] if ent["entity_type"] == "check"]
         if not entity_ids:
-            row = create_eval_from_pin(
+            row = create_check_from_pin(
                 self._session,
                 org_id=self._org_id,
                 account_id=self._created_by,
                 pipeline_id=uuid.UUID(pipeline_id),
                 pin=new_prim,
             )
-            self._pin_entity_ids.setdefault(slug, {}).setdefault("eval", []).append(str(row.id))
-            self._fingerprint_eval(row)
-            self.reconciled.append({"slug": slug, "entity_type": "eval", "entity_id": str(row.id)})
+            self._pin_entity_ids.setdefault(slug, {}).setdefault("check", []).append(str(row.id))
+            self._fingerprint_check(row)
+            self.reconciled.append({"slug": slug, "entity_type": "check", "entity_id": str(row.id)})
             return
         for ent in entry["entities"]:
-            if ent["entity_type"] != "eval":
+            if ent["entity_type"] != "check":
                 continue
             if ent["modified"]:
-                self.preserved.append({"slug": slug, "entity_type": "eval", "entity_id": ent["entity_id"]})
+                self.preserved.append({"slug": slug, "entity_type": "check", "entity_id": ent["entity_id"]})
                 continue
-            existing_row = await self._session.get(Eval, uuid.UUID(ent["entity_id"]))
+            existing_row = await self._session.get(Check, uuid.UUID(ent["entity_id"]))
             if existing_row is None:
-                raise EvalPinDriftError(f"Eval pin '{slug}' points at an installed eval that no longer exists ({ent['entity_id']}); the pin set has drifted")
-            self._apply_eval_definition(existing_row, definition, new_prim.name, uuid.UUID(pipeline_id))
-            self._fingerprint_eval(existing_row)
-            self.reconciled.append({"slug": slug, "entity_type": "eval", "entity_id": ent["entity_id"]})
+                raise CheckPinDriftError(f"Check pin '{slug}' points at an installed check that no longer exists ({ent['entity_id']}); the pin set has drifted")
+            self._apply_check_definition(existing_row, definition, new_prim.name, uuid.UUID(pipeline_id))
+            self._fingerprint_check(existing_row)
+            self.reconciled.append({"slug": slug, "entity_type": "check", "entity_id": ent["entity_id"]})
 
-    def _fingerprint_eval(self, row: Eval) -> None:
-        """Re-baseline the eval fingerprint after an upgrade-applied change.
+    def _fingerprint_check(self, row: Check) -> None:
+        """Re-baseline the check fingerprint after an upgrade-applied change.
 
         Without this, the next uninstall would mistake the system-applied
-        content for an operator edit and preserve (rather than retire) the eval.
+        content for an operator edit and preserve (rather than retire) the check.
         Fingerprint the just-updated row directly: a ``session.get`` lookup can
         return a stale identity-map value before the flush.
         """
-        self._new_fingerprints[str(row.id)] = eval_entity_fingerprint(row)
+        self._new_fingerprints[str(row.id)] = check_entity_fingerprint(row)
 
     @staticmethod
-    def _apply_eval_definition(row: Eval, definition: dict[str, Any], pin_name: str, pipeline_id: uuid.UUID) -> None:
+    def _apply_check_definition(row: Check, definition: dict[str, Any], pin_name: str, pipeline_id: uuid.UUID) -> None:
         # FAR-2971: route through the shared update path so the definition
         # version is bumped and pre_version_raw records the previous content.
-        # eval_results.eval_definition_version then still identifies the
+        # check_results.check_definition_version then still identifies the
         # definition that scored each result.
-        _apply_eval_update(
+        _apply_check_update(
             row,
             pipeline_id=pipeline_id,
             node_id=row.node_id,
-            name=eval_pin_name(pin_name, row.id),
-            eval_type=definition["eval_type"],
+            name=check_pin_name(pin_name, row.id),
+            check_type=definition["check_type"],
             config_json=definition["config_json"],
             pass_threshold=definition["pass_threshold"],
             suite_id=row.suite_id,
-            eval_suite_id=row.eval_suite_id,
+            check_suite_id=row.check_suite_id,
         )
 
     async def _reconcile_schema_pin(self, entry: dict[str, Any], slug: str, new_prim: LibraryPrimitive | None) -> None:
@@ -1242,8 +1252,8 @@ async def upgrade_collection(
     exists, and ``CollectionUpgradeError`` when the collection row is not
     visible for the install.
 
-    FAR-2971: a pinned eval is applied to the installed pipeline on upgrade; a
-    drifted eval pin set refuses the update with :class:`EvalPinDriftError`
+    FAR-2971: a pinned check is applied to the installed pipeline on upgrade; a
+    drifted check pin set refuses the update with :class:`CheckPinDriftError`
     rather than silently no-opping.
     """
     install = await _load_install(session, org_id, install_id, collection_id)
@@ -1261,8 +1271,8 @@ async def upgrade_collection(
     pin_entity_ids = await _load_pin_entity_ids(session, org_id, install, old_pins)
     entity_states = await _classify_entities(session, org_id, install, pin_entity_ids)
     pipeline_id, pipeline_modified = await _pipeline_state(session, install, (install.resolved_manifest or {}).get("pipeline_id"))
-    # FAR-2971: refuse a drifted eval pin set BEFORE any reconciliation write.
-    _assert_eval_pins_healthy(old_pins, new_pins, pin_entity_ids, entity_states, new_pin_prims)
+    # FAR-2971: refuse a drifted check pin set BEFORE any reconciliation write.
+    _assert_check_pins_healthy(old_pins, new_pins, pin_entity_ids, entity_states, new_pin_prims)
     delta = build_collection_delta(
         old_pins,
         new_pins,

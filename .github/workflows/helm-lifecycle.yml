@@ -11,8 +11,9 @@ name: "Helm chart lifecycle (kind)"
 #   * helm template: the migration Job is a pre-install/pre-upgrade hook running
 #     the real `alembic upgrade heads` runner with lock/statement timeouts; every
 #     workload sets FARNA_CONTROL_SKIP_BOOT_MIGRATION; a PodDisruptionBudget is
-#     ABSENT at one replica and PRESENT at two; saq-system uses Recreate; the
-#     per-workload drain settings are correct;
+#     ABSENT at one replica and PRESENT at two; saq-system rolls with
+#     RollingUpdate maxSurge 1 / maxUnavailable 0 (two replicas by default,
+#     FAR-3338); the per-workload drain settings are correct;
 #   * fresh install: the pre-install migration Job completes before the workloads
 #     are created;
 #   * upgrade: the pre-upgrade Job completes before the workloads roll;
@@ -95,6 +96,44 @@ jobs:
         shell: bash
         timeout-minutes: 3
         run: helm lint deploy/helm/farna-control
+
+      - name: Verify frontend rollout render (FAR-3337)
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          BASE_ARGS=(
+            --set backend.env.SECRET_KEY=test-secret-key
+            --set backend.env.FERNET_KEY=test-fernet-key
+            --set "backend.admin.users=admin@example.com:test-password"
+            --set postgres.host=pg
+            --set postgres.password=test
+          )
+          FRONTEND_DEFAULT="$(helm template farna-control deploy/helm/farna-control "${BASE_ARGS[@]}" --show-only templates/frontend-deployment.yaml)"
+          grep -q 'replicas: 2' <<<"$FRONTEND_DEFAULT" || { echo "frontend default must render 2 replicas"; exit 1; }
+          grep -q 'maxSurge: 1' <<<"$FRONTEND_DEFAULT" || { echo "frontend must render maxSurge 1"; exit 1; }
+          grep -q 'maxUnavailable: 0' <<<"$FRONTEND_DEFAULT" || { echo "frontend must render maxUnavailable 0"; exit 1; }
+          grep -q 'minReadySeconds: 5' <<<"$FRONTEND_DEFAULT" || { echo "frontend must render minReadySeconds 5"; exit 1; }
+          grep -q 'terminationGracePeriodSeconds: 30' <<<"$FRONTEND_DEFAULT" || { echo "frontend must render terminationGracePeriodSeconds 30"; exit 1; }
+          grep -q 'preStop:' <<<"$FRONTEND_DEFAULT" || { echo "frontend must render a preStop hook"; exit 1; }
+
+          PDB_DEFAULT="$(helm template farna-control deploy/helm/farna-control "${BASE_ARGS[@]}" --show-only templates/pdb.yaml)"
+          grep -q 'component: frontend' <<<"$PDB_DEFAULT" || { echo "frontend PodDisruptionBudget must render at 2 replicas"; exit 1; }
+          grep -q 'component: backend' <<<"$PDB_DEFAULT" || { echo "backend PodDisruptionBudget must render at 2 replicas"; exit 1; }
+
+          FRONTEND_ONE="$(helm template farna-control deploy/helm/farna-control "${BASE_ARGS[@]}" --set frontend.replicaCount=1 --show-only templates/frontend-deployment.yaml)"
+          grep -q 'replicas: 1' <<<"$FRONTEND_ONE" || { echo "frontend one-replica override must render 1 replica"; exit 1; }
+          grep -q 'maxSurge: 1' <<<"$FRONTEND_ONE" || { echo "frontend strategy must still render at 1 replica"; exit 1; }
+
+          PDB_ALL_ONE="$(helm template farna-control deploy/helm/farna-control "${BASE_ARGS[@]}" \
+            --set backend.replicaCount=1 --set frontend.replicaCount=1 \
+            --set saqRunner.replicaCount=1 --set saqSystem.replicaCount=1)"
+          PDB_COUNT="$(grep -c 'kind: PodDisruptionBudget' <<<"$PDB_ALL_ONE" || true)"
+          if [ "${PDB_COUNT:-0}" -ne 0 ]; then
+            echo "a PodDisruptionBudget must NOT render at one replica; found ${PDB_COUNT}"
+            exit 1
+          fi
+          echo "frontend rollout render verified: strategy maxSurge 1/maxUnavailable 0, default replicas 2, PDB at 2 and absent at 1"
 
       - name: Run the chart lifecycle test
         shell: bash

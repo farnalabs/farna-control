@@ -600,8 +600,10 @@ async def test_script_mode_does_not_inject_host_credentials():
     assert "GITHUB_TOKEN" not in envs
 
 
-async def test_llm_mode_still_injects_host_credentials():
-    """LLM mode continues to inject the opencode API key + GitHub PAT."""
+async def test_llm_mode_injects_github_pat_and_broker_token_not_provider_key():
+    """LLM mode keeps the GitHub PAT but never the provider key."""
+    from farna.core.egress_broker import EGRESS_BROKER_TOKEN_ENV
+
     node_def: dict[str, Any] = {
         "id": str(uuid.uuid4()),
         "node_type": "sandbox_agent",
@@ -618,8 +620,9 @@ async def test_llm_mode_still_injects_host_credentials():
         await fn(_run_state())
 
     envs = sandbox.commands.run.call_args.kwargs["envs"]
-    assert "FARNA_CONTROL_OPENCODE_API_KEY" in envs
+    assert "FARNA_CONTROL_OPENCODE_API_KEY" not in envs
     assert "GITHUB_TOKEN" in envs
+    assert EGRESS_BROKER_TOKEN_ENV in envs
 
 
 async def test_egress_deny_all_maps_to_no_internet():
@@ -1334,7 +1337,7 @@ async def test_e2b_rate_limit_retries_then_succeeds():
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
     ):
         result = await fn(_run_state())
 
@@ -1352,7 +1355,7 @@ async def test_e2b_rate_limit_exhausts_retries():
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
         pytest.raises(SandboxQueueTimeoutError, match="rate-limited"),
     ):
         await fn(_run_state())
@@ -1372,7 +1375,7 @@ async def test_e2b_rate_limit_retry_is_cancellable():
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner.asyncio.sleep", side_effect=_cancelling_sleep),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint.asyncio.sleep", side_effect=_cancelling_sleep),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())
@@ -1575,7 +1578,7 @@ async def test_e2b_rate_limit_exhaustion_maps_to_queue_timeout():
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
         pytest.raises(SandboxQueueTimeoutError) as exc_info,
     ):
         await fn(_run_state())
@@ -1729,7 +1732,7 @@ async def test_script_mode_rate_limited_retry_emits_event(mock_get_span):
 
     with (
         patch("e2b.AsyncSandbox.create", new=create),
-        patch("farna.core.pipeline_engine.node_runner._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.provisioning._SANDBOX_RATE_LIMIT_BASE_BACKOFF_S", 0),
     ):
         await fn(_run_state())
 

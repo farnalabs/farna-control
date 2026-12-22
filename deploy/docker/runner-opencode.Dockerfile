@@ -37,7 +37,7 @@
 # (the automated re-scan/advance is part of the pending GA item above).
 # Pin by DIGEST ONLY (no :tag) so the base image reference is unambiguous and
 # cannot silently drift to a different tag.
-ARG BASE_IMAGE=debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+ARG BASE_IMAGE=debian@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
 
 FROM ${BASE_IMAGE}
 

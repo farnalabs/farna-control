@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Mutable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import anyio
 from fastapi import FastAPI
@@ -86,6 +86,7 @@ from farna.api.routes.api_keys import router as api_keys_router
 from farna.api.routes.assistant import router as assistant_router
 from farna.api.routes.audit import router as audit_router
 from farna.api.routes.auth import router as auth_router
+from farna.api.routes.checks import router as checks_router
 from farna.api.routes.compliance import router as compliance_router
 from farna.api.routes.composite_templates import router as composite_templates_router
 from farna.api.routes.connectors import router as connectors_router
@@ -94,12 +95,13 @@ from farna.api.routes.cost_components import router as cost_components_router
 from farna.api.routes.costs import router as costs_router
 from farna.api.routes.dashboard import router as dashboard_router
 from farna.api.routes.deployment import router as deployment_router
+from farna.api.routes.detection_only import router as detection_only_router
 from farna.api.routes.determination import router as determination_router
+from farna.api.routes.egress_broker import router as egress_broker_router
 from farna.api.routes.environment_profiles import router as environment_profiles_router
 from farna.api.routes.error_forwarder_config import router as error_forwarder_config_router
 from farna.api.routes.error_notification_rules import router as error_notification_rules_router
 from farna.api.routes.errors import router as errors_router
-from farna.api.routes.evals import router as evals_router
 from farna.api.routes.events import router as events_router
 from farna.api.routes.evidence import router as evidence_router
 from farna.api.routes.external_agents import router as external_agents_router
@@ -157,6 +159,7 @@ from farna.api.routes.webhooks import router as webhooks_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
 from farna.auth.sso import SsoCallbackError
+from farna.core import boot_timing
 from farna.core.events.event_bus import configure_event_bus
 from farna.core.events.listeners import register_listeners
 from farna.core.graceful_shutdown import ShutdownManager, ShutdownMiddleware
@@ -170,7 +173,10 @@ from farna.db.seed import rehash_existing_user, seed_modulo_user, seed_modulo_us
 from farna.db.session import engine as db_engine
 from farna.launcher.env_contract import FRONTEND_DIST_ENV, SERVE_SPA_ENV, read_env
 from farna.otel_bridge import setup_otel, shutdown_otel
-from farna.settings import Settings, get_settings, validate_scim_boot_config
+from farna.settings import Settings, get_settings, resolve_instance_identity, validate_scim_boot_config
+
+if TYPE_CHECKING:
+    from farna.db.alignment import AlignmentReport
 
 # Uptime tracking -- set at module import time, read by health endpoints.
 logger = logging.getLogger(__name__)
@@ -257,6 +263,12 @@ class _MigrationLockTimeoutError(Exception):
 # comparison expressions.
 _OWNER_ROLE_LEGACY = "owner"
 
+# FAR-3349 / FAR-3132: the Helm chart sets this on every workload because its
+# migration Job is the single migration owner (ADR 072 Decision 3). Matches the
+# entrypoint's shell case (``1 | true | TRUE | yes``) so the two boot paths agree.
+_SKIP_BOOT_MIGRATION_ENV = "FARNA_CONTROL_SKIP_BOOT_MIGRATION"
+_SKIP_BOOT_MIGRATION_TRUTHY = frozenset({"1", "true", "TRUE", "yes"})
+
 
 def _resolve_alembic_ini() -> Path:
     """Locate backend/alembic.ini robustly regardless of the process cwd."""
@@ -328,17 +340,18 @@ async def _run_bootstrap(settings: Settings) -> None:
     from farna.db.bootstrap_role import bootstrap_roles
 
     admin_url = os.environ.get("DATABASE_ADMIN_URL") or settings.database_url
-    try:
-        await bootstrap_roles(admin_url, settings.database_url)
-    except Exception as exc:
-        if "Break-glass role posture assertion FAILED" in str(exc):
-            # Non-fatal until DATABASE_ADMIN_URL + non-superuser app role are
-            # provisioned on all envs (staging + prod both have superuser app
-            # roles from the legacy setup; the fatal assertion blocks every
-            # deploy). The DDL migrations still enforce the boundary.
-            logger.warning("startup.break_glass_role_posture_failed %s", exc)
-        else:
-            logger.warning("startup.role_bootstrap_failed", exc_info=True)
+    with boot_timing.timing_phase("role_bootstrap"):
+        try:
+            await bootstrap_roles(admin_url, settings.database_url)
+        except Exception as exc:
+            if "Break-glass role posture assertion FAILED" in str(exc):
+                # Non-fatal until DATABASE_ADMIN_URL + non-superuser app role are
+                # provisioned on all envs (staging + prod both have superuser app
+                # roles from the legacy setup; the fatal assertion blocks every
+                # deploy). The DDL migrations still enforce the boundary.
+                logger.warning("startup.break_glass_role_posture_failed %s", exc)
+            else:
+                logger.warning("startup.role_bootstrap_failed", exc_info=True)
 
 
 async def _run_break_glass_watchdog(settings: Settings) -> None:  # NOSONAR S7503 - async lifespan seam
@@ -374,6 +387,62 @@ async def _db_is_at_migration_head(settings: Settings) -> bool:
     return await db_is_at_migration_head(get_or_create_engine(settings))
 
 
+def _boot_migration_owned_by_a_separate_step() -> bool:
+    """True when a separate deployment step owns the schema (Helm migration Job).
+
+    Mirrors the entrypoints' ``FARNA_CONTROL_SKIP_BOOT_MIGRATION`` guard. The
+    Helm chart sets it on every workload, and the pod entrypoint already skips
+    its migration; the in-process lifespan must honour the same skip or a Helm
+    pod would migrate here after its entrypoint skipped (ADR 072 Decision 3,
+    single migration owner).
+    """
+    return os.environ.get(_SKIP_BOOT_MIGRATION_ENV, "") in _SKIP_BOOT_MIGRATION_TRUTHY
+
+
+async def _alignment_report(settings: Settings) -> "AlignmentReport | None":
+    """Evaluate database/app release alignment in-process (ADR 072).
+
+    Uses the shared ``farna.db.alignment`` module API directly (never a
+    subprocess) with the same URL precedence as the boot paths:
+    ``DATABASE_ADMIN_URL`` then the configured database URL.
+    ``evaluate_alignment`` already fails open on unreadable state (``STATE_OK``
+    with a warning message); any unexpected error here is also treated as
+    "not ahead" so the migration runner reports the real fault (ADR 072
+    Decision 6).
+    """
+    from farna.db.alignment import evaluate_alignment
+
+    database_url = os.environ.get("DATABASE_ADMIN_URL") or settings.database_url
+    try:
+        return await asyncio.to_thread(evaluate_alignment, database_url)
+    except Exception:
+        logger.warning("startup.alignment_check_failed -- proceeding with the migration", exc_info=True)
+        return None
+
+
+async def _boot_migration_must_be_skipped(settings: Settings) -> bool:
+    """True when this boot must not run migrations (external owner or DB ahead)."""
+    if _boot_migration_owned_by_a_separate_step():
+        logger.info(
+            "startup.migrations_skipped_external_owner -- %s is set; a separate migration step owns this schema (ADR 072 Decision 3)",
+            _SKIP_BOOT_MIGRATION_ENV,
+        )
+        return True
+
+    from farna.db.alignment import STATE_AHEAD
+
+    alignment_report = await _alignment_report(settings)
+    if alignment_report is not None and alignment_report.state == STATE_AHEAD:
+        logger.warning(
+            "startup.migrations_skipped_database_ahead -- direction=%s releases_apart=%s: %s",
+            alignment_report.skew.direction,
+            alignment_report.skew.releases_apart,
+            alignment_report.message,
+        )
+        return True
+    return False
+
+
 async def _run_migrations(settings: Settings) -> None:
     """Run Alembic migrations to head, with a bounded retry loop and FATAL exhaustion.
 
@@ -383,6 +452,14 @@ async def _run_migrations(settings: Settings) -> None:
     DB errors are retried; on exhaustion this raises — it is called bare from
     the lifespan, so a persistent failure fails uvicorn boot and logs the
     ``infra_blocked=migration_failed`` key for the deploy-pipeline consumer.
+
+    Skips the migration and serves (ADR 072 Decision 3): when a separate step
+    owns the schema (``FARNA_CONTROL_SKIP_BOOT_MIGRATION``), or when the shared
+    alignment report says the database is AHEAD of this image (a rollback or an
+    N-1 image during a rolling upgrade).  Reaching ``alembic upgrade heads``
+    against a database ahead of the image fails with "Can't locate revision
+    identified by <N>" and crash-loops the pod; the alignment report logs the
+    direction, release distance and recovery guidance before skipping.
 
     Fast-path: when the DB is already at the head revision the migration run is
     skipped entirely (no advisory lock, no alembic run) so boot is instant and
@@ -406,13 +483,28 @@ async def _run_migrations(settings: Settings) -> None:
 
     alembic_ini = _resolve_alembic_ini()
     last_error: Exception | None = None
+    migrations_timer = boot_timing.PhaseTimer("migrations")
 
     # Bootstrap BEFORE migrations so the roles 0036 re-owns to / grants on
     # exist — and before the head fast-path so warm boots reconcile too.
     await _run_bootstrap(settings)
 
+    # FAR-3349 / ADR 072 Decision 3: single migration owner. The Helm chart's
+    # migration Job owns the schema and sets FARNA_CONTROL_SKIP_BOOT_MIGRATION
+    # on every workload; the entrypoint already skipped, so the lifespan must
+    # never migrate on the pod's behalf. A database AHEAD of this image (a
+    # rollback, or an N-1 image during a rolling upgrade) must also skip the
+    # migration it does not own and serve the existing schema. Migrate as
+    # before when at head or behind; unreadable state fails open in
+    # evaluate_alignment (STATE_OK), so the migration runner reports the real
+    # fault (ADR 072 Decision 6).
+    if await _boot_migration_must_be_skipped(settings):
+        migrations_timer.finish()
+        return
+
     if await _db_is_at_migration_head(settings):
         logger.info("startup.migrations_already_at_head -- skipping migration run")
+        migrations_timer.finish()
         return
 
     for attempt in range(1, _MIGRATION_MAX_ATTEMPTS + 1):
@@ -447,6 +539,8 @@ async def _run_migrations(settings: Settings) -> None:
             )
             last_error = exc
             break
+
+    migrations_timer.finish()
 
     if last_error is None:
         # Re-apply the allow-list + grants AFTER alembic on the same boot.
@@ -865,8 +959,19 @@ async def _seed_environment_profiles(settings: Settings) -> None:
 
 
 async def _init_checkpointer(conn_string: str, fernet_key: str, fernet_key_old: str = "") -> None:
-    """Ensure the langgraph.* checkpointer schema exists on startup."""
+    """Ensure the langgraph.* checkpointer schema exists on startup.
+
+    Fail-open at boot (a checkpointer problem must never stop the API from
+    starting) but NOT invisible: the outcome is published to the readiness
+    ``checkpointer`` sub-check via ``set_checkpointer_boot_state``, which
+    enriches the readiness detail. Readiness always probes the checkpointer
+    schema itself (other processes, such as the SAQ system worker, never run
+    this lifespan), so a failed or missing schema reports ``degraded`` from
+    that probe rather than only in the startup log.
+    """
     import uuid
+
+    from farna.api.routes.health import set_checkpointer_boot_state
 
     try:
         from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver
@@ -879,8 +984,14 @@ async def _init_checkpointer(conn_string: str, fernet_key: str, fernet_key_old: 
         ) as saver:
             await saver.setup()
             logger.info("startup.checkpointer_initialised")
-    except Exception:
+    except Exception as exc:
         logger.warning("startup.checkpointer_init_failed", exc_info=True)
+        set_checkpointer_boot_state(
+            "failed",
+            f"checkpointer initialisation failed at startup ({type(exc).__name__}); see startup.checkpointer_init_failed",
+        )
+    else:
+        set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
 
 
 async def _run_retention_loop(interval_seconds: int = 3600) -> None:
@@ -909,6 +1020,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # SECRET_KEY or FERNET_KEY are missing, too short, or a known placeholder,
     # the validator raises and the process exits before accepting requests.
     settings = get_settings()
+    boot_timing.mark_config_ready()
 
     # FAR-3233: an enabled SCIM surface refuses a weak shared bearer at startup —
     # a loud failure before the app serves requests, not a silently guessable
@@ -916,6 +1028,12 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # the module can never raise; no-op while SCIM is disabled (the token is
     # then dormant).
     validate_scim_boot_config(settings)
+
+    # FAR-3509: prime the cached platform-hostname lookup in a worker thread
+    # before the app serves requests, so readiness and failure-reporting paths
+    # read the cached value on the event loop instead of blocking on the
+    # synchronous socket.gethostname() syscall there.
+    await asyncio.to_thread(resolve_instance_identity)
 
     # FAR-1771: event-loop stall attribution on THIS process's loop (the
     # readiness probe that logs "event-loop stall detected" runs here).
@@ -954,6 +1072,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # failure in licence restore or background-task wiring still fails the
     # detached handshake closed.
     _signal_startup_ready()
+    boot_timing.emit_total(trigger="lifespan_ready")
 
     try:
         yield
@@ -1032,6 +1151,13 @@ def _discover_plugins(settings: Settings) -> None:
 
 async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     """Verify DB connectivity, run migrations, and execute all boot-time guards and seeds."""
+    # Reconcile DB role credentials BEFORE the connectivity probe. On a native
+    # first boot the app role does not exist yet, so probing as the app role
+    # failed three times through the ~19s retry backoff and only then did
+    # _run_migrations bootstrap the roles. bootstrap is idempotent and
+    # fail-open, so running it first is safe and removes that wasted window.
+    await _run_bootstrap(settings)
+
     # Verify the database is reachable before accepting requests.
     await _verify_db_connectivity(settings)
 
@@ -1058,6 +1184,8 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
         await _assert_no_owner_rows(settings)
     except SQLAlchemyError:
         logger.warning("startup.owner_rows_check_db_error", exc_info=True)
+
+    seeds_timer = boot_timing.PhaseTimer("seeds")
 
     # Ensure at least one organisation exists before seeding users.
     # Non-fatal: if the organisations table doesn't exist (migration state
@@ -1104,8 +1232,10 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     # is truthy AND FARNA_CONTROL_DEMO_USER/FARNA_CONTROL_DEMO_PASSWORD are set — otherwise the
     # seed is a no-op and the default release path behaviour is unchanged.
     await _boot_seed("demo_user", _seed_demo_login(settings))
+    seeds_timer.finish()
 
     # Initialise the LangGraph checkpointer schema (langgraph.* tables).
+    checkpointer_timer = boot_timing.PhaseTimer("checkpointer")
     try:
         await _init_checkpointer(
             pg_connection_string(settings.database_url),
@@ -1114,6 +1244,7 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
         )
     except Exception:
         logger.warning("startup.checkpointer_init_failed_during_lifespan", exc_info=True)
+    checkpointer_timer.finish()
 
     # Initialise the runtime-config store so it captures env-var state at boot.
     from farna.core.runtime_config.store import get_runtime_config_store
@@ -1449,6 +1580,7 @@ app.include_router(analytics_router)
 app.include_router(activity_reports_router)
 app.include_router(dashboard_router)
 app.include_router(deployment_router)
+app.include_router(egress_broker_router)
 app.include_router(costs_router)
 app.include_router(cost_components_router)
 app.include_router(service_accounts_router)
@@ -1467,6 +1599,7 @@ app.include_router(composite_templates_router)
 app.include_router(connectors_router)
 app.include_router(contributions_router)
 app.include_router(runs_router)
+app.include_router(detection_only_router)
 app.include_router(runners_router)
 app.include_router(run_ws_router)
 app.include_router(triggers_router)
@@ -1498,7 +1631,7 @@ app.include_router(org_settings_router)
 app.include_router(product_analytics_router)
 app.include_router(registry_router)
 app.include_router(determination_router)
-app.include_router(evals_router)
+app.include_router(checks_router)
 app.include_router(external_agents_router)
 app.include_router(mcp_servers_router)
 app.include_router(admin_notifications_router)

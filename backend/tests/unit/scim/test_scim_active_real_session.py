@@ -40,6 +40,8 @@ from farna.db.models.account import Account
 from farna.db.models.base import Base
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
+from farna.db.models.team import Team
+from farna.db.models.team_membership import TeamMembership
 from farna.settings import get_settings
 from tests.unit.scim.helpers import (
     AUTH_HEADERS,
@@ -47,6 +49,7 @@ from tests.unit.scim.helpers import (
     PATCH_USER_ACTIVATE_BODY,
     PATCH_USER_BODY,
     USER_CREATE_BODY,
+    assert_scim_error,
     make_settings,
 )
 
@@ -56,7 +59,7 @@ _LIVE_ID = uuid.UUID("00000000-0000-0000-0000-000000000006")
 _BANNED_ID = uuid.UUID("00000000-0000-0000-0000-000000000007")
 _BREAK_GLASS_ID = uuid.UUID("00000000-0000-0000-0000-000000000008")
 
-_TABLES = [Organisation.__table__, Account.__table__, OrgMembership.__table__]
+_TABLES = [Organisation.__table__, Account.__table__, OrgMembership.__table__, Team.__table__, TeamMembership.__table__]
 
 
 def _account(account_id: uuid.UUID, email: str, display_name: str, *, active: bool = True, is_break_glass: bool = False) -> Account:
@@ -211,17 +214,18 @@ def test_patch_active_true_revives_a_tombstoned_membership(real_client: tuple[Te
         ("PATCH", PATCH_USER_BODY),
     ],
 )
-def test_deactivation_echo_and_a_following_get_both_report_inactive(
+def test_deactivation_echo_reports_inactive_and_following_get_is_404(
     real_client: tuple[TestClient, AsyncEngine],
     method: str,
     body: dict[str, object],
 ) -> None:
-    """The mutation echo and a GET must observe the raw-SQL tombstone.
+    """The mutation echo observes the raw-SQL tombstone; GET then treats it as gone.
 
     ``scim_deactivate_user`` is replaced by a seam that performs the SAME raw
-    UPDATE the SECURITY DEFINER does; ``scim_user_active`` is REAL. On the
-    pre-fix code its identity-mapped membership still read ``deactivated_at=None``
-    and both responses said ``active=true``.
+    UPDATE the SECURITY DEFINER does; ``scim_user_active`` is REAL. The echo
+    must report ``active=false`` (FAR-3229), and because the membership is now
+    tombstoned it is no longer a SCIM resource for external GET (FAR-3228):
+    404 ``noTarget``.
     """
     client, engine = real_client
 
@@ -231,8 +235,7 @@ def test_deactivation_echo_and_a_following_get_both_report_inactive(
     assert resp.status_code == 200, resp.text
     assert resp.json()["active"] is False
     get_resp = client.get(f"/scim/v2/Users/{_LIVE_ID}", headers=AUTH_HEADERS)
-    assert get_resp.status_code == 200, get_resp.text
-    assert get_resp.json()["active"] is False
+    assert_scim_error(get_resp, 404, scim_type="noTarget")
     _role, live = _read_membership(engine, _LIVE_ID)
     assert live is False
 

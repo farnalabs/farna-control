@@ -62,6 +62,7 @@ from farna.core.dispatch_phases import (
     PHASE_SPEND_CHECK,
     PHASE_STREAMING,
 )
+from farna.core.pipeline_engine.error_codes import CHECK_BLOCKED_RAW_CODES
 from farna.db.background import background_session
 from farna.db.crud.run import get_run
 from farna.db.models.run_attempt import (
@@ -75,6 +76,7 @@ from farna.db.models.run_attempt import (
 from farna.db.rls import set_rls_org
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.lifecycle import ACTIVE_RUN_STATUSES, HITL_ACTIONABLE_RUN_STATUSES, PIPELINE_CAPACITY_STATUSES, TERMINAL_STATUSES
+from farna.vocab_compat import from_storage_status, storage_status_sql_in_list, to_storage_statuses
 
 __all__ = [
     "PHASE_CAPACITY_CHECK",
@@ -1186,7 +1188,7 @@ async def heartbeat_once(
     expiry propagates to ``_heartbeat_round``, which owns the contract (skip
     the beat + WARNING + re-process next round; see there for the rationale).
     """
-    params: dict[str, Any] = {"rid": run_id, _HEARTBEAT_ACTIVE_STATUSES: sorted(ACTIVE_RUN_STATUSES)}
+    params: dict[str, Any] = {"rid": run_id, _HEARTBEAT_ACTIVE_STATUSES: list(to_storage_statuses(ACTIVE_RUN_STATUSES))}
     if claim_token is not None:
         params["tok"] = claim_token
     updated = False
@@ -1391,15 +1393,17 @@ _ATTEMPT_WORKER_LOST_CODES: frozenset[str] = frozenset(
 
 #: Error codes / statuses that identify a GUARD CAP: a configured guard or
 #: ceiling ended the attempt (runaway protection, spend ceiling, retry-budget
-#: ceiling, or a guardrail eval block).
-_ATTEMPT_GUARD_CAP_CODES: frozenset[str] = frozenset(
-    {
-        "runaway",
-        "node.runaway",
-        "cost_ceiling_exceeded",
-        "harness.retry_budget_exhausted",
-        "eval_blocked",
-    }
+#: ceiling, or a guardrail check block).
+_ATTEMPT_GUARD_CAP_CODES: frozenset[str] = (
+    frozenset(
+        {
+            "runaway",
+            "node.runaway",
+            "cost_ceiling_exceeded",
+            "harness.retry_budget_exhausted",
+        }
+    )
+    | CHECK_BLOCKED_RAW_CODES
 )
 
 #: Terminal statuses that end an attempt WITHOUT an execution error — the
@@ -1411,7 +1415,7 @@ _ATTEMPT_GUARD_CAP_CODES: frozenset[str] = frozenset(
 _ATTEMPT_DELIBERATE_END_STATUSES: frozenset[str] = frozenset({"rejected", "router_no_match", "cancelled"})
 
 #: Terminal statuses whose ending is a configured cap rather than an error.
-_ATTEMPT_CAP_STATUSES: frozenset[str] = frozenset({"budget_exceeded", "cost_ceiling_exceeded", "eval_failed"})
+_ATTEMPT_CAP_STATUSES: frozenset[str] = frozenset({"budget_exceeded", "cost_ceiling_exceeded", "check_failed"})
 
 
 def attempt_terminal_reason(status: str | None, error_code: str | None) -> str | None:
@@ -1808,11 +1812,13 @@ async def defer_capacity_denied_run_to_awaiting_human(
     dispatched (the HITL route's inline resume, the MCP ``review_hitl``
     decision, or ``dispatcher_reconcile``'s F6a re-dispatch). A full org
     sandbox cap must therefore never terminal-fail the decided run.
-    ``executor._enforce_resume_sandbox_capacity`` raises
-    ``SandboxCapacityExceededError`` on the resume path ONLY (it is the sole
-    raiser of this exception type), and its transaction rolls back — but the
-    resume CLAIM has already moved the row to ``running``. This fenced write
-    restores ``awaiting_human`` so the committed decision survives and
+    ``SandboxCapacityExceededError`` is raised by the resume capacity gates
+    (``executor._enforce_resume_sandbox_capacity``,
+    ``run_shape._enforce_resume_pipeline_capacity``) and by the dispatch-time
+    capacity gate (``node_inflight``) — one shared class since FAR-3302. On the
+    resume path the gate's transaction rolls back — but the resume CLAIM has
+    already moved the row to ``running``. This fenced write restores
+    ``awaiting_human`` so the committed decision survives and
     ``dispatcher_reconcile``'s F6a path re-dispatches the resume once a slot
     frees.
 
@@ -2935,7 +2941,7 @@ async def _read_run_status(aeng: AsyncEngine, run_id: str, org_id: str) -> str |
         await set_rls_org(c, org_id)
         result = await c.execute(text("SELECT status FROM runs WHERE id=:rid"), {"rid": run_id})
         row = result.first()
-        return str(row[0]) if row and row[0] else None
+        return from_storage_status(str(row[0])) if row and row[0] else None
 
 
 async def _kill_sandbox_best_effort(aeng: AsyncEngine, run_id: str, org_id: str) -> None:
@@ -3420,10 +3426,12 @@ async def _handle_executor_failure(
     guard). A node-recovery or guardrail-override resume has none, so parking it
     in ``awaiting_human`` would strand it decisionless and erase the
     previously-visible terminal signal — those fall through to the honest
-    terminal outcome below (no silent failure). This exception type is raised
-    ONLY by the resume capacity gate
-    (executor._enforce_resume_sandbox_capacity), never by the execute path, so
-    the reset cannot misfire on a first dispatch.
+    terminal outcome below (no silent failure). The exception type is shared by
+    the dispatch-time capacity gate (``node_inflight``, also on the execute
+    path) and the resume capacity gates since FAR-3302; the reset is still
+    scoped to ``hitl_decision_resume``, so a first-dispatch refusal
+    (``hitl_decision_resume=False``) cannot park here and takes the retryable
+    execution path instead.
     """
     from farna.core.pipeline_engine.executor import (
         AdmissionLockTimeoutError as _AdmissionLockTimeoutError,
@@ -4838,11 +4846,11 @@ async def stale_run_recovery_sweep(
 # for them.
 #: The resume-claim source statuses as a SQL literal list, derived from
 #: ``HITL_ACTIONABLE_RUN_STATUSES`` (the lifecycle table keeps it authoritative).
-_RESUME_CLAIM_SOURCE_STATUS_SQL = ", ".join(f"'{status}'" for status in sorted(HITL_ACTIONABLE_RUN_STATUSES))
+_RESUME_CLAIM_SOURCE_STATUS_SQL = storage_status_sql_in_list(HITL_ACTIONABLE_RUN_STATUSES)
 
 #: The statuses a resume claim would make / keep capacity-holding, derived from
 #: ``PIPELINE_CAPACITY_STATUSES`` (the lifecycle table is the authority).
-_PIPELINE_CAPACITY_STATUS_SQL = ", ".join(f"'{status}'" for status in sorted(PIPELINE_CAPACITY_STATUSES))
+_PIPELINE_CAPACITY_STATUS_SQL = storage_status_sql_in_list(PIPELINE_CAPACITY_STATUSES)
 
 #: The RESUME claim's capacity predicate (FAR-2705, capacity-leak fix).
 #:

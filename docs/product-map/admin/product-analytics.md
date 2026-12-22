@@ -78,7 +78,7 @@ organization's plan or tier.
       `consent.is_instance_analytics_enabled`, `core/product_analytics/consent.py`;
       the transparency endpoint now delegates to the same helper, so the reported
       switch and the dump gate cannot disagree)
-      <!-- behaviour: product-analytics-06 | tests: none -->
+      <!-- behaviour: product-analytics-06 | tests: backend/tests/unit/product_analytics/test_metrics_dump.py::test_bool_true_returns_true, backend/tests/unit/product_analytics/test_metrics_dump.py::test_stored_false_string_returns_false, backend/tests/unit/product_analytics/test_metrics_dump.py::test_effective_switch_off_never_collects_or_sends, backend/tests/unit/product_analytics/test_metrics_dump.py::test_licence_required_default_opens_the_gate, backend/tests/unit/api/routes/test_product_analytics_transparency.py::test_stored_false_string_reads_fail_closed, backend/tests/unit/api/routes/test_product_analytics_transparency.py::test_licence_claim_sets_the_default_on -->
 - [x] The instance switch is operator-writable and license-defaulted
       (FAR-2063): a system admin writes/clears
       `system_config["product_analytics_enabled"]` through
@@ -112,7 +112,7 @@ organization's plan or tier.
       <!-- behaviour: product-analytics-08 | tests: backend/tests/unit/product_analytics/test_metrics_dump.py -->
 - [x] Identity and transparency endpoints disclose collection state and allow opt-out
       (`api/routes/product_analytics_identity.py`, `product_analytics_transparency.py`)
-      <!-- behaviour: product-analytics-09 | tests: none -->
+      <!-- behaviour: product-analytics-09 | tests: backend/tests/unit/product_analytics/test_routes.py::test_accept_returns_all_and_prompted, backend/tests/unit/product_analytics/test_routes.py::test_get_after_accept_reflects_level_all, backend/tests/unit/product_analytics/test_routes.py::test_put_level_off_purges_staged_events, backend/tests/unit/api/routes/test_product_analytics_transparency.py::test_system_admin_gets_200, backend/tests/unit/api/routes/test_product_analytics_transparency.py::test_org_level_off_is_reflected -->
 - [x] The transparency endpoint reports the instance's REAL product-analytics
       posture, every field sourced from state a feature actually writes:
       `instance_enabled` / `instance_switch_source` / `licence_requires_analytics`
@@ -211,7 +211,7 @@ organization's plan or tier.
       (FAR-1718): `App.vue` calls `initProductAnalytics` with
       `productAnalyticsStore.isOptedIn` as the live consent function, and
       curated `track()` call sites ship with pipeline create / run start,
-      schema create, connector add, model-backend add, trigger create, eval
+      schema create, connector add, model-backend add, trigger create, check
       create and HITL claim/approve/reject. No `page_view` event exists - the
       stale docstring claim of a server-side Redis counter was removed; no
       per-route data is captured, client or server side
@@ -271,6 +271,16 @@ intentional, not an open question:
   payload-dedup contract change on the vendor side, not taken in FAR-1717.
 
 ## QA History
+- 2026-12-20: **Improve Architecture product-map walk**: bound two previously
+  unbound behaviours to their existing proving tests - `product-analytics-06`
+  (the dump gate and transparency surface share the instance master switch via
+  `consent.is_instance_analytics_enabled`) to the `_check_instance_switch` /
+  effective-switch tests in `tests/unit/product_analytics/test_metrics_dump.py`
+  plus the transparency switch-source tests, and `product-analytics-09`
+  (identity/transparency disclosure and opt-out) to the consent GET/POST/PUT
+  route tests in `tests/unit/product_analytics/test_routes.py` and the
+  transparency permission/consent tests. Both baseline entries are cleared; the
+  entry remains `partial` for the unshipped adoption-metrics deferrals.
 - 2026-10-27: **FAR-2179 - drop the inert kill-switch row; document the switch**.
   FAR-2063 retired the license-enforcement kill switch in code but left any
   pre-existing `system_config.product_analytics_license_enforcement_kill_switch`

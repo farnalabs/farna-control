@@ -38,6 +38,18 @@ from farna.core.credential_issuer import (
     IssuedRunCredential,
     default_credential_issuer,
 )
+from farna.core.egress_broker import (
+    EGRESS_BROKER_TOKEN_ENV,
+    EGRESS_BROKER_URL_ENV,
+    PROVIDER_UPSTREAM_URLS,
+    EgressBrokerBindingUnsupportedError,
+    assert_no_provider_credentials_in_container,
+    build_container_egress_env,
+    build_egress_broker_proxy_base_url,
+    build_opencode_egress_config,
+    resolve_egress_broker_base_url,
+    resolve_egress_token_ttl,
+)
 from farna.core.guardrails.loop_intercept import (
     BRIDGE_ESCALATED_EXIT_CODE,
     parse_bridge_escalation_marker,
@@ -854,7 +866,7 @@ def _build_sandbox_node_envelope(
         This is NOT the split channel — it is the LangGraph state channel the
         ``_pipeline_state_reducer`` CONCATENATES into ``state["artifacts"]`` so
         the state readers that resolve a node by id keep working: HITL
-        gate-eval resolution (``_resolve_gate_eval_target`` / FAR-311),
+        gate-check resolution (``_resolve_gate_check_target`` / FAR-311),
         DAG-ancestor work-item-ref folding (``_fold_ancestor_emission_refs`` /
         FAR-795) and the evidence probes. Dropping it from the return silently
         emptied those for every graph downstream of a sandbox node FAR-130.
@@ -973,13 +985,50 @@ def _build_sandbox_node_envelope(
 
     # New split format: {output: pure_return, telemetry: telemetry}. The
     # ``artifacts`` accumulator rides alongside so LangGraph's state reducer
-    # still concatenates this node into ``state["artifacts"]`` (gate-eval
+    # still concatenates this node into ``state["artifacts"]`` (gate-check
     # resolution, ancestor ref folding, evidence probes) — see the docstring.
     return {
         "output": pure_return,
         "telemetry": telemetry,
         "artifacts": [{"node_id": node_id, "status": output.status, "output": inner}],
     }
+
+
+def _host_provider_credentials(
+    *,
+    sandbox_mode: str,
+    runner_bindings: dict[str, str] | None,
+) -> dict[str, str]:
+    host_provider_credentials: dict[str, str] = dict(runner_bindings or {})
+    if sandbox_mode != "script":
+        host_opencode_key = os.environ.get("FARNA_CONTROL_OPENCODE_API_KEY", "")
+        if host_opencode_key:
+            host_provider_credentials.setdefault("FARNA_CONTROL_OPENCODE_API_KEY", host_opencode_key)
+    return host_provider_credentials
+
+
+def _validate_host_provider_credentials(
+    *,
+    sandbox_mode: str,
+    host_provider_credentials: dict[str, str],
+) -> None:
+    unsupported_targets = sorted(name for name in host_provider_credentials if name not in PROVIDER_UPSTREAM_URLS)
+    if unsupported_targets:
+        raise EgressBrokerBindingUnsupportedError(f"runner binding target env var(s) {unsupported_targets} have no mediated egress broker provider endpoint; bind a supported provider credential (for example OPENCODE_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY) or remove the binding")
+    if sandbox_mode == "script" and host_provider_credentials:
+        raise EgressBrokerBindingUnsupportedError("script-mode sandbox cannot receive a runner binding credential (the job container never receives provider keys); remove the runner binding or use a mediated model-capable sandbox")
+
+
+def validate_runner_binding_targets(
+    *,
+    sandbox_mode: str,
+    runner_bindings: dict[str, str] | None,
+) -> None:
+    """Fail closed on unmediable runner bindings before workspace provisioning."""
+    _validate_host_provider_credentials(
+        sandbox_mode=sandbox_mode,
+        host_provider_credentials=_host_provider_credentials(sandbox_mode=sandbox_mode, runner_bindings=runner_bindings),
+    )
 
 
 def _build_sandbox_envs(
@@ -991,25 +1040,16 @@ def _build_sandbox_envs(
     sandbox_mode: str,
     env_vars_extra: dict[str, str],
     runner_bindings: dict[str, str] | None = None,
+    sandbox_timeout: int | None = None,
+    provider_type: str | None = None,
 ) -> dict[str, str]:
-    """Compose the sandbox envs dict: system env vars FIRST, then ``**env_vars_extra`` LAST.
+    """Compose the sandbox envs dict with a per-run broker token and no provider key.
 
-    The ordering is DELIBERATE (AGENTS.md b0c4bde97): pipelines must be able to
-    override system defaults for identity separation (e.g. the PR Reviewer
-    injects its own farna-reviewbot PAT via ``env_vars_extra``). Script mode
-    does NOT auto-inject the long-lived host credentials (opencode API key /
-    GitHub PAT) — a script only gets what the pipeline passes explicitly.
-
-    Precedence (DELIBERATE, FAR-592 / D6): profile secrets < runner bindings <
-    node ``env_vars_extra`` — THE NODE WINS. ``runner_bindings`` (per-agent
-    Model Backend credential injections) merge AFTER the profile/host creds
-    but BEFORE the node's ``env_vars_extra``:
-
-    1. FARNA_CONTROL_* system vars (reserved — set exactly once here).
-    2. Profile/host standing credentials (host API key / GitHub PAT).
-    3. Per-agent model-backend runner bindings (decrypt at provision).
-    4. Node ``env_vars_extra`` — the sanctioned override; the reviewbot's
-       ``GITHUB_TOKEN`` override keeps working because this layer merges LAST.
+    System env vars are set first and ``env_vars_extra`` merges last. Script
+    mode does not auto-inject the host GitHub PAT. Runner bindings are
+    provider credentials: they stay host-side on the egress broker keyed by the
+    minted per-run token, and the container receives only the broker token and
+    audience. Any provider credential found in the environment fails closed.
     """
     sandbox_envs: dict[str, str] = {
         "FARNA_CONTROL_RUN_ID": run_id,
@@ -1017,12 +1057,35 @@ def _build_sandbox_envs(
         "FARNA_CONTROL_ORG_ID": org_id,
         "FARNA_CONTROL_INPUT_PAYLOAD": input_json,
     }
+    host_provider_credentials = _host_provider_credentials(sandbox_mode=sandbox_mode, runner_bindings=runner_bindings)
     if sandbox_mode != "script":
-        sandbox_envs["FARNA_CONTROL_OPENCODE_API_KEY"] = os.environ.get("FARNA_CONTROL_OPENCODE_API_KEY", "")
         sandbox_envs["GITHUB_TOKEN"] = os.environ.get("GITHUB_DOGFOOD_PAT_ALL", "") or os.environ.get("GITHUB_DOGFOOD_PAT_WR", "") or os.environ.get("GITHUB_TOKEN", "")
-    if runner_bindings:
-        sandbox_envs.update(runner_bindings)
     sandbox_envs.update(env_vars_extra)
+    assert_no_provider_credentials_in_container(
+        environment=sandbox_envs,
+        secret_values=host_provider_credentials.values(),
+    )
+    _validate_host_provider_credentials(
+        sandbox_mode=sandbox_mode,
+        host_provider_credentials=host_provider_credentials,
+    )
+    broker_env = build_container_egress_env(
+        run_id=run_id,
+        org_id=org_id,
+        ttl_seconds=resolve_egress_token_ttl(sandbox_timeout),
+        provider_credentials=host_provider_credentials or None,
+    )
+    sandbox_envs.update(broker_env)
+    if sandbox_mode != "script" and host_provider_credentials:
+        broker_proxy_base = build_egress_broker_proxy_base_url(run_id, resolve_egress_broker_base_url(provider_type))
+        sandbox_envs[EGRESS_BROKER_URL_ENV] = broker_proxy_base
+        existing_opencode_config = sandbox_envs.get("OPENCODE_CONFIG_CONTENT")
+        sandbox_envs["OPENCODE_CONFIG_CONTENT"] = build_opencode_egress_config(
+            broker_proxy_base_url=broker_proxy_base,
+            token=broker_env[EGRESS_BROKER_TOKEN_ENV],
+            existing_content=existing_opencode_config if isinstance(existing_opencode_config, str) else None,
+            credential_env_names=host_provider_credentials.keys(),
+        )
     return sandbox_envs
 
 

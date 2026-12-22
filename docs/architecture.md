@@ -21,7 +21,7 @@ Farna Control is a self-hosted Delivery Governance Platform: govern the software
 ┌──────────────────────▼───────────────────────────────────────┐
 │                  Core Engine (Python)                         │
 │  ┌────────────┐  ┌──────────┐  ┌──────────┐  ┌───────────┐  │
-│  │ Pipeline   │  │  HITL    │  │  Eval    │  │ Trigger   │  │
+│  │ Pipeline   │  │  HITL    │  │  Check   │  │ Trigger   │  │
 │  │ Engine     │  │ Manager  │  │  Engine  │  │ Engine    │  │
 │  └────────────┘  └──────────┘  └──────────┘  └───────────┘  │
 │  ┌────────────┐  ┌──────────┐  ┌──────────┐  ┌───────────┐  │
@@ -111,7 +111,7 @@ The `PipelineExecutor` (`backend/src/farna/core/pipeline_engine/executor.py`) or
 - Reconciliation sweeps (cron) terminalize stale `running` runs and clear leaked slots
 
 **Retry Policy (FAR-402 P5)**
-- Pipeline-level `retry_policy` defines `max_retries` and `on` events: `stall`, `timeout`, `failure`, `eval_failed`
+- Pipeline-level `retry_policy` defines `max_retries` and `on` events: `stall`, `timeout`, `failure`, `check_failed`
 - Per-node `retry` blocks override the pipeline default
 - Retry re-executes the WHOLE run (fenced pending-reset + backoff + SAQ job re-dispatch)
 - Over-budget guard refuses retry when the attempt already consumed the graph's node-budget allowance
@@ -119,11 +119,11 @@ The `PipelineExecutor` (`backend/src/farna/core/pipeline_engine/executor.py`) or
 - Per-class execution cap: an error-code registry entry may carry `max_attempts`, the most executions of the run's graph that class may consume (first attempt included). It binds every retry path – the in-execute transient requeue and the run-level `retry_policy` re-dispatch – so a deterministic class cannot be retried to the full budget twice over. Currently only `sandbox.no_output_json` is capped (2 attempts, i.e. one retry): a no-output death is usually deterministic (5 x 600s idle timeouts ≈ 137 minutes before the terminal failure), while one retry keeps recovery for a genuine provider hiccup
 
 **Terminalization & Error Codes**
-- Canonical dotted error codes (`agent.failed`, `node.timeout`, `node.deadline_exceeded`, `eval.blocked`, `harness.idempotency_gate`, `sandbox.tier_refused`)
+- Canonical dotted error codes (`agent.failed`, `node.timeout`, `node.deadline_exceeded`, `check.blocked`, `harness.idempotency_gate`, `sandbox.tier_refused`)
 - Legacy aliases mapped via shared `map_legacy_code` table so dotted and legacy spellings behave identically
 - Agent failure elevation (A1): self-reported agent failure elevates to `agent.failed` (feature-flagged)
 - Session-lost classification: envelope retained text surfaces classified to provider codes (e.g., `model.insufficient_funds` for HTTP 402) rather than masked as retryable `sandbox.no_output_json`
-- **Hard-stop terminal verdict (FAR-2888):** a `block` eval or guardrail raises `EvalBlockedError` / `GuardrailBlockedError`, which the streaming exception wrapper maps to the committed terminal pair `eval_failed` / `eval_blocked`. The graph ends there, so no downstream node runs. A pipeline that sets `run_context_defaults.terminal_verdict` (shape `{"node_id": "<graph node id>"}`, frozen onto the run's snapshot) has the engine publish the verdict itself once the terminal status has committed. For a gate that ends the graph, that is the ONE post-commit tail `_run_post_finalize_side_effects` (the same tail `execute()` and `resume()` converge on, after `finalize_cost` has committed); a node-conversion save that would strand the opt-in is refused with a 422 at save time; and a policy-gate pin-mismatch hard stop (a terminal `eval_failed` / `eval_blocked` run that returns from `execute()` / `resume()` before finalize) publishes from the entry point immediately after its own terminalizing transaction commits; and an ingestion-edge guardrail block (a payload refused at creation, which leaves the run terminal before dispatch so it never reaches the executor at all) publishes through `core/dispatch.py::dispatch_run`, the post-commit dispatch seam, with the same snapshot config and forced `state="failure"` semantics. The named node must be a `connector` node whose binding routes the `write` verb (validated with a 422 at pipeline create/update and on every graph write, including the node-conversion save, the MCP full-graph replacement, the MCP connector-bind path and the snapshot rollback); the engine reads the SNAPSHOT's graph and defaults, merges the run's committed `input_payload` into the binding's `data` with the connector-node rule, forces `state="failure"` and a `description` naming the gate (from `runs.error_detail`, sanitised and capped), and writes through a fresh connector hub. Failure-isolated: a missing hub, a bad config or a failed write is logged and never raises out of the publish path or changes the already-committed status; only `eval_blocked` publishes. The pure rules (config resolution, payload build) live in `core/pipeline_engine/terminal_publisher.py`.
+- **Hard-stop terminal verdict (FAR-2888):** a `block` check or guardrail raises `CheckBlockedError` / `GuardrailBlockedError`, which the streaming exception wrapper maps to the committed terminal pair `check_failed` / `check_blocked`. The graph ends there, so no downstream node runs. A pipeline that sets `run_context_defaults.terminal_verdict` (shape `{"node_id": "<graph node id>"}`, frozen onto the run's snapshot) has the engine publish the verdict itself once the terminal status has committed. For a gate that ends the graph, that is the ONE post-commit tail `_run_post_finalize_side_effects` (the same tail `execute()` and `resume()` converge on, after `finalize_cost` has committed); a node-conversion save that would strand the opt-in is refused with a 422 at save time; and a policy-gate pin-mismatch hard stop (a terminal `check_failed` / `check_blocked` run that returns from `execute()` / `resume()` before finalize) publishes from the entry point immediately after its own terminalizing transaction commits; and an ingestion-edge guardrail block (a payload refused at creation, which leaves the run terminal before dispatch so it never reaches the executor at all) publishes through `core/dispatch.py::dispatch_run`, the post-commit dispatch seam, with the same snapshot config and forced `state="failure"` semantics. The named node must be a `connector` node whose binding routes the `write` verb (validated with a 422 at pipeline create/update and on every graph write, including the node-conversion save, the MCP full-graph replacement, the MCP connector-bind path and the snapshot rollback); the engine reads the SNAPSHOT's graph and defaults, merges the run's committed `input_payload` into the binding's `data` with the connector-node rule, forces `state="failure"` and a `description` naming the gate (from `runs.error_detail`, sanitised and capped), and writes through a fresh connector hub. Failure-isolated: a missing hub, a bad config or a failed write is logged and never raises out of the publish path or changes the already-committed status; only `check_blocked` publishes. The pure rules (config resolution, payload build) live in `core/pipeline_engine/terminal_publisher.py`.
 
 **Idempotency Gate (FAR-228)**
 - Guard A (early skip): node output carries `output_json.idempotency_gate` → skip re-firing `agent_signal` triggers
@@ -141,7 +141,7 @@ The `graph_cache` module (`backend/src/farna/core/pipeline_engine/graph_cache.py
 
 - `pipeline_id` + `snapshot_id`: identifies the frozen pipeline definition
 - `pipeline_node_timeout_seconds`: the pipeline-level timeout is baked into every node with a null timeout; keying on it means a PATCH to `node_timeout_seconds` takes effect immediately
-- `graph_struct_hash`: deterministic hash of the graph's port topology (FAR-416/F1) + pipeline retry policy + node-scoped eval definitions (FAR-502); forces recompile when ports, node types, retry policy, or eval definitions change
+- `graph_struct_hash`: deterministic hash of the graph's port topology (FAR-416/F1) + pipeline retry policy + node-scoped check definitions (FAR-502); forces recompile when ports, node types, retry policy, or check definitions change
 
 **Compilation Pipeline**
 1. `_assemble_nodes`: builds raw node functions, computes DAG ancestor sets (FAR-795), wraps each with the retry/compensation wrapper (FAR-402 P5)
@@ -154,15 +154,15 @@ The `graph_cache` module (`backend/src/farna/core/pipeline_engine/graph_cache.py
 - `evict(pipeline_id, snapshot_id)` removes all variants for a snapshot pair
 
 **Cache-Consistent Derived Data**
-- Port topology hash (`compute_port_topology_hash`) and eval defs hash (`compute_eval_defs_hash`) are pure functions of `graph_json` - identical for every compile of the same snapshot
+- Port topology hash (`compute_port_topology_hash`) and check defs hash (`compute_check_defs_hash`) are pure functions of `graph_json` - identical for every compile of the same snapshot
 - DAG ancestor sets (`_compute_dag_ancestor_ids`) derived from forwarding edges only (reject edges excluded)
-- Node type map for HITL gate eval path (source node's CONTRACT output, not merged state)
+- Node type map for HITL gate check path (source node's CONTRACT output, not merged state)
 
 See `backend/src/farna/core/pipeline_engine/graph_cache.py` for implementation.
 
-### Eval Engine (`farna/core/eval_engine/`)
+### Check Engine (`farna/core/check_engine/`)
 
-Post-node automated quality checks. Runs before any HITL gate check on the same edge. Supports six eval types (see `docs/evals.md` for the full contract, including which types are trustworthy for correctness claims):
+Post-node automated quality checks. Runs before any HITL gate check on the same edge. Supports six check types (see `docs/checks.md` for the full contract, including which types are trustworthy for correctness claims):
 
 | Type | Description |
 |------|-------------|
@@ -170,12 +170,12 @@ Post-node automated quality checks. Runs before any HITL gate check on the same 
 | `regex` | Pattern match against output (shape only) |
 | `json_schema` | Validate output against a JSON Schema (shape only) |
 | `custom_function` | User-defined Python function |
-| `guardrail` | Deterministic data-safety check on the input payload (not routed through `EvalEngine`) |
+| `guardrail` | Deterministic data-safety check on the input payload (not routed through `CheckEngine`) |
 | `human_set` | Registered, versioned, human-authored assertion set (the trustworthy correctness path) |
 
-Each eval has a pass threshold and failure behavior: `warn` (soft – run continues) or `block` (hard – run fails at this node). Eval results feed into the Feedback System.
+Each check has a pass threshold and failure behavior: `warn` (soft – run continues) or `block` (hard – run fails at this node). Check results feed into the Feedback System.
 
-**Reviewer Independence Note (FAR-2031):** `model_judge` evals may share a model backend with the node under evaluation – the `ModelBackendHub` decrypts credentials once per run and the same backend ID can be referenced by both the node and its eval. This is acceptable because `model_judge` is explicitly a soft-signal eval (default `failure_behaviour: "warn"`), the evaluated content is wrapped with a guard instruction and delimiters to prevent prompt injection, and `human_set` evals provide the trustworthy correctness path. For correctness-critical gates, use `human_set` evals.
+**Reviewer Independence Note (FAR-2031):** `model_judge` checks may share a model backend with the node under evaluation – the `ModelBackendHub` decrypts credentials once per run and the same backend ID can be referenced by both the node and its check. This is acceptable because `model_judge` is explicitly a soft-signal check (default `failure_behaviour: "warn"`), the evaluated content is wrapped with a guard instruction and delimiters to prevent prompt injection, and `human_set` checks provide the trustworthy correctness path. For correctness-critical gates, use `human_set` checks.
 
 ### HITL Manager (`farna/core/hitl_manager/`)
 
@@ -310,7 +310,7 @@ The baseline (ceiling) for each integration type is defined in a static map in `
 
 Registered LLM provider wrappers. Agents bind to a model backend at pipeline-save time; `model_id` is resolved from `PipelineSnapshot.model_backend_pins_json` at run time – not the live entity – ensuring consistency across pauses/resumes.
 
-Model backends stay first-class for Runner nodes too (ADR 029): D6 (FAR-592) ships per-agent runner bindings, which decrypt the referenced Model Backend at provision time and inject its value as an env var into the workspace (`profile/host credentials < runner bindings < node env_vars_extra`; see Per-agent runner bindings below). Bindings add per-agent Model Backend credentials; the standing profile/host credentials are still injected for non-script sandbox modes, so bindings are not a replacement for them.
+Model backends stay first-class for Runner nodes too (ADR 029): D6 (FAR-592) ships per-agent runner bindings, which resolve the referenced Model Backend at provision time and keep its value host-side in the egress broker behind the per-run token (`FARNA_CONTROL_EGRESS_BROKER_TOKEN`) — never in the workspace env, mounted files or visible configuration. The container's OpenCode config points its provider at the control-plane broker proxy with the opaque token; the broker verifies the token and injects the provider credential on the outbound request (see Per-agent runner bindings below).
 
 | Provider | Status |
 |----------|--------|
@@ -354,7 +354,7 @@ Immutable event recording for all state-changing actions. Written in alpha; view
 
 Maps Farna Control's controls and evidence to the frameworks buyers actually test - SOC 2 Trust Services Criteria (CC6, CC7, CC8 plus the evidence layer), ISO/IEC 42001 clauses touching change approval, oversight and traceability, and the EU AI Act obligations that apply to a system changing software under human oversight. The mapping content is versioned YAML shipped in the product (`backend/src/farna/compliance/mappings/`, `pack_version` + a deterministic content hash), not a website document, so it moves with the release it describes. Coverage is attributed per row and per framework (`satisfied` / `supported` / `customer-responsibility` / `gap`) and every row states the provenance of its evidence (`observed` / `derived` / `customer-supplied`); the loader rejects a pack that claims everything, presents a customer control as Farna Control's, or drops a required SOC 2 clause.
 
-`GET /api/v1/compliance/evidence-index` (permission `compliance.evidence_index.read`, admin) generates the per-instance evidence index: the audit chain, run snapshots, HITL decisions (including human-only approvals), eval results, autonomy promotions and demotions, the release SBOM and the build identity - each keyed to the mapping rows it satisfies, each with its identifiers, location and provenance. A mapped artifact with no records is reported `absent` with a reason and named in `missing_artifact_types`; it is never omitted. The index records the pack version and content hash that produced it. See [`docs/security/compliance-control-mapping.md`](security/compliance-control-mapping.md).
+`GET /api/v1/compliance/evidence-index` (permission `compliance.evidence_index.read`, admin) generates the per-instance evidence index: the audit chain, run snapshots, HITL decisions (including human-only approvals), check results, autonomy promotions and demotions, the release SBOM and the build identity - each keyed to the mapping rows it satisfies, each with its identifiers, location and provenance. A mapped artifact with no records is reported `absent` with a reason and named in `missing_artifact_types`; it is never omitted. The index records the pack version and content hash that produced it. See [`docs/security/compliance-control-mapping.md`](security/compliance-control-mapping.md).
 
 ### Notification System (`farna/core/notifier/`)
 
@@ -391,7 +391,7 @@ Versioned JSON Schema definitions (Draft 2020-12). Schemas are org-scoped, versi
 
 Manages the local library of reusable primitives (agents, schemas, workflows, integrations). Copy-to-adapt via `CopyToAdaptWizard` UI component (ownership picker + optional binding step).
 
-Pipeline-template materialisation (the seeded/library install path, `POST /api/v1/pipelines/from-template/{id}` and `POST /api/v1/libraries/{id}/create-pipeline`) copies every live graph-node and graph-edge field the template declares onto the installed pipeline: connector bindings, router/HITL config, sandbox fields, conditional-edge `condition_expression` and ports. Because every node id is regenerated on install, node-id references nested inside that config – a Router rule's `target`/`target_port` and a HITL config's `reject_target`/`correction_target` – are remapped onto the new ids (a value that is not a known template node id is left unchanged, exactly as edge endpoints are), so a Router or HITL kick-back never routes to a dangling node. Two deliberate exceptions are `policy_gate` (evals and gates are not cloned, so a declared block is stripped with a recorded warning, FAR-1666) and `agent_id` (a template binds agents by `agent_index`, never by an instance-scoped id). A template **cannot materialise triggers**: any accepted primitive whose content declares a non-empty `triggers` list – including a `workflow` export bundle (`content.bundle`, `content.pipeline`) and a collection's nested pins – is refused before any write, rather than installed silently without a trigger that would never fire – create the trigger after install, or use `farna-control apply`. A template's `connector_binding` names a connector **type** (`connector_type_id`), not a live instance, so materialisation resolves that type to an ACTIVE connector instance in the installing organisation and rewrites the persisted binding to the live `ConnectorBinding` shape (`type` + the local `instance_id`, preserving `operation`/`dispatch_action`/`resource`/`filters`/`data`); a type with no active local instance, or no type at all, is refused loudly (422) rather than persisted as an unresolvable binding. The same binding is then subject to the connector team-visibility gate every graph save enforces (a team-private connector owned by another team is the named 409).
+Pipeline-template materialisation (the seeded/library install path, `POST /api/v1/pipelines/from-template/{id}` and `POST /api/v1/libraries/{id}/create-pipeline`) copies every live graph-node and graph-edge field the template declares onto the installed pipeline: connector bindings, router/HITL config, sandbox fields, conditional-edge `condition_expression` and ports. Because every node id is regenerated on install, node-id references nested inside that config – a Router rule's `target`/`target_port` and a HITL config's `reject_target`/`correction_target` – are remapped onto the new ids (a value that is not a known template node id is left unchanged, exactly as edge endpoints are), so a Router or HITL kick-back never routes to a dangling node. Two deliberate exceptions are `policy_gate` (checks and gates are not cloned, so a declared block is stripped with a recorded warning, FAR-1666) and `agent_id` (a template binds agents by `agent_index`, never by an instance-scoped id). A template **cannot materialise triggers**: any accepted primitive whose content declares a non-empty `triggers` list – including a `workflow` export bundle (`content.bundle`, `content.pipeline`) and a collection's nested pins – is refused before any write, rather than installed silently without a trigger that would never fire – create the trigger after install, or use `farna-control apply`. A template's `connector_binding` names a connector **type** (`connector_type_id`), not a live instance, so materialisation resolves that type to an ACTIVE connector instance in the installing organisation and rewrites the persisted binding to the live `ConnectorBinding` shape (`type` + the local `instance_id`, preserving `operation`/`dispatch_action`/`resource`/`filters`/`data`); a type with no active local instance, or no type at all, is refused loudly (422) rather than persisted as an unresolvable binding. The same binding is then subject to the connector team-visibility gate every graph save enforces (a team-private connector owned by another team is the named 409).
 
 ### Declarative Configuration CLI (`farna/cli/apply/`) – FAR-681
 
@@ -456,8 +456,8 @@ The reference-integrity guard test (`tests/architecture/test_feature_flag_refere
    c. The agent's Jinja2 prompt is rendered (sandboxed environment) with `run_context` and previous outputs
    d. The LLM is called through the model backend
    e. Output is validated against the output Schema
-   f. EvalEngine runs configured evals (model_judge, regex, json_schema, custom_function, human_set)
-   g. If eval fails with `block` behavior, run enters `failed` state
+   f. CheckEngine runs configured checks (model_judge, regex, json_schema, custom_function, human_set)
+   g. If a check fails with `block` behavior, run enters `failed` state
    h. If the outgoing edge has a HITL gate, `interrupt()` pauses the run
 
 5. **HITL** – A human claims the gate (atomic DB lock), inspects context, and approves or rejects. Approval continues to the next node; rejection routes to the reject-target node when a reject route is configured (`reject_target` or a reject edge) or produces a FeedbackRecord, and with no reject route it ENDS the run with the terminal `rejected` status (FAR-1487; not `failed`, not `cancelled`). The disposition is `route` (a reject destination exists), `terminate` (the default) or `proceed` (an explicit `on_reject: proceed` on the gate continues down the approve path, as before); an automated `correction_target` wins over terminating, and the reviewer briefing states the consequence in all three cases.
@@ -788,7 +788,7 @@ Organisation
   ├── EnvironmentProfile (org-scoped)
   ├── LibraryPrimitive (org-scoped, primitive_type, content_json)
   ├── AuditEvent (org-scoped, immutable)
-  ├── EvalDefinition (org-scoped)
+  ├── Check (org-scoped)
   ├── FeedbackRecord (org-scoped, run_id, node_id)
   └── VariantGroup (org-scoped, run comparisons)
 ```
@@ -806,11 +806,11 @@ Every table carries `organisation_id`. Row-Level Security is enforced via `SET L
 
 ### Per-agent runner bindings (Model Backends, FAR-592 / D6)
 
-Model Backend credentials are configure-once-reuse-everywhere: an agent declares **runner bindings** (`agent_runner_bindings`, org-scoped table behind `rls_org_isolation` + RLS grants) of the shape `{model_backend, target_env_var, source_field}`. At provision time, in the runner dispatch path, a fresh short-lived `ModelBackendHub` resolves ONLY the referenced backends, decrypts via the secrets backend, injects `target_env_var = <decrypted source_field value>` into the container/workspace env, and is explicitly disposed. Precedence is deliberate and preserved: profile secrets < runner bindings < node `env_vars_extra` – the NODE wins (the PR Reviewer's `GITHUB_TOKEN` override keeps working).
+Model Backend credentials are configure-once-reuse-everywhere: an agent declares **runner bindings** (`agent_runner_bindings`, org-scoped table behind `rls_org_isolation` + RLS grants) of the shape `{model_backend, target_env_var, source_field}`. At provision time, in the runner dispatch path, a fresh short-lived `ModelBackendHub` resolves ONLY the referenced backends, decrypts via the secrets backend, seals the credential into the per-run egress broker token, and is explicitly disposed. Node `env_vars_extra` still merges last and the node still wins for non-provider variables (the PR Reviewer's `GITHUB_TOKEN` override keeps working). The job container never receives the provider credential itself: it receives only the short-lived, audience-bound, run-scoped broker token. Bindings whose target env var has no mediated provider endpoint, and runner bindings on script-mode sandboxes, are refused with `egress.broker_binding_unsupported` rather than silently dropped.
 
-Tier applicability: bindings inject on container/workspace tiers; the Local (host-subprocess) provider refuses at provision time (typed error, `sandbox.tier_refused`) unless the profile's `config_json.allow_runner_env_bindings` is set. Resolution failure is a first-class retryable error (`sandbox.binding_resolution`) whose rate is the D6 rollback trigger. The refusal is terminal end-to-end: the runtime retry/compensation machinery treats `SandboxTierRefusedError` as never-retryable, the executor's run-level handler terminal-fails it directly (before the transient requeue machinery), and the pipeline `retry_policy` gate is skipped for it – a deterministic refusal is only ever resolved by reconfiguration, never by re-dispatch. Bindings accept **org-visible backends only** (`visibility = 'org'`): a save referencing a missing or team-visible backend is rejected with 400 ("bindings accept org-visible backends only"); team-visible backends are a share surface, not a credential source for another agent. Loading a provided-but-unresolvable environment profile also fails CLOSED (refusal) rather than defaulting to the open tier.
+Tier applicability: bindings resolve on container/workspace tiers (the credential stays host-side on the egress broker); the Local (host-subprocess) provider refuses at provision time (typed error, `sandbox.tier_refused`) unless the profile's `config_json.allow_runner_env_bindings` is set. Resolution failure is a first-class retryable error (`sandbox.binding_resolution`) whose rate is the D6 rollback trigger. The refusal is terminal end-to-end: the runtime retry/compensation machinery treats `SandboxTierRefusedError` as never-retryable, the executor's run-level handler terminal-fails it directly (before the transient requeue machinery), and the pipeline `retry_policy` gate is skipped for it – a deterministic refusal is only ever resolved by reconfiguration, never by re-dispatch. Bindings accept **org-visible backends only** (`visibility = 'org'`): a save referencing a missing or team-visible backend is rejected with 400 ("bindings accept org-visible backends only"); team-visible backends are a share surface, not a credential source for another agent. Loading a provided-but-unresolvable environment profile also fails CLOSED (refusal) rather than defaulting to the open tier.
 
-The posture for injected values (distinguish from the FAR-296 per-run minted key): the value IS a standing user-configured credential readable by the agent's own code – that is the feature's purpose. Mitigations: bindings may never target a Farna Control-reserved var (`RESERVED_ENV_VARS` + `FARNA_CONTROL_*` / `GIT_*` – a tested, named denylist; the denylist limitation documented), every injection is audit-logged without values, save-time validation covers name shape/uniqueness/source-field surface, and manage endpoints sit behind the elevated `model_backend.binding.manage` permission. Docs recommend a dedicated restricted runner key per backend. Related org-secret machinery (`env_vars`, `{{ secrets.* }}`, `env_vars_extra`) stays the org-secret alternative; D6 serves per-agent Model-Backend credentials – a different source, not a replacement.
+The posture for bound values (distinguish from the FAR-296 per-run minted key): the value is a standing user-configured provider credential retained host-side on the egress broker and injected by the control-plane proxy route after token verification — it is not readable by the job container. Mitigations: bindings may never target a Farna Control-reserved var (`RESERVED_ENV_VARS` + `FARNA_CONTROL_*` / `GIT_*` – a tested, named denylist; the denylist limitation documented), every resolution is audit-logged without values, save-time validation covers name shape/uniqueness/source-field surface, and manage endpoints sit behind the elevated `model_backend.binding.manage` permission. Docs recommend a dedicated restricted runner key per backend. Related org-secret machinery (`env_vars`, `{{ secrets.* }}`, `env_vars_extra`) stays the org-secret alternative; D6 serves per-agent Model-Backend credentials – a different source, not a replacement.
 
 ## Authentication & Authorization
 
@@ -836,7 +836,7 @@ The posture for injected values (distinguish from the FAR-296 per-run minted key
 
 ### API keys
 
-Format: `mk_<lookup_prefix>_<random_secret>`. Stored as SHA-256 hash. The role ceiling is split by credential **provenance**, not transport: an **org-scoped** key (org-wide, team-scoped, service-owned or per-run; such a key is an unattributed machine identity) is capped at `operator` (trigger runs, approve HITL) and `runner` (trigger runs, read-only); a **user-scoped** key is human-linked and carries its owner's **live** org role, including `admin` (ADR 047 re-reads the role on every call, so a demotion or removal degrades/revokes the key). An admin action taken with a user-scoped key is audited against the human owner, not a generic `api_key` principal. Keys shown once at creation. Listing API keys requires an operator or admin role because the response includes account attribution (`account_kind` and `account_display_name`) and the account email for human owners only; service-account email is always `null`. List and MCP responses never include the raw key value, hashed secret, or any other secret material.
+Format: `mk_<lookup_prefix>_<random_secret>`. Stored as SHA-256 hash. The role ceiling is split by credential **provenance**, not transport: an **org-scoped** key (org-wide, team-scoped, service-owned or per-run; such a key is an unattributed machine identity) is capped at `operator` (trigger runs, approve HITL) and `runner` (trigger runs, read-only); a **user-scoped** key is human-linked and carries its owner's **live** org role, including `admin` (ADR 047 re-reads the role on every call, so a demotion or removal degrades/revokes the key). An admin action taken with a user-scoped key is audited against the human owner, not a generic `api_key` principal. Keys shown once at creation. Listing API keys requires an operator or admin role because the response includes account attribution (`account_kind` and `account_display_name`) and the account email for human owners only; service-account email is always `null`. List and MCP responses never include the raw key value, hashed secret, or any other secret material. Lifecycle changes to a user-scoped key are owner-bound: a key owner at or above the runner permission floor (update requires `api_key.update`, revoke requires `api_key.revoke`) may update or revoke their own key, the admin override is the dedicated admin-only `api_key.manage_any` permission key, and a different non-admin caller is denied before the mutation (HTTP 403 on REST update/revoke, `insufficient_scope` on MCP revoke); missing or partial actor context fails closed. Org-scoped and service-account keys retain their existing management behaviour, and all successful lifecycle changes keep the existing audit attribution.
 
 Every key carries a **caller scope** (`scope` column, immutable post-mint):
 `org` (org-level machine identity, the historical default; includes
@@ -1101,6 +1101,33 @@ OpenTelemetry-native. Default exporter: stdout JSON. Configurable OTLP/**HTTP** 
 
 ---
 
+## Design notes
+
+Detailed design notes for cross-cutting work live under `docs/design/`:
+
+- [E2B Provider-Conformance Rewire](design/e2b-provider-conformance-rewire.md) - inventory and flag-gated plan for moving the E2B managed-sandbox dispatch onto the RuntimeProvider contract (FAR-1050); slices R4 to R6 shipped and retired the flag
+- [Execution Graph Composition](design/execution-graph-composition.md) - execution-graph composition ergonomics: routing and branching, fan-out/fan-in, conditional transitions, HITL as a step, and node-level tool and context scoping (FAR-402)
+- [Feature Enablement](design/feature-enablement.md) - feature enablement and personal sidebar visibility: the enablement model, the admin and personal Features pages, disabled-state copy, and the demo treatment (FAR-3310)
+
+### First-run onboarding: one canonical surface
+
+First-run onboarding has exactly one canonical surface: the `FirstRunWizardModal`
+rendered by the authenticated shell (`frontend/src/components/onboarding/FirstRunWizardModal.vue`).
+It reads readiness from `GET /api/v1/onboarding/first-run`, records the caller's
+own dismissal at `POST /api/v1/onboarding/dismiss`, runs the first agent against
+the shipped Simplest Workflow bundle (one model backend, no connector or schema)
+and shows the run evidence together with the runner prerequisite gate.
+
+The legacy surfaces are retired. `/onboarding` redirects to `/`; the
+`OnboardingWizard` view, `FirstRunFastPath` component, `OnboardingBanner`
+checklist and `useOnboarding` store were removed with their specs, and the
+legacy action routes (`GET /api/v1/onboarding/status`,
+`POST /api/v1/onboarding/actions/{id}/complete` and `.../skip`) are gone. An
+`/onboarding` bookmark resolves to the dashboard, where the first-run modal
+opens if the caller still has an outstanding step. Two legacy rapid-start
+helpers remain outside the wizard contract: `POST /api/v1/onboarding/seed-examples`
+and `POST /api/v1/onboarding/starter-pipeline` (used by the e2e seeder).
+
 ## Architecture Decision Records
 
 ADRs document key trade-offs and are maintained alongside this project's private development tooling (migrated out of this repo 2026-09-02, FAR-434).
@@ -1172,7 +1199,185 @@ optional capabilities as named deltas. It never reads adapter identity, and the
 architecture suite's identity scanner rejects identity tokens in the core controller
 package. `backend/src/farna/composition_root/execution_environment.py` is the only
 importer of the execution-environment adapter and evaluates the sandbox-test
-binding through that core decision before provisioning.
+binding through that core decision before provisioning. Binding selection and
+assembly for an installation happen only in the composition root:
+`farna.composition_root.selection.select_execution_environment_provider` is the
+sole production caller of `RuntimeProviderHub.resolve` (and its registration
+lookups), and `farna.composition_root.installation.mint_installation_bindings`
+selects, assembles and validates every bound slot. Every run-creation origin
+converges on `create_run`, whose shared mint gate
+(`farna.composition_root.binding_validation.validate_snapshot_installation_bindings`)
+validates the frozen snapshot's bound profile before any run row is inserted or
+job starts: a profile-less snapshot resolves the default `e2b` execution-environment
+route and fails closed with `UnboundSlotError` naming the slot and requirement
+only when that default provider is not configured or the hub cannot be built; a
+non-UUID profile id, a missing profile row, or a provider the hub cannot resolve
+fails closed with `UnboundSlotError` naming the slot and requirement, and an
+ineligible capability binding fails closed with
+`BindingRefusedError` naming the refusal and missing capabilities; REST surfaces
+map both to 409 via `mint_refusal_http`. The validation module is
+adapter-free so the DB seam can invoke the composition root without making
+`farna.core` transitively import `farna.adapters`; the structural
+manifest/probe view is shared with the execution-environment adapter through
+`farna.core.runtime_provider.execution_environment_capabilities`. This covers REST manual and
+rerun, MCP manual trigger, trigger test, webhook/replay/tracker intake,
+cron/polling/ongoing fire jobs, agent signal, Slack app_mention, feedback
+correction and variant weighted/batch runs; the dispatch-route resolution gate
+stays as a second fail-closed backstop before a sandbox job starts. The
+returned assembly drives the profile test's provisioning. Architecture tests
+confine concrete adapter imports, adapter assembly calls and runtime-provider
+binding selection to that package.
+
+
+Each run also records an immutable run binding snapshot (`backend/src/farna/binding_snapshot/`,
+table `run_binding_snapshots`, migration 0385) minted inside `create_run` before the
+first node executes: one row per closed port slot with the contract version, adapter
+identifier/version/digest and manifest digest. Resolved capabilities are derived from the
+real bound adapter where one exists: the execution-environment adapter manifest is derived
+from the concrete runtime-provider class (so provider-declared optional capabilities such
+as `log.tail` and `isolation.enforce` are recorded present, and only genuinely absent
+contract capabilities become named deltas) and the concrete model-endpoint adapter's
+declared capabilities (for example `completion.structured` is recorded present for
+adapters that declare native structured output such as Anthropic and OpenAI-compatible
+providers). Slots with no bound concrete adapter (the six non-overlay slots, plus an
+execution-environment or model-endpoint slot with no binding) record an explicit unbound
+adapter identity with no claimed capabilities and a named `unbound` delta for every
+contract capability. The snapshot also records the model requested classes and identities
+(separate values, never joined) with per-field provenance, and the served model
+identity resolved at mint: a requested model class the gateway serves records
+its concrete served identity with the `gateway_served_class` origin, a class the
+gateway does not serve but with a declared fallback proceeds only through that
+fallback with a distinct `declared_fallback` origin, and an unserved class with
+no declared fallback refuses the mint with the named
+`model_endpoint.model_class_not_served` error (a run with no requested model
+class records served identity unavailable with a reason). It also records the
+frozen dispatch binding
+configuration
+(model backend membership/identity/config including fallback chains, check/model-judge and
+correction backends, run-level variant overrides, and the identity/config of every bound
+runner-credential backend; frozen environment profile including its Local-tier
+runner-binding opt-in; frozen agent connector-grant / capability / conformance /
+runner-binding definitions; frozen connector conformance surfaces). A BEFORE UPDATE
+trigger and ORM listener reject any update after mint. The model backend hub,
+schema-contract provider, sandbox dispatch route, runner-binding resolution (binding
+definitions, opt-in decision and bound backend identity), mid-run conformance capability
+manifest and graph-validator model / environment checks resolve from the frozen snapshot
+(loaded or minted once for a legacy run before execution), including after pause and
+resume, so later live model backend membership/config/name, agent
+capability/connector-grant/runner-binding or environment-profile changes or deletion
+cannot alter a minted run's dispatch facts. Historical reads — the run-detail response (run
+record page and first-run receipt) and the signed evidence-pack run record — render the
+frozen slot values from the immutable `run_binding_snapshots` rows only, never from a live
+adapter, binding or configuration row, and never mint a snapshot on a read path; a legacy run
+with no minted snapshot renders a null snapshot on the run record and omits the field from
+the signed record.
+
+Operator controls remain live and fail closed: model-backend deactivation
+(`status != "active"`) and recorded health errors block a minted run at graph validation,
+the model-backend hub loads only active backends, and a bound runner-credential backend
+must still exist and be active when its credential is resolved. Model-backend credentials
+are decrypted from the live secrets backend/ciphertext at hub setup and runner-binding
+values come from the live secret store; those decrypted credentials are not copied into
+the snapshot. The snapshot does freeze the binding configuration verbatim in immutable
+rows — including any credential-shaped values an operator placed in an environment
+profile's `config_json` or a model-backend's `default_params` — and the historical render
+paths apply the canonical config mask so the run-detail response and signed run record
+never render those values raw. Concrete connector-instance credentials, health and
+binding/ACL validation still resolve through the live connector rows at execution setup.
+
+### Versioned conformance kit and adapter registration
+
+`backend/src/farna/core/conformance_kit/` runs one versioned component list
+against an adapter under test, real or fault-injecting fake: capability probe,
+canonical governance-envelope diff, per-field provenance table, fault battery,
+edge battery, captured-wire fixtures, redaction and credential checks and negative
+controls. The redaction and credential component rejects a credential leaked into an
+event field or error message; negative controls inject each CONF-02 violation,
+require a named diagnostic for each and are themselves mutation-tested so a kit
+component that cannot fail is detected. Each result records
+the kit contract version, port contract version, adapter digest and manifest
+digest. The execution-environment conformance projection derives its manifest,
+probe observations, governance envelope, provenance records, fail-closed binding
+fault outcomes, deterministic probe/binding edge outcomes and live manifest/probe
+wire replays from the real `RuntimeProviderAdapter` and its provider; the
+fault-injecting fake starts from a conforming fake provider and injects one
+concrete defect into each of the seven adapter-output components, so the kit rejects
+those components. An adapter
+probe that raises fails closed with an empty observed capability set and a probe
+refusal. Contract versions follow an additive-within-a-major-version policy: a
+minor version adds capabilities or events without breaking the base contract, so a
+minor-version adapter is compatible with the base contract and passes the kit,
+while a major-version mismatch fails closed with a named error naming the port,
+contract version and adapter. `ConformanceKitRegistry` stores kit results and gates
+adapter registration on a stored passing result for a compatible contract version,
+adapter digest and kit contract version; a changed adapter digest without a fresh
+passing result or an incompatible major contract version is refused with
+`AdapterRegistrationBlockedError`; a result whose component rows failed or carried
+diagnostics is refused even if its passed flag is set, so a deliberately broken
+fake cannot pass registration or claim support before proof. The binding decision
+treats same-major contract versions as compatible and refuses a malformed or
+different major version. The composition root builds the closed
+execution-environment manifest and routes registration through that gate with
+`register_execution_environment_adapter`.
+
+### Conformance CI cell matrix
+
+`backend/src/farna/ci_cell_matrix/` defines the conformance CI cell matrix as one
+base end-to-end cell named in the pinned version manifest, one single-seam-swap
+cell per closed port, a deterministic pairwise covering array over the ports that
+share a run path, live parity checks for the runtime and gateway seams, and
+negative-control checks for mutation runs, the import contract and redaction.
+`scripts/generate_ci_cell_matrix.py` renders the committed cells in
+`docs/ci-cell-matrix.md` and fails on drift or a meta-check failure. The
+meta-check asserts the matrix shape and rejects a full cross-product job set; the
+architecture suite (`backend/tests/architecture/test_ci_cell_matrix.py`) runs the
+drift check and the meta-check. There is no full cross-product adapter matrix.
+
+The ARCH-05 binding-swap proof lives in
+`backend/src/farna/ci_cell_matrix/cell_execution.py` and the committed
+binding-agnostic reference pipeline definition at
+`backend/src/farna/ci_cell_matrix/pipeline_definition.yaml`. The definition names
+only closed port capabilities, never a binding. The base cell and each
+single-seam-swap cell execute that same definition unchanged: the base cell
+selects the reference contract-reference binding for every port and a swap cell
+selects the reference-derived alternate contract-reference binding for exactly
+its one port, with every other port on its reference binding. The alternate
+binding is derived from the reference contract-reference fixture: its manifest
+clones the reference manifest payload with a distinct adapter identity, digest
+and conformance-kit proof reference, its adapter carries a distinct
+captured-wire fixture, and it reuses the reference capability set, governance
+events, provenance table, fault battery and edge battery. The alternate binding
+is validated by the versioned conformance kit before use, and each node is
+resolved through its selected binding's capability probe and binding decision;
+the contract-reference bindings do not invoke a live adapter. The generated
+block in `docs/ci-cell-matrix.md` records both cells with their binding
+assignment, the unchanged pipeline definition digest, the governance-envelope
+digest computed from the selected bindings' governance envelopes and whether the
+definition matches the base cell. The execution proof rejects a swap cell whose
+pipeline definition or governance-envelope digest does not match the base cell
+or its assigned bindings, whose binding swap moves no binding or a non-swapped
+port, whose pipeline node outcomes do not match the executed definition and
+bindings, or whose cell is missing. The proof covers a reference-derived
+alternate contract-reference fixture and does not claim an independently
+implemented alternate adapter. The pairwise, live parity and negative-control
+cell executions remain separate deliveries.
+
+### Detection-only hooks and projected rules
+
+In-harness hooks and projected rule files are detection or reported data only;
+they are not prevention. `backend/src/farna/detection_only.py` records
+hook and projected-rule outputs with reported provenance naming the author and
+the canonical `detection-only` label, fails closed on a prevention claim, and
+checks recorded evidence. Migration 0388 creates
+the run-scoped `detection_only_outputs` table with CHECK constraints for the
+reported class, the true detection-only flag and the canonical label;
+`GET /api/v1/runs/{run_id}/detection-only-outputs` serves them through the
+org-scoped run loader and fails the response on any prevention claim. The run
+detail page renders the section with Detection only and Reported labels. The
+architecture copy test (`backend/tests/architecture/test_detection_only_copy.py`)
+fails when a prevention claim attaches to the interface copy, the full
+product-map entry, the Vue component template, the API disclosure or the
+detection-only backend docstrings.
 
 ### Boundary exceptions
 
@@ -1342,10 +1547,12 @@ The adapter is pure (constructs new objects), so extra wire keys are dropped.
 
 Coverage: `[tool.coverage.run]` in `backend/pyproject.toml` measures **branch** coverage
 (not just line coverage) over `src/farna`, and `[tool.coverage.report]` sets
-`fail_under = 89`. There is no per-module threshold in that config; the modules named as
-targets in earlier drafts (`farna.auth`, `pipeline_engine`, `db.rls`) are instead the
-mutation-testing (`mutmut`) `source_paths` alongside `core/license.py` and
-`core/eval_engine/`.
+`fail_under = 89`. There is no per-module threshold in that config. Mutation testing
+(`[tool.mutmut]`) is configured separately: its `source_paths` is only the whole-package
+copy root (`src/farna/`), and the real mutation surface is `only_mutate`, which lists
+`db/rls.py`, `core/license.py`, `core/graph_validator/*`,
+`core/runtime_config/key_bridge.py`, `auth/jwt.py`, `core/ssrf.py` and
+`core/evidence_pack/verify.py`.
 
 ### Frontend API-path guard
 

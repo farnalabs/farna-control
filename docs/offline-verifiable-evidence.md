@@ -84,8 +84,14 @@ outcome as Farna Control recorded it: `run_id`, `run_number`, `organisation_id`,
 `work_intact`, `total_cost_usd`, `total_tokens`, and **`run_classification`** — the
 delivery determination (`value`, `reason`, `delivered_pr_urls`,
 `delivery_confidence` and the provenance fields written at terminalization).
-Raw node outputs and telemetry are deliberately excluded: they are large,
-potentially sensitive, and already represented in the run's audit events.
+When the run has a minted binding snapshot, the record also carries
+`binding_snapshot` — the frozen per-slot adapter identity, capabilities and
+deltas, model identity with per-field provenance and frozen binding
+configuration, rendered from the immutable `run_binding_snapshots` rows only
+(SNAP-02). Sensitive values in that frozen binding configuration are rendered
+through the same config mask as the source surfaces (never raw credentials).
+Raw node outputs and telemetry are deliberately excluded: they are
+large, potentially sensitive, and already represented in the run's audit events.
 
 Because the record travels as an entry in the signed file list, the offline
 verifier checks it exactly like `audit-events.ndjson`: a mutated record fails the
@@ -588,21 +594,38 @@ the workflow resolved and proved on main. The signer workflow identity is
 with `--source-ref refs/heads/main` and `--source-digest <main commit sha>` if
 you need it.
 
-The verifier release requires an operator to create the GitHub Environment
-`verifier-release` restricted to the `main` branch, with required reviewers set
-(required reviewers are mandatory: a release must pause for human approval
-before any job in the environment starts), and to store the seven Windows and
-macOS platform signing credentials there as environment secrets (Windows:
-`WINDOWS_CERT_PFX_BASE64` and `WINDOWS_CERT_PASSWORD`; macOS:
-`MACOS_DEVELOPER_ID_P12_BASE64`, `MACOS_DEVELOPER_ID_P12_PASSWORD`,
-`MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_TEAM_ID` and `MACOS_NOTARY_PASSWORD`).
-`MINISIGN_SECRET_KEY` remains repository-scoped today: the product release
-workflows read it there and those files are deliberately untouched, so the
-environment protects the platform signing credentials; moving the shared key
-into a protected environment for every release workflow is a separate
-follow-up. Because the environment is restricted to the `main` branch, a
-same-repo pull request (whose ref is not `main`) cannot reach its secrets even
-if it edits its workflow file to name the environment.
+The verifier release is gated by a lightweight `approve` job bound to the GitHub
+Environment `verifier-release`: an operator creates that environment restricted
+to the `main` branch with required reviewers set (required reviewers are
+mandatory), and the `approve` job pauses for human approval before the build and
+release jobs start. That environment is an approval gate, not a secret boundary.
+No new signing credentials are needed: the build and sign job reuses the
+repository's existing release signing credentials (the same repository secrets
+the product release workflows use, documented in
+[release-process.md](release-process.md)), and `PYPI_TOKEN` publishes the wheel.
+The build job itself declares no environment, so its Azure OIDC subject stays the
+product signing jobs' existing main-branch binding
+(`repo:farnalabs/farna-control:ref:refs/heads/main`) that the federated
+credential matches. Because the signing credentials are repository secrets
+today, a same-repo pull request workflow that edits a workflow file can read
+repository secrets (fork pull requests receive none); moving shared secrets into
+a protected environment for every release workflow is tracked under FAR-3432.
+Verify the released binaries with the
+[release artefact verification ladder](#release-artefact-verification-ladder).
+
+A verifier release also publishes the standalone `farna-verifier` wheel to PyPI,
+versioned by the same `TOOL_VERSION`: the wheel is built from
+`packaging/farna-verifier` at the verified commit SHA (never the mutable tag),
+checked with `twine check`, and compared against any already-published version
+by file set and SHA-256 digest. An exact published match skips the upload; a
+strict subset from a partial upload resumes with `skip-existing`; a foreign file
+or digest mismatch is refused. The upload uses the pinned
+`pypa/gh-action-pypi-publish` action and the repository secret `PYPI_TOKEN` (with
+PEP 740 attestations disabled while that token is the publisher; trusted
+publishing is tracked under FAR-3011), and every path that completes the state
+check, including the skip path, verifies the published file set and SHA-256
+digests from the PyPI JSON API. The publish job uses the `pypi` environment, the
+same environment the product PyPI publish job uses.
 
 Recommended hardening: add a repository tag ruleset (or immutable releases)
 blocking force-push and deletion of `refs/tags/verifier-v*`. That ruleset is the
@@ -1016,7 +1039,7 @@ tampered record fails.
 Run-level packs compose into a **release evidence** manifest: a signed statement
 over an explicit git range (a tag pair or commit range) that aggregates the run
 packs the release covers — each referenced by the SHA-256 of the
-`run-record.json` inside its pack — plus the tickets in the range, the eval
+`run-record.json` inside its pack — plus the tickets in the range, the check
 outcomes, the skipped guardrail seams, every licence-gate waiver with its owner
 and expiry, and a release sign-off recording whether the signer authored a
 change in the window. It is signed with the same Ed25519 key and verified

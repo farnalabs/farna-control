@@ -169,23 +169,20 @@ def _workflow_install_sites(workflow_name: str) -> tuple[list[str], list[str]]:
     return wrapper_jobs, raw_sync_jobs
 
 
-def test_ci_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
-    wrapper_jobs, raw_sync_jobs = _workflow_install_sites("ci.yml")
-    # The expected count is derived from the workflow itself: every dependency
-    # install site (the retry wrapper, or a raw ``uv sync`` the helper above has
-    # already classified) must be a wrapper site. Pinning a literal here is what
-    # failed the merge train - main's ``== 9`` met the branch's tenth wrapper
-    # install. Deriving both sides from the YAML keeps them self-consistent as
-    # backend jobs are added or removed; an unrouted ``uv sync`` is the only
-    # failure.
+def _assert_workflow_routes_every_uv_sync_through_the_wrapper(workflow_name: str) -> None:
+    _assert_no_raw_uv_sync(workflow_name)
+    wrapper_jobs, raw_sync_jobs = _workflow_install_sites(workflow_name)
     install_sites = wrapper_jobs + raw_sync_jobs
-    assert install_sites, "ci.yml no longer installs uv dependencies through the retry wrapper"
-    assert len(wrapper_jobs) == len(install_sites), f"ci.yml invokes uv sync directly instead of the retry wrapper in job(s): {raw_sync_jobs}"
+    assert install_sites, f"{workflow_name} no longer installs uv dependencies through the retry wrapper"
+    assert len(wrapper_jobs) == len(install_sites), f"{workflow_name} invokes uv sync directly instead of the retry wrapper in job(s): {raw_sync_jobs}"
+
+
+def test_ci_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
+    _assert_workflow_routes_every_uv_sync_through_the_wrapper("ci.yml")
 
 
 def test_merge_validate_workflow_routes_every_uv_sync_through_the_wrapper() -> None:
-    validate = _assert_no_raw_uv_sync("merge-validate.yml")
-    assert validate.count("uv_sync_with_retry.sh") == 6
+    _assert_workflow_routes_every_uv_sync_through_the_wrapper("merge-validate.yml")
 
 
 def test_bdd_workflow_routes_every_uv_sync_through_the_wrapper() -> None:

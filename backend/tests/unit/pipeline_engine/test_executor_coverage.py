@@ -66,7 +66,7 @@ from farna.core.pipeline_engine.executor import (
     _record_chain_end_output,
     _record_node_markers,
     _record_retry_redispatch,
-    _resolve_post_node_eval_target,
+    _resolve_post_node_check_target,
     _retry_after_policy,
     _retry_backoff_seconds,
     _retry_policy_applies,
@@ -1123,7 +1123,7 @@ async def test_chain_end_latches_connector_failure_from_real_envelope():
         pipeline_id=None,
         org_id=None,
         node_token_budgets=None,
-        eval_definitions_by_node=None,
+        check_definitions_by_node=None,
         node_type_map={"node-conn": "connector"},
     )
     event = {
@@ -1307,33 +1307,33 @@ def test_idempotency_gate_false_for_non_dict_inner():
 
 
 # ---------------------------------------------------------------------------
-# _resolve_post_node_eval_target
+# _resolve_post_node_check_target
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_post_node_eval_target_splittable_found():
+def test_resolve_post_node_check_target_splittable_found():
     """When resolve_node_contract_output finds a result, it's returned."""
     envelope = {"output": {"result": "ok"}}
     with patch(
         "farna.core.pipeline_engine.executor.resolve_node_contract_output",
         return_value=(True, {"result": "ok"}),
     ):
-        result = _resolve_post_node_eval_target("n1", envelope, {"n1": "sandbox_agent"})
+        result = _resolve_post_node_check_target("n1", envelope, {"n1": "sandbox_agent"})
     assert result == {"result": "ok"}
 
 
-def test_resolve_post_node_eval_target_splittable_not_found():
+def test_resolve_post_node_check_target_splittable_not_found():
     """Splittable type with no contract output returns the envelope."""
     envelope = {"output": {"status": "done"}}
     with patch(
         "farna.core.pipeline_engine.executor.resolve_node_contract_output",
         return_value=(False, {}),
     ):
-        result = _resolve_post_node_eval_target("n1", envelope, {"n1": "sandbox_agent"})
+        result = _resolve_post_node_check_target("n1", envelope, {"n1": "sandbox_agent"})
     assert result is envelope
 
 
-def test_resolve_post_node_eval_target_non_splittable_dict_inner():
+def test_resolve_post_node_check_target_non_splittable_dict_inner():
     """When resolve_node_contract_output returns False for a splittable type,
     the function returns the envelope (fail-closed for splittable types)."""
     envelope = {"output": {"key": "val"}}
@@ -1342,11 +1342,11 @@ def test_resolve_post_node_eval_target_non_splittable_dict_inner():
         return_value=(False, {}),
     ):
         # "agent" IS in SPLITTABLE_NODE_TYPES, so the function returns the envelope
-        result = _resolve_post_node_eval_target("n1", envelope, {"n1": "agent"})
+        result = _resolve_post_node_check_target("n1", envelope, {"n1": "agent"})
     assert result is envelope
 
 
-def test_resolve_post_node_eval_target_non_splittable_non_dict_inner():
+def test_resolve_post_node_check_target_non_splittable_non_dict_inner():
     """When resolve_node_contract_output returns False for a splittable type,
     the function returns the envelope regardless of inner output type."""
     envelope = {"output": "str"}
@@ -1354,11 +1354,11 @@ def test_resolve_post_node_eval_target_non_splittable_non_dict_inner():
         "farna.core.pipeline_engine.executor.resolve_node_contract_output",
         return_value=(False, {}),
     ):
-        result = _resolve_post_node_eval_target("n1", envelope, {"n1": "agent"})
+        result = _resolve_post_node_check_target("n1", envelope, {"n1": "agent"})
     assert result is envelope
 
 
-def test_resolve_post_node_eval_target_no_node_type():
+def test_resolve_post_node_check_target_no_node_type():
     """Unknown node type uses DEFAULT_NODE_TYPE."""
 
     envelope = {"output": "just-a-string"}
@@ -1366,7 +1366,7 @@ def test_resolve_post_node_eval_target_no_node_type():
         "farna.core.pipeline_engine.executor.resolve_node_contract_output",
         return_value=(False, {}),
     ):
-        result = _resolve_post_node_eval_target("n1", envelope, None)
+        result = _resolve_post_node_check_target("n1", envelope, None)
     # DEFAULT_NODE_TYPE is '' (not splittable); inner_output is "str" (not dict) → envelope
     assert result is envelope
 
@@ -1832,13 +1832,13 @@ def test_retry_after_policy_timeout_node_deadline():
     assert result == 2
 
 
-def test_retry_after_policy_eval_failed_status():
-    result = _retry_after_policy({"max_retries": 2, "on": ["eval_failed"]}, "eval_failed", None)
+def test_retry_after_policy_check_failed_status():
+    result = _retry_after_policy({"max_retries": 2, "on": ["check_failed"]}, "check_failed", None)
     assert result == 2
 
 
-def test_retry_after_policy_eval_failed_code():
-    result = _retry_after_policy({"max_retries": 2, "on": ["eval_failed"]}, "failed", "eval_blocked")
+def test_retry_after_policy_check_failed_code():
+    result = _retry_after_policy({"max_retries": 2, "on": ["check_failed"]}, "failed", "check_blocked")
     assert result == 2
 
 
@@ -1875,7 +1875,7 @@ def test_retry_after_policy_absent_on_all_events():
     assert result == 3
     result = _retry_after_policy({"max_retries": 3}, "failed", "node_timeout")
     assert result == 3
-    result = _retry_after_policy({"max_retries": 3}, "eval_failed", None)
+    result = _retry_after_policy({"max_retries": 3}, "check_failed", None)
     assert result == 3
 
 
@@ -2409,7 +2409,23 @@ def test_sandbox_capacity_exceeded_error():
     org_id = uuid.uuid4()
     exc = SandboxCapacityExceededError(org_id)
     assert exc.org_id == org_id
-    assert str(org_id) in str(exc)
+    assert str(exc) == f"Sandbox concurrency limit reached for org {org_id}; gate left undecided. Retry when capacity frees up."
+    assert exc.node_id is None
+
+
+def test_sandbox_capacity_exceeded_error_string_message_shape():
+    """The dispatch seam constructs the same class from the runner refusal message."""
+    from farna.core.pipeline_engine.sandbox_errors import SandboxNodeFailedError
+
+    message = "Runner dispatch denied: org at capacity"
+    exc = SandboxCapacityExceededError(message)
+    assert str(exc) == message
+    assert exc.org_id is None
+    assert exc.node_id is None
+    assert isinstance(exc, SandboxNodeFailedError)
+
+    with_node = SandboxCapacityExceededError(message, node_id="node-7")
+    assert with_node.node_id == "node-7"
 
 
 # ---------------------------------------------------------------------------
@@ -2780,9 +2796,9 @@ def test_retry_after_policy_legacy_executor_stalled():
     assert result == 2
 
 
-def test_retry_after_policy_legacy_eval_blocked():
-    """Legacy 'eval_blocked' maps to 'eval.blocked' which matches eval_failed event."""
-    result = _retry_after_policy({"max_retries": 2, "on": ["eval_failed"]}, "failed", "eval_blocked")
+def test_retry_after_policy_legacy_check_blocked():
+    """Legacy 'check_blocked' maps to 'check.blocked' which matches check_failed event."""
+    result = _retry_after_policy({"max_retries": 2, "on": ["check_failed"]}, "failed", "check_blocked")
     assert result == 2
 
 
