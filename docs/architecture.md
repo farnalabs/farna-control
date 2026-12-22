@@ -1544,9 +1544,10 @@ sync, source changed, compiled stale, source missing) and projects the compiled
 documents into workspace files. Synthetic reference conformance fixtures replay
 the Python-stack compile, pin, drift and project operations through the versioned
 conformance kit; the binding is recorded in the pinned version manifest with its
-capability proof. A credential-shaped value in rule source (path or content) or in a compiled
-artefact (content or metadata) fails closed with a named error naming only the
-offending path, so it is never projected. Compiled rule targets are confined to
+capability proof. Known credential value formats and sensitive-key assignments in rule source
+(path, content or parsed frontmatter) or in a compiled artefact (content or
+metadata) fail closed with a named error naming only the offending path, so
+they are never projected. Compiled rule targets are confined to
 `AGENTS.md`, `.farna-rules/` and `.farna-guidance/`. Projected rule files are reported, detection-only data
 recorded with reported provenance and the canonical detection-only label; they
 are never prevention and projection leaves the out-of-process sandbox floor
