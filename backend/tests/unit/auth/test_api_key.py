@@ -1533,6 +1533,18 @@ async def test_run_token_mint_denial_denies_revoked_owner_without_linked_keys() 
 
 
 @pytest.mark.asyncio
+async def test_run_token_mint_denial_resolves_run_owner_uuid_without_keys() -> None:
+    owner_id = uuid.uuid4()
+    session = _denial_session(keys_rows=[], run_account_id=owner_id)
+    with patch(
+        "farna.db.crud.org_membership.resolve_live_role_and_kind",
+        AsyncMock(return_value=("operator", "human")),
+    ):
+        denial = await run_token_mint_denial(session, org_id=uuid.uuid4(), run_id=uuid.uuid4())
+    assert denial is None
+
+
+@pytest.mark.asyncio
 async def test_run_token_mint_denial_accepts_string_owner_account_id() -> None:
     owner_id = uuid.uuid4()
     session = _denial_session(keys_rows=[], run_account_id=str(owner_id))
@@ -1587,6 +1599,48 @@ async def test_async_run_token_mint_denial_skips_when_identifiers_are_not_uuids(
     denial = await async_run_token_mint_denial(session_factory=factory, org_id=org_id, run_id=run_id)
     assert denial is None
     factory.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_async_run_token_mint_denial_runs_gate_in_background_session() -> None:
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _session(_org_id: Any, *, session_factory: Any = None) -> Any:
+        yield "background-session"
+
+    with (
+        patch("farna.db.background.background_session", new=_session),
+        patch("farna.auth.api_key.run_token_mint_denial", AsyncMock(return_value="key_revoked")) as gate,
+    ):
+        denial = await async_run_token_mint_denial(
+            session_factory=lambda: None,
+            org_id=uuid.uuid4(),
+            run_id=uuid.uuid4(),
+        )
+    assert denial == "key_revoked"
+    assert gate.await_args.args[0] == "background-session"
+
+
+@pytest.mark.asyncio
+async def test_async_run_token_mint_denial_reraises_cancellation() -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _cancelled(_org_id: Any, *, session_factory: Any = None) -> Any:
+        raise asyncio.CancelledError
+        yield
+
+    with (
+        patch("farna.db.background.background_session", new=_cancelled),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await async_run_token_mint_denial(
+            session_factory=lambda: None,
+            org_id=uuid.uuid4(),
+            run_id=uuid.uuid4(),
+        )
 
 
 @pytest.mark.asyncio
