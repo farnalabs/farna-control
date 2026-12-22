@@ -104,18 +104,21 @@ def docker_engine_configured() -> bool:
     FAR-3070: the status probe must answer the SAME question ``build_hub``
     answers, or the UI reports a healthy engine the dispatcher cannot use (the
     reported bug: status healthy, dispatch ``SandboxDispatchUnboundError``). So
-    this delegates to :func:`farna.core.runtime_provider.docker_endpoint.docker_provider_would_register`
-    — an explicit env endpoint that also passes the FAR-1038 TLS gate — rather
-    than the orphan sweep's broader "is any endpoint present" question. A
-    native install gets the env endpoint from the launcher at boot; a
-    configured-but-unusable endpoint (e.g. remote without TLS) reads here as
-    NOT configured, never healthy.
+    this delegates to the shared registration gate
+    :func:`farna.core.runtime_provider.configured_runner_providers` and reads
+    ``runner_docker`` from its answer: an explicit env endpoint that passes the
+    FAR-1038 TLS gate AND a Docker provider module that imports. A native
+    install gets the env endpoint from the launcher at boot; a
+    configured-but-unusable endpoint (e.g. remote without TLS) or an
+    unimportable Docker provider module reads here as NOT configured, never
+    healthy — matching the hub, which registers no Docker provider in either
+    case.
     """
     # Imported lazily to keep this module's import graph free of the
     # runtime-provider package (it is only needed on the request path).
-    from farna.core.runtime_provider.docker_endpoint import docker_provider_would_register
+    from farna.core.runtime_provider import configured_runner_providers
 
-    return docker_provider_would_register()
+    return "runner_docker" in configured_runner_providers()
 
 
 class _EngineBoundary(DockerEngineBoundary):

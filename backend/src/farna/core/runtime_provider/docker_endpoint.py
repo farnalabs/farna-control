@@ -22,9 +22,10 @@ gate. It answers three questions from one place:
    loopback TCP, Windows named pipe, or a local Docker context) that the native
    LAUNCHER may establish by setting ``FARNA_CONTROL_DOCKER_HOST`` at boot.
 3. :func:`docker_provider_would_register` / :func:`docker_endpoint_unusable_reason`
-   — whether that configured endpoint is one the hub can actually register
-   (TLS-valid), which is what the Runners status probe must report so status and
-   dispatch never disagree.
+   — whether that configured endpoint passes the FAR-1038 TLS gate. This is
+   the endpoint half of Docker registration only; :func:`configured_runner_providers`
+   adds the provider-module importability check and is what the Runners status
+   probe and first-run readiness report, so status and dispatch never disagree.
 
 CONSENT SEMANTICS — why the launcher setting the variable is an operator-level
 opt-in, not a silent capability grant:
@@ -514,10 +515,14 @@ def docker_endpoint_unusable_reason(env: Mapping[str, str] | None = None) -> str
 
 
 def docker_provider_would_register(env: Mapping[str, str] | None = None) -> bool:
-    """Whether ``build_hub`` will register the Docker provider for this process.
+    """Whether the Docker endpoint/TLS gate passes for this process.
 
-    The status probe must answer the SAME question the hub answers, or the UI
-    shows a healthy engine that cannot dispatch (FAR-3070). That is exactly:
-    an explicit env endpoint is set AND it passes the FAR-1038 TLS gate.
+    This is one half of the registration decision, not the whole of it: an
+    explicit env endpoint is set AND it passes the FAR-1038 TLS gate. The hub
+    also requires the concrete Docker provider module to import, which
+    :func:`farna.core.runtime_provider.configured_runner_providers` checks on
+    top of this predicate. Status probes and readiness must read the shared
+    gate (``configured_runner_providers()``), not this predicate alone, or they
+    report a Docker engine the hub will not register (FAR-3070).
     """
     return resolve_docker_host(env) is not None and docker_endpoint_unusable_reason(env) is None

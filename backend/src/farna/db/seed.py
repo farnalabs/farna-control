@@ -179,8 +179,9 @@ async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, 
     API key is configured (environment variable or runtime override) and has
     no shipped profile. A fresh install with no registered runner provider
     seeds no profile; the skip log names the configuration to set, the Docker
-    TLS remediation when a configured endpoint is unusable, or the missing
-    ``kubernetes-asyncio`` SDK when Kubernetes is enabled without it.
+    TLS remediation when a configured endpoint is unusable, the unimportable
+    provider module when an enabled provider's dependency is missing, or the
+    missing ``kubernetes-asyncio`` SDK when Kubernetes is enabled without it.
     Idempotent per provider: an org that already carries a live profile of
     that provider keeps it, and template updates stay live-drift surfaced.
     """
@@ -188,6 +189,7 @@ async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, 
         configured_runner_providers,
         docker_endpoint_unusable_reason,
         kubernetes_registration_blocked_reason,
+        provider_module_blocked_reason,
     )
     from farna.db.bundled_runner_template import (
         BUNDLED_RUNNER_PROVIDER_TYPE,
@@ -200,10 +202,13 @@ async def seed_bundled_runner_profile(session: AsyncSession, org_id: uuid.UUID, 
     if not configured:
         unusable_reason = docker_endpoint_unusable_reason()
         kubernetes_blocked_reason = kubernetes_registration_blocked_reason()
+        import_blocked_reason = provider_module_blocked_reason()
         if unusable_reason is not None:
             remediation = f"{unusable_reason} No runner profile was seeded."
         elif kubernetes_blocked_reason is not None:
             remediation = f"{kubernetes_blocked_reason}; no runner profile was seeded."
+        elif import_blocked_reason is not None:
+            remediation = f"{import_blocked_reason}; no runner profile was seeded."
         else:
             remediation = "Configure an execution engine and restart: set FARNA_CONTROL_E2B_API_KEY, FARNA_CONTROL_DOCKER_HOST, or FARNA_CONTROL_KUBERNETES_ENABLED=1; no runner profile was seeded."
         _log.warning(

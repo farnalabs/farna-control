@@ -408,9 +408,10 @@ async def get_runners_status(
     # identical, only no longer a potential stall source.
     docker_configured = await asyncio.to_thread(docker_engine_configured)
     # The shared runtime-provider registration gate is the single source for
-    # Kubernetes/E2B; Docker keeps its docker_engine_configured() seam (which
-    # delegates to the same predicate) so the existing status contract is
-    # unchanged when only Docker is configured.
+    # every engine (including Docker). docker_engine_configured() delegates to
+    # that same gate ("runner_docker" in configured_runner_providers()), so
+    # Docker keeps its status seam while reporting the gate's exact answer
+    # (endpoint + TLS + provider-module importability).
     configured_providers = configured_runner_providers()
     kubernetes_configured = "kubernetes" in configured_providers
     engine_configured = docker_configured or kubernetes_configured or "e2b" in configured_providers

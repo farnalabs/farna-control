@@ -16,7 +16,8 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
 
@@ -221,6 +222,30 @@ def test_remote_env_endpoint_with_tls_registers_and_reads_configured(
     assert docker_endpoint_unusable_reason() is None
     assert docker_engine_configured() is True
     assert isinstance(build_hub().get("runner_docker"), DockerRuntimeProvider)
+
+
+def test_docker_provider_module_import_failure_reads_not_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The endpoint gate passing is not enough: an unimportable Docker
+    provider module means the hub registers nothing, so status must agree."""
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+    real_import = cast(Any, __import__)
+
+    def _fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "farna.core.runtime_provider.docker" or name.startswith("farna.core.runtime_provider.docker."):
+            raise ImportError("aiodocker dependency missing")
+        return real_import(name, *args, **kwargs)
+
+    with patch("builtins.__import__", side_effect=_fake_import):
+        endpoint_passes = docker_provider_would_register()
+        engine_configured = docker_engine_configured()
+        hub = build_hub()
+
+    assert endpoint_passes is True
+    assert engine_configured is False
+    assert hub.get("runner_docker") is None
 
 
 # ---------------------------------------------------------------------------

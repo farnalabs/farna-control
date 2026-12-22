@@ -64,6 +64,7 @@ __all__ = [
     "egress_tier_for_provider_type",
     "env_var_for_provider_type",
     "kubernetes_registration_blocked_reason",
+    "provider_module_blocked_reason",
     "runtime_provider_class_for_type",
     "validate_workspace_network",
 ]
@@ -941,6 +942,29 @@ def _provider_module_importable(provider_type: str) -> bool:
     return True
 
 
+def provider_module_blocked_reason(env: Mapping[str, str] | None = None) -> str | None:
+    """Why an enabled runner provider's concrete module cannot be imported, or ``None``.
+
+    Mirrors :func:`configured_runner_providers`: a provider whose enabling
+    configuration is present (a Docker endpoint passing TLS, Kubernetes enabled
+    with its SDK, or an E2B key) but whose concrete provider module raises
+    ``ImportError`` is excluded from the shared gate. Returns remediation naming
+    the unimportable module (and its optional dependency) so the boot seed's
+    skip warning does not tell an operator to set an env var that is already
+    set. ``None`` when no enabled provider is blocked on importability.
+    """
+    blocked: list[str] = []
+    if docker_provider_would_register(env) and not _provider_module_importable("runner_docker"):
+        blocked.append("the Docker provider module (farna.core.runtime_provider.docker) could not be imported (its aiodocker dependency is missing)")
+    if _kubernetes_registration_enabled(env) and not _provider_module_importable("kubernetes"):
+        blocked.append("the Kubernetes provider module (farna.core.runtime_provider.k8s) could not be imported")
+    if _e2b_registration_enabled(env) and not _provider_module_importable("e2b"):
+        blocked.append("the E2B provider module (farna.core.runtime_provider.e2b) could not be imported")
+    if not blocked:
+        return None
+    return "; ".join(blocked) + "; install the missing dependency and restart"
+
+
 def configured_runner_providers(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     """Return the runner provider types :func:`build_hub` registers for this process.
 
@@ -979,11 +1003,14 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
       host-process fallback).
     - ``e2b`` — registered when ``FARNA_CONTROL_E2B_API_KEY`` is set (env var or
       runtime override — both resolved via ``key_bridge.get_e2b_api_key``,
-      the same bridge the node-runner enforcement check uses, FAR-1159).
+      the same bridge the node-runner enforcement check uses, FAR-1159) AND
+      the E2B provider module imports.
     - ``runner_docker`` (aliases ``docker`` / ``local_docker``) — registered
       when ``FARNA_CONTROL_DOCKER_HOST`` or ``DOCKER_HOST`` is set AND the
-      endpoint passes the FAR-1038 TLS gate (an unusable endpoint logs its
-      remediation and stays unregistered). An unrelated
+      endpoint passes the FAR-1038 TLS gate AND the Docker provider module
+      imports (an unusable endpoint logs its remediation and stays
+      unregistered; an unimportable module logs that its dependency is
+      missing). An unrelated
       ``FARNA_CONTROL_RUNNER_*`` variable does NOT register Docker (FAR-996).
       On a NATIVE install the launcher sets ``FARNA_CONTROL_DOCKER_HOST`` at
       boot from a discovered LOCAL endpoint (unix socket / loopback / named

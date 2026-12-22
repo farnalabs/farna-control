@@ -44,7 +44,8 @@ local socket. The raw socket is an operator override – prefer the proxy.
 
 **Registration matrix**: the Bundled Runner provider (`runner_docker`)
 registers when a Docker endpoint (`FARNA_CONTROL_DOCKER_HOST` or `DOCKER_HOST`) is
-set. An unrelated `FARNA_CONTROL_RUNNER_*` variable (for example
+set, the endpoint passes the FAR-1038 TLS gate, and the Docker provider module
+imports (`aiodocker` installed). An unrelated `FARNA_CONTROL_RUNNER_*` variable (for example
 `FARNA_CONTROL_RUNNER_MACHINE_ID`) does NOT register it (FAR-996). With no endpoint
 set, it does not register – binding a profile to it then raises a typed
 dispatch error naming `FARNA_CONTROL_DOCKER_HOST` (remediation copy), never a
@@ -204,17 +205,20 @@ providers this deployment actually registers, and seeds only for those:
 
 - **"Bundled Runner (Docker)"** (`provider_type` `runner_docker`) when an
   explicit Docker endpoint (`FARNA_CONTROL_DOCKER_HOST` or `DOCKER_HOST`) is
-  configured and passes the FAR-1038 TLS gate.
+  configured, passes the FAR-1038 TLS gate, and the Docker provider module
+  imports (`aiodocker` installed).
 - **"Kubernetes Runner"** (`provider_type` `kubernetes`) when
-  `FARNA_CONTROL_KUBERNETES_ENABLED` is enabling and the `kubernetes-asyncio`
-  SDK is importable.
+  `FARNA_CONTROL_KUBERNETES_ENABLED` is enabling, the `kubernetes-asyncio`
+  SDK is importable, and the Kubernetes provider module imports.
 
 E2B registers as the profile-less default route with no shipped profile. An
-install with no registered runner provider — a default fresh install, or an
-E2B-only install — seeds no environment profile; the skip warning names the
-missing configuration, TLS remediation or SDK. The first tenant org is also
-re-seeded idempotently at API boot (an install upgraded from a build that
-predates the hook gains the profile for its registered providers). Re-seeding is
+install with no registered runner provider (a default fresh install) seeds no
+environment profile, and the skip warning names the missing configuration, TLS
+remediation, unimportable provider dependency, or SDK. An E2B-only install
+also seeds no environment profile (E2B needs no profile) and logs no skip
+warning. The first tenant org is also re-seeded idempotently at API boot (an
+install upgraded from a build that predates the hook gains the profile for its
+registered providers). Re-seeding is
 idempotent per provider and never rewrites an existing row. A template change –
 including an advanced first-party image digest – surfaces as drift on any row
 the template still owns (empty, the placeholder, or a first-party runner

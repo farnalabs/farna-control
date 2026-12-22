@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.core.bundled_runner.health_probe import docker_engine_configured
 from farna.core.runtime_provider import (
     _provider_module_importable,
     build_hub,
@@ -73,19 +74,31 @@ def _seed_session() -> MagicMock:
 
 async def test_docker_module_import_failure_excluded_from_gate_hub_and_seed(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
     session = _seed_session()
 
-    with patch("builtins.__import__", side_effect=_fake_import_raising("farna.core.runtime_provider.docker")):
+    with (
+        patch("builtins.__import__", side_effect=_fake_import_raising("farna.core.runtime_provider.docker")),
+        caplog.at_level(logging.WARNING, logger="farna.db.seed"),
+    ):
         configured = configured_runner_providers()
         hub = build_hub()
+        engine_configured = docker_engine_configured()
         await seed_bundled_runner_profile(session, _ORG, _ACCOUNT)
 
     assert not configured
     assert hub.get("runner_docker") is None
+    assert engine_configured is False
     assert session.add.call_count == 0
     assert session.flush.await_count == 0
+    skipped = [record for record in caplog.records if "seed.runner_profile_skipped_no_provider" in record.getMessage()]
+    assert len(skipped) == 1
+    remediation = str(skipped[0].remediation)
+    assert "farna.core.runtime_provider.docker" in remediation
+    assert "aiodocker" in remediation
+    assert "FARNA_CONTROL_DOCKER_HOST" not in remediation
 
 
 async def test_e2b_module_import_failure_excluded_from_gate_hub_and_seed(

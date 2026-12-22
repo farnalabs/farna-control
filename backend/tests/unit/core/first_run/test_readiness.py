@@ -463,6 +463,8 @@ async def test_a_dismissed_wizard_is_not_shown_even_when_actionable(db_session: 
 
 
 async def test_the_builder_reports_a_ready_runner_from_a_fresh_probe(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+
     async def _not_dismissed(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
         return False
 
@@ -601,3 +603,37 @@ async def test_a_kubernetes_provider_module_import_failure_is_not_ready(
     assert result.runner_readiness.state == "not_ready"
     assert result.runner_readiness.reason is not None
     assert "No execution engine is configured" in result.runner_readiness.reason
+
+
+async def test_a_docker_provider_module_import_failure_reports_no_engine_not_no_profile(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAR-3490: a Docker endpoint with an unimportable Docker provider module
+    is excluded by the shared gate. Even with a stale Docker engine bool passed
+    through the seam, readiness must take the no-engine branch rather than
+    falling through to the no-profile answer."""
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+    real_import = __import__
+
+    def _fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "farna.core.runtime_provider.docker" or name.startswith("farna.core.runtime_provider.docker."):
+            raise ImportError("docker provider dependency missing")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", _fake_import)
+    result = await build_first_run_readiness(
+        db_session,
+        org_id=_ORG_ID,
+        account_id=_ACCOUNT_ID,
+        org_role="admin",
+        key_grants=None,
+        engine_configured=True,
+        now=_NOW,
+    )
+
+    assert result.runner_readiness.state == "not_ready"
+    assert result.runner_readiness.reason is not None
+    assert "No execution engine is configured" in result.runner_readiness.reason
+    assert "No runner profile exists" not in result.runner_readiness.reason
