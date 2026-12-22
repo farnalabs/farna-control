@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "f8d412fd23d8261726242aa243ab694fc2721e37",
-  "batch_head_sha": "4ca8e4faa192cbb71e42b25c1eb785d979679616",
+  "batch_head_sha": "b5d355d7176796a8ae6d42a67f1ba6f638575e03",
   "batch_id": "1797913347-0c198298",
   "branch": "batch/1797913347-0c198298",
   "checkpointed_at": "2026-12-22T04:22:42Z",
@@ -183,13 +183,7 @@
       ],
       "number": 4575,
       "title": "feat(FAR-3360): ship reference-stack tuple and generated supported-stack tables"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix-roll-503-3507",
       "head_sha": "27bbedfc35ef18f147be395a801aa3cfa3e29d4d",
@@ -201,7 +195,13 @@
       ],
       "number": 4576,
       "title": "fix(FAR-3507): do not gate API readiness on the system worker, and bound the SAQ worker shutdown"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3308-docs-sweep",
       "head_sha": "a00e4f9fd58ccaaa84e6b9cfc95bac5f51587204",
@@ -254,6 +254,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T04:36:34Z",
+  "updated_at": "2026-12-22T04:37:22Z",
   "version": 1
 }
