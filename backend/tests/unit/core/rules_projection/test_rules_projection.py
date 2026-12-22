@@ -340,6 +340,20 @@ def test_credential_in_compiled_artefact_metadata_is_refused_by_projection() -> 
     leaked_source = replace(clean, source_digests=leaked_source_digests)
     with pytest.raises(RulesProjectionCredentialError):
         adapter.project_rules(replace(leaked_source, digest=leaked_source.recomputed_digest))
+    leaked_source_digest_value = ((clean.source_digests[0][0], credential), *clean.source_digests[1:])
+    leaked_value = replace(clean, source_digests=leaked_source_digest_value)
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.project_rules(replace(leaked_value, digest=leaked_value.recomputed_digest))
+    leaked_top_level = replace(clean, source_digest=credential)
+    leaked_top_level = replace(leaked_top_level, digest=leaked_top_level.recomputed_digest)
+    with pytest.raises(RulesProjectionCredentialError) as top_level_info:
+        adapter.project_rules(leaked_top_level)
+    assert "compiled-rule-artefact:source_digest" in top_level_info.value.paths
+    assert credential not in str(top_level_info.value)
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.pin_compiled_digest(leaked_top_level)
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.detect_drift(clean_reference_source(), leaked_top_level)
 
 
 def test_clean_rule_source_with_benign_token_prose_is_projected() -> None:

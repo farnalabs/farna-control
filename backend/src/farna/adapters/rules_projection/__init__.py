@@ -289,8 +289,16 @@ def _credential_paths_from_files(files: Iterable[RuleSourceFile]) -> tuple[str, 
 
 def _credential_paths_from_artefact(artefact: CompiledRuleArtefact) -> tuple[str, ...]:
     offending: list[str] = []
-    for path, _digest in artefact.source_digests:
-        if _has_credential(path):
+    top_level = (
+        ("stack_tuple", artefact.stack_tuple),
+        ("source_digest", artefact.source_digest),
+        ("digest", artefact.digest),
+    )
+    for field_name, value in top_level:
+        if _has_credential(value):
+            offending.append(f"compiled-rule-artefact:{field_name}")
+    for path, digest in artefact.source_digests:
+        if _has_credential(path) or _has_credential(digest):
             offending.append(path)
     for document in artefact.documents:
         metadata = (
@@ -300,6 +308,7 @@ def _credential_paths_from_artefact(artefact: CompiledRuleArtefact) -> tuple[str
             document.document_id,
             document.display_name,
             document.content,
+            document.content_digest,
         )
         if any(_has_credential(field) for field in metadata):
             offending.append(document.target_path)
