@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { h, nextTick } from 'vue'
+import { h, nextTick, type Slot } from 'vue'
 
 // Viewport-fit coverage for PipelineEditorView: the FAR-1841 mobile fit, the
 // FAR-1851 desktop fold fit, and the FAR-1861 mobile-sheet dialog semantics.
@@ -26,21 +26,101 @@ vi.mock('../lib/api/client', async () => (await import('./helpers/pipelineEditor
 import PipelineEditorView from '../views/PipelineEditorView.vue'
 import { usePlanStore } from '../stores/planStore'
 import { FOCUSABLE_SELECTOR } from '../composables/useFocusTrap'
+import type Button from '../components/ui/Button.vue'
+import type { EditorEdge, EditorNode } from '../views/pipelineEditorTypes'
+
+// ---------------------------------------------------------------------------
+// The view's setup bindings, declared for this spec.
+//
+// `PipelineEditorView` is a `<script setup>` component whose `defineExpose`
+// carries only the conversion helpers, while `wrapper.vm` really is the whole
+// setup proxy. This spec drives that proxy directly (viewport fit, sheets,
+// popover anchoring), so the bindings it touches are declared here and
+// `editorVm` checks the instance carries them before handing it back.
+// ---------------------------------------------------------------------------
+
+/**
+ * A raw graph edge as a spec seeds it: `source_port`/`target_port` are
+ * required by the generated wire schema but never read by the edge sheet.
+ */
+type EditorEdgeFixture = Omit<EditorEdge, 'source_port' | 'target_port'> & {
+  source_port?: string
+  target_port?: string
+}
+
+type ButtonInstance = InstanceType<typeof Button>
+
+interface PipelineEditorMobileFitVm {
+  editorRootRef: HTMLElement | null
+  editorFitHeightPx: number | null
+  retryPolicyToggleRef: ButtonInstance | null
+  retryPolicyPanelStyle: Record<string, string>
+  selectedNodeData: EditorNode | null
+  selectedEdgeData: EditorEdgeFixture | null
+  refitEditorFit: () => void
+  scheduleEditorRefit: () => void
+  setupEditorFitObserver: (root: HTMLElement | null) => void
+  onSheetKeydown: (event: KeyboardEvent) => void
+  anchoredPopoverStyle: (
+    trigger: HTMLElement | null,
+    preferredWidth: number,
+    align?: 'left' | 'right',
+  ) => Record<string, string>
+  positionRetryPolicyPanel: () => void
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+/**
+ * Runtime check that the mounted instance carries the setup bindings this
+ * spec drives. It asserts presence, not a shape: the binding types above are
+ * the view's own, and the compiler governs their use.
+ */
+function isPipelineEditorMobileFitVm(value: unknown): value is PipelineEditorMobileFitVm {
+  return (
+    isRecord(value) &&
+    'editorRootRef' in value &&
+    'editorFitHeightPx' in value &&
+    'retryPolicyToggleRef' in value &&
+    'retryPolicyPanelStyle' in value &&
+    'selectedNodeData' in value &&
+    'selectedEdgeData' in value &&
+    typeof value.refitEditorFit === 'function' &&
+    typeof value.scheduleEditorRefit === 'function' &&
+    typeof value.setupEditorFitObserver === 'function' &&
+    typeof value.onSheetKeydown === 'function' &&
+    typeof value.anchoredPopoverStyle === 'function' &&
+    typeof value.positionRetryPolicyPanel === 'function'
+  )
+}
+
+/** The mounted component instance, typed as the bindings this spec drives. */
+function editorVm(wrapper: { vm: unknown }): PipelineEditorMobileFitVm {
+  const vm = wrapper.vm
+  if (!isPipelineEditorMobileFitVm(vm)) {
+    throw new Error('mounted instance does not expose the PipelineEditorView bindings')
+  }
+  return vm
+}
 
 const originalMatchMedia = window.matchMedia
 const originalInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
 
 function setMatchMedia(matches: boolean) {
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches,
-    media: query,
-    onchange: null,
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    dispatchEvent: vi.fn(),
-  })) as unknown as typeof window.matchMedia
+  window.matchMedia = vi
+    .fn<(query: string) => MediaQueryList>()
+    .mockImplementation((query: string) => ({
+      matches,
+      media: query,
+      onchange: null,
+      addListener: vi.fn<MediaQueryList['addListener']>(),
+      removeListener: vi.fn<MediaQueryList['removeListener']>(),
+      addEventListener: vi.fn<MediaQueryList['addEventListener']>(),
+      removeEventListener: vi.fn<MediaQueryList['removeEventListener']>(),
+      dispatchEvent: vi.fn<MediaQueryList['dispatchEvent']>(),
+    }))
 }
 
 function setViewport(innerHeight: number) {
@@ -48,7 +128,8 @@ function setViewport(innerHeight: number) {
   Object.defineProperty(window, 'scrollY', { value: 0, configurable: true, writable: true })
 }
 
-function stubRect(el: HTMLElement, top: number) {
+function stubRect(el: HTMLElement | null, top: number) {
+  if (!el) throw new Error('editor root ref is not bound')
   el.getBoundingClientRect = () =>
     ({
       top,
@@ -76,7 +157,7 @@ function flushMutations() {
 }
 
 function rootStyle(wrapper: ReturnType<typeof mount>): string {
-  return (wrapper.find('[data-testid="pipeline-editor-root"]').element as HTMLElement).style.height
+  return wrapper.find<HTMLElement>('[data-testid="pipeline-editor-root"]').element.style.height
 }
 
 function mountEditor(attachTo?: HTMLElement) {
@@ -87,8 +168,10 @@ function mountEditor(attachTo?: HTMLElement) {
 }
 
 function sheetFor(wrapper: ReturnType<typeof mount>, closeTestId: string): HTMLElement {
-  const close = wrapper.find(`[data-testid="${closeTestId}"]`).element
-  return close.closest('aside') as HTMLElement
+  const close = wrapper.find<HTMLElement>(`[data-testid="${closeTestId}"]`).element
+  const sheet = close.closest('aside')
+  if (!sheet) throw new Error(`no aside sheet contains ${closeTestId}`)
+  return sheet
 }
 
 beforeEach(async () => {
@@ -123,7 +206,7 @@ describe('PipelineEditorView — viewport fit (FAR-1841 mobile / FAR-1851 deskto
   it('pins the editor to the leftover viewport height and renders it as an inline style', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     setViewport(800)
     stubRect(vm.editorRootRef, 180)
 
@@ -149,7 +232,7 @@ describe('PipelineEditorView — viewport fit (FAR-1841 mobile / FAR-1851 deskto
     setMatchMedia(true)
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     setViewport(720)
     // Chrome above the editor at desktop is the breadcrumb row (~214px here);
     // the old `h-[calc(100vh-3.5rem)]` class ignored it and overflowed the fold.
@@ -164,7 +247,7 @@ describe('PipelineEditorView — viewport fit (FAR-1841 mobile / FAR-1851 deskto
   it('clears the fit when chrome is taller than the viewport', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     setViewport(500)
     stubRect(vm.editorRootRef, 600)
     vm.refitEditorFit()
@@ -178,7 +261,7 @@ describe('PipelineEditorView — viewport fit (FAR-1841 mobile / FAR-1851 deskto
   it('does nothing when the editor root ref is not bound', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     setViewport(900)
     stubRect(vm.editorRootRef, 100)
     vm.refitEditorFit()
@@ -195,7 +278,7 @@ describe('PipelineEditorView — viewport fit (FAR-1841 mobile / FAR-1851 deskto
   it('clears a previously pinned height when the element is not laid out yet', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.editorFitHeightPx = 321
     stubRect(vm.editorRootRef, 0)
 
@@ -207,7 +290,7 @@ describe('PipelineEditorView — viewport fit (FAR-1841 mobile / FAR-1851 deskto
   it('coalesces re-fit requests into one animation frame and cancels a pending frame on unmount', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     setViewport(1000)
     stubRect(vm.editorRootRef, 200)
 
@@ -228,7 +311,7 @@ describe('PipelineEditorView — viewport fit (FAR-1841 mobile / FAR-1851 deskto
   it('ignores a detached root and a null root when wiring the chrome observer', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     // Detached element (no parentElement) and an absent root are the two
     // defensive guards around the observer wiring.
@@ -240,7 +323,7 @@ describe('PipelineEditorView — viewport fit (FAR-1841 mobile / FAR-1851 deskto
   it('observes chrome above the editor and re-fits when it mutates', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     // A synthetic editor root whose parent also holds a chrome block above it.
     const parent = document.createElement('div')
@@ -280,7 +363,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
   it('closes the node properties overlay from its header Close button', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedEdgeData = null
     vm.selectedNodeData = { id: 'n1', node_type: 'agent', agent_id: 'agent-1' }
     await nextTick()
@@ -295,7 +378,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
   it('closes the edge properties overlay from its header Close button and no longer renders a duplicate bottom Close', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedNodeData = null
     vm.selectedEdgeData = {
       id: 'e1',
@@ -320,7 +403,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
   it('exposes the mobile sheets as labelled modal dialogs', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedEdgeData = null
     vm.selectedNodeData = { id: 'n1', node_type: 'agent', agent_id: 'agent-1' }
     await nextTick()
@@ -329,8 +412,8 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
     expect(nodeSheet.getAttribute('role')).toBe('dialog')
     expect(nodeSheet.getAttribute('aria-modal')).toBe('true')
     expect(nodeSheet.getAttribute('tabindex')).toBe('-1')
-    const nodeTitle = nodeSheet.querySelector('h2') as HTMLElement
-    expect(nodeTitle.id).toBe('pipeline-editor-node-sheet-title')
+    const nodeTitle = nodeSheet.querySelector<HTMLElement>('h2')
+    expect(nodeTitle?.id).toBe('pipeline-editor-node-sheet-title')
     expect(nodeSheet.getAttribute('aria-labelledby')).toBe('pipeline-editor-node-sheet-title')
 
     vm.selectedNodeData = null
@@ -346,8 +429,8 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
 
     const edgeSheet = sheetFor(wrapper, 'pipeline-editor-edge-props-close')
     expect(edgeSheet.getAttribute('role')).toBe('dialog')
-    const edgeTitle = edgeSheet.querySelector('h2') as HTMLElement
-    expect(edgeTitle.id).toBe('pipeline-editor-edge-sheet-title')
+    const edgeTitle = edgeSheet.querySelector<HTMLElement>('h2')
+    expect(edgeTitle?.id).toBe('pipeline-editor-edge-sheet-title')
     expect(edgeSheet.getAttribute('aria-labelledby')).toBe('pipeline-editor-edge-sheet-title')
     wrapper.unmount()
   })
@@ -356,7 +439,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
     setMatchMedia(true)
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedEdgeData = null
     vm.selectedNodeData = { id: 'n1', node_type: 'agent', agent_id: 'agent-1' }
     await nextTick()
@@ -372,7 +455,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
   it('closes the mobile sheet on Escape', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedEdgeData = null
     vm.selectedNodeData = { id: 'n1', node_type: 'agent', agent_id: 'agent-1' }
     await nextTick()
@@ -388,7 +471,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
     setMatchMedia(true)
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedEdgeData = null
     vm.selectedNodeData = { id: 'n1', node_type: 'agent', agent_id: 'agent-1' }
     await nextTick()
@@ -403,7 +486,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
   it('traps Tab inside the mobile sheet and leaves other keys alone', async () => {
     const wrapper = mountEditor(document.body)
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedEdgeData = null
     vm.selectedNodeData = { id: 'n1', node_type: 'agent', agent_id: 'agent-1' }
     await nextTick()
@@ -457,7 +540,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
   it('ignores sheet key handling when no sheet is open', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedNodeData = null
     vm.selectedEdgeData = null
     await nextTick()
@@ -477,7 +560,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
 
     const wrapper = mountEditor(document.body)
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedEdgeData = null
     vm.selectedNodeData = { id: 'n1', node_type: 'agent', agent_id: 'agent-1' }
     await flushPromises()
@@ -487,7 +570,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
     // container, so a keyboard user lands inside the form with something
     // announced. The containment assertion is the contract; the exact control
     // is the panel's first focusable in DOM order.
-    expect(nodeSheet.contains(document.activeElement as Node)).toBe(true)
+    expect(nodeSheet.contains(document.activeElement)).toBe(true)
     expect(document.activeElement).not.toBe(nodeSheet)
 
     // A later selection change with focus already INSIDE the sheet must not
@@ -508,7 +591,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
   it('pins focus (preventDefault) on Tab in an open sheet with no focusable descendants', async () => {
     const wrapper = mountEditor(document.body)
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedEdgeData = null
     vm.selectedNodeData = { id: 'n1', node_type: 'agent', agent_id: 'agent-1' }
     await nextTick()
@@ -536,13 +619,13 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
     // A VueFlow node/edge wrapper carries no tabindex, so a mobile canvas click
     // leaves `document.activeElement` on <body> — the state a real sheet opens
     // from. Restoring <body> is a no-op, so focus must fall back to the canvas.
-    ;(document.activeElement as HTMLElement | null)?.blur()
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
     expect(document.activeElement).toBe(document.body)
 
     const wrapper = mountEditor(document.body)
     await flushPromises()
-    const vm = wrapper.vm as any
-    const canvas = wrapper.find('[data-testid="pipeline-editor-canvas"]').element as HTMLElement
+    const vm = editorVm(wrapper)
+    const canvas = wrapper.find<HTMLElement>('[data-testid="pipeline-editor-canvas"]').element
     expect(canvas).toBeTruthy()
 
     vm.selectedEdgeData = null
@@ -551,7 +634,7 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
 
     const nodeSheet = sheetFor(wrapper, 'pipeline-editor-node-props-close')
     // FAR-2464: focus enters the first interactive control inside the sheet.
-    expect(nodeSheet.contains(document.activeElement as Node)).toBe(true)
+    expect(nodeSheet.contains(document.activeElement)).toBe(true)
 
     vm.selectedNodeData = null
     await flushPromises()
@@ -580,7 +663,7 @@ describe('PipelineEditorView — edge badge variants (FAR-1861 changed-lines gat
         plugins: [pinia, router],
         stubs: {
           VueFlow: {
-            render(this: { $slots: Record<string, any> }) {
+            render(this: { $slots: Record<string, Slot | undefined> }) {
               const slot = this.$slots['edge-smoothstep']
               return h('div', [
                 slot?.({ ...EDGE_GEOMETRY, data: { edge_type: 'loop', max_iterations: 5 } }),
@@ -633,7 +716,7 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
   }
 
   function stubToggleRect(wrapper: ReturnType<typeof mount>, testid: string, rect: Rect) {
-    const el = wrapper.get(`[data-testid="${testid}"]`).element as HTMLElement
+    const el = wrapper.get<HTMLElement>(`[data-testid="${testid}"]`).element
     el.getBoundingClientRect = () => fakeRect(rect)
     return el
   }
@@ -641,7 +724,7 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
   it('returns no inline style when the trigger is not bound yet', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.anchoredPopoverStyle(null, 288)).toEqual({})
     // …and the panel positioner falls back to the class default.
     vm.retryPolicyToggleRef = null
@@ -659,7 +742,7 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
+    const panel = wrapper.get<HTMLElement>('[data-testid="pipeline-editor-retry-policy-panel"]').element
     // jsdom 31 serialises top/right/bottom/left as the `inset` shorthand, so
     // read the longhand properties (which stay correct) rather than the string.
     expect(panel.style.top).toBe('104px')
@@ -680,7 +763,7 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
+    const panel = wrapper.get<HTMLElement>('[data-testid="pipeline-editor-retry-policy-panel"]').element
     expect(panel.style.left).toBe('40px')
     expect(panel.style.right).toBe('auto')
     // Still positioned below the trigger.
@@ -697,7 +780,7 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-autonomy-panel-toggle"]').trigger('click')
     await nextTick()
 
-    const panel = wrapper.get('[data-testid="pipeline-editor-autonomy-panel-dialog"]').element as HTMLElement
+    const panel = wrapper.get<HTMLElement>('[data-testid="pipeline-editor-autonomy-panel-dialog"]').element
     expect(panel.style.top).toBe('auto')
     expect(panel.style.bottom).toBe('34px')
     expect(panel.style.maxHeight).toBe('258px')
@@ -712,7 +795,7 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
+    const panel = wrapper.get<HTMLElement>('[data-testid="pipeline-editor-retry-policy-panel"]').element
     // Math.max(120, …) keeps a usable minimum even with no real room.
     expect(panel.style.maxHeight).toBe('120px')
     // Right/bottom clamp to the margin when the trigger overflows the viewport.
@@ -729,7 +812,7 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-retry-policy-toggle"]').trigger('click')
     await nextTick()
 
-    const panel = wrapper.get('[data-testid="pipeline-editor-retry-policy-panel"]').element as HTMLElement
+    const panel = wrapper.get<HTMLElement>('[data-testid="pipeline-editor-retry-policy-panel"]').element
     // spaceBelow < 160 but above is smaller, so it stays below (clamped to 120).
     expect(panel.style.top).toBe('92px')
     expect(panel.style.bottom).toBe('auto')
@@ -771,7 +854,7 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-save-as-template"]').trigger('click')
     await nextTick()
 
-    const menu = wrapper.get('[data-testid="pipeline-editor-save-as-dropdown"]').element as HTMLElement
+    const menu = wrapper.get<HTMLElement>('[data-testid="pipeline-editor-save-as-dropdown"]').element
     expect(menu.style.left).toBe('40px')
     expect(menu.style.right).toBe('auto')
     expect(menu.style.top).toBe('104px')
@@ -789,7 +872,7 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
     await wrapper.get('[data-testid="pipeline-editor-save-as-template"]').trigger('click')
     await nextTick()
 
-    const menu = wrapper.get('[data-testid="pipeline-editor-save-as-dropdown"]').element as HTMLElement
+    const menu = wrapper.get<HTMLElement>('[data-testid="pipeline-editor-save-as-dropdown"]').element
     expect(menu.style.left).toBe(`${window.innerWidth - 8 - 192}px`)
     expect(menu.style.right).toBe('auto')
     wrapper.unmount()
@@ -798,7 +881,7 @@ describe('PipelineEditorView — toolbar popover anchoring (FAR-1899 changed-lin
   it('drives the left-align branch of anchoredPopoverStyle directly', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     setViewport(800)
     const el = document.createElement('button')
     el.getBoundingClientRect = () => fakeRect({ top: 60, right: 140, bottom: 100, left: 40 })
