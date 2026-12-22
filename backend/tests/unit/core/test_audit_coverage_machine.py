@@ -210,7 +210,7 @@ class TestAuditBindingHelpers:
     def test_bind_audit_outcome_ignores_none_and_invalid(self) -> None:
         request = _bare_request()
         audit_coverage.bind_audit_outcome(request, None)
-        audit_coverage.bind_audit_outcome(request, "bogus")  # type: ignore[arg-type]
+        audit_coverage.bind_audit_outcome(request, "bogus")  # type: ignore[arg-type]  # runtime guard test passes an invalid outcome
         assert not hasattr(request.state, "audit_outcome")
 
     def test_bind_audit_outcome_keeps_a_valid_outcome(self) -> None:
