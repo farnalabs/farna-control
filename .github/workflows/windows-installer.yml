@@ -623,12 +623,14 @@ jobs:
               }
               foreach ($signer in $current.SignerInfos) {
                 if ($null -ne $signer.Certificate) { $subjects.Add($signer.Certificate.Subject) }
-                foreach ($attr in $signer.UnauthenticatedAttributes) {
+                foreach ($attr in $signer.UnsignedAttributes) {
                   if ($attr.Oid.Value -ne '1.3.6.1.4.1.311.2.4.1') { continue }
-                  $nested = [System.Security.Cryptography.Pkcs.SignedCms]::new()
-                  try { $nested.Decode($attr.RawData) }
-                  catch { Write-Host "WARN nested signature decode failed: $($_.Exception.Message)"; continue }
-                  $queue.Enqueue([pscustomobject]@{ Cms = $nested; Label = "$($entry.Label)/nested" })
+                  foreach ($value in $attr.Values) {
+                    $nested = [System.Security.Cryptography.Pkcs.SignedCms]::new()
+                    try { $nested.Decode($value.RawData) }
+                    catch { Write-Host "WARN nested signature decode failed: $($_.Exception.Message)"; continue }
+                    $queue.Enqueue([pscustomobject]@{ Cms = $nested; Label = "$($entry.Label)/nested" })
+                  }
                 }
               }
             }

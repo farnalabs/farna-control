@@ -6105,7 +6105,6 @@ def test_windows_installer_sign_job_verifies_the_embedded_signer_certificate() -
         "Get-PeSignedDataBlobs",
         "Get-SignerSubjects",
         "CheckSignature",
-        "UnauthenticatedAttributes",
         "1.3.6.1.4.1.311.2.4.1",
         "SignedCms",
         ".Decode(",

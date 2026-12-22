@@ -1297,7 +1297,6 @@ def test_installer_signing_job_verifies_the_embedded_farna_labs_signer(installer
         "Get-PeSignedDataBlobs",
         "Get-SignerSubjects",
         "CheckSignature",
-        "UnauthenticatedAttributes",
         "1.3.6.1.4.1.311.2.4.1",
         "SignedCms",
         "No signer certificate contains the company identity",
@@ -1317,17 +1316,31 @@ def test_installer_signing_job_verifies_the_embedded_farna_labs_signer(installer
 
 
 _SIGNING_PE_FIXTURE_SCRIPT = r"""
-param([string]$OutPath, [string]$Subject, [switch]$Tamper)
+param([string]$OutPath, [string]$Subject, [switch]$Tamper, [string]$NestedSubject)
 $ErrorActionPreference = 'Stop'
-$rsa = [System.Security.Cryptography.RSA]::Create(2048)
-$req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
-  $Subject, $rsa,
-  [System.Security.Cryptography.HashAlgorithmName]::SHA256,
-  [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
-$cert = $req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(30))
+function New-TestCertificate([string]$CertSubject) {
+  $certRsa = [System.Security.Cryptography.RSA]::Create(2048)
+  $certReq = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+    $CertSubject, $certRsa,
+    [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+    [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+  return $certReq.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(30))
+}
+$cert = New-TestCertificate $Subject
 $content = [System.Text.Encoding]::ASCII.GetBytes('payload')
+$cmsSigner = [System.Security.Cryptography.Pkcs.CmsSigner]::new($cert)
+if ($NestedSubject) {
+  $nestedCert = New-TestCertificate $NestedSubject
+  $nestedCms = [System.Security.Cryptography.Pkcs.SignedCms]::new([System.Security.Cryptography.Pkcs.ContentInfo]::new($content), $false)
+  $nestedCms.ComputeSignature([System.Security.Cryptography.Pkcs.CmsSigner]::new($nestedCert))
+  $nestedOid = [System.Security.Cryptography.Oid]::new('1.3.6.1.4.1.311.2.4.1')
+  $nestedAsn = [System.Security.Cryptography.AsnEncodedData]::new($nestedOid, $nestedCms.Encode())
+  $nestedValues = [System.Security.Cryptography.AsnEncodedDataCollection]::new($nestedAsn)
+  $nestedAttr = [System.Security.Cryptography.CryptographicAttributeObject]::new($nestedOid, $nestedValues)
+  $null = $cmsSigner.UnsignedAttributes.Add($nestedAttr)
+}
 $cms = [System.Security.Cryptography.Pkcs.SignedCms]::new([System.Security.Cryptography.Pkcs.ContentInfo]::new($content), $false)
-$cms.ComputeSignature([System.Security.Cryptography.Pkcs.CmsSigner]::new($cert))
+$cms.ComputeSignature($cmsSigner)
 $der = $cms.Encode()
 if ($Tamper) { $der[$der.Length - 5] = $der[$der.Length - 5] -bxor 0xFF }
 $pe = New-Object byte[] 0x200
@@ -1370,6 +1383,7 @@ def _run_installer_signer_verifier(
     *,
     subject: str,
     tamper: bool,
+    nested_subject: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     assert POWERSHELL is not None
     workflow = yaml.safe_load((repo_root / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8"))
@@ -1400,10 +1414,12 @@ def _run_installer_signer_verifier(
         )
 
     base_env = dict(os.environ)
-    build = _powershell(
-        ["-File", str(fixture_script), "-OutPath", str(exe), "-Subject", subject, *(["-Tamper"] if tamper else [])],
-        base_env,
-    )
+    fixture_args = ["-File", str(fixture_script), "-OutPath", str(exe), "-Subject", subject]
+    if tamper:
+        fixture_args.append("-Tamper")
+    if nested_subject is not None:
+        fixture_args += ["-NestedSubject", nested_subject]
+    build = _powershell(fixture_args, base_env)
     assert build.returncode == 0, build.stderr
 
     verify_env = dict(base_env)
@@ -1427,7 +1443,7 @@ def test_installer_verifier_passes_for_the_farna_labs_embedded_signer(tmp_path: 
 
 @requires_powershell
 def test_installer_verifier_rejects_the_microsoft_windows_signer(tmp_path: Path, repo_root: Path) -> None:
-    """The Windows/Microsoft catalog or envelope cert must not satisfy the check."""
+    """An outer-only Microsoft-signed envelope must not satisfy the company-identity check."""
     result = _run_installer_signer_verifier(
         tmp_path,
         repo_root,
@@ -1436,6 +1452,23 @@ def test_installer_verifier_rejects_the_microsoft_windows_signer(tmp_path: Path,
     )
     assert result.returncode == 1, result.stderr
     assert "No signer certificate contains the company identity" in result.stdout + result.stderr
+
+
+@requires_powershell
+def test_installer_verifier_accepts_farna_labs_signer_nested_inside_microsoft_envelope(tmp_path: Path, repo_root: Path) -> None:
+    """FAR-3125: Azure dual-signs; the FARNA LABS cert is a nested SPC_NESTED_SIGNATURE."""
+    result = _run_installer_signer_verifier(
+        tmp_path,
+        repo_root,
+        subject="CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+        nested_subject="CN=FARNA LABS LTD, O=FARNA LABS LTD, L=London, C=GB",
+        tamper=False,
+    )
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert "signature[0]/nested: signature verified" in combined
+    assert "Company identity verified in:" in combined
+    assert "FARNA LABS LTD" in combined
 
 
 @requires_powershell
