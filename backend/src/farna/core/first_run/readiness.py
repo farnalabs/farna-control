@@ -164,6 +164,33 @@ def _docker_readiness(
     return RunnerReadiness(state="unknown", runner=runner_names, reason=_REASON_UNKNOWN, fix=_FIX_UNKNOWN)
 
 
+def _kubernetes_readiness(
+    runner_profiles: Sequence[EnvironmentProfile],
+) -> tuple[list[str], RunnerReadiness | None]:
+    """Kubernetes-leg ready runner names, or its failure when none are ready.
+
+    A profile is ready only with a usable (non-placeholder) ``image_ref``; a
+    missing or placeholder image reports the matching not-ready failure, and no
+    Kubernetes profile reports the no-profile failure.
+    """
+    kubernetes_profiles = [profile for profile in runner_profiles if profile.provider_type == KUBERNETES_RUNNER_PROVIDER_TYPE]
+    kubernetes_names: list[str] = []
+    kubernetes_placeholder = False
+    for profile in kubernetes_profiles:
+        image_ref = (profile.image_ref or "").strip()
+        if image_ref and not is_placeholder_bundled_runner_image_ref(image_ref):
+            kubernetes_names.append(profile.name)
+        elif image_ref:
+            kubernetes_placeholder = True
+    if kubernetes_names:
+        return sorted(kubernetes_names), None
+    if not kubernetes_profiles:
+        return [], RunnerReadiness(state="not_ready", reason=_REASON_NO_KUBERNETES_PROFILE, fix=_FIX_NO_KUBERNETES_PROFILE)
+    if kubernetes_placeholder:
+        return [], RunnerReadiness(state="not_ready", reason=_REASON_KUBERNETES_IMAGE_PLACEHOLDER, fix=_FIX_KUBERNETES_IMAGE_PLACEHOLDER)
+    return [], RunnerReadiness(state="not_ready", reason=_REASON_KUBERNETES_IMAGE_MISSING, fix=_FIX_KUBERNETES_IMAGE_MISSING)
+
+
 def resolve_runner_readiness(
     *,
     engine_configured: bool,
@@ -197,8 +224,6 @@ def resolve_runner_readiness(
     Kubernetes profile, else the no-profile answer.
     """
     docker_configured = engine_configured
-    e2b_configured = "e2b" in configured_providers
-    kubernetes_configured = KUBERNETES_RUNNER_PROVIDER_TYPE in configured_providers
     if not _runner_engine_configured(docker_configured, configured_providers):
         return RunnerReadiness(state="not_ready", reason=_REASON_NO_ENGINE, fix=_FIX_NO_ENGINE)
 
@@ -206,27 +231,14 @@ def resolve_runner_readiness(
     no_profile_failures: list[RunnerReadiness] = []
     docker_specific_failure: RunnerReadiness | None = None
 
-    if e2b_configured:
+    if "e2b" in configured_providers:
         ready_runner_names.append("E2B")
 
-    if kubernetes_configured:
-        kubernetes_profiles = [profile for profile in runner_profiles if profile.provider_type == KUBERNETES_RUNNER_PROVIDER_TYPE]
-        kubernetes_names: list[str] = []
-        kubernetes_placeholder = False
-        for profile in kubernetes_profiles:
-            image_ref = (profile.image_ref or "").strip()
-            if image_ref and not is_placeholder_bundled_runner_image_ref(image_ref):
-                kubernetes_names.append(profile.name)
-            elif image_ref:
-                kubernetes_placeholder = True
-        if kubernetes_names:
-            ready_runner_names.extend(sorted(kubernetes_names))
-        elif kubernetes_profiles and kubernetes_placeholder:
-            no_profile_failures.append(RunnerReadiness(state="not_ready", reason=_REASON_KUBERNETES_IMAGE_PLACEHOLDER, fix=_FIX_KUBERNETES_IMAGE_PLACEHOLDER))
-        elif kubernetes_profiles:
-            no_profile_failures.append(RunnerReadiness(state="not_ready", reason=_REASON_KUBERNETES_IMAGE_MISSING, fix=_FIX_KUBERNETES_IMAGE_MISSING))
-        else:
-            no_profile_failures.append(RunnerReadiness(state="not_ready", reason=_REASON_NO_KUBERNETES_PROFILE, fix=_FIX_NO_KUBERNETES_PROFILE))
+    if KUBERNETES_RUNNER_PROVIDER_TYPE in configured_providers:
+        kubernetes_names, kubernetes_failure = _kubernetes_readiness(runner_profiles)
+        ready_runner_names.extend(kubernetes_names)
+        if kubernetes_failure is not None:
+            no_profile_failures.append(kubernetes_failure)
 
     if docker_configured:
         docker_names = sorted(profile.name for profile in runner_profiles if profile.provider_type == BUNDLED_RUNNER_PROVIDER_TYPE)
