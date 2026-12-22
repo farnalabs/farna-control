@@ -86,7 +86,8 @@ tracked here rather than in the manifest `features:` registry.
       `::test_workflow_validates_on_every_supported_distro`).
       <!-- behaviour: apt-distribution-06 | tests: backend/tests/unit/scripts/test_linux_deb_contract.py::test_workflow_is_reusable_and_dispatchable -->
 - [x] Validation installs the package, starts the stack as a NON-root user,
-      checks `/healthz`, the SPA index and both SAQ workers, stops the stack,
+      checks `/healthz`, the SPA index and the SAQ worker components
+      (`saq-runs` aggregate and `saq-system`), stops the stack,
       then removes and purges while asserting the user data directory survives
       each step (`scripts/linux/validate-deb.sh`;
       `test_linux_deb_contract.py::test_validation_boots_as_non_root_and_keeps_data_through_purge`).

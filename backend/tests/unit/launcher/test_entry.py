@@ -3465,17 +3465,20 @@ def test_saq_three_runs_workers_share_argv_and_gate_with_unique_names() -> None:
     system_env = specs[3].env_builder({})
     assert "SAQ_RUNS_WORKER_COUNT" not in system_env
     assert "SAQ_RUNS_WORKER_INDEX" not in system_env
+    assert system_env["SAQ_WORKER_DB_POOL_SIZE"] == "20"
 
 
 def test_saq_runs_worker_pool_default_and_operator_override() -> None:
-    """Pool defaults to 20 only when neither inherited env nor composed supplies one."""
+    """Pool defaults to 20 for every SAQ child when neither env nor composed supplies one."""
     supervisor = MagicMock()
     entry_module._add_saq_children(supervisor, settings=object(), composed={})
     specs = {call.args[0].name: call.args[0] for call in supervisor.add.call_args_list}
-    assert specs["saq-runs"].env_builder({})["SAQ_WORKER_DB_POOL_SIZE"] == "20"
+    for name in ("saq-runs", "saq-runs-2", "saq-system"):
+        assert specs[name].env_builder({})["SAQ_WORKER_DB_POOL_SIZE"] == "20"
 
-    inherited = specs["saq-runs"].env_builder({"SAQ_WORKER_DB_POOL_SIZE": "33"})
-    assert inherited["SAQ_WORKER_DB_POOL_SIZE"] == "33"
+    for name in ("saq-runs", "saq-runs-2", "saq-system"):
+        inherited = specs[name].env_builder({"SAQ_WORKER_DB_POOL_SIZE": "33"})
+        assert inherited["SAQ_WORKER_DB_POOL_SIZE"] == "33"
 
     composed_supervisor = MagicMock()
     entry_module._add_saq_children(
@@ -3484,8 +3487,9 @@ def test_saq_runs_worker_pool_default_and_operator_override() -> None:
         composed={"SAQ_WORKER_DB_POOL_SIZE": "44"},
     )
     composed_specs = {call.args[0].name: call.args[0] for call in composed_supervisor.add.call_args_list}
-    composed_env = composed_specs["saq-runs"].env_builder({})
-    assert composed_env["SAQ_WORKER_DB_POOL_SIZE"] == "44"
+    for name in ("saq-runs", "saq-runs-2", "saq-system"):
+        composed_env = composed_specs[name].env_builder({})
+        assert composed_env["SAQ_WORKER_DB_POOL_SIZE"] == "44"
 
 
 def test_boot_establishes_a_discovered_local_docker_socket(

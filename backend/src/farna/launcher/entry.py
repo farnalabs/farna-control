@@ -1211,8 +1211,8 @@ _SAQ_CHILD_ENV_KEYS: tuple[str, ...] = (
     # A worker that lacks these resolves Community while the API reports Team.
     "FARNA_CONTROL_LICENSE_KEY",
     "FARNA_CONTROL_LICENSE_PUBLIC_KEY",
-    # Persisted/operator pool override reaches the children; when absent the
-    # runs children default to 20 per worker (see _add_saq_children).
+    # Persisted/operator pool override reaches the children; when absent every
+    # native SAQ child defaults to 20 (see _add_saq_children).
     "SAQ_WORKER_DB_POOL_SIZE",
 )
 
@@ -1287,6 +1287,13 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
         for key in _SAQ_CHILD_ENV_KEYS:
             if composed.get(key):
                 env[key] = composed[key]
+        # The Settings default (65) is sized for Fly's 300-connection Postgres;
+        # the native bundled Postgres has max_connections=100, so EVERY native
+        # SAQ child (both runs workers plus saq-system) defaults to 20:
+        # 2x20 + 20 + API pool 30 = 90 <= 100. Only default when neither the
+        # inherited env nor composed supplies a non-empty operator value.
+        if not env.get("SAQ_WORKER_DB_POOL_SIZE"):
+            env["SAQ_WORKER_DB_POOL_SIZE"] = "20"
         return env
 
     def _runs_child_env(index: int) -> Callable[[dict[str, str]], dict[str, str]]:
@@ -1294,13 +1301,6 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
             env = _child_env(base)
             env["SAQ_RUNS_WORKER_COUNT"] = str(runs_worker_count)
             env["SAQ_RUNS_WORKER_INDEX"] = str(index)
-            # The Settings default (65) is sized for Fly's 300-connection
-            # Postgres; two native workers at 65 exceed the bundled
-            # max_connections=100. 20 is the concurrency-5 floor. Only
-            # default when neither the inherited env nor composed supplies a
-            # non-empty operator value.
-            if not env.get("SAQ_WORKER_DB_POOL_SIZE"):
-                env["SAQ_WORKER_DB_POOL_SIZE"] = "20"
             return env
 
         return _build

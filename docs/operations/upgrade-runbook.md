@@ -235,13 +235,13 @@ upgrade unless pinned to one with `SAQ_RUNS_WORKER_COUNT=1` (native launcher
 `config.env`, or the project `.env` for root/local Compose); the packaged
 all-in-one image always starts both in-image `saq-runs` programs. The second
 worker is an extra Python process, so budget its memory/CPU and note the
-connection math: the native launcher defaults each runs worker's
-`SAQ_WORKER_DB_POOL_SIZE` to 20, and the Compose files set every SAQ worker to
-20, so in Compose 2 runs + 1 system (60) plus the API's 30-connection pool
-ceiling = 90 <= the bundled Postgres `max_connections=100`, leaving headroom for
-the system cron engine's ~1 real connection. On a native install the system
-worker keeps Settings' 65 default unless `SAQ_WORKER_DB_POOL_SIZE=20` is set in
-`config.env` or the environment.
+connection math: the native launcher defaults EVERY native SAQ worker's
+`SAQ_WORKER_DB_POOL_SIZE` to 20 (both runs workers plus the system worker), and
+the Compose files set every SAQ worker to 20, so in both stacks 2 runs + 1
+system (60) plus the API's 30-connection pool ceiling = 90 <= the bundled
+Postgres `max_connections=100`, leaving headroom for the system cron engine's
+~1 real connection. An operator `SAQ_WORKER_DB_POOL_SIZE` value in `config.env`
+or the environment overrides the native default.
 `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` is a deployment-wide total split across
 the runs workers (`SAQ_RUNS_WORKER_COUNT` / `SAQ_RUNS_WORKER_INDEX`), so the
 second worker does not double the local-agent concurrency total.

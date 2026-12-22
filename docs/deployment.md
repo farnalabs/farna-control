@@ -400,17 +400,17 @@ worker roles are the same whether they run under one container's `supervisord`
 
 Helm's `saqRunner.replicaCount` and Fly's single machine stay at **1**: more
 than one runner on separate machines is not live-proven (see *What is not yet
-proved* below). The native launcher defaults each `runs` worker's Postgres pool
-to 20, and the root, local, prod and coexistence Compose files default every
-SAQ worker to 20 (Settings' 65 default is sized for Fly's larger Postgres). In
-the Compose/all-in-one stack the three SAQ reservations total 60 (3 x 20), plus
+proved* below). The native launcher defaults every SAQ worker's Postgres pool
+to 20 (both runs workers plus the system worker), and the root, local, prod and
+coexistence Compose files default every SAQ worker to 20 (Settings' 65 default
+is sized for Fly's larger Postgres). In both the native and the
+Compose/all-in-one stacks the three SAQ worker pools total 60 (3 x 20), plus
 the API's 30-connection pool ceiling (20 + 10 overflow) = 90 <= the bundled
 Postgres `max_connections=100`; the system cron engine's separate pool
-(30-connection ceiling, ~1 real) fits in the remaining headroom. On a native
-install the system worker keeps Settings' 65 default unless
-`SAQ_WORKER_DB_POOL_SIZE` is set in `config.env` or the environment. Raising
-`SAQ_RUNS_WORKER_COUNT` to 4 requires a higher Postgres `max_connections` /
-pool sizing.
+(30-connection ceiling, ~1 real) fits in the remaining headroom. An operator
+`SAQ_WORKER_DB_POOL_SIZE` value in `config.env` or the environment overrides the
+native default. Raising `SAQ_RUNS_WORKER_COUNT` to 4 requires a higher Postgres
+`max_connections` / pool sizing.
 
 An existing native or root/local Compose deployment gains the second runs
 worker on upgrade unless pinned to 1 (`SAQ_RUNS_WORKER_COUNT=1` in the native
