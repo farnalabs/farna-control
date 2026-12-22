@@ -617,6 +617,11 @@ async def create_service_account_key_endpoint(
         _require_org_admin(principal, "mint service-account API keys")
 
     expires_at = _parse_future_expires_at(req.expires_at)
+    if req.grants is None and principal.key_grants is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A grant-restricted API key cannot mint a role-bundle key; pass explicit grants within your own permissions",
+        )
     if req.grants is not None:
         await _resolve_grants_flag(principal.organisation_id)
 

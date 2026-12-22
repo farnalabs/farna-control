@@ -481,6 +481,11 @@ async def _create_key_tx(
     grants: list[str] | None = None,
 ) -> tuple[OrgApiKey, str]:
     """Mint the key in one transaction: RLS context, role cap, quota, create."""
+    if grants is None and principal.key_grants is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A grant-restricted API key cannot mint a role-bundle key; pass explicit grants within your own permissions",
+        )
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)

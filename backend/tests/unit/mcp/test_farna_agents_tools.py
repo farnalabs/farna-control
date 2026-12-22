@@ -432,3 +432,34 @@ async def test_mcp_agent_version_malformed_nested_shapes_are_validation_failed(m
     for updates in bad_definitions:
         result = await farna_agent_versions.update_agent_version(str(agent.id), draft["id"], updates)
         assert result["error"] == "validation_failed", result
+
+
+async def test_mcp_agent_version_and_snippet_secret_use_denied(mcp_env: Any, registry: None) -> None:
+    from farna.api import mcp_server
+    from farna.api.mcp_tools import farna_agent_versions, farna_snippets
+
+    factory = mcp_env
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session, name="Restricted Agent", slug="restricted-agent")
+    token = mcp_server._ctx_key_grants.set(frozenset({"agent.update", "agent.list", "snippet.manage", "snippet.list"}))
+    try:
+        denied_version = await farna_agent_versions.create_agent_version(
+            str(agent.id),
+            {
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "permissions_json": {"read": "allow"},
+                "required_environment_capabilities": ["harness:opencodev1"],
+                "secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
+            },
+        )
+        assert denied_version["error"] == "secret_use_required"
+        denied_snippet = await farna_snippets.create_snippet(
+            name="Secret Snippet",
+            slug="secret-snippet",
+            kind="guidance",
+            snippet_body="Use {{ secrets.SNIP }}",
+        )
+        assert denied_snippet["error"] == "secret_use_required"
+    finally:
+        mcp_server._ctx_key_grants.reset(token)

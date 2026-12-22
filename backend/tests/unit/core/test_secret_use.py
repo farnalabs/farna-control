@@ -1176,3 +1176,62 @@ def test_key_minting_without_caller_grants_uses_live_role_only(monkeypatch: pyte
         )
     )
     assert outcome is None
+
+
+def test_grant_restricted_key_cannot_mint_role_bundle_key() -> None:
+    from farna.api.mcp_tools.secrets_api_keys import _mint_api_key_txn
+    from farna.api.routes.api_keys import _create_key_tx
+    from farna.api.routes.service_accounts import (
+        ServiceAccountKeyCreate,
+        create_service_account_key_endpoint,
+    )
+    from farna.auth.jwt import TenantPrincipal
+    from farna.core.mcp.scope_validator import MCPAuthorizationError
+
+    principal = TenantPrincipal(
+        username="restricted",
+        organisation_id=_ORG_ID,
+        account_id=_ACCOUNT_ID,
+        org_role="operator",
+        via_api_key=True,
+        key_grants=frozenset({"api_key.create"}),
+    )
+    with pytest.raises(HTTPException) as rest_exc:
+        asyncio.run(_create_key_tx(object(), principal, "CI", "operator", None, None, "org", None))  # type: ignore[arg-type]
+    assert rest_exc.value.status_code == 403
+    assert "grant-restricted" in str(rest_exc.value.detail)
+
+    with pytest.raises(MCPAuthorizationError) as mcp_exc:
+        asyncio.run(
+            _mint_api_key_txn(
+                org_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="CI",
+                role="operator",
+                team_uuid=None,
+                parsed_expires_at=None,
+                grants=None,
+                caller_grants=frozenset({"api_key.create"}),
+            )
+        )
+    assert "grant-restricted" in str(mcp_exc.value)
+
+    self_principal = TenantPrincipal(
+        username="service-key",
+        organisation_id=_ORG_ID,
+        account_id=_ACCOUNT_ID,
+        org_role="operator",
+        via_api_key=True,
+        key_grants=frozenset({"api_key.create"}),
+    )
+    with pytest.raises(HTTPException) as svc_exc:
+        asyncio.run(
+            create_service_account_key_endpoint(
+                service_account_id=_ACCOUNT_ID,
+                req=ServiceAccountKeyCreate(name="CI", role="runner"),
+                session=object(),  # type: ignore[arg-type]
+                principal=self_principal,
+            )
+        )
+    assert svc_exc.value.status_code == 403
+    assert "grant-restricted" in str(svc_exc.value.detail)

@@ -482,12 +482,15 @@ async def _mint_api_key_txn(
     team_uuid: uuid.UUID | None,
     parsed_expires_at: datetime | None,
     grants: list[str] | None,
+    caller_grants: frozenset[str] | None = None,
 ) -> tuple[Any, str] | dict[str, Any]:
     """Mint the API key inside its own session (caps + break-glass denial).
 
     Returns ``(key, full_key)`` on success, or an error envelope when a mint
     cap refuses the request.
     """
+    if grants is None and caller_grants is not None:
+        raise MCPAuthorizationError("A grant-restricted API key cannot mint a role-bundle key; pass explicit grants within your own permissions")
     async with _session(org_id) as s:
         await _deny_break_glass_mint(s, account_id)
         await _enforce_api_key_mint_cap(s, account_id, org_id, role)
@@ -602,6 +605,8 @@ async def create_api_key(
         if isinstance(args, dict):
             return args
 
+        from farna.api.mcp_tools._patch_surface import _ctx_key_grants_val
+
         outcome = await _mint_api_key_txn(
             org_id=org_id,
             account_id=account_id,
@@ -610,6 +615,7 @@ async def create_api_key(
             team_uuid=args.team_id,
             parsed_expires_at=args.expires_at,
             grants=grants,
+            caller_grants=_ctx_key_grants_val(),
         )
         if isinstance(outcome, dict):
             return outcome
