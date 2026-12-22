@@ -7,25 +7,6 @@
   "checkpointed_at": "2026-12-22T06:45:36Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1797921924-a421381b::4582": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1797921924-a421381b",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "},\"cost\":0.000780915}}\n{\"type\":\"step_start\",\"timestamp\":1797924810004,\"sessionID\":\"ses_d63567a2affesn2d7kaEY3WEyI\",\"part\":{\"id\":\"prt_29cab6d0f001RA59duokKwoLyx\",\"messageID\":\"msg_29cab65b9001C0YEPBUe1OM8rT\",\"sessionID\":\"ses_d63567a2affesn2d7kaEY3WEyI\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797924842207,\"sessionID\":\"ses_d63567a2affesn2d7kaEY3WEyI\",\"part\":{\"id\":\"prt_29cabea6c001XPPYoyrrVVbpXb\",\"messageID\":\"msg_29cab65b9001C0YEPBUe1OM8rT\",\"sessionID\":\"ses_d63567a2affesn2d7kaEY3WEyI\",\"type\":\"text\",\"text\":\"Cannot resolve safely: `backend/tests/architecture/behaviour_bindings_baseline.json` is conflicted and is a forbidden path, so its markers cannot be removed without editing it. Left the working tree untouched and stopped per the abort rule.\",\"time\":{\"start\":1797924842092,\"end\":1797924842103}}}\n{\"type\":\"step_finish\",\"timestamp\":1797924842207,\"sessionID\":\"ses_d63567a2affesn2d7kaEY3WEyI\",\"part\":{\"id\":\"prt_29cabea7c0016Uy2wmjoyDQJs9\",\"reason\":\"stop\",\"messageID\":\"msg_29cab65b9001C0YEPBUe1OM8rT\",\"sessionID\":\"ses_d63567a2affesn2d7kaEY3WEyI\",\"type\":\"step-finish\",\"tokens\":{\"total\":104203,\"input\":5549,\"output\":53,\"reasoning\":4019,\"cache\":{\"write\":0,\"read\":94582}},\"cost\":0.003559296}}\n"
-      },
-      "forbidden_paths": [
-        "backend/tests/architecture/behaviour_bindings_baseline.json"
-      ],
-      "last_failure_at": "2026-12-22T07:34:02Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4582,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "3011f2a8-4d47-42e6-89ef-46f8e3c04938",
   "created_at": "2026-12-22T06:45:24Z",
   "dispatched_at": null,
@@ -179,6 +160,21 @@
       "number": 4575,
       "reason": "PR head changed before compose",
       "title": "feat(FAR-3360): ship reference-stack tuple and generated supported-stack tables"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "q7acel9\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797925283782,\"sessionID\":\"ses_d634fd930ffejN4ugaxq7acel9\",\"part\":{\"id\":\"prt_29cb2a75e001UlKrkQvRHHI1t0\",\"messageID\":\"msg_29cb273800016I59tzXPYY8Azb\",\"sessionID\":\"ses_d634fd930ffejN4ugaxq7acel9\",\"type\":\"text\",\"text\":\"Cannot resolve safely: `backend/tests/architecture/behaviour_bindings_baseline.json` is conflicted and matches the orchestrator's forbidden repair-path patterns (`backend/tests/architecture/*_baseline.*`). Removing its conflict markers requires editing it, and the merged docs/test rename also requires regenerating its fingerprints beyond the current HEAD content, so both intents cannot be preserved without touching a forbidden path. Left the working tree untouched and stopped.\",\"time\":{\"start\":1797925283678,\"end\":1797925283695}}}\n{\"type\":\"step_finish\",\"timestamp\":1797925283783,\"sessionID\":\"ses_d634fd930ffejN4ugaxq7acel9\",\"part\":{\"id\":\"prt_29cb2a773001jBwvmxpXdRz2QG\",\"reason\":\"stop\",\"messageID\":\"msg_29cb273800016I59tzXPYY8Azb\",\"sessionID\":\"ses_d634fd930ffejN4ugaxq7acel9\",\"type\":\"step-finish\",\"tokens\":{\"total\":132166,\"input\":4290,\"output\":95,\"reasoning\":1463,\"cache\":{\"write\":0,\"read\":126318}},\"cost\":0.001957254}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "head_sha": "d222386c5cc2b108c11154f45ee69b1f0a72f763",
+      "number": 4582,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3384): add tracker and source-host ports with capability manifests"
     }
   ],
   "included": [
@@ -213,21 +209,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "dist/far-3384-tracker-source-ports",
-      "head_sha": "d222386c5cc2b108c11154f45ee69b1f0a72f763",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: none",
-        "risk: high",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4582,
-      "title": "feat(FAR-3384): add tracker and source-host ports with capability manifests"
-    },
     {
       "head_ref": "fix/far-3536-readiness-db-loop",
       "head_sha": "b53257e9b2e89ef3d1961dd140e4b4d1c3057916",
@@ -264,6 +245,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T07:35:18Z",
+  "updated_at": "2026-12-22T07:41:24Z",
   "version": 1
 }
