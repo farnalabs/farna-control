@@ -27,7 +27,7 @@ from typing import Any, Final
 import yaml
 
 from farna.core.capability_manifest import CapabilityManifest, Port, load_capability_manifest
-from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, mask_secret_values_in_text
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, is_sensitive_key, mask_secret_values_in_text
 from farna.detection_only import (
     DETECTION_ONLY_LABEL,
     DetectionOnlyOutput,
@@ -105,11 +105,19 @@ _CREDENTIAL_ASSIGNMENT_KEY_SUFFIXES: Final[tuple[str, ...]] = (
 )
 
 
+def _normalize_assignment_key(key: str) -> str:
+    return re.sub(r"[\s-]+", "_", key.strip().lower())
+
+
 def _is_sensitive_assignment_key(key: str) -> bool:
-    normalized = key.lower().replace("-", "_").replace(" ", "_")
+    normalized = _normalize_assignment_key(key)
     if normalized in _CREDENTIAL_ASSIGNMENT_KEY_EXACT:
         return True
-    return normalized.endswith(_CREDENTIAL_ASSIGNMENT_KEY_SUFFIXES)
+    if normalized.endswith(_CREDENTIAL_ASSIGNMENT_KEY_SUFFIXES):
+        return True
+    if "_" not in normalized:
+        return is_sensitive_key(normalized)
+    return False
 
 
 def _is_plural_sensitive_key(normalized_key: str) -> bool:
@@ -392,7 +400,7 @@ def _looks_like_assignment_secret(value: str) -> bool:
 def _has_sensitive_assignment(text: str) -> bool:
     for match in _SENSITIVE_ASSIGNMENT_PATTERN.finditer(text):
         key = match.group("key").strip("\"'")
-        normalized_key = key.lower().replace("-", "_").replace(" ", "_")
+        normalized_key = _normalize_assignment_key(key)
         if not _is_sensitive_assignment_key(key):
             continue
         value = match.group("value")
@@ -430,7 +438,7 @@ def _credential_in_value(value: Any) -> bool:
     if isinstance(value, Mapping):
         for key, item in value.items():
             if isinstance(key, str) and _is_sensitive_assignment_key(key):
-                normalized_key = key.lower().replace("-", "_").replace(" ", "_")
+                normalized_key = _normalize_assignment_key(key)
                 if _is_plural_sensitive_key(normalized_key):
                     if _contains_assignment_secret(item):
                         return True

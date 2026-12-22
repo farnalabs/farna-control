@@ -384,6 +384,12 @@ def test_sensitive_assignment_in_rule_source_path_is_masked_in_error() -> None:
     with pytest.raises(RulesProjectionCredentialError) as multiline_info:
         adapter.compile_rules(multiline_source)
     assert "line2secret" not in str(multiline_info.value)
+    spaced_path = ".farna/resources/rules/database  url: hunter2.md"
+    spaced_source = clean_reference_source()
+    spaced_source[spaced_path] = "---\nkind: rule\nid: spaced-path\ndisplayName: Spaced path\n---\n\nSafe body.\n"
+    with pytest.raises(RulesProjectionCredentialError) as spaced_path_info:
+        adapter.compile_rules(spaced_source)
+    assert "hunter2" not in str(spaced_path_info.value)
 
 
 def test_malformed_yaml_error_does_not_echo_a_sensitive_value() -> None:
@@ -656,6 +662,10 @@ def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() 
         "Set password: letmein in the config.",
         "database url: hunter2",
         '"database url": hunter2',
+        "database  url: hunter2",
+        "api\tkey: hunter2",
+        "accessToken: hunter2",
+        "clientSecret: hunter2",
         "password:\n  hunter2",
     ):
         body_secret = _rule_source_with_body(body, rule_id="body-secret")
