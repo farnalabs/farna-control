@@ -19,10 +19,14 @@ reference, and its adapter carries a distinct captured-wire fixture while
 reusing the reference capability set, governance events, provenance table, fault
 battery and edge battery. It is validated by the versioned conformance kit
 before use. Each pipeline node is resolved through its selected binding's
-capability probe and binding decision, and the cell's governance-envelope digest
-is computed from the selected bindings' governance envelopes. Contract-reference
-bindings are conformance fixtures and do not invoke a live adapter; the proof
-does not claim an independently implemented alternate adapter.
+capability probe and binding decision, and the cell's canonical governance
+envelope preserves every used port's canonical envelope exactly, keyed by port
+and without sorting, deduplicating or merging any field. The execution proof
+diffs the base cell's canonical envelope against each single-seam-swap cell's
+canonical envelope field by field and requires that diff to be empty; it also
+records the envelope digest. Contract-reference bindings are conformance
+fixtures and do not invoke a live adapter; the proof does not claim an
+independently implemented alternate adapter.
 """
 
 from __future__ import annotations
@@ -47,11 +51,13 @@ from farna.core.capability_manifest import (
     run_capability_probe,
 )
 from farna.core.conformance_kit import (
+    GOVERNANCE_ENVELOPE_SCHEMA,
     AdapterUnderTest,
     GovernanceEnvelope,
     WireFixture,
     WireReplayResult,
     build_governance_envelope,
+    canonical_diff,
     contract_reference_adapter,
     proof_reference_from_kit_result,
     run_conformance_kit,
@@ -130,6 +136,37 @@ class CellBinding:
 
 
 @dataclass(frozen=True, slots=True)
+class PortGovernanceEnvelope:
+    """The canonical governance envelope of one port's selected binding in a cell."""
+
+    port: str
+    envelope: GovernanceEnvelope
+
+
+@dataclass(frozen=True, slots=True)
+class CellGovernanceEnvelope:
+    """Canonical governance envelope for a cell, keyed by every used port.
+
+    Composition is exact: each used port keeps its own canonical envelope in
+    closed-port order and no field is sorted, deduplicated, merged or omitted.
+    A difference in any field of any used port's envelope is therefore a real
+    difference the canonical diff records. The only normalization in the system
+    happens when a per-port envelope is built from governance event names (see
+    ``build_governance_envelope``).
+    """
+
+    schema: str
+    ports: tuple[PortGovernanceEnvelope, ...]
+
+    def to_canonical(self) -> dict[str, Any]:
+        """Return the canonical JSON-compatible cell envelope shape used for diffing."""
+        return {
+            "schema": self.schema,
+            "ports": [{"port": entry.port, "envelope": entry.envelope.to_canonical()} for entry in self.ports],
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class CellNodeOutcome:
     """Observed outcome of executing one pipeline node through its selected binding."""
 
@@ -149,6 +186,7 @@ class CellExecutionRecord:
     assignment: tuple[tuple[str, str], ...]
     pipeline_definition_id: str
     pipeline_definition_digest: str
+    governance_envelope: CellGovernanceEnvelope
     governance_envelope_digest: str
     bindings: tuple[tuple[str, str], ...]
     node_outcomes: tuple[CellNodeOutcome, ...]
@@ -404,28 +442,30 @@ def _bindings_by_port(assignment: Sequence[tuple[str, str]]) -> dict[str, CellBi
     return {port: resolve_cell_binding(Port(port), level) for port, level in assignment}
 
 
-def _combined_envelope_digest(bindings_by_port: Mapping[str, CellBinding], used_ports: Sequence[str]) -> str:
-    envelopes = [bindings_by_port[port].governance_envelope for port in used_ports]
-    combined = {
-        "schema": envelopes[0].schema,
-        "events": [
-            {
-                "identifier": event.identifier,
-                "name": event.name,
-                "event_type": event.event_type,
-                "causal_identifier": event.causal_identifier,
-            }
-            for envelope in envelopes
-            for event in envelope.events
-        ],
-        "policy_decisions": sorted({decision for envelope in envelopes for decision in envelope.policy_decisions}),
-        "audit_events": sorted({audit_event for envelope in envelopes for audit_event in envelope.audit_events}),
-        "provenance_labels": sorted({label for envelope in envelopes for label in envelope.provenance_labels}),
-        "identifiers": [identifier for envelope in envelopes for identifier in envelope.identifiers],
-        "causal_order": [identifier for envelope in envelopes for identifier in envelope.causal_order],
-        "redaction_markers": sorted({marker for envelope in envelopes for marker in envelope.redaction_markers}),
-    }
-    return _canonical_digest(combined)
+def _cell_governance_envelope(
+    bindings_by_port: Mapping[str, CellBinding],
+    used_ports: Sequence[str],
+) -> CellGovernanceEnvelope:
+    """Compose the exact canonical envelope of a cell from its selected bindings."""
+    if not used_ports:
+        raise CellExecutionError("cell governance envelope requires at least one used port")
+    return CellGovernanceEnvelope(
+        schema=GOVERNANCE_ENVELOPE_SCHEMA,
+        ports=tuple(PortGovernanceEnvelope(port=port, envelope=bindings_by_port[port].governance_envelope) for port in used_ports),
+    )
+
+
+def cell_governance_envelope_digest(envelope: CellGovernanceEnvelope) -> str:
+    """Return the canonical sha256 digest of a cell governance envelope."""
+    return _canonical_digest(envelope.to_canonical())
+
+
+def canonical_governance_envelope_diff(
+    base: CellGovernanceEnvelope,
+    candidate: CellGovernanceEnvelope,
+) -> tuple[str, ...]:
+    """Return the path-qualified canonical diff between two cell governance envelopes."""
+    return canonical_diff(base.to_canonical(), candidate.to_canonical())
 
 
 def _used_ports(definition: PipelineDefinition) -> tuple[str, ...]:
@@ -477,6 +517,7 @@ def execute_cell(cell: MatrixCell, definition: PipelineDefinition) -> CellExecut
     bindings_by_port = _bindings_by_port(assignment)
     outcomes = tuple(_execute_node(cell.id, node, bindings_by_port[node.port]) for node in definition.nodes)
     swapped_port = cell.ports[0] if cell.cell_class == "single_seam_swap" else None
+    governance_envelope = _cell_governance_envelope(bindings_by_port, _used_ports(definition))
     return CellExecutionRecord(
         cell_id=cell.id,
         cell_class=cell.cell_class,
@@ -484,7 +525,8 @@ def execute_cell(cell: MatrixCell, definition: PipelineDefinition) -> CellExecut
         assignment=assignment,
         pipeline_definition_id=definition.id,
         pipeline_definition_digest=definition.digest,
-        governance_envelope_digest=_combined_envelope_digest(bindings_by_port, _used_ports(definition)),
+        governance_envelope=governance_envelope,
+        governance_envelope_digest=cell_governance_envelope_digest(governance_envelope),
         bindings=tuple((port, level_binding.adapter_identifier) for port, level_binding in bindings_by_port.items()),
         node_outcomes=outcomes,
     )
@@ -575,11 +617,13 @@ def _record_evidence_problems(
     expected_bindings = _expected_bindings(expected_assignment)
     if record.bindings != expected_bindings:
         problems.append(f"{label} {record.cell_id!r} recorded bindings that do not match its assignment")
-    expected_envelope = _combined_envelope_digest(
+    expected_envelope = _cell_governance_envelope(
         _bindings_by_port(expected_assignment),
         _used_ports(definition),
     )
-    if record.governance_envelope_digest != expected_envelope:
+    if record.governance_envelope != expected_envelope:
+        problems.append(f"{label} {record.cell_id!r} recorded a governance envelope that does not match its selected bindings")
+    if record.governance_envelope_digest != cell_governance_envelope_digest(expected_envelope):
         problems.append(f"{label} {record.cell_id!r} recorded a governance-envelope digest that does not match its selected bindings")
     if not record.node_outcomes:
         problems.append(f"{label} {record.cell_id!r} recorded no pipeline node outcomes")
@@ -640,12 +684,28 @@ def _swap_record_problems(
         problems.append(
             f"swap cell {cell.id!r} ran a changed pipeline definition: {record.pipeline_definition_digest} differs from base cell {base_record.cell_id!r} definition {base_record.pipeline_definition_digest}",
         )
-    if record.governance_envelope_digest != base_record.governance_envelope_digest:
-        problems.append(
-            f"swap cell {cell.id!r} governance-envelope diff is not empty: {record.governance_envelope_digest} differs from base cell {base_record.cell_id!r} envelope {base_record.governance_envelope_digest}",
-        )
+    problems.extend(_swap_governance_envelope_problems(record, cell, base_record))
     problems.extend(_swap_binding_problems(record, cell, port.value, base_record))
     return problems
+
+
+def _swap_governance_envelope_problems(
+    record: CellExecutionRecord,
+    cell: MatrixCell,
+    base_record: CellExecutionRecord,
+) -> list[str]:
+    envelope_diff = canonical_governance_envelope_diff(base_record.governance_envelope, record.governance_envelope)
+    digest_changed = record.governance_envelope_digest != base_record.governance_envelope_digest
+    if not envelope_diff and not digest_changed:
+        return []
+    details: list[str] = []
+    if envelope_diff:
+        details.append("; ".join(envelope_diff))
+    if digest_changed:
+        details.append(
+            f"recorded envelope digest {record.governance_envelope_digest} differs from base cell {base_record.cell_id!r} envelope digest {base_record.governance_envelope_digest}",
+        )
+    return [f"swap cell {cell.id!r} governance-envelope diff is not empty: {'; '.join(details)}"]
 
 
 def _swap_binding_problems(record: CellExecutionRecord, cell: MatrixCell, swapped_port: str, base_record: CellExecutionRecord) -> list[str]:
@@ -672,14 +732,16 @@ def cell_execution_problems(
     """Return every ARCH-05 execution-proof problem; empty means the proof passes.
 
     The proof asserts that the base cell and each single-seam-swap cell ran the
-    identical pipeline definition unchanged, produced an identical governance
-    envelope, and that every closed port has a swap cell whose execution swaps
-    exactly that port's binding to its reference-derived alternate while leaving
-    the others on the reference binding. Every recorded binding map,
-    governance-envelope digest and pipeline node outcome must match the
-    definition and assignment it claims. This proof compares binding identity,
-    definition digest, envelope digest and node outcomes; it does not claim that
-    the alternate is an independently implemented adapter.
+    identical pipeline definition unchanged, that the path-qualified canonical
+    governance-envelope diff between the base cell and every single-seam-swap
+    cell is empty, and that every closed port has a swap cell whose execution
+    swaps exactly that port's binding to its reference-derived alternate while
+    leaving the others on the reference binding. Every recorded binding map,
+    governance envelope, governance-envelope digest and pipeline node outcome
+    must match the definition and assignment it claims. This proof compares
+    binding identity, definition digest, envelope diff, envelope digest and node
+    outcomes; it does not claim that the alternate is an independently
+    implemented adapter.
     """
     base_record, problems = _base_execution_problems(matrix, records, definition)
     record_by_id: dict[str, CellExecutionRecord] = {}
@@ -709,13 +771,17 @@ __all__ = [
     "CellBinding",
     "CellExecutionError",
     "CellExecutionRecord",
+    "CellGovernanceEnvelope",
     "CellNodeOutcome",
     "PipelineDefinition",
     "PipelineDefinitionError",
     "PipelineStep",
     "PipelineStepEdge",
+    "PortGovernanceEnvelope",
+    "canonical_governance_envelope_diff",
     "cell_binding_assignment",
     "cell_execution_problems",
+    "cell_governance_envelope_digest",
     "execute_cell",
     "execute_matrix_cells",
     "load_pipeline_definition",

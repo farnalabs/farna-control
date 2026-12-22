@@ -111,7 +111,15 @@ class GovernanceEnvelope:
 
 
 def build_governance_envelope(port: Port, event_names: Iterable[str]) -> GovernanceEnvelope:
-    """Build the canonical governance envelope for *port* from governance event names."""
+    """Build the canonical governance envelope for *port* from governance event names.
+
+    The only normalization applied is supplied event-name order: the event names
+    supplied to the builder are sorted into canonical contract order, event
+    identifiers are the deterministic ``<port>:event:<ordinal>`` names, the causal
+    chain links each event to the preceding canonical event and every event has
+    the canonical ``governance`` type. Every other envelope field is built from
+    the closed contract vocabulary; no field is dropped or merged.
+    """
     names = tuple(sorted(event_names))
     identifiers = tuple(f"{port.value}:event:{index:02d}" for index in range(len(names)))
     events = tuple(
