@@ -529,6 +529,8 @@ async def test_restore_resolver_opts_out_of_the_global_soft_delete_filter() -> N
     assert restore_stmts, restore_stmts
     assert "deleted_at" not in str(restore_stmts[0]), restore_stmts
     assert restore_stmts[0].get_execution_options().get("include_deleted") is True, restore_stmts[0]
+    # The two-column projection the resolver indexes by position.
+    assert [column.key for column in restore_stmts[0].selected_columns] == ["owner_team_id", "visibility"]
 
 
 async def test_restore_resolver_missing_row_returns_none() -> None:

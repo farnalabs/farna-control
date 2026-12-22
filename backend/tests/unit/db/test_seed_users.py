@@ -12,6 +12,7 @@ reverted instead of leaking into the whole pytest process.
 """
 
 import asyncio
+import threading
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -272,6 +273,24 @@ async def test_seed_modulo_user_bcrypt_hash_passthrough() -> None:
     await _seed_user(session, org, f"user@example.com:{pw_hash}")
     added_account = session.add.call_args_list[0].args[0]
     assert added_account.password_hash == pw_hash
+
+
+@pytest.mark.anyio
+async def test_seed_modulo_user_hashes_password_off_event_loop_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3509: bcrypt hashing runs in a worker thread, not on the event loop."""
+    loop_thread = threading.get_ident()
+    seen_threads: list[int] = []
+
+    def _hash(pw: str) -> str:
+        seen_threads.append(threading.get_ident())
+        return f"$2b$12$hashed({pw})"
+
+    org = SimpleNamespace(id=uuid.uuid4())
+    session = _creation_session(human_count=1)
+    monkeypatch.setattr("farna.auth.passwords.hash_password", _hash)
+    await _seed_user(session, org, "admin:secret1")
+    assert len(seen_threads) == 1
+    assert seen_threads[0] != loop_thread
 
 
 # ---------------------------------------------------------------------------

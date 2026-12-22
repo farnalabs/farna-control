@@ -389,15 +389,17 @@ async def collect_environment_profile_references(
                 for ref in _node_environment_profile_ids(node):
                     _add(ref, f"pipeline_node:{pipeline_id}:{node_id}")
 
-    template_stmt = include_soft_deleted(
-        select(CompositeTemplate.id, CompositeTemplate.sub_pipeline_graph_json).where(
+    template_stmt = (
+        select(CompositeTemplate.id, CompositeTemplate.sub_pipeline_graph_json)
+        .where(
             CompositeTemplate.organisation_id == org_id,
         )
+        .execution_options(include_deleted=True)
     )
     template_rows = (await session.execute(template_stmt)).all()
-    for row in template_rows:
+    for template_row in template_rows:
         try:
-            template_id, graph = row[0], row[1]
+            template_id, graph = template_row[0], template_row[1]
         except (TypeError, KeyError, IndexError):
             continue
         nodes = graph.get("nodes") if isinstance(graph, dict) else None
@@ -420,9 +422,9 @@ async def collect_environment_profile_references(
             ).where(PipelineSnapshot.organisation_id == org_id)
         )
     ).all()
-    for row in snapshot_rows:
+    for snapshot_row in snapshot_rows:
         try:
-            snapshot_id, profile_id, pins, graph_json = row[0], row[1], row[2], row[3]
+            snapshot_id, profile_id, pins, graph_json = snapshot_row[0], snapshot_row[1], snapshot_row[2], snapshot_row[3]
         except (TypeError, KeyError, IndexError):
             continue
         _add(profile_id, f"snapshot:{snapshot_id}")

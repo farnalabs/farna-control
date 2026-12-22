@@ -254,6 +254,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-library** - Reusable pipeline templates and library collections (collection authoring/publishing is flag-gated behind `library_collection`; see FAR-760) - routes: `/library/:id/create-pipeline`, `/library`, `/library/collections/new`, `/library/collections/:id`
 - **feat-library-collections** - Install, uninstall, and manage library collection installs into runnable org entities; install, uninstall, the install reads and the update preview/upgrade are ungated (a default organisation can consume a shipped collection), while collection authoring is gated behind `library_collection` (see FAR-760 / FAR-762 / FAR-764 / FAR-2839) - routes: `/library/collections/new`, `/library/collections/:id`
 - **feat-runs** - Run execution, history, and detail (Output Diff deferred from the MVP nav – hidden via unreleased; see FAR-542) - routes: `/runs`, `/runs/:id`
+- **feat-core-run-binding-snapshot** - Immutable per-run binding snapshot rendered on the run record, first-run receipt and signed evidence record - routes: `/`, `/runs/:id`
 - **feat-lifecycle-maps** - Internal lifecycle maps and stage workflows (dev-mode dogfood only; not Alpha-facing) - routes: `/lifecycle-maps`, `/lifecycle-maps/:id/editor`, `/lifecycle-maps/:id`
 - **feat-system-maps** - Bounded visual authoring of delivery system maps (ships at Beta; release-gated behind developer mode until then – `/system-maps` and `/system-maps/:id` are `unreleased`, visible only in developer mode; inside that gate authoring requires the org-aware default-OFF `system_maps` flag plus the operator/admin role and `system_maps_access` grant, and published maps stay viewer-readable via `system_maps_read` + `system_maps.read`) - routes: `/system-maps`, `/system-maps/:id`
 - **feat-governance-stack** - Read-only governance-hierarchy taxonomy readout over existing list APIs - routes: `/governance`
@@ -1484,6 +1485,18 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > `entries` are removed from the shrink-only baseline, so the entry's derived
 > status moves from `partial` to `covered`; the in-memory JWKS cache gap is
 > unchanged. `_ORPHANED_BDD_FEATURES` stays empty.
+
+> **Closed this walk (2026-12-20):** bound six previously unbound behaviours
+> and tightened two weak module bindings. Added a real
+> `test_unsigned_response_rejected` proof for `saml-integration-05` (real
+> python3-saml signature verification, no stub, refuses an unsigned SAML
+> response) so `feat-core-saml-integration` is `covered`; added the missing
+> toggle audit assertion for `sso-provider-ui-08` so `feat-sso` is `covered`;
+> added the production drain step-ordering test for `deployment-drain-11` so
+> `feat-deployment-drain` is `covered`; and bound `license-18`,
+> `product-analytics-06` / `-09`, `variants-07` / `-10` to their proving tests,
+> removing all eight baseline entries (six unbound, two weak module-only).
+> `_ORPHANED_BDD_FEATURES` stays empty.
 
 ### Admin
 - [feat-product-analytics](admin/product-analytics.md) => PRD N/A

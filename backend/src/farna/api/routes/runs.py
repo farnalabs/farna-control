@@ -46,6 +46,7 @@ from farna.api.dependencies import (
 )
 from farna.api.middleware.sensitive_mask import (
     is_sensitive_key,
+    mask_binding_snapshot_payload,
     mask_sensitive_value,
 )
 from farna.api.pagination_params import invalid_cursor_http_exception, validate_page
@@ -55,6 +56,10 @@ from farna.api.services.run_application import ManualRunCommand, create_manual_r
 from farna.api.team_scope import enforce_run_start_team_gate, resolve_trigger_run_team_scope
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
+from farna.binding_snapshot.historical import (
+    binding_snapshot_payload,
+    load_run_binding_snapshot_in_session,
+)
 from farna.core.audit_coverage import audited
 from farna.core.capability_manifest.provenance import ProvenanceRecord
 from farna.core.cost_controller.breakdown.params import compute_run_warnings, compute_run_warnings_count
@@ -335,6 +340,30 @@ async def _do_get_run_with_gate(
         if not await run_visible_to_principal(session, principal, run):
             raise RunNotFoundError(run_id)
         return run, await _run_gate_fired(session, run)
+
+
+async def _do_get_binding_snapshot(
+    factory: async_sessionmaker[AsyncSession],
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+) -> dict[str, Any] | None:
+    """Load a run's minted binding snapshot for a historical read (SNAP-02).
+
+    Reads ONLY the immutable ``run_binding_snapshots`` rows for the run, scoped
+    through the run's organisation — never a live adapter, binding or
+    configuration row, and never minting one on this read path. Returns ``None``
+    for a legacy run with no snapshot rows. Callers authorise the run first
+    (``get_run_status`` calls ``_do_get_run_with_gate`` and its ADR 070 §4 scope
+    clamp before this read).
+    """
+    async with factory() as session, session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        snapshots = await load_run_binding_snapshot_in_session(
+            session,
+            org_id=principal.organisation_id,
+            run_id=run_id,
+        )
+    return mask_binding_snapshot_payload(binding_snapshot_payload(snapshots))
 
 
 async def _do_get_child_run_rollup(
@@ -1188,6 +1217,48 @@ class TriggerRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class BindingSnapshotCapabilityDeltaResponse(BaseModel):
+    """One named capability delta recorded on a snapshot slot."""
+
+    port: str
+    contract_version: str
+    adapter_identifier: str
+    adapter_version: str
+    capability: str
+    required: bool
+    reason: str
+    effect: str
+    reference: str
+
+
+class BindingSnapshotSlotResponse(BaseModel):
+    """One immutable slot row rendered for a historical read (SNAP-02)."""
+
+    slot: str
+    contract_version: str
+    adapter_identifier: str
+    adapter_version: str
+    adapter_digest: str
+    manifest_digest: str
+    resolved_capabilities: list[str]
+    capability_deltas: list[BindingSnapshotCapabilityDeltaResponse]
+    model_requested_classes: list[str]
+    model_requested_identities: list[str]
+    model_served_identities: list[str]
+    model_identity_origins: list[str]
+    # Per-field provenance exactly as recorded on the snapshot row
+    # (provenance_class plus only the qualifier the class requires).
+    model_identity_provenance: dict[str, dict[str, str]]
+    binding_config: dict[str, Any]
+
+
+class BindingSnapshotResponse(BaseModel):
+    """The mint-time binding snapshot a historical read resolves against."""
+
+    schema_version: str
+    slots: list[BindingSnapshotSlotResponse]
+
+
 class RunResponse(BaseModel):
     run_id: uuid.UUID
     status: str
@@ -1299,6 +1370,13 @@ class RunResponse(BaseModel):
     # observed, derived with method, reported with author or unavailable with
     # reason, one record per field. Additive/nullable.
     field_provenance: list[ProvenanceRecord] | None = None
+    # SNAP-02: the immutable mint-time binding snapshot rendered for this
+    # historical read (slot adapter identity/capabilities, model identity with
+    # provenance, frozen binding configuration). Read ONLY from the run's
+    # ``run_binding_snapshots`` rows — never a live adapter, binding or
+    # configuration row. NULL for a legacy run with no minted snapshot (and on
+    # creation responses, which are not historical reads).
+    binding_snapshot: BindingSnapshotResponse | None = None
     trigger_actor: str | None = None
     trigger_id: uuid.UUID | None = None
     heartbeat_at: datetime | None = None
@@ -1525,6 +1603,7 @@ def _build_run_response(
     workspace_inputs: list[dict[str, Any]] | None = None,
     deadline_triage: list[dict[str, Any]] | None = None,
     outputs_json: dict[str, Any] | None = None,
+    binding_snapshot: dict[str, Any] | None = None,
 ) -> RunResponse:
     """Build a RunResponse from a Run ORM entity, populating derived fields.
 
@@ -1532,6 +1611,8 @@ def _build_run_response(
     needs an open-transaction session for the FAR-583 markers read).
     *outputs_json* is the reassembled outputs dict for the run (FAR-147), used
     to extract the legacy agent verdict.
+    *binding_snapshot* is the historical read projection rendered from the run's
+    immutable snapshot rows (SNAP-02); it is never derived from live config.
     """
     ctx = ctx or _RunDisplayContext()
     token_consumption = _resolve_token_consumption(run)
@@ -1599,9 +1680,8 @@ def _build_run_response(
         # shared serializer (FAR-1565) so this surface can never hand-roll its
         # own copy or drift from the others.
         **run_provenance_fields(run),
-        # FAR-3410 / PROV-04: the per-field provenance table, built from the
-        # stored run row so the API and signed evidence carry the same records.
         field_provenance=build_run_field_provenance(run),
+        binding_snapshot=binding_snapshot,
         trigger_id=ctx.trigger_id if ctx.trigger_id is not None else getattr(run, "trigger_id", None),
         heartbeat_at=ctx.heartbeat_at if ctx.heartbeat_at is not None else getattr(run, "heartbeat_at", None),
         # FAR-1862: the reconciler's dispatch-state inputs, additive/nullable.
@@ -2055,6 +2135,7 @@ async def get_run_status(
         # qa M15: run + gate_fired derive in ONE transaction (the removed
         # second-txn helper re-opened a session and re-SELECTed the run).
         run, gate_fired = await _run_with_retry(lambda: _do_get_run_with_gate(factory, principal, run_id))
+        binding_snapshot = await _run_with_retry(lambda: _do_get_binding_snapshot(factory, principal, run_id))
         child_cost, child_count = await _run_with_retry(lambda: _do_get_child_run_rollup(factory, principal, run_id))
         otlp_endpoint = await _do_get_otel_endpoint(factory, principal.organisation_id)
         trigger_actor, capacity, child_runs = await _run_with_retry(lambda: _do_get_run_observability(factory, principal, run))
@@ -2123,6 +2204,7 @@ async def get_run_status(
         workspace_inputs=workspace_inputs,
         deadline_triage=deadline_triage,
         outputs_json=outputs_json,
+        binding_snapshot=binding_snapshot,
     )
 
 

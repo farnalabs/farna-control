@@ -5,6 +5,7 @@ All functions require RLS org context to be set by the caller.
 
 import logging
 import uuid
+from collections.abc import Mapping
 from typing import Any, TypedDict, Unpack
 
 from fastapi import HTTPException, status
@@ -240,14 +241,16 @@ async def list_backends_referencing_fallback(
     return referencing
 
 
-def _parse_agent_ids(nodes: list[dict[str, Any]] | None) -> list[uuid.UUID]:
+def _parse_agent_ids(nodes: list[Any] | None) -> list[uuid.UUID]:
     """Extract well-formed agent UUIDs from a pipeline's graph nodes.
 
-    Malformed ``agent_id`` values (non-UUID strings, wrong types) are
-    skipped so legacy graph data cannot break the reference scan.
+    Malformed ``agent_id`` values (non-UUID strings, wrong types, non-mapping
+    nodes) are skipped so legacy graph data cannot break the reference scan.
     """
     agent_ids: list[uuid.UUID] = []
     for node in nodes or []:
+        if not isinstance(node, Mapping):
+            continue
         agent_id_raw = node.get("agent_id")
         if not agent_id_raw:
             continue
