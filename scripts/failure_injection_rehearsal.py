@@ -325,7 +325,7 @@ class _RedisTimelineSampler(threading.Thread):
         while not self._stop_event.is_set():
             try:
                 sample = self._rehearsal._sample_redis_timeline(self._redis_pod, self._backend_pods)
-            except Exception as exc:  # a sampler failure must never kill the case
+            except Exception as exc:
                 sample = {"at": time.time(), "error": f"{type(exc).__name__}: {exc}"}
             self.samples.append(sample)
             self._stop_event.wait(self._interval)
@@ -2086,7 +2086,7 @@ class Rehearsal:
         )
         return proc.returncode == 0 and proc.stdout.strip() == "PONG"
 
-    def _service_ready_endpoints(self) -> list[str]:
+    def _service_ready_endpoints(self) -> list[str] | None:
         proc = self.kube(
             "get-endpointslices",
             "-n",
@@ -2102,11 +2102,11 @@ class Rehearsal:
             check=False,
         )
         if proc.returncode != 0:
-            return []
+            return None
         try:
             data = json.loads(proc.stdout)
         except json.JSONDecodeError:
-            return []
+            return None
         names: set[str] = set()
         for item in data.get("items") or []:
             for endpoint in item.get("endpoints") or []:
@@ -2120,7 +2120,7 @@ class Rehearsal:
                     names.add(name)
         return sorted(names)
 
-    def _redis_worker_counts(self, redis_pod: str) -> dict[str, int]:
+    def _redis_worker_counts(self, redis_pod: str) -> dict[str, int] | None:
         scan = self.kube(
             "redis-scan-stats",
             "-n",
@@ -2137,7 +2137,7 @@ class Rehearsal:
             check=False,
         )
         if scan.returncode != 0:
-            return {}
+            return None
         counts: dict[str, int] = {}
         now_ms = int(time.time() * 1000)
         for key in sorted(line.strip() for line in scan.stdout.splitlines() if line.strip()):
@@ -2160,16 +2160,15 @@ class Rehearsal:
                 check=False,
             )
             if zrange.returncode != 0:
-                continue
+                return None
             try:
                 queue, live = parse_worker_stats_zrange(key, zrange.stdout, now_ms)
             except ValueError:
-                continue
+                return None
             counts[queue] = counts.get(queue, 0) + live
         return counts
 
-    def _replica_readiness_sample(self, pod: str) -> dict[str, Any]:
-        empty: dict[str, Any] = {"http": None, "overall": None, "degraded": [], "unavailable": [], "checks": {}}
+    def _replica_readiness_sample(self, pod: str) -> dict[str, Any] | None:
         script = (
             "import sys, urllib.error, urllib.request\n"
             "try:\n"
@@ -2201,11 +2200,11 @@ class Rehearsal:
         )
         lines = proc.stdout.splitlines()
         if proc.returncode != 0 or not lines or not lines[0].startswith("HTTP "):
-            return empty
+            return None
         try:
             code = int(lines[0].split()[1])
         except (IndexError, ValueError):
-            return empty
+            return None
         body: Any = None
         if len(lines) > 1:
             try:
@@ -2213,7 +2212,7 @@ class Rehearsal:
             except json.JSONDecodeError:
                 body = None
         if not isinstance(body, dict):
-            return {"http": code, "overall": None, "degraded": [], "unavailable": [], "checks": {}}
+            return None
         checks_raw = body.get("checks") if isinstance(body.get("checks"), dict) else {}
         checks = {str(name): str(value.get("status")) for name, value in checks_raw.items() if isinstance(value, dict)}
         return {
@@ -2229,8 +2228,6 @@ class Rehearsal:
         redis_up = self._redis_ping(redis_pod)
         ready_endpoints = self._service_ready_endpoints()
         workers_by_queue = self._redis_worker_counts(redis_pod)
-        # The replica probes run after the infra reads and take ~1s; timestamp
-        # them separately so a readiness flap is not attributed to round start.
         readiness_at = time.time()
         replicas = {pod: self._replica_readiness_sample(pod) for pod in backend_pods}
         return {

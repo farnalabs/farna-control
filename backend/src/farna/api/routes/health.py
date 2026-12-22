@@ -15,8 +15,9 @@ Traffic-gating split (applying the ADR 072 principle — a normal
 rolling-upgrade state reports ``degraded`` and stays ready; removing traffic
 endpoints is the orchestrator's job, not this check's):
 
-- The ``runs`` queue (pipeline execution) and an undeterminable queue read
-  for it GATE API traffic via the determination contract below.
+- The ``runs`` queue (pipeline execution) gates API traffic while confirmed
+  empty; an undeterminable read for it degrades and gates only once the store
+  outage has been sustained (the determination contract below).
 - The ``system`` queue and the ``fire_due_triggers`` system-cron heartbeat
   are background-plane liveness. A missing system worker reports
   ``degraded`` (HTTP 200 — visible in the body and alerted) and NEVER
@@ -37,13 +38,16 @@ traffic-gating checks:
   ``SAQ_HARD_GATE=true``. A confirmed-empty queue forces this path
   regardless of sibling read failures — it is never masked into
   "undeterminable".
-- undeterminable (a store read failed) → ``degraded`` (non-gating) and it
-  NEVER advances the gating probe counter. The signal store is a
-  single shared dependency (Redis), so every replica reports undeterminable
-  at the same moment: escalating to ``unavailable`` would remove every API
-  endpoint from the Service and turn a short Redis outage into an app outage
-  that outlasts it. It stays loud (degraded in the body, the ``redis`` check,
-  the readiness alert). Confirmed-empty stays gating — the store answered.
+- undeterminable (a store read failed) → the signal store is a single shared
+  dependency (Redis), so every replica reports undeterminable at the same
+  moment: escalating on a short blip would remove every API endpoint from the
+  Service and turn a brief Redis outage into an app outage that outlasts it.
+  It reports ``degraded`` (non-gating, visible in the body, the ``redis``
+  check and the readiness alert) and never advances the confirmed-empty probe
+  counter; a SUSTAINED store outage
+  (``_UNDETERMINABLE_STORE_OUTAGE_SECONDS``) still escalates to
+  ``unavailable``, keeping the ADR 043 Decision 3 bounded fail-open. Confirmed
+  empty stays gating — the store answered.
 - Redis store-restart grace: a volatile Redis restart wipes the
   liveness keys these checks read (SAQ ``worker_info`` heartbeat,
   dispatcher_reconcile stats), so a read can succeed and be empty/missing
@@ -123,8 +127,7 @@ _START_TIME: datetime = datetime.now(UTC)
 # (plan F7 grace tier, ADR 043): 4 x ~15-30s probe interval leaves margin
 # over the 90s worker_info TTL (3 strikes = exactly the TTL was fragile).
 # Counter is per-process (each web instance tracks its own probe streak) and
-# is shared by BOTH outcomes of the SAQ fleet gate — confirmed-empty and
-# undeterminable advance the same counter (ADR 043 Decision 3).
+# applies to the confirmed-empty outcome of the SAQ fleet gate.
 _STALE_PROBE_LIMIT = 4
 _consecutive_stale_probes: int = 0
 # System-cron fleet gate has its OWN probe-grace counter (the machine-scoped
@@ -137,13 +140,8 @@ _consecutive_cron_stale_probes: int = 0
 # shared by the dispatcher_reconcile first-boot never-run tolerance — only
 # the never-run tier, never a present-but-stale reading.
 _FLEET_BOOT_GRACE_SECONDS = 120
-# Shared-store restart grace: a Redis restart wipes the volatile
-# liveness keys the Redis-backed checks read (SAQ worker_info heartbeat,
-# dispatcher_reconcile stats). While the Redis server's own uptime is inside
-# this window, an empty/missing reading may be lost metadata rather than a
-# confirmed-bad deployment, so it reports degraded (HTTP 200) without gating.
-# The Redis-process analogue of the per-process boot grace, and the ADR 072
-# principle: a shared-dependency blip must not remove every Service endpoint.
+_UNDETERMINABLE_STORE_OUTAGE_SECONDS = 300
+_undeterminable_store_since: float | None = None
 _REDIS_RESTART_GRACE_SECONDS = _FLEET_BOOT_GRACE_SECONDS
 
 # ADR 072 / ADR 043 Decision 3: schema/release skew is reported degraded and
@@ -1306,8 +1304,8 @@ async def _live_worker_hostnames(queue_name: str, settings: Settings | None = No
     distinguishing "read successfully, no live workers" (confirmed-empty)
     from "could not read" (undeterminable) is the caller's job — the
     determination contract in ``_check_fleet_saq_workers`` classifies a
-    raised error as undeterminable (bounded fail-open) instead of letting it
-    masquerade as a dead queue (ADR 043 Decision 3).
+    raised error as undeterminable instead of letting it masquerade as a dead
+    queue (ADR 043 Decision 3).
     """
     resolved = settings if settings is not None else get_settings()
     timeout = _per_check_timeout(resolved, "health_redis_timeout_seconds")
@@ -1426,9 +1424,11 @@ async def _check_fleet_saq_workers() -> CheckResult:
     an undeterminable read for it follow the determination contract (module
     docstring): confirmed non-empty resets the probe counter; a confirmed-
     empty gating queue forces the failed-closed path even when a sibling
-    queue's read failed; undeterminable shares the same counter (bounded
-    fail-open); boot grace reports ok without advancing the counter; and
-    ``SAQ_HARD_GATE=false`` is the operator's alert-only relaxation.
+    queue's read failed; an undeterminable store read is degraded until the
+    store outage has been sustained for
+    ``_UNDETERMINABLE_STORE_OUTAGE_SECONDS``, then unavailable; boot grace
+    reports ok without advancing the counter; and ``SAQ_HARD_GATE=false`` is
+    the operator's alert-only relaxation.
 
     The ``system`` queue is background-plane liveness: a missing
     or unreadable system queue reports ``degraded`` (HTTP 200) and never
@@ -1437,7 +1437,7 @@ async def _check_fleet_saq_workers() -> CheckResult:
     minutes, and gating API endpoints on it turned every roll into a 503
     and endpoint-removal outage.
     """
-    global _consecutive_stale_probes
+    global _consecutive_stale_probes, _undeterminable_store_since
     settings = get_settings()
 
     live_by_queue, failed_queues = await _collect_fleet_queues(settings)
@@ -1449,6 +1449,7 @@ async def _check_fleet_saq_workers() -> CheckResult:
     advisory_queues = sorted([qname for qname in empty_queues if qname == system_queue] + [qname for qname in failed_queues if qname == system_queue])
 
     if not gating_empty and not gating_failed:
+        _undeterminable_store_since = None
         if not advisory_queues:
             _consecutive_stale_probes = 0
             return CheckResult(status="ok", detail=f"saq workers live on all queues (fleet: {live_by_queue})")
@@ -1464,28 +1465,32 @@ async def _check_fleet_saq_workers() -> CheckResult:
 
     problem = _saq_fleet_problem(empty_queues, failed_queues, live_by_queue)
 
-    if not gating_empty:
-        # Only gating-queue reads failed: undeterminable, not confirmed-empty.
-        # Redis is a single shared dependency, so every replica reports this
-        # at once; gating on it would remove every endpoint from the Service
-        # Stay degraded and never advance the gating counter.
+    if not gating_empty and gating_failed and "<queue-config>" not in gating_failed:
         if _in_fleet_boot_grace():
             return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
         if not settings.saq_hard_gate:
             _log.warning("health.saq_workers_fleet_relaxed %s", problem)
             return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
+        now = time.monotonic()
+        if _undeterminable_store_since is None:
+            _undeterminable_store_since = now
+        elapsed = now - _undeterminable_store_since
+        if elapsed >= _UNDETERMINABLE_STORE_OUTAGE_SECONDS:
+            return CheckResult(
+                status="unavailable",
+                detail=(f"{problem} (undeterminable for {elapsed:.0f}s; a sustained shared-store outage gates readiness)"),
+            )
         return CheckResult(
             status="degraded",
-            detail=f"{problem} (advisory: an undeterminable store read does not gate API readiness)",
+            detail=(f"{problem} (advisory: an undeterminable store read does not gate API readiness for the first {_UNDETERMINABLE_STORE_OUTAGE_SECONDS}s; {elapsed:.0f}s elapsed)"),
         )
+
+    _undeterminable_store_since = None
 
     if _in_fleet_boot_grace():
         return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
 
     if await _redis_within_restart_grace(settings):
-        # The store just restarted and its volatile worker heartbeats may not
-        # have re-registered yet: an empty read is lost metadata, not a
-        # confirmed dead worker pool.
         if not settings.saq_hard_gate:
             _log.warning("health.saq_workers_fleet_relaxed %s", problem)
             return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
@@ -1496,8 +1501,6 @@ async def _check_fleet_saq_workers() -> CheckResult:
 
     _consecutive_stale_probes += 1
     probes = _consecutive_stale_probes
-    # SAQ_HARD_GATE=false (post-hold): alert-only — never 503s; alerting
-    # continues permanently (plan F7).
     return _stale_probe_result(
         problem,
         probes,
@@ -1578,9 +1581,6 @@ async def _check_dispatcher_reconcile() -> CheckResult:
         if _in_fleet_boot_grace():
             return CheckResult(status="ok", detail=f"dispatcher_reconcile has not run yet (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
         if await _redis_within_restart_grace(settings):
-            # A Redis restart wipes the stats key; it is rewritten on the next
-            # 60s cron tick. Absent inside the store-restart grace is lost
-            # metadata, not a confirmed-dead reconcile.
             return CheckResult(
                 status="degraded",
                 detail=(f"dispatcher_reconcile stats absent, but Redis restarted within the last {_REDIS_RESTART_GRACE_SECONDS}s; the key may not have been rewritten yet (advisory: not gating API readiness)"),

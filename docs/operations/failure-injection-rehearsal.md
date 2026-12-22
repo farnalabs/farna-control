@@ -267,8 +267,15 @@ before and after the fix on the same two-replica topology, waiting past the
 | Service endpoints | 2 -> 0 at 27.2s -> 2 at 52.7s | 2 throughout |
 | Client connection errors | 13 | 0 |
 | HTTP 5xx | 0 | 0 |
-| Readiness 200 restored | 52.0s | 5.3s (never left 200) |
+| Readiness 200 restored | 52.0s | n/a — never left 200 (first 200 after injection 0.1s) |
 | Checks `unavailable` | `saq_workers` (0.5-39.3s), `dispatcher_reconcile` (0.5-47.3s) | none |
+
+Sampler caveat: the timeline sampler polls each backend pod's `/healthz/ready`
+about once per second while the case runs. Like the kubelet and the
+request-loop client that is a readiness consumer as well as an observer: each
+call evaluates readiness and advances the per-process consecutive-probe
+counters, so the observed escalation onset is partly a function of total probe
+cadence in both runs.
 
 The baseline timeline shows both causes of the long recovery: the SAQ
 `worker_info` heartbeat key and the `dispatcher_reconcile` stats key are
@@ -280,10 +287,12 @@ full run's 85.3s was the same heartbeat phase dominating.
 
 The fix (documented under "Readiness during a Redis outage and restart" in
 `docs/operations/upgrade-runbook.md`) classifies a Redis read failure as
-undeterminable (`degraded`, never gating, never advancing the probe counter),
-keeps confirmed-empty gating, and adds a 120s store-restart grace keyed on
-Redis's own uptime so an empty/missing liveness key after a restart is
-degraded (non-gating) rather than confirmed-empty/never-run. A brief Redis
+undeterminable (`degraded` and never advancing the confirmed-empty probe
+counter; it escalates to `unavailable` only once the store outage has been
+sustained for 300s, keeping the ADR 043 bounded fail-open), keeps
+confirmed-empty gating, and adds a 120s store-restart grace keyed on Redis's
+own uptime so an empty/missing liveness key after a restart is degraded
+(non-gating) rather than confirmed-empty/never-run. A brief Redis
 restart no longer removes any Service endpoint. Volatile Redis keys still reset
 (45 -> 30) and the customer still operates Redis HA/persistence for queue
 durability.
@@ -423,6 +432,8 @@ What was **not** truthfully injected, and what the harness substituted:
    Readiness restored at 85.3s. A single-instance Redis is outside the HA
    contract, but the readiness gate amplifies a short dependency blip into a
    full API endpoint removal; worth considering for the HA deployment guide.
+   (Addressed by FAR-3491: see the redis-restart section for the targeted
+   re-run where readiness never left 200 and no endpoint was removed.)
 5. **The v0.4.10 published backend image does not tolerate the chart's read-only evidence Secret
    mount.** `backend:v0.4.10` fails startup with `Read-only file system` while
    chmod'ing `/var/lib/farna/evidence/evidence-signing-key.pem`; the rehearsal

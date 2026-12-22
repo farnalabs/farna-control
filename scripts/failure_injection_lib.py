@@ -313,28 +313,44 @@ def summarise_redis_timeline(samples: list[dict[str, Any]], injection_epoch: flo
     ``readiness_at`` (the replica probes run after the infra reads) and fall
     back to ``at``. Events are reported relative to ``injection_epoch`` so the
     timeline lines up with the request-loop samples.
+
+    A sample carrying an ``error`` or a missing/null field was not measured
+    (the probe failed) and is skipped for that measurement instead of being
+    folded in as a zero/False reading; ``skipped_samples`` counts error samples.
     """
-    after = [sample for sample in samples if float(sample.get("at", 0.0)) >= injection_epoch]
-    endpoint_counts = [len(sample.get("ready_endpoints") or []) for sample in samples]
+    valid = [sample for sample in samples if "error" not in sample and isinstance(sample.get("at"), (int, float))]
+    skipped_samples = len(samples) - len(valid)
+    after = [sample for sample in valid if float(sample["at"]) >= injection_epoch]
+    endpoint_counts = [len(ready) for sample in after if isinstance((ready := sample.get("ready_endpoints")), list)]
+
     first_up: float | None = None
     last_down: float | None = None
     for sample in after:
-        at = float(sample.get("at", 0.0))
-        if sample.get("redis_up"):
+        at = float(sample["at"])
+        redis_up = sample.get("redis_up")
+        if not isinstance(redis_up, bool):
+            continue
+        if redis_up:
             if first_up is None:
                 first_up = _seconds_after(at, injection_epoch)
         else:
             last_down = _seconds_after(at, injection_epoch)
 
-    zero_endpoint_times = [_seconds_after(float(sample.get("at", 0.0)), injection_epoch) for sample in after if not sample.get("ready_endpoints")]
+    zero_endpoint_times = [_seconds_after(float(sample["at"]), injection_epoch) for sample in after if isinstance(sample.get("ready_endpoints"), list) and not sample["ready_endpoints"]]
 
     check_events: dict[str, dict[str, dict[str, float | int]]] = {"unavailable": {}, "degraded": {}}
     readiness_200 = 0
     readiness_503 = 0
     for sample in after:
-        at = float(sample.get("readiness_at", sample.get("at", 0.0)))
+        readiness_at = sample.get("readiness_at", sample["at"])
+        at = float(readiness_at) if isinstance(readiness_at, (int, float)) else float(sample["at"])
         relative = _seconds_after(at, injection_epoch)
-        for replica in (sample.get("replicas") or {}).values():
+        replicas = sample.get("replicas")
+        if not isinstance(replicas, dict):
+            continue
+        for replica in replicas.values():
+            if not isinstance(replica, dict):
+                continue
             http = replica.get("http")
             if http == 200:
                 readiness_200 += 1
@@ -353,8 +369,11 @@ def summarise_redis_timeline(samples: list[dict[str, Any]], injection_epoch: flo
     workers_lost: float | None = None
     workers_restored: float | None = None
     for sample in after:
-        at = float(sample.get("at", 0.0))
-        live_total = sum(int(count) for count in (sample.get("workers_by_queue") or {}).values())
+        workers = sample.get("workers_by_queue")
+        if not isinstance(workers, dict):
+            continue
+        at = float(sample["at"])
+        live_total = sum(int(count) for count in workers.values())
         if live_total == 0:
             if workers_lost is None:
                 workers_lost = _seconds_after(at, injection_epoch)
@@ -363,10 +382,11 @@ def summarise_redis_timeline(samples: list[dict[str, Any]], injection_epoch: flo
 
     return {
         "sample_count": len(samples),
+        "skipped_samples": skipped_samples,
         "first_redis_up_seconds": first_up,
         "redis_down_last_seconds": last_down,
-        "min_ready_endpoints": min(endpoint_counts) if endpoint_counts else 0,
-        "max_ready_endpoints": max(endpoint_counts) if endpoint_counts else 0,
+        "min_ready_endpoints": min(endpoint_counts) if endpoint_counts else None,
+        "max_ready_endpoints": max(endpoint_counts) if endpoint_counts else None,
         "endpoints_zero_first_seconds": zero_endpoint_times[0] if zero_endpoint_times else None,
         "endpoints_zero_last_seconds": zero_endpoint_times[-1] if zero_endpoint_times else None,
         "readiness_200_samples": readiness_200,

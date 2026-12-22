@@ -251,6 +251,7 @@ def test_summarise_redis_timeline_localises_flaps_against_the_injection() -> Non
     ]
     summary = summarise_redis_timeline(samples, injection_epoch=100.0)
     assert summary["sample_count"] == 5
+    assert summary["skipped_samples"] == 0
     assert summary["first_redis_up_seconds"] == 2.5
     assert summary["redis_down_last_seconds"] == 1.5
     assert summary["min_ready_endpoints"] == 0
@@ -263,6 +264,35 @@ def test_summarise_redis_timeline_localises_flaps_against_the_injection() -> Non
     assert summary["degraded_checks"]["saq_workers"]["last_seconds"] == 4.5
     assert summary["workers_lost_first_seconds"] == 0.5
     assert summary["workers_restored_seconds"] == 4.5
+
+
+def test_summarise_redis_timeline_skips_failed_probes_instead_of_zeroing() -> None:
+    samples: list[dict] = [
+        {"at": 100.5, "redis_up": None, "ready_endpoints": None, "workers_by_queue": None, "replicas": {"pod-a": None}},
+        {"at": 101.5, "error": "TimeoutExpired: kubectl"},
+        {"at": 102.5, "redis_up": True, "ready_endpoints": ["a", "b"], "workers_by_queue": {"runs": 1}, "replicas": None},
+        _redis_timeline_sample(103.5, redis_up=True, ready_endpoints=["a", "b"], workers={"runs": 1}, http=200, degraded=[], unavailable=[]),
+    ]
+    summary = summarise_redis_timeline(samples, injection_epoch=100.0)
+    assert summary["skipped_samples"] == 1
+    assert summary["min_ready_endpoints"] == 2
+    assert summary["max_ready_endpoints"] == 2
+    assert summary["endpoints_zero_first_seconds"] is None
+    assert summary["redis_down_last_seconds"] is None
+    assert summary["workers_lost_first_seconds"] is None
+    assert summary["readiness_200_samples"] == 2
+    assert summary["readiness_503_samples"] == 0
+
+
+def test_summarise_redis_timeline_ignores_pre_injection_endpoint_counts() -> None:
+    samples = [
+        {"at": 99.5, "redis_up": True, "ready_endpoints": [], "workers_by_queue": {"runs": 1}, "replicas": {}},
+        _redis_timeline_sample(101.5, redis_up=True, ready_endpoints=["a", "b"], workers={"runs": 1}, http=200, degraded=[], unavailable=[]),
+    ]
+    summary = summarise_redis_timeline(samples, injection_epoch=100.0)
+    assert summary["min_ready_endpoints"] == 2
+    assert summary["max_ready_endpoints"] == 2
+    assert summary["endpoints_zero_first_seconds"] is None
 
 
 def test_derive_stub_executions_subtracts_baselines_and_counts_events() -> None:

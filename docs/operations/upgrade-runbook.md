@@ -700,9 +700,10 @@ Redis-backed check:
 | Check | Redis unreachable (read fails) | Redis reachable, empty / missing | Gates traffic (can 503)? |
 |---|---|---|---|
 | `redis` (PING) | `degraded` | `ok` once reachable | no |
-| `saq_workers` - `runs` queue | `degraded` (undeterminable; never advances the probe counter) | `degraded` inside the Redis store-restart grace, then the normal confirmed-empty probe grace (4 probes) | yes - confirmed-empty only |
+| `saq_workers` - `runs` queue | `degraded` for the first 300s of a sustained outage (never advances the confirmed-empty probe counter), then `unavailable` | `degraded` inside the Redis store-restart grace, then the normal confirmed-empty probe grace (4 probes) | yes - confirmed-empty, or a sustained (300s) store outage |
 | `dispatcher_reconcile` | `ok` (fail-open) | present-but-stale past 300s gates; a missing key reports `degraded` inside the store-restart grace and `unavailable` (never-run) after it | yes - stale / never-run outside the grace |
-| `saq_workers` - `system` queue, `system_crons`, advisory sweeps | `degraded` | `degraded` | no (FAR-3507) |
+| `saq_workers` - `system` queue, `system_crons` | `degraded` | `degraded` | no (FAR-3507) |
+| advisory sweeps | `ok` (fail-open) | `degraded` on a missing/stale key after warm-up | no |
 
 The rule applies the ADR 072 principle (a normal transient state reports
 `degraded` and stays ready): a shared-dependency blip that makes every
@@ -710,10 +711,14 @@ replica report the same failure must not remove every Service endpoint, because
 that turns a short dependency outage into an API outage that outlasts it. An
 unreachable Redis is **undeterminable** about the deployment — it is not
 evidence the worker pool is dead — so the `runs` queue's read failure reports
-`degraded` and never advances the gating probe counter (`confirmed-empty` still
-fails closed after its grace tier, because the store answered). This narrows
-ADR 043 Decision 3's undeterminable rule (the ADR text lives in `devtools` and
-needs the corresponding amendment). The fault stays loud: `redis` is
+`degraded` and never advances the confirmed-empty probe counter
+(`confirmed-empty` still fails closed after its grace tier, because the store
+answered). The ADR 043 Decision 3 bounded fail-open is kept: once the store
+outage has been sustained for 300s (`_UNDETERMINABLE_STORE_OUTAGE_SECONDS`) the
+check reports `unavailable` (503). The grace is time-based rather than the
+shared 4-probe counter because per-request pollers (the launcher, the rehearsal
+client) age 4 probes in seconds; the ADR text in `devtools` should be amended
+to describe the sustained-outage window. The fault stays loud: `redis` is
 `degraded`, the aggregate is `degraded`, and the `health_readiness_alert` cron
 alerts on sustained degradation.
 
@@ -741,7 +746,7 @@ Redis):
 | Service endpoints | 2 -> 0 at 27.2s -> 2 at ~52.7s | 2 throughout |
 | Client connection errors | 13 | 0 |
 | HTTP 5xx | 0 | 0 |
-| Readiness 200 restored | 52.0s | 5.3s (never left 200) |
+| Readiness 200 restored | 52.0s | n/a — never left 200 (first 200 after injection 0.1s) |
 
 Volatile Redis keys still reset (45 -> 30) and committed Postgres state was
 intact in both runs. Queue durability and availability across a Redis failure

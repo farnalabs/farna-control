@@ -1174,12 +1174,14 @@ def reset_stale_probes() -> Generator[None, None, None]:
 
     health_mod._consecutive_stale_probes = 0
     health_mod._consecutive_cron_stale_probes = 0
+    health_mod._undeterminable_store_since = None
     start_time_patch = patch.object(health_mod, "_START_TIME", datetime.now(UTC) - timedelta(hours=1))
     start_time_patch.start()
     yield
     start_time_patch.stop()
     health_mod._consecutive_stale_probes = 0
     health_mod._consecutive_cron_stale_probes = 0
+    health_mod._undeterminable_store_since = None
 
 
 class TestConfiguredQueues:
@@ -1361,11 +1363,11 @@ class TestCheckSaqWorkersPerQueue:
         assert [r.status for r in statuses] == ["degraded", "degraded", "degraded", "unavailable"]
         assert "runs" in statuses[-1].detail
 
-    async def test_undeterminable_degrades_and_never_escalates(self, reset_stale_probes: None) -> None:
+    async def test_undeterminable_degrades_then_escalates_only_after_sustained_outage(self, reset_stale_probes: None) -> None:
         """FAR-3491: an unreadable store is undeterminable — degraded
-        (non-gating) on every probe and never advancing the gating counter.
-        The signal store is a shared dependency; escalating would mark every
-        replica unavailable at once and turn a Redis outage into an API outage."""
+        (non-gating) and never advancing the confirmed-empty probe counter for
+        a brief shared-store blip; it escalates to unavailable only once the
+        store outage has been sustained (ADR 043 bounded fail-open)."""
         import farna.api.routes.health as health_mod
 
         results = [await self._run_read_error() for _ in range(5)]
@@ -1373,6 +1375,24 @@ class TestCheckSaqWorkersPerQueue:
         assert "undeterminable" in results[-1].detail
         assert "does not gate API readiness" in results[-1].detail
         assert health_mod._consecutive_stale_probes == 0
+        assert health_mod._undeterminable_store_since is not None
+
+        health_mod._undeterminable_store_since = time.monotonic() - health_mod._UNDETERMINABLE_STORE_OUTAGE_SECONDS - 1
+        sustained = await self._run_read_error()
+        assert sustained.status == "unavailable"
+        assert sustained.detail is not None
+        assert "sustained shared-store outage" in sustained.detail
+
+    async def test_a_successful_read_resets_the_undeterminable_store_outage_timer(self, reset_stale_probes: None) -> None:
+        """FAR-3491: a readable store ends the undeterminable outage, so a
+        later blip starts its sustained window from zero."""
+        import farna.api.routes.health as health_mod
+
+        await self._run_read_error()
+        assert health_mod._undeterminable_store_since is not None
+        live = await self._run({"runs": {"machine-a"}, "system": {"machine-a"}})
+        assert live.status == "ok"
+        assert health_mod._undeterminable_store_since is None
 
     async def test_undeterminable_does_not_touch_the_confirmed_empty_counter(self, reset_stale_probes: None) -> None:
         """FAR-3491: confirmed-empty still gates after its grace tier, and a
@@ -1514,21 +1534,29 @@ class TestCheckSaqWorkersPerQueue:
 
     async def test_configured_queues_failure_is_undeterminable(self, reset_stale_probes: None) -> None:
         """Resolving the queue list can itself fail (bad config): readiness
-        must not crash — the failed read is classified undeterminable
-        (ADR 043 bounded fail-open), degrades on the first probe via the
-        shared counter, and names the ``<queue-config>`` sentinel."""
+        must not crash — the failed read is classified undeterminable, names
+        the ``<queue-config>`` sentinel, and still escalates after the probe
+        grace because it is not a transient Redis read failure."""
+        import farna.api.routes.health as health_mod
+
         settings = _make_settings()
+        statuses: list[str] = []
         with (
             patch("farna.api.routes.health.get_settings", return_value=settings),
             patch(
                 "farna.api.routes.health._configured_queues",
                 side_effect=RuntimeError("queue config exploded"),
             ),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=False)),
         ):
+            for _ in range(3):
+                statuses.append((await _check_saq_workers()).status)
             result = await _check_saq_workers()
-        assert result.status == "degraded"
+        assert statuses == ["degraded", "degraded", "degraded"]
+        assert result.status == "unavailable"
         assert "undeterminable" in result.detail
         assert "<queue-config>" in result.detail
+        assert health_mod._consecutive_stale_probes == 4
 
     async def test_cancelled_queue_read_propagates(self, reset_stale_probes: None) -> None:
         """Cancellation is never swallowed (ADR 043): an in-flight queue read
