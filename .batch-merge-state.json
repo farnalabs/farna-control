@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "c4d6fadd20fbe1f7481a1404d47b3e43fc1c6ff8",
-  "batch_head_sha": "cd4eb4456b6f158f842b547b89cdf85752f7dcb7",
+  "batch_head_sha": "e1c195e36f8e210847d28739720f4c041a42aba5",
   "batch_id": "1797897802-21dda7f2",
   "branch": "batch/1797897802-21dda7f2",
   "checkpointed_at": "2026-12-22T00:03:43Z",
@@ -209,13 +209,7 @@
       ],
       "number": 4555,
       "title": "fix(FAR-3483) [partial]: coalesce concurrent readiness evaluations with bounded single-flight"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/FAR-3143-remove-orjson-ignores",
       "head_sha": "571b874f1cf52adedb98ebe6c01d56f37952da6b",
@@ -228,7 +222,13 @@
       ],
       "number": 4560,
       "title": "fix(FAR-3143): remove obsolete orjson pip-audit ignores"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "improve-arch-1797860381",
       "head_sha": "0dcadb21e770ba9cadd14ec7fd5a690f9fb1e6e0",
@@ -295,6 +295,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T00:12:47Z",
+  "updated_at": "2026-12-22T00:13:21Z",
   "version": 1
 }
