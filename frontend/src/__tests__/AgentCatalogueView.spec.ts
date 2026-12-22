@@ -209,7 +209,9 @@ describe('AgentCatalogueView', () => {
     })
     const radios = wrapper.findAll('[data-testid="agent-catalogue-pipeline-picker"] input[type="radio"]')
     expect(radios).toHaveLength(1)
-    await radios[0].setValue(true)
+    const option = wrapper.find('[data-testid="agent-catalogue-pipeline-option-pipe-1"]')
+    expect(option.exists()).toBe(true)
+    await option.setValue(true)
     await settle()
 
     await wrapper.find('[data-testid="agent-catalogue-add-confirm"]').trigger('click')
@@ -307,6 +309,37 @@ describe('AgentCatalogueView', () => {
 
     const statuses = wrapper.findAll('[data-testid="agent-catalogue-copy-status"]').map((el) => el.text())
     expect(statuses).toEqual(['Edited from source', 'Matches source'])
+  })
+
+  it('loads catalogue copies beyond the first agents page', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      ...COPY_AGENT,
+      id: `agent-${index + 1}`,
+      catalogue_source: index === 99 ? COPY_AGENT.catalogue_source : null,
+    }))
+    const secondPageCopy = { ...COPY_AGENT, id: 'copy-page-2' }
+    getMock.mockImplementation((url: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (url === '/api/v1/agents/catalogue') {
+        return Promise.resolve({ items: [RUNTIME_BUNDLE, PERSONA_BUNDLE], total: 2 })
+      }
+      if (url === '/api/v1/agents') {
+        const page = options?.params?.query?.page ?? 1
+        return Promise.resolve(
+          page === 1
+            ? { items: firstPage, total: 101, page: 1, page_size: 100 }
+            : { items: [secondPageCopy], total: 101, page: 2, page_size: 100 },
+        )
+      }
+      return Promise.resolve({ items: [], total: 0 })
+    })
+    const wrapper = mountView()
+    await settle()
+
+    const agentCalls = getMock.mock.calls.filter(([url]) => url === '/api/v1/agents')
+    expect(agentCalls).toHaveLength(2)
+    expect(agentCalls[1][1]).toEqual({ params: { query: { page: 2, page_size: 100 } } })
+    expect(wrapper.find('[data-testid="agent-catalogue-copy-agent-100"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-catalogue-copy-copy-page-2"]').exists()).toBe(true)
   })
 
   it('reports a copy failure with no response payload', async () => {

@@ -107,7 +107,7 @@
 
         <div>
           <label for="agent-editor-model-backend" class="mb-1 block text-sm font-medium">
-            {{ $t('views.AgentEditorView.model_backend') }}<span class="text-destructive" aria-hidden="true"> *</span>
+            {{ $t('views.AgentEditorView.model_backend') }}<span v-if="isCreate" class="text-destructive" aria-hidden="true"> *</span>
           </label>
           <AppSelect
             v-model="form.model_backend_id"
@@ -465,7 +465,8 @@ const fieldErrors = computed(() => {
     name: form.name.trim() ? '' : t('views.AgentEditorView.name_required'),
     description: form.description.trim() ? '' : t('views.AgentEditorView.description_required'),
     prompt_template: form.prompt_template.trim() ? '' : t('views.AgentEditorView.prompt_template_required'),
-    model_backend_id: form.model_backend_id ? '' : t('views.AgentEditorView.model_backend_required'),
+    model_backend_id:
+      isCreate.value && !form.model_backend_id ? t('views.AgentEditorView.model_backend_required') : '',
     input_schema_id:
       isCreate.value && !form.input_schema_id ? t('views.AgentEditorView.input_schema_required') : '',
     output_schema_id:

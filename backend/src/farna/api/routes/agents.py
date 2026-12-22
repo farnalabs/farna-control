@@ -199,11 +199,7 @@ class AgentResponse(BaseModel):
     required_environment_capabilities: list[str]
     template_id: uuid.UUID | None
     agent_commands: list[str] | None
-    # AGT-02: read-only "based on" provenance for a catalogue copy. None for
-    # every agent not created from the Agents catalogue.
     catalogue_source: CatalogueSourceResponse | None = None
-    # Derived on every response from the live configuration and the recorded
-    # source digest (never persisted, never writable through AgentCreate/Update).
     diverged_from_source: bool = False
     # The parameter schema whose sets/overrides the pipeline editor offers for
     # this agent (the Agent model already carries it). Optional on the wire so

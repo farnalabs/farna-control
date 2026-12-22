@@ -247,8 +247,6 @@ async def test_copy_edit_diverges_and_keeps_exact_source_provenance(
     assert edited["catalogue_source"] == source
     assert edited["diverged_from_source"] is True
 
-    # Source provenance is not writable through the Agent update route: an
-    # attempt to change it is ignored and the recorded source stays exact.
     tamper_response = await asgi_client.patch(
         f"/api/v1/agents/{agent_id}",
         json={

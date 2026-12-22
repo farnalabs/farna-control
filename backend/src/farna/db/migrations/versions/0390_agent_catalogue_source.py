@@ -40,7 +40,6 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Nullable, no server default -> metadata-only ADD COLUMN (no table rewrite).
     op.add_column(
         "agents",
         sa.Column("catalogue_source", postgresql.JSONB(astext_type=sa.Text()), nullable=True),

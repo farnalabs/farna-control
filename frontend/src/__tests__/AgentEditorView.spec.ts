@@ -699,7 +699,7 @@ describe('AgentEditorView', () => {
           name: 'Pull Request Reviewer',
           description: 'Reviews a pull request.',
           prompt_template: 'Original prompt',
-          model_backend_id: 'mb-1',
+          model_backend_id: null,
           input_schema_id: 'schema-1',
           output_schema_id: 'schema-1',
           template_id: null,
@@ -730,6 +730,7 @@ describe('AgentEditorView', () => {
     await vi.waitFor(() => expect(status().text()).toBe('Edited from source'))
 
     expect(apiPATCH.mock.calls[0][1].body.prompt_template).toBe('Edited prompt')
+    expect(apiPATCH.mock.calls[0][1].body.model_backend_id).toBeNull()
     expect(apiPATCH.mock.calls[0][1].body.catalogue_source).toBeUndefined()
     expect(provenance().text()).toContain(
       'Based on persona-pull-request-reviewer, version 1.0.0, digest ' + source.digest,

@@ -289,7 +289,11 @@ const pipelinesLoading = ref(false)
 const pipelinesError = ref<string | null>(null)
 
 const pipelineOptions = computed<RadioOption[]>(() =>
-  pipelines.value.map((pipeline) => ({ value: pipeline.id, label: pipeline.name })),
+  pipelines.value.map((pipeline) => ({
+    value: pipeline.id,
+    label: pipeline.name,
+    testid: `agent-catalogue-pipeline-option-${pipeline.id}`,
+  })),
 )
 
 const addDialogTitle = computed(() =>
@@ -316,16 +320,26 @@ async function loadCopies(): Promise<void> {
   copiesLoading.value = true
   copiesError.value = null
   try {
-    const { data, error: err } = await api.GET('/api/v1/agents', {
-      params: { query: { page: 1, page_size: 100 } },
-    })
-    if (err) {
-      copiesError.value = formatApiError(err)
-      return
-    }
-    copies.value = (data?.items ?? []).filter(
-      (agent): agent is AgentResponse => Boolean(agent.catalogue_source),
-    )
+    const found: AgentResponse[] = []
+    let page = 1
+    let fetched = 0
+    let total = 0
+    do {
+      const { data, error: err } = await api.GET('/api/v1/agents', {
+        params: { query: { page, page_size: 100 } },
+      })
+      if (err) {
+        copiesError.value = formatApiError(err)
+        return
+      }
+      const items = data?.items ?? []
+      total = data?.total ?? 0
+      fetched += items.length
+      found.push(...items.filter((agent): agent is AgentResponse => Boolean(agent.catalogue_source)))
+      page += 1
+      if (items.length === 0) break
+    } while (fetched < total)
+    copies.value = found
   } catch (e) {
     copiesError.value = formatApiError(e)
   } finally {
