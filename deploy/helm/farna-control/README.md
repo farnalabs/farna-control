@@ -27,6 +27,91 @@ helm install farna-control ./deploy/helm/farna-control \
 
 The first admin is required and comes from a Secret (see [First Admin](#first-admin)). A strong plaintext password is bcrypt-hashed at seed time; a `$2b$` bcrypt hash is also accepted. Do **not** use `openssl passwd -6` (an sha512-crypt hash the seeder does not understand).
 
+## First Run: Configure an Execution Engine
+
+A fresh install has no execution engine configured. The local runtime provider is
+always registered, but it requires an MXC host executor that the container images
+do not ship, so it cannot dispatch inside this chart. Until an engine is
+configured, a profile-less pipeline resolves the default E2B route and run
+creation returns 409 with an actionable refusal naming the missing configuration.
+No runner profile is seeded for an unregistered provider. A Docker profile left
+behind after `FARNA_CONTROL_DOCKER_HOST` is later removed can still read
+`available` while a cached health-probe row is healthy — Docker profile
+availability derives from the cached probe rows, not the current
+`engine_configured` flag — so use the status strip's Docker-specific
+`engine_configured` value as the authoritative signal for such a row.
+
+Choose one engine and apply it with `helm upgrade`. Each workload reads its own
+env map, so set the variables under `backend.env`, `saqRunner.env` and
+`saqSystem.env`.
+
+### Kubernetes runtime provider (recommended on Kubernetes)
+
+```yaml
+serviceAccount:
+  automountServiceAccountToken: true
+backend:
+  env:
+    FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
+saqRunner:
+  env:
+    FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
+saqSystem:
+  env:
+    FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
+```
+
+`FARNA_CONTROL_KUBERNETES_NAMESPACE` defaults to the backend's built-in
+workspace namespace; set it to the namespace the release and the
+Role/RoleBinding live in. The chart's namespace helper uses `namespace.name`
+when set in values, otherwise the Helm release namespace (`.Release.Namespace`,
+which is `default` unless you pass `-n` or `--create-namespace` with a name;
+`values.eks.example.yaml` sets `namespace.name: farna-control`). Workspace pods
+are created there, and the Role grants access only in that namespace.
+
+Grant the ServiceAccount the namespaced Role and RoleBinding from the
+[Kubernetes guide](https://farna.dev/control/docs/kubernetes) (pods, pods/exec,
+pods/log — never a ClusterRole). After the rollout the boot seed creates the
+**Kubernetes Runner** environment profile (`provider_type: kubernetes`, pinned
+to the first-party runner image). Bind that profile to a pipeline (the pipeline
+editor's Environment profile select, or
+`PATCH /api/v1/pipelines/{pipeline_id}` with `{"environment_profile_id": "<profile id>"}`),
+then trigger the run.
+
+### Bundled Runner (Docker)
+
+Point the installation at a Docker engine and set the endpoint on all three
+workloads (`FARNA_CONTROL_DOCKER_HOST`). A non-loopback remote endpoint requires
+TLS (`DOCKER_TLS_VERIFY` / `DOCKER_CERT_PATH` + the client certs mounted in the
+pods); see `docs/security/bundled-runner-operator-guide.md` in the Farna Control
+repository.
+
+```yaml
+backend:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+saqRunner:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+saqSystem:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+```
+
+After the rollout the boot seed creates the **Bundled Runner (Docker)** profile
+once the configured endpoint passes the TLS gate. Bind it to a pipeline, then
+trigger the run.
+
+### E2B
+
+Set `FARNA_CONTROL_E2B_API_KEY` under `backend.env`, `saqRunner.env` and
+`saqSystem.env` and restart. E2B then registers as the default route, so a
+profile-less pipeline can create a run immediately, and you can also create an
+`e2b` environment profile to bind explicitly.
+
 ## Configuration
 
 ### External Postgres (Default)
@@ -682,13 +767,18 @@ kubectl delete namespace farna-control  # If namespace.create=true
     `/healthz/ready` was 200 `ok` again, a fresh sign-in succeeded, the pipeline
     list returned the pipeline, and the Pipelines page in the UI listed it.
 
-  Observed on this fresh install and owned separately (FAR-2803, not fixed here):
-  the boot seed logs
+  Observed on this fresh install and owned separately (FAR-2803, fixed later):
+  the boot seed logged
   `[boot] seed environment_profiles: FAILED (ProgrammingError(... new row violates row-level security policy for table "environment_profiles"))`
-  and leaves `environment_profiles` **empty** (0 rows); the 2026-11-26 run
+  and left `environment_profiles` **empty** (0 rows); the 2026-11-26 run
   reproduced this on two boots. It did not block readiness or the pipeline run
-  above (a plain agent node needs no environment profile), but a fresh install
-  ships no default environment profiles until FAR-2803 lands.
+  above (a plain agent node needs no environment profile). Current behaviour
+  (FAR-2803 + FAR-3490): the boot seed creates a runner profile only for a
+  provider the hub actually registers — **Bundled Runner (Docker)** when a
+  Docker endpoint is set and passes TLS, **Kubernetes Runner** when the
+  Kubernetes runtime provider is enabled and its SDK is available — and seeds
+  none on a fresh default install; see
+  [First Run: Configure an Execution Engine](#first-run-configure-an-execution-engine).
 
   Superseded attempt (2026-11-25, FAR-2770; PR #3525): the chart installed and four
   of the five workloads ran, but the backend crash-looped on
@@ -742,9 +832,14 @@ kubectl delete namespace farna-control  # If namespace.create=true
   backend image through `backend/entrypoint.sh` (the Helm chart and the root
   development `docker-compose.yml`); the production Docker Compose install was
   unaffected.
-- **FAR-2803:** boot seed for `environment_profiles` fails on a fresh install (RLS
-  rejection) and leaves the table empty; observed during the 2026-11-26 run, not
-  fixed here.
+- **FAR-2803 (fixed):** the 2026-11-26 fresh-install run observed the boot seed
+  fail for `environment_profiles` with an RLS rejection and leave the table
+  empty. Current behaviour (FAR-2803 + FAR-3490): the boot seed creates a runner
+  profile only for a registered provider — **Bundled Runner (Docker)** when a
+  Docker endpoint is set and passes TLS, **Kubernetes Runner** when Kubernetes
+  is enabled with the `kubernetes-asyncio` SDK — and seeds none on a default
+  fresh install; see
+  [First Run: Configure an Execution Engine](#first-run-configure-an-execution-engine).
 - **FAR-2675:** pre-upgrade snapshot for the Helm path (documented as a limitation
   in Validation Status; not implemented)
 - CI `helm lint` job (requires `workflow`-scoped token)

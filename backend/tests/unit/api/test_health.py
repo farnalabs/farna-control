@@ -9,6 +9,7 @@ import textwrap
 import threading
 import time
 from collections.abc import Generator
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,6 +32,7 @@ from farna.api.routes.health import (
     _check_migrations,
     _check_redis,
     _check_saq_workers,
+    _check_schema_alignment,
     _check_slot_reconciliation,
     _check_system_crons,
     _collect_fleet_queues,
@@ -39,6 +41,8 @@ from farna.api.routes.health import (
     _live_worker_hostnames,
     _per_check_timeout,
     _read_cron_heartbeat_freshness,
+    _redis_uptime_seconds,
+    _redis_within_restart_grace,
     evaluate_readiness,
 )
 from farna.core.health_alerts import SEVERE_EVENT_LOOP_STALL_MS
@@ -1053,6 +1057,67 @@ class TestFetchLatestDeployRunUrl:
         assert "latest deploy:" not in result.detail
 
 
+class _FakeInfoRedis:
+    """Fake redis exposing only INFO (server) for the restart-grace helper."""
+
+    def __init__(self, info: Any = None, *, fail: bool = False) -> None:
+        self._info = info
+        self._fail = fail
+
+    async def info(self, _section: str) -> Any:
+        if self._fail:
+            raise RuntimeError("redis down")
+        return self._info
+
+    async def aclose(self) -> None:
+        return None
+
+
+class TestRedisRestartGrace:
+    """FAR-3491: Redis's own uptime gates the store-restart grace window."""
+
+    async def _uptime(self, fake: _FakeInfoRedis) -> float | None:
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake),
+        ):
+            return await _redis_uptime_seconds(_make_settings())
+
+    async def test_uptime_seconds_returned(self) -> None:
+        assert await self._uptime(_FakeInfoRedis({"uptime_in_seconds": 7})) == 7.0
+
+    async def test_uptime_returns_none_on_read_failure(self) -> None:
+        assert await self._uptime(_FakeInfoRedis(fail=True)) is None
+
+    async def test_uptime_propagates_cancellation(self) -> None:
+        class _CancellingRedis(_FakeInfoRedis):
+            async def info(self, _section: str) -> Any:
+                raise asyncio.CancelledError
+
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=_make_settings()),
+            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=_CancellingRedis()),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await _redis_uptime_seconds(_make_settings())
+
+    async def test_uptime_returns_none_on_unusable_payload(self) -> None:
+        assert await self._uptime(_FakeInfoRedis("not-a-dict")) is None
+        assert await self._uptime(_FakeInfoRedis({})) is None
+        assert await self._uptime(_FakeInfoRedis({"uptime_in_seconds": "nope"})) is None
+
+    async def test_within_grace_true_only_below_the_threshold(self) -> None:
+        with patch("farna.api.routes.health._redis_uptime_seconds", AsyncMock(return_value=5.0)):
+            assert await _redis_within_restart_grace(_make_settings()) is True
+        with patch(
+            "farna.api.routes.health._redis_uptime_seconds",
+            AsyncMock(return_value=float(health_mod._REDIS_RESTART_GRACE_SECONDS)),
+        ):
+            assert await _redis_within_restart_grace(_make_settings()) is False
+        with patch("farna.api.routes.health._redis_uptime_seconds", AsyncMock(return_value=None)):
+            assert await _redis_within_restart_grace(_make_settings()) is False
+
+
 class _FakeStatsRedis:
     """Fake redis client exposing zrangebyscore/mget over an in-memory zset.
 
@@ -1109,12 +1174,14 @@ def reset_stale_probes() -> Generator[None, None, None]:
 
     health_mod._consecutive_stale_probes = 0
     health_mod._consecutive_cron_stale_probes = 0
+    health_mod._undeterminable_store_since = None
     start_time_patch = patch.object(health_mod, "_START_TIME", datetime.now(UTC) - timedelta(hours=1))
     start_time_patch.start()
     yield
     start_time_patch.stop()
     health_mod._consecutive_stale_probes = 0
     health_mod._consecutive_cron_stale_probes = 0
+    health_mod._undeterminable_store_since = None
 
 
 class TestConfiguredQueues:
@@ -1296,35 +1363,122 @@ class TestCheckSaqWorkersPerQueue:
         assert [r.status for r in statuses] == ["degraded", "degraded", "degraded", "unavailable"]
         assert "runs" in statuses[-1].detail
 
-    async def test_undeterminable_degrades_then_escalates_after_grace(self, reset_stale_probes: None) -> None:
-        """FAR-1158 (required test — the bounded fail-open / relaxation path):
-        an unreadable store reports degraded (non-gating) but advances the
-        SAME probe counter, escalating to unavailable after the grace tier —
-        a transient blip never gates, a sustained outage does."""
-        first = await self._run_read_error()
-        assert first.status == "degraded"
-        assert "undeterminable" in first.detail
-        statuses = [(await self._run_read_error()).status for _ in range(3)]
-        assert statuses == ["degraded", "degraded", "unavailable"]
+    async def test_undeterminable_degrades_then_escalates_only_after_sustained_outage(self, reset_stale_probes: None) -> None:
+        """FAR-3491: an unreadable store is undeterminable — degraded
+        (non-gating) and never advancing the confirmed-empty probe counter for
+        a brief shared-store blip; it escalates to unavailable only once the
+        store outage has been sustained (ADR 043 bounded fail-open)."""
+        import farna.api.routes.health as health_mod
 
-    async def test_undeterminable_shares_counter_with_confirmed_empty(self, reset_stale_probes: None) -> None:
-        """Confirmed-empty and undeterminable advance ONE counter (ADR 043):
-        one read-error probe + three confirmed-empty probes reach the limit
-        together — the read error must not reset or isolate the tier."""
+        results = [await self._run_read_error() for _ in range(5)]
+        assert [r.status for r in results] == ["degraded"] * 5
+        assert "undeterminable" in results[-1].detail
+        assert "does not gate API readiness" in results[-1].detail
+        assert health_mod._consecutive_stale_probes == 0
+        assert health_mod._undeterminable_store_since is not None
+
+        health_mod._undeterminable_store_since = time.monotonic() - health_mod._UNDETERMINABLE_STORE_OUTAGE_SECONDS - 1
+        sustained = await self._run_read_error()
+        assert sustained.status == "unavailable"
+        assert sustained.detail is not None
+        assert "sustained shared-store outage" in sustained.detail
+
+    async def test_a_successful_read_resets_the_undeterminable_store_outage_timer(self, reset_stale_probes: None) -> None:
+        """FAR-3491: a readable store ends the undeterminable outage, so a
+        later blip starts its sustained window from zero."""
+        import farna.api.routes.health as health_mod
+
+        await self._run_read_error()
+        assert health_mod._undeterminable_store_since is not None
+        live = await self._run({"runs": {"machine-a"}, "system": {"machine-a"}})
+        assert live.status == "ok"
+        assert health_mod._undeterminable_store_since is None
+
+    async def test_undeterminable_does_not_touch_the_confirmed_empty_counter(self, reset_stale_probes: None) -> None:
+        """FAR-3491: confirmed-empty still gates after its grace tier, and a
+        read-error probe neither advances nor resets that counter — the
+        confirmed-empty evidence survives a transient store blip."""
+        import farna.api.routes.health as health_mod
+
+        for _ in range(2):
+            assert (await self._run({"runs": set(), "system": set()})).status == "degraded"
+        assert health_mod._consecutive_stale_probes == 2
+
+        error = await self._run_read_error()
+        assert error.status == "degraded"
+        assert health_mod._consecutive_stale_probes == 2
+
+        third = await self._run({"runs": set(), "system": set()})
+        assert third.status == "degraded"
+        assert "(3/4 probes)" in third.detail
+        fourth = await self._run({"runs": set(), "system": set()})
+        assert fourth.status == "unavailable"
+
+    async def test_confirmed_empty_inside_redis_restart_grace_degrades_without_gating(self, reset_stale_probes: None) -> None:
+        """FAR-3491: right after a Redis restart the volatile worker heartbeat
+        keys may not have re-registered yet — a confirmed-empty read inside the
+        store-restart grace is degraded and never advances the gating counter."""
+        import farna.api.routes.health as health_mod
+
         settings = _make_settings()
         with (
             patch("farna.api.routes.health.get_settings", return_value=settings),
             patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
-            patch("farna.api.routes.health._live_worker_hostnames", side_effect=RuntimeError("redis down")),
+            patch("farna.api.routes.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=True)),
         ):
-            mixed_error = await _check_saq_workers()
-        assert mixed_error.status == "degraded"
-        result = await self._run({"runs": set(), "system": set()})
-        assert result.status == "degraded"
-        result = await self._run({"runs": set(), "system": set()})
-        assert result.status == "degraded"
-        result = await self._run({"runs": set(), "system": set()})
-        assert result.status == "unavailable"
+            results = [await _check_fleet_saq_workers() for _ in range(5)]
+        assert [r.status for r in results] == ["degraded"] * 5
+        assert "Redis restarted" in results[-1].detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_undeterminable_in_boot_grace_reports_ok_without_counter(self, reset_stale_probes: None) -> None:
+        """An undeterminable read inside the boot grace is ok and never
+        advances the gating counter, matching the confirmed-empty boot grace."""
+        import farna.api.routes.health as health_mod
+
+        with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
+            result = await self._run_read_error()
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "boot grace" in result.detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_confirmed_empty_inside_redis_restart_grace_hard_gate_false_is_alert_only(self, reset_stale_probes: None) -> None:
+        """SAQ_HARD_GATE=false keeps its alert-only relaxation inside the
+        Redis store-restart grace (ok + warning, never a 503)."""
+        import farna.api.routes.health as health_mod
+
+        settings = _make_settings().model_copy(update={"saq_hard_gate": False})
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.api.routes.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=True)),
+        ):
+            result = await _check_fleet_saq_workers()
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "SAQ_HARD_GATE=false" in result.detail
+        assert health_mod._consecutive_stale_probes == 0
+
+    async def test_confirmed_empty_outside_redis_restart_grace_still_escalates(self, reset_stale_probes: None) -> None:
+        """The store-restart grace is bounded: once Redis has been up past the
+        grace window an empty read is the normal confirmed-empty gate."""
+        import farna.api.routes.health as health_mod
+
+        settings = _make_settings()
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.api.routes.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=False)),
+        ):
+            results = [await _check_fleet_saq_workers() for _ in range(4)]
+        assert [r.status for r in results] == ["degraded", "degraded", "degraded", "unavailable"]
+        assert results[-1].detail is not None
+        assert "no live saq workers" in results[-1].detail
+        assert health_mod._consecutive_stale_probes == 4
 
     async def test_confirmed_empty_beats_sibling_read_failure(self, reset_stale_probes: None) -> None:
         """Aggregation precedence (ADR 043): a confirmed-empty queue forces
@@ -1380,21 +1534,30 @@ class TestCheckSaqWorkersPerQueue:
 
     async def test_configured_queues_failure_is_undeterminable(self, reset_stale_probes: None) -> None:
         """Resolving the queue list can itself fail (bad config): readiness
-        must not crash — the failed read is classified undeterminable
-        (ADR 043 bounded fail-open), degrades on the first probe via the
-        shared counter, and names the ``<queue-config>`` sentinel."""
+        must not crash — the failed read is classified undeterminable, names
+        the ``<queue-config>`` sentinel, and still escalates after the probe
+        grace (even inside a Redis restart grace) because it is not a
+        transient Redis read failure."""
+        import farna.api.routes.health as health_mod
+
         settings = _make_settings()
+        statuses: list[str] = []
         with (
             patch("farna.api.routes.health.get_settings", return_value=settings),
             patch(
                 "farna.api.routes.health._configured_queues",
                 side_effect=RuntimeError("queue config exploded"),
             ),
+            patch("farna.api.routes.health._redis_within_restart_grace", AsyncMock(return_value=True)),
         ):
+            for _ in range(3):
+                statuses.append((await _check_saq_workers()).status)
             result = await _check_saq_workers()
-        assert result.status == "degraded"
+        assert statuses == ["degraded", "degraded", "degraded"]
+        assert result.status == "unavailable"
         assert "undeterminable" in result.detail
         assert "<queue-config>" in result.detail
+        assert health_mod._consecutive_stale_probes == 4
 
     async def test_cancelled_queue_read_propagates(self, reset_stale_probes: None) -> None:
         """Cancellation is never swallowed (ADR 043): an in-flight queue read
@@ -2158,6 +2321,196 @@ class TestEventLoopStallGuard:
         assert second == set()
         assert health_mod._REPO_HEADS_CACHE is None, "an empty head set must not populate the process-wide cache — a transient parse failure has to be retried on the next probe (FAR-1439)"
         assert script.get_heads.call_count == 2, "an empty (uncached) load must re-parse on the next probe, not be served from cache"
+
+
+class _AttemptTrackingLock:
+    """Lock wrapper exposing an event when a caller reaches ``__enter__``.
+
+    Lets a concurrency test wait deterministically until a second caller has
+    arrived at the lock (and is blocked on it) instead of sleeping.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.attempts = 0
+        self.attempted = threading.Event()
+
+    def __enter__(self) -> Self:
+        self.attempts += 1
+        self.attempted.set()
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        self._lock.release()
+        return False
+
+
+class TestDbProbesOffEventLoop:
+    """FAR-3536: no DB readiness sub-check may do blocking sync work on the loop.
+
+    The DB sub-checks blocked the API event loop during Windows first boot:
+    their timeout-branch callbacks and the stall attribution (worst_lag_ms up
+    to 14615) pinned the blocking work inside these coroutines.  The engine
+    is acquired synchronously (a cold call imports the DBAPI driver and builds
+    the async dialect/pool) and the migration-tree parse launched up to three
+    concurrent full parses across the sibling checks.  These tests pin both
+    fixes: engine acquisition runs in a worker thread while the loop keeps
+    ticking, and concurrent cold head parses are single-flight under the lock
+    shared with ``migration_guard``.
+    """
+
+    @pytest.mark.asyncio
+    async def test_engine_acquisition_off_loop_keeps_event_loop_ticking(self) -> None:
+        loop_thread = threading.get_ident()
+        loop_ticked = threading.Event()
+        recorded: list[int] = []
+        saw_tick: list[bool] = []
+
+        async def _ticker() -> None:
+            await asyncio.sleep(0)
+            loop_ticked.set()
+
+        def _slow_engine_factory(_settings: Settings) -> _FakeMigrationEngine:
+            recorded.append(threading.get_ident())
+            # Blocks until the loop ticks; if the factory ran on the loop
+            # thread this would time out because the ticker could not run.
+            saw_tick.append(loop_ticked.wait(2.0))
+            return _FakeMigrationEngine([])
+
+        settings = _make_settings().model_copy(update={"health_timeout_seconds": 5.0})
+        ticker = asyncio.create_task(_ticker())
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health.get_or_create_engine", side_effect=_slow_engine_factory),
+        ):
+            result = await _check_database()
+        await ticker
+
+        assert result.status == "ok"
+        assert len(recorded) == 1
+        assert recorded[0] != loop_thread
+        assert saw_tick == [True], "the event loop did not tick while the engine was being acquired"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "probe",
+        ["database", "db_hygiene", "checkpointer", "migrations", "schema_alignment"],
+    )
+    async def test_every_db_probe_acquires_the_engine_off_the_event_loop(self, probe: str) -> None:
+        loop_thread = threading.get_ident()
+        recorded: list[int] = []
+        settings = _make_settings()
+        patches: list[Any] = [
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+        ]
+
+        def _record_and_return(engine_obj: object) -> Any:
+            def _factory(_settings: Settings) -> object:
+                recorded.append(threading.get_ident())
+                return engine_obj
+
+            return _factory
+
+        if probe == "database":
+            engine: object = _FakeMigrationEngine([])
+            check: Any = _check_database
+        elif probe == "db_hygiene":
+            engine = _FakeHygieneEngine(_HYGIENE_HEALTHY_ROW)
+            check = _check_db_hygiene
+        elif probe == "checkpointer":
+            result_mock = MagicMock()
+            result_mock.first.return_value = (CHECKPOINTER_MIGRATION_VERSION,)
+            conn = AsyncMock()
+            conn.__aenter__ = AsyncMock(return_value=conn)
+            conn.__aexit__ = AsyncMock(return_value=None)
+            conn.execute = AsyncMock(return_value=result_mock)
+            conn_engine = AsyncMock()
+            conn_engine.connect = lambda: conn
+            engine = conn_engine
+            check = _check_checkpointer
+        elif probe == "migrations":
+            engine = _FakeMigrationEngine(["0001"])
+            clean = DivergenceCheckResult(
+                diverged=False,
+                db_revisions={"0001"},
+                repo_revisions={"0001"},
+                orphaned_revisions=set(),
+                detail="clean",
+            )
+            patches.append(patch("farna.api.routes.health._load_repo_heads", return_value={"0001"}))
+            patches.append(patch("farna.api.routes.health.check_migration_divergence", return_value=clean))
+            check = _check_migrations
+        else:
+            engine = MagicMock()
+            patches.append(patch("farna.api.routes.health.get_version", return_value="0.4.10"))
+            patches.append(patch("farna.api.routes.health._image_head_revision", return_value="0001"))
+            patches.append(
+                patch(
+                    "farna.api.routes.health._read_runtime_release_identity",
+                    AsyncMock(return_value=("0.4.10", "schema_release")),
+                )
+            )
+            check = _check_schema_alignment
+        patches.append(patch("farna.api.routes.health.get_or_create_engine", side_effect=_record_and_return(engine)))
+
+        with ExitStack() as stack:
+            for active_patch in patches:
+                stack.enter_context(active_patch)
+            result = await check()
+
+        assert result.status == "ok"
+        assert len(recorded) == 1
+        assert recorded[0] != loop_thread, f"{probe} acquired the engine on the event-loop thread"
+
+    def test_concurrent_heads_parses_are_single_flight(self) -> None:
+        from farna.api.routes import health as health_mod
+
+        health_mod._REPO_HEADS_CACHE = None
+        entered = threading.Event()
+        release = threading.Event()
+        parse_calls: list[int] = []
+
+        def _get_heads() -> set[str]:
+            parse_calls.append(threading.get_ident())
+            entered.set()
+            assert release.wait(5.0)
+            return {"0001"}
+
+        tracking = _AttemptTrackingLock()
+        script = MagicMock()
+        script.get_heads.side_effect = _get_heads
+        results: list[set[str]] = []
+        first = threading.Thread(target=lambda: results.append(health_mod._load_repo_heads(_make_settings())))
+        second = threading.Thread(target=lambda: results.append(health_mod._load_repo_heads(_make_settings())))
+        try:
+            with (
+                patch.object(health_mod, "_REPO_HEADS_LOCK", tracking),
+                patch("farna.api.routes.health.ScriptDirectory.from_config", return_value=script),
+            ):
+                first.start()
+                assert entered.wait(5.0)
+                tracking.attempted.clear()
+                second.start()
+                assert tracking.attempted.wait(5.0)
+                assert len(parse_calls) == 1, "second cold caller started its own parse instead of waiting on the lock"
+                release.set()
+                first.join(timeout=5.0)
+                second.join(timeout=5.0)
+        finally:
+            release.set()
+            first.join(timeout=5.0)
+            second.join(timeout=5.0)
+
+        assert len(parse_calls) == 1
+        assert script.get_heads.call_count == 1
+        assert results == [{"0001"}, {"0001"}]
+
+    def test_heads_parse_lock_is_shared_with_migration_guard(self) -> None:
+        from farna.api.routes import health as health_mod
+        from farna.db import migration_guard
+
+        assert health_mod._REPO_HEADS_LOCK is migration_guard.MIGRATION_TREE_PARSE_LOCK
 
 
 # --- FAR-1445: database-hygiene sub-check --------------------------------

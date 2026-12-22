@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncGenerator
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import Table, delete, select
@@ -24,6 +24,7 @@ from farna.binding_snapshot import (
     validate_complete_slot_set,
 )
 from farna.binding_snapshot.schema import SlotBindingSnapshot
+from farna.core.capability_manifest import load_capability_manifest
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
@@ -31,6 +32,7 @@ from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
 from farna.db.models.base import Base
 from farna.db.models.check import Check
+from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.journey import Journey
 from farna.db.models.model_backend import ModelBackend
@@ -38,11 +40,16 @@ from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot, RunBindingSnapshotImmutableError
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
-from farna.ports import UnboundSlotError
+from farna.port_contracts import Port
+from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, BindingRefusedError, CapabilityProbeResult, UnboundSlotError
+from farna.ports.source_host import CAPABILITY_REPO_WRITE, SOURCE_HOST_REQUIRED_CAPABILITIES
+from farna.ports.tracker import CAPABILITY_TICKET_READ, CAPABILITY_WORK_ITEM_LIST, TRACKER_REQUIRED_CAPABILITIES
+from farna.reference_bindings import reference_binding_payload, reference_degraded_modes
 from tests.unit.pipeline_engine.conftest import FakeDispatchProvider
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-000000000011")
@@ -71,8 +78,10 @@ _TABLES: list[Table] = cast(
         Pipeline.__table__,
         PipelineSnapshot.__table__,
         EnvironmentProfile.__table__,
+        ConnectorInstance.__table__,
         ModelBackend.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         Journey.__table__,
         Check.__table__,
         SystemConfig.__table__,
@@ -166,6 +175,69 @@ async def _snapshot_rows(session: AsyncSession, run_id: uuid.UUID) -> list[RunBi
     return list(result.scalars().all())
 
 
+def _static_binding(payload: dict[str, object]) -> object:
+    manifest = load_capability_manifest(payload)
+
+    class _StaticBinding:
+        def manifest(self) -> object:
+            return manifest
+
+        def probe(self) -> CapabilityProbeResult:
+            return CapabilityProbeResult(
+                port=manifest.port.value,
+                contract_version=manifest.contract_version,
+                observed_capabilities=manifest.supported_capabilities,
+                succeeded=True,
+            )
+
+    return _StaticBinding()
+
+
+async def _seed_connector(
+    session: AsyncSession,
+    *,
+    connector_type_id: str,
+    status: str = "active",
+    allowed_operations: list[str] | None = None,
+) -> uuid.UUID:
+    connector_id = uuid.uuid4()
+    session.add(
+        ConnectorInstance(
+            id=connector_id,
+            organisation_id=_ORG,
+            name=f"{connector_type_id}-connector",
+            connector_type_id=connector_type_id,
+            account_id=_ACCOUNT,
+            credentials_ciphertext=b"configured-connector-fixture",
+            config_json={},
+            allowed_operations=allowed_operations if allowed_operations is not None else [],
+            visibility="org",
+            status=status,
+            tier="native",
+        )
+    )
+    await session.flush()
+    return connector_id
+
+
+async def _bind_connector_nodes(session: AsyncSession, *, connector_ids: dict[str, uuid.UUID]) -> None:
+    snapshot = await session.get(PipelineSnapshot, _SNAPSHOT)
+    assert snapshot is not None
+    graph = dict(snapshot.graph_json)
+    nodes = list(graph.get("nodes") or [])
+    for index, (slot, connector_id) in enumerate(connector_ids.items()):
+        nodes.append(
+            {
+                "id": f"connector-node-{index}-{slot}",
+                "node_type": "connector",
+                "connector_binding": {"instance_id": str(connector_id)},
+            }
+        )
+    graph["nodes"] = nodes
+    snapshot.graph_json = graph
+    await session.flush()
+
+
 async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: AsyncSession) -> None:
     await _seed(session)
     run = await create_run(
@@ -237,6 +309,202 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
     assert {delta["capability"] for delta in execution_row.capability_deltas} == {"egress.mediate"}
 
 
+async def test_mint_refuses_missing_required_tracker_capability_without_adding_rows(session: AsyncSession) -> None:
+    await _seed(session)
+    payload = reference_binding_payload(Port.TRACKER)
+    payload["required_capabilities"] = [capability for capability in payload["required_capabilities"] if capability != CAPABILITY_TICKET_READ]
+    run_id = uuid.uuid4()
+    with pytest.raises(BindingRefusedError) as exc_info:
+        await binding_mint.mint_run_binding_snapshot_in_session(
+            session,
+            run_id=run_id,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            graph_json={"nodes": [], "edges": []},
+            model_backend_pins_json=[],
+            environment_profile_id=_ENV_PROFILE,
+            tracker_binding=_static_binding(payload),
+        )
+    assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+    assert exc_info.value.decision.missing_required == (CAPABILITY_TICKET_READ,)
+    assert not await _snapshot_rows(session, run_id)
+
+
+async def test_mint_persists_optional_source_host_capability_delta(session: AsyncSession) -> None:
+    await _seed(session)
+    payload = reference_binding_payload(Port.SOURCE_HOST)
+    payload["optional_capabilities"] = [capability for capability in payload["optional_capabilities"] if capability != CAPABILITY_REPO_WRITE]
+    run_id = uuid.uuid4()
+    snapshots = await binding_mint.mint_run_binding_snapshot_in_session(
+        session,
+        run_id=run_id,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        graph_json={"nodes": [], "edges": []},
+        model_backend_pins_json=[],
+        environment_profile_id=_ENV_PROFILE,
+        source_host_binding=_static_binding(payload),
+    )
+    source_snapshot = next(snapshot for snapshot in snapshots if snapshot.slot == Port.SOURCE_HOST.value)
+    delta = next(entry for entry in source_snapshot.capability_deltas if entry.capability == CAPABILITY_REPO_WRITE)
+    assert delta.display_row()["requirement"] == "optional"
+    rows = await _snapshot_rows(session, run_id)
+    source_row = next(row for row in rows if row.slot == Port.SOURCE_HOST.value)
+    assert any(entry["capability"] == CAPABILITY_REPO_WRITE for entry in source_row.capability_deltas)
+    restored = SlotBindingSnapshot.from_record(source_row)
+    restored_delta = next(entry for entry in restored.capability_deltas if entry.capability == CAPABILITY_REPO_WRITE)
+    assert restored_delta.display_row()["effect"]
+    assert restored_delta.display_row()["reference"] == delta.reference
+
+
+async def test_mint_binds_tracker_and_source_host_from_configured_connectors(session: AsyncSession) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear")
+    github_id = await _seed_connector(session, connector_type_id="github")
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id, "source_host": github_id})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    tracker_row = next(row for row in rows if row.slot == "tracker")
+    source_host_row = next(row for row in rows if row.slot == "source_host")
+    assert tracker_row.adapter_identifier == "linear"
+    assert set(tracker_row.resolved_capabilities) == set(TRACKER_REQUIRED_CAPABILITIES)
+    assert tracker_row.binding_config["binding"] == "linear"
+    tracker_delta = next(delta for delta in tracker_row.capability_deltas if delta["capability"] == CAPABILITY_WORK_ITEM_LIST)
+    declared_mode = reference_degraded_modes(Port.TRACKER)[0]
+    assert tracker_delta["reason"] == declared_mode["reason"]
+    assert tracker_delta["effect"] == declared_mode["effect"]
+    assert tracker_delta["required"] is False
+    assert source_host_row.adapter_identifier == "github"
+    assert set(source_host_row.resolved_capabilities) == {*SOURCE_HOST_REQUIRED_CAPABILITIES, CAPABILITY_REPO_WRITE}
+    assert not source_host_row.capability_deltas
+
+
+async def test_mint_records_unbound_when_graph_connector_is_disabled(session: AsyncSession) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear", status="disabled")
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    tracker_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "tracker")
+    assert tracker_row.adapter_identifier == "unbound:tracker"
+    assert not tracker_row.resolved_capabilities
+    assert all(delta["reason"] == "unbound" for delta in tracker_row.capability_deltas)
+
+
+async def test_mint_records_unbound_when_bound_connector_acl_lacks_required_capability(session: AsyncSession) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear", allowed_operations=["read"])
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    tracker_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "tracker")
+    assert tracker_row.adapter_identifier == "unbound:tracker"
+    assert not tracker_row.resolved_capabilities
+    assert all(delta["reason"] == "unbound" for delta in tracker_row.capability_deltas)
+
+
+async def test_mint_fails_closed_when_bound_tracker_adapter_lacks_required_capability(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear")
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    payload = reference_binding_payload(Port.TRACKER)
+    payload["required_capabilities"] = [capability for capability in payload["required_capabilities"] if capability != CAPABILITY_TICKET_READ]
+    import farna.composition_root.tracker as tracker_composition
+    from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
+
+    monkeypatch.setattr(tracker_composition, "build_tracker_adapter_for_connector_type", lambda _type_id, _surface=None: _static_binding(payload))
+    with pytest.raises(BindingRefusedError) as exc_info:
+        await create_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_id=_SNAPSHOT,
+            trigger_type="manual",
+            input_payload={},
+            connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
+        )
+    assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+    assert exc_info.value.adapter_identity == "linear"
+    rows = list((await session.execute(select(RunBindingSnapshot))).scalars().all())
+    assert not rows
+
+
+async def test_mint_resolver_only_fills_missing_explicit_bindings(session: AsyncSession) -> None:
+    await _seed(session)
+    explicit_tracker = _static_binding(reference_binding_payload(Port.TRACKER))
+    explicit_source_host = _static_binding(reference_binding_payload(Port.SOURCE_HOST))
+    resolver_source_host = _static_binding(reference_binding_payload(Port.SOURCE_HOST))
+    resolver_tracker = _static_binding(reference_binding_payload(Port.TRACKER))
+    snapshots = await binding_mint.mint_run_binding_snapshot_in_session(
+        session,
+        run_id=uuid.uuid4(),
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        graph_json={"nodes": []},
+        model_backend_pins_json=[],
+        environment_profile_id=_ENV_PROFILE,
+        tracker_binding=explicit_tracker,
+        connector_binding_resolver=lambda _surfaces: (None, resolver_source_host),
+    )
+    assert next(snapshot for snapshot in snapshots if snapshot.slot == "tracker").adapter_identifier == "linear"
+    assert next(snapshot for snapshot in snapshots if snapshot.slot == "source_host").adapter_identifier == "github"
+    snapshots_second = await binding_mint.mint_run_binding_snapshot_in_session(
+        session,
+        run_id=uuid.uuid4(),
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        graph_json={"nodes": []},
+        model_backend_pins_json=[],
+        environment_profile_id=_ENV_PROFILE,
+        source_host_binding=explicit_source_host,
+        connector_binding_resolver=lambda _surfaces: (resolver_tracker, None),
+    )
+    assert next(snapshot for snapshot in snapshots_second if snapshot.slot == "tracker").adapter_identifier == "linear"
+    assert next(snapshot for snapshot in snapshots_second if snapshot.slot == "source_host").adapter_identifier == "github"
+
+    def _must_not_run(_surfaces: tuple[dict[str, Any], ...]) -> tuple[Any | None, Any | None]:
+        raise AssertionError("resolver must not run when both explicit bindings are supplied")
+
+    snapshots_third = await binding_mint.mint_run_binding_snapshot_in_session(
+        session,
+        run_id=uuid.uuid4(),
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        graph_json={"nodes": []},
+        model_backend_pins_json=[],
+        environment_profile_id=_ENV_PROFILE,
+        tracker_binding=explicit_tracker,
+        source_host_binding=explicit_source_host,
+        connector_binding_resolver=_must_not_run,
+    )
+    assert next(snapshot for snapshot in snapshots_third if snapshot.slot == "tracker").adapter_identifier == "linear"
+
+
 async def test_snapshot_row_cannot_be_updated_after_mint(session: AsyncSession) -> None:
     await _seed(session)
     run = await create_run(
@@ -292,6 +560,30 @@ async def test_ensure_mints_a_legacy_run_once_and_never_re_resolves_live_configu
     execution_again = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "execution_environment")
     assert execution_again.id == execution_row.id
     assert execution_again.binding_config["environment_profile"]["provider_type"] == "e2b"
+
+
+async def test_ensure_mints_a_legacy_run_with_configured_connector_binding(session: AsyncSession) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear")
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=1,
+        input_hash="f" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.flush()
+    snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=legacy_run.id)
+    assert snapshots is not None
+    tracker = next(snapshot for snapshot in snapshots if snapshot.slot == "tracker")
+    assert tracker.adapter_identifier == "linear"
+    assert set(tracker.resolved_capabilities) == set(TRACKER_REQUIRED_CAPABILITIES)
 
 
 async def test_mint_refuses_a_missing_bound_environment_profile(session: AsyncSession) -> None:

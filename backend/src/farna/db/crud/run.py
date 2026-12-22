@@ -11,7 +11,7 @@ import re
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -2409,6 +2409,7 @@ class CreateRunOptions(TypedDict, total=False):
     run_group_id: uuid.UUID | None
     run_group_kind: str | None
     thread_id: str | None
+    connector_binding_resolver: Callable[[tuple[dict[str, Any], ...]], tuple[Any | None, Any | None]] | None
 
 
 @dataclass(frozen=True)
@@ -2444,6 +2445,7 @@ class _CreateRunOptionsView:
     run_group_id: uuid.UUID | None
     run_group_kind: str | None
     thread_id: str | None
+    connector_binding_resolver: Callable[[tuple[dict[str, Any], ...]], tuple[Any | None, Any | None]] | None
 
 
 def _read_create_run_options(options: CreateRunOptions) -> _CreateRunOptionsView:
@@ -2470,6 +2472,7 @@ def _read_create_run_options(options: CreateRunOptions) -> _CreateRunOptionsView
         run_group_id=options.get("run_group_id"),
         run_group_kind=options.get("run_group_kind"),
         thread_id=options.get("thread_id"),
+        connector_binding_resolver=options.get("connector_binding_resolver"),
     )
 
 
@@ -2567,6 +2570,13 @@ async def create_run(
         admission_deferred=admission_deferred,
     )
     await _insert_created_run(session, run, pipeline_id=pipeline_id, rate_limit_key=opts.rate_limit_key)
+    # FLOOR-01: every run mint converges here, so the control-plane policy
+    # decision point records the run's dispatch decision in the same
+    # transaction. The runner dispatch path enforces that decision against the
+    # read-only baked bundle before a job starts.
+    from farna.core.policy_decision.control_plane import record_run_dispatch_policy_decision
+
+    await record_run_dispatch_policy_decision(session, organisation_id=org_id, run_id=run_id)
     capture_record(
         session,
         run_id=run_id,
@@ -2582,6 +2592,7 @@ async def create_run(
         model_backend_pins_json=model_backend_pins_json,
         environment_profile_id=environment_profile_id,
         variant_config_snapshot=opts.variant_config_snapshot,
+        connector_binding_resolver=opts.connector_binding_resolver,
     )
     await _finalise_created_run(
         session,
@@ -4914,6 +4925,30 @@ async def count_active_runs_for_pipeline(
         include_pending=include_pending,
         exclude_run_id=exclude_run_id,
     )
+
+
+async def count_active_runs_by_pipeline(
+    session: AsyncSession,
+    pipeline_ids: Iterable[uuid.UUID],
+) -> dict[uuid.UUID, int]:
+    ids = sorted(set(pipeline_ids))
+    if not ids:
+        return {}
+    stmt = (
+        select(Run.pipeline_id, func.count())
+        .select_from(Run)
+        .where(
+            Run.pipeline_id.in_(ids),
+            Run.status.in_(sorted(PIPELINE_CAPACITY_STATUSES)),
+            Run.cancellation_requested.is_(False),
+        )
+        .group_by(Run.pipeline_id)
+    )
+    result = await session.execute(stmt)
+    counts: dict[uuid.UUID, int] = {}
+    for pipeline_id, count in result.all():
+        counts[pipeline_id] = int(count)
+    return counts
 
 
 async def count_active_runs_for_org(

@@ -150,7 +150,7 @@ async def test_execute_stream_phase_translates_router_no_match():
         connector_hub=None,
     )
 
-    final_status, error_code, error_detail, _node_token_usage, _retry_eligible = result
+    final_status, error_code, error_detail, _node_token_usage, _retry_eligible, _failure_class_code, _transient_retry = result
     assert final_status == "router_no_match"
     assert error_code == "router.no_match"
     assert "no matching route" in (error_detail or "")

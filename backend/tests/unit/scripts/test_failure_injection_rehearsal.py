@@ -31,10 +31,13 @@ from failure_injection_lib import (  # noqa: E402
     derive_stub_executions,
     evaluate_case,
     observed_rpo,
+    parse_case_selection,
     parse_request_log,
+    parse_worker_stats_zrange,
     redact,
     render_matrix_table,
     render_report,
+    summarise_redis_timeline,
 )
 
 
@@ -182,6 +185,114 @@ def test_parse_request_log_rejects_malformed_lines() -> None:
         parse_request_log("REQ 100.0 200")
     with pytest.raises(ValueError, match="malformed"):
         parse_request_log("REQ not-a-time 200 200")
+
+
+def test_parse_case_selection_defaults_to_all_in_declared_order() -> None:
+    assert parse_case_selection("") == CASE_IDS
+    assert parse_case_selection("  ") == CASE_IDS
+
+
+def test_parse_case_selection_orders_a_subset_by_case_ids() -> None:
+    assert parse_case_selection("redis-restart, backend-pod-kill") == ("backend-pod-kill", "redis-restart")
+
+
+def test_parse_case_selection_rejects_unknown_and_empty_selections() -> None:
+    with pytest.raises(ValueError, match="unknown case id"):
+        parse_case_selection("redis-restart,not-a-case")
+    with pytest.raises(ValueError, match="no case id"):
+        parse_case_selection(",,")
+
+
+def test_parse_worker_stats_zrange_counts_only_future_ms_scores() -> None:
+    raw = "saq:runs:stats:live\n1700000005000\nsaq:runs:stats:expired\n1699999999000\n"
+    queue, live = parse_worker_stats_zrange("saq:runs:stats", raw, 1_700_000_000_000)
+    assert queue == "runs"
+    assert live == 1
+
+
+def test_parse_worker_stats_zrange_rejects_malformed_input() -> None:
+    with pytest.raises(ValueError, match="unexpected SAQ stats key"):
+        parse_worker_stats_zrange("other:key", "", 1)
+    with pytest.raises(ValueError, match="alternate"):
+        parse_worker_stats_zrange("saq:runs:stats", "member-only", 1)
+    with pytest.raises(ValueError, match="non-numeric"):
+        parse_worker_stats_zrange("saq:runs:stats", "member\nnot-a-score\n", 1)
+
+
+def _redis_timeline_sample(
+    at: float,
+    *,
+    redis_up: bool,
+    ready_endpoints: list[str],
+    workers: dict[str, int],
+    http: int,
+    degraded: list[str],
+    unavailable: list[str],
+) -> dict:
+    return {
+        "at": at,
+        "redis_up": redis_up,
+        "ready_endpoints": ready_endpoints,
+        "workers_by_queue": workers,
+        "replicas": {
+            "pod-a": {"http": http, "degraded": degraded, "unavailable": unavailable},
+            "pod-b": {"http": http, "degraded": degraded, "unavailable": unavailable},
+        },
+    }
+
+
+def test_summarise_redis_timeline_localises_flaps_against_the_injection() -> None:
+    samples = [
+        _redis_timeline_sample(99.5, redis_up=True, ready_endpoints=["a", "b"], workers={"runs": 2}, http=200, degraded=[], unavailable=[]),
+        _redis_timeline_sample(100.5, redis_up=False, ready_endpoints=["a", "b"], workers={}, http=200, degraded=["redis", "saq_workers"], unavailable=[]),
+        _redis_timeline_sample(101.5, redis_up=False, ready_endpoints=[], workers={}, http=503, degraded=["redis"], unavailable=["saq_workers"]),
+        _redis_timeline_sample(102.5, redis_up=True, ready_endpoints=[], workers={"runs": 0}, http=503, degraded=["redis"], unavailable=["saq_workers", "dispatcher_reconcile"]),
+        _redis_timeline_sample(104.5, redis_up=True, ready_endpoints=["a", "b"], workers={"runs": 1}, http=200, degraded=["saq_workers"], unavailable=[]),
+    ]
+    summary = summarise_redis_timeline(samples, injection_epoch=100.0)
+    assert summary["sample_count"] == 5
+    assert summary["skipped_samples"] == 0
+    assert summary["first_redis_up_seconds"] == 2.5
+    assert summary["redis_down_last_seconds"] == 1.5
+    assert summary["min_ready_endpoints"] == 0
+    assert summary["max_ready_endpoints"] == 2
+    assert summary["endpoints_zero_first_seconds"] == 1.5
+    assert summary["endpoints_zero_last_seconds"] == 2.5
+    assert summary["readiness_200_samples"] == 4
+    assert summary["readiness_503_samples"] == 4
+    assert summary["unavailable_checks"]["saq_workers"] == {"first_seconds": 1.5, "last_seconds": 2.5, "samples": 4}
+    assert summary["degraded_checks"]["saq_workers"]["last_seconds"] == 4.5
+    assert summary["workers_lost_first_seconds"] == 0.5
+    assert summary["workers_restored_seconds"] == 4.5
+
+
+def test_summarise_redis_timeline_skips_failed_probes_instead_of_zeroing() -> None:
+    samples: list[dict] = [
+        {"at": 100.5, "redis_up": None, "ready_endpoints": None, "workers_by_queue": None, "replicas": {"pod-a": None}},
+        {"at": 101.5, "error": "TimeoutExpired: kubectl"},
+        {"at": 102.5, "redis_up": True, "ready_endpoints": ["a", "b"], "workers_by_queue": {"runs": 1}, "replicas": None},
+        _redis_timeline_sample(103.5, redis_up=True, ready_endpoints=["a", "b"], workers={"runs": 1}, http=200, degraded=[], unavailable=[]),
+    ]
+    summary = summarise_redis_timeline(samples, injection_epoch=100.0)
+    assert summary["skipped_samples"] == 1
+    assert summary["min_ready_endpoints"] == 2
+    assert summary["max_ready_endpoints"] == 2
+    assert summary["endpoints_zero_first_seconds"] is None
+    assert summary["redis_down_last_seconds"] is None
+    assert summary["workers_lost_first_seconds"] is None
+    assert summary["readiness_200_samples"] == 2
+    assert summary["readiness_503_samples"] == 0
+
+
+def test_summarise_redis_timeline_ignores_pre_injection_endpoint_counts() -> None:
+    samples = [
+        {"at": 99.5, "redis_up": True, "ready_endpoints": [], "workers_by_queue": {"runs": 1}, "replicas": {}},
+        _redis_timeline_sample(101.5, redis_up=True, ready_endpoints=["a", "b"], workers={"runs": 1}, http=200, degraded=[], unavailable=[]),
+    ]
+    summary = summarise_redis_timeline(samples, injection_epoch=100.0)
+    assert summary["min_ready_endpoints"] == 2
+    assert summary["max_ready_endpoints"] == 2
+    assert summary["endpoints_zero_first_seconds"] is None
 
 
 def test_derive_stub_executions_subtracts_baselines_and_counts_events() -> None:

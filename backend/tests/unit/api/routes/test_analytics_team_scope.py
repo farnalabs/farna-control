@@ -118,8 +118,8 @@ class TestResolveScopedTeamIds:
         The account belongs to teams A and B (the membership read returns both)
         while the credential is bound to team A. The resolved boundary must be
         team A alone: resolving membership only would hand a team-A credential
-        team B's analytics rows, and that is currently prevented only by every
-        analytics route happening to be JWT-only (a JWT carries ``team_id=None``).
+        team B's analytics rows on an ``mk_``-capable route such as
+        ``GET /api/v1/analytics/triage-fallback-rate``.
         """
         factory = _factory()
         principal = _team_scoped_principal(_TEAM_A)
@@ -146,7 +146,7 @@ class TestResolveScopedTeamIds:
     async def test_org_wide_jwt_principal_is_unchanged(self) -> None:
         """A browser JWT / org-wide credential carries ``team_id=None`` — no clamp.
 
-        Every analytics route is JWT-guarded today, so this is the production
+        Most analytics routes are JWT-guarded today, so this is the common
         path: it must keep resolving the full membership set.
         """
         factory = _factory()
@@ -155,3 +155,21 @@ class TestResolveScopedTeamIds:
         with patch.object(analytics_routes, "set_rls_org", new_callable=AsyncMock):
             result = await analytics_routes._resolve_scoped_team_ids(factory, org_id=_ORG, principal=principal)
         assert result == (_TEAM_A, _TEAM_B)
+
+
+def test_resolver_docstring_names_the_mk_capable_triage_route() -> None:
+    """The team-boundary docstring must name the mk_-capable triage route.
+
+    Most analytics routes are JWT-guarded, but the triage route admits a
+    team-scoped mk_ API key through the any-credential gates; the resolver
+    docstring must say so and must not claim every route is JWT-guarded.
+    """
+    doc = " ".join((analytics_routes._resolve_scoped_team_ids.__doc__ or "").split())
+    assert "Most analytics routes are JWT-guarded today" in doc
+    assert "Every analytics route is JWT-guarded today" not in doc
+    assert "GET /api/v1/analytics/triage-fallback-rate" in doc
+    assert "require_permission_any_credential" in doc
+    assert "require_feature_any_credential" in doc
+    assert "``mk_`` API key" in doc
+    route_paths = {route.path for route in analytics_routes.router.routes}
+    assert "/api/v1/analytics/triage-fallback-rate" in route_paths

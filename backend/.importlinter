@@ -142,6 +142,14 @@ ignore_imports =
     # layer only invokes the append; audit-chain semantics stay in core).
     farna.db.seed -> farna.core.audit_logger
     farna.db.seed -> farna.core.audit_logger.labels
+    # FAR-3490 boot runner-profile seeding: the seed asks the runtime-provider
+    # factory which runner providers will actually register (Docker endpoint
+    # passing FAR-1038 TLS, Kubernetes enable flag + SDK import, E2B key) so a
+    # seeded profile never appears for an unregistered provider. The seed only
+    # reads that registration decision; provider construction and hub semantics
+    # stay in core.runtime_provider (same narrow boot-seed category as the
+    # db.seed -> core.audit_logger exemption above).
+    farna.db.seed -> farna.core.runtime_provider
     # FAR-208 guardrails: the ingestion-edge interception lives in create_run
     # (the single chokepoint for all run-creation dispatch paths), so the DB
     # layer is the ONLY caller of the core guardrail pass. The mapping is a
@@ -234,6 +242,11 @@ ignore_imports =
     # run-creation chokepoint) only invokes it. Same narrow cross-boundary
     # category as the FAR-208 guardrail seam above.
     farna.db.crud.run -> farna.core.guardrails.coverage
+    # The policy decision point records a policy decision for every run minted
+    # through create_run (the single chokepoint all run origins converge on);
+    # the DB layer only invokes the control-plane record helper, while policy
+    # authoring and decision semantics stay in core.
+    farna.db.crud.run -> farna.core.policy_decision.control_plane
     # FAR-3381: create_run's shared run-creation mint gate delegates the
     # installation's execution-environment binding validation to the
     # composition root's adapter-free validation module (hub selection through

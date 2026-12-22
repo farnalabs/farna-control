@@ -299,6 +299,12 @@ backend:
   # Example:
   #   FARNA_CONTROL_LOG_LEVEL: debug
   #   FARNA_CONTROL_DEV_MODE: "true"
+  #
+  # An execution engine must be configured before a run can be created: set
+  # FARNA_CONTROL_E2B_API_KEY, FARNA_CONTROL_DOCKER_HOST, or
+  # FARNA_CONTROL_KUBERNETES_ENABLED=1 plus FARNA_CONTROL_KUBERNETES_NAMESPACE
+  # (same env on saqRunner and saqSystem).
+  # See README "First Run: Configure an Execution Engine".
 
   # -- Rollout / drain (FAR-3132) -----------------------------------------
   # terminationGracePeriodSeconds is uvicorn's own graceful shutdown

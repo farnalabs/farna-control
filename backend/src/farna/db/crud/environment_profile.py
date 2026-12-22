@@ -233,13 +233,18 @@ async def delete_environment_profile(session: AsyncSession, profile_id: uuid.UUI
 
 
 async def apply_bundled_runner_template(session: AsyncSession, profile_id: uuid.UUID) -> EnvironmentProfile | None:
-    """Apply the shipped Bundled Runner template (FAR-591 D5 "template updated — apply").
+    """Apply the row's seeded runner template (FAR-591 D5 "template updated — apply").
 
-    Refreshes ONLY the template-owned fields the live drift helper reports as
-    diverged — top-level ``network_policy`` / ``persistence_policy`` and the
-    drifted keys WITHIN ``config_json`` — so operator-owned fields survive the
-    refresh. ``image_ref`` is refreshed only while the template still owns it
-    (no image, the release placeholder digest, or a first-party runner
+    Resolves the profile's OWN provider template through
+    :func:`farna.db.bundled_runner_template.template_owned_fields_for_profile`
+    (``runner_docker`` -> "Bundled Runner (Docker)"; a ``kubernetes`` row
+    named "Kubernetes Runner" -> the Kubernetes template; an
+    operator-created Kubernetes profile with another name is not seeded and
+    returns None) and refreshes ONLY that template's owned fields —
+    top-level ``network_policy`` / ``persistence_policy`` and the keys WITHIN
+    that provider's shipped ``config_json`` — so operator-owned fields survive
+    the refresh. ``image_ref`` is refreshed only while the template still owns
+    it (no image, the release placeholder digest, or a first-party runner
     reference at any digest — see ``is_template_owned_image_ref``) AND the
     shipped constant is a real release pin (``shipped_image_ref_is_real_pin``):
     in that state an advanced ``BUNDLED_RUNNER_IMAGE_REF`` reaches the row, so
@@ -251,34 +256,27 @@ async def apply_bundled_runner_template(session: AsyncSession, profile_id: uuid.
     profile at another repository the reference is operator-owned, so it is
     neither reported as drift nor reset back to the bundled reference by an
     apply. Other operator-owned fields (name, description, secret refs,
-    capabilities, timeout tweaks the operator made) survive too. Only
-    template-shaped ``runner_docker`` rows participate (drift helper's
-    ``is_seeded`` gate); a non-template row returns None.
+    capabilities, timeout tweaks the operator made) survive too. Only seeded
+    runner rows (``runner_docker``, or a ``kubernetes`` row carrying the
+    seeded ``Kubernetes Runner`` name) participate; a non-template or
+    operator-created Kubernetes row returns None.
 
-    Rcheckidates the runner_docker persistence policy after the merge — the
+    Re-validates the runner_docker persistence policy after the merge — the
     template always applies ``ephemeral``, so a previously-locked row stays
     valid.
     """
     from farna.db.bundled_runner_template import (
         BUNDLED_RUNNER_IMAGE_REF,
-        TEMPLATE_CONFIG_JSON,
-        TEMPLATE_OWNED_FIELDS,
         is_template_owned_image_ref,
         shipped_image_ref_is_real_pin,
-        template_drift_fields,
+        template_owned_fields_for_profile,
     )
 
     profile = await get_environment_profile(session, profile_id)
     if profile is None:
         return None
-    drift = template_drift_fields(
-        provider_type=profile.provider_type,
-        image_ref=profile.image_ref,
-        network_policy=profile.network_policy,
-        persistence_policy=profile.persistence_policy,
-        config_json=profile.config_json,
-    )
-    if not drift["is_seeded"]:
+    owned = template_owned_fields_for_profile(profile.provider_type, profile.name)
+    if owned is None:
         return None
 
     # First-party-repository-scoped ownership: refresh the image ONLY while the
@@ -289,10 +287,10 @@ async def apply_bundled_runner_template(session: AsyncSession, profile_id: uuid.
     # first-party digest (the template may only advance a reference).
     if shipped_image_ref_is_real_pin() and is_template_owned_image_ref(profile.image_ref):
         profile.image_ref = BUNDLED_RUNNER_IMAGE_REF
-    profile.network_policy = TEMPLATE_OWNED_FIELDS["network_policy"]
-    profile.persistence_policy = TEMPLATE_OWNED_FIELDS["persistence_policy"]
+    profile.network_policy = owned["network_policy"]
+    profile.persistence_policy = owned["persistence_policy"]
 
-    shipped_config = TEMPLATE_CONFIG_JSON
+    shipped_config = owned["config_json"]
     config = dict(profile.config_json or {})
     for key, value in shipped_config.items():
         if config.get(key) != value:
