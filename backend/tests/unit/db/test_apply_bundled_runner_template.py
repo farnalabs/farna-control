@@ -1,8 +1,10 @@
 """Unit tests for apply_bundled_runner_template (FAR-591, D5 "apply" action).
 
-The apply refreshes ONLY the drifted template-owned fields; operator-owned
-fields (name, description, capabilities, secret refs, untouched config
-keys) must survive. Ownership of the image reference is
+The apply resolves the row's OWN seeded provider template (Docker "Bundled
+Runner (Docker)" or Kubernetes "Kubernetes Runner") and refreshes ONLY that
+provider's template-owned fields; operator-owned fields (name, description,
+capabilities, secret refs, untouched config keys) must survive. Ownership of
+the image reference is
 first-party-repository-scoped: while the row carries no image, the release
 placeholder digest, or a first-party runner reference at ANY digest, the
 template owns it and an apply writes ``BUNDLED_RUNNER_IMAGE_REF`` — so the
@@ -25,6 +27,8 @@ from farna.db.bundled_runner_template import (
     BUNDLED_RUNNER_IMAGE_REF,
     BUNDLED_RUNNER_IMAGE_REPOSITORY,
     BUNDLED_RUNNER_PLACEHOLDER_DIGEST,
+    KUBERNETES_TEMPLATE_CONFIG_JSON,
+    KUBERNETES_TEMPLATE_OWNED_FIELDS,
     TEMPLATE_CONFIG_JSON,
     TEMPLATE_OWNED_FIELDS,
 )
@@ -203,7 +207,31 @@ class TestApplyBundledRunnerTemplate:
         cfg = profile.config_json
         assert cfg["memory_mb"] == TEMPLATE_CONFIG_JSON["memory_mb"]
         assert cfg["cpu_limit"] == TEMPLATE_CONFIG_JSON["cpu_limit"]
+        assert cfg["template"] == "bundled-runner-docker"
+        assert cfg["template"] == TEMPLATE_CONFIG_JSON["template"]
         assert cfg["operator_note"] == "keep me"
+
+    @pytest.mark.asyncio
+    async def test_apply_uses_the_kubernetes_template_for_a_kubernetes_row(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A Kubernetes row gets the Kubernetes template config, never the Docker one."""
+        advanced = BUNDLED_RUNNER_IMAGE_REPOSITORY + "@sha256:" + "9" * 64
+        monkeypatch.setattr("farna.db.bundled_runner_template.BUNDLED_RUNNER_IMAGE_REF", advanced)
+        profile = _make_profile(
+            name="Kubernetes Runner",
+            provider_type="kubernetes",
+            image_ref=BUNDLED_RUNNER_IMAGE_REF,
+            network_policy="none",
+            persistence_policy="retained",
+            config_json={"template": "bundled-runner-docker", "timeout_seconds": 42, "operator_note": "keep me"},
+        )
+        await _apply(profile)
+        assert profile.image_ref == advanced
+        assert profile.network_policy == KUBERNETES_TEMPLATE_OWNED_FIELDS["network_policy"]
+        assert profile.persistence_policy == KUBERNETES_TEMPLATE_OWNED_FIELDS["persistence_policy"]
+        assert profile.config_json["template"] == KUBERNETES_TEMPLATE_CONFIG_JSON["template"]
+        assert profile.config_json["template"] != TEMPLATE_CONFIG_JSON["template"]
+        assert profile.config_json["timeout_seconds"] == KUBERNETES_TEMPLATE_CONFIG_JSON["timeout_seconds"]
+        assert profile.config_json["operator_note"] == "keep me"
 
     @pytest.mark.asyncio
     async def test_operator_owned_fields_survive(self) -> None:
@@ -232,6 +260,24 @@ class TestApplyBundledRunnerTemplate:
         profile = _make_profile(provider_type="e2b")
         applied = await _apply(profile)
         assert applied is None
+
+    @pytest.mark.asyncio
+    async def test_operator_created_kubernetes_row_is_inert(self) -> None:
+        """Only the seeded 'Kubernetes Runner' row is template-owned."""
+        profile = _make_profile(
+            name="Team Kubernetes",
+            provider_type="kubernetes",
+            image_ref=BUNDLED_RUNNER_IMAGE_REF,
+            network_policy="none",
+            persistence_policy="retained",
+            config_json={"timeout_seconds": 42, "operator_note": "keep me"},
+        )
+        applied = await _apply(profile)
+        assert applied is None
+        assert profile.name == "Team Kubernetes"
+        assert profile.network_policy == "none"
+        assert profile.persistence_policy == "retained"
+        assert profile.config_json == {"timeout_seconds": 42, "operator_note": "keep me"}
 
     @pytest.mark.asyncio
     async def test_missing_row_returns_none(self) -> None:
