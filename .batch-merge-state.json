@@ -15,25 +15,6 @@
       "pr_number": 4551
     }
   ],
-  "conflict_retries": {
-    "1797897802-21dda7f2::4563": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1797897802-21dda7f2",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "ype\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797899041862,\"sessionID\":\"ses_d64dec30affeQpbq5lsc9xzOhr\",\"part\":{\"id\":\"prt_29b2239a7001kuBEmgyRSRNNX8\",\"messageID\":\"msg_29b222e9a001xE8AqhywA5PrFX\",\"sessionID\":\"ses_d64dec30affeQpbq5lsc9xzOhr\",\"type\":\"text\",\"text\":\"Resolved both conflicts while preserving HEAD's prior removals and PR #4563's library-collections bindings:\\n\\n- Removed the six newly bound `library-collections-*` baseline entries and kept `license-18` absent.\\n- Removed the `library-collections` section from `unbound-behaviours.md`, kept `license-18` absent, and updated totals to `812 of 1016` (`428 node, 155 feature, 229 module`; weak `229`).\\n- Verified valid JSON, no conflict markers, and 229 weak bindings matching the reported count.\",\"time\":{\"start\":1797899041191,\"end\":1797899041698}}}\n{\"type\":\"step_finish\",\"timestamp\":1797899041862,\"sessionID\":\"ses_d64dec30affeQpbq5lsc9xzOhr\",\"part\":{\"id\":\"prt_29b223ba80012P39OmmbWPPhy3\",\"reason\":\"stop\",\"messageID\":\"msg_29b222e9a001xE8AqhywA5PrFX\",\"sessionID\":\"ses_d64dec30affeQpbq5lsc9xzOhr\",\"type\":\"step-finish\",\"tokens\":{\"total\":48895,\"input\":449,\"output\":127,\"reasoning\":191,\"cache\":{\"write\":0,\"read\":48128}},\"cost\":0.000402534}}\n"
-      },
-      "forbidden_paths": [
-        "backend/tests/architecture/behaviour_bindings_baseline.json"
-      ],
-      "last_failure_at": "2026-12-22T00:24:01Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4563,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "fb09701c-1df9-41a4-856d-365715c5bfb8",
   "created_at": "2026-12-22T00:03:23Z",
   "dispatched_at": null,
@@ -205,6 +186,21 @@
       "number": 4589,
       "reason": "batch size limit reached",
       "title": "test(FAR-3252): raise ssrf mutation floor on the weekly measurement"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": ",\"part\":{\"id\":\"prt_29b27baf1001OxoLsqxxWXMl8l\",\"messageID\":\"msg_29b27ae22001wb1t9peb1lDMws\",\"sessionID\":\"ses_d64d98164ffehnE2Y5OV4Yl5hu\",\"type\":\"text\",\"text\":\"Resolved both conflicted files by combining both intents:\\n\\n- `backend/tests/architecture/behaviour_bindings_baseline.json`: removed the conflicting `library-collections-*` entries (bound by PR #4563) and `license-18` (already bound on the batch branch); JSON validates.\\n- `docs/product-map/unbound-behaviours.md`: removed the library-collections and license sections, updated summary counts to the combined totals (`812 of 1016`, node `428`, module `229`), and aligned the binding-strength counts (`Node: 428  Feature: 155  Module (weak): 229`).\\n\\nNo conflict markers remain; no git state changed.\",\"time\":{\"start\":1797899401969,\"end\":1797899402794}}}\n{\"type\":\"step_finish\",\"timestamp\":1797899402862,\"sessionID\":\"ses_d64d98164ffehnE2Y5OV4Yl5hu\",\"part\":{\"id\":\"prt_29b27be2e001z97qsXlzwmHozH\",\"reason\":\"stop\",\"messageID\":\"msg_29b27ae22001wb1t9peb1lDMws\",\"sessionID\":\"ses_d64d98164ffehnE2Y5OV4Yl5hu\",\"type\":\"step-finish\",\"tokens\":{\"total\":60950,\"input\":444,\"output\":148,\"reasoning\":198,\"cache\":{\"write\":0,\"read\":60160}},\"cost\":0.00045468}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "head_sha": "0dcadb21e770ba9cadd14ec7fd5a690f9fb1e6e0",
+      "number": 4563,
+      "reason": "merge conflict unresolved",
+      "title": "improve: bind library collections product-map behaviours"
     }
   ],
   "included": [
@@ -248,17 +244,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "improve-arch-1797860381",
-      "head_sha": "0dcadb21e770ba9cadd14ec7fd5a690f9fb1e6e0",
-      "labels": [
-        "improve_architecture",
-        "area: backend",
-        "area: docs"
-      ],
-      "number": 4563,
-      "title": "improve: bind library collections product-map behaviours"
-    },
     {
       "head_ref": "dist/far-3413-snapshot-reads",
       "head_sha": "87a59c8776475fb18ce3a618f8525b96520b44b5",
@@ -314,6 +299,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T00:25:28Z",
+  "updated_at": "2026-12-22T00:30:03Z",
   "version": 1
 }
