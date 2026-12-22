@@ -188,6 +188,12 @@
       },
       "reason": "merge conflict unresolved",
       "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
+    },
+    {
+      "head_sha": "05d58ab371591ba0379560374a9fc0a1a6a0ffaa",
+      "number": 4629,
+      "reason": "PR head changed before compose",
+      "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
     }
   ],
   "included": [
@@ -225,25 +231,9 @@
     "batch_size": 6,
     "max_batch_size": 8
   },
-  "pending_prs": [
-    {
-      "head_ref": "dist/far-3420-key-rotation-revocation",
-      "head_sha": "05d58ab371591ba0379560374a9fc0a1a6a0ffaa",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: none",
-        "db: migrations",
-        "risk: high",
-        "area: backend",
-        "area: docs"
-      ],
-      "number": 4629,
-      "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
-    }
-  ],
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T21:28:22Z",
+  "updated_at": "2026-12-22T21:28:51Z",
   "version": 1
 }
