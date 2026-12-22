@@ -1274,7 +1274,12 @@ record page and first-run receipt) and the signed evidence-pack run record — r
 frozen slot values from the immutable `run_binding_snapshots` rows only, never from a live
 adapter, binding or configuration row, and never mint a snapshot on a read path; a legacy run
 with no minted snapshot renders a null snapshot on the run record and omits the field from
-the signed record.
+the signed record. The rendered snapshot also carries its snapshot-level identity (owning
+run id, mint timestamp and a derived canonical snapshot digest) and per-field provenance for
+those identity facts; the run record, first-run receipt and signed evidence-pack record
+render the same identity and provenance, the digest is sealed over the masked rendered
+snapshot bytes (and resealed after evidence redaction), and offline verification confirms
+the signed snapshot identity and provenance match the run record (SNAP-05).
 
 Operator controls remain live and fail closed: model-backend deactivation
 (`status != "active"`) and recorded health errors block a minted run at graph validation,
