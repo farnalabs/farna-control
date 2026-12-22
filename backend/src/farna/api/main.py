@@ -173,7 +173,7 @@ from farna.db.seed import rehash_existing_user, seed_modulo_user, seed_modulo_us
 from farna.db.session import engine as db_engine
 from farna.launcher.env_contract import FRONTEND_DIST_ENV, SERVE_SPA_ENV, read_env
 from farna.otel_bridge import setup_otel, shutdown_otel
-from farna.settings import Settings, get_settings, validate_scim_boot_config
+from farna.settings import Settings, get_settings, resolve_instance_identity, validate_scim_boot_config
 
 if TYPE_CHECKING:
     from farna.db.alignment import AlignmentReport
@@ -1028,6 +1028,12 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # the module can never raise; no-op while SCIM is disabled (the token is
     # then dormant).
     validate_scim_boot_config(settings)
+
+    # FAR-3509: prime the cached platform-hostname lookup in a worker thread
+    # before the app serves requests, so readiness and failure-reporting paths
+    # read the cached value on the event loop instead of blocking on the
+    # synchronous socket.gethostname() syscall there.
+    await asyncio.to_thread(resolve_instance_identity)
 
     # FAR-1771: event-loop stall attribution on THIS process's loop (the
     # readiness probe that logs "event-loop stall detected" runs here).

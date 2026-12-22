@@ -53,7 +53,7 @@ routes:
         name: dashboard
         breadcrumb: Dashboard
         parent:
-        product_map: [feat-dashboard, feat-onboarding]
+        product_map: [feat-dashboard, feat-onboarding, feat-core-run-binding-snapshot]
         sidebar_group:
         sidebar_order: 0
         sidebar_pinned: true
@@ -310,7 +310,7 @@ routes:
         name: run-detail
         breadcrumb: Run Detail
         parent: /runs
-        product_map: [feat-runs, feat-support]
+        product_map: [feat-runs, feat-support, feat-core-run-binding-snapshot]
         sidebar_group: pipelines
         sidebar_order: 8
         type: detail_page
@@ -1527,6 +1527,9 @@ elements:
       - testid: first-run-wizard-receipt
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-receipt-binding-snapshot
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-receipt-pipeline-id
         type: element
         dynamic_testid: false
@@ -1549,6 +1552,39 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-field-provenance-value
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-slot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-adapter
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-capabilities
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-deltas
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-classes
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-requested
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-served
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-origins
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config-disclosure
         type: element
         dynamic_testid: false
       - testid: first-run-wizard-result-screen
@@ -2878,6 +2914,36 @@ elements:
       - testid: admin-model-backends-presets-error
         type: element
         dynamic_testid: false
+      - testid: admin-model-backends-action-menu
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-menu-edit
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-menu-delete
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-dialog
+        type: element
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-retry
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-empty
+        type: element
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-table
+        type: element
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-prev
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-next
+        type: button
+        dynamic_testid: false
+      - testid: admin-model-backends-refs-close
+        type: button
+        dynamic_testid: false
     /admin/my-profile:
       - testid: lock-icon
         type: element
@@ -3492,6 +3558,9 @@ elements:
         dynamic_testid: false
       - testid: admin-users-add-user
         type: button
+        dynamic_testid: false
+      - testid: admin-users-show-deactivated
+        type: input
         dynamic_testid: false
       - testid: admin-users-previous
         type: button
@@ -6200,11 +6269,14 @@ elements:
       - testid: assistant-only-view
         type: element
         dynamic_testid: false
-      - testid: assistant-only-return-home
+      - testid: assistant-only-loading
+        type: element
+        dynamic_testid: false
+      - testid: assistant-only-retry
         type: button
         dynamic_testid: false
-      - testid: assistant-only-banner
-        type: element
+      - testid: assistant-only-return-home
+        type: button
         dynamic_testid: false
       - testid: assistant-only-unavailable
         type: element
@@ -6217,6 +6289,12 @@ elements:
         dynamic_testid: false
       - testid: assistant-only-chat
         type: element
+        dynamic_testid: false
+      - testid: assistant-chat-input
+        type: input
+        dynamic_testid: false
+      - testid: assistant-chat-send
+        type: button
         dynamic_testid: false
       - testid: assistant-analytics-card
         type: element
@@ -6524,6 +6602,42 @@ elements:
         type: element
         dynamic_testid: false
       - testid: run-field-provenance-value
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-binding-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-slot
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-adapter
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-capabilities
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-deltas
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-classes
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-requested
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-served
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-model-origins
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config
+        type: element
+        dynamic_testid: false
+      - testid: run-binding-snapshot-config-disclosure
         type: element
         dynamic_testid: false
       - testid: run-detail-override-guardrail
@@ -8567,6 +8681,8 @@ features:
         description: Model backend management and setup
         status: covered
         behaviours:
+            # Model Backends table actions (FAR-3497)
+            - "[x] The /admin/model-backends table shows a Pipelines count column populated by a batched pipeline_count in the model-backends list response (no per-row pipeline-references requests), opens a backend's paginated pipeline-reference list in a dialog from its non-zero count, and puts Edit and Delete in the shared row action menu while preserving the delete confirmation and accessible labels (frontend/src/views/AdminModelBackendsView.vue, frontend/src/__tests__/AdminModelBackendsView.spec.ts, backend/src/farna/api/routes/model_backends.py, backend/tests/unit/api/test_model_backends_endpoint.py)"
             # Per-agent runner bindings (FAR-592 / D6)
             - "[x] A per-agent runner binding resolves one decrypted Model Backend credential field host-side at provision time, keyed by a named target env var and sealed into the per-run egress broker token — the job container receives only the opaque token, never the provider credential (agent_runner_bindings, org-scoped, UNIQUE per org+agent+target; RESTRICT FK blocks deleting a bound backend at the DB level while the CRUD pre-delete inventory reports 'in use by N agents')"
             - "[x] Save-time validation: target_env_var must match [A-Za-z_][A-Za-z0-9_]*, be unique per agent, and never target a Farna Control-reserved var (RESERVED_ENV_VARS + FARNA_CONTROL_/GIT_ prefixes, tested constant); source_field must be a known credential field of the referenced backend's provider; the backend must be visible to the org"
@@ -8654,7 +8770,7 @@ features:
             - "[x] The action screen needs only a model backend: when the org already has one the model form collapses to a configured summary with a Change control, otherwise the inline form creates one through POST /api/v1/model-backends with the shared model-backend form contract, and the screen always renders the spec input and a Run action (frontend/src/components/onboarding/FirstRunWizardActionScreen.vue)"
             - "[x] The runner prerequisite gate states the honest runner readiness from GET /api/v1/onboarding/first-run (ready, not_ready or unknown with reason and fix), offers a recheck through the readiness reload and a copyable admin request, and never blocks the in-process first run (frontend/src/components/onboarding/RunnerPrerequisiteGate.vue)"
             - "[x] Run materialises the shipped Simplest Workflow bundle (slug simplest-workflow) into a REAL pipeline graph through POST /api/v1/libraries/{primitive_id}/onboarding-pipeline (FAR-2838: shared collection materialiser, 422 when a bundle assembles no nodes, idempotent on the item's version lineage, install readiness with unmet requirements) and starts a real run with the spec as input via POST /api/v1/runs (frontend/src/composables/useFirstRun.ts, backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint)"
-            - "[x] The result screen shows the real run record (status, observed model usage, readiness and delivery-gate outcome, result), the attested audit line from GET /api/v1/runs/{id}/logs, the eval result from GET /api/v1/runs/{id}/evals and the run and pipeline receipt; it polls GET /api/v1/runs/{id} to a terminal state, hands off to the live run page when the poll budget expires, and offers retry plus next-step navigation (frontend/src/components/onboarding/FirstRunWizardResultScreen.vue, frontend/src/composables/useFirstRun.ts)"
+            - "[x] The result screen shows the real run record (status, observed model usage, readiness and delivery-gate outcome, result), the attested audit line from GET /api/v1/runs/{id}/logs, the check results from GET /api/v1/runs/{id}/checks and the run and pipeline receipt; it polls GET /api/v1/runs/{id} to a terminal state, hands off to the live run page when the poll budget expires, and offers retry plus next-step navigation (frontend/src/components/onboarding/FirstRunWizardResultScreen.vue, frontend/src/composables/useFirstRun.ts)"
             - "[x] Skip records the caller's own per-account dismissal via POST /api/v1/onboarding/dismiss and closes the modal; a viewer's dismissal never suppresses another member's wizard (frontend/src/components/onboarding/FirstRunWizardModal.vue, backend/src/farna/api/routes/onboarding.py)"
             - "[x] The library onboarding install endpoint accepts optional tier_backend_mapping (FAR-2973) and the collection install view supplies it in place through TierBackendMappingFields; the first-run wizard does not render a tier-mapping step (backend/src/farna/api/routes/library.py onboarding_pipeline_endpoint, frontend/src/components/library/TierBackendMappingFields.vue)"
             - "[x] Two legacy rapid-start helpers remain live outside the first-run wizard contract: POST /api/v1/onboarding/seed-examples (creates the Truth Classifier example schema, agent and pipeline; refuses 409 with no model backend) and POST /api/v1/onboarding/starter-pipeline (creates a starter pipeline, used by the e2e seeder) (backend/src/farna/api/routes/onboarding.py, docs/product-map/auth/onboarding.md)"
@@ -8747,7 +8863,7 @@ features:
         behaviours:
             - "[x] The assistant settings page configures providers, models, and system prompts"
             - "[x] Skills can be added, edited, and deleted with triggers"
-            - "[x] The /assistant page provides a single-conversation chat interface with a New conversation action and analytics tool cards; no session tabs, conversation history drawer, skills or context-source management are rendered in the assistant chat UI"
+            - "[x] The /assistant page provides a single-conversation chat interface with the chat body, message input, a New conversation action and analytics tool cards; no session tabs, conversation history drawer, skills or context-source management are rendered in the assistant chat UI, and the chat input offers no slash-command menu there. The page is gated fail-closed before any session request by the runner role, a loaded plan with the assistant feature flag and dev-mode visibility, and the capability endpoint's chat capability (bounded by a timeout): a failed or malformed check shows the unavailable state with a Try again action, a policy refusal shows the unavailable state naming the cause, and neither exposes the chat input or New conversation control"
             - "[x] The assistant has no UI navigation or interaction tools: the stream advertises and dispatches MCP tool definitions only, and a model call for a removed navigation or browser-driving tool (get_manifest, navigate, go_back, get_url, click, fill, select, press, extract, wait) fails fast with an SSE error instead of executing. The admin assistant config carries no tool_permissions/permission_mode/allowed_page_patterns/allowed_selectors/nogo_*/auto_execute_threshold/rate-limit fields (AssistantConfig in core/assistant/config_service.py); the /admin/assistant page renders provider/model/prompt/guidance/access/context-source/skills sections only, with no Tool Permissions or Safety & Limits panel; migration 0340 deletes the leftover assistant_ui_driving feature-flag catalog row and the obsolete en-US i18n keys are swept"
             - "[x] Guidance tuning ships end to end: additional_guidance is a first-class field on the admin assistant config (AssistantConfig in core/assistant/config_service.py, GET/PUT /api/v1/admin/assistant/config in api/routes/admin_assistant.py) edited through the Additional Guidance textarea in the admin settings view and asserted on the PUT body in AdminAssistantView.spec.ts"
             - "[x] Using the assistant needs the runner org role or higher (assistant.use): chat session create/rename/delete, message append, chat streaming and personal skill and context-source changes are refused with 403 for a viewer (including the read-only demo user) while reads stay open; the UI offers a viewer no assistant panel, launcher or Analyze button, shows /assistant as needing the runner role and /settings/assistant read-only, and the admin access list no longer offers viewer. The saved access list is not enforced by any route (enforcing the access list is FAR-3013 and is not duplicated here)"
@@ -8756,6 +8872,11 @@ features:
             - "[x] System administrators manage the capability tier on the admin Features page (/admin/features, AdminFeaturesView.vue) through GET and PUT /api/v1/admin/feature-flags/assistant-capability (system.config.manage): GET returns the stored tier, effective tier, hard_disabled flag, capabilities and the full server-driven tier catalogue; PUT validates the tier (422 for unknown), refuses a non-disabled tier with 409 while the Alpha hard-disable applies, persists the policy via SystemConfig update_config, invalidates every feature-flag cache and emits the assistant_capability_tier_updated audit event; the page shows the four plain-English tiers, disables the control while hard-disabled with an explanation, and reports loading, error and saved states"
             - "[x] Capability tiers gate behaviour server-side: the assistant router and every feature-gated /me/assistant route require the chat capability (denials keep the 402 feature_required problem shape with instance assistant; higher capability denials answer 403 naming the capability and tier); below ui_read the model system prompt ignores page_context and navigation tools are excluded from the tools parameter and refused if emitted; below edit MCP tool definitions are omitted and emitted MCP tool calls are refused with a denied tool_call event; GET /api/v1/me/assistant/capabilities is authenticated-only (not feature-gated) and returns tier, enabled, capabilities, ui_read and edits, consumed by the useAssistantCapabilities() composable (canReadUi/canEdit)"
             - "[x] System-wide model backend configuration: the admin assistant config carries an optional model_backend_id (validated as a UUID belonging to the caller's organisation on PUT, empty string clears it), the admin assistant view offers a System model backend select populated from the model-backends list, and session provider/model resolution prefers the configured backend before falling back to the first configured backend"
+    feat-core-run-binding-snapshot:
+        description: Immutable per-run binding snapshot rendered on the run record, first-run receipt and signed evidence record
+        status: covered
+        behaviours:
+            - "[x] Each run records an immutable per-slot binding snapshot at mint (adapter identity, capabilities and deltas, model identity with per-field provenance, frozen binding configuration) and historical reads — the run record API and page, the first-run receipt and the signed evidence-pack run record — render those frozen snapshot values from the immutable rows only, never a live adapter, binding or configuration row (backend/src/farna/binding_snapshot/, backend/src/farna/api/routes/runs.py, backend/src/farna/core/evidence_pack/run_record.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
     feat-runs:
         description: Run execution, history, detail, and output diffs
         status: covered
@@ -8985,6 +9106,7 @@ features:
             - "[x] Team management supports creating teams, adding members, and setting roles"
             - "[x] Role-based access control enforces permissions across endpoints"
             - "[x] User invitations work with email-based enrollment"
+            - "[x] The admin user list filters deactivated org memberships server-side: GET /api/v1/admin/users takes include_deactivated (default false) so deactivated memberships are hidden unless requested, with the filter applied to the total, pagination, search and role filters; the /admin/users Show Deactivated checkbox toggles the parameter, starts unchecked, resets to page one on change, and the route stays admin-only (backend/src/farna/api/routes/admin.py, backend/tests/unit/api/test_admin_coverage_gaps.py, backend/tests/integration/test_per_org_deactivation.py, frontend/src/views/AdminUsersView.vue, frontend/src/__tests__/AdminUsersView.spec.ts)"
             - "[x] Team-level resource scoping and cross-team data isolation ship end to end: a team cannot see or enumerate another team's team-scoped pipelines (404 / omitted counts, no 'N hidden' enumeration leak), cross-team connector binding is refused as connector_team_mismatch, team-scoped pipeline visibility + view-as-team admin flows are enforced, and RBAC roles (admin/operator/runner/viewer) gate team surfaces (backend/src/farna/core/team_visibility.py, backend/src/farna/auth/team_rbac.py; cross_team_isolation.feature / team_pipeline_visibility.feature / view_as_team.feature, test_team_visibility.py)"
             - "[x] DB team RLS covers every team-scoped table (FAR-1514): lifecycle_maps, check_datasets and check_suites joined the five 0124 tables — the migration drops their org-ONLY rls_org_isolation policy and creates the shared rls_team_isolation policy carrying the full visibility matrix (organisation_id = current org AND (visibility='org' OR visibility IS NULL OR owner_team_id IS NULL OR owner_team_id IN my team_memberships OR org_role='admin' OR app.execution_context='true')) — Postgres ORs permissive policies, so an org-only policy sitting beside a team policy made the team policy dead weight (the cross-team leak 0124 fixed); the org check stays an AND gate so the execution-context escape hatch only widens the team-visibility clause WITHIN the org, never across orgs; background machinery (executor, cron, SAQ suite-run dispatch, housekeeping, seed) sets app.execution_context='true' (set_rls_execution_context) so team-private rows stay readable to background work, and the FAR-1515 team-scope seams team_blind_org_scope / pipeline_team_scope_team_blind widen on the request path for the duration of a scoped gate check then restore the caller's context, so user-facing list/read paths stay team-filtered; the four core-table resolvers (connectors / model_backends / environment_profiles / library_primitives) remain INTENTIONALLY unwired from route dependencies because their DB RLS alone 404s a non-member before any handler code runs (wiring them would add a redundant second transaction + membership query per request); data safety is policy-DDL only, existence-guarded for idempotent upgrade, Postgres-only (migration 0287_team_rls_lifecycle_checks, docs/product-map/teams/teams.md, backend/tests/integration/test_rls_isolation.py, backend/tests/unit/db/test_migration_team_visibility_rls.py, backend/tests/architecture/test_team_scope_wiring.py)"
         deferrals:

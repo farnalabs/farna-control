@@ -448,6 +448,31 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3497 added ``pipeline_count`` to the model backend read responses.
+        # The list route is only live-callable against an org with a seeded
+        # backend and the detail route needs a real backend id, so pin both
+        # wire shapes deterministically against ``ModelBackendResponse``.
+        "path": "/api/v1/model-backends",
+        "method": "get",
+        "operation_id": "list_model_backends_endpoint_api_v1_model_backends_get",
+    },
+    {
+        "path": "/api/v1/model-backends/{backend_id}",
+        "method": "get",
+        "operation_id": "get_model_backend_endpoint_api_v1_model_backends__backend_id__get",
+    },
+    {
+        # FAR-3483 changed ``readiness`` (single-flight coalescing); FAR-3028
+        # added its first-readiness boot-timing emit. A live call needs a
+        # healthy Redis/worker/cron environment and answers 503 when any of them
+        # is unavailable, which a DB-only fixed-sample harness cannot guarantee,
+        # so the wire shape is pinned deterministically against
+        # ``ReadinessResponse``.
+        "path": "/healthz/ready",
+        "method": "get",
+        "operation_id": "readiness_healthz_ready_get",
+    },
+    {
         # FAR-3288 changed ``seed_examples`` (the legacy progress update was
         # retired). A live call needs a configured model backend, which the
         # fixed-sample harness does not seed, so the wire shape is pinned
@@ -482,14 +507,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/rotation/status",
         "method": "get",
         "operation_id": "rotation_status_api_v1_admin_rotation_status_get",
-    },
-    {
-        # FAR-3028 changed ``readiness`` (first-readiness boot-timing emit). A
-        # live call needs a fully healthy stack (SAQ workers, Redis, migrations)
-        # to answer 200, so pin its ReadinessResponse wire shape deterministically.
-        "path": "/healthz/ready",
-        "method": "get",
-        "operation_id": "readiness_healthz_ready_get",
     },
     {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
@@ -610,6 +627,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/evidence/{evidence_id}",
         "method": "get",
         "operation_id": "get_evidence_endpoint_api_v1_evidence__evidence_id__get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}",
+        "method": "get",
+        "operation_id": "get_run_status_api_v1_runs__run_id__get",
     },
     {
         # ADR 070 §4 changed this route (the check results are a run child
@@ -1213,7 +1235,7 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
     },
-    # The Eval -> Check rename sweep (FAR-3306/FAR-3307) changed these handlers
+    # The check rename sweep (FAR-3306/FAR-3307) changed these handlers
     # (renamed modules, identifiers and route paths), so the ratchet requires a
     # deterministic round-trip case for each. They are contract-only samples:
     # the wire shapes are pinned against ``SAMPLE_PAYLOADS`` and the generated
@@ -1280,6 +1302,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
     },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/license",
+        "method": "get",
+        "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1341,6 +1368,16 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
 }
 
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    # FAR-3483 pinned ``readiness`` (GET /healthz/ready) deterministically;
+    # the sample carries every required ``ReadinessResponse`` key.
+    "/healthz/ready": {
+        "status": "ok",
+        "version": "1.0.0",
+        "uptime_seconds": 1.5,
+        "checks": {
+            "database": {"status": "ok", "latency_ms": 1.2, "detail": "connected"},
+        },
+    },
     "/api/v1/admin/update-check": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/config": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/run": _UPDATE_CHECK_STATUS_SAMPLE,
@@ -1360,12 +1397,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/rotation/status": {
         "rotation_in_progress": False,
         "last_rotation_result": None,
-    },
-    "/healthz/ready": {
-        "status": "ok",
-        "version": "1.0.0",
-        "uptime_seconds": 0,
-        "checks": {},
     },
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.
@@ -1667,6 +1698,46 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+    },
+    "/api/v1/runs/{run_id}": {
+        "run_id": "00000000-0000-0000-0000-000000000010",
+        "status": "pending",
+        "pipeline_id": "00000000-0000-0000-0000-000000000011",
+        "langgraph_thread_id": "contract-roundtrip-thread",
+        "child_runs_cost_usd": "0.000000",
+        "child_runs_count": 0,
+        "aggregate_cost_usd": "0.000000",
+        "gate_fired": False,
+        "binding_snapshot": {
+            "schema_version": "1",
+            "slots": [
+                {
+                    "slot": "model_endpoint",
+                    "contract_version": "1.0",
+                    "adapter_identifier": "model_endpoint/custom",
+                    "adapter_version": "1",
+                    "adapter_digest": "sha256:" + "a" * 64,
+                    "manifest_digest": "sha256:" + "b" * 64,
+                    "resolved_capabilities": ["completion.invoke"],
+                    "capability_deltas": [],
+                    "model_requested_classes": ["builder"],
+                    "model_requested_identities": ["snapshot-model"],
+                    "model_served_identities": [],
+                    "model_identity_origins": ["node_model_class"],
+                    "model_identity_provenance": {
+                        "model_requested_classes": {
+                            "provenance_class": "derived",
+                            "method": "run_snapshot.graph_json.nodes.model_class",
+                        },
+                    },
+                    "binding_config": {
+                        "model_backends": [
+                            {"model_backend_id": "backend-1", "model_id": "snapshot-model"},
+                        ],
+                    },
+                },
+            ],
+        },
     },
     "/api/v1/triggers/{trigger_id}/test": {
         "event_id": "00000000-0000-0000-0000-000000000010",
@@ -2065,6 +2136,53 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             },
         ],
         "base_url_providers": ["openai"],
+    },
+    "/api/v1/model-backends": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000a1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "contract-backend",
+                "display_name": "Contract Backend",
+                "provider": "openai",
+                "model_id": "gpt-4",
+                "has_credentials": True,
+                "base_url": None,
+                "default_params": {},
+                "visibility": "org",
+                "owner_team_id": None,
+                "tier": "native",
+                "fallback_backend_ids": None,
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2025-01-01T00:00:00Z",
+                "updated_at": "2025-01-01T00:00:00Z",
+                "validation_level": None,
+                "pipeline_count": 2,
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/model-backends/{backend_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-backend",
+        "display_name": "Contract Backend",
+        "provider": "openai",
+        "model_id": "gpt-4",
+        "has_credentials": True,
+        "base_url": None,
+        "default_params": {},
+        "visibility": "org",
+        "owner_team_id": None,
+        "tier": "native",
+        "fallback_backend_ids": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2025-01-01T00:00:00Z",
+        "updated_at": "2025-01-01T00:00:00Z",
+        "validation_level": None,
+        "pipeline_count": 3,
     },
     "/api/v1/runners/status": {
         "aggregate_state": "healthy",
@@ -2632,7 +2750,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
     },
-    # Deterministic response samples for the Eval -> Check rename sweep
+    # Deterministic response samples for the check rename sweep
     # (FAR-3306/FAR-3307). Every required wire key the OpenAPI schema and the
     # generated frontend type mark non-optional is present.
     "/api/v1/agents/{agent_id}/prompts": [],
@@ -4860,7 +4978,7 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "admin_invitation",
     },
-    # The Eval -> Check rename sweep (FAR-3306/FAR-3307) changed these DELETE
+    # The check rename sweep (FAR-3306/FAR-3307) changed these DELETE
     # handlers; each answers 204 with no body, so they are shaped ``empty``
     # cases and the live case seeds the row through the same real API first.
     {

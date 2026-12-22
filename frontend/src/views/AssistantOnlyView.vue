@@ -1,51 +1,47 @@
 <template>
   <div class="assistant-only-view flex h-screen h-screen-dvh flex-col overflow-hidden bg-background" data-testid="assistant-only-view">
-    <header class="flex items-center justify-between gap-3 border-b bg-card px-4 py-2">
-      <div class="flex min-w-0 items-center gap-2">
-        <div class="flex items-center justify-center rounded-lg bg-primary/10 p-1.5">
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-            <rect width="18" height="10" x="3" y="11" rx="2" />
-            <circle cx="12" cy="5" r="2" />
-            <path d="M12 7v4" />
-            <line x1="8" y1="16" x2="8" y2="16" />
-            <line x1="16" y1="16" x2="16" y2="16" />
-          </svg>
-        </div>
-        <div class="min-w-0">
-          <h1 class="truncate text-sm font-semibold">{{ $t('components.assistant.AssistantOnlyView.assistant_title') }}</h1>
-          <span class="text-xs text-muted-foreground">{{ $t('components.assistant.AssistantOnlyView.assistant_only_mode') }}</span>
-        </div>
-      </div>
-      <Button variant="secondary" size="sm" data-testid="assistant-only-return-home" @click="returnHome">
-        <ArrowLeft class="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-        {{ $t('components.assistant.AssistantOnlyView.return_home') }}
-      </Button>
-    </header>
+    <h1 class="sr-only">{{ $t('components.assistant.AssistantOnlyView.assistant_title') }}</h1>
 
     <div
-      class="border-b bg-primary/5 px-4 py-1.5 text-xs text-muted-foreground"
-      data-testid="assistant-only-banner"
+      v-if="gateState === 'checking'"
+      class="flex flex-1 items-center justify-center"
+      data-testid="assistant-only-loading"
     >
-      {{ $t('components.assistant.AssistantOnlyView.banner') }}
+      <output class="text-sm text-muted-foreground" aria-live="polite">{{ $t('common.loading') }}</output>
     </div>
 
-    <template v-if="assistantUnavailable">
-      <div class="flex flex-1 items-center justify-center p-8" data-testid="assistant-only-unavailable">
-        <div class="max-w-md space-y-2 text-center">
-          <h2 class="text-lg font-semibold">{{ $t('components.assistant.AssistantOnlyView.assistant_unavailable') }}</h2>
-          <p class="text-sm text-muted-foreground">{{ unavailableDescription }}</p>
+    <div
+      v-else-if="gateState === 'unavailable'"
+      class="flex flex-1 items-center justify-center p-8"
+      data-testid="assistant-only-unavailable"
+      aria-live="polite"
+    >
+      <div class="max-w-md space-y-2 text-center">
+        <h2 class="text-lg font-semibold">{{ $t('components.assistant.AssistantOnlyView.assistant_unavailable') }}</h2>
+        <p class="text-sm text-muted-foreground">{{ unavailableDescription }}</p>
+        <div class="flex items-center justify-center gap-2">
+          <Button
+            v-if="canRetry"
+            size="sm"
+            data-testid="assistant-only-retry"
+            @click="retryAccess"
+          >
+            {{ $t('components.assistant.AssistantOnlyView.retry') }}
+          </Button>
           <Button variant="secondary" size="sm" data-testid="assistant-only-return-home" @click="returnHome">
             {{ $t('components.assistant.AssistantOnlyView.return_home') }}
           </Button>
         </div>
       </div>
-    </template>
+    </div>
 
-    <template v-else-if="store.sessionsLoading">
-      <div class="flex flex-1 items-center justify-center">
-        <span class="text-sm text-muted-foreground">{{ $t('common.loading') }}</span>
-      </div>
-    </template>
+    <div
+      v-else-if="store.sessionsLoading"
+      class="flex flex-1 items-center justify-center"
+      data-testid="assistant-only-loading"
+    >
+      <output class="text-sm text-muted-foreground" aria-live="polite">{{ $t('common.loading') }}</output>
+    </div>
 
     <template v-else>
       <div
@@ -80,10 +76,9 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import Button from '../components/ui/Button.vue'
-import { ArrowLeft } from '@lucide/vue'
 import { useAssistantStore } from '@/composables/useAssistantStore'
 import { usePlanStore } from '@/stores/planStore'
-import { useAssistantPermissions } from '@/composables/useAssistantPermissions'
+import { useAssistantPermissions, useAssistantCapabilities } from '@/composables/useAssistantPermissions'
 import AssistantChat from '@/components/assistant/AssistantChat.vue'
 import EmptyState from '@/components/shared/EmptyState.vue'
 
@@ -92,15 +87,42 @@ const { t } = useI18n()
 const store = useAssistantStore()
 const planStore = usePlanStore()
 const { canUseAssistant } = useAssistantPermissions()
+const {
+  canChat,
+  tier: capabilitiesTier,
+  error: capabilitiesError,
+  load: loadCapabilities,
+} = useAssistantCapabilities({ autoLoad: false })
 const chatRef = ref<InstanceType<typeof AssistantChat> | null>(null)
+const planCheckFailed = ref(false)
+const capabilityCheckFailed = ref(false)
 
-const assistantUnavailable = computed(() => !canUseAssistant.value || !planStore.devMode)
-
-const unavailableDescription = computed(() =>
-  canUseAssistant.value
-    ? t('components.assistant.AssistantOnlyView.assistant_unavailable_desc')
-    : t('components.assistant.AssistantOnlyView.assistant_role_required_desc'),
+/**
+ * The page gate is fail-closed: it stays on the loading state until the role,
+ * plan (dev-mode visibility + the assistant feature flag) and capability tier
+ * have all been checked. Any failed check settles on the unavailable state and
+ * no assistant request is made beyond what the check itself required.
+ */
+const gateState = ref<'checking' | 'unavailable' | 'ready'>(
+  canUseAssistant.value ? 'checking' : 'unavailable',
 )
+
+const canRetry = computed(
+  () => canUseAssistant.value && (planCheckFailed.value || capabilityCheckFailed.value),
+)
+
+const unavailableDescription = computed(() => {
+  if (!canUseAssistant.value) {
+    return t('components.assistant.AssistantOnlyView.assistant_role_required_desc')
+  }
+  if (planCheckFailed.value || capabilityCheckFailed.value) {
+    return t('components.assistant.AssistantOnlyView.assistant_check_failed_desc')
+  }
+  if (!planStore.devMode) {
+    return t('components.assistant.AssistantOnlyView.assistant_unavailable_desc')
+  }
+  return t('components.assistant.AssistantOnlyView.assistant_feature_disabled_desc')
+})
 
 function returnHome() {
   router.push('/')
@@ -111,11 +133,40 @@ async function startNew() {
   await store.createSession()
 }
 
-onMounted(async () => {
-  if (!canUseAssistant.value) return
+async function evaluateAccess(): Promise<boolean> {
+  planCheckFailed.value = false
+  capabilityCheckFailed.value = false
+  if (!canUseAssistant.value) return false
   if (!planStore.loaded) {
-    await planStore.fetchPlan().catch(() => {})
+    await planStore.fetchPlan().catch((err: unknown) => {
+      console.warn('[assistant-only] failed to load the plan for the access check:', err)
+    })
   }
+  if (!planStore.loaded) {
+    planCheckFailed.value = true
+    return false
+  }
+  // Fail closed: a hidden/unreleased surface or a disabled assistant feature
+  // flag refuses the page.
+  if (!planStore.devMode || !planStore.featureEnabled('assistant')) {
+    return false
+  }
+  await loadCapabilities()
+  if (capabilitiesError.value !== null) {
+    capabilityCheckFailed.value = true
+    return false
+  }
+  if (!canChat.value) {
+    // A well-formed disabled tier is a policy refusal; any other tier that
+    // reports no chat capability is a malformed answer and reads as a failed
+    // check so the user is offered a retry.
+    capabilityCheckFailed.value = capabilitiesTier.value !== 'disabled'
+    return false
+  }
+  return true
+}
+
+async function loadConversation(): Promise<void> {
   await store.fetchSessions()
   if (store.activeSessionId && store.sessions.some(s => s.id === store.activeSessionId)) {
     await store.loadSession(store.activeSessionId)
@@ -123,5 +174,22 @@ onMounted(async () => {
     store.activeSessionId = null
     store.messages = []
   }
-})
+}
+
+async function enterPage(): Promise<void> {
+  const permitted = await evaluateAccess()
+  if (!permitted) {
+    gateState.value = 'unavailable'
+    return
+  }
+  gateState.value = 'ready'
+  await loadConversation()
+}
+
+async function retryAccess(): Promise<void> {
+  gateState.value = 'checking'
+  await enterPage()
+}
+
+onMounted(enterPage)
 </script>

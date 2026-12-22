@@ -153,7 +153,7 @@ Construct FARNA_CONTROL_SYSTEM_DATABASE_URL from Postgres config.
 The farna_control_system role (LOGIN, BYPASSRLS) is required by cross-org system
 crons — dispatcher_reconcile REFUSES to run without this URL, and
 dispatcher_reconcile gates /healthz/ready (a missing URL therefore means
-the backend pod NEVER becomes Ready). bootstrap_role creates the role with
+the backend pod becomes non-Ready after the post-start warm-up grace). bootstrap_role creates the role with
 the password parsed from this URL, so it shares postgres.password just like
 farna_control_app does. The chart's saq-runner/saq-system commands bypass
 entrypoint.sh, so the URL cannot be derived at runtime — it must be wired

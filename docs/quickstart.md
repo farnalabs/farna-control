@@ -156,23 +156,25 @@ SAQ_AUTH_USERNAME=admin SAQ_AUTH_PASSWORD=admin uv run python -m farna.core.saq_
 Notes:
 - `python -m saq` takes the **settings module** as its only positional arg; there is no `worker` subcommand in the pinned SAQ version (`saq==0.26.5` in `backend/pyproject.toml`).
 - A local Redis is required (`REDIS_URL`, e.g. `redis://localhost:6380/0` from the compose `redis-local` service). The compose mapping is loopback-only; do not publish Redis on `0.0.0.0` or expose port 6379 beyond the local machine.
-- `FARNA_CONTROL_SYSTEM_DATABASE_URL` (set in the step-2 `.env`) is what lets the system worker run its cross-org crons. Without it, `dispatcher_reconcile` never runs and `/healthz/ready` stays `503`.
+- `FARNA_CONTROL_SYSTEM_DATABASE_URL` (set in the step-2 `.env`) is what lets the system worker run its cross-org crons. Without it, `dispatcher_reconcile` never runs and `/healthz/ready` becomes `503` after the post-start warm-up grace.
 - The compose stack (`docker-compose.local.yml`) ships `saq-runner` + `saq-system` services that launch both workers; `saq-system` is **required** for local cron/triggers to fire.
 
 ### Check readiness
 
-`/healthz/ready` reports `"status": "ok"` only once the system worker above has
-run `dispatcher_reconcile` at least once. Give it a few seconds after starting
-the workers, then:
+`/healthz/ready` can report `"status": "ok"` during the post-start warm-up grace
+before `dispatcher_reconcile` has run. Once that grace ends, a missing heartbeat
+returns `503`; a heartbeat older than 5 minutes also gates readiness and is never
+graced. Give it a few seconds after starting the workers, then:
 
 ```bash
 curl -s http://localhost:8000/healthz/ready | python -m json.tool
 # look for: "status": "ok"
 ```
 
-A permanent `503` with `dispatcher_reconcile has never run` means the system
-worker is not running (or is failing) - any health-gated orchestrator will
-refuse to route traffic to an API that otherwise works.
+A `503` that persists after the post-start warm-up grace with
+`dispatcher_reconcile has never run` means the system worker is not running
+(or is failing) - any health-gated orchestrator will refuse to route traffic
+to an API that otherwise works.
 
 ## 3c. Smoke-check the stack
 

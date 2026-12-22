@@ -1248,7 +1248,10 @@ export default {
       "create": "Create",
       "no_backends_description": "Add a model backend to connect to an LLM provider.",
       "credentials": "Credentials",
+      "pipelines": "Pipelines",
+      "view_pipelines_for": "View pipelines using {name}",
       "actions": "Actions",
+      "actions_for": "Actions for {name}",
       "configured": "Configured",
       "missing": "Missing",
       "tier": "Tier",
@@ -1258,6 +1261,7 @@ export default {
       "delete": "Delete",
       "cancel": "Cancel",
       "pipeline_references": "Pipeline References",
+      "pipeline_references_for": "Pipeline references for {name}",
       "no_pipeline_refs": "No pipeline graph references found. Snapshot pins and fallback chains are checked during deletion protection.",
       "pipeline_name": "Pipeline Name",
       "agent_name": "Agent Name",
@@ -4571,6 +4575,7 @@ export default {
       "add_user_mode": "Add user mode",
       "active": "Active",
       "inactive": "Inactive",
+      "show_deactivated": "Show Deactivated",
       "previous": "Previous",
       "next": "Next",
       "page_of": "Page {page} of {pages}",
@@ -5561,6 +5566,18 @@ export default {
       "qualifier_author": "Author",
       "qualifier_reason": "Reason"
     },
+    "RunBindingSnapshot": {
+      "title": "Frozen binding snapshot",
+      "hint": "Resolved from this run's mint-time binding snapshot. Later live configuration changes do not alter these values.",
+      "adapter": "Adapter",
+      "capabilities": "Resolved capabilities",
+      "deltas": "Capability deltas",
+      "model_requested_classes": "Model requested classes",
+      "model_requested_identities": "Model requested identities",
+      "model_served_identities": "Model served identities",
+      "model_origins": "Model identity origins",
+      "config": "Frozen configuration"
+    },
     "DbCapacityBanner": {
       "warn_message": "Database is {percent}% full - clear down old runs to avoid hitting limits.",
       "critical_message": "Database almost full ({percent}%). Clear old runs / run housekeeping now.",
@@ -5879,6 +5896,7 @@ export default {
       },
       "AssistantChat": {
         "ask_assistant": "Ask Assistant...",
+        "chat_input": "Chat input",
         "no_slash_commands": "No matching commands",
         "delete_confirm": "Delete this session?",
         "intro_text": "Hi! I'm your Farna Control assistant. I can help you build pipelines, run evaluations, manage your workspace, and answer questions about your data. What would you like help with?",
@@ -5916,15 +5934,16 @@ export default {
       },
       "AssistantOnlyView": {
         "assistant_title": "Assistant",
-        "assistant_only_mode": "Assistant Only Mode",
-        "banner": "This is a chat-only view. Assistant can answer questions, but cannot navigate or interact with the app.",
         "return_home": "Return home",
         "no_conversation_yet": "No conversation yet",
         "new_conversation": "New conversation",
         "start_new": "Start a new conversation",
         "assistant_unavailable": "Assistant is unavailable",
-        "assistant_unavailable_desc": "Assistant Only mode is not enabled for your workspace. Enable dev mode to use it.",
-        "assistant_role_required_desc": "Using the assistant needs the runner role or higher. Ask an organization admin to change your role."
+        "assistant_unavailable_desc": "This page is unreleased. It is available only when developer mode is enabled on the instance.",
+        "assistant_check_failed_desc": "The assistant's access could not be checked. Try again or reload the page.",
+        "assistant_feature_disabled_desc": "The assistant is turned off for this instance. A system administrator can change assistant access on the Features page.",
+        "assistant_role_required_desc": "Using the assistant needs the runner role or higher. Ask an organization admin to change your role.",
+        "retry": "Try again"
       }
     },
     "SsoProviderForm": {

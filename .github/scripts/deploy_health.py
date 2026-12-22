@@ -23,10 +23,13 @@ Two measured conditions, either of which makes deploy health UNHEALTHY:
    ``failure_threshold`` (default 2) consecutive *failed* completed runs of
    ``deploy.yml``. ``cancelled`` runs are NOT failures (a superseded deploy is
    normal and must not inflate the streak), so the walk stops at any
-   non-failure outcome. A THROTTLED run (``deploy_job_conclusion ==
-   "skipped"``) deployed nothing, so it is neither: it is neutral and the walk
-   continues past it (FAR-2152) - otherwise a throttled no-op sitting between
-   two real failures would break the streak and suppress the alert.
+   non-failure outcome. A THROTTLED run (BOTH the staging and production deploy
+   jobs skipped, ``deploy_job_conclusion == "skipped"``) deployed nothing, so
+   it is neither: it is neutral and the walk continues past it (FAR-2152) -
+   otherwise a throttled no-op sitting between two real failures would break
+   the streak and suppress the alert. A staging-E2E failure after a successful
+   staging deploy leaves only the production job skipped, which is NOT neutral:
+   it is a real failed deploy attempt and counts in the streak (FAR-3502).
 
 A single flaky deploy therefore never alerts, and neither does a prod that is
 merely inside the grace window (the deploy runs on a six-hourly schedule, so a
@@ -632,25 +635,63 @@ def _parse_timestamp(raw: str) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
-def deploy_attempted(run: dict[str, Any]) -> bool | None:
-    """``True``/``False`` when the run's deploy attempt is known, else ``None``.
-
-    FAR-2152: a throttled run concludes SUCCESS but every job (including
-    ``Deploy to control.farna.dev``) is skipped - it deployed nothing. Reading the
-    run conclusion alone counts that no-op as a success, which breaks a streak
-    of real deploy failures and delays the alert.
-
-    ``deploy_job_conclusion`` is attached by
-    ``.github/scripts/deploy_run_attempts.py``. When it is absent or
-    unreadable the answer is ``None`` and the caller falls back to the run
-    conclusion (never to "not attempted" - an unreadable lookup must not hide a
-    real failure).
-    """
-    raw = run.get("deploy_job_conclusion")
+def _normalised_conclusion(raw: object) -> str | None:
     if raw is None:
         return None
     conclusion = str(raw).strip().lower()
     if conclusion in _ATTEMPT_UNKNOWN:
+        return None
+    return conclusion
+
+
+def _combined_attempt_conclusion(staging_raw: object, production_raw: object) -> str | None:
+    """Combined deploy-attempt conclusion from the staging and production jobs.
+
+    Neutral (``"skipped"``) ONLY when BOTH the staging and production deploy
+    jobs were skipped (FAR-3502). A staging deploy that succeeded before
+    staging E2E failed leaves production skipped, but it IS a deploy attempt -
+    returning its non-skipped conclusion keeps that failure in the streak.
+    """
+    staging = _normalised_conclusion(staging_raw)
+    production = _normalised_conclusion(production_raw)
+    if staging is None or production is None:
+        return None
+    if staging == "skipped" and production == "skipped":
+        return "skipped"
+    if production != "skipped":
+        return production
+    return staging
+
+
+def deploy_attempted(run: dict[str, Any]) -> bool | None:
+    """``True``/``False`` when the run's deploy attempt is known, else ``None``.
+
+    FAR-2152 / FAR-3502: a throttled run concludes SUCCESS but both deploy jobs
+    (``Deploy to staging`` and ``Deploy to control.farna.dev``) are skipped - it
+    deployed nothing. Reading the run conclusion alone counts that no-op as a
+    success, which breaks a streak of real deploy failures and delays the alert.
+    A run is neutral (``False``) ONLY when BOTH deploy jobs were skipped: a
+    staging-E2E failure after a successful staging deploy leaves production
+    skipped but is a failed deploy attempt (``True``).
+
+    Raw deploy-job conclusions are attached by
+    ``.github/scripts/deploy_run_attempts.py`` as
+    ``staging_deploy_job_conclusion``/``production_deploy_job_conclusion``,
+    alongside the combined ``deploy_job_conclusion`` the escalation consumers
+    read. When they are absent or unreadable the answer is ``None`` and the
+    caller falls back to the run conclusion (never to "not attempted" - an
+    unreadable lookup must not hide a real failure).
+    """
+    has_job_conclusions = "staging_deploy_job_conclusion" in run or "production_deploy_job_conclusion" in run
+    conclusion = (
+        _combined_attempt_conclusion(
+            run.get("staging_deploy_job_conclusion"),
+            run.get("production_deploy_job_conclusion"),
+        )
+        if has_job_conclusions
+        else _normalised_conclusion(run.get("deploy_job_conclusion"))
+    )
+    if conclusion is None:
         return None
     return conclusion != "skipped"
 
@@ -660,9 +701,12 @@ def consecutive_failures(runs: Sequence[dict[str, Any]]) -> int:
 
     ``cancelled`` (a superseded/duplicate deploy), ``success`` and any other
     outcome end the streak without contributing to it. A run that deployed
-    NOTHING (a throttled no-op, ``deploy_job_conclusion == "skipped"``) is
-    NEUTRAL: it neither feeds the streak nor breaks it, so a throttled run
-    between two real failures cannot suppress the alert (FAR-2152).
+    NOTHING (BOTH the staging and production deploy jobs skipped, so
+    ``deploy_job_conclusion == "skipped"``) is NEUTRAL: it neither feeds the
+    streak nor breaks it, so a throttled run between two real failures cannot
+    suppress the alert (FAR-2152). A staging-E2E failure after a successful
+    staging deploy has only production skipped, so it is an attempted failure
+    and counts (FAR-3502).
     """
     streak = 0
     for run in runs:
