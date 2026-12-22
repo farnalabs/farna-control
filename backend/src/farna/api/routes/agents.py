@@ -9,7 +9,7 @@ from typing import Any, ClassVar, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from langchain_core.messages import BaseMessage
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +28,7 @@ from farna.api.dependencies import get_db_session, require_permission, require_p
 from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.agent_catalogue import agent_content_diverged
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.line_diff import iter_line_diffs
@@ -166,6 +167,15 @@ class AgentUpdate(BaseModel):
     parameter_schema_id: uuid.UUID | None = None
 
 
+class CatalogueSourceResponse(BaseModel):
+    """Immutable "based on" provenance of an Agent copy from the Agents catalogue."""
+
+    identifier: str
+    version: str
+    digest: str
+    provenance_class: str
+
+
 class AgentResponse(BaseModel):
     id: uuid.UUID
     organisation_id: uuid.UUID
@@ -189,6 +199,12 @@ class AgentResponse(BaseModel):
     required_environment_capabilities: list[str]
     template_id: uuid.UUID | None
     agent_commands: list[str] | None
+    # AGT-02: read-only "based on" provenance for a catalogue copy. None for
+    # every agent not created from the Agents catalogue.
+    catalogue_source: CatalogueSourceResponse | None = None
+    # Derived on every response from the live configuration and the recorded
+    # source digest (never persisted, never writable through AgentCreate/Update).
+    diverged_from_source: bool = False
     # The parameter schema whose sets/overrides the pipeline editor offers for
     # this agent (the Agent model already carries it). Optional on the wire so
     # older pinned payloads that omit it still validate.
@@ -200,6 +216,42 @@ class AgentResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("catalogue_source", mode="before")
+    @classmethod
+    def _normalise_catalogue_source(cls, value: Any) -> Any:
+        """Accept only a mapping (or model); ORM stand-ins have no provenance."""
+        if value is None or isinstance(value, (dict, CatalogueSourceResponse)):
+            return value
+        return None
+
+    @field_validator("diverged_from_source", mode="before")
+    @classmethod
+    def _normalise_diverged_flag(cls, value: Any) -> bool:
+        return value if isinstance(value, bool) else False
+
+    @model_validator(mode="after")
+    def _derive_diverged_from_source(self) -> "AgentResponse":
+        """Derive whether this copy's current configuration differs from its source.
+
+        Re-hashes the live Agent configuration with the same canonicalisation
+        used to compute the source digest. False for a fresh copy, flips True
+        on the first edit, and is always False for an agent not copied from the
+        catalogue.
+        """
+        source = self.catalogue_source
+        if source is None:
+            return self.model_copy(update={"diverged_from_source": False})
+        diverged = agent_content_diverged(
+            name=self.name,
+            description=self.description,
+            prompt_template=self.prompt_template,
+            agent_commands=self.agent_commands,
+            required_environment_capabilities=self.required_environment_capabilities,
+            connector_type_refs=self.connector_type_refs,
+            source_digest=source.digest,
+        )
+        return self.model_copy(update={"diverged_from_source": diverged})
 
     @field_validator("connector_type_refs", mode="before")
     @classmethod

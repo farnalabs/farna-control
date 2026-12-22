@@ -308,7 +308,7 @@ The baseline (ceiling) for each integration type is defined in a static map in `
 
 ### Model Backend Hub (`farna/model_backends/`)
 
-Registered LLM provider wrappers. Agents bind to a model backend at pipeline-save time; `model_id` is resolved from `PipelineSnapshot.model_backend_pins_json` at run time – not the live entity – ensuring consistency across pauses/resumes.
+Registered LLM provider wrappers. Agent definitions bind to a model backend at pipeline-save time; `model_id` is resolved from `PipelineSnapshot.model_backend_pins_json` at run time – not the live entity – ensuring consistency across pauses/resumes.
 
 Model backends stay first-class for Runner nodes too (ADR 029): D6 (FAR-592) ships per-agent runner bindings, which resolve the referenced Model Backend at provision time and keep its value host-side in the egress broker behind the per-run token (`FARNA_CONTROL_EGRESS_BROKER_TOKEN`) — never in the workspace env, mounted files or visible configuration. The container's OpenCode config points its provider at the control-plane broker proxy with the opaque token; the broker verifies the token and injects the provider credential on the outbound request (see Per-agent runner bindings below).
 
@@ -386,6 +386,10 @@ Authentication and authorization – JWT, API keys, OIDC/SAML (v1), Basic Auth (
 ### Schema Registry (`farna/core/schema_registry/`)
 
 Versioned JSON Schema definitions (Draft 2020-12). Schemas are org-scoped, versioned (semver), reusable, and composable. Abstract schemas enable type-constraint matching during workflow import. Schema inference generates draft schemas from sample connector data.
+
+### Agents catalogue (`farna/core/agent_catalogue.py`)
+
+The buyer-facing Agents catalogue (`/agents`) lists a small set of prebuilt runtime and persona bundles. `GET /api/v1/agents/catalogue` reads the in-code bundles; `POST /api/v1/agents/catalogue/{identifier}/copy` creates an editable `Agent` entity from a bundle through the shared `create_agent` CRUD and stores immutable "based on" provenance (bundle identifier, exact version and content digest) in `agents.catalogue_source`; `AgentResponse.diverged_from_source` re-hashes the live Agent configuration against that digest to report divergence after the first edit. `POST /api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}` creates the same `Agent` entity and appends an `agent` node through the shared locked graph-write and snapshot path. The catalogue has no ratings, purchasing, listing or commerce surface, and copy/navigation use the plural label "Agents" only for this catalogue; the existing `Agent` entity is described as an "Agent definition" where plural copy could collide.
 
 ### Library Service (`farna/core/library_service/`)
 

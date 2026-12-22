@@ -1054,6 +1054,11 @@
     "trigger-engine-25"
   ],
   "id_fingerprints": {
+    "agents-catalogue-01": "55d97a2692161bc5",
+    "agents-catalogue-02": "5e962f9e0dc87637",
+    "agents-catalogue-03": "51509b8398331960",
+    "agents-catalogue-04": "47774fdef699d144",
+    "agents-catalogue-05": "3ff49193fa6eb65c",
     "air-gap-ui-01": "0a05b103e3e44c96",
     "air-gap-ui-02": "8fae7f3c11047384",
     "air-gap-ui-03": "1f169c4e0eb8f70a",
@@ -1402,7 +1407,7 @@
     "governance-stack-02": "2ae3d6b718ef3827",
     "governance-stack-03": "702ad7354aa3f174",
     "governance-stack-04": "e93843506fb9e5b0",
-    "governance-stack-05": "8fd68667704dabd9",
+    "governance-stack-05": "895b1605333af00f",
     "governance-stack-06": "fb5ebcd786c3f3e6",
     "governance-stack-07": "f55b9d9a8d57ca1f",
     "governance-stack-08": "a03ef44f6ca2a679",

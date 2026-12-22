@@ -258,6 +258,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-lifecycle-maps** - Internal lifecycle maps and stage workflows (dev-mode dogfood only; not Alpha-facing) - routes: `/lifecycle-maps`, `/lifecycle-maps/:id/editor`, `/lifecycle-maps/:id`
 - **feat-system-maps** - Bounded visual authoring of delivery system maps (ships at Beta; release-gated behind developer mode until then – `/system-maps` and `/system-maps/:id` are `unreleased`, visible only in developer mode; inside that gate authoring requires the org-aware default-OFF `system_maps` flag plus the operator/admin role and `system_maps_access` grant, and published maps stay viewer-readable via `system_maps_read` + `system_maps.read`) - routes: `/system-maps`, `/system-maps/:id`
 - **feat-governance-stack** - Read-only governance-hierarchy taxonomy readout over existing list APIs - routes: `/governance`
+- **feat-agents-catalogue** - Agents catalogue of prebuilt runtime and persona bundles with copy-to-edit provenance and add-to-pipeline - routes: `/agents`
 - **feat-determination** - Read-only SDLC determination scan, evidence-backed proposal review, and a recorded review decision that never activates a pipeline - routes: `/determination`
 
 ### Monitor
@@ -1527,6 +1528,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-determination](build/determination.md) => PRD N/A
 
 ### Configure
+- [feat-agents-catalogue](configure/agents-catalogue.md) => PRD N/A
 - [feat-apply](configure/apply.md) => PRD N/A
 - [feat-connectors](configure/connectors.md) => PRD N/A
 - [feat-external-agent-registry](configure/external-agent-registry.md) => PRD N/A

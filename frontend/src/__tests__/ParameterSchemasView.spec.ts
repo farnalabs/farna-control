@@ -643,7 +643,7 @@ describe('ParameterSchemasView — references tab', () => {
     const skeleton = wrapper.find('div[aria-busy="true"]')
     expect(skeleton.exists()).toBe(true)
     expect(skeleton.findAll('.animate-pulse').length).toBeGreaterThan(0)
-    expect(wrapper.text()).not.toContain('Agents Using This Schema')
+    expect(wrapper.text()).not.toContain('Agent definitions using this schema')
   })
 
   it('lists agents and sets that reference the schema', async () => {
@@ -655,7 +655,7 @@ describe('ParameterSchemasView — references tab', () => {
       '/api/v1/parameter-schemas/{schema_id}/references',
       expect.objectContaining({ params: { path: { schema_id: 'ps-1' } } }),
     )
-    expect(wrapper.text()).toContain('Agents Using This Schema')
+    expect(wrapper.text()).toContain('Agent definitions using this schema')
     expect(wrapper.text()).toContain('Deployer Agent')
     expect(wrapper.text()).toContain('Prod Values')
     // No agent-detail route is registered, so the reference is text rather

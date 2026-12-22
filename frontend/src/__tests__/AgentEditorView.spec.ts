@@ -674,4 +674,66 @@ describe('AgentEditorView', () => {
     expect(submitError().exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('shows based-on provenance and flips to edited after the first save while keeping the source provenance', async () => {
+    route.name = 'agent-edit'
+    route.params = { id: 'agent-1' }
+    const source = {
+      identifier: 'persona-pull-request-reviewer',
+      version: '1.0.0',
+      digest: 'sha256:' + 'a'.repeat(64),
+      provenance_class: 'observed',
+    }
+    let agentReads = 0
+    apiGET.mockImplementation((url: string) => {
+      if (url.includes('/model-backends')) {
+        return Promise.resolve({ data: { items: [{ id: 'mb-1', name: 'anthropic', display_name: 'Anthropic' }] }, error: undefined })
+      }
+      if (url.includes('/schemas')) {
+        return Promise.resolve({ data: { items: [{ id: 'schema-1', name: 'Input' }] }, error: undefined })
+      }
+      agentReads += 1
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Pull Request Reviewer',
+          description: 'Reviews a pull request.',
+          prompt_template: 'Original prompt',
+          model_backend_id: 'mb-1',
+          input_schema_id: 'schema-1',
+          output_schema_id: 'schema-1',
+          template_id: null,
+          required_environment_capabilities: [],
+          agent_commands: null,
+          is_executable: true,
+          catalogue_source: source,
+          diverged_from_source: agentReads > 1,
+        },
+        error: undefined,
+      })
+    })
+    apiPATCH.mockResolvedValue({ data: {}, error: undefined })
+
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
+
+    const provenance = () => wrapper.find('[data-testid="agent-editor-catalogue-source-provenance"]')
+    const status = () => wrapper.find('[data-testid="agent-editor-catalogue-source-status"]')
+    expect(provenance().text()).toContain(
+      'Based on persona-pull-request-reviewer, version 1.0.0, digest ' + source.digest,
+    )
+    expect(status().text()).toBe('Matches source')
+
+    await wrapper.find('[data-testid="agent-editor-prompt"]').setValue('Edited prompt')
+    await wrapper.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPATCH).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(status().text()).toBe('Edited from source'))
+
+    expect(apiPATCH.mock.calls[0][1].body.prompt_template).toBe('Edited prompt')
+    expect(apiPATCH.mock.calls[0][1].body.catalogue_source).toBeUndefined()
+    expect(provenance().text()).toContain(
+      'Based on persona-pull-request-reviewer, version 1.0.0, digest ' + source.digest,
+    )
+    wrapper.unmount()
+  })
 })

@@ -1,0 +1,201 @@
+"""AGT-01/AGT-03 copy gate: Agents terminology and no marketplace chrome.
+
+The buyer-facing label **Agents** names the prebuilt runtime and persona
+bundle catalogue only. The existing ``Agent`` entity keeps its name; surfaces
+that describe it use "Agent definition(s)" so the two meanings never collide.
+This suite fails when:
+
+* an excluded buyer-facing term appears in the Agents catalogue copy or the
+  Agent editor copy;
+* the catalogue copy or template carries a ratings, purchasing, listing or
+  other commerce affordance; or
+* a locale value outside the catalogue uses the plural word ``Agents`` (which
+  would make that surface ambiguous about which meaning it describes).
+
+The negative controls prove each scanner catches an injected defect.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+LOCALE_PATH = REPO_ROOT / "frontend" / "src" / "locales" / "en-US.js"
+CATALOGUE_VIEW = REPO_ROOT / "frontend" / "src" / "views" / "AgentCatalogueView.vue"
+EDITOR_VIEW = REPO_ROOT / "frontend" / "src" / "views" / "AgentEditorView.vue"
+
+EXCLUDED_BUYER_TERMS: tuple[str, ...] = (
+    "software factory",
+    "factory stack",
+    "control plane",
+    "see every internals",
+    "policy decision point",
+    "pdp",
+    "policy enforcement point",
+    "pep",
+    "governance envelope",
+    "port",
+    "adapter",
+    "binding",
+    "conformance kit",
+)
+
+COMMERCE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bratings?\b", re.IGNORECASE),
+    re.compile(r"\baverage_rating\b", re.IGNORECASE),
+    re.compile(r"\breview_count\b", re.IGNORECASE),
+    re.compile(r"\bdownload_count\b", re.IGNORECASE),
+    re.compile(r"\bpurchas(?:e|ing)\b", re.IGNORECASE),
+    re.compile(r"\bbuy\b", re.IGNORECASE),
+    re.compile(r"\bcheckout\b", re.IGNORECASE),
+    re.compile(r"\bcart\b", re.IGNORECASE),
+    re.compile(r"\bmarketplace\b", re.IGNORECASE),
+    re.compile(r"\bseller\b", re.IGNORECASE),
+    re.compile(r"\bprice(?:d|s|ing)?\b", re.IGNORECASE),
+)
+
+_PLURAL_AGENTS = re.compile(r"\bAgents\b")
+_ALLOWED_PLURAL_AGENTS_KEYS = frozenset(
+    {
+        "components.SidebarNav.item_agents",
+    }
+)
+_CATALOGUE_KEY_PREFIX = "views.AgentCatalogueView."
+
+
+def _locale_strings(text: str) -> dict[str, str]:
+    """Return ``full.key.path -> value`` for flat string entries in en-US.js."""
+    strings: dict[str, str] = {}
+    stack: list[str] = []
+    block_re = re.compile(r'^(\s*)"([^"]+)": \{\s*$')
+    value_re = re.compile(r'^(\s*)"([^"]+)":\s*"((?:[^"\\]|\\.)*)",?\s*$')
+    for line in text.splitlines():
+        block = block_re.match(line)
+        if block:
+            stack.append(block.group(2))
+            continue
+        value = value_re.match(line)
+        if value:
+            key = ".".join([*stack, value.group(2)])
+            strings[key] = value.group(3)
+            continue
+        if line.strip() in ("},", "}") and stack:
+            stack.pop()
+    return strings
+
+
+def _locale_block(text: str, block_name: str) -> str:
+    """Return the text of one nested locale object (e.g. ``AgentCatalogueView``)."""
+    marker = f'"{block_name}": {{'
+    start = text.index(marker)
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start + len(marker) - 1, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    raise AssertionError(f"unbalanced locale block {block_name!r}")
+
+
+def _template(vue_path: Path) -> str:
+    text = vue_path.read_text(encoding="utf-8")
+    start = text.index("<template>")
+    end = text.index("</template>", start) + len("</template>")
+    return text[start:end]
+
+
+def find_excluded_terms(text: str) -> list[str]:
+    """Return every excluded buyer-facing term present in *text*."""
+    lowered = text.lower()
+    found: list[str] = []
+    for term in EXCLUDED_BUYER_TERMS:
+        if re.search(rf"\b{re.escape(term)}\b", lowered):
+            found.append(term)
+    return found
+
+
+def find_commerce_affordances(text: str) -> list[str]:
+    """Return marketplace-chrome terms present in *text*."""
+    return [pattern.pattern for pattern in COMMERCE_PATTERNS if pattern.search(text)]
+
+
+def ambiguous_plural_agents_keys(strings: dict[str, str]) -> list[str]:
+    """Locale keys that use the plural word ``Agents`` outside the catalogue."""
+    offenders: list[str] = []
+    for key, value in sorted(strings.items()):
+        if not _PLURAL_AGENTS.search(value):
+            continue
+        if key in _ALLOWED_PLURAL_AGENTS_KEYS:
+            continue
+        if key.startswith(_CATALOGUE_KEY_PREFIX):
+            continue
+        offenders.append(f"{key} = {value!r}")
+    return offenders
+
+
+def test_catalogue_and_editor_copy_carry_no_excluded_buyer_terms() -> None:
+    locale_text = LOCALE_PATH.read_text(encoding="utf-8")
+    catalogue_copy = _locale_block(locale_text, "AgentCatalogueView")
+    editor_copy = _locale_block(locale_text, "AgentEditorView")
+    surfaces = {
+        "locale:AgentCatalogueView": catalogue_copy,
+        "locale:AgentEditorView": editor_copy,
+        "view:AgentCatalogueView": _template(CATALOGUE_VIEW),
+        "view:AgentEditorView": _template(EDITOR_VIEW),
+    }
+    offenders: list[str] = []
+    for name, text in surfaces.items():
+        terms = find_excluded_terms(text)
+        if terms:
+            offenders.append(f"  {name}: {', '.join(terms)}")
+    assert not offenders, "excluded buyer-facing terminology appears in the Agents catalogue/editor copy:\n" + "\n".join(offenders)
+
+
+def test_catalogue_has_no_marketplace_chrome() -> None:
+    locale_text = LOCALE_PATH.read_text(encoding="utf-8")
+    catalogue_copy = _locale_block(locale_text, "AgentCatalogueView")
+    template = _template(CATALOGUE_VIEW)
+    offenders: list[str] = []
+    for name, text in (("locale:AgentCatalogueView", catalogue_copy), ("view:AgentCatalogueView", template)):
+        matches = find_commerce_affordances(text)
+        if matches:
+            offenders.append(f"  {name}: {', '.join(matches)}")
+    assert not offenders, "the Agents catalogue carries marketplace chrome:\n" + "\n".join(offenders)
+
+
+def test_agents_label_is_used_only_for_the_catalogue() -> None:
+    strings = _locale_strings(LOCALE_PATH.read_text(encoding="utf-8"))
+    assert strings["components.SidebarNav.item_agents"] == "Agents"
+    assert strings["views.AgentCatalogueView.title"] == "Agents"
+    assert strings["views.GovernanceStackView.level_agents_title"] == "Agent definitions"
+    assert strings["views.LibraryView.type_agents"] == "Agent definitions"
+    assert strings["views.ParameterSchemasView.agents_using"] == "Agent definitions using this schema"
+    offenders = ambiguous_plural_agents_keys(strings)
+    assert not offenders, "the plural word Agents is used outside the Agents catalogue (ambiguous with the existing Agent entity):\n" + "\n".join(offenders)
+
+
+def test_negative_controls_flag_injected_copy_defects() -> None:
+    assert find_excluded_terms("Start with the software factory stack")
+    assert find_excluded_terms("The adapter binds this port")
+    assert find_commerce_affordances("Buy now - 5 stars and ratings")
+    strings = _locale_strings(LOCALE_PATH.read_text(encoding="utf-8"))
+    mutated = dict(strings)
+    mutated["views.LibraryView.type_agents"] = "Agents"
+    offenders = ambiguous_plural_agents_keys(mutated)
+    assert any("views.LibraryView.type_agents" in entry for entry in offenders)

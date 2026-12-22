@@ -3610,6 +3610,66 @@ export interface paths {
         patch: operations["reorder_folder_endpoint_api_v1_pipeline_folders__folder_id__move_patch"];
         trace?: never;
     };
+    "/api/v1/agents/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agent Catalogue Bundles Endpoint
+         * @description List the prebuilt runtime and persona bundles (Agents catalogue).
+         */
+        get: operations["list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/catalogue/{identifier}/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copy Agent Catalogue Bundle Endpoint
+         * @description Create an editable Agent copy that keeps its source bundle provenance.
+         */
+        post: operations["copy_agent_catalogue_bundle_endpoint_api_v1_agents_catalogue__identifier__copy_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Catalogue Agent To Pipeline Endpoint
+         * @description Create the existing Agent entity and add its agent node to a pipeline.
+         */
+        post: operations["add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents": {
         parameters: {
             query?: never;
@@ -12310,6 +12370,69 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * AgentCatalogueAddToPipelineResponse
+         * @description Result of adding one catalogue bundle to a pipeline.
+         */
+        AgentCatalogueAddToPipelineResponse: {
+            /**
+             * Pipeline Id
+             * Format: uuid
+             */
+            pipeline_id: string;
+            /**
+             * Node Id
+             * Format: uuid
+             */
+            node_id: string;
+            /**
+             * Node Type
+             * @default agent
+             * @constant
+             */
+            node_type: "agent";
+            agent: components["schemas"]["AgentResponse"];
+        };
+        /**
+         * AgentCatalogueBundleResponse
+         * @description One prebuilt runtime or persona bundle in the Agents catalogue.
+         */
+        AgentCatalogueBundleResponse: {
+            /** Identifier */
+            identifier: string;
+            /** Name */
+            name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "runtime" | "persona";
+            /** Version */
+            version: string;
+            /** Digest */
+            digest: string;
+            /** Provenance Class */
+            provenance_class: string;
+            /** Description */
+            description: string;
+            /** Prompt Template */
+            prompt_template: string;
+            /** Agent Commands */
+            agent_commands: string[] | null;
+            /** Required Environment Capabilities */
+            required_environment_capabilities: string[];
+            /** Connector Type Refs */
+            connector_type_refs: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** AgentCatalogueListResponse */
+        AgentCatalogueListResponse: {
+            /** Items */
+            items: components["schemas"]["AgentCatalogueBundleResponse"][];
+            /** Total */
+            total: number;
+        };
         /** AgentCreate */
         AgentCreate: {
             /** Name */
@@ -12435,6 +12558,12 @@ export interface components {
             template_id: string | null;
             /** Agent Commands */
             agent_commands: string[] | null;
+            catalogue_source?: components["schemas"]["CatalogueSourceResponse"] | null;
+            /**
+             * Diverged From Source
+             * @default false
+             */
+            diverged_from_source: boolean;
             /** Parameter Schema Id */
             parameter_schema_id?: string | null;
             /** Schema Profile */
@@ -14005,6 +14134,20 @@ export interface components {
             unmatched_corrected_derived_element_ids?: string[];
             /** Unmatched Removed Derived Element Ids */
             unmatched_removed_derived_element_ids?: string[];
+        };
+        /**
+         * CatalogueSourceResponse
+         * @description Immutable "based on" provenance of an Agent copy from the Agents catalogue.
+         */
+        CatalogueSourceResponse: {
+            /** Identifier */
+            identifier: string;
+            /** Version */
+            version: string;
+            /** Digest */
+            digest: string;
+            /** Provenance Class */
+            provenance_class: string;
         };
         /** ChangeMemberRoleRequest */
         ChangeMemberRoleRequest: {
@@ -33755,6 +33898,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FolderResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentCatalogueListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    copy_agent_catalogue_bundle_endpoint_api_v1_agents_catalogue__identifier__copy_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                pipeline_id: string;
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentCatalogueAddToPipelineResponse"];
                 };
             };
             /** @description Validation Error */

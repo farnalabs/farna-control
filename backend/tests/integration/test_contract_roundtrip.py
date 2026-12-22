@@ -215,6 +215,22 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
     },
     {
+        # AGT-01: the Agents catalogue read is in-code and needs no seeded row.
+        "path": "/api/v1/agents/catalogue",
+        "method": "get",
+        "operation_id": "list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get",
+    },
+    {
+        # AGT-02: copy-to-edit writes the fresh write_org's Agent row and echoes
+        # the immutable based-on provenance.
+        "path": "/api/v1/agents/catalogue/{identifier}/copy",
+        "request_path": "/api/v1/agents/catalogue/persona-pull-request-reviewer/copy",
+        "method": "post",
+        "operation_id": "copy_agent_catalogue_bundle_endpoint_api_v1_agents_catalogue__identifier__copy_post",
+        "expected_status": 201,
+        "no_request_body": True,
+    },
+    {
         # FLOOR-03: the detection-only outputs read returns reported provenance
         # labels and detection-only wording; the seed records one hook output so
         # the live response carries a real item.
@@ -928,6 +944,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/agents",
         "method": "post",
         "operation_id": "create_agent_endpoint_api_v1_agents_post",
+        "status": "201",
+    },
+    {
+        # AGT-03: add-to-pipeline needs a seeded pipeline row, so pin the
+        # response wire shape deterministically against the generated type.
+        "path": "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}",
+        "method": "post",
+        "operation_id": "add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post",
         "status": "201",
     },
     {
@@ -2565,6 +2589,101 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
+    },
+    # AGT-01: the Agents catalogue list response.
+    "/api/v1/agents/catalogue": {
+        "items": [
+            {
+                "identifier": "persona-pull-request-reviewer",
+                "name": "Pull Request Reviewer",
+                "kind": "persona",
+                "version": "1.0.0",
+                "digest": "sha256:" + "a" * 64,
+                "provenance_class": "observed",
+                "description": "Reviews a pull request.",
+                "prompt_template": "You review a pull request diff.",
+                "agent_commands": None,
+                "required_environment_capabilities": [],
+                "connector_type_refs": [],
+            }
+        ],
+        "total": 1,
+    },
+    # AGT-02: copy-to-edit returns an AgentResponse carrying based-on provenance.
+    "/api/v1/agents/catalogue/{identifier}/copy": {
+        "id": "00000000-0000-0000-0000-000000000051",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Pull Request Reviewer",
+        "description": "Reviews a pull request.",
+        "is_executable": True,
+        "input_schema_id": None,
+        "input_schema_version": None,
+        "output_schema_id": None,
+        "output_schema_version": None,
+        "prompt_template": "You review a pull request diff.",
+        "prompt_version_history": [],
+        "model_backend_id": None,
+        "connector_type_refs": [],
+        "checks": None,
+        "retry_policy": {},
+        "token_budget": None,
+        "max_input_length": None,
+        "library_id": None,
+        "prompt_always_visible": False,
+        "required_environment_capabilities": [],
+        "template_id": None,
+        "agent_commands": None,
+        "catalogue_source": {
+            "identifier": "persona-pull-request-reviewer",
+            "version": "1.0.0",
+            "digest": "sha256:" + "a" * 64,
+            "provenance_class": "observed",
+        },
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
+    },
+    # AGT-03: add-to-pipeline creates the existing Agent entity and agent node.
+    "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000052",
+        "node_id": "00000000-0000-0000-0000-000000000053",
+        "node_type": "agent",
+        "agent": {
+            "id": "00000000-0000-0000-0000-000000000051",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Specification Implementer",
+            "description": "Implements a written specification.",
+            "is_executable": True,
+            "input_schema_id": None,
+            "input_schema_version": None,
+            "output_schema_id": None,
+            "output_schema_version": None,
+            "prompt_template": "You implement a written specification.",
+            "prompt_version_history": [],
+            "model_backend_id": None,
+            "connector_type_refs": [],
+            "checks": None,
+            "retry_policy": {},
+            "token_budget": None,
+            "max_input_length": None,
+            "library_id": None,
+            "prompt_always_visible": False,
+            "required_environment_capabilities": [],
+            "template_id": None,
+            "agent_commands": None,
+            "catalogue_source": {
+                "identifier": "persona-specification-implementer",
+                "version": "1.0.0",
+                "digest": "sha256:" + "b" * 64,
+                "provenance_class": "observed",
+            },
+            "created_by": "00000000-0000-0000-0000-000000000002",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+            "diverged_from_source": False,
+        },
     },
     # FAR-3177 admin route round-trip payloads (required keys + types,
     # validated against both the OpenAPI schema and the generated frontend
@@ -2869,6 +2988,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
     },
     "patch /api/v1/checks/{check_id}/mute-policy": {"check_id": "00000000-0000-0000-0000-0000000000a1", "is_muted": False},
     "/api/v1/checks/{check_id}/policy-gate/toggle": {
@@ -2905,6 +3025,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
     },
     "/api/v1/agents/{agent_id}/prompts/{version}/optimize": {
         "suggested_prompt": "contract-roundtrip",

@@ -28,6 +28,33 @@
       </div>
 
       <form v-else class="space-y-5" novalidate @submit.prevent="submit">
+        <div
+          v-if="catalogueSource"
+          class="rounded-lg border border-border bg-muted/30 px-4 py-3"
+          data-testid="agent-editor-catalogue-source"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold">
+              {{ $t('views.AgentEditorView.catalogue_provenance_label') }}
+            </h2>
+            <Badge
+              :variant="divergedFromSource ? 'warning' : 'success'"
+              data-testid="agent-editor-catalogue-source-status"
+            >
+              {{ divergedFromSource ? $t('views.AgentEditorView.catalogue_source_diverged') : $t('views.AgentEditorView.catalogue_source_matches') }}
+            </Badge>
+          </div>
+          <p
+            class="mt-1 break-all text-xs text-muted-foreground"
+            data-testid="agent-editor-catalogue-source-provenance"
+          >
+            {{ basedOnText }}
+          </p>
+          <p class="mt-1 text-xs text-muted-foreground">
+            {{ $t('views.AgentEditorView.catalogue_provenance_note') }}
+          </p>
+        </div>
+
         <Field
           id="agent-editor-name"
           :label="$t('views.AgentEditorView.name')"
@@ -275,6 +302,7 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import Notice from '../components/shared/Notice.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
+import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import Field from '../components/ui/Field.vue'
@@ -330,6 +358,18 @@ const schemas = ref<SchemaResponse[]>([])
 const submitted = ref(false)
 const saving = ref(false)
 const submitError = ref<string | null>(null)
+const catalogueSource = ref<AgentResponse['catalogue_source']>(null)
+const divergedFromSource = ref(false)
+
+const basedOnText = computed(() => {
+  const source = catalogueSource.value
+  if (!source) return ''
+  return t('views.AgentEditorView.catalogue_provenance', {
+    identifier: source.identifier,
+    version: source.version,
+    digest: source.digest,
+  })
+})
 
 const modelBackendOptions = computed<SelectOption[]>(() =>
   modelBackends.value.map((backend) => ({ value: backend.id, label: backend.display_name || backend.name })),
@@ -370,6 +410,8 @@ function applyAgent(agent: AgentResponse): void {
   form.is_executable = agent.is_executable
   originalSchemas.input_schema_id = agent.input_schema_id
   originalSchemas.output_schema_id = agent.output_schema_id
+  catalogueSource.value = agent.catalogue_source ?? null
+  divergedFromSource.value = agent.diverged_from_source ?? false
 }
 
 const { loading, error, fetched, load: reload } = useDataFetch<null>(
