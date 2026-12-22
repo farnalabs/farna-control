@@ -25,11 +25,11 @@ One metadata-only ``ADD COLUMN``. No existing row is rewritten.
 
 Downgrade
 ---------
-Drops the column, restoring the pre-0389 shape. **DATA LOSS** for the recorded
+Drops the column, restoring the pre-0390 shape. **DATA LOSS** for the recorded
 revocation reasons.
 
-Revision ID: 0389_org_api_keys_revocation_reason
-Revises: 0388_detection_only_outputs
+Revision ID: 0390_org_api_keys_revocation_reason
+Revises: 0389_policy_decisions
 Create Date: 2026-12-22
 """
 
@@ -38,8 +38,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0389_org_api_keys_revocation_reason"
-down_revision: str | None = "0388_detection_only_outputs"
+revision: str = "0390_org_api_keys_revocation_reason"
+down_revision: str | None = "0389_policy_decisions"
 branch_labels = None
 depends_on = None
 
