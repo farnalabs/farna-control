@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "04bad15dd333d3c903393380136d74868681be36",
-  "batch_head_sha": "34dc183e8edfe464bc08e5fe520dab4a3ef34599",
+  "batch_head_sha": "af51cdfa5f79b04d83de20f9cef350fd5b6602e1",
   "batch_id": "1797931828-301ffd06",
   "branch": "batch/1797931828-301ffd06",
-  "checkpointed_at": "2026-12-22T09:31:50Z",
+  "checkpointed_at": "2026-12-22T09:31:56Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -27,6 +27,13 @@
       "included_count": 3,
       "pending_count": 5,
       "pr_number": 4586
+    },
+    {
+      "checkpointed_at": "2026-12-22T09:31:56Z",
+      "head_sha": "af51cdfa5f79b04d83de20f9cef350fd5b6602e1",
+      "included_count": 4,
+      "pending_count": 4,
+      "pr_number": 4582
     }
   ],
   "created_at": "2026-12-22T09:30:28Z",
@@ -223,13 +230,7 @@
       ],
       "number": 4586,
       "title": "fix(FAR-3536): move readiness DB engine acquisition off the event loop and single-flight the migration-tree parse"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3384-tracker-source-ports",
       "head_sha": "24d8aad621ca1058bd2b01b821b317e7ce6795c8",
@@ -244,7 +245,13 @@
       ],
       "number": 4582,
       "title": "feat(FAR-3384): add tracker and source-host ports with capability manifests"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3512-node-runner-binding",
       "head_sha": "adf3515ca3f252deed2ddf9d8c6b275b6c1e307b",
@@ -300,6 +307,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-22T09:31:50Z",
+  "updated_at": "2026-12-22T09:31:56Z",
   "version": 1
 }
