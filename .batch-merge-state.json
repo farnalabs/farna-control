@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "1cf4f8b2166e335751cf0aee04df6cca77fc0260",
-  "batch_head_sha": "dfdd0e8797af62ad60789d95fdb1cd5276caee7c",
+  "batch_head_sha": "bd3ff4088b9bf5eda6dfdb9998fd409e89c246fb",
   "batch_id": "1797962845-3095df1b",
   "branch": "batch/1797962845-3095df1b",
   "checkpointed_at": "2026-12-22T18:07:47Z",
@@ -17,7 +17,7 @@
   ],
   "continuation_run_id": "1ea840fa-9725-467a-a176-3398907f4b89",
   "created_at": "2026-12-22T18:07:26Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-22T18:28:26Z",
   "excluded": [
     {
       "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
@@ -146,13 +146,7 @@
       ],
       "number": 4628,
       "title": "feat(FAR-3408): define canonical governance-envelope diff across cells and kit"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3547-macos-runner",
       "head_sha": "8dce95172c068ab4a25fa3cebe26e0e20602b699",
@@ -167,8 +161,14 @@
       "title": "fix(FAR-3547): use macos-15 for verifier arm64 build"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-22T18:27:53Z",
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 8
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 51136292158,
+  "updated_at": "2026-12-22T18:28:57Z",
+  "validation_pr_number": 4634,
   "version": 1
 }
