@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "dc5d1efbb1339db35762965e94c53db3c44a29b8",
-  "batch_head_sha": "eda56b979d3ea3feb9c0ed57e979d005fb4e8bd4",
+  "batch_head_sha": "04bad15dd333d3c903393380136d74868681be36",
   "batch_id": "1797921924-a421381b",
   "branch": "batch/1797921924-a421381b",
   "checkpointed_at": "2026-12-22T06:45:36Z",
@@ -281,11 +281,36 @@
       "group_total": 1,
       "partial": false,
       "sha": "eda56b979d3ea3feb9c0ed57e979d005fb4e8bd4"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: frontend e2e slices",
+      "group_total": 1,
+      "partial": false,
+      "sha": "04bad15dd333d3c903393380136d74868681be36"
     }
   ],
-  "repair_commit": "eda56b979d3ea3feb9c0ed57e979d005fb4e8bd4",
+  "repair_commit": "04bad15dd333d3c903393380136d74868681be36",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: frontend e2e slices"
+        ],
+        "key": "job:Validation: frontend e2e slices",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: frontend e2e slices"
+    ],
+    "run_id": 51011309127
+  },
   "run_id": 51011309127,
-  "updated_at": "2026-12-22T08:59:09Z",
+  "updated_at": "2026-12-22T09:03:30Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4614,
   "version": 1
