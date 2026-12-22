@@ -1,10 +1,29 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import type { components } from '../lib/api/schema'
+
+type ProblemDetail = components['schemas']['ProblemDetail']
+
+interface ApiRequestInit {
+  params?: { path?: { run_id?: string; review_id?: string } }
+  body?: Record<string, unknown>
+}
+
+interface ApiMockResult {
+  data?: unknown
+  error?: Partial<ProblemDetail>
+}
+
+type ApiPostMock = (url: string, options?: ApiRequestInit) => Promise<ApiMockResult>
+
+const { apiPost } = vi.hoisted(() => ({
+  apiPost: vi.fn<ApiPostMock>().mockResolvedValue({ data: null, error: undefined }),
+}))
 
 vi.mock('../lib/api/client', () => ({
   api: {
     GET: vi.fn(),
-    POST: vi.fn().mockResolvedValue({ data: null, error: undefined }),
+    POST: apiPost,
   },
   getAccessToken: vi.fn().mockReturnValue(`h.${btoa(JSON.stringify({ org_role: 'operator' }))}.s`),
 }))
@@ -52,8 +71,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('stores the claim token after a successful claim and reveals approve/reject', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -62,9 +80,9 @@ describe('HitlReviewCard', () => {
     await wrapper.find('[data-testid="hitl-gate-claim"]').trigger('click')
     await flushPromises()
 
-    const post = (api.POST as any).mock.calls.find((c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/claim')
+    const post = apiPost.mock.calls.find((c) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/claim')
     expect(post).toBeTruthy()
-    expect((post as unknown[])[1]).toEqual({
+    expect(post?.[1]).toEqual({
       params: { path: { run_id: gate().run_id, review_id: 'approval-gate-1' } },
       body: { expiry_minutes: 15 },
     })
@@ -80,8 +98,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('offers re-claim for a claimed gate without a token and surfaces a 409 conflict', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: null,
       error: { detail: 'gate_already_claimed' },
     })
@@ -103,8 +120,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('approves with the stored token and notes, emitting a success decided payload', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -118,9 +134,9 @@ describe('HitlReviewCard', () => {
     await wrapper.find('[data-testid="hitl-gate-approve"]').trigger('click')
     await flushPromises()
 
-    const post = (api.POST as any).mock.calls.find((c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve')
+    const post = apiPost.mock.calls.find((c) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve')
     expect(post).toBeTruthy()
-    expect((post as unknown[])[1]).toEqual({
+    expect(post?.[1]).toEqual({
       params: { path: { run_id: gate().run_id, review_id: 'approval-gate-1' } },
       body: { claim_token: 'tok-1', notes: 'looks good' },
     })
@@ -131,8 +147,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('rejects with the stored token and a default reason, emitting a decided payload', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -145,9 +160,9 @@ describe('HitlReviewCard', () => {
     await wrapper.find('[data-testid="hitl-gate-reject"]').trigger('click')
     await flushPromises()
 
-    const post = (api.POST as any).mock.calls.find((c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/reject')
+    const post = apiPost.mock.calls.find((c) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/reject')
     expect(post).toBeTruthy()
-    expect((post as unknown[])[1]).toEqual({
+    expect(post?.[1]).toEqual({
       params: { path: { run_id: gate().run_id, review_id: 'approval-gate-1' } },
       body: { claim_token: 'tok-1', reason: 'Rejected by reviewer' },
     })
@@ -158,8 +173,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('never claims a route or a continuation when the briefing carries no reject disposition (FAR-1486)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -185,8 +199,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('tells the reviewer the run ENDED when the gate terminates on reject (FAR-1487)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -211,8 +224,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('says the run continues only when the gate explicitly proceeds on reject (FAR-1487)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -235,8 +247,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('names the target when the reject route exists (FAR-1486)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -282,14 +293,15 @@ describe('HitlReviewCard', () => {
     expect(wrapper.find('[data-testid="hitl-gate-reject"]').exists()).toBe(false)
   })
 
-  it.each([
+  const malformedRejectContexts: Array<[string, Record<string, unknown>]> = [
     ['missing consequences', {}],
-    ['consequences not an object', { consequences: 'nope' as unknown }],
+    ['consequences not an object', { consequences: 'nope' }],
     ['missing reject entry', { consequences: {} }],
-    ['reject entry not an object', { consequences: { reject: 'nope' as unknown } }],
+    ['reject entry not an object', { consequences: { reject: 'nope' } }],
     ['node_id not a string', { consequences: { reject: { node_id: 123 } } }],
     ['node_id blank', { consequences: { reject: { node_id: '   ' } } }],
-  ])('falls back to the neutral copy for a malformed reject consequence (%s) (FAR-1486)', (_name, context) => {
+  ]
+  it.each(malformedRejectContexts)('falls back to the neutral copy for a malformed reject consequence (%s) (FAR-1486)', (_name: string, context: Record<string, unknown>) => {
     wrapper = mount(HitlReviewCard, { props: { gate: gate({ decision: 'rejected', context }) }, global: { stubs: { RouterLink: { template: '<a :href="to"><slot /></a>', props: ['to'] } } } })
     expect(wrapper.text()).toContain('Gate was rejected. The rejection was recorded.')
   })
@@ -322,8 +334,7 @@ describe('HitlReviewCard', () => {
     // The review page's 30s auto-refresh unmounts the list branch: the
     // remounted card must come back with approve/reject (not re-claim) and
     // the reviewer's typed notes intact.
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-persist', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -355,8 +366,7 @@ describe('HitlReviewCard', () => {
   it('drops a stale persisted token when the server reports the gate as pending again', async () => {
     // A pending gate has no live claim server-side: any persisted token is
     // stale and must not resurrect approve/reject on remount.
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-stale', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -393,8 +403,7 @@ describe('HitlReviewCard', () => {
     // reports claimed_by with claimed_by_me=false. The session token is
     // provably stale — it is dropped, approve/reject disappear, and the
     // claimed-by-other state renders with no re-claim affordance.
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-stale', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -428,8 +437,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('keeps approve/reject when the server stamps the claim as the caller\u2019s own (FAR-691)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-mine', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -456,8 +464,7 @@ describe('HitlReviewCard', () => {
   it('keeps FAR-686 behaviour when claimed_by is set but claimed_by_me is absent (FAR-691)', async () => {
     // Older cached payloads carry no claimed_by_me stamp: a restored token
     // must survive (today's behaviour), not be dropped as foreign.
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-absent', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -480,8 +487,7 @@ describe('HitlReviewCard', () => {
 
   // FAR-862: subject editing tests
   it('shows the edit subject button when gate has a subject, subject_parent, and is claimed', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -506,8 +512,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('hides the edit subject button when gate has no subject', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -542,8 +547,7 @@ describe('HitlReviewCard', () => {
     // STRING leaf arrives quoted ('"Review this comment."'). The editor must
     // prefill from subject_parent[subject_leaf_key] (the raw, unquoted value)
     // so Save & approve does not persist literal quotes into modified_output.
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -574,8 +578,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('opens the subject textarea when edit button is clicked', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -606,8 +609,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('approves with modification when save & approve is clicked', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -636,11 +638,11 @@ describe('HitlReviewCard', () => {
     await wrapper.find('[data-testid="hitl-gate-save-approve"]').trigger('click')
     await flushPromises()
 
-    const post = (api.POST as any).mock.calls.find(
-      (c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve-with-modification',
+    const post = apiPost.mock.calls.find(
+      (c) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve-with-modification',
     )
     expect(post).toBeTruthy()
-    expect((post as unknown[])[1]).toEqual({
+    expect(post?.[1]).toEqual({
       params: { path: { run_id: gate().run_id, review_id: 'approval-gate-1' } },
       body: {
         claim_token: 'tok-1',
@@ -655,8 +657,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('cancels editing when cancel button is clicked', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -687,8 +688,7 @@ describe('HitlReviewCard', () => {
   })
 
   it('hides the editor when subject_parent is absent (fail-safe, no lossy partial dict)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({
+    apiPost.mockResolvedValue({
       data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' },
       error: undefined,
     })
@@ -726,8 +726,7 @@ describe('HitlReviewCard', () => {
   }
 
   async function mockClaimThenDecide() {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockImplementation((url: string) => {
+    apiPost.mockImplementation((url: string) => {
       if (url.endsWith('/claim')) {
         return Promise.resolve({ data: { claim_token: 'tok-1', expires_at: '2025-06-30T10:20:00Z' }, error: undefined })
       }
@@ -811,10 +810,9 @@ describe('HitlReviewCard', () => {
     await wrapper.find('[data-testid="hitl-gate-approve"]').trigger('click')
     await flushPromises()
 
-    const { api } = await import('../lib/api/client')
-    const post = (api.POST as any).mock.calls.find((c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve')
+    const post = apiPost.mock.calls.find((c) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve')
     expect(post).toBeTruthy()
-    expect((post as unknown[])[1]).toEqual({
+    expect(post?.[1]).toEqual({
       params: { path: { run_id: gate().run_id, review_id: 'approval-gate-1' } },
       body: { claim_token: 'tok-1', notes: null, answer: { kind: 'choice', option_id: 'hold' } },
     })
@@ -945,12 +943,11 @@ describe('HitlReviewCard', () => {
     await save.trigger('click')
     await flushPromises()
 
-    const { api } = await import('../lib/api/client')
-    const post = (api.POST as any).mock.calls.find(
-      (c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve-with-modification',
+    const post = apiPost.mock.calls.find(
+      (c) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve-with-modification',
     )
     expect(post).toBeTruthy()
-    expect((post as unknown[])[1]).toEqual({
+    expect(post?.[1]).toEqual({
       params: { path: { run_id: gate().run_id, review_id: 'approval-gate-1' } },
       body: {
         claim_token: 'tok-1',
@@ -1073,12 +1070,11 @@ describe('HitlReviewCard', () => {
     await save.trigger('click')
     await flushPromises()
 
-    const { api } = await import('../lib/api/client')
-    const post = (api.POST as any).mock.calls.find(
-      (c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve-with-modification',
+    const post = apiPost.mock.calls.find(
+      (c) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve-with-modification',
     )
     expect(post).toBeTruthy()
-    expect((post as unknown[])[1]).toEqual({
+    expect(post?.[1]).toEqual({
       params: { path: { run_id: gate().run_id, review_id: 'approval-gate-1' } },
       body: {
         claim_token: 'tok-1',
