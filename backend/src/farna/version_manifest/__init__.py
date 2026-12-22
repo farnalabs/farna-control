@@ -2,8 +2,8 @@
 
 The manifest (``manifest.yaml`` in this package) is the single source of truth
 for the named reference-stack bindings (one default adapter per closed port),
-the named Beta proof bindings for the tracker and source-host ports, the
-supported-stack tuples and proof cells, the component inventory and digests,
+the named Beta proof bindings for the tracker, source-host and rules-projection
+ports, the supported-stack tuples and proof cells, the component inventory and digests,
 the bundled Farna Router digest, the CI cell matrix base cell and the capability
 declarations. The committed
 tables in ``docs/version-manifest.md`` are generated from it by
@@ -46,7 +46,13 @@ REQUIRED_COMPONENT_IDS: Final[frozenset[str]] = frozenset(
     }
 )
 REQUIRED_DELTA_FIELDS: Final[tuple[str, ...]] = ("port", "adapter", "capability", "requirement", "reason", "effect")
-REQUIRED_BETA_PROOF_PORTS: Final[frozenset[str]] = frozenset({Port.TRACKER.value, Port.SOURCE_HOST.value})
+REQUIRED_BETA_PROOF_PORTS: Final[frozenset[str]] = frozenset(
+    {
+        Port.TRACKER.value,
+        Port.SOURCE_HOST.value,
+        Port.RULES_PROJECTION.value,
+    },
+)
 
 _EXACT_VERSION_RE: Final[re.Pattern[str]] = re.compile(r"^\d+(?:\.\d+)+(?:[-+][0-9A-Za-z][0-9A-Za-z.-]*)?$")
 _DIGEST_RE: Final[re.Pattern[str]] = re.compile(r"^sha256:[0-9a-f]{64}$")

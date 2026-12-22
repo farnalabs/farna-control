@@ -292,11 +292,13 @@ def test_version_manifest_names_beta_bindings_and_records_their_conformance_proo
     bindings = {binding.port: binding for binding in manifest.bindings}
     capabilities = {entry.port: entry for entry in manifest.capabilities}
     deltas = [delta for delta in manifest.capability_deltas if delta.port == Port.TRACKER.value]
-    assert set(bindings) == {Port.TRACKER.value, Port.SOURCE_HOST.value}
+    assert set(bindings) == {Port.TRACKER.value, Port.SOURCE_HOST.value, Port.RULES_PROJECTION.value}
     assert bindings[Port.TRACKER.value].adapter == BETA_TRACKER_BINDING_NAME
     assert bindings[Port.SOURCE_HOST.value].adapter == BETA_SOURCE_HOST_BINDING_NAME
+    assert bindings[Port.RULES_PROJECTION.value].adapter == "python-workspace-rules"
     assert bindings[Port.TRACKER.value].role == "beta_proof"
     assert bindings[Port.SOURCE_HOST.value].role == "beta_proof"
+    assert bindings[Port.RULES_PROJECTION.value].role == "beta_proof"
     for port in (Port.TRACKER, Port.SOURCE_HOST):
         required, optional = reference_capability_declarations(port)
         entry = capabilities[port.value]
