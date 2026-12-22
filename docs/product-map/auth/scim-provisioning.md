@@ -145,10 +145,10 @@ member resolution strictly org-scoped and truthful.
       of every SCIM URN, attribute and RFC 7643 flag: User, Group and enterprise
       User extension schemas are published with their mutability/returned/
       uniqueness flags, common attributes are omitted except `externalId`,
-      every resource payload renders only registry attributes, and attributes
-      this install does not implement are marked `implemented: False` with a
-      truthful note and never emitted; `ServiceProviderConfig` and error bodies
-      read their URNs from the same registry
+      every resource payload renders only registry attributes, and every declared
+      attribute this install does not implement is marked `implemented: False`
+      with a truthful note and never emitted; `ServiceProviderConfig` and error
+      bodies read their URNs from the same registry
       <!-- behaviour: scim-provisioning-10 | tests: backend/tests/architecture/test_scim_schema_single_source.py::test_the_registry_module_exists, backend/tests/architecture/test_scim_schema_single_source.py::test_only_the_registry_module_declares_a_scim_urn, backend/tests/unit/scim/test_scim_schema_registry.py::test_user_schema_declares_the_core_attribute_flags, backend/tests/unit/scim/test_scim_schema_registry.py::test_unimplemented_attributes_carry_a_truthful_note, backend/tests/unit/scim/test_scim_schema_registry.py::test_user_payload_uses_only_registry_attributes, backend/tests/unit/scim/test_scim_schema_registry.py::test_removing_a_registry_attribute_removes_it_from_the_payload, backend/tests/unit/scim/test_scim_schema_registry.py::test_group_payload_keeps_the_wire_shape, backend/tests/unit/scim/test_scim_schema_registry.py::test_service_provider_config_uses_the_registry_urn -->
 - [x] RFC 7643 discovery ships at `/scim/v2/Schemas` (with per-URN
       case-insensitive lookup) and `/scim/v2/ResourceTypes` (with per-id
@@ -213,13 +213,16 @@ member resolution strictly org-scoped and truthful.
   ADR 047 follow-up.
 - **Group membership is org-scoped, not team-scoped** - a SCIM group syncs to
   the caller's org team; there is no per-IdP-group → multiple-team fan-out.
-- **Unimplemented RFC 7643 User attributes stay unsupported** - attributes
-  outside the persisted subset (`nickName`, `profileUrl`, `title`, `userType`,
-  `preferredLanguage`, `locale`, `timezone`, `phoneNumbers`, `ims`, `photos`,
+- **Unimplemented RFC 7643 User attributes stay unsupported** - the
+  registry-declared attributes outside the persisted subset (`nickName`,
+  `profileUrl`, `title`, `userType`, `preferredLanguage`, `locale`,
+  `timezone`, `phoneNumbers`, `name.honorificPrefix`,
+  `name.honorificSuffix`, `emails.display`, `meta.version`) are marked
+  `implemented: False` with a truthful note and omitted from discovery, and
+  RFC 7643 attributes the registry does not declare at all (`ims`, `photos`,
   `addresses`, `entitlements`, `roles`, `x509Certificates`, `password`) are
-  marked `implemented: False` with a truthful note in the schema registry and
-  omitted from discovery; supporting them needs membership columns and a
-  migration.
+  neither advertised nor accepted; supporting them needs membership columns
+  and a migration.
 
 ## QA History
 
