@@ -368,6 +368,12 @@ def test_credential_in_compiled_artefact_metadata_is_refused_by_projection() -> 
     assert credential not in str(stack_info.value)
     with pytest.raises(RulesProjectionCredentialError):
         adapter.pin_compiled_digest(leaked_stack)
+    with pytest.raises(RulesProjectionCredentialError) as stack_input_info:
+        adapter.compile_rules(clean_reference_source(), stack_tuple=credential)
+    assert credential not in str(stack_input_info.value)
+    with pytest.raises(RulesProjectionCredentialError) as stack_override_info:
+        adapter.project_rules(clean, stack_tuple=credential)
+    assert credential not in str(stack_override_info.value)
     leaked_target_document = replace(clean.documents[0], target_path=f"../{credential}.md")
     leaked_target = replace(clean, documents=(leaked_target_document, *clean.documents[1:]))
     leaked_target = replace(leaked_target, digest=leaked_target.recomputed_digest)
@@ -375,6 +381,17 @@ def test_credential_in_compiled_artefact_metadata_is_refused_by_projection() -> 
         adapter.project_rules(leaked_target)
     assert credential not in str(target_info.value)
     assert all(credential not in offending for offending in target_info.value.paths)
+    for missing_source in (None, {}):
+        with pytest.raises(RulesProjectionCredentialError):
+            adapter.detect_drift(missing_source, leaked_top_level)
+        with pytest.raises(RulesProjectionCredentialError):
+            adapter.detect_drift(missing_source, leaked_digest)
+        with pytest.raises(RulesProjectionCredentialError):
+            adapter.detect_drift(missing_source, leaked_stack)
+    duplicate = replace(clean, documents=(clean.documents[0], clean.documents[0], *clean.documents[1:]))
+    duplicate = replace(duplicate, digest=duplicate.recomputed_digest)
+    with pytest.raises(RulesProjectionInputError, match="duplicate projected target paths"):
+        adapter.project_rules(duplicate)
 
 
 def test_clean_rule_source_with_benign_token_prose_is_projected() -> None:

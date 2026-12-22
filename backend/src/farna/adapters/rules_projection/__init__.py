@@ -329,6 +329,9 @@ def _is_safe_compiled_target(path: str) -> bool:
 
 
 def _validate_projected_paths(artefact: CompiledRuleArtefact) -> None:
+    targets = [document.target_path for document in artefact.documents]
+    if len(targets) != len(set(targets)):
+        raise RulesProjectionInputError("compiled rule artefact contains duplicate projected target paths")
     for document in artefact.documents:
         if not _is_safe_compiled_target(document.target_path):
             raise RulesProjectionInputError(
@@ -680,6 +683,8 @@ class RulesProjectionAdapter:
 
     def _resolve_stack_tuple(self, stack_tuple: str | None) -> str:
         resolved = self._stack_tuple if stack_tuple is None else stack_tuple
+        if _has_credential(resolved):
+            raise RulesProjectionCredentialError(paths=("stack_tuple",))
         if resolved not in RULES_PROJECTION_SUPPORTED_STACK_TUPLES:
             supported = ", ".join(sorted(RULES_PROJECTION_SUPPORTED_STACK_TUPLES))
             raise RulesProjectionUnsupportedStackError(
@@ -734,11 +739,18 @@ class RulesProjectionAdapter:
         pinned_digest: str | None = None,
     ) -> DriftReport:
         """Report the named drift state between repository source and compiled artefact."""
+        if compiled is not None:
+            resolved_compiled = _coerce_artefact(compiled)
+            credential_paths = _credential_paths_from_artefact(resolved_compiled)
+            if credential_paths:
+                raise RulesProjectionCredentialError(paths=credential_paths)
+        else:
+            resolved_compiled = None
         if source is None:
             return DriftReport(
                 state=DriftState.SOURCE_MISSING,
                 source_digest=None,
-                compiled_digest=None,
+                compiled_digest=resolved_compiled.digest if resolved_compiled is not None else None,
                 detail="no rule source is present",
             )
         normalized = _coerce_rule_source(source)
@@ -746,7 +758,7 @@ class RulesProjectionAdapter:
             return DriftReport(
                 state=DriftState.SOURCE_MISSING,
                 source_digest=None,
-                compiled_digest=None,
+                compiled_digest=resolved_compiled.digest if resolved_compiled is not None else None,
                 detail="no rule source is present",
             )
         fresh = self.compile_rules(normalized)
@@ -757,7 +769,7 @@ class RulesProjectionAdapter:
                 compiled_digest=None,
                 detail="no compiled rule artefact is present",
             )
-        resolved = _coerce_artefact(compiled)
+        resolved = resolved_compiled if resolved_compiled is not None else _coerce_artefact(compiled)
         credential_paths = _credential_paths_from_artefact(resolved)
         if credential_paths:
             raise RulesProjectionCredentialError(paths=credential_paths)
