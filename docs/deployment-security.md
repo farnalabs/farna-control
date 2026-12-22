@@ -359,7 +359,8 @@ non-existing address (no account-enumeration leak). Live break-glass accounts
 are exempt so emergency recovery remains reachable; their addresses are random
 and not discoverable, and they are still subject to the per-IP backoff. Each
 lockout trigger is recorded as a `login_account_locked` audit event under the
-account's organisation (or the system org when no account resolves).
+account's organisation (the earliest active membership) or the system org when
+no account resolves with an active membership.
 
 Route-level limits are defined in code. **Key derivation** is auth-aware:
 unauthenticated requests are keyed by IP, authenticated requests by user ID.

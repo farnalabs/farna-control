@@ -139,8 +139,9 @@ successful login resets the counter and strike, and the cool-down expires on
 its own. Live break-glass accounts are exempt from the per-account dimension
 (still subject to the per-IP backoff) so emergency recovery is not blocked.
 Each lockout trigger emits a `login_account_locked` audit event under the
-account's organisation (or the system org when no account resolves) with the
-email hash, strike count and cool-down (never the raw email). Proven by
+account's organisation (the earliest active membership) or the system org when
+no account resolves with an active membership, with the email hash, strike
+count and cool-down (never the raw email). Proven by
 `backend/tests/unit/auth/test_login_lockout.py`,
 `backend/tests/unit/api/test_login_lockout_route.py` and
 `backend/tests/integration/test_login_lockout_persistence.py`.
