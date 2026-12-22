@@ -692,6 +692,8 @@ def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() 
         "api\tkey: hunter2",
         "accessToken: hunter2",
         "clientSecret: hunter2",
+        "'api_key': hunter2",
+        "'database url': hunter2",
         "Use apiKey: hunter2 in the client.",
         "Set accessToken: hunter2 in config.",
         "export apiKey=letmein",
