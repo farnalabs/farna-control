@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "c4d6fadd20fbe1f7481a1404d47b3e43fc1c6ff8",
-  "batch_head_sha": "e1c195e36f8e210847d28739720f4c041a42aba5",
+  "batch_head_sha": "a54d0bbbba67a3f62794b589ad5eee84c3d0f869",
   "batch_id": "1797897802-21dda7f2",
   "branch": "batch/1797897802-21dda7f2",
   "checkpointed_at": "2026-12-22T00:03:43Z",
@@ -237,13 +237,7 @@
       ],
       "number": 4560,
       "title": "fix(FAR-3143): remove obsolete orjson pip-audit ignores"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3413-snapshot-reads",
       "head_sha": "87a59c8776475fb18ce3a618f8525b96520b44b5",
@@ -257,7 +251,13 @@
       ],
       "number": 4565,
       "title": "feat(FAR-3413): resolve historical reads from the run binding snapshot"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3414-model-class-mint",
       "head_sha": "a0dfc9929fb0a762733b8a45b00be2445fa9ebba",
@@ -299,6 +299,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T00:31:20Z",
+  "updated_at": "2026-12-22T00:36:12Z",
   "version": 1
 }
