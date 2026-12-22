@@ -108,6 +108,7 @@ No supported-stack tuple versions are recorded yet. A tuple is listed here only 
 | --- | --- | --- | --- |
 | beta_proof | tracker | linear | 1.0 |
 | beta_proof | source_host | github | 1.0 |
+| beta_proof | rules_projection | python-workspace-rules | 1.0 |
 
 ### Adapter capability manifests
 
@@ -115,6 +116,7 @@ No supported-stack tuple versions are recorded yet. A tuple is listed here only 
 | --- | --- | --- | --- | --- | --- | --- |
 | tracker | linear | 1.0 | ticket.link, ticket.read, ticket.write | - | supported | conformance-kit:tracker:sha256:8f9b1b34b70c0661f0e754b09ddf8363f0c1be34f7418646776ad74970271a8c:1.0 |
 | source_host | github | 1.0 | branch.create, commit.create, pull_request.create, pull_request.read, repo.read | repo.write | supported | conformance-kit:source_host:sha256:1140c2079c225733fb25491975e82efe5b29315860bd34f311b315be198417d5:1.0 |
+| rules_projection | python-workspace-rules | 1.0 | rules.compile, rules.digest.pin, rules.drift.detect, rules.project | - | supported | conformance-kit:rules_projection:sha256:56d20906102ad7a54679a072ea84a30bcf9f829d4e6fa83a90eb63a47d5542f5:1.0 |
 
 ### Capability deltas
 

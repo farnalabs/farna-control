@@ -1528,6 +1528,30 @@ starts. The legacy E2B route wiring, runner-image bundle bake, snapshot bundle
 pinning and in-container enforcement ship with the follow-on FLOOR
 requirements.
 
+## Rules projection port
+
+The rules-projection port (`backend/src/farna/ports/rules_projection.py`) is a
+closed capability contract with `rules.compile`, `rules.digest.pin`,
+`rules.drift.detect` and `rules.project`. The Beta binding
+`python-workspace-rules` (`backend/src/farna/adapters/rules_projection/`) is
+assembled only by the composition root and supports the `python-uv-pytest`
+stack tuple; any other stack tuple fails closed with a named error, and the
+TypeScript stack projection is deferred to v1 with its own fixture and
+single-seam swap cell. The binding compiles bootstrapper-style
+`.farna/resources` rule and guidance sources into a read-only compiled rule
+artefact, pins its canonical digest, reports the four named drift states (in
+sync, source changed, compiled stale, source missing) and projects the compiled
+documents into workspace files. Synthetic reference conformance fixtures replay
+the Python-stack compile, pin, drift and project operations through the versioned
+conformance kit; the binding is recorded in the pinned version manifest with its
+capability proof. A credential-shaped value in rule source (path or content) or in a compiled
+artefact (content or metadata) fails closed with a named error naming only the
+offending path, so it is never projected. Compiled rule targets are confined to
+`AGENTS.md`, `.farna-rules/` and `.farna-guidance/`. Projected rule files are reported, detection-only data
+recorded with reported provenance and the canonical detection-only label; they
+are never prevention and projection leaves the out-of-process sandbox floor
+properties unchanged.
+
 ## Testing Strategy
 
 | Layer | Tool | Speed | DB |

@@ -136,6 +136,10 @@ bindings:
     adapter: github
     role: beta_proof
     contract_version: "1.0"
+  - port: rules_projection
+    adapter: python-workspace-rules
+    role: beta_proof
+    contract_version: "1.0"
 capabilities:
   - port: tracker
     adapter: linear
@@ -160,6 +164,17 @@ capabilities:
       - repo.write
     status: supported
     proof: "conformance-kit:source_host:sha256:1140c2079c225733fb25491975e82efe5b29315860bd34f311b315be198417d5:1.0"
+  - port: rules_projection
+    adapter: python-workspace-rules
+    contract_version: "1.0"
+    required:
+      - rules.compile
+      - rules.digest.pin
+      - rules.drift.detect
+      - rules.project
+    optional: []
+    status: supported
+    proof: "conformance-kit:rules_projection:sha256:56d20906102ad7a54679a072ea84a30bcf9f829d4e6fa83a90eb63a47d5542f5:1.0"
 capability_deltas:
   - port: tracker
     adapter: linear

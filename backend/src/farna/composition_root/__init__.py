@@ -19,6 +19,14 @@ from farna.composition_root.execution_environment import (
     register_execution_environment_adapter,
     require_execution_environment_binding,
 )
+from farna.composition_root.rules_projection import (
+    BETA_RULES_PROJECTION_BINDING_NAME,
+    build_rules_projection_adapter,
+    register_rules_projection_adapter,
+    require_rules_projection_binding,
+    rules_projection_binding_manifest_payload,
+    rules_projection_capability_manifest,
+)
 from farna.composition_root.selection import (
     EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
     REQUIRED_INSTALLATION_SLOTS,
@@ -46,12 +54,14 @@ from farna.composition_root.tracker import (
 )
 
 __all__ = [
+    "BETA_RULES_PROJECTION_BINDING_NAME",
     "BETA_SOURCE_HOST_BINDING_NAME",
     "BETA_TRACKER_BINDING_NAME",
     "EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT",
     "REQUIRED_INSTALLATION_SLOTS",
     "SANDBOX_TEST_REQUIRED_CAPABILITIES",
     "build_execution_environment_adapter",
+    "build_rules_projection_adapter",
     "build_source_host_adapter",
     "build_source_host_adapter_for_connector_type",
     "build_tracker_adapter",
@@ -60,11 +70,15 @@ __all__ = [
     "execution_environment_refusal_message",
     "is_runtime_provider_registered",
     "register_execution_environment_adapter",
+    "register_rules_projection_adapter",
     "register_source_host_adapter",
     "register_tracker_adapter",
     "require_execution_environment_binding",
+    "require_rules_projection_binding",
     "require_source_host_binding",
     "require_tracker_binding",
+    "rules_projection_binding_manifest_payload",
+    "rules_projection_capability_manifest",
     "select_execution_environment_provider",
     "select_registered_execution_environment_provider",
     "source_host_binding_manifest_payload",

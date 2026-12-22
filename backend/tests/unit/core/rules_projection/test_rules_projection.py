@@ -1,0 +1,547 @@
+"""Unit proofs for the Beta Python-stack rules-projection adapter (RULES-04, RULES-05)."""
+
+from __future__ import annotations
+
+import hashlib
+import uuid
+from dataclasses import replace
+from typing import Any, cast
+
+import pytest
+
+from farna.adapters.rules_projection import (
+    CompiledRuleArtefact,
+    DriftState,
+    RuleSource,
+    RulesProjectionAdapter,
+    RulesProjectionCredentialError,
+    RulesProjectionInputError,
+    RulesProjectionIntegrityError,
+    RulesProjectionUnsupportedStackError,
+    compiled_artefact_from_dict,
+    compiled_artefact_to_dict,
+    drift_report_to_dict,
+    pinned_digest_to_dict,
+    projected_rules_to_dict,
+)
+from farna.composition_root import build_rules_projection_adapter
+from farna.core.policy_bundle import (
+    BAKED_CONTROL_PLANE_POLICY_BUNDLE,
+    CONTROL_PLANE_DISPATCH_ACTION,
+    PolicyOutcome,
+    parse_baked_bundle,
+)
+from farna.core.policy_enforcement import (
+    PolicyEnforcementError,
+    PolicyEnforcementPoint,
+    enforce_policy_outcome,
+)
+from farna.core.runtime_provider import IsolationPolicy, WorkspaceSpec
+from farna.detection_only import (
+    DETECTION_ONLY_LABEL,
+    DetectionSourceKind,
+    check_detection_only_evidence,
+    find_prevention_claims,
+)
+from farna.provenance_classes import ProvenanceClass
+from tests.unit.core.conformance_kit._rules_projection_conformance import clean_reference_source
+
+_CREDENTIAL_SHAPES = [
+    "ghp_" + "A" * 36,
+    "AKIA" + "IOSFODNN7EXAMPLE",
+    "sk_live_" + "a1B2c3D4e5F6g7H8i9J0",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart123",
+    "https://user:supersecretpassword@example.invalid/repo",
+    "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----",
+]
+
+_ENFORCEMENT_IMAGE_REF = "ghcr.io/farnalabs/farna-control-runner@sha256:" + "a" * 64
+
+
+def _adapter() -> RulesProjectionAdapter:
+    return build_rules_projection_adapter()
+
+
+def _rule_source_with_body(body: str, *, rule_id: str = "leak") -> dict[str, str]:
+    source = clean_reference_source()
+    source[f".farna/resources/rules/{rule_id}.md"] = f"---\nkind: rule\nid: {rule_id}\ndisplayName: {rule_id}\n---\n\n{body}\n"
+    return source
+
+
+def _content_digest(content: str) -> str:
+    return f"sha256:{hashlib.sha256(content.encode('utf-8')).hexdigest()}"
+
+
+def _enforcement_workspace() -> WorkspaceSpec:
+    return WorkspaceSpec(
+        environment_profile_id=uuid.UUID(int=1),
+        organisation_id=uuid.UUID(int=2),
+        image_ref=_ENFORCEMENT_IMAGE_REF,
+        egress_policy="none",
+        allow_root_user=False,
+        secret_values=("provider-credential-value",),
+        labels={"FARNA_RUN_ID": "run-1"},
+        workspace_metadata={"org": "org-1"},
+        egress_broker_enabled=True,
+    )
+
+
+def _enforcement_isolation() -> IsolationPolicy:
+    return IsolationPolicy(
+        read_only=True,
+        git_credentials="scoped",
+        egress_policy="none",
+        egress_allowlist=[],
+        single_pr_per_run=True,
+    )
+
+
+def _refusal_for_action(point: PolicyEnforcementPoint, action: str) -> tuple[str, str] | None:
+    try:
+        enforce_policy_outcome(
+            point,
+            action=action,
+            outcome=PolicyOutcome.ALLOW,
+            bundle_version=point.bundle_version,
+            bundle_digest=point.bundle_digest,
+        )
+    except PolicyEnforcementError as exc:
+        return exc.action, exc.reason
+    return None
+
+
+def _refusal_for_disagreeing_outcome(point: PolicyEnforcementPoint) -> tuple[str, str] | None:
+    try:
+        enforce_policy_outcome(
+            point,
+            action=CONTROL_PLANE_DISPATCH_ACTION,
+            outcome=PolicyOutcome.DENY,
+            bundle_version=point.bundle_version,
+            bundle_digest=point.bundle_digest,
+        )
+    except PolicyEnforcementError as exc:
+        return exc.action, exc.reason
+    return None
+
+
+def _inspect_enforcement_boundary(
+    bundle: Any,
+    point: PolicyEnforcementPoint,
+    workspace: WorkspaceSpec,
+    isolation: IsolationPolicy,
+) -> dict[str, object]:
+    enforced = enforce_policy_outcome(
+        point,
+        action=CONTROL_PLANE_DISPATCH_ACTION,
+        outcome=PolicyOutcome.ALLOW,
+        bundle_version=point.bundle_version,
+        bundle_digest=point.bundle_digest,
+    )
+    return {
+        "policy_bundle_id": bundle.bundle_id,
+        "policy_bundle_version": bundle.version,
+        "policy_bundle_digest": bundle.digest,
+        "policy_rule_ids": tuple(rule.rule_id for rule in bundle.rules),
+        "policy_rule_actions": tuple(rule.action for rule in bundle.rules),
+        "enforcement_bundle_version": point.bundle_version,
+        "enforcement_bundle_digest": point.bundle_digest,
+        "enforced_action": enforced.action,
+        "enforced_outcome": enforced.outcome.value,
+        "unlisted_action_refusal": _refusal_for_action(point, "unlisted.action"),
+        "disagreeing_outcome_refusal": _refusal_for_disagreeing_outcome(point),
+        "image_ref": workspace.image_ref,
+        "allow_root_user": workspace.allow_root_user,
+        "egress_policy": workspace.egress_policy,
+        "labels": tuple(sorted(workspace.labels.items())),
+        "workspace_metadata": tuple(sorted(workspace.workspace_metadata.items())),
+        "secret_values": workspace.secret_values,
+        "egress_broker_enabled": workspace.egress_broker_enabled,
+        "read_only": isolation.read_only,
+        "git_credentials": isolation.git_credentials,
+        "isolation_egress_policy": isolation.egress_policy,
+        "egress_allowlist": tuple(isolation.egress_allowlist or ()),
+        "single_pr_per_run": isolation.single_pr_per_run,
+    }
+
+
+def test_compile_defaults_display_name_and_handles_a_rule_only_source() -> None:
+    adapter = _adapter()
+    artefact = adapter.compile_rules(
+        {
+            ".farna/resources/rules/fixer.md": "---\nkind: rule\nid: fixer\n---\n\nFix the root cause.\n",
+        },
+    )
+    assert len(artefact.documents) == 1
+    document = artefact.documents[0]
+    assert document.target_path == ".farna-rules/fixer.md"
+    assert document.display_name == "fixer"
+    assert document.content == "Fix the root cause.\n"
+
+
+def test_compile_pin_and_project_python_stack_rules_are_deterministic() -> None:
+    adapter = _adapter()
+    source = clean_reference_source()
+    first = adapter.compile_rules(source)
+    second = adapter.compile_rules(RuleSource.from_mapping(source))
+    assert first == second
+    assert first.stack_tuple == "python-uv-pytest"
+    assert first.recomputed_digest == first.digest
+    assert [document.target_path for document in first.documents] == [
+        ".farna-guidance/architecture.md",
+        ".farna-rules/fixer.md",
+        "AGENTS.md",
+    ]
+    agents_document = next(document for document in first.documents if document.target_path == "AGENTS.md")
+    assert agents_document.content == "<!-- farna-guidance:bootstrap-core -->\nShared repository contract.\n"
+    pinned = adapter.pin_compiled_digest(first)
+    assert pinned.stack_tuple == "python-uv-pytest"
+    assert pinned.artefact_digest == first.digest
+    assert pinned.source_digest == first.source_digest
+    projected = adapter.project_rules(first)
+    assert projected.stack_tuple == "python-uv-pytest"
+    assert projected.artefact_digest == first.digest
+    assert [file.path for file in projected.files] == [document.target_path for document in first.documents]
+    assert projected == adapter.project_rules(compiled_artefact_to_dict(first))
+    assert pinned_digest_to_dict(pinned)["artefact_digest"] == first.digest
+    assert compiled_artefact_from_dict(compiled_artefact_to_dict(first)) == first
+    assert projected_rules_to_dict(projected)["label"] == DETECTION_ONLY_LABEL
+
+
+def test_detect_drift_names_all_four_states() -> None:
+    adapter = _adapter()
+    source = clean_reference_source()
+    compiled = adapter.compile_rules(source)
+    pinned = adapter.pin_compiled_digest(compiled)
+    in_sync = adapter.detect_drift(source, compiled, pinned_digest=pinned.artefact_digest)
+    assert in_sync.state is DriftState.IN_SYNC
+    assert drift_report_to_dict(in_sync)["state"] == "in_sync"
+    changed = {**source, ".farna/resources/rules/fixer.md": "---\nkind: rule\nid: fixer\ndisplayName: Fixer\n---\n\nChanged rule.\n"}
+    assert adapter.detect_drift(changed, compiled, pinned_digest=pinned.artefact_digest).state is DriftState.SOURCE_CHANGED
+    stale_pin = "sha256:" + "0" * 64
+    assert adapter.detect_drift(source, compiled, pinned_digest=stale_pin).state is DriftState.COMPILED_STALE
+    assert adapter.detect_drift(source, None, pinned_digest=pinned.artefact_digest).state is DriftState.COMPILED_STALE
+    tampered = replace(compiled, digest="sha256:" + "1" * 64)
+    assert adapter.detect_drift(source, tampered, pinned_digest=tampered.digest).state is DriftState.COMPILED_STALE
+    content_tampered_document = replace(compiled.documents[0], content="tampered content\n", content_digest=_content_digest("tampered content\n"))
+    content_tampered = replace(compiled, documents=(content_tampered_document, *compiled.documents[1:]))
+    content_drift = adapter.detect_drift(source, content_tampered, pinned_digest=compiled.digest)
+    assert content_drift.state is DriftState.COMPILED_STALE
+    assert "does not match its content digest" in content_drift.detail
+    stale_content_digest_document = replace(compiled.documents[0], content="tampered content\n")
+    stale_content_digest = replace(compiled, documents=(stale_content_digest_document, *compiled.documents[1:]))
+    stale_content_digest = replace(stale_content_digest, digest=stale_content_digest.recomputed_digest)
+    stale_content_drift = adapter.detect_drift(source, stale_content_digest, pinned_digest=stale_content_digest.digest)
+    assert stale_content_drift.state is DriftState.COMPILED_STALE
+    assert "content digest does not match" in stale_content_drift.detail
+    altered_document = replace(
+        compiled.documents[0],
+        content="altered compiled content\n",
+        content_digest=_content_digest("altered compiled content\n"),
+    )
+    altered = replace(compiled, documents=(altered_document, *compiled.documents[1:]))
+    altered = replace(altered, digest=altered.recomputed_digest)
+    altered_drift = adapter.detect_drift(source, altered, pinned_digest=altered.digest)
+    assert altered_drift.state is DriftState.COMPILED_STALE
+    assert "stale relative to its source" in altered_drift.detail
+    assert adapter.detect_drift(None, compiled, pinned_digest=pinned.artefact_digest).state is DriftState.SOURCE_MISSING
+    assert adapter.detect_drift({}, compiled, pinned_digest=pinned.artefact_digest).state is DriftState.SOURCE_MISSING
+
+
+def test_typescript_stack_projection_is_refused_with_named_error() -> None:
+    adapter = build_rules_projection_adapter(stack_tuple="typescript-pnpm-vitest")
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest") as exc_info:
+        adapter.compile_rules(clean_reference_source())
+    assert exc_info.value.error_code == "rules_projection.unsupported_stack"
+    clean = _adapter().compile_rules(clean_reference_source())
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="python-uv-pytest"):
+        adapter.project_rules(clean)
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
+        _adapter().project_rules(replace(clean, stack_tuple="typescript-pnpm-vitest"))
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
+        _adapter().compile_rules(clean_reference_source(), stack_tuple="typescript-pnpm-vitest")
+    with pytest.raises(RulesProjectionUnsupportedStackError, match="typescript-pnpm-vitest"):
+        adapter.pin_compiled_digest(replace(clean, stack_tuple="typescript-pnpm-vitest"))
+
+
+@pytest.mark.parametrize(
+    "credential",
+    _CREDENTIAL_SHAPES,
+    ids=["github-pat", "aws-access-key", "stripe-live-key", "jwt", "connection-string", "private-key"],
+)
+def test_credential_seeded_rule_source_is_refused_and_never_projected(credential: str) -> None:
+    adapter = _adapter()
+    source = _rule_source_with_body(f"Use {credential} when calling the service.")
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.compile_rules(source)
+    error = exc_info.value
+    assert error.error_code == "rules_projection.credential_detected"
+    assert error.paths == (".farna/resources/rules/leak.md",)
+    assert ".farna/resources/rules/leak.md" in str(error)
+    assert credential not in str(error)
+
+
+def test_credential_shaped_rule_source_path_is_refused_without_leaking_it() -> None:
+    adapter = _adapter()
+    credential = _CREDENTIAL_SHAPES[0]
+    path = f".farna/resources/rules/{credential}.md"
+    source = clean_reference_source()
+    source[path] = "---\nkind: rule\nid: safe\ndisplayName: Safe\n---\n\nSafe body.\n"
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.compile_rules(source)
+    error = exc_info.value
+    assert credential not in str(error)
+    assert all(credential not in offending for offending in error.paths)
+    assert error.paths
+
+
+def test_credential_in_non_document_rule_source_is_refused() -> None:
+    adapter = _adapter()
+    source = clean_reference_source()
+    source[".farna/personas/fixer.yaml"] = f"kind: persona\nid: fixer\napi_key: {_CREDENTIAL_SHAPES[0]}\n"
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.compile_rules(source)
+    assert exc_info.value.paths == (".farna/personas/fixer.yaml",)
+    assert _CREDENTIAL_SHAPES[0] not in str(exc_info.value)
+
+
+def _credential_carrying_artefact(adapter: RulesProjectionAdapter, credential: str) -> CompiledRuleArtefact:
+    clean = adapter.compile_rules(clean_reference_source())
+    leaked_content = f"Leaked {credential}\n"
+    leaked_document = replace(clean.documents[0], content=leaked_content, content_digest=_content_digest(leaked_content))
+    tampered = replace(clean, documents=(leaked_document, *clean.documents[1:]))
+    return replace(tampered, digest=tampered.recomputed_digest)
+
+
+def test_credential_carrying_compiled_artefact_is_refused_by_projection_pin_and_drift() -> None:
+    adapter = _adapter()
+    credential = _CREDENTIAL_SHAPES[0]
+    tampered = _credential_carrying_artefact(adapter, credential)
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.project_rules(tampered)
+    assert exc_info.value.paths == (tampered.documents[0].target_path,)
+    assert credential not in str(exc_info.value)
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.pin_compiled_digest(tampered)
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.detect_drift(clean_reference_source(), tampered)
+
+
+def test_credential_in_compiled_artefact_metadata_is_refused_by_projection() -> None:
+    adapter = _adapter()
+    clean = adapter.compile_rules(clean_reference_source())
+    credential = _CREDENTIAL_SHAPES[0]
+    leaked_document = replace(clean.documents[0], display_name=credential)
+    tampered = replace(clean, documents=(leaked_document, *clean.documents[1:]))
+    tampered = replace(tampered, digest=tampered.recomputed_digest)
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.project_rules(tampered)
+    assert credential not in str(exc_info.value)
+    leaked_source_digests = ((credential, clean.source_digests[0][1]), *clean.source_digests[1:])
+    leaked_source = replace(clean, source_digests=leaked_source_digests)
+    with pytest.raises(RulesProjectionCredentialError):
+        adapter.project_rules(replace(leaked_source, digest=leaked_source.recomputed_digest))
+
+
+def test_clean_rule_source_with_benign_token_prose_is_projected() -> None:
+    adapter = _adapter()
+    source = _rule_source_with_body("Do not paste a token into a rule file; keep credentials out of rule text.")
+    projected = adapter.project_rules(adapter.compile_rules(source))
+    assert ".farna-rules/leak.md" in [file.path for file in projected.files]
+
+
+def test_projected_rules_are_reported_detection_only_data() -> None:
+    adapter = _adapter()
+    projected = adapter.project_rules(adapter.compile_rules(clean_reference_source()))
+    assert projected.provenance_class == ProvenanceClass.REPORTED.value
+    assert projected.detection_only is True
+    assert projected.label == DETECTION_ONLY_LABEL
+    assert projected.files
+    for file in projected.files:
+        assert file.provenance_class == ProvenanceClass.REPORTED.value
+        assert file.detection_only is True
+        assert file.label == DETECTION_ONLY_LABEL
+        assert file.author == adapter.adapter_identity
+    assert len(projected.detection_only_outputs) == len(projected.files)
+    assert all(output.source_kind is DetectionSourceKind.PROJECTED_RULE_FILE for output in projected.detection_only_outputs)
+    assert all(output.provenance_class is ProvenanceClass.REPORTED for output in projected.detection_only_outputs)
+    assert all(output.author == adapter.adapter_identity for output in projected.detection_only_outputs)
+    assert all(output.label == DETECTION_ONLY_LABEL for output in projected.detection_only_outputs)
+    assert all(output.summary is not None and not find_prevention_claims(output.summary) for output in projected.detection_only_outputs)
+    assert not check_detection_only_evidence(projected.detection_only_outputs)
+
+
+def test_projection_keeps_enforcement_boundary_properties_unchanged() -> None:
+    baked_bytes_before = BAKED_CONTROL_PLANE_POLICY_BUNDLE
+    bundle = parse_baked_bundle(baked_bytes_before)
+    point = PolicyEnforcementPoint(bundle)
+    workspace = _enforcement_workspace()
+    isolation = _enforcement_isolation()
+    before = _inspect_enforcement_boundary(bundle, point, workspace, isolation)
+    adapter = _adapter()
+    projected = adapter.project_rules(adapter.compile_rules(clean_reference_source()))
+    after = _inspect_enforcement_boundary(bundle, point, workspace, isolation)
+    assert after == before
+    assert baked_bytes_before == BAKED_CONTROL_PLANE_POLICY_BUNDLE
+    assert parse_baked_bundle(BAKED_CONTROL_PLANE_POLICY_BUNDLE) == bundle
+    assert after["policy_bundle_id"] == "farna-control-floor"
+    assert after["enforced_action"] == CONTROL_PLANE_DISPATCH_ACTION
+    assert after["enforced_outcome"] == PolicyOutcome.ALLOW.value
+    assert after["unlisted_action_refusal"] == ("unlisted.action", "outcome_disagrees_with_bundle")
+    assert after["disagreeing_outcome_refusal"] == (CONTROL_PLANE_DISPATCH_ACTION, "outcome_disagrees_with_bundle")
+    assert after["allow_root_user"] is False
+    assert after["read_only"] is True
+    assert after["egress_policy"] == "none"
+    assert after["secret_values"] == ("provider-credential-value",)
+    assert after["egress_broker_enabled"] is True
+    projected_paths = {file.path for file in projected.files}
+    policy_rule_ids = cast("tuple[str, ...]", after["policy_rule_ids"])
+    policy_rule_actions = cast("tuple[str, ...]", after["policy_rule_actions"])
+    assert not projected_paths & set(policy_rule_ids)
+    assert not projected_paths & set(policy_rule_actions)
+    assert all(_refusal_for_action(point, path) == (path, "outcome_disagrees_with_bundle") for path in projected_paths)
+    assert projected.provenance_class == ProvenanceClass.REPORTED.value
+    assert projected.detection_only is True
+
+
+def test_unsafe_document_id_and_compiled_target_path_are_refused() -> None:
+    adapter = _adapter()
+    with pytest.raises(RulesProjectionInputError, match="id must contain only"):
+        adapter.compile_rules(
+            {
+                ".farna/resources/rules/evil.md": "---\nkind: rule\nid: ../../evil\ndisplayName: Evil\n---\n\nBody.\n",
+            },
+        )
+    compiled = adapter.compile_rules(clean_reference_source())
+    escaped_document = replace(compiled.documents[0], target_path="../evil.md")
+    escaped = replace(compiled, documents=(escaped_document, *compiled.documents[1:]))
+    escaped = replace(escaped, digest=escaped.recomputed_digest)
+    with pytest.raises(RulesProjectionInputError, match="outside the projected workspace rule paths"):
+        adapter.project_rules(escaped)
+    absolute_document = replace(compiled.documents[0], target_path="/tmp/evil.md")
+    absolute = replace(compiled, documents=(absolute_document, *compiled.documents[1:]))
+    absolute = replace(absolute, digest=absolute.recomputed_digest)
+    with pytest.raises(RulesProjectionInputError, match="outside the projected workspace rule paths"):
+        adapter.project_rules(absolute)
+
+
+def test_project_rules_rejects_a_tampered_compiled_artefact_digest() -> None:
+    adapter = _adapter()
+    compiled = adapter.compile_rules(clean_reference_source())
+    tampered = replace(compiled, digest="sha256:" + "2" * 64)
+    with pytest.raises(RulesProjectionIntegrityError, match="does not match its content digest") as exc_info:
+        adapter.project_rules(tampered)
+    assert exc_info.value.error_code == "rules_projection.artefact_integrity"
+    with pytest.raises(RulesProjectionIntegrityError, match="content digest does not match"):
+        adapter.pin_compiled_digest(
+            replace(compiled, documents=(replace(compiled.documents[0], content_digest="sha256:" + "3" * 64), *compiled.documents[1:])),
+        )
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ({}, "rule source is empty"),
+        ({".farna/resources/rules/x.md": "no frontmatter"}, "missing YAML frontmatter"),
+        ({".farna/resources/rules/x.md": "---\nkind: rule\nid: x\n"}, "unterminated YAML frontmatter"),
+        ({".farna/resources/rules/x.md": "---\nkind: guidance\nid: x\ndisplayName: X\nload: scoped\n---\nbody"}, "must declare kind 'rule'"),
+        ({".farna/config.jsonc": "{}"}, "no rule or guidance documents"),
+        (
+            {".farna/resources/guidance/x.md": "---\nkind: guidance\nid: x\ndisplayName: X\nload: invalid\n---\nbody"},
+            "load must be one of",
+        ),
+        (
+            {".farna/resources/rules/x.md": "---\nkind: rule\nid: \ndisplayName: X\n---\nbody"},
+            "non-empty 'id'",
+        ),
+        (
+            {
+                ".farna/resources/guidance/first.md": "---\nkind: guidance\nid: x\ndisplayName: First\nload: scoped\n---\nbody",
+                ".farna/resources/guidance/second.md": "---\nkind: guidance\nid: x\ndisplayName: Second\nload: scoped\n---\nbody",
+            },
+            "duplicate target path",
+        ),
+    ],
+    ids=[
+        "empty-source",
+        "missing-frontmatter",
+        "unterminated-frontmatter",
+        "wrong-kind",
+        "no-documents",
+        "invalid-load",
+        "missing-id",
+        "duplicate-target",
+    ],
+)
+def test_compile_rejects_malformed_rule_sources(source: dict[str, str], message: str) -> None:
+    with pytest.raises(RulesProjectionInputError, match=message) as exc_info:
+        _adapter().compile_rules(source)
+    assert exc_info.value.error_code == "rules_projection.invalid_input"
+
+
+def test_rule_source_and_artefact_loader_validation() -> None:
+    with pytest.raises(RulesProjectionInputError, match="must be a mapping"):
+        RuleSource.from_mapping(cast("Any", ["not", "a", "mapping"]))
+    with pytest.raises(RulesProjectionInputError, match="non-empty strings"):
+        RuleSource.from_mapping({" ": "content"})
+    with pytest.raises(RulesProjectionInputError, match="repeats path"):
+        RuleSource.from_mapping({" a ": "content", "a": "other"})
+    with pytest.raises(RulesProjectionInputError, match="content must be text"):
+        RuleSource.from_mapping({".farna/resources/rules/x.md": cast("Any", 7)})
+    with pytest.raises(RulesProjectionInputError, match="RuleSource or a path-to-content mapping"):
+        _adapter().compile_rules(cast("Any", 7))
+    with pytest.raises(RulesProjectionInputError, match="requires a compiled rule artefact"):
+        _adapter().project_rules(cast("Any", 7))
+    with pytest.raises(RulesProjectionInputError, match="documents list"):
+        compiled_artefact_from_dict({"stack_tuple": "python-uv-pytest"})
+    with pytest.raises(RulesProjectionInputError, match="source_digests list"):
+        compiled_artefact_from_dict({"stack_tuple": "python-uv-pytest", "documents": []})
+    with pytest.raises(RulesProjectionInputError, match="source digest #1 must be a mapping"):
+        compiled_artefact_from_dict({"stack_tuple": "python-uv-pytest", "documents": [], "source_digests": ["bad"]})
+    with pytest.raises(RulesProjectionInputError, match="document #1 must be a mapping"):
+        compiled_artefact_from_dict(
+            {
+                "stack_tuple": "python-uv-pytest",
+                "source_digest": "sha256:" + "0" * 64,
+                "digest": "sha256:" + "0" * 64,
+                "documents": ["bad"],
+                "source_digests": [],
+            },
+        )
+
+
+def test_rule_source_with_yaml_parse_error_and_invalid_frontmatter_is_refused() -> None:
+    with pytest.raises(RulesProjectionInputError, match="not valid YAML") as exc_info:
+        _adapter().compile_rules({".farna/resources/rules/x.md": "---\nkind: [unclosed\n---\nbody"})
+    assert exc_info.value.error_code == "rules_projection.invalid_input"
+    with pytest.raises(RulesProjectionInputError, match="frontmatter must be a mapping"):
+        _adapter().compile_rules({".farna/resources/rules/x.md": "---\n- not-a-mapping\n---\nbody"})
+    with pytest.raises(RulesProjectionInputError, match="non-empty 'displayName'"):
+        _adapter().compile_rules({".farna/resources/rules/x.md": "---\nkind: rule\nid: x\ndisplayName: 7\n---\nbody"})
+    with pytest.raises(RulesProjectionInputError, match="non-empty 'kind'"):
+        _adapter().compile_rules({".farna/resources/rules/x.md": "---\nid: x\n---\nbody"})
+
+
+def test_compiled_artefact_with_invalid_document_fields_is_refused() -> None:
+    artefact = _adapter().compile_rules(clean_reference_source())
+    payload = compiled_artefact_to_dict(artefact)
+    document = payload["documents"][0]
+    payload["documents"][0] = {**document, "target_path": ""}
+    with pytest.raises(RulesProjectionInputError, match="non-empty 'target_path'"):
+        compiled_artefact_from_dict(payload)
+    payload = compiled_artefact_to_dict(artefact)
+    payload["digest"] = ""
+    with pytest.raises(RulesProjectionInputError, match="non-empty 'digest'"):
+        compiled_artefact_from_dict(payload)
+
+
+def test_compiled_artefact_type_and_detection_only_output_serialisation() -> None:
+    adapter = _adapter()
+    artefact = adapter.compile_rules(clean_reference_source())
+    assert isinstance(artefact, CompiledRuleArtefact)
+    assert artefact.documents[0].content_digest.startswith("sha256:")
+    projected = adapter.project_rules(artefact)
+    serialised = projected_rules_to_dict(projected)
+    assert serialised["detection_only"] is True
+    assert serialised["files"][0]["provenance_class"] == "reported"
+    assert serialised["detection_only_outputs"][0]["label"] == DETECTION_ONLY_LABEL
+    assert serialised["detection_only_outputs"][0]["source_kind"] == DetectionSourceKind.PROJECTED_RULE_FILE.value
