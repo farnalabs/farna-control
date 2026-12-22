@@ -159,11 +159,10 @@ services:
       # in-process, so it costs nothing at boot. Removing it would serve an
       # empty manifest, which changes product behaviour.
       - ./frontend/src/manifest.yaml:/app/manifest.yaml
-      # FAR-3546: empty host workspace folder the built-in runner may use.
-      # Create it writable by the container user (uid 10001) before `up`, or
-      # run `mkdir -p workspace && chmod 0777 workspace` for a dev stack. See
-      # docs/operations/runner-workspace-allowlist.md.
-      - ./workspace:/var/lib/farna/workspace
+      # FAR-3546: empty host workspace folder the built-in runner may use
+      # (local/ is gitignored). Create it writable by the container user
+      # (uid 10001) before `up`; see docs/operations/runner-workspace-allowlist.md.
+      - ./local/workspace:/var/lib/farna/workspace
       # Read-only: the monitor only statvfs()es it. If the container user
       # cannot traverse the mount the probe fails open (capacity "none", stop
       # inert) rather than erroring - set DB_CAPACITY_BYTES to override.
@@ -253,7 +252,7 @@ services:
       # No `./backend/src` bind mount by default — see the backend service's
       # comment (FAR-2785). Add `-f docker-compose.dev.yml` for live editing.
       # FAR-3546: empty host workspace folder the built-in runner may use.
-      - ./workspace:/var/lib/farna/workspace
+      - ./local/workspace:/var/lib/farna/workspace
       # Read-only: the monitor only statvfs()es it. If the container user
       # cannot traverse the mount the probe fails open (capacity "none", stop
       # inert) rather than erroring - set DB_CAPACITY_BYTES to override.
@@ -313,7 +312,7 @@ services:
       # No `./backend/src` bind mount by default — see the backend service's
       # comment (FAR-2785). Add `-f docker-compose.dev.yml` for live editing.
       # FAR-3546: empty host workspace folder the built-in runner may use.
-      - ./workspace:/var/lib/farna/workspace
+      - ./local/workspace:/var/lib/farna/workspace
       # Cron/polling triggers create their runs in THIS process
       # (cron_helpers.fire_cron_trigger / _run_poll_fire / _create_ongoing_runs
       # all call crud.run.create_run), which is where the 98% hard-stop is

@@ -19,7 +19,7 @@ _MACOS_INSTALLER = _REPO_ROOT / "scripts" / "macos" / "install.sh"
 
 _WORKSPACE_ENV = "FARNA_CONTROL_LOCAL_WORKSPACE_DIR"
 _COMPOSE_WORKSPACE_PATH = "/var/lib/farna/workspace"
-_COMPOSE_MOUNT = "./workspace:/var/lib/farna/workspace"
+_COMPOSE_MOUNT = "./local/workspace:/var/lib/farna/workspace"
 
 
 def _compose(path: Path) -> dict:

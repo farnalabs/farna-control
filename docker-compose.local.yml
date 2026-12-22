@@ -116,7 +116,7 @@ services:
     volumes:
       - ./backend/src:/app/src
       # FAR-3546: empty host workspace folder the built-in runner may use.
-      - ./workspace:/var/lib/farna/workspace
+      - ./local/workspace:/var/lib/farna/workspace
       # Read-only: the monitor only statvfs()es it (fails open, stop inert, if
       # it cannot - see DB_CAPACITY_BYTES to override with an explicit size).
       - pgdata_local:/var/lib/farna/db-volume:ro
@@ -168,7 +168,7 @@ services:
     volumes:
       - ./backend/src:/app/src
       # FAR-3546: empty host workspace folder the built-in runner may use.
-      - ./workspace:/var/lib/farna/workspace
+      - ./local/workspace:/var/lib/farna/workspace
       # Read-only: the monitor only statvfs()es it (fails open, stop inert, if
       # it cannot - see DB_CAPACITY_BYTES to override with an explicit size).
       - pgdata_local:/var/lib/farna/db-volume:ro

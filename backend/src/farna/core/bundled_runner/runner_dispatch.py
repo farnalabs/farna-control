@@ -561,7 +561,23 @@ async def resolve_sandbox_dispatch_route(
         # local runner. Guarded: requires an explicit sandbox setting and a
         # discovered, usable executor; refuses unsupported controls. No
         # unsandboxed fallback exists.
-        return await _resolve_local_dispatch_route(profile)
+        local_route = await _resolve_local_dispatch_route(profile)
+        # The local tier provisions through the legacy sandbox provisioning
+        # seam, which builds a bare WorkspaceSpec. Resolve the profile's
+        # allowlisted workspace selection here (the dispatch route already has
+        # the profile and session factory) and hand it to this route's provider
+        # instance, which consumes it in create_workspace. Docker resolves the
+        # same selection in _provision_workspace.
+        selected_local_workspace = await _resolve_workspace_folder_for_dispatch(
+            profile,
+            org_id=org_id_raw,
+            session_factory=session_factory,
+            run_id="",
+            node_id="",
+        )
+        if selected_local_workspace is not None:
+            local_route.provider.selected_workspace_folder = selected_local_workspace
+        return local_route
     if provider_type == "runner_docker":
         # Fail-loud (and documented) when the profile still carries the release-
         # advanced placeholder digest: such a profile cannot provision a

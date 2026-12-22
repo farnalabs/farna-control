@@ -3381,6 +3381,7 @@ export default {
       "default_badge": "Default",
       "read_only_badge": "Read-only",
       "empty": "No host workspace folders are allowlisted yet.",
+      "empty_hint": "Add a folder path on the host machine to let the built-in runner read and write there.",
       "loading": "Loading workspace folders…",
       "path_required": "Enter a folder path on the host.",
       "added": "Folder added to the workspace allowlist.",

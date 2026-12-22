@@ -64,7 +64,7 @@ from farna.core.runtime_provider.process_sandbox import (
     SandboxPolicy,
     unsupported_local_control,
 )
-from farna.core.workspace_paths import WorkspacePathValidationError, validate_host_workspace_path
+from farna.core.workspace_paths import SelectedWorkspaceFolder, WorkspacePathValidationError, validate_host_workspace_path
 from farna.settings import effective_local_concurrency
 
 _log = logging.getLogger(__name__)
@@ -293,6 +293,12 @@ class LocalRuntimeProvider(RuntimeProvider):
         # Refs backed by an allowlisted host folder. destroy_workspace
         # NEVER deletes these paths; only ephemeral mkdtemp workspaces are removed.
         self._host_workspaces: set[str] = set()
+        # Route-applied allowlist selection for the next workspace creation.
+        # A fresh LocalRuntimeProvider is built per dispatch route; the route
+        # resolver validates the profile's workspace_folder_id and sets this,
+        # so the local dispatch path carries the selection without widening the
+        # legacy provisioning seam. Consumed and cleared by create_workspace.
+        self.selected_workspace_folder: SelectedWorkspaceFolder | None = None
         self._exec_tasks: set[asyncio.Task[None]] = set()
         # Active sandboxed commands per workspace ref: (abort event, finished
         # event). destroy_workspace aborts and waits for these before deleting
@@ -340,14 +346,22 @@ class LocalRuntimeProvider(RuntimeProvider):
         the operator asked to clone a repository (it is not agent execution).
         """
         host_workspace_path = (spec.host_workspace_path or "").strip()
+        host_workspace_read_only = spec.host_workspace_read_only
+        selection = self.selected_workspace_folder
+        self.selected_workspace_folder = None
+        if not host_workspace_path and selection is not None:
+            host_workspace_path = selection.path
+            host_workspace_read_only = selection.read_only
         host_backed = bool(host_workspace_path)
         if host_backed:
-            if spec.host_workspace_read_only:
+            if host_workspace_read_only:
                 raise ProviderCapabilityUnsupportedError("The OS-sandboxed local runner cannot mount a selected host workspace read-only; select it read-write or use the Docker runner for a read-only bind mount.")
             try:
                 workspace_dir = str(validate_host_workspace_path(host_workspace_path))
             except WorkspacePathValidationError as exc:
                 raise RuntimeProviderError(f"Refused host workspace for the local runner: {exc}") from exc
+            if selection is not None and workspace_dir != selection.path:
+                raise RuntimeProviderError(f"Allowlisted workspace folder {selection.id} no longer resolves to its selected path; refusing the local mount.")
         else:
             try:
                 workspace_dir = tempfile.mkdtemp(prefix=f"modulo-workspace-{spec.environment_profile_id}-")

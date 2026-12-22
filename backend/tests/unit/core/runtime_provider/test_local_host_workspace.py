@@ -15,6 +15,7 @@ from farna.core.runtime_provider import (
     WorkspaceSpec,
 )
 from farna.core.runtime_provider.local import LocalRuntimeProvider, LocalWorkspaceProvisioningError
+from farna.core.workspace_paths import SelectedWorkspaceFolder
 from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
 
 
@@ -130,4 +131,42 @@ async def test_tempdir_failure_reports_structured_error(provider: LocalRuntimePr
 
     monkeypatch.setattr("farna.core.runtime_provider.local.tempfile.mkdtemp", _fail)
     with pytest.raises(RuntimeError, match="Failed to create workspace temp directory"):
+        await provider.create_workspace(_spec())
+
+
+async def test_route_attached_selection_is_consumed_by_create_workspace(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    folder = tmp_path / "selected-host-folder"
+    folder.mkdir()
+    selection = SelectedWorkspaceFolder(id=uuid.uuid4(), name="Selected", path=str(folder.resolve()), read_only=False)
+    provider.selected_workspace_folder = selection
+
+    ref = await provider.create_workspace(_spec())
+
+    assert provider.selected_workspace_folder is None
+    assert provider._workspaces[ref] == str(folder.resolve())
+    assert ref in provider._host_workspaces
+    await provider.destroy_workspace(ref)
+    assert folder.is_dir()
+
+
+async def test_route_attached_read_only_selection_is_refused(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    folder = tmp_path / "selected-readonly"
+    folder.mkdir()
+    provider.selected_workspace_folder = SelectedWorkspaceFolder(id=uuid.uuid4(), name="Selected", path=str(folder.resolve()), read_only=True)
+    with pytest.raises(ProviderCapabilityUnsupportedError, match="read-only"):
+        await provider.create_workspace(_spec())
+
+
+async def test_route_attached_selection_refuses_retargeted_path(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
+    original = tmp_path / "selected-original"
+    replacement = tmp_path / "selected-replacement"
+    original.mkdir()
+    replacement.mkdir()
+    provider.selected_workspace_folder = SelectedWorkspaceFolder(id=uuid.uuid4(), name="Selected", path=str(original.resolve()), read_only=False)
+    original.rmdir()
+    try:
+        original.symlink_to(replacement, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+    with pytest.raises(RuntimeProviderError, match="no longer resolves to its selected path"):
         await provider.create_workspace(_spec())
