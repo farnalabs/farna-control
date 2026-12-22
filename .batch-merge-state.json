@@ -144,6 +144,37 @@
       "title": "fix(FAR-3490): seed runner profiles only for registered engines and make first-run setup actionable"
     }
   ],
+  "failed_at": "2026-12-22T05:02:54Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 157367146517,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 157376579141,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 157367146517,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 157376579141,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 50974263645
+  },
   "included": [
     {
       "head_ref": "improve-arch-1797860381",
@@ -250,10 +281,11 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 50974263645,
-  "updated_at": "2026-12-22T04:42:20Z",
+  "updated_at": "2026-12-22T05:02:54Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4603,
   "version": 1
 }
