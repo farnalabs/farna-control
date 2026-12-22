@@ -46,6 +46,7 @@ _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
 _SNAPSHOT_ID = uuid.UUID("00000000-0000-0000-0000-000000000011")
 _NOW = datetime(2026, 12, 13, 12, 0, 0, tzinfo=UTC)
+_REAL_KUBERNETES_IMAGE_REF = "ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "1" * 64
 
 _TABLES = [
     ModelBackend.__table__,
@@ -143,7 +144,7 @@ def _runner_profile(name: str = "Bundled Runner (Docker)", *, org_id: uuid.UUID 
     )
 
 
-def _kubernetes_runner_profile(*, org_id: uuid.UUID = _ORG_ID, image_ref: str | None = BUNDLED_RUNNER_IMAGE_REF) -> EnvironmentProfile:
+def _kubernetes_runner_profile(*, org_id: uuid.UUID = _ORG_ID, image_ref: str | None = _REAL_KUBERNETES_IMAGE_REF) -> EnvironmentProfile:
     return EnvironmentProfile(
         organisation_id=org_id,
         account_id=_ACCOUNT_ID,
@@ -254,6 +255,19 @@ def test_runner_names_a_seeded_kubernetes_profile() -> None:
     assert readiness.state == "ready"
     assert readiness.runner == "Kubernetes Runner"
     assert readiness.reason is None
+
+
+def test_runner_with_kubernetes_profile_placeholder_image_ref_is_not_ready() -> None:
+    readiness = resolve_runner_readiness(
+        engine_configured=False,
+        runner_profiles=[_kubernetes_runner_profile(image_ref=BUNDLED_RUNNER_IMAGE_REF)],
+        probe_rows=[],
+        now=_NOW,
+        configured_providers=("kubernetes",),
+    )
+    assert readiness.state == "not_ready"
+    assert readiness.reason == ("The Kubernetes Runner profile still carries the release placeholder image_ref, so it cannot provision a workspace pod.")
+    assert readiness.fix == ("Set the Kubernetes Runner profile's image_ref to a real runner container image on the Runners page, then re-check.")
 
 
 def test_runner_with_kubernetes_profile_missing_image_ref_is_not_ready() -> None:
@@ -588,6 +602,22 @@ async def test_a_kubernetes_enabled_install_without_a_kubernetes_profile_is_not_
     assert result.runner_readiness.state == "not_ready"
     assert result.runner_readiness.reason == "No Kubernetes Runner profile exists in this organisation."
     assert result.runner_readiness.fix == "Seed or create the Kubernetes Runner environment profile on the Runners page, then re-check."
+
+
+async def test_a_kubernetes_enabled_install_with_a_placeholder_image_is_not_ready(
+    db_session: AsyncSession,
+    no_side_facts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_KUBERNETES_ENABLED", "1")
+    await _seed(db_session, _kubernetes_runner_profile(image_ref=BUNDLED_RUNNER_IMAGE_REF))
+
+    result = await build_first_run_readiness(db_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, org_role="admin", key_grants=None, engine_configured=False, now=_NOW)
+
+    assert result.runner_readiness.state == "not_ready"
+    assert result.runner_readiness.reason is not None
+    assert "placeholder" in result.runner_readiness.reason
+    assert result.runner_readiness.fix is not None
 
 
 async def test_an_e2b_configured_install_is_ready_with_the_e2b_runner(

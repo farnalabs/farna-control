@@ -14,7 +14,8 @@ runner answer, and a per-caller ``should_show``:
   engine reads ``not_ready``; a configured E2B engine (the only profile-less
   default route) reads ``ready`` as ``E2B``; a configured Kubernetes runtime
   provider reads ``ready`` when its seeded ``Kubernetes Runner`` profile exists
-  and ``not_ready`` with the no-profile reason when it does not; Docker profile
+  with a real (non-placeholder) ``image_ref`` and ``not_ready`` with the
+  no-profile or image reason when it does not; Docker profile
   health still comes only from the 60s Docker health-probe cache, so a Docker
   engine with no fresh probe row reads ``unknown`` (never a fabricated green).
   Each configured engine is evaluated honestly and readiness is ``ready`` when
@@ -45,6 +46,7 @@ from farna.db.bundled_runner_template import (
     BUNDLED_RUNNER_PROVIDER_TYPE,
     KUBERNETES_RUNNER_PROVIDER_TYPE,
     SEEDED_RUNNER_PROVIDER_TYPES,
+    is_placeholder_bundled_runner_image_ref,
 )
 from farna.db.crud.runner_probe import list_runner_probe_cache
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -75,6 +77,8 @@ _REASON_NO_KUBERNETES_PROFILE = "No Kubernetes Runner profile exists in this org
 _FIX_NO_KUBERNETES_PROFILE = "Seed or create the Kubernetes Runner environment profile on the Runners page, then re-check."
 _REASON_KUBERNETES_IMAGE_MISSING = "The Kubernetes Runner profile declares no image_ref, so it cannot provision a workspace pod."
 _FIX_KUBERNETES_IMAGE_MISSING = "Set the Kubernetes Runner profile's image_ref to a runner container image on the Runners page, then re-check."
+_REASON_KUBERNETES_IMAGE_PLACEHOLDER = "The Kubernetes Runner profile still carries the release placeholder image_ref, so it cannot provision a workspace pod."
+_FIX_KUBERNETES_IMAGE_PLACEHOLDER = "Set the Kubernetes Runner profile's image_ref to a real runner container image on the Runners page, then re-check."
 _REASON_IMAGE_MISSING = "The Docker engine is reachable but the pinned runner image is not present on it."
 _FIX_IMAGE_MISSING = "Pull the runner image from the Runners page (re-apply the bundled template), then re-check."
 _REASON_ENGINE_UNREACHABLE = "The Docker engine is configured but unreachable."
@@ -180,8 +184,9 @@ def resolve_runner_readiness(
     * E2B is the only profile-less default engine, so its registration is a
       definite ``ready`` as ``E2B``;
     * Kubernetes is ready when its provider is registered AND the seeded
-      ``Kubernetes Runner`` profile exists; a configured Kubernetes provider
-      without its profile does not mask another ready engine;
+      ``Kubernetes Runner`` profile exists with a usable (non-placeholder)
+      ``image_ref``; a configured Kubernetes provider without such a profile
+      does not mask another ready engine;
     * Docker counts only ``runner_docker`` profiles toward probe-based
       readiness, and still requires a fresh probe row (``unknown`` when none);
       a leftover or unregistered ``kubernetes`` profile never reads as
@@ -206,9 +211,18 @@ def resolve_runner_readiness(
 
     if kubernetes_configured:
         kubernetes_profiles = [profile for profile in runner_profiles if profile.provider_type == KUBERNETES_RUNNER_PROVIDER_TYPE]
-        kubernetes_names = sorted(profile.name for profile in kubernetes_profiles if (profile.image_ref or "").strip())
+        kubernetes_names: list[str] = []
+        kubernetes_placeholder = False
+        for profile in kubernetes_profiles:
+            image_ref = (profile.image_ref or "").strip()
+            if image_ref and not is_placeholder_bundled_runner_image_ref(image_ref):
+                kubernetes_names.append(profile.name)
+            elif image_ref:
+                kubernetes_placeholder = True
         if kubernetes_names:
-            ready_runner_names.extend(kubernetes_names)
+            ready_runner_names.extend(sorted(kubernetes_names))
+        elif kubernetes_profiles and kubernetes_placeholder:
+            no_profile_failures.append(RunnerReadiness(state="not_ready", reason=_REASON_KUBERNETES_IMAGE_PLACEHOLDER, fix=_FIX_KUBERNETES_IMAGE_PLACEHOLDER))
         elif kubernetes_profiles:
             no_profile_failures.append(RunnerReadiness(state="not_ready", reason=_REASON_KUBERNETES_IMAGE_MISSING, fix=_FIX_KUBERNETES_IMAGE_MISSING))
         else:

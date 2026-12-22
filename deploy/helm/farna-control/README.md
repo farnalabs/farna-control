@@ -38,8 +38,8 @@ No runner profile is seeded for an unregistered provider. A Docker profile left
 behind after `FARNA_CONTROL_DOCKER_HOST` is later removed can still read
 `available` while a cached health-probe row is healthy — Docker profile
 availability derives from the cached probe rows, not the current
-`engine_configured` flag — so use the status strip's `engine_configured` value as
-the authoritative signal for such a row.
+`engine_configured` flag — so use the status strip's Docker-specific
+`engine_configured` value as the authoritative signal for such a row.
 
 Choose one engine and apply it with `helm upgrade`. Each workload reads its own
 env map, so set the variables under `backend.env`, `saqRunner.env` and

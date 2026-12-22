@@ -28,6 +28,7 @@ const baseStatus: RunnersStatus = {
   probe_interval_seconds: 60,
   staleness_threshold_seconds: 120,
   engine_configured: true,
+  execution_engine_configured: true,
   machines: [],
   profiles: [],
   concurrency: {

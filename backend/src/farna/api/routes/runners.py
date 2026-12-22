@@ -167,11 +167,18 @@ class ProfileHealthResponse(BaseModel):
 
 class RunnersStatusResponse(BaseModel):
     aggregate_state: StripState
-    #: False when this deployment has no configured execution engine (no Docker
-    #: endpoint that would register, no Kubernetes runtime provider and no E2B
-    #: key). The UI shows a neutral "not available" state instead of "engine
-    #: unreachable" (FAR-2239); a configured-but-failing engine keeps ``True``.
+    #: Docker-specific: False when this deployment has no Docker engine endpoint
+    #: that would register (no ``FARNA_CONTROL_DOCKER_HOST``/``DOCKER_HOST``
+    #: passing the FAR-1038 TLS gate and import gate). The UI shows a neutral
+    #: "not available" state instead of "engine unreachable" for Docker rows
+    #: (FAR-2239); a configured-but-failing Docker engine keeps ``True``.
     engine_configured: bool = True
+    #: Execution-engine-wide: False when no execution engine at all is
+    #: configured (no Docker endpoint that would register, no Kubernetes
+    #: runtime provider and no E2B key). Distinct from the Docker-specific
+    #: ``engine_configured`` so a Kubernetes- or E2B-only install does not turn
+    #: leftover Docker runner rows red.
+    execution_engine_configured: bool = True
     probe_interval_seconds: int
     staleness_threshold_seconds: int
     machines: list[MachineProbeResponse] = Field(default_factory=list)
@@ -407,7 +414,7 @@ async def get_runners_status(
 
     docker_configured, configured_providers = await asyncio.to_thread(_engine_gate_snapshot)
     kubernetes_configured = "kubernetes" in configured_providers
-    engine_configured = docker_configured or kubernetes_configured or "e2b" in configured_providers
+    execution_engine_configured = docker_configured or kubernetes_configured or "e2b" in configured_providers
 
     # Per-profile health: runner_docker rows inherit the worst-of machine
     # state (per-machine rows collapse per-profile — the profile executes on
@@ -442,14 +449,15 @@ async def get_runners_status(
         execution_path: LocalExecutionPath = "local_sandboxed"
     elif local_status.state == "executor_unusable":
         execution_path = "local_sandboxed_unproven"
-    elif engine_configured:
+    elif execution_engine_configured:
         execution_path = "engine_configured"
     else:
         execution_path = "no_execution_path"
 
     return RunnersStatusResponse(
         aggregate_state=aggregate,
-        engine_configured=engine_configured,
+        engine_configured=docker_configured,
+        execution_engine_configured=execution_engine_configured,
         probe_interval_seconds=PROBE_INTERVAL_SECONDS,
         staleness_threshold_seconds=PROBE_STALENESS_THRESHOLD_SECONDS,
         machines=machines,
