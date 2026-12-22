@@ -616,6 +616,23 @@ carries the exact injections, error counts and contract boundary.
 | Restart the single volatile Redis instance (SIGTERM; NOT failover) | Redis back 3.9s, but readiness 503 until 85.3s and Service refused connections from ~29s; 16 transport failures, 0 5xx; Redis keys 48 -> 30 | 85.3s readiness | 0 committed rows lost; volatile queue keys lost | outside contract (HA/persistent Redis required) |
 | Fail Postgres during the pre-upgrade migration Job | old release served after DB restore; schema stayed at K=0378 (no partial objects); fix-forward to 0384 in 198.7s; no chart snapshot | DB restored 49.1s; steady 247.8s | 0 committed rows lost | inside contract |
 
+FAR-3492 (2026-12-22) reproduced and fixed both worker-era findings. The
+node-drain timeout was a cold first API request: the first `/api/v1/...`
+request on a fresh API process built the OpenAPI query-contract index
+synchronously on the event loop (~8-18s), so the first request to the
+replacement backend pod timed out the 5s client. Readiness now builds that
+index off the event loop before reporting Ready; the targeted re-run recorded
+1804/1804 primary and readiness 200 responses (0 transport errors, 0 5xx, 0
+readiness 503) with drain 33.3s. The worker-replacement readiness flap was the
+replacement saq-runner pod being Ready before its SAQ heartbeat registered;
+`saq-runner`/`saq-system` now gate readiness on `/healthz/worker` (only 200
+once the worker heartbeat exists) with `maxSurge 1` / `maxUnavailable 0` and
+the worker refreshes its heartbeat until it exits; the targeted re-run
+recorded 309/309 primary and readiness 200 responses. The node-drain defect
+row above is therefore historical and resolved; details and before/after
+numbers are in
+[failure-injection-rehearsal.md](failure-injection-rehearsal.md#far-3492-targeted-re-run-2026-12-22).
+
 Infrastructure the customer must operate for these numbers: a Kubernetes
 cluster with two or more nodes, two backend replicas spread across nodes plus
 the PDB and drain grace, customer-operated HA PostgreSQL with durable storage
@@ -623,9 +640,9 @@ and promotion (for a real failover RTO/RPO - this rehearsal only restarts a
 single instance), customer-operated Redis HA/persistence (for queue durability
 - the volatile restart loses keys), and an out-of-band `pg_dump` /
 `farna-control backup` before a schema-changing Helm upgrade until FAR-2675
-adds a pre-upgrade snapshot to the chart. The node-drain defect and the
-fresh-install environment-binding gap are recorded as findings in the rehearsal
-report.
+adds a pre-upgrade snapshot to the chart. The node-drain timeout is fixed
+(FAR-3492); the fresh-install environment-binding gap remains a finding in the
+rehearsal report.
 
 **Frontend rollout and asset window (FAR-3337).** The frontend defaults to
 **two replicas** with `maxSurge 1` / `maxUnavailable 0`, `minReadySeconds 5`, a
@@ -658,7 +675,7 @@ determine whether this API can serve requests:
 |---|---|---|
 | `database`, `checkpointer`, `migrations`, `db_hygiene` | normal | yes (`migrations`/`db_hygiene` degrade only; they never 503) |
 | `redis` (PING) | normal | no - reports `degraded` (HTTP 200) when unreachable, never `unavailable` |
-| `saq_workers` - `runs` queue | new runner registers before the old worker's SAQ stats entry expires in the normal case | yes, per the ADR 043 determination contract |
+| `saq_workers` - `runs` queue | the replacement saq-runner pod is Ready only after its own SAQ heartbeat registers (`/healthz/worker`) and the old worker refreshes its heartbeat until it exits (FAR-3492), so the queue stays covered through a roll | yes, per the ADR 043 determination contract |
 | `saq_workers` - `system` queue | missing while the single `saq-system` pod is replaced | no - reports `degraded` (HTTP 200), never `unavailable` |
 | `system_crons` (`fire_due_triggers` heartbeat) | stale until the new system worker's first cron tick | no - reports `degraded` (HTTP 200), never `unavailable` |
 | `dispatcher_reconcile` | degraded past 180s | only at its `unavailable` tier (5 min, FAR-199) |

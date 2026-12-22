@@ -494,7 +494,7 @@ routes:
         name: settings-sso
         breadcrumb: SSO
         parent: /
-        product_map: [feat-sso]
+        product_map: [feat-sso, feat-scim]
         sidebar_group: administration
         sidebar_order: 60
         type: form_page
@@ -1533,6 +1533,30 @@ elements:
         type: element
         dynamic_testid: false
       - testid: first-run-wizard-receipt-run-id
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-check
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-commands
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-decline
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-decline-reason
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-pass
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-path
+        type: input
+        dynamic_testid: false
+      - testid: first-run-wizard-repository-probe
         type: element
         dynamic_testid: false
       - testid: first-run-wizard-receipt-provenance
@@ -9065,7 +9089,20 @@ features:
             - "[x] A browser-facing SSO callback failure (OIDC callback / SAML ACS) redirects with HTTP 303 to the login page carrying a whitelisted error code (`not_invited` / `auth_failed` / `provider_unavailable`) instead of rendering a raw JSON error page (FAR-1791): a denied join carries its org so the user lands on `/login/{slug}`, any other handled callback failure — including an unknown, disabled or non-SAML provider slug on the ACS — falls back to `/login`; the ACS attempt is still audited with an honest `outcome=error` (the failure RAISES, so the `saml_acs_attempted` audit dependency sees it), the real error is still logged server-side, exception text never reaches the URL (the code is a fixed whitelist), and the success path keeps its 307. `LoginView.vue` / `OrgLoginView.vue` read `?sso_error` synchronously — via the shared `lib/ssoError.ts` normaliser — and render it in the shared ErrorAlert (unknown codes fall back to the `auth_failed` copy; the raw value is never rendered)"
         deferrals:
             - IdP-initiated SSO and ACS paths are exercised with the XML-signature step mocked (xmlsec cannot sign/verify round-trip on this Windows host); a Linux CI job with a real signed response would close the gap
-            - SAML single logout (SLO) is not implemented yet. SCIM user/group provisioning is implemented in code but DISABLED by default under FAR-2956, and it is not offered - the router mounts only when FARNA_CONTROL_SCIM_ENABLED=true, so the /scim/v2 paths are absent from the API. It is planned for Beta and tracked under feat-scim.
+            - SAML single logout (SLO) is not implemented yet.
+    feat-scim:
+        description: "SCIM 2.0 provisioning (API-only; disabled by default, planned for Beta)"
+        status: partial
+        behaviours:
+            - "[x] Auth + gating: shared-secret boot-configured bearer token (FARNA_CONTROL_SCIM_TOKEN) with missing/invalid token 401, unconfigured 501, explicit FARNA_CONTROL_SCIM_DEFAULT_ORG_ID (no first-org fallback), token strength checked at boot, and the scim plan feature gate (402 rendered as the SCIM error envelope); every shipped front door routes /scim and /scim/ to the backend"
+            - "[x] User and Group provisioning (/scim/v2/Users and /Groups): POST/GET/PUT/PATCH/DELETE, RFC 7644 discovery (/ServiceProviderConfig, /Schemas, /ResourceTypes), list pagination/filtering, externalId persistence and idempotent create, strict group member resolution, schema/PATCH validation, and User attributes/EnterpriseUser extension/read-only groups"
+            - "[x] Lifecycle and audit: DELETE and active=false tombstone the org membership (no accounts.active write), GET is 404 noTarget and LIST excludes, repeat DELETE is an idempotent 204, active=true revives without lifting an operator ban, break-glass accounts are 404 across lifecycle operations, and every mutation writes one machine-attributed scim-channel audit event atomically inside its transaction (fail-closed)"
+            - "[x] Conformance is tracked against docs/scim/conformance-matrix.yaml: the implemented RFC 7643 schema/discovery/meta and RFC 7644 auth/pagination/create/read/replace/patch/delete/errors/media-type rows, plus front-door routing and the native single-port behaviour, are exercised by named tests"
+            - "[ ] Live Okta and Microsoft Entra conformance runs are pending (FAR-3239); the conformance matrix's remaining gaps are secondary-email filtering (emails.value matches only the primary account email), manager.$ref not echoed, mixed-case write keys not remapped to canonical case, and the native single-port SPA fallback for an unmatched /scim path"
+        deferrals:
+            - "Disabled by default and not offered: the /scim/v2 router mounts only when FARNA_CONTROL_SCIM_ENABLED=true; re-enabling is planned for Beta, scoped to a self-hosted single-organisation install, and needs the pending Okta/Entra conformance runs"
+            - "Conformance gaps recorded in docs/scim/conformance-matrix.yaml: secondary-email filtering, manager.$ref echoing, canonical-case remapping of mixed-case write keys, and the native single-port SPA fallback"
+            - "Shared-secret single-organisation auth only: per-tenant tokens are not built; there is no PATCH role-update path (ADR 047 leaves SCIM role updates unwired)"
     feat-support:
         description: Canonical support references and redacted, bounded support bundles
         status: covered
