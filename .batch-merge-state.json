@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "f8d412fd23d8261726242aa243ab694fc2721e37",
-  "batch_head_sha": "b5d355d7176796a8ae6d42a67f1ba6f638575e03",
+  "batch_head_sha": "91be27aaabd0046fba9fb3d4bf96d385d69feb63",
   "batch_id": "1797913347-0c198298",
   "branch": "batch/1797913347-0c198298",
   "checkpointed_at": "2026-12-22T04:22:42Z",
@@ -195,13 +195,7 @@
       ],
       "number": 4576,
       "title": "fix(FAR-3507): do not gate API readiness on the system worker, and bound the SAQ worker shutdown"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3308-docs-sweep",
       "head_sha": "a00e4f9fd58ccaaa84e6b9cfc95bac5f51587204",
@@ -216,7 +210,13 @@
       ],
       "number": 4577,
       "title": "docs(FAR-3308, FAR-3303): sweep Eval rename across docs, examples, seeds and tests"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3442-assistant-page",
       "head_sha": "7c3b9a738aa9cd9cad57bb10c19a17700011aa33",
@@ -254,6 +254,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T04:37:22Z",
+  "updated_at": "2026-12-22T04:40:47Z",
   "version": 1
 }
