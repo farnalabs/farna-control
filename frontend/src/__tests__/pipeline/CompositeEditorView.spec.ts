@@ -741,7 +741,10 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
     routeState.params = { id: 'tpl-1' }
     routeState.query = {}
     getAccessTokenMock.mockReturnValue(fakeJwt('admin'))
-    usePlanStore().features = { environment_profiles: true }
+    usePlanStore().features = {
+      environment_profiles: true,
+      node_environment_profile_binding: true,
+    }
     useApiFns.get.mockImplementation((url: string) =>
       Promise.resolve(url.includes('/environment-profiles') ? { items: RUNNER_PROFILES } : { items: [] }),
     )
@@ -770,6 +773,20 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
         error: undefined,
       })
     })
+  })
+
+  it('hides the runner selector when node_environment_profile_binding is disabled even with environment_profiles on', async () => {
+    usePlanStore().features = { environment_profiles: true }
+    const wrapper = mountView()
+    await flush()
+    await flush()
+    const vm = wrapper.vm as unknown as { onNodeClick: (event: { node: { id: string } }) => void }
+    vm.onNodeClick({ node: { id: 'leaf-1' } })
+    await nextTick()
+    await flush()
+
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-section"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('shows the enclosing composite scope on a template sub-node and saves overrides through the editor PUT', async () => {

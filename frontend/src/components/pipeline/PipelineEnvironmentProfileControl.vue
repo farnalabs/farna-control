@@ -51,7 +51,7 @@ import AppSelect from '../shared/AppSelect.vue'
 import { api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
 import { withTimeout } from '../../lib/requestTimeout'
-import { runnerTierLabelKeyForProvider } from '../../lib/runnerTiers'
+import { runnerProfileLabel } from '../../lib/runnerTiers'
 import { usePlanStore } from '../../stores/planStore'
 import { useEnvironmentProfilesStore } from '../../stores/environmentProfiles'
 
@@ -79,8 +79,7 @@ const showEnvironmentProfileControl = computed(() =>
 )
 
 function profileOptionLabel(name: string, providerType?: string | null): string {
-  const labelKey = runnerTierLabelKeyForProvider(providerType)
-  return labelKey ? `${name} — ${t(labelKey)}` : name
+  return runnerProfileLabel(name, providerType, (key) => t(key))
 }
 
 const environmentProfileOptions = computed(() => {

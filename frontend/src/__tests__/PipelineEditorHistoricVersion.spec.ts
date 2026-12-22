@@ -2667,7 +2667,7 @@ describe('PipelineEditorView — runner pins on an expanded snapshot graph', () 
           detail: () =>
             Promise.resolve({ data: structuredClone(detail), error: undefined, response: { status: 200 } }),
         }),
-      { environment_profiles: true },
+      { environment_profiles: true, node_environment_profile_binding: true },
     )
     await flushPromises()
 

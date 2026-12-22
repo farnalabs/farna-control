@@ -60,7 +60,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppSelect from '../shared/AppSelect.vue'
 import Button from '../ui/Button.vue'
-import { runnerTierLabelKeyForProvider } from '../../lib/runnerTiers'
+import { runnerProfileLabel } from '../../lib/runnerTiers'
 import {
   normalizeRunnerProfileId,
   parseRunnerPinEntry,
@@ -172,8 +172,7 @@ const effectiveProfileName = computed(() => {
 function labelForProfile(profileId: string): string {
   const profile = profilesById.value.get(profileId)
   if (!profile) return profileId
-  const labelKey = runnerTierLabelKeyForProvider(profile.provider_type)
-  return labelKey ? `${profile.name} — ${t(labelKey)}` : profile.name
+  return runnerProfileLabel(profile.name, profile.provider_type, (key) => t(key))
 }
 
 const effectiveLabel = computed(() =>

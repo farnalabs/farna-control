@@ -77,11 +77,14 @@ function compositeNode(overrides: Record<string, unknown> = {}): Record<string, 
   }
 }
 
-async function mountEditor(options: { featureEnabled?: boolean; role?: string } = {}) {
+async function mountEditor(options: { featureEnabled?: boolean; bindingEnabled?: boolean; role?: string } = {}) {
   state.role = options.role ?? 'admin'
+  const features: Record<string, boolean> = {}
+  if (options.featureEnabled) features.environment_profiles = true
+  if (options.bindingEnabled ?? options.featureEnabled) features.node_environment_profile_binding = true
   const wrapper = mountPipelineEditor({
     tier: options.featureEnabled ? 'team' : 'community',
-    features: options.featureEnabled ? { environment_profiles: true } : {},
+    features,
   })
   await flushPromises()
   await nextTick()
@@ -152,6 +155,17 @@ describe('PipelineEditorView - per-node and composite runner selector', () => {
 
     expect(wrapper.find(SECTION).exists()).toBe(false)
     expect(state.profileFetches).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('is hidden while node_environment_profile_binding is disabled even when environment_profiles is enabled', async () => {
+    state.graph.nodes = [sandboxNode()]
+    const wrapper = await mountEditor({ featureEnabled: true, bindingEnabled: false })
+
+    selectNode(wrapper, 'sandbox-1')
+    await nextTick()
+
+    expect(wrapper.find(SECTION).exists()).toBe(false)
     wrapper.unmount()
   })
 

@@ -1704,7 +1704,7 @@
           </div>
           <!-- Runner (sandbox_agent): template, command, env, context -->
           <NodeRunnerSection
-            v-if="showEnvironmentProfileControl && (selectedNodeData.node_type === 'sandbox_agent' || selectedNodeData.node_type === 'composite')"
+            v-if="showNodeRunnerControl && (selectedNodeData.node_type === 'sandbox_agent' || selectedNodeData.node_type === 'composite')"
             :node-id="selectedNodeData.id"
             :node-type="selectedNodeData.node_type"
             :environment-profile-id="selectedNodeData.environment_profile_id ?? null"
@@ -5683,6 +5683,9 @@ async function updateOwnerTeam(selected: unknown) {
 const environmentProfilesStore = useEnvironmentProfilesStore()
 const showEnvironmentProfileControl = computed(() =>
   planStore.featureEnabled('environment_profiles'),
+)
+const showNodeRunnerControl = computed(
+  () => showEnvironmentProfileControl.value && planStore.featureEnabled('node_environment_profile_binding'),
 )
 const pipelineEnvironmentProfileControlRef = ref<{ updateEnvironmentProfile: (selected: unknown) => Promise<void> } | null>(null)
 async function updateEnvironmentProfile(selected: unknown): Promise<void> {

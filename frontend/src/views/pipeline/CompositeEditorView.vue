@@ -111,7 +111,7 @@
             <dd>{{ selectedNodeType }}</dd>
           </div>
           <NodeRunnerSection
-            v-if="showEnvironmentProfileControl && (selectedNodeType === 'sandbox_agent' || selectedNodeType === 'composite')"
+            v-if="showNodeRunnerControl && (selectedNodeType === 'sandbox_agent' || selectedNodeType === 'composite')"
             :node-id="selectedNodeId"
             :node-type="selectedNodeType"
             :environment-profile-id="selectedNodeEnvironmentProfileId"
@@ -240,7 +240,7 @@ import {
 } from '../../components/pipeline/nodeRunner'
 import { usePlanStore } from '../../stores/planStore'
 import { useEnvironmentProfilesStore } from '../../stores/environmentProfiles'
-import { runnerTierLabelKeyForProvider } from '../../lib/runnerTiers'
+import { runnerProfileLabel } from '../../lib/runnerTiers'
 
 const route = useRoute()
 const router = useRouter()
@@ -293,6 +293,9 @@ const runnerSaveError = ref<string | null>(null)
 const planStore = usePlanStore()
 const environmentProfilesStore = useEnvironmentProfilesStore()
 const showEnvironmentProfileControl = computed(() => planStore.featureEnabled('environment_profiles'))
+const showNodeRunnerControl = computed(
+  () => showEnvironmentProfileControl.value && planStore.featureEnabled('node_environment_profile_binding'),
+)
 const selectedNodeId = computed(() => (typeof selectedNodeData.value?.id === 'string' ? selectedNodeData.value.id : ''))
 const selectedNodeType = computed(() =>
   typeof selectedNodeData.value?.node_type === 'string' ? selectedNodeData.value.node_type : '',
@@ -335,7 +338,7 @@ const selectedNodeEffectiveProfileName = computed(() => {
 })
 const runnerErrorShownInline = computed(() => {
   if (!runnerSaveError.value) return false
-  if (!showEnvironmentProfileControl.value) return false
+  if (!showNodeRunnerControl.value) return false
   if (selectedNodeType.value !== 'sandbox_agent' && selectedNodeType.value !== 'composite') return false
   return (
     selectNodeRunnerServerError({
@@ -349,7 +352,7 @@ const runnerErrorShownInline = computed(() => {
   )
 })
 watch(
-  showEnvironmentProfileControl,
+  showNodeRunnerControl,
   (show) => {
     if (show && environmentProfilesStore.profiles.length === 0) {
       void environmentProfilesStore.fetchProfiles()
@@ -481,8 +484,7 @@ function retryEnvironmentProfiles(): void {
 function profileLabelForId(id: string): string {
   const profile = environmentProfilesStore.profiles.find((candidate) => candidate.id === id)
   if (!profile) return id
-  const labelKey = runnerTierLabelKeyForProvider(profile.provider_type)
-  return labelKey ? `${profile.name} — ${t(labelKey)}` : profile.name
+  return runnerProfileLabel(profile.name, profile.provider_type, (key) => t(key))
 }
 
 function restoreNodeEnvironmentProfile(node: Record<string, unknown>, previous: unknown) {
