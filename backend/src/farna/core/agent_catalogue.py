@@ -103,23 +103,57 @@ def get_agent_catalogue_bundle(identifier: str) -> AgentCatalogueBundle | None:
     return _BUNDLES_BY_IDENTIFIER.get(identifier)
 
 
+def _normalised_uuid(value: Any) -> str | None:
+    return str(value) if value is not None else None
+
+
 def _normalised_content(
     *,
     name: str,
     description: str | None,
+    is_executable: bool,
     prompt_template: str,
+    model_backend_id: Any,
+    input_schema_id: Any,
+    input_schema_version: str | None,
+    output_schema_id: Any,
+    output_schema_version: str | None,
+    template_id: Any,
+    parameter_schema_id: Any,
+    schema_profile: str | None,
     agent_commands: list[str] | tuple[str, ...] | None,
     required_environment_capabilities: list[str] | tuple[str, ...] | None,
     connector_type_refs: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None,
+    checks: list[dict[str, Any]] | None,
+    retry_policy: dict[str, Any] | None,
+    token_budget: int | None,
+    max_input_length: int | None,
+    prompt_always_visible: bool,
 ) -> dict[str, Any]:
     commands = list(agent_commands) if agent_commands else None
+    input_id = _normalised_uuid(input_schema_id)
+    output_id = _normalised_uuid(output_schema_id)
     return {
         "name": name,
         "description": description,
+        "is_executable": is_executable,
         "prompt_template": prompt_template,
+        "model_backend_id": _normalised_uuid(model_backend_id),
+        "input_schema_id": input_id,
+        "input_schema_version": input_schema_version if input_id else None,
+        "output_schema_id": output_id,
+        "output_schema_version": output_schema_version if output_id else None,
+        "template_id": _normalised_uuid(template_id),
+        "parameter_schema_id": _normalised_uuid(parameter_schema_id),
+        "schema_profile": schema_profile,
         "agent_commands": commands,
         "required_environment_capabilities": list(required_environment_capabilities or ()),
         "connector_type_refs": list(connector_type_refs or ()),
+        "checks": checks,
+        "retry_policy": dict(retry_policy or {}),
+        "token_budget": token_budget,
+        "max_input_length": max_input_length,
+        "prompt_always_visible": prompt_always_visible,
     }
 
 
@@ -128,10 +162,24 @@ def bundle_content(bundle: AgentCatalogueBundle) -> dict[str, Any]:
     return _normalised_content(
         name=bundle.name,
         description=bundle.description,
+        is_executable=True,
         prompt_template=bundle.prompt_template,
+        model_backend_id=None,
+        input_schema_id=None,
+        input_schema_version=None,
+        output_schema_id=None,
+        output_schema_version=None,
+        template_id=None,
+        parameter_schema_id=None,
+        schema_profile=None,
         agent_commands=bundle.agent_commands,
         required_environment_capabilities=bundle.required_environment_capabilities,
         connector_type_refs=bundle.connector_type_refs,
+        checks=None,
+        retry_policy={},
+        token_budget=None,
+        max_input_length=None,
+        prompt_always_visible=False,
     )
 
 
@@ -178,20 +226,48 @@ def agent_content_diverged(
     *,
     name: str,
     description: str | None,
+    is_executable: bool,
     prompt_template: str,
+    model_backend_id: Any,
+    input_schema_id: Any,
+    input_schema_version: str | None,
+    output_schema_id: Any,
+    output_schema_version: str | None,
+    template_id: Any,
+    parameter_schema_id: Any,
+    schema_profile: str | None,
     agent_commands: list[str] | None,
     required_environment_capabilities: list[str],
     connector_type_refs: list[dict[str, Any]],
+    checks: list[dict[str, Any]] | None,
+    retry_policy: dict[str, Any] | None,
+    token_budget: int | None,
+    max_input_length: int | None,
+    prompt_always_visible: bool,
     source_digest: str,
 ) -> bool:
-    """Hash shape used by ``AgentResponse``'s computed divergence field."""
+    """Hash shape used by ``AgentResponse``'s derived divergence field."""
     current = _normalised_content(
         name=name,
         description=description,
+        is_executable=is_executable,
         prompt_template=prompt_template,
+        model_backend_id=model_backend_id,
+        input_schema_id=input_schema_id,
+        input_schema_version=input_schema_version,
+        output_schema_id=output_schema_id,
+        output_schema_version=output_schema_version,
+        template_id=template_id,
+        parameter_schema_id=parameter_schema_id,
+        schema_profile=schema_profile,
         agent_commands=agent_commands,
         required_environment_capabilities=required_environment_capabilities,
         connector_type_refs=connector_type_refs,
+        checks=checks,
+        retry_policy=retry_policy,
+        token_budget=token_budget,
+        max_input_length=max_input_length,
+        prompt_always_visible=prompt_always_visible,
     )
     return content_digest(current) != source_digest
 

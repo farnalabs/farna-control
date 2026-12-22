@@ -89,22 +89,29 @@ def test_bundle_api_payload_exposes_the_bundle_without_commerce_fields() -> None
 
 def _diverged_from_bundle(bundle: agent_catalogue.AgentCatalogueBundle, **overrides: object) -> bool:
     content = bundle_content(bundle)
-    values = {
-        "name": content["name"],
-        "description": content["description"],
-        "prompt_template": content["prompt_template"],
-        "agent_commands": content["agent_commands"],
-        "required_environment_capabilities": content["required_environment_capabilities"],
-        "connector_type_refs": content["connector_type_refs"],
-    }
+    values: dict[str, object] = dict(content)
     values.update(overrides)
     return agent_content_diverged(
-        name=values["name"],
+        name=str(values["name"]),
         description=values["description"],
-        prompt_template=values["prompt_template"],
+        is_executable=bool(values["is_executable"]),
+        prompt_template=str(values["prompt_template"]),
+        model_backend_id=values["model_backend_id"],
+        input_schema_id=values["input_schema_id"],
+        input_schema_version=values["input_schema_version"],
+        output_schema_id=values["output_schema_id"],
+        output_schema_version=values["output_schema_version"],
+        template_id=values["template_id"],
+        parameter_schema_id=values["parameter_schema_id"],
+        schema_profile=values["schema_profile"],
         agent_commands=values["agent_commands"],
         required_environment_capabilities=values["required_environment_capabilities"],
         connector_type_refs=values["connector_type_refs"],
+        checks=values["checks"],
+        retry_policy=values["retry_policy"],
+        token_budget=values["token_budget"],
+        max_input_length=values["max_input_length"],
+        prompt_always_visible=bool(values["prompt_always_visible"]),
         source_digest=bundle_digest(bundle),
     )
 
@@ -117,6 +124,10 @@ def test_a_fresh_copy_matches_its_source_digest() -> None:
 def test_first_edit_diverges_the_copy_from_its_source() -> None:
     bundle = _bundle("persona-specification-implementer")
     assert _diverged_from_bundle(bundle, prompt_template="A different prompt") is True
+    assert _diverged_from_bundle(bundle, is_executable=False) is True
+    assert _diverged_from_bundle(bundle, model_backend_id="00000000-0000-0000-0000-000000000099") is True
+    assert _diverged_from_bundle(bundle, input_schema_id="00000000-0000-0000-0000-000000000098") is True
+    assert _diverged_from_bundle(bundle, retry_policy={"max_retries": 2}) is True
 
 
 def test_agent_content_diverged_compares_the_response_shape() -> None:
