@@ -12,10 +12,25 @@ from typing import Any
 import pytest
 import verify_helm_runner_replicas as proof
 import yaml
-from helm_runner_replicas_driver import EvidenceError, validate_evidence, wait_for_workspace_cleanup
+from helm_runner_replicas_driver import (
+    CREATED_AT_LABEL,
+    FOREIGN_MACHINE_ID,
+    MACHINE_LABEL,
+    ORPHAN_AGE_SECONDS,
+    RECONCILER_STATS_KEY,
+    RUN_LABEL,
+    EvidenceError,
+    cleanup_injected_containers,
+    inject_orphan_containers,
+    observe_and_cleanup_orphans,
+    validate_evidence,
+    validate_orphan_evidence,
+    wait_for_workspace_cleanup,
+)
 from verify_helm_runner_replicas import (
     APP_NAMESPACE,
     DIND_NAMESPACE,
+    DOCKER_HOST_ENDPOINT,
     WORKSPACE_NETWORK,
     HarnessError,
     RunnerReplicaHarness,
@@ -23,6 +38,7 @@ from verify_helm_runner_replicas import (
     render_chart_values,
     render_dependencies_manifest,
     render_dind_manifest,
+    render_kind_config,
     resolve_cluster_name,
 )
 
@@ -204,10 +220,9 @@ def test_wait_for_workspace_cleanup_api_error_raises_instead_of_passing() -> Non
         asyncio.run(wait_for_workspace_cleanup(_FailingDocker(), (RUN_IDS[0],), deadline_seconds=0.0))
 
 
-def test_chart_values_request_two_runners_and_only_the_test_fixture_allows_cleartext() -> None:
+def test_chart_values_request_two_antiaffine_runners_and_filtered_proxy_endpoint() -> None:
     rendered = render_chart_values(
         namespace=APP_NAMESPACE,
-        dind_namespace=DIND_NAMESPACE,
         backend_repository="farna-helm-runner-proof/backend",
         backend_tag="proof",
         frontend_repository="farna-helm-runner-proof/frontend",
@@ -223,13 +238,17 @@ def test_chart_values_request_two_runners_and_only_the_test_fixture_allows_clear
     assert values["backend"]["replicaCount"] == 1
     assert values["frontend"]["replicaCount"] == 1
     assert values["saqSystem"]["replicaCount"] == 1
-    expected_host = f"tcp://docker-engine.{DIND_NAMESPACE}.svc.cluster.local:2375"
+    anti_affinity = values["saqRunner"]["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+    assert anti_affinity[0]["topologyKey"] == "kubernetes.io/hostname"
+    assert anti_affinity[0]["labelSelector"]["matchExpressions"][0]["key"] == "app.kubernetes.io/component"
+    assert anti_affinity[0]["labelSelector"]["matchExpressions"][0]["values"] == ["saq-runner"]
     for section in ("backend", "saqRunner", "saqSystem"):
         env = values[section]["env"]
-        assert env["FARNA_CONTROL_DOCKER_HOST"] == expected_host
-        assert env["FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT"] == "1"
+        assert env["FARNA_CONTROL_DOCKER_HOST"] == DOCKER_HOST_ENDPOINT
+        assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in env
         assert env["FARNA_CONTROL_RUNNER_MACHINE_ID"] == EXPECTED_MACHINE_ID
         assert env["RUNNER_CAPACITY_GATE_ENABLED"] == "true"
+        assert env["RUNNER_RECONCILER_DESTROY_ENABLED"] == "true"
     assert values["saqRunner"]["env"]["SAQ_WORKER_CONCURRENCY"] == "3"
     assert "SAQ_WORKER_CONCURRENCY" not in values["backend"]["env"]
     assert values["saqRunner"]["image"]["pullPolicy"] == "Never"
@@ -239,7 +258,6 @@ def test_chart_values_request_two_runners_and_only_the_test_fixture_allows_clear
 def test_chart_values_support_non_default_ports() -> None:
     rendered = render_chart_values(
         namespace="alpha",
-        dind_namespace="beta",
         backend_repository="example/backend",
         backend_tag="t1",
         frontend_repository="example/frontend",
@@ -259,20 +277,46 @@ def test_chart_values_support_non_default_ports() -> None:
     assert values["redis"]["port"] == 6380
 
 
-def test_dind_manifest_is_a_privileged_kind_only_engine_with_a_service() -> None:
-    docs = [doc for doc in yaml.safe_load_all(render_dind_manifest(DIND_NAMESPACE)) if isinstance(doc, dict)]
+def test_dind_manifest_runs_a_privileged_engine_behind_a_filtered_socket_proxy() -> None:
+    docs = [doc for doc in yaml.safe_load_all(render_dind_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE)) if isinstance(doc, dict)]
     deployments = [doc for doc in docs if doc.get("kind") == "Deployment"]
     services = [doc for doc in docs if doc.get("kind") == "Service"]
     assert len(deployments) == 1
-    assert len(services) == 1
-    container = deployments[0]["spec"]["template"]["spec"]["containers"][0]
-    assert container["securityContext"]["privileged"] is True
-    env = {entry["name"]: entry["value"] for entry in container["env"]}
-    assert not env["DOCKER_TLS_CERTDIR"]
-    assert "--host=tcp://0.0.0.0:2375" in container["args"]
-    assert services[0]["spec"]["ports"][0]["port"] == 2375
-    assert "hostNetwork" not in deployments[0]["spec"]["template"]["spec"]
-    assert "hostPort" not in container["ports"][0]
+    assert len(services) == 2
+    pod_spec = deployments[0]["spec"]["template"]["spec"]
+    assert pod_spec["automountServiceAccountToken"] is False
+    containers = {container["name"]: container for container in pod_spec["containers"]}
+    assert set(containers) == {"dind", "socket-proxy"}
+    dind = containers["dind"]
+    assert dind["securityContext"]["privileged"] is True
+    assert dind["command"] == ["dockerd"]
+    dind_env = {entry["name"]: entry["value"] for entry in dind["env"]}
+    assert dind_env["DOCKER_HOST"] == "unix:///shared/docker.sock"
+    assert dind["args"] == ["--host=unix:///shared/docker.sock"]
+    assert "ports" not in dind
+    proxy = containers["socket-proxy"]
+    proxy_env = {entry["name"]: entry["value"] for entry in proxy["env"]}
+    assert proxy_env["SOCKET_PATH"] == "/shared/docker.sock"
+    for key in ("CONTAINERS", "EXEC", "IMAGES", "PING", "VERSION", "INFO", "POST", "EVENTS", "DISABLE_IPV6"):
+        assert proxy_env[key] == "1"
+    for key in ("ALLOW_ARCHIVE", "ALLOW_CHANGES", "ALLOW_EXPORT", "ALLOW_LOGS", "ALLOW_TOP"):
+        assert proxy_env[key] == "0"
+    assert proxy["ports"][0]["containerPort"] == 2375
+    proxy_mounts = {mount["name"]: mount for mount in proxy["volumeMounts"]}
+    assert proxy_mounts["docker-socket"]["readOnly"] is True
+    assert proxy_mounts["docker-socket"]["mountPath"] == "/shared"
+    dind_mounts = {mount["name"]: mount for mount in dind["volumeMounts"]}
+    assert dind_mounts["docker-socket"]["mountPath"] == "/shared"
+    volumes = {volume["name"]: volume for volume in pod_spec["volumes"]}
+    assert set(volumes) == {"docker-socket"}
+    real_service = next(service for service in services if service["metadata"]["namespace"] == DIND_NAMESPACE)
+    alias_service = next(service for service in services if service["metadata"]["namespace"] == APP_NAMESPACE)
+    assert real_service["metadata"]["name"] == "docker-socket-proxy"
+    assert real_service["spec"]["ports"][0]["port"] == 2375
+    assert alias_service["spec"]["type"] == "ExternalName"
+    assert alias_service["spec"]["externalName"] == f"docker-socket-proxy.{DIND_NAMESPACE}.svc.cluster.local"
+    assert "hostNetwork" not in pod_spec
+    assert "hostPort" not in proxy["ports"][0]
 
 
 def test_dependency_manifest_runs_postgres_and_redis_without_host_ports() -> None:
@@ -330,12 +374,28 @@ def _docker_command_fake(
     return fake_command
 
 
-def test_successful_create_owns_cluster_and_creates_namespaces(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_kind_config_declares_a_control_plane_and_two_workers() -> None:
+    config = yaml.safe_load(render_kind_config())
+    nodes = config["nodes"]
+    assert len(nodes) == 3
+    assert nodes[0]["role"] == "control-plane"
+    assert [node["role"] for node in nodes[1:]] == ["worker", "worker"]
+    with pytest.raises(HarnessError, match="at least one worker"):
+        render_kind_config(0)
+
+
+def test_successful_create_owns_cluster_creates_namespaces_waits_nodes_and_uses_the_kind_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     harness = RunnerReplicaHarness(cluster="new-cluster", context="kind-new-cluster")
     calls: list[tuple[str, list[str]]] = []
+    config_contents: list[str] = []
 
     def fake_command(name: str, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         calls.append((name, argv))
+        if name == "kind-create-cluster":
+            config_path = Path(argv[argv.index("--config") + 1])
+            config_contents.append(config_path.read_text(encoding="utf-8"))
         return subprocess.CompletedProcess(argv, 0, b"", b"")
 
     monkeypatch.setattr(harness, "command", fake_command)
@@ -345,7 +405,33 @@ def test_successful_create_owns_cluster_and_creates_namespaces(monkeypatch: pyte
         "kind-create-cluster",
         f"create-namespace-{APP_NAMESPACE}",
         f"create-namespace-{DIND_NAMESPACE}",
+        "wait-nodes",
         "wait-coredns",
+    ]
+    assert config_contents == [render_kind_config()]
+    create_argv = calls[0][1]
+    assert create_argv[:5] == ["kind", "create", "cluster", "--name", "new-cluster"]
+    assert "--config" in create_argv
+    assert "--wait" in create_argv
+
+
+def test_runner_pods_require_running_ready_pods_on_distinct_nodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="placement-cluster", context="kind-placement-cluster")
+
+    def pod(name: str, node: str) -> dict[str, Any]:
+        return {
+            "metadata": {"name": name},
+            "spec": {"nodeName": node},
+            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]},
+        }
+
+    monkeypatch.setattr(harness, "kube_text", lambda *args, **kwargs: json.dumps({"items": [pod("runner-a", "worker"), pod("runner-b", "worker")]}))
+    with pytest.raises(HarnessError, match="distinct nodes"):
+        harness.runner_pods()
+    monkeypatch.setattr(harness, "kube_text", lambda *args, **kwargs: json.dumps({"items": [pod("runner-a", "worker"), pod("runner-b", "worker2")]}))
+    assert harness.runner_pods() == [
+        {"name": "runner-a", "node": "worker"},
+        {"name": "runner-b", "node": "worker2"},
     ]
 
 
@@ -538,6 +624,8 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
         assert "backend/pyproject.toml" in paths
         assert "backend/uv.lock" in paths
         assert "backend/src/farna/core/saq_worker.py" in paths
+        assert "backend/src/farna/core/bundled_runner/**" in paths
+        assert "backend/src/farna/core/workspace_labels.py" in paths
         assert "frontend/Dockerfile.prod" in paths
         assert ".github/workflows/helm-runner-replicas.yml" in paths
     assert workflow["env"]["KIND_VERSION"] == "v0.33.0"
@@ -550,10 +638,14 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
     assert "Run the Helm runner replica proof" in names
     render = next(step for step in steps if step.get("name") == "Verify two-replica chart render")
     assert "saqRunner.replicaCount=2" in render["run"]
+    assert "docker-socket-proxy:2375" in render["run"]
     assert "grep -q '^  replicas: 2$'" in render["run"]
     proof_step = next(step for step in steps if step.get("name") == "Run the Helm runner replica proof")
-    assert "deploy/kind/verify_helm_runner_replicas.py --evidence-dir evidence" in proof_step["run"]
+    assert "deploy/kind/verify_helm_runner_replicas.py --evidence-dir evidence --cluster-name helm-runner-replicas-proof" in proof_step["run"]
     assert proof_step["timeout-minutes"] == 65
+    cleanup = next(step for step in steps if step.get("name") == "Delete the kind cluster")
+    assert cleanup.get("if") == "always()"
+    assert "kind delete cluster --name helm-runner-replicas-proof" in cleanup["run"]
     upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert upload.get("if") == "always()"
     assert "continue-on-error" not in raw
@@ -569,3 +661,319 @@ def test_shell_entrypoint_dispatches_the_python_entrypoint() -> None:
     wrapper = (REPO_ROOT / "scripts" / "helm-runner-replicas-test.sh").read_text(encoding="utf-8")
     assert "deploy/kind/verify_helm_runner_replicas.py" in wrapper
     assert (REPO_ROOT / "deploy" / "kind" / "verify_helm_runner_replicas.py").is_file()
+
+
+def _valid_orphan_evidence() -> dict[str, Any]:
+    return {
+        "orphan_container_id": "cid-orphan",
+        "foreign_container_id": "cid-foreign",
+        "orphan_run_id": "orphan-run",
+        "foreign_run_id": "foreign-run",
+        "orphan_initial_exists": True,
+        "foreign_initial_exists": True,
+        "expected_machine_id": EXPECTED_MACHINE_ID,
+        "orphan_machine_id": EXPECTED_MACHINE_ID,
+        "foreign_machine_id": FOREIGN_MACHINE_ID,
+        "orphan_destroyed": True,
+        "orphan_destroy_elapsed_seconds": 12.0,
+        "foreign_survived": True,
+        "reconciler_stats": {
+            "last_run_at": "2026-12-22T00:00:00+00:00",
+            "scanned": 1,
+            "orphans_destroyed": 1,
+        },
+        "reconciler_stats_after_injection": True,
+        "injected_remaining_after_cleanup": 0,
+        "cleanup_errors": [],
+    }
+
+
+def test_valid_orphan_evidence_passes() -> None:
+    assert validate_orphan_evidence(_valid_orphan_evidence()) is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("orphan_container_id", ""),
+        ("foreign_container_id", ""),
+        ("orphan_run_id", ""),
+        ("foreign_run_id", ""),
+        ("orphan_initial_exists", False),
+        ("foreign_initial_exists", False),
+        ("expected_machine_id", ""),
+        ("orphan_machine_id", "other-machine"),
+        ("foreign_machine_id", ""),
+        ("foreign_machine_id", EXPECTED_MACHINE_ID),
+        ("orphan_destroyed", False),
+        ("foreign_survived", False),
+        ("reconciler_stats", None),
+        ("reconciler_stats", {"last_run_at": "2026-12-22T00:00:00+00:00", "scanned": 1, "orphans_destroyed": 0}),
+        ("reconciler_stats", {"last_run_at": "2026-12-22T00:00:00+00:00", "scanned": 0, "orphans_destroyed": 1}),
+        ("reconciler_stats_after_injection", False),
+        ("cleanup_errors", ["delete failed"]),
+        ("injected_remaining_after_cleanup", 1),
+        ("injected_remaining_after_cleanup", True),
+    ],
+    ids=(
+        "missing-orphan-container-id",
+        "missing-foreign-container-id",
+        "missing-orphan-run-id",
+        "missing-foreign-run-id",
+        "orphan-not-initial",
+        "foreign-not-initial",
+        "missing-expected-machine-id",
+        "orphan-machine-id-mismatch",
+        "missing-foreign-machine-id",
+        "foreign-machine-id-equals-deployment",
+        "orphan-not-destroyed",
+        "foreign-destroyed",
+        "missing-reconciler-stats",
+        "no-destroyed-orphan-in-stats",
+        "no-scanned-workspace-in-stats",
+        "stats-not-after-injection",
+        "cleanup-errors",
+        "injected-container-remains",
+        "remaining-not-an-int",
+    ),
+)
+def test_broken_orphan_evidence_dimension_is_rejected(key: str, value: Any) -> None:
+    broken = _mutate(_valid_orphan_evidence(), key, value)
+    with pytest.raises(EvidenceError):
+        validate_orphan_evidence(broken)
+
+
+def test_driver_orphan_label_vocabulary_matches_the_product_reconciler() -> None:
+    from farna.core import workspace_labels as labels
+    from farna.core.saq_worker import RUNNER_WORKSPACE_RECONCILE_STATS_KEY
+
+    assert RUN_LABEL == labels.RUN_ID
+    assert MACHINE_LABEL == labels.MACHINE_ID
+    assert CREATED_AT_LABEL == labels.CREATED_AT
+    assert RECONCILER_STATS_KEY == RUNNER_WORKSPACE_RECONCILE_STATS_KEY
+    assert 300 < ORPHAN_AGE_SECONDS < 86400
+
+
+class _FakeDockerError(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__(f"docker error {status}")
+        self.status = status
+
+
+class _FakeContainer:
+    def __init__(self, containers: _FakeContainers, container_id: str, config: dict[str, Any], name: str) -> None:
+        self._containers = containers
+        self.id = container_id
+        self.config = config
+        self.name = name
+
+    async def start(self) -> None:
+        self._containers.running.add(self.id)
+
+    async def delete(self, force: bool = False) -> None:
+        self._containers.deleted.append(self.id)
+        self._containers.by_id.pop(self.id, None)
+        self._containers.running.discard(self.id)
+
+
+class _FakeContainers:
+    def __init__(self) -> None:
+        self.by_id: dict[str, _FakeContainer] = {}
+        self.running: set[str] = set()
+        self.created: list[tuple[str, dict[str, Any], str | None]] = []
+        self.deleted: list[str] = []
+        self.fail_on_create_number: int | None = None
+        self.list_error: Exception | None = None
+        self._counter = 0
+
+    async def create(self, config: dict[str, Any], *, name: str | None = None) -> _FakeContainer:
+        self._counter += 1
+        if self.fail_on_create_number == self._counter:
+            raise RuntimeError("create failed")
+        container_id = f"cid-{self._counter}"
+        container = _FakeContainer(self, container_id, config, name or container_id)
+        self.by_id[container_id] = container
+        self.created.append((container_id, config, name))
+        return container
+
+    async def get(self, container_id: str) -> _FakeContainer:
+        container = self.by_id.get(container_id)
+        if container is None:
+            raise _FakeDockerError(404)
+        return container
+
+    async def list(self, filters: str | None = None) -> list[_FakeContainer]:
+        if self.list_error is not None:
+            raise self.list_error
+        parsed = json.loads(filters or "{}")
+        label_filters = parsed.get("label") or []
+        matches: list[_FakeContainer] = []
+        for container_id in self.running:
+            container = self.by_id[container_id]
+            container_labels = container.config.get("Labels") or {}
+            if all(str(container_labels.get(key, "")) == value for key, _, value in (item.partition("=") for item in label_filters)):
+                matches.append(container)
+        return matches
+
+
+class _FakeDocker:
+    def __init__(self) -> None:
+        self.containers = _FakeContainers()
+
+
+class _FakeRedis:
+    def __init__(self, values: dict[str, str]) -> None:
+        self.values = values
+
+    async def get(self, key: str) -> bytes | None:
+        value = self.values.get(key)
+        if value is None:
+            return None
+        return value.encode("utf-8")
+
+
+def test_inject_orphan_containers_creates_machine_scoped_and_foreign_containers() -> None:
+    docker = _FakeDocker()
+    evidence = asyncio.run(
+        inject_orphan_containers(
+            docker,
+            orphan_run_id="orphan-run",
+            foreign_run_id="foreign-run",
+            machine_id=EXPECTED_MACHINE_ID,
+            foreign_machine_id=FOREIGN_MACHINE_ID,
+            created_at_epoch=123456,
+            image="bash:5.2",
+        )
+    )
+    assert evidence["orphan_initial_exists"] is True
+    assert evidence["foreign_initial_exists"] is True
+    assert evidence["orphan_machine_id"] == EXPECTED_MACHINE_ID
+    assert evidence["foreign_machine_id"] == FOREIGN_MACHINE_ID
+    assert len(docker.containers.created) == 2
+    orphan_config = docker.containers.created[0][1]
+    foreign_config = docker.containers.created[1][1]
+    assert orphan_config["Image"] == "bash:5.2"
+    assert orphan_config["Labels"] == {
+        RUN_LABEL: "orphan-run",
+        MACHINE_LABEL: EXPECTED_MACHINE_ID,
+        CREATED_AT_LABEL: "123456",
+    }
+    assert foreign_config["Labels"] == {
+        RUN_LABEL: "foreign-run",
+        MACHINE_LABEL: FOREIGN_MACHINE_ID,
+        CREATED_AT_LABEL: "123456",
+    }
+    assert set(docker.containers.running) == {
+        evidence["orphan_container_id"],
+        evidence["foreign_container_id"],
+    }
+
+
+def test_inject_orphan_containers_cleans_up_when_foreign_create_fails() -> None:
+    docker = _FakeDocker()
+    docker.containers.fail_on_create_number = 2
+    with pytest.raises(RuntimeError, match="create failed"):
+        asyncio.run(
+            inject_orphan_containers(
+                docker,
+                orphan_run_id="orphan-run",
+                foreign_run_id="foreign-run",
+                machine_id=EXPECTED_MACHINE_ID,
+                foreign_machine_id=FOREIGN_MACHINE_ID,
+                created_at_epoch=123456,
+                image="bash:5.2",
+            )
+        )
+    assert docker.containers.deleted == ["cid-1"]
+    assert not docker.containers.by_id
+
+
+def _injected_fake() -> tuple[_FakeDocker, dict[str, Any]]:
+    docker = _FakeDocker()
+    injected = asyncio.run(
+        inject_orphan_containers(
+            docker,
+            orphan_run_id="orphan-run",
+            foreign_run_id="foreign-run",
+            machine_id=EXPECTED_MACHINE_ID,
+            foreign_machine_id=FOREIGN_MACHINE_ID,
+            created_at_epoch=123456,
+            image="bash:5.2",
+        )
+    )
+    return docker, injected
+
+
+def test_orphan_observation_records_destruction_foreign_survival_and_cleanup() -> None:
+    docker, injected = _injected_fake()
+    orphan_id = str(injected["orphan_container_id"])
+    foreign_id = str(injected["foreign_container_id"])
+    docker.containers.by_id.pop(orphan_id)
+    docker.containers.running.discard(orphan_id)
+    stats = {
+        "last_run_at": "2999-01-01T00:00:00+00:00",
+        "scanned": 1,
+        "orphans_destroyed": 1,
+    }
+    redis = _FakeRedis({RECONCILER_STATS_KEY: json.dumps(stats)})
+    observed = asyncio.run(
+        observe_and_cleanup_orphans(
+            docker,
+            redis,
+            orphan_id=orphan_id,
+            foreign_id=foreign_id,
+            orphan_run_id="orphan-run",
+            foreign_run_id="foreign-run",
+            not_before_epoch=0.0,
+            deadline_seconds=0.0,
+        )
+    )
+    assert observed["orphan_destroyed"] is True
+    assert observed["foreign_survived"] is True
+    assert observed["reconciler_stats_after_injection"] is True
+    assert observed["reconciler_stats"] == stats
+    assert observed["injected_remaining_after_cleanup"] == 0
+    assert not observed["cleanup_errors"]
+    assert docker.containers.deleted == [foreign_id]
+    merged = {**injected, **observed, "expected_machine_id": EXPECTED_MACHINE_ID}
+    assert validate_orphan_evidence(merged) is None
+
+
+def test_orphan_observation_reports_undestroyed_orphan_and_still_cleans_up() -> None:
+    docker, injected = _injected_fake()
+    orphan_id = str(injected["orphan_container_id"])
+    foreign_id = str(injected["foreign_container_id"])
+    redis = _FakeRedis({})
+    observed = asyncio.run(
+        observe_and_cleanup_orphans(
+            docker,
+            redis,
+            orphan_id=orphan_id,
+            foreign_id=foreign_id,
+            orphan_run_id="orphan-run",
+            foreign_run_id="foreign-run",
+            not_before_epoch=0.0,
+            deadline_seconds=0.0,
+        )
+    )
+    assert observed["orphan_destroyed"] is False
+    assert observed["foreign_survived"] is True
+    assert observed["injected_remaining_after_cleanup"] == 0
+    assert set(docker.containers.deleted) == {orphan_id, foreign_id}
+    merged = {**injected, **observed, "expected_machine_id": EXPECTED_MACHINE_ID}
+    with pytest.raises(EvidenceError, match="did not destroy"):
+        validate_orphan_evidence(merged)
+
+
+def test_cleanup_injected_containers_reports_remaining_containers_when_list_fails() -> None:
+    docker, injected = _injected_fake()
+    docker.containers.list_error = RuntimeError("list failed")
+    cleanup = asyncio.run(
+        cleanup_injected_containers(
+            docker,
+            container_ids=[],
+            run_ids=[str(injected["orphan_run_id"]), str(injected["foreign_run_id"])],
+        )
+    )
+    assert cleanup["injected_remaining_after_cleanup"] == -1
+    assert cleanup["cleanup_errors"] == ["list remaining: RuntimeError: list failed"]

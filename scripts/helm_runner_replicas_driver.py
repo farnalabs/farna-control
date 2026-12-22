@@ -10,12 +10,14 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 RUNS_QUEUE = "runs"
 PROOF_WORKSPACE_NETWORK = "farna-runner-proof-workspace"
 RUN_LABEL = "farna-control.run.id"
 MACHINE_LABEL = "farna-control.machine.id"
+CREATED_AT_LABEL = "farna-control.created_at"
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "rejected", "superseded"})
 SANDBOX_IMAGE = "bash:5.2"
 ORG_CAP = 2
@@ -23,8 +25,14 @@ RUN_COUNT = 4
 NODE_ID = "capacity-node"
 SCRIPT_COMMAND = "printf '%s' '{\"status\":\"completed\"}' > /home/user/output.json; sleep 8"
 EVIDENCE_PREFIX = "HELM_RUNNER_REPLICA_EVIDENCE "
+ORPHAN_EVIDENCE_PREFIX = "HELM_RUNNER_ORPHAN_EVIDENCE "
 POSTGRESQL_URL = "postgresql://"
 POSTGRESQL_ASYNCPG_URL = "postgresql+asyncpg://"
+RECONCILER_STATS_KEY = "saq:cron:stats:runner_workspace_reconcile"
+ORPHAN_AGE_SECONDS = 600
+FOREIGN_MACHINE_ID = "foreign-deployment-machine"
+ORPHAN_CONTAINER_PREFIX = "helm-runner-orphan-"
+FOREIGN_CONTAINER_PREFIX = "helm-runner-foreign-"
 
 
 class EvidenceError(AssertionError):
@@ -83,6 +91,34 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     _require(isinstance(inspect_errors, list), f"workspace_inspection_errors is not a list: {inspect_errors!r}")
     _require(not inspect_errors, f"workspace container inspect errors occurred: {inspect_errors}")
     _require(int(evidence["remaining_workspace_containers"]) == 0, f"workspace containers remained after completion: {evidence['remaining_workspace_containers']}")
+
+
+def validate_orphan_evidence(evidence: dict[str, Any]) -> None:
+    _require(bool(evidence.get("orphan_container_id")), "orphan evidence is missing orphan_container_id")
+    _require(bool(evidence.get("foreign_container_id")), "orphan evidence is missing foreign_container_id")
+    _require(bool(evidence.get("orphan_run_id")), "orphan evidence is missing orphan_run_id")
+    _require(bool(evidence.get("foreign_run_id")), "orphan evidence is missing foreign_run_id")
+    _require(evidence.get("orphan_initial_exists") is True, "orphan container was not observed after injection")
+    _require(evidence.get("foreign_initial_exists") is True, "foreign container was not observed after injection")
+    expected = str(evidence.get("expected_machine_id") or "")
+    _require(bool(expected), "orphan evidence is missing expected_machine_id")
+    _require(evidence.get("orphan_machine_id") == expected, f"orphan container machine-id label was {evidence.get('orphan_machine_id')!r}, expected {expected!r}")
+    foreign_machine = str(evidence.get("foreign_machine_id") or "")
+    _require(bool(foreign_machine), "orphan evidence is missing foreign_machine_id")
+    _require(foreign_machine != expected, f"foreign machine id {foreign_machine!r} equals the deployment machine id {expected!r}")
+    _require(evidence.get("orphan_destroyed") is True, "the deployment reconciler did not destroy the injected orphan")
+    _require(evidence.get("foreign_survived") is True, "the foreign machine-id container was destroyed")
+    _require(evidence.get("reconciler_stats_after_injection") is True, "reconciler stats did not record a sweep after injection")
+    stats = evidence.get("reconciler_stats")
+    _require(isinstance(stats, dict), f"reconciler stats are missing: {stats!r}")
+    _require(int(stats.get("orphans_destroyed") or 0) >= 1, f"reconciler stats reported no destroyed orphan: {stats}")
+    _require(int(stats.get("scanned") or 0) >= 1, f"reconciler stats reported no scanned workspaces: {stats}")
+    errors = evidence.get("cleanup_errors")
+    _require(isinstance(errors, list), f"cleanup_errors is not a list: {errors!r}")
+    _require(not errors, f"injected container cleanup errors occurred: {errors}")
+    remaining = evidence.get("injected_remaining_after_cleanup")
+    _require(isinstance(remaining, int) and not isinstance(remaining, bool), f"injected_remaining_after_cleanup is not an int: {remaining!r}")
+    _require(remaining == 0, f"injected containers remained after cleanup: {remaining}")
 
 
 def _normalize_db_url(raw: str) -> str:
@@ -567,6 +603,176 @@ async def wait_for_workspace_cleanup(docker: Any, run_ids: tuple[uuid.UUID, ...]
     raise EvidenceError(f"{remaining} workspace containers remained after {deadline_seconds:.1f}s")
 
 
+def _docker_error_status(exc: BaseException) -> int | None:
+    status = getattr(exc, "status", None)
+    if isinstance(status, int) and not isinstance(status, bool):
+        return status
+    return None
+
+
+async def container_exists(docker: Any, container_id: str) -> bool:
+    try:
+        await docker.containers.get(container_id)
+    except Exception as exc:
+        if _docker_error_status(exc) == 404:
+            return False
+        raise
+    return True
+
+
+async def _count_labelled_containers(docker: Any, run_ids: list[str]) -> int:
+    total = 0
+    for run_id in run_ids:
+        containers = await docker.containers.list(filters=json.dumps({"label": [f"{RUN_LABEL}={run_id}"]}))
+        total += len(containers)
+    return total
+
+
+async def cleanup_injected_containers(docker: Any, *, container_ids: list[str], run_ids: list[str]) -> dict[str, Any]:
+    errors: list[str] = []
+    for container_id in container_ids:
+        if not container_id:
+            continue
+        try:
+            container = await docker.containers.get(container_id)
+        except Exception as exc:
+            if _docker_error_status(exc) != 404:
+                errors.append(f"inspect {container_id}: {type(exc).__name__}: {exc}")
+            continue
+        try:
+            await container.delete(force=True)
+        except Exception as exc:
+            if _docker_error_status(exc) != 404:
+                errors.append(f"delete {container_id}: {type(exc).__name__}: {exc}")
+    try:
+        remaining = await _count_labelled_containers(docker, [run_id for run_id in run_ids if run_id])
+    except Exception as exc:
+        errors.append(f"list remaining: {type(exc).__name__}: {exc}")
+        remaining = -1
+    return {"injected_remaining_after_cleanup": remaining, "cleanup_errors": errors}
+
+
+async def inject_orphan_containers(
+    docker: Any,
+    *,
+    orphan_run_id: str,
+    foreign_run_id: str,
+    machine_id: str,
+    foreign_machine_id: str,
+    created_at_epoch: int,
+    image: str = SANDBOX_IMAGE,
+) -> dict[str, Any]:
+    created_label = str(created_at_epoch)
+    orphan_labels = {RUN_LABEL: orphan_run_id, MACHINE_LABEL: machine_id, CREATED_AT_LABEL: created_label}
+    foreign_labels = {RUN_LABEL: foreign_run_id, MACHINE_LABEL: foreign_machine_id, CREATED_AT_LABEL: created_label}
+    orphan: Any = None
+    foreign: Any = None
+    try:
+        orphan = await docker.containers.create(
+            config={"Image": image, "Cmd": ["sleep", "3600"], "Labels": orphan_labels},
+            name=f"{ORPHAN_CONTAINER_PREFIX}{orphan_run_id[:12]}",
+        )
+        foreign = await docker.containers.create(
+            config={"Image": image, "Cmd": ["sleep", "3600"], "Labels": foreign_labels},
+            name=f"{FOREIGN_CONTAINER_PREFIX}{foreign_run_id[:12]}",
+        )
+        await orphan.start()
+        await foreign.start()
+    except Exception:
+        ids = [getattr(container, "id", "") for container in (orphan, foreign) if container is not None]
+        with contextlib.suppress(Exception):
+            await cleanup_injected_containers(docker, container_ids=ids, run_ids=[orphan_run_id, foreign_run_id])
+        raise
+    return {
+        "orphan_container_id": orphan.id,
+        "foreign_container_id": foreign.id,
+        "orphan_run_id": orphan_run_id,
+        "foreign_run_id": foreign_run_id,
+        "orphan_machine_id": machine_id,
+        "foreign_machine_id": foreign_machine_id,
+        "orphan_created_at_label": created_label,
+        "orphan_initial_exists": True,
+        "foreign_initial_exists": True,
+        "injected_at_epoch": int(time.time()),
+    }
+
+
+async def _read_reconciler_stats(redis_client: Any) -> dict[str, Any] | None:
+    raw = await redis_client.get(RECONCILER_STATS_KEY)
+    if raw is None:
+        return None
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None
+    if isinstance(parsed, dict):
+        return parsed
+    return None
+
+
+def _epoch_from_iso(value: Any) -> float | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return None
+
+
+async def observe_and_cleanup_orphans(
+    docker: Any,
+    redis_client: Any,
+    *,
+    orphan_id: str,
+    foreign_id: str,
+    orphan_run_id: str,
+    foreign_run_id: str,
+    not_before_epoch: float,
+    deadline_seconds: float,
+) -> dict[str, Any]:
+    started = time.monotonic()
+    deadline = started + deadline_seconds
+    evidence: dict[str, Any] = {
+        "orphan_destroyed": False,
+        "orphan_destroy_elapsed_seconds": None,
+        "foreign_survived": False,
+        "reconciler_stats": None,
+        "reconciler_stats_after_injection": False,
+    }
+    try:
+        while True:
+            if not await container_exists(docker, orphan_id):
+                evidence["orphan_destroyed"] = True
+                evidence["orphan_destroy_elapsed_seconds"] = round(time.monotonic() - started, 3)
+                break
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(2.0)
+        stats_deadline = time.monotonic() + min(30.0, deadline_seconds)
+        while True:
+            stats = await _read_reconciler_stats(redis_client)
+            if stats is not None:
+                evidence["reconciler_stats"] = stats
+                last_epoch = _epoch_from_iso(stats.get("last_run_at"))
+                if last_epoch is not None and last_epoch >= not_before_epoch - 1.0 and int(stats.get("orphans_destroyed") or 0) >= 1:
+                    evidence["reconciler_stats_after_injection"] = True
+                    break
+            if time.monotonic() >= stats_deadline:
+                break
+            await asyncio.sleep(1.0)
+        evidence["foreign_survived"] = await container_exists(docker, foreign_id)
+    finally:
+        cleanup = await cleanup_injected_containers(
+            docker,
+            container_ids=[orphan_id, foreign_id],
+            run_ids=[orphan_run_id, foreign_run_id],
+        )
+        evidence["injected_remaining_after_cleanup"] = cleanup["injected_remaining_after_cleanup"]
+        evidence["cleanup_errors"] = cleanup["cleanup_errors"]
+    return evidence
+
+
 async def run_proof() -> dict[str, Any]:
     import aiodocker
 
@@ -686,7 +892,84 @@ async def run_proof() -> dict[str, Any]:
     return evidence
 
 
+def _parse_payload(raw: str) -> dict[str, Any]:
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise EvidenceError("orphan payload must be a JSON object")
+    return parsed
+
+
+def _orphan_inject_main(payload: dict[str, Any]) -> int:
+    async def _run() -> dict[str, Any]:
+        import aiodocker
+
+        docker = aiodocker.Docker(url=_docker_host())
+        try:
+            return await inject_orphan_containers(
+                docker,
+                orphan_run_id=str(payload["orphan_run_id"]),
+                foreign_run_id=str(payload["foreign_run_id"]),
+                machine_id=_expected_machine_id(),
+                foreign_machine_id=str(payload["foreign_machine_id"]),
+                created_at_epoch=int(payload["created_at_epoch"]),
+                image=str(payload.get("image") or SANDBOX_IMAGE),
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                await docker.close()
+
+    try:
+        evidence = asyncio.run(_run())
+    except Exception as exc:
+        print(f"{ORPHAN_EVIDENCE_PREFIX}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
+        return 1
+    print(f"{ORPHAN_EVIDENCE_PREFIX}{json.dumps(evidence, sort_keys=True)}", flush=True)
+    return 0
+
+
+def _orphan_observe_main(payload: dict[str, Any]) -> int:
+    async def _run() -> dict[str, Any]:
+        import aiodocker
+
+        docker = aiodocker.Docker(url=_docker_host())
+        redis_client = await open_redis(_redis_url())
+        try:
+            return await observe_and_cleanup_orphans(
+                docker,
+                redis_client,
+                orphan_id=str(payload["orphan_container_id"]),
+                foreign_id=str(payload["foreign_container_id"]),
+                orphan_run_id=str(payload["orphan_run_id"]),
+                foreign_run_id=str(payload["foreign_run_id"]),
+                not_before_epoch=float(payload["not_before_epoch"]),
+                deadline_seconds=float(payload["deadline_seconds"]),
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                await docker.close()
+            with contextlib.suppress(Exception):
+                await redis_client.aclose()
+
+    try:
+        evidence = asyncio.run(_run())
+    except Exception as exc:
+        print(f"{ORPHAN_EVIDENCE_PREFIX}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
+        return 1
+    print(f"{ORPHAN_EVIDENCE_PREFIX}{json.dumps(evidence, sort_keys=True)}", flush=True)
+    ok = evidence.get("orphan_destroyed") is True and evidence.get("foreign_survived") is True and evidence.get("reconciler_stats_after_injection") is True and evidence.get("injected_remaining_after_cleanup") == 0 and not evidence.get("cleanup_errors")
+    return 0 if ok else 1
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] in ("orphan-inject", "orphan-observe"):
+        try:
+            payload = _parse_payload(sys.argv[2])
+        except Exception as exc:
+            print(f"{ORPHAN_EVIDENCE_PREFIX}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
+            return 1
+        if sys.argv[1] == "orphan-inject":
+            return _orphan_inject_main(payload)
+        return _orphan_observe_main(payload)
     os.environ.setdefault("SAQ_REENQUEUE_WINDOW", "2")
     os.environ.setdefault("RUNNER_CAPACITY_GATE_ENABLED", "true")
     os.environ.setdefault("SAQ_RUNS_QUEUE", RUNS_QUEUE)

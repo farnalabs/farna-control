@@ -136,13 +136,26 @@ Requirements and tradeoffs:
 - A non-local TCP endpoint requires TLS (`DOCKER_TLS_VERIFY=1` and
   `DOCKER_CERT_PATH` plus the client certificates mounted into the pods). The
   filtered `docker-socket-proxy` topology in `deploy/compose/runner.yml` is the
-  supported private-bridge model; `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT=1`
+  supported private-bridge model, and the kind proof runs the two runner
+  replicas behind a filtered `docker-socket-proxy` endpoint whose only
+  reachable Docker API surface is the compose allowlist (containers, exec,
+  images, events, ping/version/info); the raw engine listens only on a Unix
+  socket shared with that proxy. `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT=1`
   exists only for a trusted test bridge and must not be used on an exposed
   endpoint.
 - Set the same `FARNA_CONTROL_RUNNER_MACHINE_ID` on all three workloads. The
   chart does not derive one: without it each pod falls back to its hostname, so
   the `saq-system` orphan sweep would only see its own machine id rather than
   every runner pod's workspaces.
+- The orphan reconciler is log-only by default. Set
+  `RUNNER_RECONCILER_DESTROY_ENABLED=true` on the `saq-system` env map (the
+  proof enables it on all three workloads) when the deployment should destroy
+  abandoned workspaces carrying its machine id. The sweep is scoped by
+  `FARNA_CONTROL_RUNNER_MACHINE_ID`, so a workspace labelled with another
+  deployment's machine id is not listed or destroyed.
+- To force the two replicas onto distinct nodes, set the chart-supported
+  `saqRunner.affinity` pod anti-affinity on `kubernetes.io/hostname` (the proof
+  uses a required anti-affinity rule and records each pod's actual `nodeName`).
 - The engine must already have the dedicated workspace bridge (the chart does
   not create Docker networks). With the default Bundled Runner profile create
   that default bridge on the engine, or set the environment profile's
@@ -716,20 +729,29 @@ bash scripts/helm-lifecycle-test.sh --keep   # leave the cluster for debugging
 `deploy/kind/verify_helm_runner_replicas.py`, wired into
 `.github/workflows/helm-runner-replicas.yml`) proves two real `saq-runner`
 replicas on the chart against one runs queue and one Docker engine in a
-throwaway kind cluster. It builds the backend and frontend images from the
-checkout, installs real Postgres and Redis in the cluster plus a test-only
-privileged Docker-in-Docker engine (`docker:28-dind`, digest-pinned) and a
-Service, creates the dedicated workspace bridge and loads `bash:5.2`
-into that engine, then installs the chart with `saqRunner.replicaCount: 2` and
-the Bundled Runner environment. It seeds a real organisation, environment
-profile, pipeline and four runs behind an org cap of two, queues them on the
-runs queue, and lets the deployed `saq-system` dispatcher cron recover the
-capacity-parked rows.
+throwaway three-node kind cluster (one control-plane and two workers). It
+builds the backend and frontend images from the checkout, installs real
+Postgres and Redis in the cluster plus a test-only privileged
+Docker-in-Docker engine (`docker:28-dind`, digest-pinned) paired with the
+digest-pinned filtered `docker-socket-proxy` image in the same pod. The engine
+listens only on a Unix socket shared with that proxy; the proxy is exposed to
+the release namespace under the supported `docker-socket-proxy:2375` name.
+Creates the dedicated workspace bridge and loads `bash:5.2` into the engine,
+then installs the chart with `saqRunner.replicaCount: 2`, a required pod
+anti-affinity on `kubernetes.io/hostname`, and the Bundled Runner environment
+without any insecure-endpoint allowance. It seeds a real organisation,
+environment profile, pipeline and four runs behind an org cap of two, queues
+them on the runs queue, and lets the deployed `saq-system` dispatcher cron
+recover the capacity-parked rows. It then injects an old orphan workspace
+container from one runner pod and a foreign-machine-id container, waits for the
+deployed `saq-system` reconciler to run, and cleans up any injected container
+that remains.
 
 The proof asserts from observed state:
 
-- two `saq-runner` pods are Running and Ready, and two distinct worker
-  identities register in Redis and consume jobs;
+- the cluster has three nodes and the two `saq-runner` pods are Running and
+  Ready on two distinct `nodeName` values;
+- two distinct worker identities register in Redis and consume jobs;
 - peak live dispatch markers and peak concurrent workspace containers reach
   and never exceed the org cap of two; one attempt is durably recorded as
   `capacity.org` reset and the parked rows are reclaimed;
@@ -738,15 +760,21 @@ The proof asserts from observed state:
 - every workspace container attaches only to the dedicated workspace bridge,
   every recorded container-create label equals the expected deployment identity
   `helm-replica-proof`, and none remain after completion;
-- no dispatch marker remains once the runs are terminal.
+- no dispatch marker remains once the runs are terminal;
+- the injected orphan carrying the deployment machine-id label and an expired
+  creation marker is destroyed by the deployed `saq-system` reconciler (the
+  Redis reconciler stats record the sweep and its destroyed orphan), the
+  foreign-machine-id container survives, and zero injected containers remain
+  after cleanup.
 
-The test-only engine is reachable over plain HTTP inside the cluster and the
-fixture sets `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT=1` on the workloads
-to pass the remote-endpoint TLS gate. That is a test-fixture allowance and is
-never a chart default; production operators must use a TLS-protected remote
-engine or the private filtered socket proxy.
+The engine is never exposed over cleartext TCP; the filtered
+`docker-socket-proxy` container allows only the compose allowlist (containers,
+exec, images, events, ping/version/info) with archive/change/export/logs/top
+denied. The test fixture is a throwaway kind cluster and this is a test
+topology, never a chart default; production operators must use a TLS-protected
+remote engine or the same private filtered socket proxy pattern.
 
-Run it locally (about eight minutes):
+Run it locally (multi-node; allow for the five-minute reconciler tick):
 
 ```bash
 scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-evidence
@@ -754,15 +782,19 @@ scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-ev
 
 What this proof does and does not establish:
 
-- **Proved:** two Helm-managed runner pod replicas on one node, one shared
-  Docker engine, one `runs` queue, the org capacity cap holding across both
-  replicas, at-most-once workspace provisioning, workspace network isolation and
-  cleanup, and the capacity-retry path recovering all runs to `complete`.
-- **Not proved:** runner replicas on separate nodes or separate machines, a
-  real TLS remote Docker engine or filtered socket proxy inside this kind
-  topology, and the `saq-system` orphan reconciler reclaiming an abandoned
-  workspace created by a different runner pod (normal AutoRemove cleanup is
-  observed, but no leak is injected).
+- **Proved:** two Helm-managed runner pod replicas on two distinct kind nodes,
+  one shared filtered Docker socket proxy in front of one engine, one `runs`
+  queue, the org capacity cap holding across both replicas, at-most-once
+  workspace provisioning, workspace network isolation and cleanup, the
+  capacity-retry path recovering all runs to `complete`, and the deployed
+  `saq-system` orphan reconciler destroying a controlled orphan while leaving a
+  foreign-machine-id workspace untouched.
+- **Not proved:** runner replicas on separate machines (distinct kind nodes on
+  one host are proved), a TLS remote Docker engine inside this kind topology
+  (the filtered socket proxy path is proved instead; the TLS gate itself is
+  covered by the product unit tests), and reclamation of a workspace that a
+  runner pod left behind by crashing mid-run (the orphan is injected rather
+  than produced by a crash).
 
 ## Uninstall
 
@@ -937,23 +969,34 @@ kubectl delete namespace farna-control  # If namespace.create=true
   migration OFF the backend boot entrypoint onto the Job, so the "backend
   container ran the migration" description in the 2026-11-26 run below is now
   historical.
-- [x] **Two-replica runner proof in kind (FAR-3545, 2026-12-22):** observed a
-  green run of `deploy/kind/verify_helm_runner_replicas.py` on dev-1 with two
-  `saq-runner` pods Running and Ready, real backend/frontend images built from
-  the checkout, real Postgres and Redis, and a test-only privileged
-  Docker-in-Docker engine. Both runner worker identities registered and
-  consumed jobs; peak live dispatch markers was 2 and peak concurrent workspace
-  containers was 2 (the org cap); each of the four runs had one workspace
-  container create and one completed attempt and reached `complete`; one
-  attempt was durably recorded as `capacity.org` reset and parked rows were
-  reclaimed; every workspace attached only to the dedicated workspace bridge
-  and every container create carried machine-id label `helm-replica-proof`;
-  no dispatch marker and no workspace container
-  remained after completion. The chart default stays `saqRunner.replicaCount: 1`
-  (see "Running multiple `saq-runner` replicas"). Not covered by this proof:
-  replicas on separate nodes or machines, a TLS remote engine or filtered socket
-  proxy inside this kind topology, and an injected orphan reclaimed by
-  `saq-system` across pods.
+- [x] **Two-replica runner proof in kind (FAR-3545, FAR-3556, 2026-12-22):**
+  observed a green run of `deploy/kind/verify_helm_runner_replicas.py` on dev-1
+  on a three-node kind cluster (control-plane plus two workers) with two
+  `saq-runner` pods Running and Ready on two distinct `nodeName` values via the
+  chart's pod anti-affinity, real backend/frontend images built from the
+  checkout, real Postgres and Redis, and a test-only privileged
+  Docker-in-Docker engine behind the digest-pinned filtered
+  `docker-socket-proxy` (engine on a Unix socket only; proxy allowlists
+  containers/exec/images/events/ping/version/info and denies
+  archive/change/export/logs/top; workloads use `tcp://docker-socket-proxy:2375`
+  with no insecure-endpoint allowance). Both runner worker identities
+  registered and consumed jobs; peak live dispatch markers was 2 and peak
+  concurrent workspace containers was 2 (the org cap); each of the four runs
+  had one workspace container create and one completed attempt and reached
+  `complete`; one attempt was durably recorded as `capacity.org` reset and
+  parked rows were reclaimed; every workspace attached only to the dedicated
+  workspace bridge and every container create carried machine-id label
+  `helm-replica-proof`; no dispatch marker and no workspace container remained
+  after completion. An orphan container injected from a runner pod with that
+  shared machine-id label and an expired creation marker was destroyed by the
+  deployed `saq-system` reconciler (Redis reconciler stats recorded
+  `scanned: 1`, `orphans_destroyed: 1`); a foreign-machine-id container
+  survived, and zero injected containers remained after cleanup. The chart
+  default stays `saqRunner.replicaCount: 1` (see "Running multiple
+  `saq-runner` replicas"). Not covered by this proof: replicas on separate
+  machines, a TLS remote engine inside this kind topology (the filtered socket
+  proxy path is proved; the TLS gate is covered by unit tests), and a
+  crash-induced workspace leak (the orphan is injected).
 - [ ] Live kind validation (FAR-1053)
 
 ## Follow-ups

@@ -27,18 +27,30 @@ DRIVER_SCRIPT = SCRIPTS_DIR / "helm_runner_replicas_driver.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from helm_runner_replicas_driver import EVIDENCE_PREFIX, EvidenceError, validate_evidence
+from helm_runner_replicas_driver import (
+    EVIDENCE_PREFIX,
+    FOREIGN_MACHINE_ID,
+    ORPHAN_AGE_SECONDS,
+    ORPHAN_EVIDENCE_PREFIX,
+    EvidenceError,
+    validate_evidence,
+    validate_orphan_evidence,
+)
 
 POSTGRES_IMAGE = "postgres:16-alpine"
 REDIS_IMAGE = "redis:8-alpine"
 BASH_IMAGE = "bash:5.2"
 DIND_PULL_REF = "docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac"
 DIND_LOCAL_REF = "farna-helm-runner-proof/dind:28-dind"
+SOCKET_PROXY_PULL_REF = "lscr.io/linuxserver/socket-proxy@sha256:cba12c42b1df30a6446856028f5ab726e9d8921f1ea74be509216c5e41357d42"
+SOCKET_PROXY_LOCAL_REF = "farna-helm-runner-proof/socket-proxy:latest"
 WORKSPACE_NETWORK = "farna-runner-proof-workspace"
 MACHINE_ID = "helm-replica-proof"
 RELEASE = "farna-control"
 APP_NAMESPACE = "farna-helm-runners"
 DIND_NAMESPACE = "farna-helm-runners-dind"
+DOCKER_HOST_ENDPOINT = "tcp://docker-socket-proxy:2375"
+WORKER_NODES = 2
 DB_NAME = "farna_proof"
 DB_USER = "farna_proof"
 _CLUSTER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -54,7 +66,26 @@ class HarnessError(RuntimeError):
     pass
 
 
-def render_dind_manifest(namespace: str, image: str = DIND_LOCAL_REF) -> str:
+def render_kind_config(worker_nodes: int = WORKER_NODES) -> str:
+    if worker_nodes < 1:
+        raise HarnessError("a multi-node kind cluster requires at least one worker node")
+    lines = [
+        "kind: Cluster",
+        "apiVersion: kind.x-k8s.io/v1alpha4",
+        "nodes:",
+        "  - role: control-plane",
+    ]
+    lines.extend("  - role: worker" for _ in range(worker_nodes))
+    return "\n".join(lines) + "\n"
+
+
+def render_dind_manifest(
+    namespace: str,
+    *,
+    app_namespace: str,
+    image: str = DIND_LOCAL_REF,
+    proxy_image: str = SOCKET_PROXY_LOCAL_REF,
+) -> str:
     return f"""\
 apiVersion: apps/v1
 kind: Deployment
@@ -71,40 +102,102 @@ spec:
       labels:
         app: docker-engine
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: dind
           image: {image}
           imagePullPolicy: Never
           securityContext:
             privileged: true
-          env:
-            - name: DOCKER_TLS_CERTDIR
-              value: ""
+          command: ["dockerd"]
           args:
-            - --host=unix:///var/run/docker.sock
-            - --host=tcp://0.0.0.0:2375
-          ports:
-            - name: docker
-              containerPort: 2375
+            - --host=unix:///shared/docker.sock
+          env:
+            - name: DOCKER_HOST
+              value: unix:///shared/docker.sock
+          volumeMounts:
+            - name: docker-socket
+              mountPath: /shared
           readinessProbe:
             exec:
               command: ["docker", "info"]
             periodSeconds: 2
             timeoutSeconds: 5
             failureThreshold: 90
+        - name: socket-proxy
+          image: {proxy_image}
+          imagePullPolicy: Never
+          env:
+            - name: SOCKET_PATH
+              value: /shared/docker.sock
+            - name: CONTAINERS
+              value: "1"
+            - name: EXEC
+              value: "1"
+            - name: IMAGES
+              value: "1"
+            - name: PING
+              value: "1"
+            - name: VERSION
+              value: "1"
+            - name: INFO
+              value: "1"
+            - name: POST
+              value: "1"
+            - name: EVENTS
+              value: "1"
+            - name: DISABLE_IPV6
+              value: "1"
+            - name: ALLOW_ARCHIVE
+              value: "0"
+            - name: ALLOW_CHANGES
+              value: "0"
+            - name: ALLOW_EXPORT
+              value: "0"
+            - name: ALLOW_LOGS
+              value: "0"
+            - name: ALLOW_TOP
+              value: "0"
+            - name: LOG_LEVEL
+              value: "info"
+          ports:
+            - name: docker-proxy
+              containerPort: 2375
+          volumeMounts:
+            - name: docker-socket
+              mountPath: /shared
+              readOnly: true
+          readinessProbe:
+            tcpSocket:
+              port: 2375
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 90
+      volumes:
+        - name: docker-socket
+          emptyDir: {{}}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: docker-engine
+  name: docker-socket-proxy
   namespace: {namespace}
 spec:
   selector:
     app: docker-engine
   ports:
-    - name: docker
+    - name: docker-proxy
       port: 2375
       targetPort: 2375
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: docker-socket-proxy
+  namespace: {app_namespace}
+spec:
+  type: ExternalName
+  externalName: docker-socket-proxy.{namespace}.svc.cluster.local
 """
 
 
@@ -202,12 +295,12 @@ spec:
 """
 
 
-def _secret_env_block(docker_host: str) -> list[str]:
+def _common_env_block(docker_host: str) -> list[str]:
     return [
         f"    FARNA_CONTROL_DOCKER_HOST: {json.dumps(docker_host)}",
-        '    FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT: "1"',
         f"    FARNA_CONTROL_RUNNER_MACHINE_ID: {json.dumps(MACHINE_ID)}",
         '    RUNNER_CAPACITY_GATE_ENABLED: "true"',
+        '    RUNNER_RECONCILER_DESTROY_ENABLED: "true"',
         '    SAQ_RUN_RETRIES: "20"',
         '    SAQ_REENQUEUE_WINDOW: "2"',
         '    SAQ_RUN_TIMEOUT: "600"',
@@ -218,7 +311,6 @@ def _secret_env_block(docker_host: str) -> list[str]:
 def render_chart_values(
     *,
     namespace: str,
-    dind_namespace: str,
     backend_repository: str,
     backend_tag: str,
     frontend_repository: str,
@@ -231,7 +323,6 @@ def render_chart_values(
     postgres_port: int = 5432,
     redis_port: int = 6379,
 ) -> str:
-    docker_host = f"tcp://docker-engine.{dind_namespace}.svc.cluster.local:2375"
     lines = [
         "namespace:",
         "  create: false",
@@ -268,15 +359,25 @@ def render_chart_values(
         f"    FERNET_KEY: {json.dumps(fernet_key)}",
         '    SAQ_AUTH_USERNAME: "proof"',
         f"    SAQ_AUTH_PASSWORD: {json.dumps(saq_password)}",
-        *_secret_env_block(docker_host),
+        *_common_env_block(DOCKER_HOST_ENDPOINT),
         "saqRunner:",
         "  replicaCount: 2",
+        "  affinity:",
+        "    podAntiAffinity:",
+        "      requiredDuringSchedulingIgnoredDuringExecution:",
+        "        - labelSelector:",
+        "            matchExpressions:",
+        "              - key: app.kubernetes.io/component",
+        "                operator: In",
+        "                values:",
+        "                  - saq-runner",
+        "          topologyKey: kubernetes.io/hostname",
         _VALUES_IMAGE,
         f"    repository: {json.dumps(backend_repository)}",
         f"    tag: {json.dumps(backend_tag)}",
         _VALUES_PULL_POLICY_NEVER,
         _VALUES_ENV,
-        *_secret_env_block(docker_host),
+        *_common_env_block(DOCKER_HOST_ENDPOINT),
         '    SAQ_WORKER_CONCURRENCY: "3"',
         "saqSystem:",
         _VALUES_REPLICA_COUNT_ONE,
@@ -285,7 +386,7 @@ def render_chart_values(
         f"    tag: {json.dumps(backend_tag)}",
         _VALUES_PULL_POLICY_NEVER,
         _VALUES_ENV,
-        *_secret_env_block(docker_host),
+        *_common_env_block(DOCKER_HOST_ENDPOINT),
         "frontend:",
         _VALUES_REPLICA_COUNT_ONE,
         _VALUES_IMAGE,
@@ -345,6 +446,7 @@ class RunnerReplicaHarness:
     phases: list[dict[str, Any]] = field(default_factory=list)
     steps: list[dict[str, Any]] = field(default_factory=list)
     _redactions: set[str] = field(default_factory=set)
+    _dind_pod: str = ""
 
     def _redact(self, text: str) -> str:
         value = text
@@ -452,19 +554,32 @@ class RunnerReplicaHarness:
     def create_cluster(self) -> None:
         attempt_started = datetime.now(UTC)
         with self.phase("cluster-create"):
+            fd, config_name = tempfile.mkstemp(prefix="helm-runner-kind-", suffix=".yaml")
+            os.close(fd)
+            config_file = Path(config_name)
             try:
-                self.command("kind-create-cluster", ["kind", "create", "cluster", "--name", self.cluster, "--wait", "180s"], timeout=300)
-            except (HarnessError, OSError) as exc:
+                config_file.write_text(render_kind_config(), encoding="utf-8")
                 try:
-                    owns_cluster = self._claim_failed_create(attempt_started)
-                except (HarnessError, OSError) as ownership_exc:
-                    raise HarnessError(f"kind cluster {self.cluster!r} ownership could not be proven after create failure; refusing to delete it: {ownership_exc}; create error: {exc}") from ownership_exc
-                if owns_cluster:
-                    self.cluster_owned = True
-                raise
+                    self.command(
+                        "kind-create-cluster",
+                        ["kind", "create", "cluster", "--name", self.cluster, "--config", str(config_file), "--wait", "180s"],
+                        timeout=300,
+                    )
+                except (HarnessError, OSError) as exc:
+                    try:
+                        owns_cluster = self._claim_failed_create(attempt_started)
+                    except (HarnessError, OSError) as ownership_exc:
+                        raise HarnessError(f"kind cluster {self.cluster!r} ownership could not be proven after create failure; refusing to delete it: {ownership_exc}; create error: {exc}") from ownership_exc
+                    if owns_cluster:
+                        self.cluster_owned = True
+                    raise
+            finally:
+                with contextlib.suppress(OSError):
+                    config_file.unlink()
             self.cluster_owned = True
             for namespace in (APP_NAMESPACE, DIND_NAMESPACE):
                 self.kube(f"create-namespace-{namespace}", "create", "namespace", namespace, timeout=60)
+            self.kube("wait-nodes", "wait", "--for=condition=Ready", "nodes", "--all", "--timeout=120s", timeout=180)
             self.kube("wait-coredns", "-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=120s", timeout=180)
 
     def prepare_images(self, image_tag: str) -> tuple[str, str]:
@@ -512,14 +627,16 @@ class RunnerReplicaHarness:
             self.command("docker-pull-postgres", ["docker", "pull", POSTGRES_IMAGE], timeout=600)
             self.command("docker-pull-redis", ["docker", "pull", REDIS_IMAGE], timeout=600)
             self.command("docker-pull-dind", ["docker", "pull", DIND_PULL_REF], timeout=900)
+            self.command("docker-pull-socket-proxy", ["docker", "pull", SOCKET_PROXY_PULL_REF], timeout=600)
             self.command("docker-pull-bash", ["docker", "pull", BASH_IMAGE], timeout=300)
             self.command("docker-tag-dind", ["docker", "tag", DIND_PULL_REF, DIND_LOCAL_REF], timeout=60)
+            self.command("docker-tag-socket-proxy", ["docker", "tag", SOCKET_PROXY_PULL_REF, SOCKET_PROXY_LOCAL_REF], timeout=60)
             archive = Path(tempfile.gettempdir()) / f"farna-helm-runners-deps-{uuid.uuid4().hex[:8]}.tar"
             self._redactions.add(str(archive))
             try:
                 self.command(
                     "docker-save-deps",
-                    ["docker", "image", "save", "--platform", _PLATFORM, "-o", str(archive), POSTGRES_IMAGE, REDIS_IMAGE, DIND_LOCAL_REF],
+                    ["docker", "image", "save", "--platform", _PLATFORM, "-o", str(archive), POSTGRES_IMAGE, REDIS_IMAGE, DIND_LOCAL_REF, SOCKET_PROXY_LOCAL_REF],
                     timeout=900,
                 )
                 self.command("kind-load-deps", ["kind", "load", "image-archive", str(archive), "--name", self.cluster], timeout=900)
@@ -547,7 +664,7 @@ class RunnerReplicaHarness:
         )
 
     def apply_dependencies(self, *, db_password: str, dind_manifest: Path, deps_manifest: Path, bash_archive: Path) -> str:
-        dind_manifest.write_text(render_dind_manifest(DIND_NAMESPACE), encoding="utf-8")
+        dind_manifest.write_text(render_dind_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE), encoding="utf-8")
         deps_manifest.write_text(render_dependencies_manifest(APP_NAMESPACE, db_password=db_password), encoding="utf-8")
         self._redactions.add(db_password)
         with self.phase("dependencies"):
@@ -560,6 +677,7 @@ class RunnerReplicaHarness:
             dind_pod = self.kube_text("dind-pod", "-n", DIND_NAMESPACE, "get", "pod", "-l", "app=docker-engine", "-o", "jsonpath={.items[0].metadata.name}", timeout=60).strip()
             if not dind_pod:
                 raise HarnessError("could not resolve the docker-engine pod")
+            self._dind_pod = dind_pod
             self.load_workspace_image_into_dind(dind_pod, bash_archive)
             self.kube("dind-create-workspace-network", "-n", DIND_NAMESPACE, "exec", dind_pod, "-c", "dind", "--", "docker", "network", "create", WORKSPACE_NETWORK, timeout=120)
         return dind_pod
@@ -584,69 +702,192 @@ class RunnerReplicaHarness:
             )
             self.kube("wait-runner-rollout", "-n", APP_NAMESPACE, "rollout", "status", "deployment/farna-control-saq-runner", "--timeout=180s", timeout=240)
 
-    def runner_pods(self) -> list[str]:
+    def _component_pods(self, component: str, expected: int) -> list[dict[str, Any]]:
         raw = self.kube_text(
-            "get-runner-pods",
+            f"get-{component}-pods",
             "-n",
             APP_NAMESPACE,
             "get",
             "pods",
             "-l",
-            "app.kubernetes.io/instance=farna-control,app.kubernetes.io/component=saq-runner",
+            f"app.kubernetes.io/instance={RELEASE},app.kubernetes.io/component={component}",
             "-o",
             "json",
             timeout=60,
         )
         payload = json.loads(raw)
-        names: list[str] = []
+        pods: list[dict[str, Any]] = []
         for item in payload.get("items", []):
+            name = str(item.get("metadata", {}).get("name"))
             status = item.get("status", {})
             if status.get("phase") != "Running":
-                raise HarnessError(f"runner pod {item.get('metadata', {}).get('name')} is not Running: {status.get('phase')}")
+                raise HarnessError(f"{component} pod {name} is not Running: {status.get('phase')}")
             conditions = {condition.get("type"): condition.get("status") for condition in status.get("conditions", [])}
             if conditions.get("Ready") != "True":
-                raise HarnessError(f"runner pod {item.get('metadata', {}).get('name')} is not Ready: {conditions}")
-            names.append(str(item.get("metadata", {}).get("name")))
-        if len(names) != 2:
-            raise HarnessError(f"expected two Running Ready saq-runner pods, found {names}")
-        return sorted(names)
+                raise HarnessError(f"{component} pod {name} is not Ready: {conditions}")
+            node_name = str(item.get("spec", {}).get("nodeName") or "")
+            if not node_name:
+                raise HarnessError(f"{component} pod {name} has no nodeName")
+            pods.append({"name": name, "node": node_name})
+        if len(pods) != expected:
+            raise HarnessError(f"expected {expected} Running Ready {component} pods, found {pods}")
+        return sorted(pods, key=lambda pod: pod["name"])
 
-    def run_driver(self) -> dict[str, Any]:
-        backend_pod = self.kube_text(
+    def runner_pods(self) -> list[dict[str, Any]]:
+        pods = self._component_pods("saq-runner", 2)
+        nodes = sorted({pod["node"] for pod in pods})
+        if len(nodes) != 2:
+            raise HarnessError(f"expected two saq-runner pods on distinct nodes, got {pods}")
+        return pods
+
+    def system_pods(self) -> list[dict[str, Any]]:
+        return self._component_pods("saq-system", 1)
+
+    def cluster_node_names(self) -> list[str]:
+        raw = self.kube_text(
+            "get-cluster-nodes",
+            "get",
+            "nodes",
+            "-o",
+            "jsonpath={.items[*].metadata.name}",
+            timeout=60,
+        )
+        return sorted(name for name in raw.split() if name)
+
+    def backend_pod(self) -> str:
+        raw = self.kube_text(
             "get-backend-pod",
             "-n",
             APP_NAMESPACE,
             "get",
             "pods",
             "-l",
-            "app.kubernetes.io/instance=farna-control,app.kubernetes.io/component=backend",
+            f"app.kubernetes.io/instance={RELEASE},app.kubernetes.io/component=backend",
             "-o",
             "jsonpath={.items[0].metadata.name}",
             timeout=60,
         ).strip()
-        if not backend_pod:
+        if not raw:
             raise HarnessError("could not resolve the backend pod")
-        script_bytes = DRIVER_SCRIPT.read_bytes()
-        proc = self.kube(
-            "run-evidence-driver",
+        return raw
+
+    def run_in_pod(
+        self,
+        name: str,
+        pod: str,
+        container: str,
+        args: list[str],
+        *,
+        timeout: int,
+        expected: tuple[int, ...] = (0,),
+    ) -> subprocess.CompletedProcess[bytes]:
+        return self.kube(
+            name,
             "-n",
             APP_NAMESPACE,
             "exec",
             "-i",
-            backend_pod,
+            pod,
             "-c",
-            "backend",
+            container,
             "--",
             "python",
             "-",
-            input_bytes=script_bytes,
-            timeout=600,
+            *args,
+            input_bytes=DRIVER_SCRIPT.read_bytes(),
+            timeout=timeout,
+            expected=expected,
         )
+
+    @staticmethod
+    def _evidence_from_stdout(proc: subprocess.CompletedProcess[bytes], prefix: str, label: str) -> dict[str, Any]:
         stdout = proc.stdout.decode("utf-8", errors="replace")
         for line in reversed(stdout.splitlines()):
-            if line.startswith(EVIDENCE_PREFIX):
-                return json.loads(line[len(EVIDENCE_PREFIX) :])
-        raise HarnessError(f"driver produced no evidence line\nstdout:\n{stdout[-4000:]}\nstderr:\n{proc.stderr.decode('utf-8', errors='replace')[-4000:]}")
+            if line.startswith(prefix):
+                payload = json.loads(line[len(prefix) :])
+                if not isinstance(payload, dict):
+                    raise HarnessError(f"{label} produced a non-object evidence payload")
+                if payload.get("error"):
+                    raise HarnessError(f"{label} failed: {payload['error']}")
+                return payload
+        raise HarnessError(f"{label} produced no evidence line\nstdout:\n{stdout[-4000:]}\nstderr:\n{proc.stderr.decode('utf-8', errors='replace')[-4000:]}")
+
+    def run_driver(self, backend_pod: str) -> dict[str, Any]:
+        proc = self.run_in_pod("run-evidence-driver", backend_pod, "backend", [], timeout=600)
+        evidence = self._evidence_from_stdout(proc, EVIDENCE_PREFIX, "evidence driver")
+        validate_evidence(evidence)
+        return evidence
+
+    def cleanup_injected_direct(self, container_ids: list[str]) -> None:
+        ids = [container_id for container_id in container_ids if container_id]
+        if not ids:
+            return
+        if not self._dind_pod:
+            print("no docker-engine pod is recorded; cannot run fallback orphan cleanup", file=sys.stderr)
+            return
+        try:
+            self.kube(
+                "orphan-fallback-cleanup",
+                "-n",
+                DIND_NAMESPACE,
+                "exec",
+                self._dind_pod,
+                "-c",
+                "dind",
+                "--",
+                "docker",
+                "rm",
+                "-f",
+                *ids,
+                timeout=60,
+                expected=(0, 1),
+            )
+        except Exception as exc:
+            print(f"fallback orphan cleanup could not run: {exc}", file=sys.stderr)
+
+    def run_orphan_recovery(self, runner_pod: str, backend_pod: str, expected_machine_id: str) -> dict[str, Any]:
+        orphan_run_id = str(uuid.uuid4())
+        foreign_run_id = str(uuid.uuid4())
+        inject_payload = {
+            "orphan_run_id": orphan_run_id,
+            "foreign_run_id": foreign_run_id,
+            "foreign_machine_id": FOREIGN_MACHINE_ID,
+            "created_at_epoch": int(time.time()) - ORPHAN_AGE_SECONDS,
+        }
+        injected: dict[str, Any] | None = None
+        try:
+            inject_proc = self.run_in_pod(
+                "inject-orphan-container",
+                runner_pod,
+                "saq-runner",
+                ["orphan-inject", json.dumps(inject_payload)],
+                timeout=180,
+            )
+            injected = self._evidence_from_stdout(inject_proc, ORPHAN_EVIDENCE_PREFIX, "orphan injection")
+            observe_payload = {
+                "orphan_container_id": injected["orphan_container_id"],
+                "foreign_container_id": injected["foreign_container_id"],
+                "orphan_run_id": orphan_run_id,
+                "foreign_run_id": foreign_run_id,
+                "not_before_epoch": float(injected["injected_at_epoch"]),
+                "deadline_seconds": 420.0,
+            }
+            observe_proc = self.run_in_pod(
+                "observe-orphan-recovery",
+                backend_pod,
+                "backend",
+                ["orphan-observe", json.dumps(observe_payload)],
+                timeout=480,
+                expected=(0, 1),
+            )
+            observed = self._evidence_from_stdout(observe_proc, ORPHAN_EVIDENCE_PREFIX, "orphan observation")
+            evidence = {**injected, **observed, "expected_machine_id": expected_machine_id}
+            validate_orphan_evidence(evidence)
+            return evidence
+        except Exception:
+            if injected is not None:
+                self.cleanup_injected_direct([str(injected.get("orphan_container_id") or ""), str(injected.get("foreign_container_id") or "")])
+            raise
 
     def collect_diagnostics(self) -> str:
         commands = [
@@ -656,6 +897,7 @@ class RunnerReplicaHarness:
             ("saq-runner-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=saq-runner", "--tail=200", "--prefix"]),
             ("saq-system-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=saq-system", "--tail=100", "--prefix"]),
             ("backend-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=backend", "--tail=100", "--prefix"]),
+            ("docker-engine-logs", ["-n", DIND_NAMESPACE, "logs", "-l", "app=docker-engine", "--all-containers=true", "--tail=100", "--prefix"]),
         ]
         parts: list[str] = []
         for name, args in commands:
@@ -707,6 +949,7 @@ def _write_evidence(evidence_dir: Path, matrix: dict[str, Any], harness: RunnerR
         "workspace_machine_ids_by_run",
     )
     lines.extend(f"{key}: {json.dumps(evidence[key], sort_keys=True)}" for key in keys if key in evidence)
+    lines.extend(f"{key}: {json.dumps(matrix[key], sort_keys=True)}" for key in ("cluster_nodes", "runner_pod_nodes", "system_pods", "orphan_recovery") if key in matrix)
     if matrix.get("error"):
         lines.append(f"error: {matrix['error']}")
     (evidence_dir / "report.txt").write_text(harness._redact("\n".join(lines)) + "\n", encoding="utf-8")
@@ -739,7 +982,6 @@ def _run(args: argparse.Namespace) -> int:
         values_path.write_text(
             render_chart_values(
                 namespace=APP_NAMESPACE,
-                dind_namespace=DIND_NAMESPACE,
                 backend_repository=backend_repo,
                 backend_tag=image_tag,
                 frontend_repository=frontend_repo,
@@ -753,13 +995,24 @@ def _run(args: argparse.Namespace) -> int:
             encoding="utf-8",
         )
         harness.install_chart(values_path)
-        runner_pods = harness.runner_pods()
-        evidence = harness.run_driver()
-        validate_evidence(evidence)
+        cluster_nodes = harness.cluster_node_names()
+        if len(cluster_nodes) != WORKER_NODES + 1:
+            raise HarnessError(f"expected {WORKER_NODES + 1} kind nodes, found {cluster_nodes}")
+        runner_placements = harness.runner_pods()
+        system_placements = harness.system_pods()
+        backend_pod = harness.backend_pod()
+        evidence = harness.run_driver(backend_pod)
+        orphan_recovery = harness.run_orphan_recovery(runner_placements[0]["name"], backend_pod, str(evidence["expected_machine_id"]))
+        runner_pods = [pod["name"] for pod in runner_placements]
         matrix.update(
             {
                 "runner_pods": runner_pods,
+                "runner_pod_nodes": {pod["name"]: pod["node"] for pod in runner_placements},
+                "runner_nodes_distinct": len({pod["node"] for pod in runner_placements}) == 2,
+                "system_pods": system_placements,
+                "cluster_nodes": cluster_nodes,
                 "runner_replica_count": len(runner_pods),
+                "orphan_recovery": orphan_recovery,
                 "backend_image": f"{backend_repo}:{image_tag}",
                 "frontend_image": f"{frontend_repo}:{image_tag}",
                 "evidence": evidence,
@@ -798,7 +1051,7 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Live kind proof for two Helm saq-runner replicas on one shared runs queue.")
+    parser = argparse.ArgumentParser(description="Live multi-node kind proof for two Helm saq-runner replicas behind one filtered Docker socket proxy.")
     parser.add_argument("--cluster-name", default="", help="kind cluster name (blank = unique generated name)")
     parser.add_argument("--evidence-dir", type=Path, default=Path(tempfile.gettempdir()) / "helm-runner-replicas-evidence")
     parser.add_argument("--timeout", type=int, default=300, help="default per-command timeout in seconds")
