@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "1cf4f8b2166e335751cf0aee04df6cca77fc0260",
-  "batch_head_sha": "1cf4f8b2166e335751cf0aee04df6cca77fc0260",
+  "batch_head_sha": "c3320083ad34ecda966d770b973dd9b981032f2a",
   "batch_id": "1797956138-fb83d15f",
   "branch": "batch/1797956138-fb83d15f",
-  "checkpointed_at": "2026-12-22T16:15:54Z",
+  "checkpointed_at": "2026-12-22T16:15:58Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-22T16:15:58Z",
+      "head_sha": "c3320083ad34ecda966d770b973dd9b981032f2a",
+      "included_count": 1,
+      "pending_count": 1,
+      "pr_number": 4626
+    }
+  ],
   "created_at": "2026-12-22T16:15:38Z",
   "dispatched_at": null,
   "excluded": [
@@ -95,12 +103,7 @@
       "title": "feat(FAR-3408): define canonical governance-envelope diff across cells and kit"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3415-snapshot-receipt-evidence",
       "head_sha": "57090125d7775c6aba72e7a9c02ce943647347d3",
@@ -114,7 +117,13 @@
       ],
       "number": 4626,
       "title": "feat(FAR-3415): include snapshot identity and provenance in receipt and evidence chain"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3420-key-rotation-revocation",
       "head_sha": "dcb580a2290a4f827e712867cde461f36ea0b61a",
@@ -133,6 +142,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-22T16:15:54Z",
+  "updated_at": "2026-12-22T16:15:58Z",
   "version": 1
 }
