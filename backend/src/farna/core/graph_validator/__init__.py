@@ -3394,10 +3394,6 @@ class GraphValidator:
                     node_id,
                 )
 
-    # ------------------------------------------------------------------
-    # Agent version pins
-    # ------------------------------------------------------------------
-
     async def _check_agent_version_pins(
         self,
         graph_json: dict[str, Any],
