@@ -540,6 +540,19 @@ async def _validate_and_load_bundle(
             "bundle_digest_mismatch",
             payload={"grant_id": str(grant.id), "run_id": str(grant.run_id), "node_id": str(grant.node_id), "agent_version_id": str(version_id), "bundle_digest": grant.bundle_digest},
         )
+    from farna.core.agent_bundle import AgentBundleError, verify_bundle_bytes
+
+    try:
+        verify_bundle_bytes(
+            bundle_bytes,
+            expect_digest=str(pin.bundle_digest),
+            agent_version_id=str(version_id),
+        )
+    except AgentBundleError:
+        raise AgentBundleGrantDeniedError(
+            "bundle_invalid",
+            payload={"grant_id": str(grant.id), "run_id": str(grant.run_id), "node_id": str(grant.node_id), "agent_version_id": str(version_id), "bundle_digest": grant.bundle_digest},
+        ) from None
     grant.last_used_at = now
     await session.flush()
     return AgentBundleFetchResult(

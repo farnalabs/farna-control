@@ -261,6 +261,63 @@ async def test_bundle_endpoint_refuses_pin_mismatch_draft_and_bad_digest(
     assert bad_text
 
 
+async def test_bundle_endpoint_refuses_invalid_or_secret_bearing_bundle_bytes(
+    bundle_client: AsyncClient,
+    db_engine: AsyncEngine,
+) -> None:
+    from farna.core.agent_bundle import canonical_json
+
+    for label, file_content in (
+        ("malformed", None),
+        ("secret-ref", "key: secretref://vault/key\n"),
+        ("literal-secret", "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n"),
+    ):
+        org_id = await seed_org(db_engine)
+        account_id = await seed_account(db_engine, org_id)
+        agent_id = await seed_agent(db_engine, org_id, account_id)
+        candidate_id = uuid.uuid4()
+        if file_content is None:
+            raw_text = "not-json"
+        else:
+            raw_text = canonical_json(
+                {
+                    "schemaVersion": 1,
+                    "agentId": "bundle-agent",
+                    "agentVersionId": str(candidate_id),
+                    "harness": "opencodev1",
+                    "personaId": "builder",
+                    "modelId": "gpt-4o-mini",
+                    "files": [{"path": "personas/builder.yaml", "content": file_content}],
+                }
+            )
+        version_id, _, bundle_digest = await seed_bundle_version(
+            db_engine,
+            org_id,
+            agent_id,
+            version_id=candidate_id,
+            bundle_text=raw_text,
+        )
+        snapshot_id, run_id = await _seed_running(db_engine, org_id=org_id, account_id=account_id, version_id=version_id, bundle_digest=bundle_digest)
+        token, prefix, hashed = generate_bundle_token()
+        await insert_raw_grant(
+            db_engine,
+            org_id=org_id,
+            run_id=run_id,
+            snapshot_id=snapshot_id,
+            node_id=NODE_ID,
+            attempt_id=attempt_key_for(run_id),
+            agent_version_id=version_id,
+            bundle_digest=bundle_digest,
+            token=token,
+            prefix=prefix,
+            hashed=hashed,
+            expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        )
+        response = await bundle_client.get(f"/api/v1/agent-versions/{version_id}/bundle", headers={"Authorization": f"Bearer {token}"})
+        assert response.status_code == 403, label
+        assert "bundle_invalid" in response.text
+
+
 async def test_cancel_endpoint_revokes_bundle_grant_immediately(
     bundle_client: AsyncClient,
     db_engine: AsyncEngine,

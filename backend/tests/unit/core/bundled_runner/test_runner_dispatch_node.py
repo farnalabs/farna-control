@@ -337,9 +337,12 @@ async def test_bundled_runner_isolates_bundle_token_from_harness(patch_node_runn
             "_resolved_agent_version_id": str(grant.agent_version_id),
         }
     )
-    await runner_dispatch.run_bundled_runner_node(_state(), config, _route(provider))
+    state = _state()
+    await runner_dispatch.run_bundled_runner_node(state, config, _route(provider))
     prepare.assert_awaited_once()
     assert fetch.await_args.args[2] is bootstrap
+    assert "_agent_bundle_bootstrap" not in state
+    assert token not in repr(state)
     assert len(provider.stream_environments) == 1
     harness_env = provider.stream_environments[0]
     harness_command = " ".join(provider.stream_commands[0])

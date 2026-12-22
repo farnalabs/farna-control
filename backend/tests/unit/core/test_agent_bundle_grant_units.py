@@ -42,6 +42,22 @@ _VER = uuid.UUID("44444444-4444-4444-4444-444444444444")
 _SNAP = uuid.UUID("55555555-5555-5555-5555-555555555555")
 
 
+def _valid_bundle_text(agent_version_id: uuid.UUID) -> str:
+    from farna.core.agent_bundle import canonical_json
+
+    return canonical_json(
+        {
+            "schemaVersion": 1,
+            "agentId": "bundle-agent",
+            "agentVersionId": str(agent_version_id),
+            "harness": "opencodev1",
+            "personaId": "builder",
+            "modelId": "gpt-4o-mini",
+            "files": [{"path": "personas/builder.yaml", "content": "name: builder\n"}],
+        }
+    )
+
+
 class _Result:
     def __init__(self, *, scalar: Any = None, rowcount: int = 0, scalars_value: Any = None, first_value: Any = None) -> None:
         self._scalar = scalar
@@ -319,7 +335,7 @@ class TestValidationBranches:
 
     async def test_valid_bundle_sets_last_used_and_returns_bytes(self) -> None:
         token = "abg_" + "a" * 32
-        text_value = "{}"
+        text_value = _valid_bundle_text(_VER)
         digest = grants._sha256_hex(text_value)
         grant = _grant_row(hashed_secret=hash_bundle_token(token), bundle_digest=digest)
         version = SimpleNamespace(status="published", bundle_text=text_value, bundle_digest=digest)
@@ -333,10 +349,66 @@ class TestValidationBranches:
         )
         now = datetime.now(UTC)
         result = await _validate_and_load_bundle(session, org_id=_ORG, token=token, version_id=_VER, now=now)
-        assert result.bundle_bytes == b"{}"
+        assert result.bundle_bytes == text_value.encode("utf-8")
         assert result.bundle_digest == digest
         assert grant.last_used_at == now
         assert session.flush_count == 1
+
+    @pytest.mark.parametrize(
+        "bad_text",
+        [
+            "not-json",
+            '{"schemaVersion":1}',
+            '{"schemaVersion":1,"agentId":"bundle-agent","agentVersionId":"other-version","harness":"opencodev1","personaId":"builder","modelId":"gpt-4o-mini","files":[{"path":"personas/builder.yaml","content":"name: builder\\n"}]}',
+        ],
+        ids=["malformed-json", "missing-fields", "wrong-version-identity"],
+    )
+    async def test_invalid_bundle_bytes_are_denied_before_return(self, bad_text: str) -> None:
+        token = "abg_" + "a" * 32
+        digest = grants._sha256_hex(bad_text)
+        grant = _grant_row(hashed_secret=hash_bundle_token(token), bundle_digest=digest)
+        version = SimpleNamespace(status="published", bundle_text=bad_text, bundle_digest=digest)
+        session = _FakeSession(
+            [
+                _Result(scalar=grant),
+                _Result(scalar=_run_row()),
+                _Result(scalar=SimpleNamespace(agent_version_id=_VER, bundle_digest=digest)),
+                _Result(scalar=version),
+            ]
+        )
+        with pytest.raises(AgentBundleGrantDeniedError) as exc:
+            await _validate_and_load_bundle(session, org_id=_ORG, token=token, version_id=_VER, now=datetime.now(UTC))
+        assert exc.value.reason == "bundle_invalid"
+
+    async def test_secret_reference_bundle_bytes_are_denied_before_return(self) -> None:
+        from farna.core.agent_bundle import canonical_json
+
+        token = "abg_" + "a" * 32
+        bad_text = canonical_json(
+            {
+                "schemaVersion": 1,
+                "agentId": "bundle-agent",
+                "agentVersionId": str(_VER),
+                "harness": "opencodev1",
+                "personaId": "builder",
+                "modelId": "gpt-4o-mini",
+                "files": [{"path": "personas/builder.yaml", "content": "key: secretref://vault/key\n"}],
+            }
+        )
+        digest = grants._sha256_hex(bad_text)
+        grant = _grant_row(hashed_secret=hash_bundle_token(token), bundle_digest=digest)
+        version = SimpleNamespace(status="published", bundle_text=bad_text, bundle_digest=digest)
+        session = _FakeSession(
+            [
+                _Result(scalar=grant),
+                _Result(scalar=_run_row()),
+                _Result(scalar=SimpleNamespace(agent_version_id=_VER, bundle_digest=digest)),
+                _Result(scalar=version),
+            ]
+        )
+        with pytest.raises(AgentBundleGrantDeniedError) as exc:
+            await _validate_and_load_bundle(session, org_id=_ORG, token=token, version_id=_VER, now=datetime.now(UTC))
+        assert exc.value.reason == "bundle_invalid"
 
 
 class TestFetchAuditRevokeAndLookupBranches:

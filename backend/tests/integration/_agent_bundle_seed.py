@@ -33,7 +33,19 @@ def attempt_key_for(run_id: uuid.UUID, node_id: uuid.UUID = NODE_ID, claim: int 
 
 
 def _bundle_text(version_id: uuid.UUID) -> str:
-    return json.dumps({"schemaVersion": 1, "agentVersionId": str(version_id), "files": []}, sort_keys=True, separators=(",", ":"))
+    from farna.core.agent_bundle import canonical_json
+
+    return canonical_json(
+        {
+            "schemaVersion": 1,
+            "agentId": "bundle-agent",
+            "agentVersionId": str(version_id),
+            "harness": "opencodev1",
+            "personaId": "builder",
+            "modelId": "gpt-4o-mini",
+            "files": [{"path": "personas/builder.yaml", "content": "name: builder\n"}],
+        }
+    )
 
 
 async def seed_org(db_engine: AsyncEngine) -> uuid.UUID:
@@ -79,12 +91,13 @@ async def seed_bundle_version(
     org_id: uuid.UUID,
     agent_id: uuid.UUID,
     *,
+    version_id: uuid.UUID | None = None,
     version_no: int = 1,
     status: str = "published",
     bundle_text: str | None = None,
     digest_override: str | None = None,
 ) -> tuple[uuid.UUID, str, str]:
-    version_id = uuid.uuid4()
+    version_id = version_id or uuid.uuid4()
     text_value = bundle_text if bundle_text is not None else _bundle_text(version_id)
     digest = digest_override if digest_override is not None else hashlib.sha256(text_value.encode("utf-8")).hexdigest()
     published = status != "draft"

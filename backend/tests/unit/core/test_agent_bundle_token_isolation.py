@@ -140,6 +140,7 @@ async def test_runner_env_resolution_never_puts_fetch_token_in_harness_env(
     monkeypatch.setattr(nrm, "_sandbox_issue_run_credential_for_sandbox", AsyncMock(return_value=None))
     monkeypatch.setattr(nrm, "_sandbox_resolve_runner_bindings", AsyncMock(return_value={}))
     state: dict[str, object] = {}
+    bootstrap_sink: list[object] = []
 
     async def _session_cm():
         return SimpleNamespace(
@@ -162,10 +163,13 @@ async def test_runner_env_resolution_never_puts_fetch_token_in_harness_env(
             sandbox_timeout=60,
             input_json="{}",
             provider="runner_docker",
+            bootstrap_sink=bootstrap_sink,
         )
     )
     assert claimed is False
-    assert state["_agent_bundle_bootstrap"] is bootstrap
+    assert bootstrap_sink == [bootstrap]
+    assert "_agent_bundle_bootstrap" not in state
+    assert _TOKEN not in repr(state)
     assert envs[AGENT_BUNDLE_PATH_ENV] == bootstrap.bundle_path
     assert AGENT_BUNDLE_TOKEN_ENV not in envs
     assert CONTROL_URL_ENV not in envs

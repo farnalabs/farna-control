@@ -1395,6 +1395,7 @@ class _SandboxEnvSetupRequest:
     input_json: str
     provider: str
     runner_bindings: dict[str, str] | None = None
+    bootstrap_sink: list[Any] | None = None
 
 
 async def _resolve_sandbox_envs_with_script_setup(
@@ -1527,7 +1528,8 @@ async def _resolve_sandbox_envs_with_script_setup(
         sandbox_timeout=sandbox_timeout,
         provider_type=provider,
     )
-    state["_agent_bundle_bootstrap"] = bootstrap
+    if request.bootstrap_sink is not None:
+        request.bootstrap_sink.append(bootstrap)
     if bootstrap is not None:
         sandbox_envs[AGENT_BUNDLE_PATH_ENV] = bootstrap.bundle_path
     assert_no_provider_credentials_in_container(environment=sandbox_envs)
@@ -2192,6 +2194,7 @@ async def run_bundled_runner_node(
                 provider_type=route.provider_type,
             )
 
+        bootstrap_sink: list[Any] = []
         sandbox_envs, script_lease_claimed = await _resolve_sandbox_envs_with_script_setup(
             _SandboxEnvSetupRequest(
                 node_def=node_def,
@@ -2208,6 +2211,7 @@ async def run_bundled_runner_node(
                 input_json=input_json,
                 provider=route.provider_type,
                 runner_bindings=resolved_runner_bindings,
+                bootstrap_sink=bootstrap_sink,
             )
         )
 
@@ -2240,7 +2244,7 @@ async def run_bundled_runner_node(
             sandbox_mode=sandbox_mode,
         )
         stream_broker = _run_broker_for(run_id)
-        bootstrap = state.get("_agent_bundle_bootstrap")
+        bootstrap = bootstrap_sink[0] if bootstrap_sink else None
         if bootstrap is not None:
             from farna.core.agent_bundle_grants import run_agent_bundle_bootstrap_fetch
 
