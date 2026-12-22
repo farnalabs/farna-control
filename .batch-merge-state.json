@@ -7,25 +7,6 @@
   "checkpointed_at": "2026-12-22T20:10:39Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1797970225-5cf769a9::4547": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1797970225-5cf769a9",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "\n{\"type\":\"step_start\",\"timestamp\":1797972466474,\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"part\":{\"id\":\"prt_29f829b18001sIBB5XID0KtRqy\",\"messageID\":\"msg_29f829275001A351Ix3Knoov3l\",\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797972469775,\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"part\":{\"id\":\"prt_29f82a7d4001y0ki9IA5CFwlmt\",\"messageID\":\"msg_29f829275001A351Ix3Knoov3l\",\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"type\":\"text\",\"text\":\"Cannot resolve safely: the only conflicted path, `.github/pipeline-heartbeat.json`, is explicitly forbidden to edit, and the previous attempt failed for modifying it. I left the working tree and conflict markers untouched for the orchestrator to abort this PR merge.\",\"time\":{\"start\":1797972469716,\"end\":1797972469721}}}\n{\"type\":\"step_finish\",\"timestamp\":1797972469775,\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"part\":{\"id\":\"prt_29f82a7dd001120YAUCvX4sKts\",\"reason\":\"stop\",\"messageID\":\"msg_29f829275001A351Ix3Knoov3l\",\"sessionID\":\"ses_d607d8ea8ffejFDv6kmXpPS6wl\",\"type\":\"step-finish\",\"tokens\":{\"total\":25308,\"input\":815,\"output\":54,\"reasoning\":399,\"cache\":{\"write\":0,\"read\":24040}},\"cost\":0.00046617}}\n"
-      },
-      "forbidden_paths": [
-        ".github/pipeline-heartbeat.json"
-      ],
-      "last_failure_at": "2026-12-22T20:47:49Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4547,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "8b60aac2-d288-49cc-815b-a680a8813d09",
   "created_at": "2026-12-22T20:10:26Z",
   "dispatched_at": null,
@@ -86,6 +67,21 @@
       "number": 4532,
       "reason": "merge conflict unresolved",
       "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": ":\"step_start\",\"timestamp\":1797972697355,\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"part\":{\"id\":\"prt_29f862105001zRrQkWzxyTbjuw\",\"messageID\":\"msg_29f861726001W7ogUcn6uq2xqu\",\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797972698036,\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"part\":{\"id\":\"prt_29f862229001nQIgP6Q0Lh94qm\",\"messageID\":\"msg_29f861726001W7ogUcn6uq2xqu\",\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"type\":\"text\",\"text\":\"Cannot resolve safely: the only conflicted path, `.github/pipeline-heartbeat.json`, is explicitly forbidden to edit, and the previous attempt already failed for modifying it. Left the working tree and conflict markers untouched; the orchestrator should abort this PR merge.\",\"time\":{\"start\":1797972697641,\"end\":1797972697996}}}\n{\"type\":\"step_finish\",\"timestamp\":1797972698036,\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"part\":{\"id\":\"prt_29f862390001pWwfrTaE7leFux\",\"reason\":\"stop\",\"messageID\":\"msg_29f861726001W7ogUcn6uq2xqu\",\"sessionID\":\"ses_d607a0736ffeyOQdhW8WRpJjLm\",\"type\":\"step-finish\",\"tokens\":{\"total\":25982,\"input\":2067,\"output\":55,\"reasoning\":52,\"cache\":{\"write\":0,\"read\":23808}},\"cost\":0.000445674}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        ".github/pipeline-heartbeat.json"
+      ],
+      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
+      "number": 4547,
+      "reason": "merge conflict unresolved",
+      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
     }
   ],
   "included": [],
@@ -94,21 +90,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "real-roll-3339",
-      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
-      "labels": [
-        "agent-generated",
-        "cant-autofix",
-        "changelog: none",
-        "risk: high",
-        "area: backend",
-        "area: ci",
-        "area: docs"
-      ],
-      "number": 4547,
-      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
-    },
     {
       "head_ref": "deliver/far-3241-product-map",
       "head_sha": "a3e17962c6fde8a8b1a4ee5f2976b74b4860d102",
@@ -173,6 +154,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-22T20:48:21Z",
+  "updated_at": "2026-12-22T20:51:38Z",
   "version": 1
 }
