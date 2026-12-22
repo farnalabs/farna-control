@@ -43,6 +43,11 @@ DB_NAME = "farna_proof"
 DB_USER = "farna_proof"
 _CLUSTER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _PLATFORM = "linux/amd64"
+_VALUES_REPLICA_COUNT_ONE = "  replicaCount: 1"
+_VALUES_IMAGE = "  image:"
+_VALUES_PULL_POLICY_NEVER = "    pullPolicy: Never"
+_VALUES_ENV = "  env:"
+_ROLLOUT_TIMEOUT_240S = "--timeout=240s"
 
 
 class HarnessError(RuntimeError):
@@ -251,14 +256,14 @@ def render_chart_values(
         f"  port: {redis_port}",
         "  db: 0",
         "backend:",
-        "  replicaCount: 1",
-        "  image:",
+        _VALUES_REPLICA_COUNT_ONE,
+        _VALUES_IMAGE,
         f"    repository: {json.dumps(backend_repository)}",
         f"    tag: {json.dumps(backend_tag)}",
-        "    pullPolicy: Never",
+        _VALUES_PULL_POLICY_NEVER,
         "  admin:",
         f"    users: {json.dumps(admin_users)}",
-        "  env:",
+        _VALUES_ENV,
         f"    SECRET_KEY: {json.dumps(secret_key)}",
         f"    FERNET_KEY: {json.dumps(fernet_key)}",
         '    SAQ_AUTH_USERNAME: "proof"',
@@ -266,33 +271,33 @@ def render_chart_values(
         *_secret_env_block(docker_host),
         "saqRunner:",
         "  replicaCount: 2",
-        "  image:",
+        _VALUES_IMAGE,
         f"    repository: {json.dumps(backend_repository)}",
         f"    tag: {json.dumps(backend_tag)}",
-        "    pullPolicy: Never",
-        "  env:",
+        _VALUES_PULL_POLICY_NEVER,
+        _VALUES_ENV,
         *_secret_env_block(docker_host),
         '    SAQ_WORKER_CONCURRENCY: "3"',
         "saqSystem:",
-        "  replicaCount: 1",
-        "  image:",
+        _VALUES_REPLICA_COUNT_ONE,
+        _VALUES_IMAGE,
         f"    repository: {json.dumps(backend_repository)}",
         f"    tag: {json.dumps(backend_tag)}",
-        "    pullPolicy: Never",
-        "  env:",
+        _VALUES_PULL_POLICY_NEVER,
+        _VALUES_ENV,
         *_secret_env_block(docker_host),
         "frontend:",
-        "  replicaCount: 1",
-        "  image:",
+        _VALUES_REPLICA_COUNT_ONE,
+        _VALUES_IMAGE,
         f"    repository: {json.dumps(frontend_repository)}",
         f"    tag: {json.dumps(frontend_tag)}",
-        "    pullPolicy: Never",
+        _VALUES_PULL_POLICY_NEVER,
         "migration:",
         "  enabled: true",
-        "  image:",
+        _VALUES_IMAGE,
         f"    repository: {json.dumps(backend_repository)}",
         f"    tag: {json.dumps(backend_tag)}",
-        "    pullPolicy: Never",
+        _VALUES_PULL_POLICY_NEVER,
     ]
     return "\n".join(lines) + "\n"
 
@@ -549,9 +554,9 @@ class RunnerReplicaHarness:
             self.command("docker-save-workspace-image", ["docker", "save", BASH_IMAGE, "-o", str(bash_archive)], timeout=180)
             self.kube("apply-dind", "apply", "-f", str(dind_manifest), timeout=120)
             self.kube("apply-deps", "apply", "-f", str(deps_manifest), timeout=120)
-            self.kube("wait-dind", "-n", DIND_NAMESPACE, "rollout", "status", "deployment/docker-engine", "--timeout=240s", timeout=300)
-            self.kube("wait-postgres", "-n", APP_NAMESPACE, "rollout", "status", "deployment/postgres", "--timeout=240s", timeout=300)
-            self.kube("wait-redis", "-n", APP_NAMESPACE, "rollout", "status", "deployment/redis", "--timeout=240s", timeout=300)
+            self.kube("wait-dind", "-n", DIND_NAMESPACE, "rollout", "status", "deployment/docker-engine", _ROLLOUT_TIMEOUT_240S, timeout=300)
+            self.kube("wait-postgres", "-n", APP_NAMESPACE, "rollout", "status", "deployment/postgres", _ROLLOUT_TIMEOUT_240S, timeout=300)
+            self.kube("wait-redis", "-n", APP_NAMESPACE, "rollout", "status", "deployment/redis", _ROLLOUT_TIMEOUT_240S, timeout=300)
             dind_pod = self.kube_text("dind-pod", "-n", DIND_NAMESPACE, "get", "pod", "-l", "app=docker-engine", "-o", "jsonpath={.items[0].metadata.name}", timeout=60).strip()
             if not dind_pod:
                 raise HarnessError("could not resolve the docker-engine pod")

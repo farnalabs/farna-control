@@ -23,6 +23,8 @@ RUN_COUNT = 4
 NODE_ID = "capacity-node"
 SCRIPT_COMMAND = "printf '%s' '{\"status\":\"completed\"}' > /home/user/output.json; sleep 8"
 EVIDENCE_PREFIX = "HELM_RUNNER_REPLICA_EVIDENCE "
+POSTGRESQL_URL = "postgresql://"
+POSTGRESQL_ASYNCPG_URL = "postgresql+asyncpg://"
 
 
 class EvidenceError(AssertionError):
@@ -84,7 +86,7 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
 
 
 def _normalize_db_url(raw: str) -> str:
-    return raw.replace("postgresql+asyncpg://", "postgresql://", 1)
+    return raw.replace(POSTGRESQL_ASYNCPG_URL, POSTGRESQL_URL, 1)
 
 
 def _database_url() -> str:
@@ -98,8 +100,8 @@ def _sqlalchemy_database_url() -> str:
     raw = os.environ.get("FARNA_CONTROL_SYSTEM_DATABASE_URL") or os.environ.get("DATABASE_URL") or ""
     if not raw:
         raise EvidenceError("no database URL is present in the pod environment")
-    if raw.startswith("postgresql://"):
-        return raw.replace("postgresql://", "postgresql+asyncpg://", 1)
+    if raw.startswith(POSTGRESQL_URL):
+        return raw.replace(POSTGRESQL_URL, POSTGRESQL_ASYNCPG_URL, 1)
     return raw
 
 
@@ -538,24 +540,23 @@ class WorkspaceObserver:
             await asyncio.sleep(0.25)
 
 
+async def _workspace_containers_remaining(docker: Any, run_id_set: set[str]) -> int:
+    containers = await docker.containers.list(filters=json.dumps({"label": [RUN_LABEL]}))
+    return sum(WorkspaceObserver._container_run_id(container)[0] in run_id_set for container in containers)
+
+
 async def wait_for_workspace_cleanup(docker: Any, run_ids: tuple[uuid.UUID, ...], *, deadline_seconds: float) -> int:
-    filters = json.dumps({"label": [RUN_LABEL]})
     run_id_set = {str(run_id) for run_id in run_ids}
     remaining = 0
     last_error: Exception | None = None
     deadline = time.monotonic() + deadline_seconds
     while True:
         try:
-            containers = await docker.containers.list(filters=filters)
+            remaining = await _workspace_containers_remaining(docker, run_id_set)
         except Exception as exc:
             last_error = exc
         else:
             last_error = None
-            remaining = 0
-            for container in containers:
-                run_id = WorkspaceObserver._container_run_id(container)[0]
-                if run_id in run_id_set:
-                    remaining += 1
             if remaining == 0:
                 return 0
         if time.monotonic() >= deadline:
