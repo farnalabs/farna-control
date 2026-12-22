@@ -1,18 +1,50 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick, defineComponent } from 'vue'
+import type { components } from '../lib/api/schema'
+import type { TriggerForm, TriggerFormSource } from '../composables/useTriggerForm'
 
-const { putMock } = vi.hoisted(() => ({ putMock: vi.fn() }))
+type TriggerRequestBody = components['schemas']['TriggerCreate'] | components['schemas']['TriggerUpdate']
+
+/** The request init mocked client methods observe; every call from the view passes one. */
+interface ApiRequestOptions {
+  params: {
+    path: Record<string, string>
+    query?: Record<string, unknown>
+  }
+  body: TriggerRequestBody
+}
+
+interface ApiMockResult {
+  data?: unknown
+  error?: unknown
+  response?: { status: number; ok: boolean }
+}
+
+type ApiMockCall = (url: string, options: ApiRequestOptions) => Promise<ApiMockResult>
+type PutMock = (
+  path: string,
+  body: { paused: boolean },
+) => Promise<{ paused: boolean; paused_at: string | null }>
+
+const { putMock, apiGet, apiPost, apiPut, apiDelete, getAccessTokenMock } = vi.hoisted(() => ({
+  putMock: vi.fn<PutMock>(),
+  apiGet: vi.fn<ApiMockCall>(),
+  apiPost: vi.fn<ApiMockCall>().mockResolvedValue({ data: null, error: undefined }),
+  apiPut: vi.fn<ApiMockCall>().mockResolvedValue({ data: null, error: undefined }),
+  apiDelete: vi.fn<ApiMockCall>().mockResolvedValue({ error: undefined }),
+  getAccessTokenMock: vi.fn<() => string | null>(),
+}))
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn(),
-    POST: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    PUT: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ error: undefined }),
+    GET: apiGet,
+    POST: apiPost,
+    PUT: apiPut,
+    DELETE: apiDelete,
   },
-  getAccessToken: vi.fn(),
+  getAccessToken: getAccessTokenMock,
 }))
 
 vi.mock('../composables/useApi', () => ({
@@ -23,7 +55,6 @@ vi.mock('../lib/api/schema', () => ({}))
 
 import SettingsTriggersView from '../views/SettingsTriggersView.vue'
 import { useTriggerForm } from '../composables/useTriggerForm'
-import { api, getAccessToken } from '../lib/api/client'
 
 const dialogStubs = ['Dialog', 'DialogContent', 'DialogDescription', 'DialogFooter', 'DialogHeader', 'DialogTitle']
 const featureGateStub = { template: '<div><slot /></div>' }
@@ -40,9 +71,75 @@ function fakeJwt(orgRole: string): string {
   return `${header}.${payload}.signature`
 }
 
+// The Input wrapper emits numbers for `type="number"` fields while the form's
+// default seed is '', so the runtime form carries either type for the spend limit.
+type SettingsTriggerForm = Omit<TriggerForm, 'daily_spend_limit'> & {
+  daily_spend_limit: string | number
+}
+
+/** The `<script setup>` bindings the tests drive directly through `wrapper.vm`. */
+interface SettingsTriggersViewSetup {
+  form: SettingsTriggerForm
+  defaultForm: SettingsTriggerForm
+  formError: string | null
+  dialogOpen: boolean
+  editingId: string | null
+  editingType: string
+  deleteDialogOpen: boolean
+  saveTrigger: () => Promise<void>
+  deleteTrigger: () => Promise<void>
+  confirmDelete: (trigger: TriggerFormSource) => void
+  openEditDialog: (trigger: TriggerFormSource) => void
+  outcomeBadgeClass: (classification: string | null | undefined) => string
+}
+
+function isStringOrNull(value: unknown): value is string | null {
+  return value === null || typeof value === 'string'
+}
+
+function isSettingsTriggersViewSetup(value: unknown): value is SettingsTriggersViewSetup {
+  if (typeof value !== 'object' || value === null) return false
+  return (
+    'form' in value &&
+    typeof value.form === 'object' &&
+    value.form !== null &&
+    'defaultForm' in value &&
+    typeof value.defaultForm === 'object' &&
+    value.defaultForm !== null &&
+    'formError' in value &&
+    isStringOrNull(value.formError) &&
+    'dialogOpen' in value &&
+    typeof value.dialogOpen === 'boolean' &&
+    'editingId' in value &&
+    isStringOrNull(value.editingId) &&
+    'editingType' in value &&
+    typeof value.editingType === 'string' &&
+    'deleteDialogOpen' in value &&
+    typeof value.deleteDialogOpen === 'boolean' &&
+    'saveTrigger' in value &&
+    typeof value.saveTrigger === 'function' &&
+    'deleteTrigger' in value &&
+    typeof value.deleteTrigger === 'function' &&
+    'confirmDelete' in value &&
+    typeof value.confirmDelete === 'function' &&
+    'openEditDialog' in value &&
+    typeof value.openEditDialog === 'function' &&
+    'outcomeBadgeClass' in value &&
+    typeof value.outcomeBadgeClass === 'function'
+  )
+}
+
+function setupVm(wrapper: VueWrapper): SettingsTriggersViewSetup {
+  const vm: unknown = wrapper.vm
+  if (!isSettingsTriggersViewSetup(vm)) {
+    throw new Error('SettingsTriggersView wrapper is missing an expected setup binding')
+  }
+  return vm
+}
+
 function mountView(token: string, listData: Record<string, unknown>) {
-  ;(api.GET as any).mockResolvedValue({ data: listData, error: undefined })
-  ;(getAccessToken as any).mockReturnValue(token)
+  ;apiGet.mockResolvedValue({ data: listData, error: undefined })
+  ;getAccessTokenMock.mockReturnValue(token)
   return mount(SettingsTriggersView, {
     global: { stubs: { ...dialogStubs.reduce((a, k) => ({ ...a, [k]: true }), {}), FeatureGate: featureGateStub } },
   })
@@ -88,12 +185,12 @@ describe('SettingsTriggersView — viewer read-only actions', () => {
     await flush()
     expect(wrapper.find('[data-testid="settings-triggers-details-dialog"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('PR opened')
-    expect(api.PUT).not.toHaveBeenCalled()
-    expect(api.DELETE).not.toHaveBeenCalled()
+    expect(apiPut).not.toHaveBeenCalled()
+    expect(apiDelete).not.toHaveBeenCalled()
   })
 
   it('renders the details body and config for both present and absent config_json', async () => {
-    ;(api.GET as any).mockResolvedValue({
+    ;apiGet.mockResolvedValue({
       data: {
         items: [
           {
@@ -118,7 +215,7 @@ describe('SettingsTriggersView — viewer read-only actions', () => {
       },
       error: undefined,
     })
-    ;(getAccessToken as any).mockReturnValue(fakeJwt('viewer'))
+    ;getAccessTokenMock.mockReturnValue(fakeJwt('viewer'))
     const wrapper = mount(SettingsTriggersView, {
       global: {
         renderStubDefaultSlot: true,
@@ -257,7 +354,7 @@ describe('SettingsTriggersView', () => {
   // skeleton, NOT an indeterminate spinner. The old assertion pinned
   // `.animate-spin`, which the criterion forbids for a list/table page.
   it('renders a table skeleton (not an indeterminate spinner) while loading', async () => {
-    ;(api.GET as any).mockReturnValue(new Promise(() => {}))
+    ;    apiGet.mockReturnValue(new Promise<ApiMockResult>(() => {}))
 
     const wrapper = mount(SettingsTriggersView, {
       global: { stubs: { ...dialogStubs.reduce((a, k) => ({ ...a, [k]: true }), {}), FeatureGate: featureGateStub } },
@@ -271,17 +368,17 @@ describe('SettingsTriggersView', () => {
   it('FAR-169: rejects a polling interval below 60 client-side without calling the API', async () => {
     const wrapper = mountView(fakeJwt('admin'), baseListData)
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: 'my-trigger', pipeline_id: 'p1', trigger_type: 'polling', poll_interval: 30 }
     await vm.saveTrigger()
     await flush()
     expect(vm.formError).toContain('at least 60')
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
   })
 
   it('FAR-169: polling interval input enforces a 60s floor (min=60) with the cadence hint', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: baseListData, error: undefined })
-    ;(getAccessToken as any).mockReturnValue(fakeJwt('admin'))
+    ;apiGet.mockResolvedValue({ data: baseListData, error: undefined })
+    ;getAccessTokenMock.mockReturnValue(fakeJwt('admin'))
     const wrapper = mount(SettingsTriggersView, {
       global: {
         stubs: {
@@ -292,7 +389,7 @@ describe('SettingsTriggersView', () => {
       },
     })
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: 'my-trigger', pipeline_id: 'p1', trigger_type: 'polling' }
     await nextTick()
 
@@ -303,8 +400,8 @@ describe('SettingsTriggersView', () => {
   })
 
   it('renders webhook and cron JSON placeholders without i18n message-compile errors', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: baseListData, error: undefined })
-    ;(getAccessToken as any).mockReturnValue(fakeJwt('admin'))
+    ;apiGet.mockResolvedValue({ data: baseListData, error: undefined })
+    ;getAccessTokenMock.mockReturnValue(fakeJwt('admin'))
     const wrapper = mount(SettingsTriggersView, {
       global: {
         stubs: {
@@ -315,7 +412,7 @@ describe('SettingsTriggersView', () => {
       },
     })
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
 
     vm.form = { ...vm.defaultForm, name: 'my-trigger', pipeline_id: 'p1', trigger_type: 'webhook' }
     await nextTick()
@@ -360,15 +457,15 @@ describe('SettingsTriggersView — ongoing trigger (FAR-158)', () => {
   }
 
   function mountWithApi(token: string, listData: Record<string, unknown>) {
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url.includes('/pipelines')) {
         return Promise.resolve({ data: { items: [{ id: 'p1', name: 'P1 Pipeline' }], total: 1 }, error: undefined })
       }
       return Promise.resolve({ data: listData, error: undefined })
     })
-    ;(api.POST as any).mockResolvedValue({ data: null, error: undefined })
-    ;(api.PUT as any).mockResolvedValue({ data: null, error: undefined })
-    ;(getAccessToken as any).mockReturnValue(token)
+    ;apiPost.mockResolvedValue({ data: null, error: undefined })
+    ;apiPut.mockResolvedValue({ data: null, error: undefined })
+    ;getAccessTokenMock.mockReturnValue(token)
     return mount(SettingsTriggersView, { global: { stubs: slotStubs } })
   }
 
@@ -380,9 +477,9 @@ describe('SettingsTriggersView — ongoing trigger (FAR-158)', () => {
     await flush()
 
     // Select 'ongoing' in the type dropdown (setupState-backed form binding).
-    ;(wrapper.vm as any).form.trigger_type = 'ongoing'
-    ;(wrapper.vm as any).form.pipeline_id = 'p1'
-    ;(wrapper.vm as any).form.name = 'my-trigger'
+    ;setupVm(wrapper).form.trigger_type = 'ongoing'
+    ;setupVm(wrapper).form.pipeline_id = 'p1'
+    ;setupVm(wrapper).form.name = 'my-trigger'
     await flush()
 
     // The ongoing form controls are rendered and carry the expected testids.
@@ -400,8 +497,8 @@ describe('SettingsTriggersView — ongoing trigger (FAR-158)', () => {
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [url, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [url, options] = apiPost.mock.calls[0]
     expect(url).toBe('/api/v1/pipelines/{pipeline_id}/triggers')
     expect(options.body).toEqual({
       name: 'my-trigger',
@@ -419,9 +516,9 @@ describe('SettingsTriggersView — ongoing trigger (FAR-158)', () => {
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    ;(wrapper.vm as any).form.trigger_type = 'ongoing'
-    ;(wrapper.vm as any).form.pipeline_id = 'p1'
-    ;(wrapper.vm as any).form.name = 'my-trigger'
+    ;setupVm(wrapper).form.trigger_type = 'ongoing'
+    ;setupVm(wrapper).form.pipeline_id = 'p1'
+    ;setupVm(wrapper).form.name = 'my-trigger'
     await flush()
 
     await wrapper.find('[data-testid="settings-triggers-form-ongoing-target"]').setValue(3)
@@ -431,7 +528,7 @@ describe('SettingsTriggersView — ongoing trigger (FAR-158)', () => {
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
     // Assert the error text itself: `.text-destructive` also matches the
     // required-field asterisk in the Field label, so it proved nothing.
     expect(wrapper.text()).toContain('A daily spend limit is required for ongoing triggers.')
@@ -441,7 +538,7 @@ describe('SettingsTriggersView — ongoing trigger (FAR-158)', () => {
     const wrapper = mountWithApi(fakeJwt('admin'), { ...baseListData, items: [ongoingTrigger] })
     await flush()
 
-    ;(wrapper.vm as any).openEditDialog(ongoingTrigger)
+    ;setupVm(wrapper).openEditDialog(ongoingTrigger)
     await flush()
 
     const target = wrapper.find('[data-testid="settings-triggers-form-ongoing-target"]')
@@ -457,19 +554,19 @@ describe('SettingsTriggersView — ongoing trigger (FAR-158)', () => {
     const wrapper = mountWithApi(fakeJwt('admin'), { ...baseListData, items: [ongoingTrigger] })
     await flush()
 
-    ;(wrapper.vm as any).openEditDialog(ongoingTrigger)
+    ;setupVm(wrapper).openEditDialog(ongoingTrigger)
     await flush()
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.PUT).toHaveBeenCalledTimes(1)
-    const [url, options] = (api.PUT as any).mock.calls[0]
+    expect(apiPut).toHaveBeenCalledTimes(1)
+    const [url, options] = apiPut.mock.calls[0]
     expect(url).toBe('/api/v1/triggers/{trigger_id}')
     expect(options.body.name).toBe('fixture-trigger')
     expect(options.body.max_concurrent_runs).toBe(4)
     expect(options.body.daily_spend_limit).toBe('50')
-    expect(options.body.config_json.scan_interval_seconds).toBe(300)
-    expect(options.body.config_json.input_template).toEqual({ topic: 'security' })
+    expect(options.body.config_json?.scan_interval_seconds).toBe(300)
+    expect(options.body.config_json?.input_template).toEqual({ topic: 'security' })
   })
 })
 
@@ -687,8 +784,8 @@ describe('SettingsTriggersView — FAR-191 streak surfacing + operator re-enable
     await btn.trigger('click')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [url, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [url, options] = apiPost.mock.calls[0]
     expect(url).toBe('/api/v1/triggers/{trigger_id}/toggle')
     expect(options.params.path.trigger_id).toBe('trig-ongoing-1')
   })
@@ -956,7 +1053,7 @@ describe('SettingsTriggersView — FAR-191 streak surfacing + operator re-enable
   })
 
   it('FIX 4: a failed toggle shows an inline row error without wiping the loaded list', async () => {
-    ;(api.POST as any).mockRejectedValue(new Error('network down'))
+    ;apiPost.mockRejectedValue(new Error('network down'))
     const wrapper = mountView(fakeJwt('admin'), { ...baseListData, items: [ongoing()] })
     await flush()
 
@@ -1029,19 +1126,19 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     vi.clearAllMocks()
     // Restore resolving defaults: implementations set with mockRejectedValue in
     // earlier describes survive clearAllMocks (calls-only reset).
-    ;(api.POST as any).mockResolvedValue({ data: null, error: undefined })
-    ;(api.PUT as any).mockResolvedValue({ data: null, error: undefined })
-    ;(api.DELETE as any).mockResolvedValue({ response: { status: 204, ok: true }, error: undefined })
+    ;apiPost.mockResolvedValue({ data: null, error: undefined })
+    ;apiPut.mockResolvedValue({ data: null, error: undefined })
+    ;apiDelete.mockResolvedValue({ response: { status: 204, ok: true }, error: undefined })
   })
 
   function mountWithApi(token: string, listData: Record<string, unknown>) {
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url.includes('/pipelines')) {
         return Promise.resolve({ data: { items: [{ id: 'p1', name: 'P1 Pipeline' }], total: 1 }, error: undefined })
       }
       return Promise.resolve({ data: listData, error: undefined })
     })
-    ;(getAccessToken as any).mockReturnValue(token)
+    ;getAccessTokenMock.mockReturnValue(token)
     return mount(SettingsTriggersView, { global: { stubs: viewStubs } })
   }
 
@@ -1063,7 +1160,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     // FAR-631: `loaded` is gated on fetched-flags that only flip on a
     // successful queryFn. A load error now unlocks the gate, so the ErrorAlert
     // branch renders instead of spinning forever, and Retry reloads cleanly.
-    ;(api.GET as any).mockRejectedValue(new Error('triggers backend down'))
+    ;apiGet.mockRejectedValue(new Error('triggers backend down'))
     const wrapper = mount(SettingsTriggersView, { global: { stubs: viewStubs } })
     await flush()
 
@@ -1096,7 +1193,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: 'my-trigger', pipeline_id: 'p1', trigger_type: 'webhook', webhook_url: 'https://hook.example/x', webhook_method: 'POST' }
 
     await nextTick()
@@ -1105,15 +1202,15 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
     expect(vm.formError).toContain('Headers must be valid JSON')
 
     await wrapper.find('[data-testid="settings-triggers-form-webhook-headers"]').setValue('{"X-Key":"v"}')
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [url, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [url, options] = apiPost.mock.calls[0]
     expect(url).toBe('/api/v1/pipelines/{pipeline_id}/triggers')
     expect(options.params.path.pipeline_id).toBe('p1')
     expect(options.body).toEqual({
@@ -1131,7 +1228,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = {
       ...vm.defaultForm,
       name: 'my-trigger',
@@ -1146,8 +1243,8 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
     expect(options.body.config_json).toEqual({ url: 'https://hook.example/x', method: 'POST' })
   })
 
@@ -1157,7 +1254,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = {
       ...vm.defaultForm,
       name: 'my-trigger',
@@ -1173,8 +1270,8 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
     expect(options.body.config_json).toEqual({
       connector_instance_id: 'conn-1',
       poll_query: 'SELECT 1',
@@ -1189,7 +1286,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = {
       ...vm.defaultForm,
       name: 'my-trigger',
@@ -1203,8 +1300,8 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
     expect(options.body.config_json).toEqual({ source_pipeline_id: 'p1', source_node_id: 'node-9' })
   })
 
@@ -1214,7 +1311,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = {
       ...vm.defaultForm,
       name: 'my-trigger',
@@ -1229,8 +1326,8 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
     expect(options.body).toMatchObject({
       trigger_type: 'cron',
       cron_expression: '*/5 * * * *',
@@ -1245,15 +1342,15 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: 'my-trigger', pipeline_id: 'p1', trigger_type: 'webhook', webhook_url: '', webhook_method: '' }
     await flush()
 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
     expect(options.body.config_json).toEqual({})
   })
 
@@ -1263,7 +1360,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = {
       ...vm.defaultForm,
       name: 'my-trigger',
@@ -1279,8 +1376,8 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
     expect(options.body.config_json).toEqual({ poll_interval_seconds: 120 })
   })
 
@@ -1290,7 +1387,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = {
       ...vm.defaultForm,
       name: 'my-trigger',
@@ -1304,8 +1401,8 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
     expect(options.body.config_json).toEqual({})
   })
 
@@ -1315,14 +1412,14 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: 'my-trigger', pipeline_id: 'p1', trigger_type: 'cron', input_template: '{bad json' }
     await flush()
 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
     expect(vm.formError).toContain('Input template must be valid JSON')
   })
 
@@ -1332,7 +1429,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = {
       ...vm.defaultForm,
       name: 'my-trigger',
@@ -1349,8 +1446,8 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
     expect(options.body.config_json).toEqual({ scan_interval_seconds: 60, snapshot_id: 'snap-1' })
   })
 
@@ -1360,7 +1457,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = {
       ...vm.defaultForm,
       name: 'my-trigger',
@@ -1376,7 +1473,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
     expect(vm.formError).toContain('Input template must be valid JSON')
   })
 
@@ -1386,15 +1483,15 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: 'my-trigger', pipeline_id: 'p1', trigger_type: 'mystery' }
     await flush()
 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
     expect(options.body.config_json).toEqual({})
   })
 
@@ -1417,14 +1514,14 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: blank, pipeline_id: 'p1', trigger_type: 'webhook' }
     await flush()
 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
     expect(vm.formError).toContain('Please enter a name')
   })
 
@@ -1439,13 +1536,13 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('[data-testid="settings-triggers-form-name"]').setValue(longName)
     await flush()
 
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     expect(vm.form.name).toBe(longName)
 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
     expect(vm.formError).toContain('255')
   })
 
@@ -1455,25 +1552,25 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: '  Padded name  ', pipeline_id: 'p1', trigger_type: 'webhook' }
     await flush()
 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    const [, options] = (api.POST as any).mock.calls[0]
+    const [, options] = apiPost.mock.calls[0]
     expect(options.body.name).toBe('Padded name')
   })
 
   it('create: a 409 duplicate-name error from the API surfaces in the form', async () => {
-    ;(api.POST as any).mockResolvedValue({ data: null, error: { detail: "duplicate trigger name 'x' for this pipeline" } })
+    ;apiPost.mockResolvedValue({ data: null, error: { detail: "duplicate trigger name 'x' for this pipeline" } })
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: 'x', pipeline_id: 'p1', trigger_type: 'webhook' }
     await flush()
 
@@ -1488,29 +1585,29 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()
 
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: 'my-trigger', trigger_type: 'webhook' }
     await vm.saveTrigger()
     await flush()
 
     expect(vm.formError).toContain('Please select a pipeline')
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
   })
 
   it('edit cron: PUT carries the cron fields and timezone; an API error payload surfaces the form error', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), { ...baseListData, items: [cronTrigger] })
     await flush()
 
-    ;(wrapper.vm as any).openEditDialog(cronTrigger)
+    ;setupVm(wrapper).openEditDialog(cronTrigger)
     await flush()
-    expect((wrapper.vm as any).form.cron_expression).toBe('0 * * * *')
+    expect(setupVm(wrapper).form.cron_expression).toBe('0 * * * *')
 
-    ;(api.PUT as any).mockResolvedValue({ data: null, error: { detail: 'cron rejected' } })
+    ;apiPut.mockResolvedValue({ data: null, error: { detail: 'cron rejected' } })
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.PUT).toHaveBeenCalledTimes(1)
-    const [url, options] = (api.PUT as any).mock.calls[0]
+    expect(apiPut).toHaveBeenCalledTimes(1)
+    const [url, options] = apiPut.mock.calls[0]
     expect(url).toBe('/api/v1/triggers/{trigger_id}')
     expect(options.params.path.trigger_id).toBe('trig-cron-1')
     expect(options.body).toMatchObject({
@@ -1518,8 +1615,8 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
       cron_timezone: 'UTC',
       max_concurrent_runs: 1,
     })
-    expect((wrapper.vm as any).formError).toContain('Failed to update trigger')
-    expect((wrapper.vm as any).formError).toContain('cron rejected')
+    expect(setupVm(wrapper).formError).toContain('Failed to update trigger')
+    expect(setupVm(wrapper).formError).toContain('cron rejected')
   })
 
   // Characterisation of `openEditDialog`: the one place that maps a stored
@@ -1530,7 +1627,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
   it('edit: restores webhook, polling and agent_signal config keys onto the form', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
 
     vm.openEditDialog({
       id: 'trig-webhook-1',
@@ -1592,7 +1689,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
   it('edit: pre-fills the documented defaults when the row and config_json omit them', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
 
     vm.openEditDialog({
       id: 'trig-bare',
@@ -1633,10 +1730,9 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
   // reached the form unchanged (42, true, the object, the function, '90',
   // 'not-a-number'); the readers coerce/fall back.
   it('edit: typed config readers normalise a mis-shaped config_json instead of passing raw values onto the form', () => {
-    // Drive the composable directly through a minimal typed harness. The view
-    // only `defineExpose({ defaultForm })`, so reaching `openEditDialog` via
-    // `wrapper.vm` would need an explicit `any`; the harness returns the real
-    // `useTriggerForm` bindings, so every assertion below is fully typed.
+    // Drive the composable directly through a minimal typed harness. The harness
+    // returns the real `useTriggerForm` bindings, so every assertion below is
+    // fully typed without narrowing through the view's setup predicate.
     const TriggerFormHarness = defineComponent({
       setup() {
         return useTriggerForm({ reload: async () => {} })
@@ -1682,9 +1778,9 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
   it('create: a thrown API error surfaces the catch-path form error ("Error: {detail}")', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()
-    ;(api.POST as any).mockRejectedValue(new Error('socket hang up'))
+    ;apiPost.mockRejectedValue(new Error('socket hang up'))
 
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: 'my-trigger', pipeline_id: 'p1', trigger_type: 'webhook', webhook_url: 'https://h.example' }
     await wrapper.find('form').trigger('submit')
     await flush()
@@ -1698,7 +1794,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     const wrapper = mountWithApi(fakeJwt('admin'), { ...baseListData, items: [cronTrigger] })
     await flush()
 
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     // Row buttons in DOM order: status toggle, then TableActions (Edit, Delete).
     await wrapper.find('tbody tr').findAll('button')[2].trigger('click')
     await flush()
@@ -1707,14 +1803,14 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await vm.deleteTrigger()
     await flush()
 
-    expect(api.DELETE).toHaveBeenCalledTimes(1)
-    const [url, options] = (api.DELETE as any).mock.calls[0]
+    expect(apiDelete).toHaveBeenCalledTimes(1)
+    const [url, options] = apiDelete.mock.calls[0]
     expect(url).toBe('/api/v1/triggers/{trigger_id}')
     expect(options.params.path.trigger_id).toBe('trig-cron-1')
     expect(vm.deleteDialogOpen).toBe(false)
 
     // Error path: dialog stays open with the inline error.
-    ;(api.DELETE as any).mockResolvedValue({ response: { status: 409, ok: false }, error: { detail: 'trigger busy' } })
+    ;apiDelete.mockResolvedValue({ response: { status: 409, ok: false }, error: { detail: 'trigger busy' } })
     await vm.confirmDelete(cronTrigger)
     await flush()
     await vm.deleteTrigger()
@@ -1732,7 +1828,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
   it('edit: restores an ongoing trigger snapshot id onto the form (openEditDialog ternary)', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
 
     vm.openEditDialog({
       id: 'trig-ongoing-snap',
@@ -1752,19 +1848,19 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
   it('create: saving without a trigger type shows the trigger-type error and never POSTs', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = { ...vm.defaultForm, name: 'my-trigger', pipeline_id: 'p1', trigger_type: '' }
     await vm.saveTrigger()
     await flush()
 
     expect(vm.formError).toContain('Please select a trigger type')
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
   })
 
   it('create ongoing: a zero target run count is rejected before the POST', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = {
       ...vm.defaultForm,
       name: 'my-trigger',
@@ -1778,13 +1874,13 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await flush()
 
     expect(vm.formError).toContain('Target runs must be between 1 and 20')
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
   })
 
   it('edit cron: an empty expression is omitted and an empty timezone defaults to UTC', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), { ...baseListData, items: [cronTrigger] })
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
 
     vm.openEditDialog(cronTrigger)
     await flush()
@@ -1795,8 +1891,8 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.PUT).toHaveBeenCalledTimes(1)
-    const [, options] = (api.PUT as any).mock.calls[0]
+    expect(apiPut).toHaveBeenCalledTimes(1)
+    const [, options] = apiPut.mock.calls[0]
     expect(options.body.cron_expression).toBeUndefined()
     expect(options.body.cron_timezone).toBe('UTC')
   })
@@ -1807,7 +1903,7 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
 
     await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
     await flush()
-    const vm = wrapper.vm as any
+    const vm = setupVm(wrapper)
     vm.form = {
       ...vm.defaultForm,
       name: 'my-trigger',
@@ -1822,8 +1918,8 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     await wrapper.find('form').trigger('submit')
     await flush()
 
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    const [, options] = (api.POST as any).mock.calls[0]
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
     expect(options.body.cron_expression).toBeUndefined()
     expect(options.body.cron_timezone).toBe('UTC')
   })
@@ -1838,7 +1934,7 @@ describe('SettingsTriggersView — outcome badge classification', () => {
   it('maps a no-delivery outcome to the warning badge and every other value to neutral', async () => {
     const wrapper = mountView(fakeJwt('admin'), baseListData)
     await flush()
-    const vm = wrapper.vm as unknown as { outcomeBadgeClass: (c: string | null | undefined) => string }
+    const vm = setupVm(wrapper)
 
     expect(vm.outcomeBadgeClass('no_delivery')).toContain('bg-warning')
     expect(vm.outcomeBadgeClass('excluded')).toContain('bg-muted')

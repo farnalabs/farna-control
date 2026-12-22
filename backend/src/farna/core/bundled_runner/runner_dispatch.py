@@ -390,7 +390,7 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
     """
     from farna.composition_root.selection import select_execution_environment_provider
     from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import get_settings
+    from farna.settings import effective_local_concurrency, get_settings
 
     settings = get_settings()
     # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable.
@@ -398,6 +398,7 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
         "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY",
         int(getattr(settings, "max_local_concurrency", 2) or 2),
     )
+    concurrency = effective_local_concurrency(concurrency)
     try:
         hub = build_hub(max_local_concurrency=concurrency)
     except ProviderNotConfiguredError as exc:
@@ -2066,6 +2067,17 @@ async def run_bundled_runner_node(
         )
         if gate_result is not None:
             return gate_result
+
+        # FLOOR-01: enforce the control-plane policy decision recorded at run
+        # mint against the read-only baked policy bundle BEFORE any workspace
+        # or job starts. Absence or disagreement fails closed.
+        from farna.core.bundled_runner.policy_gate import enforce_runner_dispatch_policy
+
+        await enforce_runner_dispatch_policy(
+            session_factory=session_factory,
+            org_id=org_uuid,
+            run_id=run_id,
+        )
 
         run_context: dict[str, Any] = state.get("run_context") or {}
         raw_input: Any = run_context.get("input", {})

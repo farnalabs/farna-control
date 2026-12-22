@@ -44,6 +44,7 @@ from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
@@ -64,6 +65,7 @@ _TABLES: list[Table] = cast(
         Pipeline.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         EnvironmentProfile.__table__,
         Journey.__table__,
@@ -235,6 +237,24 @@ class TestDeploymentDrainAdmission:
 
         with pytest.raises(SQLAlchemyError):
             await _create(session)
+
+
+async def test_create_run_records_control_plane_policy_decision(session: AsyncSession) -> None:
+    from farna.core.policy_bundle import CONTROL_PLANE_DISPATCH_ACTION, CONTROL_PLANE_POLICY_BUNDLE_VERSION
+    from farna.core.policy_decision import control_plane_policy_bundle
+
+    await _seed_org(session)
+    await _seed_pipeline(session, owner_team_id=None)
+    await _seed_snapshot_graph(session, {"nodes": [], "edges": []})
+    run = await _create(session)
+    row = (await session.execute(select(PolicyDecisionRecord).where(PolicyDecisionRecord.subject == f"run:{run.id}"))).scalar_one_or_none()
+    assert row is not None
+    assert row.organisation_id == _ORG
+    assert row.decision_point == "control_plane"
+    assert row.action == CONTROL_PLANE_DISPATCH_ACTION
+    assert row.outcome == "allow"
+    assert row.policy_bundle_version == CONTROL_PLANE_POLICY_BUNDLE_VERSION
+    assert row.policy_bundle_digest == control_plane_policy_bundle().digest
 
 
 class TestReservedKeyStripBeforeHash:

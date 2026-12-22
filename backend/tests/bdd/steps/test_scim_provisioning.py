@@ -661,9 +661,9 @@ def _then_modulo_user_deactivated(request: Any, ctx: dict[str, Any]) -> None:
     args, kwargs = delete_user.await_args
     assert args[1:] == (_ORG_ID, _USER_ID), f"SCIM DELETE called scim_delete_user_by_id with unexpected args {args!r}"
     assert kwargs == {"caller_account_id": _USER_ID}, f"SCIM DELETE called scim_delete_user_by_id with unexpected kwargs {kwargs!r}"
-    if not hasattr(request.node, "scim_users") or "user-001" not in request.node.scim_users:
-        return
-    user = request.node.scim_users.get("user-001")
+    scim_users = getattr(request.node, "scim_users", {})
+    assert "user-001" in scim_users, "SCIM DELETE scenario must seed user-001 via the given step"
+    user = scim_users["user-001"]
     assert user.active is False, "Expected SCIM DELETE to deactivate the user membership"
 
 

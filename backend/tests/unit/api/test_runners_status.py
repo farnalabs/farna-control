@@ -180,6 +180,8 @@ def _patch_status(
     active_workspaces: int = 0,
     local_state: str = "executor_missing",
     engine_configured: bool | None = None,
+    configured_providers: tuple[str, ...] = (),
+    patch_provider_gate: bool = True,
 ):
     contract = SimpleNamespace(cap=cap, is_default=is_default)
     patchers: list[Any] = [
@@ -197,6 +199,8 @@ def _patch_status(
             new=AsyncMock(return_value=_local_status(local_state)),
         ),
     ]
+    if patch_provider_gate:
+        patchers.append(patch(f"{_ROUTES}.configured_runner_providers", return_value=configured_providers))
     if engine_configured is not None:
         patchers.append(patch(f"{_ROUTES}.docker_engine_configured", return_value=engine_configured))
     return tuple(patchers)
@@ -268,6 +272,8 @@ class TestRunnersStatus:
             resp = client.get(self.URL)
         data = resp.json()
         assert data["execution_path"] == "engine_configured"
+        assert data["engine_configured"] is True
+        assert data["execution_engine_configured"] is True
         assert data["local_runner_proven"] is False
 
     def test_local_execution_path_nothing_can_run(self, client: TestClient) -> None:
@@ -285,6 +291,141 @@ class TestRunnersStatus:
         with _enter_patchers(_patch_status(rows=[_probe_row()], profiles=[profile], local_state="available")):
             resp = client.get(self.URL)
         assert resp.json()["profiles"][0]["available"] is True
+
+    def test_kubernetes_configured_install_reports_execution_engine_and_profile_available(self, client: TestClient) -> None:
+        profile = _profile_row(
+            provider_type="kubernetes",
+            image_ref="ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "1" * 64,
+        )
+        with _enter_patchers(
+            _patch_status(
+                rows=[],
+                profiles=[profile],
+                local_state="executor_missing",
+                engine_configured=False,
+                configured_providers=("kubernetes",),
+            )
+        ):
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        data = resp.json()
+        # engine_configured stays Docker-specific; the execution-engine flag
+        # covers Kubernetes/E2B too.
+        assert data["engine_configured"] is False
+        assert data["execution_engine_configured"] is True
+        assert data["execution_path"] == "engine_configured"
+        runner = data["profiles"][0]
+        assert runner["health_state"] is None
+        assert runner["available"] is True
+
+    def test_kubernetes_install_keeps_engine_configured_docker_specific_for_leftover_docker_rows(self, client: TestClient) -> None:
+        """A leftover Docker row on a Kubernetes-only install reads the neutral
+        not-available state, not a red engine-unreachable state (FAR-3490)."""
+        profile = _profile_row(
+            provider_type="runner_docker",
+            image_ref="ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "1" * 64,
+        )
+        with _enter_patchers(
+            _patch_status(
+                rows=[_probe_row(engine_reachable=False, images_present=None)],
+                profiles=[profile],
+                local_state="executor_missing",
+                engine_configured=False,
+                configured_providers=("kubernetes",),
+            )
+        ):
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["engine_configured"] is False
+        assert data["execution_engine_configured"] is True
+
+    def test_kubernetes_profile_unavailable_without_the_kubernetes_provider(self, client: TestClient) -> None:
+        profile = _profile_row(
+            provider_type="kubernetes",
+            image_ref="ghcr.io/farnalabs/farna-control/runner-opencode@sha256:" + "1" * 64,
+        )
+        with _enter_patchers(
+            _patch_status(
+                rows=[],
+                profiles=[profile],
+                local_state="executor_missing",
+                engine_configured=False,
+                configured_providers=(),
+            )
+        ):
+            resp = client.get(self.URL)
+        data = resp.json()
+        assert data["engine_configured"] is False
+        assert data["execution_engine_configured"] is False
+        assert data["execution_path"] == "no_execution_path"
+        assert data["profiles"][0]["available"] is False
+
+    def test_kubernetes_profile_without_image_ref_is_unavailable(self, client: TestClient) -> None:
+        profile = _profile_row(provider_type="kubernetes", image_ref=None)
+        with _enter_patchers(
+            _patch_status(
+                rows=[],
+                profiles=[profile],
+                local_state="executor_missing",
+                engine_configured=False,
+                configured_providers=("kubernetes",),
+            )
+        ):
+            resp = client.get(self.URL)
+        assert resp.json()["profiles"][0]["available"] is False
+
+    def test_e2b_configured_install_reports_execution_engine_configured(self, client: TestClient) -> None:
+        with _enter_patchers(
+            _patch_status(
+                rows=[],
+                local_state="executor_missing",
+                engine_configured=False,
+                configured_providers=("e2b",),
+            )
+        ):
+            resp = client.get(self.URL)
+        data = resp.json()
+        assert data["engine_configured"] is False
+        assert data["execution_engine_configured"] is True
+        assert data["execution_path"] == "engine_configured"
+
+    def test_docker_provider_module_import_failure_reports_no_execution_path(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """FAR-3490: with a Docker endpoint configured but the Docker provider
+        module unimportable, the shared gate and hub register no Docker
+        provider, so status must not report a configured engine."""
+        for var in (
+            "FARNA_CONTROL_DOCKER_HOST",
+            "DOCKER_HOST",
+            "FARNA_CONTROL_E2B_API_KEY",
+            "FARNA_CONTROL_KUBERNETES_ENABLED",
+            "DOCKER_TLS_VERIFY",
+            "DOCKER_CERT_PATH",
+            "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT",
+        ):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+        real_import = __import__
+
+        def _fake_import(name: str, *args: object, **kwargs: object) -> object:
+            if name == "farna.core.runtime_provider.docker" or name.startswith("farna.core.runtime_provider.docker."):
+                raise ImportError("aiodocker dependency missing")
+            return real_import(name, *args, **kwargs)
+
+        with (
+            _enter_patchers(_patch_status(rows=[], local_state="executor_missing", patch_provider_gate=False)),
+            patch("builtins.__import__", side_effect=_fake_import),
+        ):
+            resp = client.get(self.URL)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["engine_configured"] is False
+        assert data["execution_engine_configured"] is False
+        assert data["execution_path"] == "no_execution_path"
 
 
 class TestRunnersStatusPermission:
@@ -551,6 +692,7 @@ class TestRunnersStatusAirGap:
                 "farna.core.runtime_provider.process_sandbox.local_runner_status",
                 new=AsyncMock(return_value=_local_status()),
             ),
+            patch(f"{_ROUTES}.configured_runner_providers", return_value=()),
         )
 
     def test_off_mode_offers_every_profile(self, client: TestClient) -> None:

@@ -40,6 +40,7 @@ from farna.db.models.continuous_improvement import (
 )
 from farna.db.models.cost_component import CostComponent, CostComponentKind
 from farna.db.models.daily_run_count import OrgDailyRunCount
+from farna.db.models.detection_only_output import DetectionOnlyOutputRecord
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.error_event import ErrorEvent
 from farna.db.models.error_forwarder_config import ErrorForwarderConfig
@@ -84,6 +85,7 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_folder import PipelineFolder
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.policy_gate_decision import PolicyGateDecision
 from farna.db.models.primitive_abuse_report import PrimitiveAbuseReport
@@ -157,6 +159,7 @@ __all__ = [
     "CostComponent",
     "CostComponentKind",
     "DeletedDefault",
+    "DetectionOnlyOutputRecord",
     "Dismissal",
     "EnvironmentProfile",
     "ErrorEvent",
@@ -209,6 +212,7 @@ __all__ = [
     "PipelineEdge",
     "PipelineFolder",
     "PipelineSnapshot",
+    "PolicyDecisionRecord",
     "PolicyGate",
     "PolicyGateDecision",
     "PrimitiveAbuseReport",

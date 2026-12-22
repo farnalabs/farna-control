@@ -158,6 +158,39 @@ def test_validate_outbound_url_accepts_public_literal_ips_without_dns(url: str) 
     assert ssrf.validate_outbound_url(url) is None
 
 
+def test_is_blocked_ip_fails_closed_for_unparseable_ip() -> None:
+    """An address that cannot be parsed is unsafe to use as an egress target."""
+    assert ssrf._is_blocked_ip("not-an-ip") is True
+
+
+def test_validate_literal_ip_returns_false_for_hostname() -> None:
+    """A hostname must continue through DNS validation rather than literal-IP handling."""
+    assert ssrf._validate_literal_ip("example.com") is False
+
+
+def test_validate_outbound_url_passes_canonical_idn_host_to_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolution and validation use the punycode host that httpx will dial."""
+    resolved_hosts: list[str] = []
+    checked_hosts: list[str] = []
+
+    def fake_resolve(host: str) -> list[str]:
+        resolved_hosts.append(host)
+        return ["93.184.216.34"]
+
+    def fake_check(host: str, _ips: list[str], _extra: tuple[ssrf.Network, ...]) -> None:
+        checked_hosts.append(host)
+
+    monkeypatch.setattr(ssrf, "_resolve_all_sync", fake_resolve)
+    monkeypatch.setattr(ssrf, "_check_resolved", fake_check)
+
+    ssrf.validate_outbound_url(_IDN_PUBLIC_URL)
+
+    assert resolved_hosts == ["xn--mnchen-3ya.example"]
+    assert checked_hosts == ["xn--mnchen-3ya.example"]
+
+
 def test_validate_outbound_url_blocks_hostname_resolving_to_internal() -> None:
     def fake_resolve(host: str) -> list[str]:
         assert host == "example.internal.com"

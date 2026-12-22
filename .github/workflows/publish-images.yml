@@ -350,6 +350,28 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      # FAR-3337: pass the currently published frontend image to the build so
+      # the new image retains ONE previous build's hashed assets. Resolve the
+      # digest of :latest (immutable for the duration of this build) rather
+      # than the mutable tag. When no previous image exists (the first
+      # publication) the arg is omitted and the Dockerfile builds standalone.
+      - name: Resolve previous frontend image
+        id: previous
+        shell: bash
+        run: |
+          set -euo pipefail
+          PREVIOUS_REF="ghcr.io/${{ github.repository }}/frontend:latest"
+          if DIGEST="$(docker buildx imagetools inspect "$PREVIOUS_REF" --format '{{.Manifest.Digest}}' 2>/dev/null)" && [ -n "$DIGEST" ] && [ "$DIGEST" != "<nil>" ]; then
+            PREVIOUS_IMAGE="${PREVIOUS_REF%:latest}@${DIGEST}"
+            echo "previous_image=${PREVIOUS_IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "build_arg=PREVIOUS_FRONTEND_IMAGE=${PREVIOUS_IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "Previous frontend image resolved: ${PREVIOUS_IMAGE}"
+          else
+            echo "No previous frontend image at ${PREVIOUS_REF}; building standalone (no retained assets)"
+            echo "previous_image=" >> "$GITHUB_OUTPUT"
+            echo "build_arg=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build and push frontend image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -358,6 +380,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ steps.previous.outputs.build_arg }}
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
 

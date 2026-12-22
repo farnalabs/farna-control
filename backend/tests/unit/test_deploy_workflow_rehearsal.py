@@ -1684,7 +1684,7 @@ def test_release_pr_driving_steps_use_the_trusted_bot_token() -> None:
 
     Regression gate for FAR-2213. The cut PR (#2649, run 41228054548) was
     created with ``github.token``: GitHub reported ``author_association: NONE``,
-    so ``pr-review.yml`` skipped the review dispatch and ``merge-queue.yml``
+    so ``pr-review.yml`` skipped the review dispatch and the merge pipeline
     skipped the PR — the release could never merge. The secret is scoped to the
     specific steps that need it (never exported at job level) and each step
     fails closed when it is missing, because a silent fallback to
@@ -1720,7 +1720,7 @@ _RELEASE_PR_TOKEN_SECRET = "${{ secrets.FARNA_CONTROL_RELEASE_PR_TOKEN }}"
 #: Commands that author, poll, or drive the release PR. A ``github.token`` PR is
 #: authored by ``github-actions[bot]`` with ``author_association: NONE``, which
 #: ``.github/scripts/same-repo-author-guard.py`` treats as external — so
-#: ``pr-review.yml`` skips the review dispatch and ``merge-queue.yml`` skips the
+#: ``pr-review.yml`` skips the review dispatch and the merge pipeline skips the
 #: PR entirely, leaving it unmergeable (FAR-2213, PR #2649).
 _RELEASE_PR_DRIVING_COMMANDS = (
     "gh pr create",
@@ -1779,10 +1779,13 @@ def _run_bash(script: str, *, cwd: Path, env: dict[str, str]) -> subprocess.Comp
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("bash is required to execute release workflow contracts")
+    run_env = dict(env)
+    run_env.setdefault("RELEASE_COORDINATION_SCRIPT", str(REPO_ROOT / ".github" / "scripts" / "release_coordination.py"))
+    run_env.setdefault("RELEASE_COORDINATION_STATE_FILE", str(cwd / ".release-coordination-state.json"))
     return subprocess.run(  # noqa: S603 - fixed bash executable and repository-owned workflow text
         [bash, "--noprofile", "--norc", "-c", script],
         cwd=cwd,
-        env=env,
+        env=run_env,
         capture_output=True,
         text=True,
         timeout=30,
@@ -1899,6 +1902,12 @@ if [ \"$1\" = \"-c\" ]; then
   grep -q '0.2.0' backend/pyproject.toml && printf '0.2.0\\n' || printf '0.1.0\\n'
   exit 0
 fi
+case \"$1\" in
+  *release_coordination.py)
+    shift
+    exec {shlex.quote(real_python3)} {shlex.quote(str(REPO_ROOT / ".github" / "scripts" / "release_coordination.py"))} \"$@\"
+    ;;
+esac
 if [ \"$1\" = \"scripts/bump-version.py\" ]; then
   printf '\\n# bump stub\\n' >> backend/pyproject.toml
   printf '\\n# bump stub\\n' >> backend/uv.lock
@@ -3088,6 +3097,7 @@ def _hold_step_script(name: str) -> str:
 #: The admin marker remote the hold/marker steps are pointed at. Nothing
 #: resolves it: the stub `git` below records the argv and never touches a repo.
 _HOLD_MARKER_REMOTE = "file:///marker/remote.git"
+_STUB_MARKER_SHA = "a" * 40
 
 
 def _run_hold_lookup_script(
@@ -3100,13 +3110,60 @@ def _run_hold_lookup_script(
     bin_dir = tmp_path / "hold-bin"
     bin_dir.mkdir()
     log = tmp_path / "hold-commands.log"
+    refs = tmp_path / "hold-refs"
+    refs.mkdir()
+    # Stateful marker remote: hold presence is modelled by a file; the hold
+    # lookup override (0/2/other) is answered only for the hold ref.
+    if lookup_rc == 0:
+        (refs / "release-publication-hold").write_text(_STUB_MARKER_SHA + "\n", encoding="utf-8")
+    (refs / "release-freeze").write_text(_STUB_MARKER_SHA + "\n", encoding="utf-8")
     _write_executable(
         bin_dir / "git",
         f"""#!/usr/bin/env bash
 set -u
-printf 'git %s\\n' \"$*\" >> {shlex.quote(str(log))}
-if [ \"$1\" = ls-remote ]; then
-  exit \"${{HOLD_LOOKUP_RC}}\"
+printf 'git %s\\n' "$*" >> {shlex.quote(str(log))}
+cmd=""
+for arg in "$@"; do
+  case "$arg" in
+    ls-remote|push|rev-parse|branch|checkout|fetch|tag) cmd="$arg"; break ;;
+  esac
+done
+if [ "$cmd" = "push" ]; then
+  ref=""
+  delete=0
+  for arg in "$@"; do
+    case "$arg" in
+      --delete) delete=1 ;;
+      refs/heads/release-publication-hold*) ref="release-publication-hold" ;;
+      refs/heads/release-freeze*) ref="release-freeze" ;;
+    esac
+  done
+  if [ -n "$ref" ]; then
+    if [ "$delete" = "1" ]; then
+      rm -f {shlex.quote(str(refs))}/"$ref"
+    else
+      printf '%s\\n' {shlex.quote(_STUB_MARKER_SHA)} > {shlex.quote(str(refs))}/"$ref"
+    fi
+  fi
+  exit 0
+fi
+if [ "$cmd" = "ls-remote" ]; then
+  ref="$(printf '%s' "${{@: -1}}" | sed 's#^refs/heads/##')"
+  if [ \"$ref\" = \"release-publication-hold\" ] && [ {lookup_rc} -ne 0 ] && [ ! -f {shlex.quote(str(refs))}/release-publication-hold ]; then
+    exit {lookup_rc}
+  fi
+  if [ \"$ref\" = \"release-publication-hold\" ] && [ {lookup_rc} -ne 0 ] && [ {lookup_rc} -ne 2 ]; then
+    exit {lookup_rc}
+  fi
+  if [ -f {shlex.quote(str(refs))}/"$ref" ]; then
+    printf '%s\\trefs/heads/%s\\n' "$(cat {shlex.quote(str(refs))}/"$ref")" "$ref"
+    exit 0
+  fi
+  exit 2
+fi
+if [ "$cmd" = "rev-parse" ]; then
+  printf '%s\\n' {shlex.quote(_STUB_MARKER_SHA)}
+  exit 0
 fi
 exit 0
 """,
@@ -3119,6 +3176,7 @@ exit 0
         "VERSION": "1.2.3",
         "GH_TOKEN": "test",
         "RELEASE_MARKER_REMOTE": _HOLD_MARKER_REMOTE,
+        "RELEASE_COORDINATION_STATE_FILE": str(tmp_path / "hold-coordination.json"),
     }
     if token is None:
         env.pop("RELEASE_MARKER_TOKEN", None)
@@ -3702,6 +3760,8 @@ exec /usr/bin/python3 "$@"
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         # Mirror the workflow-level `env:` block, which GitHub Actions injects
         # into every `run:` step but a raw extracted step does not inherit.
+        "RELEASE_COORDINATION_SCRIPT": str(REPO_ROOT / ".github" / "scripts" / "release_coordination.py"),
+        "RELEASE_COORDINATION_STATE_FILE": str(tmp_path / "release-coordination-state.json"),
         "CHANGELOG_FILE": "CHANGELOG.md",
         "GITHUB_REPOSITORY": "example/repo",
         "GH_TOKEN": "test-release-pr-token",
@@ -4146,10 +4206,17 @@ def test_release_promote_freeze_cleanup_is_final_and_failure_safe() -> None:
     # through the admin marker remote with the checkout header cleared.
     lift_freeze = 'marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze'
     force_freeze = 'marker_git push "$MARKER_REMOTE" refs/heads/release-freeze:refs/heads/release-freeze --force'
-    assert lift_freeze in steps[promote_idx]["run"]
-    assert "git branch -f release-freeze HEAD" in steps[promote_idx]["run"]
-    assert force_freeze in steps[promote_idx]["run"]
-    assert 'marker_git push "$MARKER_REMOTE" refs/heads/release-publication-hold:refs/heads/release-publication-hold' in steps[promote_idx]["run"]
+    # The promote step records the publication intent + pinned promote PR
+    # hold, thaws under the coordination lock, releases it before the wait,
+    # then reacquires to land/restore (FAR-3477).
+    promote_run = steps[promote_idx]["run"]
+    assert "promote-begin" in promote_run
+    assert "promote-complete" in promote_run
+    assert "promote-restore" in promote_run
+    assert "release_coordination.py" in promote_run
+    assert lift_freeze not in promote_run
+    assert force_freeze not in promote_run
+    assert 'marker_git push "$MARKER_REMOTE" refs/heads/release-publication-hold:refs/heads/release-publication-hold' not in promote_run
     assert lift_freeze in steps[lift_idx]["run"]
     assert force_freeze in steps[reestablish_idx]["run"]
     for index in (promote_idx, reestablish_idx, lift_idx):
@@ -4206,8 +4273,8 @@ def test_release_promote_bypass_scan_excludes_cut_path() -> None:
 # ---------------------------------------------------------------------------
 # Freeze finalizer (FAR-2316)
 #
-# A failed cut/recut can strand `release-freeze`, and merge-queue.yml's freeze
-# gate pauses EVERY merge while that branch exists. The finalizer is a
+# A failed cut/recut can strand `release-freeze`, and the merge pipeline's
+# freeze gate pauses EVERY merge while that branch exists. The finalizer is a
 # dedicated job that decides from LIVE ref state after the whole publication
 # chain - never from a step outcome, which cannot distinguish "never froze"
 # from "pushed the freeze, then failed on the next write".
@@ -4269,22 +4336,29 @@ def _run_freeze_cleanup(
     bin_dir = tmp_path / "freeze-bin"
     bin_dir.mkdir()
     log = tmp_path / "freeze-commands.log"
+    refs = tmp_path / "freeze-refs"
+    refs.mkdir()
     listing = _rc_tag_listing(_RC_COMMIT_SHA) if rc_listing is None else rc_listing
+    if freeze_rc == 0:
+        (refs / "release-freeze").write_text(freeze_sha + "\n", encoding="utf-8")
     _write_executable(
         bin_dir / "git",
         f"""#!/usr/bin/env bash
 set -u
 printf 'git %s\\n' "$*" >> {shlex.quote(str(log))}
-# The marker path prefixes every call with `-c <extraheader>`; strip it so the
-# stub still answers the ls-remote/push it is emulating.
+# The marker path prefixes every push with `-c <extraheader>`; strip it so the
+# stub still answers the push it is emulating.
 if [ "$1" = "-c" ]; then shift 2; fi
 if [ "$1" = "ls-remote" ]; then
   case "${{@: -1}}" in
     refs/tags/bundle-v*) exit {bundle_rc} ;;
     refs/heads/release-freeze)
       if [ {freeze_rc} -ne 0 ]; then exit {freeze_rc}; fi
-      printf '%s\\t%s\\n' {shlex.quote(freeze_sha)} refs/heads/release-freeze
-      exit 0
+      if [ -f {shlex.quote(str(refs))}/release-freeze ]; then
+        printf '%s\\t%s\\n' "$(cat {shlex.quote(str(refs))}/release-freeze)" refs/heads/release-freeze
+        exit 0
+      fi
+      exit 2
       ;;
     refs/tags/v*-rc*)
       if [ {rc_tags_rc} -ne 0 ]; then exit {rc_tags_rc}; fi
@@ -4298,7 +4372,25 @@ REFS
   exit 99
 fi
 if [ "$1" = "push" ]; then
-  exit {delete_rc}
+  delete=0
+  ref=""
+  for arg in "$@"; do
+    case "$arg" in
+      --delete) delete=1 ;;
+      refs/heads/release-freeze*) ref="release-freeze" ;;
+    esac
+  done
+  if [ {delete_rc} -ne 0 ]; then
+    exit {delete_rc}
+  fi
+  if [ -n "$ref" ]; then
+    if [ "$delete" = "1" ]; then
+      rm -f {shlex.quote(str(refs))}/release-freeze
+    else
+      printf '%s\\n' {shlex.quote(_STUB_MARKER_SHA)} > {shlex.quote(str(refs))}/release-freeze
+    fi
+  fi
+  exit 0
 fi
 echo "unexpected git call: $*" >&2
 exit 99

@@ -52,12 +52,13 @@ from farna.core.feature_flags import (
     effective_assistant_capability_tier,
     feature_overrides_from_settings,
     flag_value_for_position,
+    has_valid_configured_license_key,
     position_from_stored,
+    resolve_effective_license,
     resolve_flag_for_flag,
     resolve_plan_context,
     stored_position_for_bool,
 )
-from farna.core.license import get_license, verify_license_key
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch
 from farna.db.crud.system_config import get_config, update_config
 from farna.db.crud.tier_catalog import set_feature_flag_is_active
@@ -110,17 +111,12 @@ async def _resolve_tier(settings: Settings, session: AsyncSession, current_user:
 
 async def _build_registry(settings: Settings, session: AsyncSession, current_user: AuthenticatedPrincipal) -> FeatureFlagRegistry:
     tier = await _resolve_tier(settings, session, current_user)
-    lic = get_license()
-    # FAR-1733: the env-var key is only counted after verification — never on
-    # mere presence (mirrors rung 3 of the canonical licence ladder).
-    has_key = verify_license_key(getattr(settings, "license_key", "") or "") is not None or lic is not None
+    has_key = has_valid_configured_license_key(settings, None)
 
     if not has_key and current_user.organisation_id is not None:
         async with session.begin():
             org = await get_organisation(session, current_user.organisation_id)
-            if org is not None and isinstance(getattr(org, "settings_json", None), dict):
-                org_key = org.settings_json.get("license_key")
-                has_key = bool(org_key) and verify_license_key(str(org_key)) is not None
+        has_key = has_valid_configured_license_key(settings, org)
 
     async with session.begin():
         return await FeatureFlagRegistry.from_db(
@@ -131,32 +127,15 @@ async def _build_registry(settings: Settings, session: AsyncSession, current_use
 
 
 async def _license_is_valid(settings: Settings, session: AsyncSession, org_id: uuid.UUID | None) -> bool:
-    """Whether the licence ladder resolves a VALID licence for this deployment/org.
-
-    FAR-1733: replaces the hardcoded ``is_valid: True``. The rungs mirror the
-    canonical ``feature_flags._resolve_paid_plan`` order — the in-memory
-    licence, then a verified env-var key, then the org-level key — and every
-    key rung is verified via ``verify_license_key`` (signature + expiry),
-    never trusted on presence. A failed org read is best-effort: logged and
-    treated as "could not confirm" (reports False) so the endpoint still
-    answers rather than 500ing on a reporting field.
-    """
-    if get_license() is not None:
-        return True
-    if verify_license_key(getattr(settings, "license_key", "") or "") is not None:
-        return True
     if org_id is None:
-        return False
+        return resolve_effective_license(settings, None) is not None
     try:
         async with session.begin():
             org = await get_organisation(session, org_id)
     except Exception:
         logger.warning("feature-flags.license_validity_org_read_failed", exc_info=True)
-        return False
-    if org is None or not isinstance(getattr(org, "settings_json", None), dict):
-        return False
-    org_key = org.settings_json.get("license_key")
-    return bool(org_key) and verify_license_key(str(org_key)) is not None
+        return resolve_effective_license(settings, None) is not None
+    return resolve_effective_license(settings, org) is not None
 
 
 _FEATURE_FLAG_CACHE_PREFIX = "feature-flags:"
@@ -580,9 +559,12 @@ async def list_feature_flags(
             "flags": [
                 {
                     "name": f.name,
+                    "display_name": f.display_name,
                     "description": f.description,
                     "tier": f.tier,
                     "currently_active": resolve_flag_for_flag(f, org_overrides.get(f.name)).active,
+                    "category": f.category,
+                    "non_configurable_reason": f.non_configurable_reason,
                     "depends_on": f.depends_on,
                 }
                 for f in registry.list_flags()
@@ -591,8 +573,11 @@ async def list_feature_flags(
             "would_activate": [
                 {
                     "name": f.name,
+                    "display_name": f.display_name,
                     "description": f.description,
                     "tier": f.tier,
+                    "category": f.category,
+                    "non_configurable_reason": f.non_configurable_reason,
                     "depends_on": f.depends_on,
                 }
                 for f in registry.tier_gap_flags()
@@ -847,9 +832,12 @@ async def get_feature_flag(
         currently_active = resolve_flag_for_flag(flag, org_override).active
         return {
             "name": flag.name,
+            "display_name": flag.display_name,
             "description": flag.description,
             "tier": flag.tier,
             "currently_active": currently_active,
+            "category": flag.category,
+            "non_configurable_reason": flag.non_configurable_reason,
             "depends_on": flag.depends_on,
         }
     except HTTPException:
@@ -964,9 +952,12 @@ async def toggle_feature_flag(
         )
         return {
             "name": flag.name,
+            "display_name": flag.display_name,
             "description": flag.description,
             "tier": flag.tier,
             "currently_active": resolve_flag_for_flag(flag, enabled_bool).active,
+            "category": flag.category,
+            "non_configurable_reason": flag.non_configurable_reason,
             "depends_on": flag.depends_on,
             "overridden": True,
             "position": position,

@@ -60,6 +60,7 @@ from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
@@ -539,8 +540,8 @@ class TestDeriveCiFailureCoalesceKey:
         payload = {"branchName": "branch-x", "prNumber": 42, "failureDescription": "manual look"}
         assert ra.derive_ci_failure_coalesce_key(payload) is None
 
-    def test_merge_queue_payload_returns_none(self) -> None:
-        # merge-queue.yml dispatches merge-conflict / migration-collision bodies
+    def test_legacy_queue_payload_returns_none(self) -> None:
+        # The legacy queue dispatched merge-conflict / migration-collision bodies
         # with a repository + phase and NO prNumber — never coalesced.
         for payload in (
             {"repository": "farnalabs/modulo", "phase": "merge-conflict", "conflictPrs": "1 2", "runUrl": "u"},
@@ -595,6 +596,7 @@ class TestCiFailureInflightSuppression:
                 Pipeline.__table__,
                 Team.__table__,
                 Run.__table__,
+                PolicyDecisionRecord.__table__,
                 PipelineSnapshot.__table__,
                 EnvironmentProfile.__table__,
                 Journey.__table__,

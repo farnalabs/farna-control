@@ -4,20 +4,21 @@ on:
     branches: [main]
   workflow_dispatch:
   # NOTE (2026-11-27): there is deliberately NO `push:` trigger. main can only
-  # change through the merge train, which validates the exact composed tree with
-  # the FULL suite in merge-validate.yml before anything merges, so re-running
-  # this workflow on every push to main would only repeat a subset of work the
-  # train already proved. `workflow_dispatch` stays and is load-bearing:
-  #   - merge-queue.yml dispatches this workflow on main after a merge
+  # change through the batch merge pipeline, which validates the exact composed
+  # tree with the FULL suite in merge-validate.yml before anything merges, so
+  # re-running this workflow on every push to main would only repeat a subset of
+  # work the validation already proved. `workflow_dispatch` stays and is
+  # load-bearing:
+  #   - the batch merge pipeline dispatches this workflow on main after a merge
   #     (`gh workflow run ci.yml --ref main`);
   #   - release-unified.yml dispatches it on a release branch and requires a
   #     green "Schema freshness" job in that run before it will tag.
   #
-  # WHAT THIS WORKFLOW IS, on a pull request: the fast tier only. The merge
-  # train admits a PR solely on THIS workflow's run conclusion for the PR's
-  # exact head SHA (.github/scripts/merge_train_admit.py), so it must stay green
-  # and quick. Every whole-repo suite lives in merge-validate.yml and runs once
-  # per train instead of ~150 times a day per PR:
+  # WHAT THIS WORKFLOW IS, on a pull request: the fast tier only. The batch
+  # merge pipeline admits a PR on THIS workflow's run conclusion for the PR's
+  # exact head SHA, so it must stay green and quick. Every whole-repo suite
+  # lives in merge-validate.yml and runs once per validation instead of ~150
+  # times a day per PR:
   #   backend unit shards, connector/BDD-module suites, integration shards,
   #   Tier 1b testcontainers, full frontend vitest + WCAG + build, the
   #   Playwright mobile-nav / visual-token / canvas @visual / route-coverage
@@ -26,21 +27,21 @@ on:
   #   BACKEND (the frontend leg of that gate now also runs per PR, in
   #   `frontend-lint` - see that job's comment).
   #
-  # ONE deliberate exception to "the train owns the whole-repo suites": the
-  # backend architecture suite ALSO runs per PR, as the `backend-architecture`
-  # job (backend changes only). It is fully deterministic and takes about 13
-  # minutes with -n 4, whereas a violation found only at train time fails a
-  # 40-70 minute composed batch and lands nothing: 11 of the last 14 train runs
-  # failed, and the architecture gate (e.g. retired-brand drift in a new file)
-  # was one of the two dominant classes. The train still runs the suite on the
-  # composed tree as the final proof.
+  # ONE deliberate exception to "the composed-tree validation owns the
+  # whole-repo suites": the backend architecture suite ALSO runs per PR, as the
+  # `backend-architecture` job (backend changes only). It is fully deterministic
+  # and takes about 13 minutes with -n 4, whereas a violation found only at
+  # validation time fails a 40-70 minute composed batch and lands nothing: 11
+  # of the last 14 validation runs failed, and the architecture gate (e.g.
+  # retired-brand drift in a new file) was one of the two dominant classes. The
+  # composed-tree validation still runs the suite as the final proof.
   # The PR tier ALSO runs its own SonarCloud PR analysis + new-issues COUNT gate
-  # (the `sonarcloud` job, FAR-2949). The train validates a composed BRANCH and
-  # passes no PR number, so a train-only count gate could neither attribute a
-  # Sonar problem to a PR nor let the Branch Fixer fix it on that PR. The PR job
-  # imports no coverage and does not wait on the quality gate (a PR tier has no
-  # full coverage report), so the COUNT gate is its signal; the train still
-  # enforces the new-code quality gate on the composed tree.
+  # (the `sonarcloud` job, FAR-2949). A composed validation validates a BRANCH
+  # and passes no PR number, so a validation-only count gate could neither
+  # attribute a Sonar problem to a PR nor let the Branch Fixer fix it on that
+  # PR. The PR job imports no coverage and does not wait on the quality gate (a
+  # PR tier has no full coverage report), so the COUNT gate is its signal; the
+  # composed-tree validation still enforces the new-code quality gate.
   # A check that is cheap, deterministic and cheap to repeat still runs here:
   # gitleaks, migration-heads (incl. the numeric-prefix collision check), schema
   # freshness, copy consistency, and the deploy-critical E2E route-method guard.
@@ -75,7 +76,7 @@ permissions:
 # A newer push to the same PR cancels the in-flight run so a Branch Fixer /
 # reviewer push storm does not bill a full run for every intermediate SHA.
 # Cancellation is scoped to pull_request events ONLY: every other event
-# (workflow_dispatch, including the merge queue's post-merge dispatch on main)
+# (workflow_dispatch, including the post-merge dispatch on main)
 # gets a group keyed on the unique run id, so it can never be cancelled - nor
 # can a queued run be displaced as the single "pending" run of a shared group.
 # notify-pr-failure treats `cancelled()` as a failure, so it carries a
@@ -115,18 +116,19 @@ jobs:
             echo "current=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          API_RC=0
-          CURRENT_HEAD_SHA="$(gh api "/repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha')" || API_RC=$?
-          if [ "$API_RC" -ne 0 ] || [ -z "$CURRENT_HEAD_SHA" ]; then
-            echo "::warning::Could not read the current PR head (rc=${API_RC}); failing open with current=true."
+          HEAD_SHA=""
+          GH_RC=0
+          HEAD_SHA=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha' 2>/tmp/current_head.err) || GH_RC=$?
+          if [ "$GH_RC" -ne 0 ] || [ -z "$HEAD_SHA" ]; then
+            echo "::warning::Could not read the current PR head; failing open with current=true."
             echo "current=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "$CURRENT_HEAD_SHA" = "$RUN_HEAD_SHA" ]; then
+          if [ "$HEAD_SHA" = "$RUN_HEAD_SHA" ]; then
             echo "PR #${PR_NUMBER} still points at ${RUN_HEAD_SHA}; current=true."
             echo "current=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::PR #${PR_NUMBER} moved from ${RUN_HEAD_SHA} to ${CURRENT_HEAD_SHA}; this run is superseded and expensive validation will be skipped."
+            echo "::notice::PR #${PR_NUMBER} moved from ${RUN_HEAD_SHA} to ${HEAD_SHA}; this run is superseded and expensive validation will be skipped."
             echo "current=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -139,7 +141,7 @@ jobs:
     #                        to validate: anything under frontend/, or this
     #                        workflow itself. (The e2e route-coverage script is
     #                        no longer a frontend trigger here: nothing in this
-    #                        workflow invokes it - the merge train's frontend
+    #                        workflow invokes it - the composed-tree validation's frontend
     #                        job does - so its path was a dead trigger.)
     #   backend            - the change is NOT confined to frontend/ + docs, so
     #                        the affected-backend-tests job has something to
@@ -155,9 +157,12 @@ jobs:
     #   workflow_contract  - a workflow file, the pipeline-heartbeat manifest,
     #                        or its checker changed, so the scheduled-workflow
     #                        manifest test has something to validate.
+    #   scim_frontdoor_e2e - a SCIM surface, shipped front-door, backend image
+    #                        or compose input changed, so the Docker-backed SCIM
+    #                        front-door end-to-end suite has something to prove.
     #
     # Every output is "true" for every event except pull_request (workflow
-    # dispatch, merge-queue dispatches, release dispatches ALWAYS run
+    # dispatch, post-merge dispatches, release dispatches ALWAYS run
     # everything), and the detector FAILS OPEN: any API error, a 3000+ file PR
     # (the API's cap), or an empty list sets every output to true with a
     # ::warning::. Gated jobs skip at STEP level, never job level, so their
@@ -176,6 +181,7 @@ jobs:
       e2e_route_methods: ${{ steps.detect.outputs.e2e_route_methods }}
       renovate: ${{ steps.detect.outputs.renovate }}
       workflow_contract: ${{ steps.detect.outputs.workflow_contract }}
+      scim_frontdoor_e2e: ${{ steps.detect.outputs.scim_frontdoor_e2e }}
     steps:
       - name: Detect changed paths
         id: detect
@@ -193,6 +199,7 @@ jobs:
               echo "e2e_route_methods=true"
               echo "renovate=true"
               echo "workflow_contract=true"
+              echo "scim_frontdoor_e2e=true"
             } >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -216,12 +223,15 @@ jobs:
           echo "Changed files (${COUNT}):"
           printf '%s\n' "$FILES" | sort -u | sed 's/^/  /'
           FRONTEND=false; BACKEND=true; E2E_ROUTE_METHODS=false; RENOVATE=false
-          WORKFLOW_CONTRACT=false
+          WORKFLOW_CONTRACT=false; SCIM_FRONTDOOR_E2E=false
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/|\.github/workflows/ci\.yml$)'; then
             FRONTEND=true
           fi
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/tests/e2e/|backend/src/farna/api/|scripts/run_check_e2e_route_methods\.py$|\.github/workflows/ci\.yml$|\.pre-commit-config\.yaml$)'; then
             E2E_ROUTE_METHODS=true
+          fi
+          if printf '%s\n' "$FILES" | grep -qE '^(backend/tests/e2e/scim_frontdoor/|backend/Dockerfile$|backend/entrypoint\.sh$|backend/src/farna/api/routes/scim\.py$|backend/src/farna/api/scim/|backend/src/farna/auth/scim_auth\.py$|backend/src/farna/api/main\.py$|backend/src/farna/settings\.py$|backend/src/farna/api/middleware/rate_limiter\.py$|deploy/nginx/|deploy/fly/nginx\.conf$|deploy/caddy/Caddyfile$|deploy/helm/farna-control/templates/frontend-nginx-configmap\.yaml$|frontend/Dockerfile\.prod$|docker-compose\.yml$|scripts/check_scim_frontdoor_parity\.py$|scripts/scim_frontdoor_e2e|\.github/workflows/ci\.yml$)'; then
+            SCIM_FRONTDOOR_E2E=true
           fi
           if printf '%s\n' "$FILES" | grep -qxE 'renovate\.json'; then
             RENOVATE=true
@@ -240,8 +250,9 @@ jobs:
             echo "e2e_route_methods=${E2E_ROUTE_METHODS}"
             echo "renovate=${RENOVATE}"
             echo "workflow_contract=${WORKFLOW_CONTRACT}"
+            echo "scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E}"
           } >> "$GITHUB_OUTPUT"
-          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE} workflow_contract=${WORKFLOW_CONTRACT}"
+          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE} workflow_contract=${WORKFLOW_CONTRACT} scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E}"
 
   renovate-config:
     name: Validate Renovate configuration
@@ -480,22 +491,8 @@ jobs:
             # never ships to production (`uv sync --no-dev` in the Dockerfile) and semgrep
             # pins `wcmatch~=8.3`, so the fixed 11.2 cannot be installed. Reviewed exception
             # documented in docs/security/dependency-policy.md (Approved CVE Override List).
-            #
-            # PYSEC-2026-4403/-4404/-4405/-4406: four advisories against orjson 3.13.0
-            # (key-cache hash-collision auth bypass, two serializer heap overflows and a
-            # released-memoryview use-after-free). No fixed release exists upstream: 3.13.0
-            # is both the newest version on PyPI and the advisories' `last_affected`. orjson
-            # is transitive (langgraph-sdk / langsmith / langgraph-checkpoint-postgres) and
-            # is not imported directly by farna-control. Unfixed upstream, so it is carried
-            # on the Approved CVE Override List (docs/security/dependency-policy.md) pending
-            # a patched release and suppressed here so the gate stays meaningful for every
-            # other package. Tracked in FAR-3143.
             uv run --no-build --no-sync pip-audit \
               --ignore-vuln GHSA-53pm-wgxf-c6qf \
-              --ignore-vuln PYSEC-2026-4403 \
-              --ignore-vuln PYSEC-2026-4404 \
-              --ignore-vuln PYSEC-2026-4405 \
-              --ignore-vuln PYSEC-2026-4406 \
               2>&1 | tee "$LOG"
             RC=${PIPESTATUS[0]}
             set -e
@@ -579,7 +576,7 @@ jobs:
         # frontend specs, docs and every other tracked file too. So a
         # frontend-only PR used to skip it entirely: a literal spelling of the
         # retired product name injected in a frontend spec passed PR CI and
-        # only failed the merge train, withholding the whole composed batch
+        # only failed the composed-tree validation, withholding the whole composed batch
         # (FAR-3187). The scan is a pure source scan (no app imports, ~seconds),
         # so it belongs on every PR here. This runs the ONE file, never the
         # ~13-minute `tests/architecture/` suite; the train still runs the whole
@@ -595,14 +592,14 @@ jobs:
         # frontend-only change that added a bracketed id to
         # `frontend/src/components/FeatureGate.vue`) and PR #4300 (the backend
         # equivalent, in `backend/src/farna/api/middleware/sensitive_mask.py`)
-        # both passed every PR check and then failed the merge train at
+        # both passed every PR check and then failed the composed-tree validation at
         # `tests/unit/scripts/test_run_check_ticket_id_comments.py::test_repository_tree_has_no_new_bracketed_ticket_ids`
         # (train runs 49216830878, 49223255224), withholding the whole composed
         # batch for a one-line comment. The pre-commit hook catches it only when a
         # contributor has installed the hooks; this makes the PR itself the gate.
         #
         # This runs the ONE scanner file, never the whole `tests/unit/scripts/`
-        # directory (that is the merge train's `backend-unit` job): the sibling
+        # directory (that is the composed-tree validation's `backend-unit` job): the sibling
         # script tests are unrelated to this class and would add minutes to every
         # PR. The real-tree scan is ~1400 files; it measured 57 s on a Windows
         # workstation (antivirus-dominated) and is a few seconds on the Linux
@@ -671,7 +668,7 @@ jobs:
     # The PR-tier backend test gate: the test files the change actually touches,
     # selected by scripts/run_affected_tests.py (changed test modules plus
     # candidate test modules for changed source modules). This is NOT a unit
-    # shard and NOT the full suite - the full suite is the merge train's job,
+    # shard and NOT the full suite - the full suite is the composed-tree validation's job,
     # validated once on the composed branch by merge-validate.yml.
     #
     # Why it exists here: unit tests catch a broken import or a changed contract
@@ -702,7 +699,7 @@ jobs:
           persist-credentials: false
       # FAR-3268: tests/unit/scripts/test_verify_release_checksums.py runs the
       # shipped release-checksum verifier against a committed fixture and skips
-      # with an explicit reason when minisign is absent (so a merge train using
+      # with an explicit reason when minisign is absent (so a composed-tree validation using
       # main's workflow copy cannot deadlock). Install the same pinned binary
       # the release signer uses, so the auditor script is proven here.
       - name: Install the pinned minisign verifier
@@ -802,13 +799,13 @@ jobs:
     # The ratchet guards are vitest specs, but they are pure-JS file scans that
     # finish in seconds, so the fast PR tier can afford them - and they must run
     # here, because a frontend PR could otherwise grow a budgeted file or add a
-    # hand-rolled primitive and only fail when the merge train validated the
-    # whole batch, costing a full train cycle (merge-train run 46816628155).
+    # hand-rolled primitive and only fail when the composed-tree validation validated the
+    # whole batch, costing a full train cycle (composed-validation run 46816628155).
     #
     # The changed-lines coverage gate is the SAME gate the train's `coverage`
     # job runs (scripts/run_coverage_gate.py: 98% line and 98% branch on changed
     # lines), applied at PR tier to the JavaScript report. Measured over 28
-    # completed merge-train runs on 2026-12-14: 17 failed, and changed-lines
+    # completed composed-validation runs on 2026-12-14: 17 failed, and changed-lines
     # coverage was the most common failing job (10 of the 17); every such
     # failure was JavaScript branch coverage (run 49204910858: 92.2% line /
     # 72.3% branch; 49228722020: 96.8% branch; 49242089122: 23 uncovered
@@ -1052,6 +1049,47 @@ jobs:
       - name: Check SCIM front-door parity
         run: python scripts/check_scim_frontdoor_parity.py
 
+  scim-frontdoor-e2e:
+    # FAR-3237: the parity job above is a static scan of the front-door configs;
+    # this job boots them. It starts the shipped root compose stack (Postgres,
+    # Redis and a backend image built from backend/Dockerfile) plus the shipped
+    # deploy/nginx/default.conf behind an nginx:alpine front door, then asserts
+    # over HTTP that SCIM requests reach the API (401/200/404/413/429 SCIM
+    # responses, never the SPA) while the SPA still serves client routes.
+    #
+    # Dedicated job, never folded into the unit/architecture job: it builds the
+    # backend image (~2 GB) and starts containers, so it is path-gated at STEP
+    # level (job-level skip would report a non-green "skipped" check on every
+    # unrelated PR). Non-PR events set every changes output true, so a main
+    # dispatch runs it. The 45-minute timeout covers a cold backend image build
+    # plus migrations and the test run.
+    needs: [current-head-gate, changes]
+    if: needs.current-head-gate.outputs.current == 'true'
+    name: SCIM front door end-to-end
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        if: needs.changes.outputs.scim_frontdoor_e2e == 'true'
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync backend dependencies
+        if: needs.changes.outputs.scim_frontdoor_e2e == 'true'
+        working-directory: backend
+        shell: bash
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: backend lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+      - name: Run the SCIM front-door end-to-end suite
+        if: needs.changes.outputs.scim_frontdoor_e2e == 'true'
+        working-directory: backend
+        shell: bash
+        run: uv run --no-build --no-sync pytest tests/e2e/scim_frontdoor -m e2e -q --tb=short --timeout=1800 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+
   migration-heads-check:
     name: Check migration heads
     runs-on: ubicloud-standard-2
@@ -1206,7 +1244,7 @@ jobs:
   # constraint + deactivation SQL against real Postgres (FAR-192 FIX 3).
   #
   # FAR-2369 (breadth over speed): this is a DEPLOY gate, not a PR gate, so it
-  # runs only on workflow_dispatch (the merge queue's post-merge dispatch on
+  # runs only on workflow_dispatch (the post-merge dispatch on
   # main, and release dispatches). On a pull_request every step is skipped at
   # STEP level and the job still reports success (a job-level skip surfaces as a
   # non-green "skipped" check the PR Reviewer flags), so it costs a few seconds
@@ -1382,7 +1420,7 @@ jobs:
           fi
           git rev-parse --verify --quiet "$BASE" >/dev/null || { echo "::error::cannot resolve the ratchet base ${BASE}; refusing to report a pass"; exit 1; }
           uv run --no-build --project backend --no-sync python scripts/run_check_ratchet_baseline.py --base "$BASE"
-      # The merge queue merges on GitHub, which never runs pre-commit, so a PR
+      # The merge pipeline merges on GitHub, which never runs pre-commit, so a PR
       # that introduces a new bracketed Linear ticket id in a production
       # comment/docstring (e.g. `(FAR-1234)`) lands green and then fails the
       # shrink-only `check-ticket-id-comments` ratchet for every local commit.
@@ -1483,7 +1521,7 @@ jobs:
 
   sonarcloud:
     # FAR-2949: the PR-tier SonarCloud analysis + new-issues COUNT gate. PR
-    # #3634 moved the analysis into the merge train, which validates a composed
+    # #3634 moved the analysis into the composed-tree validation, which validates a composed
     # BRANCH and passes no PR number - so the PR-scoped count gate went inert and
     # a Sonar problem surfaced only at merge time, on a batch it could not be
     # attributed to, and no Branch Fixer could fix it on the PR. This job runs
@@ -1525,12 +1563,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${HEAD_REPO}" != "${BASE_REPO}" ]; then
-            echo "::notice::SonarCloud new-issues gate does not run for fork PRs: SONAR_TOKEN is withheld from fork events, so the scan cannot authenticate. The merge train's SonarCloud scan (with coverage import and the quality gate) still applies to the composed tree before merge."
+            echo "::notice::SonarCloud new-issues gate does not run for fork PRs: SONAR_TOKEN is withheld from fork events, so the scan cannot authenticate. The composed-tree validation's SonarCloud scan (with coverage import and the quality gate) still applies to the composed tree before merge."
             echo "run=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -z "${SONAR_TOKEN:-}" ]; then
-            echo "::notice::SonarCloud new-issues gate does not run: SONAR_TOKEN is unavailable on this PR (e.g. a dependency-bot PR, where GitHub withholds Actions secrets). The merge train's SonarCloud scan (with coverage import and the quality gate) still applies to the composed tree before merge."
+            echo "::notice::SonarCloud new-issues gate does not run: SONAR_TOKEN is unavailable on this PR (e.g. a dependency-bot PR, where GitHub withholds Actions secrets). The composed-tree validation's SonarCloud scan (with coverage import and the quality gate) still applies to the composed tree before merge."
             echo "run=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -1608,7 +1646,7 @@ jobs:
           # server-side and posts a FAILING "SonarCloud Code Analysis" check on
           # the PR for any change that adds source — which blocks the PR on a
           # gate this tier is explicitly NOT meant to enforce (FAR-2949: the
-          # COUNT gate is the PR signal; the merge train enforces the coverage
+          # COUNT gate is the PR signal; the composed-tree validation enforces the coverage
           # gate with real coverage on the composed tree). Excluding every file
           # from coverage in THIS scan leaves the new-code coverage condition
           # with no coverable lines to measure, so it is inapplicable and the
@@ -1776,7 +1814,7 @@ jobs:
     # with no `if:`, so it runs - and can fail - on every pull_request and must
     # stay listed here. `sonarcloud` (FAR-2949) is PR-only and CAN fail on a
     # pull_request, so its failure must reach the Branch Fixer and it is listed.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -1790,7 +1828,7 @@ jobs:
     # `failure()` sees only THIS job's own previous steps: with every product
     # job listed in `needs` and no failing step within this job, it was ALWAYS
     # false, so the entire guard chain (superseded-check -> retry-check ->
-    # queue-check -> dispatch) skipped on every genuine PR CI failure,
+    # dispatch) skipped on every genuine PR CI failure,
     # dead-ending the CI -> Branch Fixer path onto the PR Housekeeper cron.
     # `cancelled()` is retained so a cancelled (superseded) run still reaches
     # the superseded-check guard unchanged. Same needs-aware pattern as
@@ -1879,78 +1917,6 @@ jobs:
             echo "exhausted=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Skip if a merge-queue run is already in flight for this PR
-        id: queue-check
-        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outputs.exhausted != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.FARNA_CONTROL_REVIEWBOT_TOKEN || github.token }}
-          BRANCH: ${{ github.event.pull_request.head.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUM: ${{ github.event.pull_request.number }}
-        run: |
-          # A green CI run entered the merge queue, and then a THIRD-PARTY PR's
-          # merge (or a review event) advanced main and cancelled this PR's
-          # now-stale queue run. That cancellation surfaces as
-          # (contains(needs.*.result, 'failure') || cancelled()) here and
-          # dispatches a Branch Fixer run
-          # even though nothing is broken and the queue is already re-running
-          # this branch. If a merge-queue run for this PR is still in flight,
-          # the queue owns the outcome — do not dispatch a competing fixer run.
-          #
-          # How a queue run is associated with THIS PR (verified against the
-          # Actions API): since FAR-1428 the queue runs only on schedule /
-          # workflow_dispatch / repository_dispatch, all of which run on main
-          # (head_branch 'main', prs []), so this guard now matches only legacy
-          # review/check_suite-triggered runs still in flight and is otherwise
-          # a harmless no-op; it is kept (fail-closed) rather than deleted. We
-          # match on head branch, head SHA, OR the run's associated PR - never
-          # on event. A run that has not finished is reported by the
-          # Actions API as `queued`, `in_progress`, `pending`, `requested` or
-          # `waiting` — observed live: the in-flight Merge: Queue run for this
-          # very PR reports status "pending", NOT "queued"/"in_progress", so
-          # keying on those two alone silently misses it. The only terminal run
-          # status is `completed` (cancelled/skipped/failed runs are all
-          # status "completed" with a distinct conclusion), so we treat ANY
-          # non-completed status as in flight. The queue's concurrency group is
-          # FIFO (cancel-in-progress: false), so a fixer racing a still-queued
-          # run is exactly the race this guard must lose.
-          #
-          # Fail CLOSED on any query/parse failure: the old `|| echo 0`
-          # converted an API/jq blip into "no queue run in flight" and re-
-          # dispatched the fixer against a live queue run — silently
-          # reintroducing the bug this guard exists to fix.
-          if ! RUNS_JSON=$(gh api \
-            "/repos/${{ github.repository }}/actions/workflows/merge-queue.yml/runs?per_page=100" \
-            2>/dev/null); then
-            echo "queue_in_flight=true" >> "$GITHUB_OUTPUT"
-            echo "::error::Could not query 'Merge: Queue' runs (GitHub API error) — failing CLOSED and skipping Branch Fixer dispatch to avoid racing the queue."
-            exit 0
-          fi
-          IN_FLIGHT=$(printf '%s' "$RUNS_JSON" | jq \
-            --arg branch "${BRANCH}" \
-            --arg sha "${HEAD_SHA}" \
-            --argjson pr "${PR_NUM:-0}" \
-            '[ .workflow_runs[]
-               | select(.status != "completed")
-               | select(
-                   .head_branch == $branch
-                   or .head_sha == $sha
-                   or ([.pull_requests[]?.number] | index($pr) != null)
-                 )
-             ] | length' 2>/dev/null) || IN_FLIGHT=""
-          if [ -z "$IN_FLIGHT" ]; then
-            echo "queue_in_flight=true" >> "$GITHUB_OUTPUT"
-            echo "::error::Could not parse 'Merge: Queue' runs (jq failed) — failing CLOSED and skipping Branch Fixer dispatch to avoid racing the queue."
-            exit 0
-          fi
-          if [ "$IN_FLIGHT" -gt 0 ]; then
-            echo "queue_in_flight=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Merge queue run already in flight for PR #${PR_NUM} ('${BRANCH}') — skipping Branch Fixer dispatch (queue owns the outcome)."
-          else
-            echo "queue_in_flight=false" >> "$GITHUB_OUTPUT"
-          fi
-
       # FAR-1843 D3 was a Branch Fixer in-flight cap in this job (counting
       # actions/workflows/branch-fixer.yml/runs against BRANCH_FIXER_CAP=5);
       # removed after pre-PR review (F1). It could not bound what it claimed:
@@ -1970,9 +1936,9 @@ jobs:
       # pipeline id 6bdf5fca-1b29-4ad2-a273-2b3684e97348 — via its
       # max_concurrent_runs and its webhook trigger's max_concurrent_runs
       # (follow-up tracked separately; FAR-1843). The dispatch guards that
-      # remain below — superseded-run, exhausted, queue-check,
-      # manual-delivery — are unaffected and still suppress stale, duplicate
-      # and hand-managed dispatches.
+      # remain below — superseded-run, exhausted, manual-delivery — are
+      # unaffected and still suppress stale, duplicate and hand-managed
+      # dispatches.
 
       # The dispatch policy is shared code (scripts/dispatch_with_retry.sh), so
       # this job needs a checkout of exactly that one file. It carries the SAME
@@ -1981,14 +1947,14 @@ jobs:
       # failure mode (checkout error) even when every guard below suppresses
       # the dispatch and CI is green.
       - name: Check out the dispatch script
-        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outputs.exhausted != 'true' && steps.queue-check.outputs.queue_in_flight != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
+        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outputs.exhausted != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
 
       - name: Trigger Farna Control Branch Fixer
-        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outputs.exhausted != 'true' && steps.queue-check.outputs.queue_in_flight != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
+        if: (contains(needs.*.result, 'failure') || cancelled()) && steps.superseded-check.outputs.superseded != 'true' && steps.retry-check.outputs.exhausted != 'true' && !contains(github.event.pull_request.labels.*.name, 'manual-delivery')
         env:
           GH_TOKEN: ${{ secrets.FARNA_CONTROL_REVIEWBOT_TOKEN || github.token }}
           REPO: ${{ github.repository }}
@@ -2193,7 +2159,8 @@ jobs:
     # signals this.
     #
     # There is no `push:` trigger on this workflow any more: main only changes
-    # through the merge train, which dispatches this workflow after a merge.
+    # through the batch merge pipeline, which dispatches this workflow after a
+    # merge.
     # The `push` clause below is retained deliberately - it costs nothing while
     # the trigger is absent, and it means re-adding a push trigger cannot
     # silently bypass the dispatcher.
@@ -2208,7 +2175,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -2353,8 +2320,8 @@ jobs:
   # driven by a workflow_run completion trigger on this workflow. When the
   # dispatch lived here with `always()` + `needs:` every failing-capable job,
   # a dispatch outage (e.g. an app HTTP 429) concluded this whole run as
-  # failure — indistinguishable from product-CI failure to merge-queue.yml's
-  # merge gate — and blocked every merge while red CI fanned Branch Fixer runs
+  # failure — indistinguishable from product-CI failure to the merge gate —
+  # and blocked every merge while red CI fanned Branch Fixer runs
   # into the org sandbox cap, starving the reviewer itself. A dispatch failure
   # must never mark product CI red again. Guarded by
   # backend/tests/architecture/test_workflow_structure.py.

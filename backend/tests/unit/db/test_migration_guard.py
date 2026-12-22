@@ -7,6 +7,8 @@ revisions are present.
 
 from __future__ import annotations
 
+import threading
+from typing import Self
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -73,6 +75,80 @@ class TestLoadRepoRevisionsEdgeCases:
         monkeypatch.setattr(mg, "_REPO_REVISIONS", None)
         with patch("alembic.script.ScriptDirectory.from_config", side_effect=RuntimeError("boom")):
             assert not _load_repo_revisions()
+
+    def test_empty_tree_load_returns_empty_and_stays_uncached(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.db.migration_guard as mg
+
+        monkeypatch.setattr(mg, "_REPO_REVISIONS", None)
+        fake_script = MagicMock()
+        fake_script.walk_revisions.return_value = []
+        with patch("alembic.script.ScriptDirectory.from_config", return_value=fake_script):
+            first = _load_repo_revisions()
+            second = _load_repo_revisions()
+        assert not first
+        assert not second
+        assert mg._REPO_REVISIONS is None
+        assert fake_script.walk_revisions.call_count == 2
+
+    def test_concurrent_cold_revision_loads_are_single_flight(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """FAR-3536: sibling readiness checks must not parse the migration tree
+        concurrently — the second cold caller waits on the shared parse lock
+        and then reads the populated cache instead of launching a second parse."""
+        import farna.db.migration_guard as mg
+
+        monkeypatch.setattr(mg, "_REPO_REVISIONS", None)
+        entered = threading.Event()
+        release = threading.Event()
+        parse_calls: list[int] = []
+
+        class _AttemptTrackingLock:
+            def __init__(self) -> None:
+                self._lock = threading.Lock()
+                self.attempted = threading.Event()
+
+            def __enter__(self) -> Self:
+                self.attempted.set()
+                self._lock.acquire()
+                return self
+
+            def __exit__(self, *exc: object) -> bool:
+                self._lock.release()
+                return False
+
+        def _walk() -> list[_FakeWalk]:
+            parse_calls.append(threading.get_ident())
+            entered.set()
+            assert release.wait(5.0)
+            return [_FakeWalk("0001")]
+
+        tracking = _AttemptTrackingLock()
+        fake_script = MagicMock()
+        fake_script.walk_revisions.side_effect = _walk
+        results: list[set[str]] = []
+        first = threading.Thread(target=lambda: results.append(_load_repo_revisions()))
+        second = threading.Thread(target=lambda: results.append(_load_repo_revisions()))
+        try:
+            with (
+                patch.object(mg, "MIGRATION_TREE_PARSE_LOCK", tracking),
+                patch("alembic.script.ScriptDirectory.from_config", return_value=fake_script),
+            ):
+                first.start()
+                assert entered.wait(5.0)
+                tracking.attempted.clear()
+                second.start()
+                assert tracking.attempted.wait(5.0)
+                assert len(parse_calls) == 1, "second cold caller started its own parse instead of waiting on the lock"
+                release.set()
+                first.join(timeout=5.0)
+                second.join(timeout=5.0)
+        finally:
+            release.set()
+            first.join(timeout=5.0)
+            second.join(timeout=5.0)
+
+        assert len(parse_calls) == 1
+        assert fake_script.walk_revisions.call_count == 1
+        assert results == [{"0001"}, {"0001"}]
 
 
 class TestCheckMigrationDivergence:

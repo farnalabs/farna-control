@@ -613,11 +613,11 @@ def test_bare_token_filter_rule_scans_params_literals_and_skips_interpolated_fil
     params_literal = "def test_filter_by_params_literal():\n    resp = client.get('/scim/v2/Users', params={'filter': 'alice@example.com'})\n    assert resp.status_code == 200\n"
     assert _rule_bare_token_filter({"backend/tests/unit/scim/test_synthetic.py": params_literal})
     params_with_operator = "def test_filter_by_params_operator():\n    resp = client.get('/scim/v2/Users', params={'filter': 'userName eq \"alice\"'})\n    assert resp.status_code == 200\n"
-    assert _rule_bare_token_filter({"backend/tests/unit/scim/test_synthetic.py": params_with_operator}) == []
+    assert not _rule_bare_token_filter({"backend/tests/unit/scim/test_synthetic.py": params_with_operator})
     interpolated_url = "def test_filter_fstring_url():\n    expression = 'userName eq \"alice\"'\n    resp = client.get(f'/scim/v2/Users?filter={expression}')\n    assert resp.status_code == 200\n"
-    assert _rule_bare_token_filter({"backend/tests/unit/scim/test_synthetic.py": interpolated_url}) == []
+    assert not _rule_bare_token_filter({"backend/tests/unit/scim/test_synthetic.py": interpolated_url})
     interpolated_params = "def test_filter_fstring_params():\n    expression = 'userName eq \"alice\"'\n    resp = client.get('/scim/v2/Users', params={'filter': f'userName eq \"{expression}\"'})\n    assert resp.status_code == 200\n"
-    assert _rule_bare_token_filter({"backend/tests/unit/scim/test_synthetic.py": interpolated_params}) == []
+    assert not _rule_bare_token_filter({"backend/tests/unit/scim/test_synthetic.py": interpolated_params})
 
 
 def test_spc_filter_claim_requires_real_grammar_and_rejection_proof() -> None:
@@ -631,4 +631,4 @@ def test_spc_filter_claim_requires_real_grammar_and_rejection_proof() -> None:
         "backend/tests/unit/scim/test_discovery.py": claim,
         "backend/tests/unit/scim/test_filter.py": proof,
     }
-    assert _rule_spc_filter_claim_without_grammar(sources) == []
+    assert not _rule_spc_filter_claim_without_grammar(sources)

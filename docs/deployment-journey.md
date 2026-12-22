@@ -24,7 +24,8 @@ Every option runs on PostgreSQL, the only supported runtime database engine; the
 tested server versions are 16, 17 and 18, and the bundled stacks ship PostgreSQL
 16. SQLite
 is used only by the automated test suite and is not a deployment backend. Redis
-is still required: start Redis and both SAQ workers before running pipelines or
+is still required: start Redis and the SAQ workers (two `saq-runs` workers by
+default plus the system worker) before running pipelines or
 cron and polling triggers; the API refuses to boot when `REDIS_URL` is empty.
 
 Both compose rows need a valid `FERNET_KEY` in `.env` at the repo root before

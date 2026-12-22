@@ -127,3 +127,24 @@ The drafted guides ([okta-setup.md](okta-setup.md), [entra-setup.md](entra-setup
 and the [security questionnaire answer bank](security-questionnaire.md) must be
 reviewed against the recorded run before any of them is presented as validated
 or any availability claim is flipped.
+
+## Front-door end-to-end proof (FAR-3237)
+
+The static parity gate (`scripts/check_scim_frontdoor_parity.py`) proves the
+shipped proxy configs route `/scim/`. The compose-backed end-to-end suite proves
+the behaviour over HTTP through the shipped front door (`deploy/nginx/default.conf`)
+against a real migrated backend: SCIM `401`/`200`/`404`/`413`/`429` responses
+with the SCIM media type and envelopes, the SPA fallback for client routes, and
+no SPA capture of `/scim`. Every shipped nginx front door keeps the bare `/scim`
+canonicalisation redirect relative (`absolute_redirect off`), so a front door
+published on a non-default port returns a `Location` that preserves the client's
+origin and port (FAR-3493). Run it locally with Docker:
+
+```bash
+cd backend
+uv sync --frozen
+uv run --no-build --no-sync pytest tests/e2e/scim_frontdoor -m e2e -q --tb=short --timeout=1800 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+```
+
+See [the test README](../../backend/tests/e2e/scim_frontdoor/README.md) for what
+it boots and asserts. CI runs it in the dedicated `scim-frontdoor-e2e` job.

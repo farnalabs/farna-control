@@ -46,6 +46,10 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # row: every read resolves the parent run under the caller's
         # organisation context first, then filters by ``run_id``.
         "observation_captures",
+        # detection_only_outputs (FLOOR-03) is an aggregate child of the
+        # org-scoped ``runs`` row: every read resolves the parent run under the
+        # caller's organisation context first, then filters by ``run_id``.
+        "detection_only_outputs",
         # run_binding_snapshots (SNAP-01) is an immutable aggregate child of the
         # org-scoped ``runs`` row: every read resolves the parent run under the
         # caller's organisation context first, then filters by ``run_id``.
@@ -78,6 +82,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "collection_install_entity",
         "continuous_improvement_coverage",
         "continuous_improvement_findings",
+        "detection_only_outputs",
         "feature_flag_catalog",
         "licence_gate_baselines",
         "licence_gate_verdicts",
@@ -112,6 +117,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "continuous_improvement_findings",
         "cost_components",
         "deleted_defaults",
+        "detection_only_outputs",
         "dismissals",
         "environment_profiles",
         "error_events",
@@ -167,6 +173,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "parameter_sets",
         "pipeline_snapshots",
         "pipelines",
+        "policy_decisions",
         "policy_gate_decisions",
         "policy_gates",
         "primitive_abuse_reports",

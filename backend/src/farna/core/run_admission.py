@@ -1179,7 +1179,7 @@ def derive_ci_failure_coalesce_key(raw_payload: dict[str, Any] | None) -> str | 
     the head SHA and is never suppressed. Shape: ``ci-failure:pr:<n>:sha:<sha>``.
 
     Returns ``None`` (no coalescing) for anything that is not a CI-failure
-    delivery — the merge-queue conflict / migration-collision payloads carry
+    delivery — the legacy merge-pipeline conflict / migration-collision payloads carry
     ``phase`` and no ``prNumber``. ``branch-fixer.yml`` and
     ``pr-conflict-reconcile.yml`` now resolve and send the PR's current head
     SHA, so their repeats for an unchanged commit coalesce as well; a caller

@@ -2,7 +2,7 @@
 
 The gate shells out to ``pnpm install --frozen-lockfile --ignore-scripts`` in
 ``frontend/`` and maps the exit code 1:1 — the same command CI's frontend and
-merge-queue-parity jobs run.  These tests pin the exact argv/cwd, both verdict
+merge-pipeline parity jobs run.  These tests pin the exact argv/cwd, both verdict
 arms, and the fail-closed paths (a gate that cannot run must never pass).
 
 They also pin the Windows shim handling: ``shutil.which("pnpm")`` resolves to

@@ -265,6 +265,7 @@ __all__ = [
     "read_non_transient_child_failures",
     "read_proc_starttime",
     "read_runtime_manifest",
+    "read_saq_runs_workers_expected",
     "read_upgrade_marker",
     "reconcile_orphans",
     "request_stop",
@@ -3227,6 +3228,9 @@ class Supervisor:
             extra["installed_bundle_pg_version"] = self._installed_bundle_pg_version
         if self._non_transient_failures:
             extra["non_transient_child_failures"] = dict(self._non_transient_failures)
+        expected_runs_workers = sum(1 for name in self._children if _is_saq_runs_child(name))
+        if expected_runs_workers:
+            extra["saq_runs_workers_expected"] = expected_runs_workers
         try:
             write_runtime_manifest(self._runtime_path, self.child_pids(), extra=extra or None)
         except OSError:
@@ -3826,6 +3830,17 @@ def read_non_transient_child_failures(path: Path) -> dict[str, dict[str, Any]]:
     return {name: payload for name, payload in failures.items() if isinstance(name, str) and isinstance(payload, dict)}
 
 
+def read_saq_runs_workers_expected(path: Path) -> int | None:
+    """Return the expected native runs worker count from the runtime manifest, or None when absent or malformed."""
+    extra = _read_manifest_fields(path).get("extra")
+    if not isinstance(extra, dict):
+        return None
+    expected = extra.get("saq_runs_workers_expected")
+    if isinstance(expected, int) and not isinstance(expected, bool) and expected >= 1:
+        return expected
+    return None
+
+
 def _read_manifest_fields(path: Path) -> dict[str, Any]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -4014,6 +4029,7 @@ def _apply_component_status(
     state: Any,
     pids: dict[str, int],
     failures: dict[str, dict[str, Any]] | None = None,
+    saq_runs_expected: int | None = None,
 ) -> None:
     """Add the postgres/redis/SAQ rows of the component table.
 
@@ -4025,7 +4041,6 @@ def _apply_component_status(
     for name, port in (
         ("postgres", state.postgres_port),
         ("redis", state.redis_port),
-        ("saq-runs", None),
         ("saq-system", None),
     ):
         pid = pids.get(name)
@@ -4039,6 +4054,57 @@ def _apply_component_status(
         }
         if failure is not None:
             status["components"][name]["remediation"] = _non_transient_remediation(name, failure)
+    status["components"]["saq-runs"] = _saq_runs_component_status(pids, failures, saq_runs_expected)
+
+
+def _is_saq_runs_child(name: str) -> bool:
+    return name == "saq-runs" or name.startswith("saq-runs-")
+
+
+def _saq_runs_worker_names(expected: int) -> list[str]:
+    if expected <= 1:
+        return ["saq-runs"]
+    return ["saq-runs", *(f"saq-runs-{number}" for number in range(2, expected + 1))]
+
+
+def _saq_runs_remediation(missing: list[str], dead: list[str]) -> str:
+    if missing:
+        return f"saq-runs worker is not running (missing: {', '.join(missing)}) — restart `farna-control start`"
+    return f"saq-runs worker is not running (not alive: {', '.join(dead)}) — restart `farna-control start`"
+
+
+def _saq_runs_component_status(
+    pids: dict[str, int],
+    failures: dict[str, dict[str, Any]] | None,
+    expected: int | None,
+) -> dict[str, Any]:
+    observed = {name: pid for name, pid in sorted(pids.items()) if _is_saq_runs_child(name)}
+    expected_count = expected if expected is not None and expected >= 1 else max(1, len(observed))
+    names = _saq_runs_worker_names(expected_count)
+    for name in observed:
+        if name not in names:
+            names.append(name)
+    alive_observed = {name: pid for name, pid in observed.items() if _pid_alive(pid)}
+    missing = [name for name in names if name not in pids]
+    dead = [name for name in names if name in pids and name not in alive_observed]
+    alive = not missing and not dead
+    primary_pid = observed.get("saq-runs")
+    if primary_pid is None and observed:
+        primary_pid = next(iter(observed.values()))
+    component: dict[str, Any] = {
+        "pid": primary_pid,
+        "pids": observed,
+        "workers": len(alive_observed),
+        "workers_expected": expected_count,
+        "alive": alive,
+        "port": None,
+        "state": "healthy" if alive else "stopped",
+        "remediation": None if alive else _saq_runs_remediation(missing, dead),
+    }
+    failure_name = next((name for name in names if (failures or {}).get(name) is not None), None)
+    if failure_name is not None and failures is not None:
+        component["remediation"] = _non_transient_remediation(failure_name, failures[failure_name])
+    return component
 
 
 def _apply_api_component_status(status: dict[str, Any], state: Any, holder: LockHolder | None) -> None:
@@ -4059,6 +4125,7 @@ def _apply_runtime_status(data_dir: Path, status: dict[str, Any], state: Any) ->
     holder = _read_lock_holder(data_dir.parent / (data_dir.name + LOCK_SUFFIX))
     pids = read_runtime_manifest(runtime_path)
     failures = read_non_transient_child_failures(runtime_path)
+    saq_runs_expected = read_saq_runs_workers_expected(runtime_path)
     _apply_degraded_reason(status, read_degraded_reason(runtime_path))
     if failures:
         status["child_failures"] = failures
@@ -4068,7 +4135,7 @@ def _apply_runtime_status(data_dir: Path, status: dict[str, Any], state: Any) ->
             "mode": holder.mode,
             "alive": _pid_alive(holder.pid),
         }
-    _apply_component_status(status, state, pids, failures)
+    _apply_component_status(status, state, pids, failures, saq_runs_expected)
     _apply_api_component_status(status, state, holder)
 
 

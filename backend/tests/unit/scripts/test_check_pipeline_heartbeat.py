@@ -87,7 +87,7 @@ def test_a_silent_workflow_fails() -> None:
 
 def test_a_fresh_workflow_passes() -> None:
     """An hourly pipeline seen 20 minutes ago is healthy."""
-    pipeline = heartbeat.Pipeline("merge-queue.yml", expected_max_silence_minutes=180)
+    pipeline = heartbeat.Pipeline("deploy-staleness-check.yml", expected_max_silence_minutes=180)
     last_run_at = _NOW - timedelta(minutes=20)
 
     verdict = heartbeat.assess(pipeline, last_run_at=last_run_at, now=_NOW)
@@ -159,12 +159,12 @@ def test_a_future_timestamp_is_fresh_not_ancient() -> None:
 def test_evaluate_reports_only_the_silent_pipelines() -> None:
     """One pass over a mixed manifest names exactly the pipelines that stopped."""
     pipelines = (
-        heartbeat.Pipeline("merge-queue.yml", 180),
+        heartbeat.Pipeline("deploy-staleness-check.yml", 180),
         heartbeat.Pipeline("tier1b-nightly.yml", 3000),
         heartbeat.Pipeline("signing-canary.yml", 3000),
     )
     last_runs = {
-        "merge-queue.yml": _NOW - timedelta(minutes=90),
+        "deploy-staleness-check.yml": _NOW - timedelta(minutes=90),
         "tier1b-nightly.yml": _NOW - timedelta(days=4),
         # signing-canary.yml is absent: it has never run.
     }
@@ -182,15 +182,15 @@ def test_an_unreadable_history_is_never_reported_as_silence() -> None:
     misleading "never recorded"), so the unreadable state is its own verdict.
     """
     pipelines = (
-        heartbeat.Pipeline("merge-queue.yml", 180),
+        heartbeat.Pipeline("deploy-staleness-check.yml", 180),
         heartbeat.Pipeline("dast.yml", 3000),
     )
     last_runs = {"dast.yml": _NOW - timedelta(minutes=30)}
 
-    verdicts = heartbeat.evaluate(pipelines, last_runs=last_runs, errors={"merge-queue.yml": "HTTP 404"}, now=_NOW)
+    verdicts = heartbeat.evaluate(pipelines, last_runs=last_runs, errors={"deploy-staleness-check.yml": "HTTP 404"}, now=_NOW)
     unreadable = heartbeat.unreadable_verdicts(verdicts)
 
-    assert [verdict.workflow for verdict in unreadable] == ["merge-queue.yml"]
+    assert [verdict.workflow for verdict in unreadable] == ["deploy-staleness-check.yml"]
     assert not heartbeat.silent_verdicts(verdicts)
     assert unreadable[0].silent is False
     assert "could not read the run history" in unreadable[0].annotation
@@ -200,7 +200,7 @@ def test_an_unreadable_history_is_never_reported_as_silence() -> None:
 def test_the_step_summary_distinguishes_unreadable_from_silent() -> None:
     """The table an operator reads must not blur the two failure modes."""
     verdicts = (
-        heartbeat.assess(heartbeat.Pipeline("merge-queue.yml", 180), last_run_at=None, now=_NOW),
+        heartbeat.assess(heartbeat.Pipeline("deploy-staleness-check.yml", 180), last_run_at=None, now=_NOW),
         heartbeat.mark_unreadable(heartbeat.Pipeline("dast.yml", 3000), "HTTP 403"),
         heartbeat.assess(heartbeat.Pipeline("web-watchdog.yml", 180), last_run_at=_NOW, now=_NOW),
     )
@@ -253,7 +253,7 @@ def test_fetch_last_run_takes_the_newest_of_the_two_events() -> None:
         seen,
     )
 
-    newest = heartbeat.fetch_last_run("merge-queue.yml", repo="farnalabs/farna-control", token="t", opener=opener)
+    newest = heartbeat.fetch_last_run("deploy-staleness-check.yml", repo="farnalabs/farna-control", token="t", opener=opener)
 
     assert newest == datetime(2026, 11, 20, tzinfo=UTC)
 

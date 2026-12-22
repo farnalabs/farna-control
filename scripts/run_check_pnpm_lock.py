@@ -11,7 +11,7 @@ Why this exists
 ---------------
 ``ERR_PNPM_OUTDATED_LOCKFILE`` was a recurring red-CI push: three failed
 ``pnpm install --frozen-lockfile`` steps in the frontend job and three more in
-the merge-queue-parity job in the last 80 failed runs.  Every one was a
+the merge-pipeline parity job in the last 80 failed runs.  Every one was a
 ``frontend/package.json`` (or ``frontend/pnpm-workspace.yaml``) edit without the
 matching ``frontend/pnpm-lock.yaml`` update — deterministic, and detectable
 before the push in under two seconds.
