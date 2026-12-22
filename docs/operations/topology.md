@@ -20,8 +20,9 @@ set (the Helm chart sets it; Fly keeps its own worker-health endpoint and the
 other shapes leave it unset). It answers 200 only while this pod's own
 `saq:{queue}:stats` heartbeat entry is live in Redis and the worker is not
 shutting down; the handler fails closed (503) when the check cannot read Redis.
-The worker also refreshes that heartbeat every 10s (TTL 90s) for its whole
-lifetime including its drain, so the outgoing worker stays visible until it
+Both workers also refresh their SAQ heartbeat every 10s (TTL 90s) for their
+whole lifetime including the drain, in every deployment shape (Helm, Fly,
+compose and the native launcher), so the outgoing worker stays visible until it
 exits. `maxSurge 1` / `maxUnavailable 0` plus this probe keep the old worker
 until the replacement's heartbeat is registered, so a graceful worker
 replacement does not leave the gating `runs` queue confirmed-empty and

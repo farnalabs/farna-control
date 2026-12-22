@@ -2246,7 +2246,7 @@ class Rehearsal:
                     "run_error_detail": self.redact(str(final.get("error_detail") or ""))[:400],
                     "injection_epoch": injection_ts,
                     "timeline": timeline,
-                    "client_diagnostics": self.client_diagnostics(name),
+                    "client_diagnostics": self.client_diagnostics("worker-graceful"),
                 },
             )
 

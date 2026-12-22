@@ -675,7 +675,7 @@ def _worker_graceful_stop_findings(facts: dict[str, Any]) -> tuple[bool, list[st
     defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the graceful worker stop")
     requests = _require(facts, "requests")
     if int(_require(requests, "ready_5xx")) > 0:
-        defects.append(f"backend readiness returned {requests['ready_5xx']} HTTP 503 response(s) during the graceful worker replacement")
+        defects.append(f"backend readiness returned {requests['ready_5xx']} HTTP 5xx response(s) during the graceful worker replacement")
     if int(_require(requests, "ready_connection_errors")) > 0:
         defects.append(f"backend readiness probe saw {requests['ready_connection_errors']} transport error(s) during the graceful worker replacement")
     handback_seconds = _require(facts, "handback_seconds")
@@ -737,7 +737,7 @@ def _node_drain_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[s
     if int(_require(requests, "connection_errors")) > 0:
         defects.append(f"service request loop saw {requests['connection_errors']} connection error(s) during the graceful node drain")
     if int(_require(requests, "ready_5xx")) > 0:
-        defects.append(f"backend readiness returned {requests['ready_5xx']} HTTP 503 response(s) during the graceful node drain")
+        defects.append(f"backend readiness returned {requests['ready_5xx']} HTTP 5xx response(s) during the graceful node drain")
     if int(_require(requests, "ready_connection_errors")) > 0:
         defects.append(f"backend readiness probe saw {requests['ready_connection_errors']} transport error(s) during the graceful node drain")
     return True, defects, []

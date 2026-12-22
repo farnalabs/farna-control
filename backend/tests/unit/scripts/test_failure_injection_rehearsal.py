@@ -238,6 +238,23 @@ def test_timeline_summary_is_unavailable_without_file(tmp_path: Path) -> None:
     assert summary == {"available": False}
 
 
+def test_client_diagnostics_splits_error_slow_and_body_lines(tmp_path: Path) -> None:
+    rehearsal = Rehearsal(parse_args(["--evidence-dir", str(tmp_path)]))
+    rehearsal.client_logs["worker-graceful"] = "\n".join(
+        [
+            "REQ 100.0 200 200",
+            "ERR 101.0 http://x/api/v1/deployment phase=response elapsed=5.000 TimeoutError: timed out",
+            "SLOW 102.0 http://x/healthz/ready 200 1.079",
+            'BODY 103.0 http://x/healthz/ready 503 {"status":"unavailable"}',
+        ]
+    )
+    diagnostics = rehearsal.client_diagnostics("worker-graceful")
+    assert diagnostics["error_lines"] == ["ERR 101.0 http://x/api/v1/deployment phase=response elapsed=5.000 TimeoutError: timed out"]
+    assert diagnostics["slow_lines"] == ["SLOW 102.0 http://x/healthz/ready 200 1.079"]
+    assert diagnostics["body_lines"] == ['BODY 103.0 http://x/healthz/ready 503 {"status":"unavailable"}']
+    assert not rehearsal.client_diagnostics("missing")["error_lines"]
+
+
 def test_parse_request_log_extracts_samples_and_derived_timings() -> None:
     text = "\n".join(
         [
@@ -602,7 +619,7 @@ def test_graceful_stop_requires_handback_within_window_and_one_completion() -> N
     facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 56, "ready_connection_errors": 0}
     verdict = evaluate_case("worker-graceful-stop", facts)
     assert verdict.verdict == VERDICT_DEFECT
-    assert any("503" in item for item in verdict.defects)
+    assert any("5xx" in item for item in verdict.defects)
     facts = _inside_case("worker-graceful-stop")
     facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 0, "ready_connection_errors": 1}
     verdict = evaluate_case("worker-graceful-stop", facts)
@@ -640,7 +657,7 @@ def test_node_drain_blocked_or_erroring_is_a_defect() -> None:
     facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 1, "ready_connection_errors": 0}
     verdict = evaluate_case("node-drain", facts)
     assert verdict.verdict == VERDICT_DEFECT
-    assert any("503" in item for item in verdict.defects)
+    assert any("5xx" in item for item in verdict.defects)
     facts = _inside_case("node-drain")
     facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 0, "ready_connection_errors": 1}
     verdict = evaluate_case("node-drain", facts)

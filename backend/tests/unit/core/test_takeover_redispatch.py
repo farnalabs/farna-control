@@ -198,6 +198,7 @@ class TestRunsWorkerStartupWiring:
             startup = saq_worker.system_settings()["startup"]
         assert startup == [
             saq_worker._startup_event_bus_hook,
+            saq_worker._startup_worker_heartbeat_hook,
             saq_worker._startup_worker_readiness_hook,
         ]
         assert saq_worker._startup_takeover_nudge_hook not in startup

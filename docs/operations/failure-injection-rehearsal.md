@@ -553,11 +553,13 @@ python3 deploy/kind/failure_injection_rehearsal.py \
 For a targeted re-run of the two FAR-3492 cases (about 10 minutes on `dev-1`)
 pass `--cases node-drain,worker-graceful-stop`; `--chart-dir`/`--app-backend-image`
 / `--app-frontend-image` let a before/after comparison pin the pre-change chart
-and images without disturbing the worktree. Each case writes
-`<case>-timeline.jsonl` (pod/endpoint transition samples),
-`<case>-pod-*.log` (timestamped backend logs) and `client-<case>.log`
-(including `ERR ... phase=connect|response` and readiness 503 bodies) alongside
-`matrix.json` and `report.txt`.
+and images without disturbing the worktree. `node-drain` and `worker-graceful-stop`
+write `<case>-timeline.jsonl` (pod/endpoint transition samples); `node-drain`
+also writes its timestamped backend pod logs as
+`node-drain-pod-<pod>.log`; the client logs are `client-node-drain.log` and
+`client-worker-graceful.log` (including `ERR ... phase=connect|response` and
+readiness 503 bodies), alongside `matrix.json`, `report.txt` and the
+per-case request summaries.
 
 With no `--app-backend-image` / `--app-frontend-image` the harness builds the
 current checkout's backend and frontend images locally (as the weekly workflow

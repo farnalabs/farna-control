@@ -67,7 +67,7 @@ class TestApiContractWarm:
         assert fake.calls == 1
         assert fake.thread_ids[0] != main_thread
 
-    def test_build_failure_is_logged_and_does_not_mark_ready(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    def test_build_failure_is_logged_and_fails_open(self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
         fake = _FakeApp()
 
         def _boom(_app: Any) -> None:

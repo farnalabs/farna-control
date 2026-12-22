@@ -195,6 +195,25 @@ class TestConsumeTaskResult:
         assert "readiness_task_failed" in caplog.text
 
 
+class TestHeartbeatStartupHook:
+    async def test_returns_without_worker(self) -> None:
+        ctx: dict[str, Any] = {}
+        await sw._startup_worker_heartbeat_hook(ctx)
+        assert ctx == {}
+
+    async def test_starts_heartbeat_task_with_worker(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(sw, "_WORKER_HEARTBEAT_REFRESH_SECONDS", 3600.0)
+        worker = _FakeWorker()
+        ctx: dict[str, Any] = {"worker": worker}
+        await sw._startup_worker_heartbeat_hook(ctx)
+        try:
+            task = ctx[sw._WORKER_READY_CTX_HEARTBEAT]
+            assert task is not None
+            assert not task.done()
+        finally:
+            await sw._stop_worker_readiness(ctx)
+
+
 class TestReadinessServer:
     async def test_startup_hook_is_noop_when_port_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(sw._WORKER_READY_PORT_ENV, raising=False)
@@ -214,6 +233,7 @@ class TestReadinessServer:
         monkeypatch.setenv(sw._WORKER_READY_PORT_ENV, str(port))
         worker = _FakeWorker(queue=_FakeQueue({"worker-1": {"metadata": {}}}))
         ctx: dict[str, Any] = {"worker": worker}
+        await sw._startup_worker_heartbeat_hook(ctx)
         await sw._startup_worker_readiness_hook(ctx)
         try:
             assert sw._WORKER_READY_CTX_RUNNER in ctx

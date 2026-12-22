@@ -2526,9 +2526,10 @@ def _base_worker_settings(queue_name: str, functions: list[Any]) -> dict[str, An
         # Redis broker, and hold a non-relaying Redis subscription. Flows
         # through both the custom system-web runner and the plain SAQ CLI;
         # SAQ awaits async lifecycle callbacks.
-        # FAR-3492: the opt-in worker readiness endpoint is a second startup
-        # hook (no-op unless FARNA_CONTROL_WORKER_READY_PORT is set).
-        "startup": [_startup_event_bus_hook, _startup_worker_readiness_hook],
+        # FAR-3492: the worker heartbeat refresher runs in every shape (so a
+        # draining worker stays visible in Redis), and the opt-in readiness
+        # endpoint is a no-op unless FARNA_CONTROL_WORKER_READY_PORT is set.
+        "startup": [_startup_event_bus_hook, _startup_worker_heartbeat_hook, _startup_worker_readiness_hook],
         # FAR-1627: on worker shutdown (SIGTERM drain -> cancel -> stop), hand
         # every still-in-flight run back for re-dispatch instead of letting it
         # wait out the 30-minute heartbeat TTL. Runs AFTER job cancellation by
@@ -2686,6 +2687,21 @@ def _build_worker_ready_app(worker: Worker[Any]) -> Any:
     return app
 
 
+async def _startup_worker_heartbeat_hook(ctx: dict[str, Any]) -> None:
+    """SAQ ``startup`` hook: refresh the worker heartbeat until the process exits.
+
+    Runs unconditionally (not only when the Kubernetes readiness endpoint is
+    enabled) so a draining worker stays visible in Redis in every deployment
+    shape, including Fly and compose.
+    """
+    worker = cast("Worker[Any] | None", ctx.get("worker"))
+    if worker is None:
+        return
+    heartbeat = asyncio.create_task(_refresh_worker_heartbeat(worker), name="worker-heartbeat-refresh")
+    heartbeat.add_done_callback(_consume_task_result)
+    ctx[_WORKER_READY_CTX_HEARTBEAT] = heartbeat
+
+
 async def _startup_worker_readiness_hook(ctx: dict[str, Any]) -> None:
     """SAQ ``startup`` hook: serve the opt-in worker readiness endpoint."""
     port = _worker_ready_port()
@@ -2705,13 +2721,10 @@ async def _startup_worker_readiness_hook(ctx: dict[str, Any]) -> None:
         await runner.cleanup()
         raise
     ctx[_WORKER_READY_CTX_RUNNER] = runner
-    heartbeat = asyncio.create_task(_refresh_worker_heartbeat(worker), name="worker-heartbeat-refresh")
-    heartbeat.add_done_callback(_consume_task_result)
-    ctx[_WORKER_READY_CTX_HEARTBEAT] = heartbeat
 
 
 async def _stop_worker_readiness(ctx: dict[str, Any]) -> None:
-    """Stop the readiness endpoint and heartbeat refresher (fail-open cleanup)."""
+    """Stop the worker heartbeat refresher and readiness endpoint (fail-open)."""
     heartbeat = ctx.pop(_WORKER_READY_CTX_HEARTBEAT, None)
     if heartbeat is not None and not heartbeat.done():
         heartbeat.cancel()
@@ -3522,7 +3535,7 @@ def _runs_worker_settings(queue_name: str) -> dict[str, Any]:
     """
     return {
         **_base_worker_settings(queue_name, _runs_functions()),
-        "startup": [_startup_event_bus_hook, _startup_takeover_nudge_hook, _startup_worker_readiness_hook],
+        "startup": [_startup_event_bus_hook, _startup_takeover_nudge_hook, _startup_worker_heartbeat_hook, _startup_worker_readiness_hook],
     }
 
 
