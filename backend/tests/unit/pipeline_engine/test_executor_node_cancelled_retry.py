@@ -962,7 +962,7 @@ async def test_execute_hang_death_at_attempt_two_still_requeues():
 
 async def test_execute_hang_death_exhausted_keeps_node_cancelled_without_cap_wording():
     """FAR-136/FAR-2565: once retries are exhausted a 'likely hung' death
-    terminalises as node_cancelled, not the no-output class code, and carries
+    terminalises as node.cancelled, not the no-output class code, and carries
     no cap wording."""
     from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
 
@@ -1004,7 +1004,7 @@ async def test_execute_hang_death_exhausted_keeps_node_cancelled_without_cap_wor
     call = mock_finalize.await_args
     assert call is not None
     assert call.kwargs["status"] == "failed"
-    assert call.kwargs.get("error_code") == "node_cancelled"
+    assert call.kwargs.get("error_code") == "node.cancelled"
     detail = call.kwargs["error_detail"]
     assert "likely hung" in detail
     assert "capped at" not in detail
