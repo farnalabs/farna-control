@@ -126,8 +126,9 @@ Password login has two independent failed-login dimensions. The per-IP
 dimension (`AuthRateLimitMiddleware`, Redis) applies exponential backoff to
 auth POST/PUT/PATCH requests. The per-account dimension
 (`backend/src/farna/auth/login_lockout.py`, table `login_lockouts`, migration
-`0389_login_lockouts`) is durable in PostgreSQL: after
-`FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS` failures (default 5) inside
+`0389_login_lockouts`) is durable in PostgreSQL: each attempt is counted
+atomically under a row lock before password verification, and after
+`FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS` failed attempts (default 5) inside
 `FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS` (default 900s), further attempts
 answer `429` with `Retry-After` for a cool-down of
 `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS` (default 900s), doubling per repeat
@@ -135,10 +136,10 @@ lockout up to `FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS` (default 3600s).
 The key is a SHA-256 hash of the normalised email address, so an existing and a
 non-existing address receive the same response (no enumeration leak); a
 successful login resets the counter and strike, and the cool-down expires on
-its own. Break-glass accounts are exempt from the per-account dimension (still
-subject to the per-IP backoff) so emergency recovery is not blocked. Each
-lockout trigger emits a `login_account_locked` audit event (email hash, strike
-count, cool-down; never the raw email). Proven by
+its own. Live break-glass accounts are exempt from the per-account dimension
+(still subject to the per-IP backoff) so emergency recovery is not blocked.
+Each lockout trigger emits a `login_account_locked` audit event (email hash,
+strike count, cool-down; never the raw email). Proven by
 `backend/tests/unit/auth/test_login_lockout.py`,
 `backend/tests/unit/api/test_login_lockout_route.py` and
 `backend/tests/integration/test_login_lockout_persistence.py`.

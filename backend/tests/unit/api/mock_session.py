@@ -61,11 +61,10 @@ _LIFECYCLE_MAP_ROW_SNIPPET = "FROM lifecycle_maps"
 _INSTALL_ENTITY_ROWS_SNIPPET = "FROM collection_install_entity"
 
 # FAR-3496: the per-account login lockout check/record reads and writes
-# ``login_lockouts``, and the break-glass exemption reads
-# ``accounts.is_break_glass``. Default both to "no row" so route tests that do
+# ``login_lockouts``, and the break-glass exemption reads the live break-glass
+# predicate on ``accounts``. Default both to "no row" so route tests that do
 # not exercise the lockout see an unlocked account.
 _LOGIN_LOCKOUT_SNIPPET = "login_lockouts"
-_ACCOUNT_BREAK_GLASS_SNIPPET = "accounts.is_break_glass"
 
 
 def _is_login_lockout_query(stmt: Any) -> bool:
@@ -73,7 +72,8 @@ def _is_login_lockout_query(stmt: Any) -> bool:
 
 
 def _is_account_break_glass_query(stmt: Any) -> bool:
-    return _ACCOUNT_BREAK_GLASS_SNIPPET in str(stmt).lower()
+    rendered = str(stmt).lower()
+    return "lower(accounts.email)" in rendered and "accounts.is_break_glass is true" in rendered
 
 
 def _is_install_entity_rows_query(stmt: Any) -> bool:

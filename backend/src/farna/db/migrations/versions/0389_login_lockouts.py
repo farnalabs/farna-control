@@ -15,6 +15,7 @@ Shape
 * ``window_started_at`` / ``locked_until`` / ``last_failed_at``: window start,
   cool-down expiry and most-recent failure instant.
 * ``created_at`` / ``updated_at``: standard timestamp columns.
+* ``ix_login_lockouts_last_failed_at``: supports the retention/pruning sweep.
 
 Tenancy
 -------
@@ -25,8 +26,8 @@ account-enumeration oracle.
 
 Cost / safety
 -------------
-One new table (bounded rows, pruned opportunistically by the application). No
-existing table is touched and no row is rewritten or backfilled.
+One new table (bounded rows, pruned opportunistically by the application) and
+one index. No existing table is touched and no row is rewritten or backfilled.
 
 Downgrade
 ---------
@@ -81,8 +82,10 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
         sa.PrimaryKeyConstraint("email_hash", name="pk_login_lockouts"),
     )
+    op.create_index("ix_login_lockouts_last_failed_at", _TABLE, ["last_failed_at"])
     _grant(_TABLE)
 
 
 def downgrade() -> None:
+    op.drop_index("ix_login_lockouts_last_failed_at", table_name=_TABLE)
     op.drop_table(_TABLE)

@@ -16,7 +16,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from farna.auth.login_lockout import LockoutPolicy, check_account_lockout, record_account_failure
+from farna.auth.login_lockout import LockoutPolicy, begin_login_attempt
 from farna.db.models.login_lockout import LoginLockout
 
 pytestmark = pytest.mark.integration
@@ -51,8 +51,8 @@ async def test_per_account_lockout_persists_across_engine_restart(migrated_db_ur
     maker_one = async_sessionmaker(engine_one, expire_on_commit=False)
     try:
         async with maker_one() as session, session.begin():
-            for _ in range(3):
-                await record_account_failure(session, email, now=_NOW, policy=_POLICY)
+            for _ in range(4):
+                await begin_login_attempt(session, email, now=_NOW, policy=_POLICY)
     finally:
         await engine_one.dispose()
 
@@ -60,7 +60,7 @@ async def test_per_account_lockout_persists_across_engine_restart(migrated_db_ur
     maker_two = async_sessionmaker(engine_two, expire_on_commit=False)
     try:
         async with maker_two() as session, session.begin():
-            verdict = await check_account_lockout(session, email, now=_NOW, policy=_POLICY)
+            verdict = await begin_login_attempt(session, email, now=_NOW, policy=_POLICY)
         assert verdict.locked is True
         assert verdict.retry_after_seconds == 60
 

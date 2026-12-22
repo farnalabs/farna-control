@@ -523,7 +523,7 @@ Password login also has a durable **per-account lockout** stored in PostgreSQL (
 |-------|-------|--------|-----------|
 | Per normalised email address | `FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS` (default 5) | `FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS` (default 900s) | `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS` (default 900s), doubling per repeat lockout up to `FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS` (default 3600s) |
 
-A locked account answers `429` with `Retry-After`; the key is a hash of the email address, so existing and non-existing addresses receive the same response. A successful login resets the counter and strike count, and the lockout expires on its own. Break-glass accounts are exempt from the per-account lockout (still subject to the per-IP dimension).
+A locked account answers `429` with `Retry-After`; the key is a hash of the email address, so existing and non-existing addresses receive the same response. Each attempt is counted atomically under a row lock before password verification, so parallel guesses cannot exceed the threshold; a successful login resets the counter and strike count, and the lockout expires on its own. Live break-glass accounts are exempt from the per-account lockout (still subject to the per-IP dimension).
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|

@@ -349,15 +349,16 @@ FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN=<random-token>
 Password login is protected on two independent dimensions. The per-IP dimension
 is the Redis sliding window with exponential backoff above. The per-account
 dimension is stored in PostgreSQL (`login_lockouts`) so it survives a restart
-and still works without Redis: after the configured failures for one normalised
-email address, further attempts answer `429` with `Retry-After` until the
-cool-down expires (the base cool-down doubles per repeat lockout up to the
-ceiling; a successful login resets the counter and strike). The lockout key is
-a hash of the email, so the response is the same for an existing and a
-non-existing address (no account-enumeration leak). Break-glass accounts are
-exempt so emergency recovery remains reachable; they are still subject to the
-per-IP backoff. Each lockout trigger is recorded as a `login_account_locked`
-audit event.
+and still works without Redis: each attempt is counted atomically under a row
+lock before password verification, and after the configured failures for one
+normalised email address, further attempts answer `429` with `Retry-After`
+until the cool-down expires (the base cool-down doubles per repeat lockout up
+to the ceiling; a successful login resets the counter and strike). The lockout
+key is a hash of the email, so the response is the same for an existing and a
+non-existing address (no account-enumeration leak). Live break-glass accounts
+are exempt so emergency recovery remains reachable; their addresses are random
+and not discoverable, and they are still subject to the per-IP backoff. Each
+lockout trigger is recorded as a `login_account_locked` audit event.
 
 Route-level limits are defined in code. **Key derivation** is auth-aware:
 unauthenticated requests are keyed by IP, authenticated requests by user ID.
@@ -381,9 +382,10 @@ request (except the demo auto-login rule, which keeps a process-local
 token-bucket floor), and the per-IP auth backoff is disabled. The durable
 per-account login lockout is stored in PostgreSQL and continues to apply
 without Redis. Redis per-IP state is ephemeral: the root compose Redis has no
-data volume, and the production compose Redis uses a `volatile-lru` eviction
-policy under a maxmemory bound, so it is not a restart-persistence guarantee —
-the per-account lockout is. Application-level limits that use a per-process
+data volume, and the production compose Redis persists to a volume but runs
+`volatile-lru` under a maxmemory bound (TTL keys can be evicted) and relies on
+RDB snapshots, so it is not a durability guarantee for lockout state — the
+per-account lockout is. Application-level limits that use a per-process
 `TokenBucketRegistry` (MCP `trigger_pipeline` and HITL decisions, guardrail
 override) still apply but do not coordinate across replicas. See
 `docs/deployment.md` §Scaling for details.

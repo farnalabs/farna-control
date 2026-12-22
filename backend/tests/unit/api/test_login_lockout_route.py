@@ -1,11 +1,4 @@
-"""Route-level tests for per-account login lockout (FAR-3496).
-
-Drives the real ``POST /api/v1/auth/login`` handler against a REAL SQLite
-database so the lockout check, failure recording, reset, expiry, enumeration
-safety and audit emission execute end to end. The per-IP limiter is disabled
-in these tests so only the per-account dimension can produce the 429; a rotating
-client IP proves it cannot be bypassed by spreading attempts across addresses.
-"""
+"""Route-level tests for per-account login lockout."""
 
 from __future__ import annotations
 
@@ -31,7 +24,7 @@ from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.login_lockout import LoginLockout
 from farna.db.models.org_membership import OrgMembership
-from farna.db.models.organisation import Organisation
+from farna.db.models.organisation import SYSTEM_ORG_ID, Organisation
 from farna.db.models.token_family import TokenFamily
 from farna.settings import Settings, get_settings
 
@@ -71,8 +64,6 @@ def _settings(**overrides: Any) -> Settings:
 
 
 class _RotatingClientIP:
-    """ASGI wrapper that hands each HTTP request the next source IP."""
-
     def __init__(self, app: Any, ips: list[str]) -> None:
         self._app = app
         self._ips = ips
@@ -152,8 +143,9 @@ async def _seed_account(
                 email=email,
                 display_name="Test User",
                 password_hash=_PASSWORD_HASH,
+                active=True,
                 is_break_glass=break_glass,
-                break_glass_expires_at=_NOW + timedelta(hours=1) if break_glass else None,
+                break_glass_expires_at=datetime.now(UTC) + timedelta(hours=1) if break_glass else None,
             )
         )
         session.add(OrgMembership(account_id=account_id, organisation_id=org_id, role="admin"))
@@ -182,7 +174,7 @@ async def test_lockout_blocks_correct_password_after_rotating_ip_failures(
 ) -> None:
     await _seed_account(maker, email=_EMAIL)
     application = app(_settings())
-    async with _client(application, ips=["203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4"]) as client:
+    async with _client(application, ips=["203.0.113.1", "203.0.113.2", "203.0.113.3"]) as client:
         first = await _login(client, _EMAIL, "wrong-1")
         second = await _login(client, _EMAIL, "wrong-2")
         blocked = await _login(client, _EMAIL, _PASSWORD)
@@ -197,7 +189,6 @@ async def test_unknown_and_known_emails_lock_with_the_same_response(
     maker: async_sessionmaker[AsyncSession],
     app: Callable[[Settings], FastAPI],
 ) -> None:
-    """Account enumeration safety: the lockout response is identical for both."""
     await _seed_account(maker, email=_EMAIL)
     application = app(_settings())
     async with _client(application, ips=["198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4", "198.51.100.5", "198.51.100.6"]) as client:
@@ -221,10 +212,14 @@ async def test_successful_login_resets_the_failure_counter(
     async with _client(application) as client:
         wrong = await _login(client, _EMAIL, "wrong")
         success = await _login(client, _EMAIL, _PASSWORD)
-        wrong_again = await _login(client, _EMAIL, "wrong")
+        after_success_one = await _login(client, _EMAIL, "wrong")
+        after_success_two = await _login(client, _EMAIL, "wrong")
+        locked = await _login(client, _EMAIL, "wrong")
     assert wrong.status_code == 401
     assert success.status_code == 200
-    assert wrong_again.status_code == 401
+    assert after_success_one.status_code == 401
+    assert after_success_two.status_code == 401
+    assert locked.status_code == 429
 
 
 async def test_lockout_expires_after_the_cool_down(
@@ -237,9 +232,11 @@ async def test_lockout_expires_after_the_cool_down(
     async with _client(application) as client:
         await _login(client, _EMAIL, "wrong")
         await _login(client, _EMAIL, "wrong")
+        armed = await _login(client, _EMAIL, "wrong")
         during = await _login(client, _EMAIL, _PASSWORD)
         clock["now"] = _NOW + timedelta(seconds=61)
         after = await _login(client, _EMAIL, _PASSWORD)
+    assert armed.status_code == 429
     assert during.status_code == 429
     assert after.status_code == 200
 
@@ -251,18 +248,22 @@ async def test_break_glass_account_is_never_locked_out(
     await _seed_account(maker, email=_BREAK_GLASS_EMAIL, break_glass=True)
     application = app(_settings())
     async with _client(application) as client:
-        responses = [await _login(client, _BREAK_GLASS_EMAIL, "wrong") for _ in range(3)]
-    assert [response.status_code for response in responses] == [401, 401, 401]
+        responses = [await _login(client, _BREAK_GLASS_EMAIL, "wrong") for _ in range(4)]
+    assert [response.status_code for response in responses] == [401, 401, 401, 401]
     assert not await _lock_rows(maker)
 
 
 async def test_lockout_trigger_emits_an_audit_event_without_the_email(
     maker: async_sessionmaker[AsyncSession],
     app: Callable[[Settings], FastAPI],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _seed_account(maker, email=_EMAIL)
+    spy_set_rls = AsyncMock()
+    monkeypatch.setattr("farna.api.routes.auth.set_rls_org", spy_set_rls)
     application = app(_settings())
     async with _client(application) as client:
+        await _login(client, _EMAIL, "wrong")
         await _login(client, _EMAIL, "wrong")
         await _login(client, _EMAIL, "wrong")
     events = await _audit_events(maker, "login_account_locked")
@@ -272,6 +273,7 @@ async def test_lockout_trigger_emits_an_audit_event_without_the_email(
     assert payload["retry_after_seconds"] == 60
     assert _EMAIL not in str(payload)
     assert payload["email_hash"]
+    assert any(call.args[1] == SYSTEM_ORG_ID for call in spy_set_rls.await_args_list)
 
 
 async def test_audit_failure_does_not_undo_the_lockout(
@@ -285,10 +287,11 @@ async def test_audit_failure_does_not_undo_the_lockout(
     application = app(_settings())
     async with _client(application) as client:
         await _login(client, _EMAIL, "wrong")
+        await _login(client, _EMAIL, "wrong")
         with caplog.at_level("WARNING", logger="farna.api.routes.auth"):
-            triggered = await _login(client, _EMAIL, "wrong")
+            armed = await _login(client, _EMAIL, "wrong")
         blocked = await _login(client, _EMAIL, _PASSWORD)
-    assert triggered.status_code == 401
+    assert armed.status_code == 429
     assert blocked.status_code == 429
     assert "auth.account_lockout_audit_failed" in caplog.text
 
@@ -305,12 +308,12 @@ async def test_lockout_can_be_disabled_by_setting(
     assert not await _lock_rows(maker)
 
 
-async def test_lockout_check_failure_fails_closed(
+async def test_lockout_attempt_error_fails_closed(
     app: Callable[[Settings], FastAPI],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "farna.api.routes.auth.check_account_lockout",
+        "farna.api.routes.auth.begin_login_attempt",
         AsyncMock(side_effect=SQLAlchemyError("lockout store down")),
     )
     application = app(_settings())
@@ -319,17 +322,17 @@ async def test_lockout_check_failure_fails_closed(
     assert response.status_code == 503
 
 
-async def test_failure_record_error_fails_closed(
+async def test_reset_error_fails_closed(
     maker: async_sessionmaker[AsyncSession],
     app: Callable[[Settings], FastAPI],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _seed_account(maker, email=_EMAIL)
     monkeypatch.setattr(
-        "farna.api.routes.auth.record_account_failure",
+        "farna.api.routes.auth.reset_account_failures",
         AsyncMock(side_effect=SQLAlchemyError("lockout store down")),
     )
     application = app(_settings())
     async with _client(application) as client:
-        response = await _login(client, _EMAIL, "wrong")
+        response = await _login(client, _EMAIL, _PASSWORD)
     assert response.status_code == 503

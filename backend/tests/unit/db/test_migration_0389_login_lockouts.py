@@ -29,6 +29,7 @@ def test_login_lockout_migration_creates_the_table_and_grants_the_app_roles() ->
     source = (_VERSIONS_DIR / "0389_login_lockouts.py").read_text(encoding="utf-8")
     assert '_TABLE = "login_lockouts"' in source
     assert "op.create_table(" in source
+    assert "ix_login_lockouts_last_failed_at" in source
     assert "farna_control_app" in source
     assert "farna_control_system" in source
 
@@ -40,3 +41,4 @@ def test_login_lockout_table_is_registered_without_organisation_scoping() -> Non
     table = Base.metadata.tables["login_lockouts"]
     assert "email_hash" in table.c
     assert "organisation_id" not in table.c
+    assert table.c["last_failed_at"].index is True
