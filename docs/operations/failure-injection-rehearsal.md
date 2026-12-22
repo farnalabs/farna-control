@@ -252,6 +252,42 @@ after recovery completed normally (`b5b7c453-...`, status complete). RTO
 published as the observed readiness-restored time (85.3s); queue durability
 requires customer-operated Redis HA/persistence.
 
+**FAR-3491 (2026-12-22): the row above predates the readiness fix.** The
+rehearsal now accepts `--cases redis-restart` and samples, during the case,
+per-replica readiness bodies (which sub-checks are `unavailable`/`degraded`),
+Service endpoints, live SAQ worker stats keys and the request loop
+(`redis-restart-timeline.json`). The targeted redis-restart case was re-run
+before and after the fix on the same two-replica topology, waiting past the
+120s backend boot grace so the steady state is measured:
+
+| Metric | Before (`origin/main`) | After (FAR-3491) |
+|---|---|---|
+| Redis restored | 3.862s | 2.809s |
+| Readiness HTTP 503 samples | 201 (request loop) | 0 |
+| Service endpoints | 2 -> 0 at 27.2s -> 2 at 52.7s | 2 throughout |
+| Client connection errors | 13 | 0 |
+| HTTP 5xx | 0 | 0 |
+| Readiness 200 restored | 52.0s | 3.3s (never left 200) |
+| Checks `unavailable` | `saq_workers` (0.5-39.3s), `dispatcher_reconcile` (0.5-47.3s) | none |
+
+The baseline timeline shows both causes of the long recovery: the SAQ
+`worker_info` heartbeat key and the `dispatcher_reconcile` stats key are
+volatile and were wiped by the restart, so readiness stayed gated until the
+workers re-registered (up to the 89s `worker_info` timer phase; 39.3s in this
+run) and the system-cron reconcile tick rewrote its key (up to 60s; 47.3s in
+this run), after which the kubelet restored endpoints at ~52.7s. The original
+full run's 85.3s was the same heartbeat phase dominating.
+
+The fix (documented under "Readiness during a Redis outage and restart" in
+`docs/operations/upgrade-runbook.md`) classifies a Redis read failure as
+undeterminable (`degraded`, never gating, never advancing the probe counter),
+keeps confirmed-empty gating, and adds a 120s store-restart grace keyed on
+Redis's own uptime so an empty/missing liveness key after a restart is
+degraded (non-gating) rather than confirmed-empty/never-run. A brief Redis
+restart no longer removes any Service endpoint. Volatile Redis keys still reset
+(45 -> 29) and the customer still operates Redis HA/persistence for queue
+durability.
+
 ### migration-db-failure - INSIDE-CONTRACT
 
 With `ACCESS EXCLUSIVE` held on `pipelines`, started `helm upgrade` to the

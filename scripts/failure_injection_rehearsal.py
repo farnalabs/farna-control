@@ -49,11 +49,13 @@ import socket
 import subprocess  # nosec B404 - fixed argv lists, never a shell
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +64,6 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from failure_injection_lib import (  # noqa: E402
-    CASE_IDS,
     CASE_TITLES,
     CONTRACT_BOUNDARY,
     GRACEFUL_HANDBACK_CEILING_SECONDS,
@@ -74,9 +75,12 @@ from failure_injection_lib import (  # noqa: E402
     derive_stub_executions,
     evaluate_case,
     observed_rpo,
+    parse_case_selection,
     parse_request_log,
+    parse_worker_stats_zrange,
     redact,
     render_report,
+    summarise_redis_timeline,
     utc_now,
 )
 
@@ -292,9 +296,45 @@ class PortForward:
                 proc.wait(timeout=3)
 
 
+class _RedisTimelineSampler(threading.Thread):
+    """Sample Redis, Service endpoints, worker keys and per-replica readiness.
+
+    Runs in a background thread for the duration of the redis-restart case so
+    the evidence records not only the request loop's status codes but which
+    readiness sub-checks flipped, when the Service lost its endpoints and when
+    the SAQ worker stats keys reappeared. Probe reads run directly against the
+    pods; like the kubelet and the request-loop client they evaluate readiness
+    (the consecutive-probe counters advance per evaluation).
+    """
+
+    def __init__(self, rehearsal: Rehearsal, redis_pod: str, backend_pods: list[str], *, interval: float = 1.0) -> None:
+        super().__init__(daemon=True)
+        self._rehearsal = rehearsal
+        self._redis_pod = redis_pod
+        self._backend_pods = list(backend_pods)
+        self._interval = interval
+        self._stop_event = threading.Event()
+        self.samples: list[dict[str, Any]] = []
+
+    def stop(self) -> list[dict[str, Any]]:
+        self._stop_event.set()
+        self.join(timeout=30)
+        return list(self.samples)
+
+    def run(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                sample = self._rehearsal._sample_redis_timeline(self._redis_pod, self._backend_pods)
+            except Exception as exc:  # a sampler failure must never kill the case
+                sample = {"at": time.time(), "error": f"{type(exc).__name__}: {exc}"}
+            self.samples.append(sample)
+            self._stop_event.wait(self._interval)
+
+
 class Rehearsal:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
+        self.selected_cases: tuple[str, ...] = parse_case_selection(getattr(args, "cases", ""))
         self.evidence_dir = args.evidence_dir.resolve()
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
         self.cluster = args.cluster_name.strip() or f"farna-fi-{uuid.uuid4().hex[:8]}"
@@ -2046,6 +2086,194 @@ class Rehearsal:
         )
         return proc.returncode == 0 and proc.stdout.strip() == "PONG"
 
+    def _service_ready_endpoints(self) -> list[str]:
+        proc = self.kube(
+            "get-endpointslices",
+            "-n",
+            NAMESPACE,
+            "get",
+            "endpointslices",
+            "-l",
+            f"kubernetes.io/service-name={self.backend_service}",
+            "-o",
+            "json",
+            timeout=15,
+            record=False,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return []
+        try:
+            data = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            return []
+        names: set[str] = set()
+        for item in data.get("items") or []:
+            for endpoint in item.get("endpoints") or []:
+                conditions = endpoint.get("conditions") or {}
+                if conditions.get("ready") is False:
+                    continue
+                target = (endpoint.get("targetRef") or {}).get("name")
+                address = (endpoint.get("addresses") or [None])[0]
+                name = str(target or address or "")
+                if name:
+                    names.add(name)
+        return sorted(names)
+
+    def _redis_worker_counts(self, redis_pod: str) -> dict[str, int]:
+        scan = self.kube(
+            "redis-scan-stats",
+            "-n",
+            DEPS_NAMESPACE,
+            "exec",
+            redis_pod,
+            "--",
+            "redis-cli",
+            "--scan",
+            "--pattern",
+            "saq:*:stats",
+            timeout=15,
+            record=False,
+            check=False,
+        )
+        if scan.returncode != 0:
+            return {}
+        counts: dict[str, int] = {}
+        now_ms = int(time.time() * 1000)
+        for key in sorted(line.strip() for line in scan.stdout.splitlines() if line.strip()):
+            zrange = self.kube(
+                "redis-zrange-stats",
+                "-n",
+                DEPS_NAMESPACE,
+                "exec",
+                redis_pod,
+                "--",
+                "redis-cli",
+                "--raw",
+                "zrange",
+                key,
+                "0",
+                "-1",
+                "withscores",
+                timeout=15,
+                record=False,
+                check=False,
+            )
+            if zrange.returncode != 0:
+                continue
+            try:
+                queue, live = parse_worker_stats_zrange(key, zrange.stdout, now_ms)
+            except ValueError:
+                continue
+            counts[queue] = counts.get(queue, 0) + live
+        return counts
+
+    def _replica_readiness_sample(self, pod: str) -> dict[str, Any]:
+        empty: dict[str, Any] = {"http": None, "overall": None, "degraded": [], "unavailable": [], "checks": {}}
+        script = (
+            "import sys, urllib.error, urllib.request\n"
+            "try:\n"
+            "    response = urllib.request.urlopen('http://127.0.0.1:8000/healthz/ready', timeout=4)\n"
+            "    code = response.status\n"
+            "    body = response.read().decode('utf-8', 'replace')\n"
+            "except urllib.error.HTTPError as exc:\n"
+            "    code = exc.code\n"
+            "    body = exc.read().decode('utf-8', 'replace')\n"
+            "except Exception as exc:\n"
+            "    print('TRANSPORT ' + type(exc).__name__)\n"
+            "    sys.exit(0)\n"
+            "print('HTTP ' + str(code))\n"
+            "print(body)\n"
+        )
+        proc = self.kube(
+            "replica-readiness-sample",
+            "-n",
+            NAMESPACE,
+            "exec",
+            pod,
+            "--",
+            "python3",
+            "-c",
+            script,
+            timeout=15,
+            record=False,
+            check=False,
+        )
+        lines = proc.stdout.splitlines()
+        if proc.returncode != 0 or not lines or not lines[0].startswith("HTTP "):
+            return empty
+        try:
+            code = int(lines[0].split()[1])
+        except (IndexError, ValueError):
+            return empty
+        body: Any = None
+        if len(lines) > 1:
+            try:
+                body = json.loads("\n".join(lines[1:]))
+            except json.JSONDecodeError:
+                body = None
+        if not isinstance(body, dict):
+            return {"http": code, "overall": None, "degraded": [], "unavailable": [], "checks": {}}
+        checks_raw = body.get("checks") if isinstance(body.get("checks"), dict) else {}
+        checks = {str(name): str(value.get("status")) for name, value in checks_raw.items() if isinstance(value, dict)}
+        return {
+            "http": code,
+            "overall": body.get("status"),
+            "degraded": sorted(name for name, status in checks.items() if status == "degraded"),
+            "unavailable": sorted(name for name, status in checks.items() if status == "unavailable"),
+            "checks": checks,
+        }
+
+    def _sample_redis_timeline(self, redis_pod: str, backend_pods: list[str]) -> dict[str, Any]:
+        started = time.time()
+        redis_up = self._redis_ping(redis_pod)
+        ready_endpoints = self._service_ready_endpoints()
+        workers_by_queue = self._redis_worker_counts(redis_pod)
+        # The replica probes run after the infra reads and take ~1s; timestamp
+        # them separately so a readiness flap is not attributed to round start.
+        readiness_at = time.time()
+        replicas = {pod: self._replica_readiness_sample(pod) for pod in backend_pods}
+        return {
+            "at": started,
+            "readiness_at": readiness_at,
+            "redis_up": redis_up,
+            "ready_endpoints": ready_endpoints,
+            "workers_by_queue": workers_by_queue,
+            "replicas": replicas,
+        }
+
+    def _backend_pod_min_age_seconds(self) -> float:
+        now = time.time()
+        ages: list[float] = []
+        for item in self.backend_pods():
+            started = str((item.get("status") or {}).get("startTime") or "")
+            if not started:
+                continue
+            try:
+                started_at = datetime.fromisoformat(started).timestamp()
+            except ValueError:
+                continue
+            ages.append(now - started_at)
+        return min(ages) if ages else 0.0
+
+    def wait_backend_past_boot_grace(self, grace_seconds: float = 140.0, timeout: float = 300.0) -> float:
+        """Wait until every backend pod is older than the readiness boot grace.
+
+        The redis-restart case measures steady-state dependency behaviour, but
+        the fleet gates report ``ok`` during the first 120s of each API
+        process's life. Run alone the case starts inside that window and the
+        boot grace masks the dependency failure; the full rehearsal reaches it
+        minutes after install. Waiting here makes a subset run measure the
+        same steady state as the full run.
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            age = self._backend_pod_min_age_seconds()
+            if age >= grace_seconds:
+                return age
+            time.sleep(min(5.0, max(0.1, grace_seconds - age)))
+        raise RehearsalError(f"backend pods did not pass the {grace_seconds}s readiness boot grace within {timeout}s")
+
     def case_postgres_restart(self) -> CaseResult:
         name = "postgres-restart"
         started = time.monotonic()
@@ -2158,54 +2386,68 @@ class Rehearsal:
             restarts_before = int((((self.get_pod(DEPS_NAMESPACE, redis_pod).get("status") or {}).get("containerStatuses") or [{}])[0]).get("restartCount") or 0)
             keys_before = self._redis_dbsize(redis_pod)
             self.wait_api_ready(timeout=180)
+            backend_pod_age = self.wait_backend_past_boot_grace()
             client = self.start_client("redis-restart", duration=60.0)
-            time.sleep(2.5)
+            backend_pods = sorted(str(item["metadata"]["name"]) for item in self.backend_pods())
+            sampler = _RedisTimelineSampler(self, redis_pod, backend_pods)
+            sampler.start()
             injection_ts = time.time()
-            injection = (
-                f"execute `kill -TERM 1` inside the single Redis pod {redis_pod} (SIGTERM to redis-server, handled by Redis; "
-                "a PID-namespace init ignores SIGKILL from inside its namespace). The container restarts in the same pod; "
-                "Redis runs with --save '' --appendonly no and has no persistence volume. This is a single-instance restart, "
-                "NOT a Redis Sentinel/Cluster failover."
-            )
-            kill = self.kube(
-                "kill-redis-pid1",
-                "-n",
-                DEPS_NAMESPACE,
-                "exec",
-                redis_pod,
-                "--",
-                "kill",
-                "-TERM",
-                "1",
-                timeout=30,
-                check=False,
-            )
-            self.wait_for(
-                "redis-container-restarted",
-                lambda: int((((self.get_pod(DEPS_NAMESPACE, redis_pod).get("status") or {}).get("containerStatuses") or [{}])[0]).get("restartCount") or 0) > restarts_before,
-                timeout=90.0,
-                interval=1.0,
-                description="redis container restartCount to increment",
-            )
-            self.wait_deployment_ready(DEPS_NAMESPACE, "redis", 1, timeout=180)
-            self.wait_for(
-                "redis-ping",
-                lambda: self._redis_ping(redis_pod),
-                timeout=120.0,
-                interval=1.0,
-                description="Redis to answer PING after the restart",
-            )
-            redis_restored = round(time.time() - injection_ts, 3)
-            keys_after = self._redis_dbsize(redis_pod)
-            self.api.stop()
-            ready_restored: float | None = None
-            readiness_error: str | None = None
             try:
-                self.wait_api_ready(timeout=300)
-            except RehearsalError as exc:
-                readiness_error = str(exc)
-            else:
-                ready_restored = round(time.time() - injection_ts, 3)
+                time.sleep(2.5)
+                injection_ts = time.time()
+                injection = (
+                    f"execute `kill -TERM 1` inside the single Redis pod {redis_pod} (SIGTERM to redis-server, handled by Redis; "
+                    "a PID-namespace init ignores SIGKILL from inside its namespace). The container restarts in the same pod; "
+                    "Redis runs with --save '' --appendonly no and has no persistence volume. This is a single-instance restart, "
+                    "NOT a Redis Sentinel/Cluster failover."
+                )
+                kill = self.kube(
+                    "kill-redis-pid1",
+                    "-n",
+                    DEPS_NAMESPACE,
+                    "exec",
+                    redis_pod,
+                    "--",
+                    "kill",
+                    "-TERM",
+                    "1",
+                    timeout=30,
+                    check=False,
+                )
+                self.wait_for(
+                    "redis-container-restarted",
+                    lambda: int((((self.get_pod(DEPS_NAMESPACE, redis_pod).get("status") or {}).get("containerStatuses") or [{}])[0]).get("restartCount") or 0) > restarts_before,
+                    timeout=90.0,
+                    interval=1.0,
+                    description="redis container restartCount to increment",
+                )
+                self.wait_deployment_ready(DEPS_NAMESPACE, "redis", 1, timeout=180)
+                self.wait_for(
+                    "redis-ping",
+                    lambda: self._redis_ping(redis_pod),
+                    timeout=120.0,
+                    interval=1.0,
+                    description="Redis to answer PING after the restart",
+                )
+                redis_restored = round(time.time() - injection_ts, 3)
+                keys_after = self._redis_dbsize(redis_pod)
+                self.api.stop()
+                ready_restored: float | None = None
+                readiness_error: str | None = None
+                try:
+                    self.wait_api_ready(timeout=300)
+                except RehearsalError as exc:
+                    readiness_error = str(exc)
+                else:
+                    ready_restored = round(time.time() - injection_ts, 3)
+                time.sleep(2.0)
+            finally:
+                timeline_samples = sampler.stop()
+                timeline_summary = summarise_redis_timeline(timeline_samples, injection_ts)
+                self.evidence.write_json(
+                    "redis-restart-timeline.json",
+                    {"injection_epoch": injection_ts, "summary": timeline_summary, "samples": timeline_samples},
+                )
             measurement = self.finish_client("redis-restart", client, wait_timeout=90.0)
             stats, timings = self._collect_requests(
                 name,
@@ -2269,6 +2511,7 @@ class Rehearsal:
                 extra={
                     "injection_exit_code": kill.returncode,
                     "container_restarts_before": restarts_before,
+                    "backend_pod_age_seconds_before_injection": round(backend_pod_age, 3),
                     "redis_restored_seconds": redis_restored,
                     "readiness_restored_seconds": ready_restored,
                     "readiness_error": readiness_error,
@@ -2277,6 +2520,7 @@ class Rehearsal:
                     "post_recovery_run": fast_detail,
                     "failover_exercised": False,
                     "injection_epoch": injection_ts,
+                    "timeline": timeline_summary,
                 },
             )
 
@@ -2942,7 +3186,7 @@ class Rehearsal:
 
     def finalize(self, *, step_error: Exception | None, teardown_status: str) -> tuple[dict[str, Any], int]:
         total_elapsed = round(time.monotonic() - self.started, 3)
-        completed = step_error is None and len(self.results) == len(CASE_IDS)
+        completed = step_error is None and len(self.results) == len(self.selected_cases)
         findings = [result.case_id for result in self.results if result.verdict.is_finding]
         exit_code = 0 if completed else 1
         matrix = {
@@ -2961,6 +3205,7 @@ class Rehearsal:
                 "release_frontend_image": self.release_frontend_image,
                 "deps_images": [POSTGRES_IMAGE, REDIS_IMAGE],
             },
+            "selected_cases": list(self.selected_cases),
             "completed": completed,
             "exit_code": exit_code,
             "total_elapsed_seconds": total_elapsed,
@@ -2981,17 +3226,17 @@ class Rehearsal:
         return matrix, exit_code
 
     def run_injections(self) -> None:
-        case_functions = [
-            self.case_backend_pod_kill,
-            self.case_node_drain,
-            self.case_worker_graceful_stop,
-            self.case_worker_hard_kill,
-            self.case_postgres_restart,
-            self.case_redis_restart,
-            self.case_migration_db_failure,
-        ]
-        for case_function in case_functions:
-            result = case_function()
+        case_functions = {
+            "backend-pod-kill": self.case_backend_pod_kill,
+            "node-drain": self.case_node_drain,
+            "worker-graceful-stop": self.case_worker_graceful_stop,
+            "worker-hard-kill": self.case_worker_hard_kill,
+            "postgres-restart": self.case_postgres_restart,
+            "redis-restart": self.case_redis_restart,
+            "migration-db-failure": self.case_migration_db_failure,
+        }
+        for case_id in self.selected_cases:
+            result = case_functions[case_id]()
             self.results.append(result)
             print(
                 f"CASE {result.case_id}: {result.verdict.verdict} ({result.verdict.reason})",
@@ -3031,8 +3276,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--app-backend-image", default="", help="backend image for the reference topology (default: build the current checkout)")
     parser.add_argument("--app-frontend-image", default="", help="frontend image for the reference topology (default: build the current checkout)")
     parser.add_argument("--cluster-name", default="", help="kind cluster name (default: unique generated name)")
+    parser.add_argument(
+        "--cases",
+        default="",
+        help="comma-separated subset of case ids to run (default: all; e.g. redis-restart)",
+    )
     parser.add_argument("--keep", action="store_true", help="leave the kind cluster in place for debugging (never deletes a pre-existing cluster)")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    try:
+        parse_case_selection(args.cases)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:

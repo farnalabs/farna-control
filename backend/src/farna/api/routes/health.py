@@ -37,12 +37,24 @@ traffic-gating checks:
   ``SAQ_HARD_GATE=true``. A confirmed-empty queue forces this path
   regardless of sibling read failures — it is never masked into
   "undeterminable".
-- undeterminable (a store read failed) → ``degraded`` (non-gating) but it
-  advances the SAME consecutive-probe counter, escalating to ``unavailable``
-  after the grace tier — a transient blip never gates, a sustained outage
-  does. This makes the fail-open claim true and BOUNDED.
+- undeterminable (a store read failed) → ``degraded`` (non-gating) and it
+  NEVER advances the gating probe counter. The signal store is a
+  single shared dependency (Redis), so every replica reports undeterminable
+  at the same moment: escalating to ``unavailable`` would remove every API
+  endpoint from the Service and turn a short Redis outage into an app outage
+  that outlasts it. It stays loud (degraded in the body, the ``redis`` check,
+  the readiness alert). Confirmed-empty stays gating — the store answered.
+- Redis store-restart grace: a volatile Redis restart wipes the
+  liveness keys these checks read (SAQ ``worker_info`` heartbeat,
+  dispatcher_reconcile stats), so a read can succeed and be empty/missing
+  merely because the keys have not been re-registered/rewritten yet. While
+  the Redis server's own uptime is inside ``_REDIS_RESTART_GRACE_SECONDS``, a
+  confirmed-empty queue or a missing dispatcher_reconcile stats key reports
+  ``degraded`` (non-gating, no counter advance); past the window it gates as
+  confirmed-empty / never-run exactly as before. A present-but-stale
+  dispatcher_reconcile reading is never graced (it is content).
 - ``SAQ_HARD_GATE=false`` keeps the operator's explicit alert-only
-  relaxation (``ok`` + warning) for both outcomes.
+  relaxation (``ok`` + warning).
 
 Scope (ADR 043 Decision 4): these checks are READINESS-ONLY. Liveness
 (``GET /healthz`` — process-local, always ``ok``) and any restart evaluator
@@ -125,6 +137,14 @@ _consecutive_cron_stale_probes: int = 0
 # shared by the dispatcher_reconcile first-boot never-run tolerance — only
 # the never-run tier, never a present-but-stale reading.
 _FLEET_BOOT_GRACE_SECONDS = 120
+# Shared-store restart grace: a Redis restart wipes the volatile
+# liveness keys the Redis-backed checks read (SAQ worker_info heartbeat,
+# dispatcher_reconcile stats). While the Redis server's own uptime is inside
+# this window, an empty/missing reading may be lost metadata rather than a
+# confirmed-bad deployment, so it reports degraded (HTTP 200) without gating.
+# The Redis-process analogue of the per-process boot grace, and the ADR 072
+# principle: a shared-dependency blip must not remove every Service endpoint.
+_REDIS_RESTART_GRACE_SECONDS = _FLEET_BOOT_GRACE_SECONDS
 
 # ADR 072 / ADR 043 Decision 3: schema/release skew is reported degraded and
 # never gates readiness. An UNREADABLE database release identity is a distinct
@@ -476,6 +496,41 @@ async def _close_health_redis(client: aioredis.Redis | None) -> None:
         return
     with contextlib.suppress(Exception):
         await client.aclose()
+
+
+async def _redis_uptime_seconds(settings: Settings) -> float | None:
+    """Read the Redis server's uptime in seconds, or None when unreadable.
+
+    A freshly-restarted shared store may have lost the volatile liveness keys
+    the Redis-backed readiness checks read; its own uptime distinguishes that
+    window from a stable store that genuinely reports no workers. Failures are
+    logged and return None (callers keep their normal classification) — a
+    store that cannot report its age is never assumed freshly restarted.
+    """
+    timeout = _per_check_timeout(settings, "health_redis_timeout_seconds")
+    try:
+        async with _health_redis(settings) as r:
+            info = await asyncio.wait_for(r.info("server"), timeout=timeout)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log.warning("health._redis_uptime_seconds read failed: %s", exc)
+        return None
+    if not isinstance(info, dict):
+        return None
+    raw = info.get("uptime_in_seconds")
+    if not isinstance(raw, (int, float, str)):
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+async def _redis_within_restart_grace(settings: Settings) -> bool:
+    """True when Redis itself restarted inside the store-restart grace window."""
+    uptime = await _redis_uptime_seconds(settings)
+    return uptime is not None and uptime < _REDIS_RESTART_GRACE_SECONDS
 
 
 @contextlib.asynccontextmanager
@@ -1409,8 +1464,35 @@ async def _check_fleet_saq_workers() -> CheckResult:
 
     problem = _saq_fleet_problem(empty_queues, failed_queues, live_by_queue)
 
+    if not gating_empty:
+        # Only gating-queue reads failed: undeterminable, not confirmed-empty.
+        # Redis is a single shared dependency, so every replica reports this
+        # at once; gating on it would remove every endpoint from the Service
+        # Stay degraded and never advance the gating counter.
+        if _in_fleet_boot_grace():
+            return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
+        if not settings.saq_hard_gate:
+            _log.warning("health.saq_workers_fleet_relaxed %s", problem)
+            return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
+        return CheckResult(
+            status="degraded",
+            detail=f"{problem} (advisory: an undeterminable store read does not gate API readiness)",
+        )
+
     if _in_fleet_boot_grace():
         return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
+
+    if await _redis_within_restart_grace(settings):
+        # The store just restarted and its volatile worker heartbeats may not
+        # have re-registered yet: an empty read is lost metadata, not a
+        # confirmed dead worker pool.
+        if not settings.saq_hard_gate:
+            _log.warning("health.saq_workers_fleet_relaxed %s", problem)
+            return CheckResult(status="ok", detail=f"{problem} (SAQ_HARD_GATE=false, alert-only)")
+        return CheckResult(
+            status="degraded",
+            detail=(f"{problem} (advisory: Redis restarted within the last {_REDIS_RESTART_GRACE_SECONDS}s; worker heartbeats may not have re-registered yet — not gating API readiness)"),
+        )
 
     _consecutive_stale_probes += 1
     probes = _consecutive_stale_probes
@@ -1495,6 +1577,14 @@ async def _check_dispatcher_reconcile() -> CheckResult:
     if not stats or stats.get("last_run_at") is None:
         if _in_fleet_boot_grace():
             return CheckResult(status="ok", detail=f"dispatcher_reconcile has not run yet (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
+        if await _redis_within_restart_grace(settings):
+            # A Redis restart wipes the stats key; it is rewritten on the next
+            # 60s cron tick. Absent inside the store-restart grace is lost
+            # metadata, not a confirmed-dead reconcile.
+            return CheckResult(
+                status="degraded",
+                detail=(f"dispatcher_reconcile stats absent, but Redis restarted within the last {_REDIS_RESTART_GRACE_SECONDS}s; the key may not have been rewritten yet (advisory: not gating API readiness)"),
+            )
         return CheckResult(
             status="unavailable",
             detail="dispatcher_reconcile has never run (system worker cron dead or stats persistence failing)",

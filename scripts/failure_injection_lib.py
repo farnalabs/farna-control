@@ -257,6 +257,127 @@ def parse_request_log(text: str) -> RequestMeasurement:
     return measurement
 
 
+def parse_case_selection(raw: str) -> tuple[str, ...]:
+    """Resolve a comma-separated ``--cases`` selection into ordered case ids.
+
+    Empty input selects every case. A requested id that is not in CASE_IDS (or a
+    selection with no ids at all) raises ValueError so a typo cannot silently run
+    nothing.
+    """
+    if not raw.strip():
+        return CASE_IDS
+    requested = [part.strip() for part in raw.split(",") if part.strip()]
+    if not requested:
+        raise ValueError("case selection contains no case id")
+    unknown = sorted(set(requested) - set(CASE_IDS))
+    if unknown:
+        raise ValueError(f"unknown case id(s): {', '.join(unknown)}")
+    return tuple(case_id for case_id in CASE_IDS if case_id in requested)
+
+
+def parse_worker_stats_zrange(key: str, raw_output: str, now_ms: int) -> tuple[str, int]:
+    """Parse ``redis-cli --raw zrange <key> 0 -1 withscores`` into (queue, live).
+
+    SAQ's ``RedisQueue.write_worker_info`` scores each ``saq:{queue}:stats``
+    zset member with the entry's expiry instant in MILLISECONDS, so a member is
+    live iff its score is at or after ``now_ms``.
+    """
+    parts = key.split(":")
+    if len(parts) < 3 or parts[0] != "saq" or parts[-1] != "stats":
+        raise ValueError(f"unexpected SAQ stats key: {key!r}")
+    queue = ":".join(parts[1:-1])
+    tokens = raw_output.split()
+    if len(tokens) % 2 != 0:
+        raise ValueError("zrange --withscores output must alternate member and score")
+    live = 0
+    for index in range(1, len(tokens), 2):
+        try:
+            score = float(tokens[index])
+        except ValueError as exc:
+            raise ValueError(f"non-numeric zset score {tokens[index]!r}") from exc
+        if score >= now_ms:
+            live += 1
+    return queue, live
+
+
+def _seconds_after(at: float, injection_epoch: float) -> float:
+    return round(max(0.0, at - injection_epoch), 3)
+
+
+def summarise_redis_timeline(samples: list[dict[str, Any]], injection_epoch: float) -> dict[str, Any]:
+    """Summarise Redis-restart timeline samples relative to the injection instant.
+
+    Each sample is ``{at, readiness_at?, redis_up, ready_endpoints,
+    workers_by_queue, replicas}`` where ``replicas`` maps pod name to
+    ``{http, overall, degraded, unavailable, checks}``. Replica events use
+    ``readiness_at`` (the replica probes run after the infra reads) and fall
+    back to ``at``. Events are reported relative to ``injection_epoch`` so the
+    timeline lines up with the request-loop samples.
+    """
+    after = [sample for sample in samples if float(sample.get("at", 0.0)) >= injection_epoch]
+    endpoint_counts = [len(sample.get("ready_endpoints") or []) for sample in samples]
+    first_up: float | None = None
+    last_down: float | None = None
+    for sample in after:
+        at = float(sample.get("at", 0.0))
+        if sample.get("redis_up"):
+            if first_up is None:
+                first_up = _seconds_after(at, injection_epoch)
+        else:
+            last_down = _seconds_after(at, injection_epoch)
+
+    zero_endpoint_times = [_seconds_after(float(sample.get("at", 0.0)), injection_epoch) for sample in after if not sample.get("ready_endpoints")]
+
+    check_events: dict[str, dict[str, dict[str, float | int]]] = {"unavailable": {}, "degraded": {}}
+    readiness_200 = 0
+    readiness_503 = 0
+    for sample in after:
+        at = float(sample.get("readiness_at", sample.get("at", 0.0)))
+        relative = _seconds_after(at, injection_epoch)
+        for replica in (sample.get("replicas") or {}).values():
+            http = replica.get("http")
+            if http == 200:
+                readiness_200 += 1
+            elif http == 503:
+                readiness_503 += 1
+            for check_field in ("unavailable", "degraded"):
+                for name in replica.get(check_field) or []:
+                    entry = check_events[check_field].setdefault(
+                        name,
+                        {"first_seconds": relative, "last_seconds": relative, "samples": 0},
+                    )
+                    entry["first_seconds"] = min(float(entry["first_seconds"]), relative)
+                    entry["last_seconds"] = max(float(entry["last_seconds"]), relative)
+                    entry["samples"] = int(entry["samples"]) + 1
+
+    workers_lost: float | None = None
+    workers_restored: float | None = None
+    for sample in after:
+        at = float(sample.get("at", 0.0))
+        live_total = sum(int(count) for count in (sample.get("workers_by_queue") or {}).values())
+        if live_total == 0:
+            if workers_lost is None:
+                workers_lost = _seconds_after(at, injection_epoch)
+        elif workers_lost is not None and workers_restored is None:
+            workers_restored = _seconds_after(at, injection_epoch)
+
+    return {
+        "sample_count": len(samples),
+        "first_redis_up_seconds": first_up,
+        "redis_down_last_seconds": last_down,
+        "min_ready_endpoints": min(endpoint_counts) if endpoint_counts else 0,
+        "max_ready_endpoints": max(endpoint_counts) if endpoint_counts else 0,
+        "endpoints_zero_first_seconds": zero_endpoint_times[0] if zero_endpoint_times else None,
+        "endpoints_zero_last_seconds": zero_endpoint_times[-1] if zero_endpoint_times else None,
+        "readiness_200_samples": readiness_200,
+        "readiness_503_samples": readiness_503,
+        "unavailable_checks": check_events["unavailable"],
+        "degraded_checks": check_events["degraded"],
+        "workers_lost_first_seconds": workers_lost,
+        "workers_restored_seconds": workers_restored,
+    }
+
+
 def count_stub_events(text: str, marker: str, case: str) -> int:
     """Count slow-stub log events for one case and lifecycle marker."""
     needle = f"{marker} /slow/{case}"

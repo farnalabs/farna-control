@@ -690,6 +690,68 @@ it changes system-worker concurrency semantics. `dispatcher_reconcile` still
 gates at its 5-minute unavailable tier (FAR-199), so a system-worker outage
 longer than five minutes still turns readiness unavailable.
 
+### Readiness during a Redis outage and restart (FAR-3491)
+
+Redis is a single shared dependency, so an unreachable or freshly-restarted
+Redis is observed by every backend replica at the same moment. Readiness
+separates a **confirmed-bad** reading from an **undeterminable** one for every
+Redis-backed check:
+
+| Check | Redis unreachable (read fails) | Redis reachable, empty / missing | Gates traffic (can 503)? |
+|---|---|---|---|
+| `redis` (PING) | `degraded` | `ok` once reachable | no |
+| `saq_workers` - `runs` queue | `degraded` (undeterminable; never advances the probe counter) | `degraded` inside the Redis store-restart grace, then the normal confirmed-empty probe grace (4 probes) | yes - confirmed-empty only |
+| `dispatcher_reconcile` | `ok` (fail-open) | present-but-stale past 300s gates; a missing key reports `degraded` inside the store-restart grace and `unavailable` (never-run) after it | yes - stale / never-run outside the grace |
+| `saq_workers` - `system` queue, `system_crons`, advisory sweeps | `degraded` | `degraded` | no (FAR-3507) |
+
+The rule applies the ADR 072 principle (a normal transient state reports
+`degraded` and stays ready): a shared-dependency blip that makes every
+replica report the same failure must not remove every Service endpoint, because
+that turns a short dependency outage into an API outage that outlasts it. An
+unreachable Redis is **undeterminable** about the deployment — it is not
+evidence the worker pool is dead — so the `runs` queue's read failure reports
+`degraded` and never advances the gating probe counter (`confirmed-empty` still
+fails closed after its grace tier, because the store answered). This narrows
+ADR 043 Decision 3's undeterminable rule (the ADR text lives in `devtools` and
+needs the corresponding amendment). The fault stays loud: `redis` is
+`degraded`, the aggregate is `degraded`, and the `health_readiness_alert` cron
+alerts on sustained degradation.
+
+A volatile Redis restart also wipes the liveness keys the checks read (the SAQ
+`worker_info` heartbeat zset and the `dispatcher_reconcile` stats key). A read
+can therefore succeed and be empty/missing until the workers re-register or
+the next system-cron tick rewrites the key. The **store-restart grace**
+(`_REDIS_RESTART_GRACE_SECONDS` = 120s, keyed on the Redis server's own
+`uptime_in_seconds`) treats an empty/missing reading in that window as lost
+metadata (`degraded`, non-gating) instead of confirmed-empty / never-run. The
+120s window is longer than both repopulation cadences (SAQ `worker_info` 89s,
+`dispatcher_reconcile` 60s cron tick), so the keys have a full cadence to
+return before the grace closes; after it, an empty queue or missing stats key
+gates again. A present-but-stale `dispatcher_reconcile` reading is never
+graced — it is content.
+
+Measured on the targeted `redis-restart` kind rehearsal (FAR-3140 harness,
+`--cases redis-restart`, 2026-12-22, two backend replicas, volatile single-instance
+Redis):
+
+| Metric | Before FAR-3491 | After FAR-3491 |
+|---|---|---|
+| Redis restored | 3.862s | 2.809s |
+| Readiness HTTP 503 samples | 201 (request loop) | 0 |
+| Service endpoints | 2 -> 0 at 27.2s -> 2 at ~52.7s | 2 throughout |
+| Client connection errors | 13 | 0 |
+| HTTP 5xx | 0 | 0 |
+| Readiness 200 restored | 52.0s | 3.3s (never left 200) |
+
+Volatile Redis keys still reset (45 -> 29) and committed Postgres state was
+intact in both runs. Queue durability and availability across a Redis failure
+still require customer-operated Redis HA/persistence (Sentinel/Cluster with AOF
+or equivalent); this change stops the API traffic gate from amplifying a brief
+Redis blip into a Service-wide outage. The aggregate readiness body remains
+`degraded` while the SAQ heartbeat and reconcile stats keys repopulate (bounded
+by the 89s / 60s cadences), returning to `ok` once they are back; traffic is
+served throughout.
+
 ## Compose (single server)
 
 The production compose file is `deploy/compose/docker-compose.prod.yml`. The
