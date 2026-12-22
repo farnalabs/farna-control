@@ -154,11 +154,13 @@ async def test_missing_organisation_raises_lookup_error(maker: async_sessionmake
 
 def test_parse_skips_malformed_entries_fail_closed() -> None:
     valid_id = uuid.uuid4()
+    mapping_key = uuid.uuid4()
     present, folders = parse_workspace_folders(
         {
             RUNNER_WORKSPACE_FOLDERS_KEY: {
                 "not-a-uuid": {"path": "/tmp/x"},
                 str(uuid.uuid4()): {"path": ""},
+                str(mapping_key): "not-a-mapping",
                 str(valid_id): {"name": "ok", "path": "/tmp/ok", "read_only": True, "is_default": False},
             }
         }
@@ -168,6 +170,12 @@ def test_parse_skips_malformed_entries_fail_closed() -> None:
     assert folders[0].id == valid_id
     assert folders[0].path == "/tmp/ok"
     assert folders[0].read_only is True
+
+
+def test_parse_non_mapping_settings_is_absent() -> None:
+    present, folders = parse_workspace_folders(None)
+    assert present is False
+    assert not folders
 
 
 async def test_revalidate_selected_folder_refuses_missing_directory(maker: async_sessionmaker[AsyncSession], tmp_path: Path) -> None:
@@ -180,3 +188,28 @@ async def test_revalidate_selected_folder_refuses_missing_directory(maker: async
     with pytest.raises(WorkspacePathValidationError) as excinfo:
         revalidate_selected_folder(added)
     assert excinfo.value.code == "workspace_path_not_found"
+
+
+async def test_revalidate_selected_folder_refuses_retargeted_symlink(maker: async_sessionmaker[AsyncSession], tmp_path: Path) -> None:
+    original = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    original.mkdir()
+    replacement.mkdir()
+    async with maker() as session, session.begin():
+        await set_rls_org(session, _ORG)
+        added = await add_runner_workspace_folder(session, _ORG, path=str(original))
+    original.rmdir()
+    try:
+        original.symlink_to(replacement, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+    with pytest.raises(WorkspacePathValidationError) as excinfo:
+        revalidate_selected_folder(added)
+    assert excinfo.value.code == "workspace_path_changed"
+
+
+async def test_remove_missing_organisation_raises_lookup_error(maker: async_sessionmaker[AsyncSession]) -> None:
+    async with maker() as session, session.begin():
+        await set_rls_org(session, _ORG)
+        with pytest.raises(LookupError):
+            await remove_runner_workspace_folder(session, uuid.uuid4(), uuid.uuid4())

@@ -742,11 +742,12 @@ async def _resolve_workspace_folder_for_dispatch(
     org_uuid = _parse_uuid(org_id)
     profile_id = getattr(profile, "id", None)
     invalid_detail: str | None = None
+    folder_id: uuid.UUID | None = None
     if not isinstance(raw_id, str):
         invalid_detail = "config_json.workspace_folder_id must be a UUID string naming an allowlisted workspace folder."
     else:
-        folder_id_raw = _parse_uuid(raw_id)
-        if folder_id_raw is None:
+        folder_id = _parse_uuid(raw_id)
+        if folder_id is None:
             invalid_detail = f"config_json.workspace_folder_id {raw_id!r} is not a valid UUID."
     if invalid_detail is not None:
         if org_uuid is not None:
@@ -758,11 +759,7 @@ async def _resolve_workspace_folder_for_dispatch(
                 payload={"code": "workspace_folder_id_invalid", "run_id": run_id, "node_id": node_id, "profile_id": str(profile_id or "")},
             )
         raise WorkspaceFolderRefusedError("workspace_folder_id_invalid", invalid_detail)
-    folder_id = _parse_uuid(raw_id)
-    if folder_id is None:
-        # Unreachable after the validation branch above; keeps the uuid type
-        # narrow for the dispatch lookup.
-        raise WorkspaceFolderRefusedError("workspace_folder_id_invalid", f"config_json.workspace_folder_id {raw_id!r} is not a valid UUID.")
+    assert folder_id is not None
     if org_uuid is None:
         raise WorkspaceFolderRefusedError("workspace_allowlist_unavailable", "The organisation context is missing, so the workspace allowlist cannot be checked.")
 

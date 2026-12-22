@@ -95,3 +95,39 @@ async def test_filesystem_root_selection_is_refused(provider: LocalRuntimeProvid
 async def test_missing_host_folder_is_refused(provider: LocalRuntimeProvider, tmp_path: Path) -> None:
     with pytest.raises(RuntimeProviderError, match="workspace_path_not_found"):
         await provider.create_workspace(_spec(host_workspace_path=str(tmp_path / "missing")))
+
+
+async def test_ephemeral_clone_failure_removes_temp_workspace(provider: LocalRuntimeProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list[str] = []
+
+    def _fake_mkdtemp(prefix: str = "") -> str:
+        del prefix
+        path = tmp_path / "ephemeral-workspace"
+        path.mkdir()
+        created.append(str(path))
+        return str(path)
+
+    async def _failed_clone(*_args: object, **_kwargs: object) -> ExecResult:
+        return ExecResult(exit_code=1, stdout="", stderr="clone refused", duration_ms=1)
+
+    monkeypatch.setattr("farna.core.runtime_provider.local.tempfile.mkdtemp", _fake_mkdtemp)
+    monkeypatch.setattr(provider, "_run_in_sandbox", _failed_clone)
+    with pytest.raises(LocalWorkspaceProvisioningError):
+        await provider.create_workspace(_spec(repo_url="https://example.invalid/repo.git"))
+    assert len(created) == 1
+    assert not await anyio.Path(created[0]).exists()
+
+
+async def test_destroy_unknown_workspace_clears_host_tracking(provider: LocalRuntimeProvider) -> None:
+    provider._host_workspaces.add("stale-ref")
+    await provider.destroy_workspace("stale-ref")
+    assert "stale-ref" not in provider._host_workspaces
+
+
+async def test_tempdir_failure_reports_structured_error(provider: LocalRuntimeProvider, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _fail(*_args: object, **_kwargs: object) -> str:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("farna.core.runtime_provider.local.tempfile.mkdtemp", _fail)
+    with pytest.raises(RuntimeError, match="Failed to create workspace temp directory"):
+        await provider.create_workspace(_spec())

@@ -196,3 +196,65 @@ class TestDefaultWorkspaceDir:
         with pytest.raises(WorkspacePathValidationError) as excinfo:
             ensure_default_workspace_dir()
         assert excinfo.value.code == "workspace_path_not_directory"
+
+
+class TestDefensivePathBranches:
+    def test_empty_string_is_not_a_root(self) -> None:
+        assert is_filesystem_root("") is False
+
+    def test_tilde_expanding_to_root_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("HOME", "/")
+        with pytest.raises(WorkspacePathValidationError) as excinfo:
+            validate_host_workspace_path("~")
+        assert excinfo.value.code == "workspace_path_root_forbidden"
+
+    def test_resolve_oserror_is_typed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        folder = tmp_path / "folder"
+        folder.mkdir()
+
+        def _denied(self: Path, strict: bool = False) -> Path:
+            del self, strict
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(Path, "resolve", _denied)
+        with pytest.raises(WorkspacePathValidationError) as excinfo:
+            validate_host_workspace_path(str(folder))
+        assert excinfo.value.code == "workspace_path_unresolvable"
+
+    def test_default_mkdir_oserror_is_typed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        target = tmp_path / "new-workspace"
+        monkeypatch.setenv(LOCAL_WORKSPACE_DIR_ENV, str(target))
+
+        def _denied(self: Path, *args: object, **kwargs: object) -> None:
+            del self, args, kwargs
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(Path, "mkdir", _denied)
+        with pytest.raises(WorkspacePathValidationError) as excinfo:
+            ensure_default_workspace_dir()
+        assert excinfo.value.code == "workspace_path_uncreatable"
+
+    def test_default_resolve_oserror_is_typed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        workspace = tmp_path / "existing-workspace"
+        workspace.mkdir()
+        monkeypatch.setenv(LOCAL_WORKSPACE_DIR_ENV, str(workspace))
+
+        def _denied(self: Path, strict: bool = False) -> Path:
+            del self, strict
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(Path, "resolve", _denied)
+        with pytest.raises(WorkspacePathValidationError) as excinfo:
+            ensure_default_workspace_dir()
+        assert excinfo.value.code == "workspace_path_unresolvable"
+
+    def test_default_symlink_to_root_is_refused(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        link = tmp_path / "root-link"
+        try:
+            link.symlink_to(Path("/"), target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks unavailable on this host")
+        monkeypatch.setenv(LOCAL_WORKSPACE_DIR_ENV, str(link))
+        with pytest.raises(WorkspacePathValidationError) as excinfo:
+            ensure_default_workspace_dir()
+        assert excinfo.value.code == "workspace_path_root_forbidden"
