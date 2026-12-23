@@ -1237,9 +1237,10 @@ capability set through the same binding decision and fails closed with
 `SandboxCapabilityRefusedError` (code `missing_required_capability`) before a
 route is returned; the run-scoped dispatch seam checks the frozen
 execution-environment slot's pinned capabilities the same way before resolving
-a route, so a bound snapshot missing a required capability refuses before any
-workspace or job is created (a selected live provider is probed only, never
-provisioned).
+a route regardless of whether a profile is bound (a profile-less snapshot pins
+the default E2B provider adapter), so a snapshot missing a required capability
+refuses before any workspace or job is created (a selected live provider is
+probed only, never provisioned).
 
 
 Each run also records an immutable run binding snapshot (`backend/src/farna/binding_snapshot/`,
@@ -1256,9 +1257,12 @@ providers). The tracker and source-host slots bind the named Beta adapters (`lin
 `github`) only from an active graph-bound configured connector of the matching type; with
 no such bound connector they record the same honest unbound state as any other unbound
 slot and never claim the reference capability surface. Slots with no bound concrete
-adapter (the four non-overlay slots, plus an execution-environment, model-endpoint,
-tracker or source-host slot with no binding) record an explicit unbound adapter identity
-with no claimed capabilities and a named `unbound` delta for every contract capability.
+adapter (the four non-overlay slots, plus an execution-environment slot bound to an
+unresolved provider, or a model-endpoint, tracker or source-host slot with no binding)
+record an explicit unbound adapter identity with no claimed capabilities and a named
+`unbound` delta for every contract capability. A profile-less run pins the default
+execution-environment provider adapter (`e2b`) in its execution-environment slot, matching
+the default route the hub resolves at mint and dispatch.
 The snapshot also records the model requested classes and identities
 (separate values, never joined) with per-field provenance, and the served model
 identity resolved at mint: a requested model class the gateway serves records
@@ -1282,7 +1286,7 @@ manifest and graph-validator model / environment checks resolve from the frozen 
 (loaded or minted once for a legacy run before execution), including after pause and
 resume, so later live model backend membership/config/name, agent
 capability/connector-grant/runner-binding or environment-profile changes or deletion
-cannot alter a minted run's dispatch facts. Dispatch also refuses a bound run whose
+cannot alter a minted run's dispatch facts. Dispatch also refuses any run whose
 pinned execution-environment slot lacks a required capability, and a selected live
 provider whose probe lacks one, with the named `SandboxCapabilityRefusedError`
 (code `missing_required_capability`, mapped to the `sandbox.dispatch_unbound`

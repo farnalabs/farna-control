@@ -1,9 +1,10 @@
 """Mint-time builder for immutable run binding snapshots (SNAP-01).
 
 Concrete execution-environment and model-endpoint bindings record capabilities
-derived from the real bound provider/adapter implementation; slots with no
-bound concrete adapter record an honest unbound state with no claimed
-capabilities and a named delta for every contract capability.
+derived from the real bound provider/adapter implementation (a profile-less run
+pins the default execution-environment provider adapter); slots with no bound
+concrete adapter record an honest unbound state with no claimed capabilities
+and a named delta for every contract capability.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from farna.binding_snapshot.schema import (
     validate_complete_slot_set,
 )
 from farna.execution_environment_capabilities import (
+    DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER,
     EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
     execution_environment_capabilities_for_provider_class,
     provider_identity_for_class,
@@ -693,8 +695,14 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
             "conformance_connectors": frozen_connectors,
             "runner_binding_backends": frozen_binding_backends,
         }
-        if slot == Port.EXECUTION_ENVIRONMENT.value and frozen_profile is not None:
-            provider_type = frozen_profile.provider_type.strip().lower() or "unknown"
+        if slot == Port.EXECUTION_ENVIRONMENT.value:
+            # A bound environment profile pins its declared provider; a
+            # profile-less run resolves the legacy default route through the
+            # hub's registered default provider (see
+            # composition_root.selection), so the snapshot pins that same
+            # default adapter rather than an unbound slot with no capabilities.
+            provider_type = frozen_profile.provider_type.strip().lower() if frozen_profile is not None else DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER
+            provider_type = provider_type or "unknown"
             provider_cls = runtime_provider_class_for_type(provider_type)
             if provider_cls is not None:
                 identifier = provider_identity_for_class(provider_cls, fallback=provider_type)
@@ -706,13 +714,14 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
                     supported_capabilities=resolved_capabilities,
                     required_capabilities=EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
                 )
+                reference_profile = frozen_profile.id if frozen_profile is not None and frozen_profile.id else provider_type
                 deltas = _capability_deltas(
                     Port.EXECUTION_ENVIRONMENT,
                     adapter_identifier=identifier,
                     adapter_version=EXECUTION_ENVIRONMENT_ADAPTER_VERSION,
                     resolved_capabilities=manifest.supported_capabilities,
                     required_capabilities=EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
-                    reference=f"binding_snapshot.execution_environment:{frozen_profile.id or provider_type}",
+                    reference=f"binding_snapshot.execution_environment:{reference_profile}",
                 )
                 snapshots.append(
                     _snapshot_for_manifest(

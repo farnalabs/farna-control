@@ -642,9 +642,16 @@ def test_model_endpoint_capabilities_intersect_mixed_bound_providers() -> None:
     assert "completion.structured" in {delta.capability for delta in model_slot.capability_deltas}
 
 
-def test_default_run_records_honest_unbound_deltas_for_every_unbound_slot() -> None:
+def test_default_run_pins_default_execution_adapter_and_records_honest_unbound_slots() -> None:
+    from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+
     snapshots = build_slot_snapshots()
+    execution = next(snapshot for snapshot in snapshots if snapshot.slot == "execution_environment")
+    assert execution.adapter_identifier == "e2b"
+    assert set(execution.resolved_capabilities) >= EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
     for snapshot in snapshots:
+        if snapshot.slot == "execution_environment":
+            continue
         assert snapshot.adapter_identifier == f"unbound:{snapshot.slot}"
         assert not snapshot.resolved_capabilities
         assert {delta.capability for delta in snapshot.capability_deltas} == port_contract(Port(snapshot.slot)).capabilities

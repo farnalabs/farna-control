@@ -27,6 +27,7 @@ from farna.core.bundled_runner.runner_dispatch import (
 )
 from farna.core.pipeline_engine import node_runner
 from farna.core.runtime_provider.hub import RuntimeProviderHub
+from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
 from farna.ports import REFUSAL_PORT_MISMATCH, REFUSAL_PROBE_FAILED, BindingDecision
 from farna.ports.execution_environment import CAPABILITY_WORKSPACE_EXEC, CAPABILITY_WORKSPACE_TEARDOWN
 from tests.unit.pipeline_engine.conftest import FakeDispatchProvider
@@ -219,7 +220,7 @@ async def test_dispatch_route_refuses_provider_missing_required_capability_with_
 
 
 @pytest.mark.asyncio
-async def test_profile_less_snapshot_keeps_legacy_default_route_without_capability_refusal(
+async def test_profile_less_snapshot_pins_default_provider_and_keeps_legacy_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _live_loader(*_args: Any, **_kwargs: Any) -> Any:
@@ -227,6 +228,9 @@ async def test_profile_less_snapshot_keeps_legacy_default_route_without_capabili
 
     monkeypatch.setattr(runner_dispatch, "load_environment_profile", _live_loader)
     snapshots = build_slot_snapshots()
+    execution_slot = next(entry for entry in snapshots if entry.slot == "execution_environment")
+    assert execution_slot.adapter_identifier == "e2b"
+    assert set(execution_slot.resolved_capabilities) >= EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
     run_id = uuid.uuid4()
     set_run_binding_snapshot(snapshots, run_id=run_id)
     node_runner.set_conformance_ctx(None, _ORG, _PROFILE_ID, uuid.uuid4(), [], False, run_id)
@@ -237,6 +241,43 @@ async def test_profile_less_snapshot_keeps_legacy_default_route_without_capabili
         node_runner._conformance_ctx_cv.set(None)
     assert route.provider_type == "none"
     assert route.profile is None
+
+
+@pytest.mark.asyncio
+async def test_profile_less_snapshot_missing_required_capability_fails_before_dispatch_with_named_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshots = tuple(
+        replace(
+            entry,
+            resolved_capabilities=tuple(capability for capability in entry.resolved_capabilities if capability != CAPABILITY_WORKSPACE_EXEC),
+        )
+        if entry.slot == "execution_environment"
+        else entry
+        for entry in build_slot_snapshots()
+    )
+    dispatcher = AsyncMock(side_effect=AssertionError("dispatch must not resolve a route after a capability refusal"))
+    monkeypatch.setattr(runner_dispatch, "resolve_sandbox_dispatch_route", dispatcher)
+
+    def _unexpected_hub(**_kwargs: Any) -> Any:
+        raise AssertionError("no runtime provider hub may be built for a capability-refused dispatch")
+
+    monkeypatch.setattr(runner_dispatch, "build_hub", _unexpected_hub)
+    run_id = uuid.uuid4()
+    set_run_binding_snapshot(snapshots, run_id=run_id)
+    node_runner.set_conformance_ctx(None, _ORG, _PROFILE_ID, uuid.uuid4(), [], False, run_id)
+    try:
+        with pytest.raises(SandboxCapabilityRefusedError) as exc_info:
+            await node_runner._resolve_sandbox_dispatch_route_for_run({"_org_id": str(_ORG)}, None)
+    finally:
+        clear_run_binding_snapshot()
+        node_runner._conformance_ctx_cv.set(None)
+    error = exc_info.value
+    assert error.code == "missing_required_capability"
+    assert error.port == "execution_environment"
+    assert error.adapter_identity == "e2b"
+    assert CAPABILITY_WORKSPACE_EXEC in error.missing_capabilities
+    dispatcher.assert_not_awaited()
 
 
 def test_dispatch_capability_refusal_without_missing_capabilities_names_refusal_code() -> None:

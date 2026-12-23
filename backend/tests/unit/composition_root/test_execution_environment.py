@@ -375,23 +375,43 @@ def test_runtime_adapter_exposes_closed_capability_manifest() -> None:
     )
 
 
-def test_execution_environment_manifest_rejects_unknown_capability_with_named_error() -> None:
-    manifest = execution_environment_capability_manifest(
-        cast("RuntimeProvider", _IsolatingProvider()),
+def test_execution_environment_manifest_rejects_unknown_capability_with_named_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.runtime_provider import execution_environment_capabilities
+
+    monkeypatch.setattr(
+        execution_environment_capabilities,
+        "declared_optional_capabilities_for_provider_class",
+        lambda _provider_cls: ("workspace.teleport",),
+    )
+    provider = cast("RuntimeProvider", _IsolatingProvider())
+    adapter = RuntimeProviderAdapter(
+        provider,
+        adapter_identity="isolating-provider",
         adapter_version="1",
         adapter_digest=_DIGEST,
     )
-    payload = dump_capability_manifest(manifest)
-    payload["required_capabilities"] = [*payload["required_capabilities"], "workspace.teleport"]
-    with pytest.raises(UnknownCapabilityError) as exc_info:
-        load_capability_manifest(payload)
-    error = exc_info.value
-    assert error.error_code == "capability_manifest.unknown_capability"
-    assert error.capability == "workspace.teleport"
-    assert error.port == EXECUTION_ENVIRONMENT_PORT
-    assert error.contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
-    assert error.adapter == "isolating-provider"
-    assert "workspace.teleport" in str(error)
+    with pytest.raises(UnknownCapabilityError) as adapter_info:
+        adapter.capability_manifest()
+    adapter_error = adapter_info.value
+    assert adapter_error.error_code == "capability_manifest.unknown_capability"
+    assert adapter_error.capability == "workspace.teleport"
+    assert adapter_error.port == EXECUTION_ENVIRONMENT_PORT
+    assert adapter_error.contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
+    assert adapter_error.adapter == "isolating-provider"
+    assert "workspace.teleport" in str(adapter_error)
+    with pytest.raises(UnknownCapabilityError) as helper_info:
+        execution_environment_capability_manifest(
+            provider,
+            adapter_version="1",
+            adapter_digest=_DIGEST,
+        )
+    helper_error = helper_info.value
+    assert helper_error.capability == "workspace.teleport"
+    assert helper_error.port == EXECUTION_ENVIRONMENT_PORT
+    assert helper_error.contract_version == EXECUTION_ENVIRONMENT_CONTRACT_VERSION
+    assert helper_error.adapter == "isolating-provider"
 
 
 def test_execution_environment_manifest_rejects_unknown_and_incompatible_contract_versions() -> None:

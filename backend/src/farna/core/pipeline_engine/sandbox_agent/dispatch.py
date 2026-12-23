@@ -109,6 +109,13 @@ async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session
     no bound profile resolves the default route, and a bound team-private
     profile with no pipeline id fails CLOSED at the backstop (owner team
     unknown) rather than dispatching unjudged.
+
+    Before any route is resolved the frozen execution-environment slot's pinned
+    capabilities are checked against the required set regardless of whether a
+    profile is bound (a profile-less snapshot pins the default provider
+    adapter), so a snapshot missing a required capability raises
+    :class:`SandboxCapabilityRefusedError` before any provider is selected or
+    workspace/job is created.
     """
     from farna.binding_snapshot import (
         ensure_run_binding_snapshot,
@@ -150,13 +157,12 @@ async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session
         if slot is None:
             raise SandboxDispatchUnboundError("Run binding snapshot is missing the execution_environment slot; refusing to dispatch without the frozen binding.")
         frozen_profile = frozen_environment_profile(slot)
-        if frozen_profile is not None:
-            missing_required = missing_required_capabilities(slot.resolved_capabilities)
-            if missing_required:
-                raise SandboxCapabilityRefusedError(
-                    adapter_identity=slot.adapter_identifier,
-                    missing_capabilities=missing_required,
-                )
+        missing_required = missing_required_capabilities(slot.resolved_capabilities)
+        if missing_required:
+            raise SandboxCapabilityRefusedError(
+                adapter_identity=slot.adapter_identifier,
+                missing_capabilities=missing_required,
+            )
         return await resolve_sandbox_dispatch_route(
             session_factory,
             org_id_raw,

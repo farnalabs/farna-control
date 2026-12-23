@@ -12,7 +12,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+from farna.execution_environment_capabilities import (
+    DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER,
+    EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
+)
 from farna.ports.bindings import (
     SLOT_EXECUTION_ENVIRONMENT,
     SlotRequirement,
@@ -26,9 +29,18 @@ EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT = SlotRequirement(
 
 REQUIRED_INSTALLATION_SLOTS: tuple[SlotRequirement, ...] = (EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,)
 
-#: The default-route execution-environment provider for a pipeline/snapshot
-#: with no bound environment profile (the pre-FAR-1558 legacy E2B route).
-DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER = "e2b"
+#: ``DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER`` is re-exported from the neutral
+#: capability leaf (``farna.execution_environment_capabilities``) so mint and
+#: selection share one source for the profile-less default provider.
+__all__ = [
+    "DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER",
+    "EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT",
+    "REQUIRED_INSTALLATION_SLOTS",
+    "is_runtime_provider_registered",
+    "select_default_execution_environment_provider",
+    "select_execution_environment_provider",
+    "select_registered_execution_environment_provider",
+]
 
 
 def select_execution_environment_provider(
