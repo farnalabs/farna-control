@@ -10,14 +10,14 @@
   "conflict_retries": {
     "1797983189-5130951e::4583": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1797983189-5130951e",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "ype\":\"text\",\"timestamp\":1797986591489,\"sessionID\":\"ses_d5fa6e13dffeQ5nVUX9Lpy3ely\",\"part\":{\"id\":\"prt_2a05a201b001Ym8OQXkmqcM7qn\",\"messageID\":\"msg_2a05a09cb001QwgGtrwk5BsGDn\",\"sessionID\":\"ses_d5fa6e13dffeQ5nVUX9Lpy3ely\",\"type\":\"text\",\"text\":\"Resolved `backend/src/farna/core/housekeeping.py`: combined the incoming broader reference scan (`collect_environment_profile_references` across pipeline graphs, composite templates, and snapshots) with the batch branch's seeded-runner exemptions (`runner_docker` plus the seeded `Kubernetes Runner` profile), retaining `_is_uuid_string` and updated detail text.\\n\\nQuick gates: `git diff --check` clean, no conflict markers, `py_compile` OK, `uvx ruff@0.15.18 check` and `format --check` passed. No git state changed.\",\"time\":{\"start\":1797986590747,\"end\":1797986591449}}}\n{\"type\":\"step_finish\",\"timestamp\":1797986591489,\"sessionID\":\"ses_d5fa6e13dffeQ5nVUX9Lpy3ely\",\"part\":{\"id\":\"prt_2a05a22dc001p1DGrHSTnIm1Ki\",\"reason\":\"stop\",\"messageID\":\"msg_2a05a09cb001QwgGtrwk5BsGDn\",\"sessionID\":\"ses_d5fa6e13dffeQ5nVUX9Lpy3ely\",\"type\":\"step-finish\",\"tokens\":{\"total\":44403,\"input\":1668,\"output\":124,\"reasoning\":87,\"cache\":{\"write\":0,\"read\":42524}},\"cost\":0.000504372}}\n"
+        "agent_stdout": "ionID\":\"ses_d5fa1495effeY85IUNmb7MVYqe\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797986941066,\"sessionID\":\"ses_d5fa1495effeY85IUNmb7MVYqe\",\"part\":{\"id\":\"prt_2a05f766a0012DyKbDEjqxSPwy\",\"messageID\":\"msg_2a05f6cdc001A2FoE0AgBv66WQ\",\"sessionID\":\"ses_d5fa1495effeY85IUNmb7MVYqe\",\"type\":\"text\",\"text\":\"Resolved `backend/src/farna/core/housekeeping.py`: merged the PR's broad `collect_environment_profile_references` scan (pipeline graphs, composite templates, snapshots) with HEAD's seeded-runner exemptions (`runner_docker` and the seeded `Kubernetes Runner` profile).\\n\\nQuick gates on the changed file: `git diff --check` clean, no conflict markers, `python3 -m py_compile` OK, `uvx ruff@0.15.18 check` and `format --check` passed. No git state changed.\",\"time\":{\"start\":1797986940522,\"end\":1797986941019}}}\n{\"type\":\"step_finish\",\"timestamp\":1797986941066,\"sessionID\":\"ses_d5fa1495effeY85IUNmb7MVYqe\",\"part\":{\"id\":\"prt_2a05f785f001uQodZNODg2fUCF\",\"reason\":\"stop\",\"messageID\":\"msg_2a05f6cdc001A2FoE0AgBv66WQ\",\"sessionID\":\"ses_d5fa1495effeY85IUNmb7MVYqe\",\"type\":\"step-finish\",\"tokens\":{\"total\":36679,\"input\":381,\"output\":117,\"reasoning\":85,\"cache\":{\"write\":0,\"read\":36096}},\"cost\":0.000286638}}\n"
       },
       "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T00:43:12Z",
+      "last_failure_at": "2026-12-23T00:49:02Z",
       "last_reason": "conflict_failed_quick_gate",
       "pr_number": 4583,
       "quick_gate": {
@@ -307,6 +307,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T00:44:38Z",
+  "updated_at": "2026-12-23T00:49:02Z",
   "version": 1
 }
