@@ -34,6 +34,7 @@ _log = logging.getLogger(__name__)
 
 # Re-export for callers that import from this module.
 __all__ = [
+    "WORKSPACE_DIR_PREFIX",
     "ArtifactTooLargeError",
     "BackendUnreachableError",
     "ExecProcess",
@@ -218,6 +219,10 @@ class BackendUnreachableError(RuntimeProviderError):
 # and :func:`env_var_for_provider_type` (the remediation-copy mapping) both
 # derive from these constants so the documented behaviour and the implemented
 # behaviour can never drift apart.
+
+#: Prefix of every workspace directory/container name across runtime tiers
+#: (one definition shared by the local and Docker providers).
+WORKSPACE_DIR_PREFIX = "modulo-workspace-"
 
 #: The explicit Docker endpoint env chain. Owned by
 #: :mod:`farna.core.runtime_provider.docker_endpoint` (FAR-3070) so the launcher,
