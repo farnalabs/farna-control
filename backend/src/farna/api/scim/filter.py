@@ -115,7 +115,7 @@ class _Attribute:
 #: Users: ``userName`` (the account email), ``displayName`` (the rendered value:
 #: the stored membership override when present, else the account display name),
 #: ``emails.value`` (the account email only; additional stored SCIM emails are
-#: not matched), ``active`` (membership-scoped: ``org_memberships.deactivated_at``),
+#: not matched), ``active`` (global ``accounts.active`` AND a live membership),
 #: ``externalId`` (membership-scoped IdP identifier) and ``id``.
 _USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
     {
@@ -471,12 +471,14 @@ def _uuid_predicate(attribute: _Attribute, operator: str, value: uuid.UUID) -> C
 
 
 def _active_predicate(attribute: _Attribute, operator: str, wanted: bool) -> ColumnElement[bool]:
-    # ``deactivated_at IS NULL`` <=> active; ``IS NOT NULL`` <=> deactivated.
-    # ``ne`` is the logical inverse of ``eq``.
     is_active = wanted if operator == "eq" else not wanted
+    live = and_(
+        Account.active.is_(True),
+        OrgMembership.deactivated_at.is_(None),
+    )
     if is_active:
-        return attribute.column.is_(None)
-    return attribute.column.is_not(None)
+        return live
+    return not_(live)
 
 
 # ── Value coercion ───────────────────────────────────────────────────

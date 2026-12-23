@@ -16,8 +16,10 @@ Covered behaviours (all merged on main via #4274 / #4275):
   and a forced append failure rolls the mutation back;
 * a broken/unmigrated database never answers a read with an empty collection
   (ProgrammingError -> 501, SQLAlchemyError -> 503);
-* ``active`` is membership-scoped: PUT/PATCH echo it, GET reports it, an
-  ``active=true`` revives a tombstoned membership without lifting a ban;
+* ``active`` is the conjunction of the global account flag and a live
+  membership: PUT/PATCH echo it, GET reports it, ``active=false`` stays visible
+  (200 active=false), ``active=true`` reactivates a deactivated membership
+  without lifting a ban, and DELETE hides (404);
 * a group member ref must resolve to a live human with a live membership in the
   caller's organisation: non-UUID, unknown, cross-org, tombstoned, service-
   principal and break-glass refs are all 400 ``invalidValue`` naming only the
@@ -141,6 +143,20 @@ async def _membership_deactivated(engine: AsyncEngine, org_id: uuid.UUID, accoun
             await conn.execute(
                 text(
                     "SELECT deactivated_at IS NOT NULL FROM org_memberships WHERE account_id = :aid AND organisation_id = :oid",
+                ),
+                {"aid": str(account_id), "oid": str(org_id)},
+            )
+        ).first()
+    return None if row is None else bool(row[0])
+
+
+async def _membership_scim_deleted(engine: AsyncEngine, org_id: uuid.UUID, account_id: uuid.UUID) -> bool | None:
+    """``scim_deleted_at IS NOT NULL`` for the membership, or None when absent."""
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT scim_deleted_at IS NOT NULL FROM org_memberships WHERE account_id = :aid AND organisation_id = :oid",
                 ),
                 {"aid": str(account_id), "oid": str(org_id)},
             )
@@ -382,6 +398,7 @@ async def test_full_cycle_leaves_accounts_active_unchanged(
     assert delete.status_code == 204, delete.text
     assert (await _account_row(db_engine, account_id))["active"] is True
     assert await _membership_deactivated(db_engine, scim_seed.org_id, account_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, account_id) is True
 
 
 async def test_operator_ban_survives_a_full_cycle(
@@ -401,11 +418,11 @@ async def test_operator_ban_survives_a_full_cycle(
     assert put.json()["active"] is False
     assert (await _account_row(db_engine, banned_id))["active"] is False
 
-    # A revive re-enables the membership; it must not lift the operator ban.
     patch = await scim_client.patch(f"/scim/v2/Users/{banned_id}", json=_patch_active(True), headers=scim_headers())
     assert patch.status_code == 200, patch.text
-    assert patch.json()["active"] is True
+    assert patch.json()["active"] is False
     assert (await _account_row(db_engine, banned_id))["active"] is False
+    assert await _membership_deactivated(db_engine, scim_seed.org_id, banned_id) is False
 
     delete = await scim_client.delete(f"/scim/v2/Users/{banned_id}", headers=scim_headers())
     assert delete.status_code == 204, delete.text
@@ -526,7 +543,7 @@ async def test_list_users_sqlalchemy_error_maps_to_503(
 # ── membership-scoped ``active`` ─────────────────────────────────────
 
 
-async def test_put_active_false_echoes_false_and_get_is_404(
+async def test_put_active_false_echoes_false_and_get_is_200_inactive(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -539,12 +556,14 @@ async def test_put_active_false_echoes_false_and_get_is_404(
     assert put.json()["active"] is False
 
     get = await scim_client.get(f"/scim/v2/Users/{live_id}", headers=scim_headers())
-    assert get.status_code == 404, get.text
-    assert get.json()["scimType"] == "noTarget"
+    assert get.status_code == 200, get.text
+    assert get.json()["active"] is False
     assert await _membership_deactivated(db_engine, scim_seed.org_id, live_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, live_id) is False
+    assert (await _account_row(db_engine, live_id))["active"] is True
 
 
-async def test_patch_active_false_echoes_false_and_get_is_404(
+async def test_patch_active_false_echoes_false_and_get_is_200_inactive(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -556,12 +575,13 @@ async def test_patch_active_false_echoes_false_and_get_is_404(
     assert patch.json()["active"] is False
 
     get = await scim_client.get(f"/scim/v2/Users/{live_id}", headers=scim_headers())
-    assert get.status_code == 404, get.text
-    assert get.json()["scimType"] == "noTarget"
+    assert get.status_code == 200, get.text
+    assert get.json()["active"] is False
     assert await _membership_deactivated(db_engine, scim_seed.org_id, live_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, live_id) is False
 
 
-async def test_put_active_true_revives_a_tombstoned_membership(
+async def test_put_active_true_revives_a_deactivated_membership(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -578,9 +598,10 @@ async def test_put_active_true_revives_a_tombstoned_membership(
     assert get.status_code == 200, get.text
     assert get.json()["active"] is True
     assert await _membership_deactivated(db_engine, scim_seed.org_id, suspended_id) is False
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, suspended_id) is False
 
 
-async def test_patch_active_true_revives_a_tombstoned_membership(
+async def test_patch_active_true_revives_a_deactivated_membership(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -592,6 +613,7 @@ async def test_patch_active_true_revives_a_tombstoned_membership(
     assert patch.status_code == 200, patch.text
     assert patch.json()["active"] is True
     assert await _membership_deactivated(db_engine, scim_seed.org_id, suspended_id) is False
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, suspended_id) is False
 
 
 async def test_revive_does_not_lift_an_operator_ban(
@@ -607,8 +629,9 @@ async def test_revive_does_not_lift_an_operator_ban(
     revive = await scim_client.patch(f"/scim/v2/Users/{banned_id}", json=_patch_active(True), headers=scim_headers())
 
     assert revive.status_code == 200, revive.text
-    assert revive.json()["active"] is True
+    assert revive.json()["active"] is False
     assert (await _account_row(db_engine, banned_id))["active"] is False
+    assert await _membership_deactivated(db_engine, scim_seed.org_id, banned_id) is False
 
 
 # ── cross-org and break-glass group membership ───────────────────────
@@ -618,7 +641,8 @@ _INVALID_MEMBER_KINDS = (
     "non_uuid",
     "unknown",
     "out_of_org",
-    "tombstoned",
+    "deactivated",
+    "scim_deleted",
     "service_principal",
     "break_glass",
 )
@@ -632,8 +656,10 @@ def _invalid_member_value(kind: str, seed: ScimSeed) -> str:
         return str(uuid.uuid4())
     if kind == "out_of_org":
         return str(seed.foreign_account_id)
-    if kind == "tombstoned":
+    if kind == "deactivated":
         return str(seed.suspended_id)
+    if kind == "scim_deleted":
+        return str(seed.deleted_id)
     if kind == "service_principal":
         return str(seed.service_id)
     if kind == "break_glass":

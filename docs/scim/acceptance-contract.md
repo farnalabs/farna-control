@@ -235,17 +235,20 @@ reversible semantics. An operator ban is never silently lifted by a re-push.
    `GET /scim/v2/Users/{id}` returns `404` with a SCIM error envelope. The
    deleted user is absent from a `GET /Users?filter=userName eq "<email>"`
    listing.
-2. `PATCH active=false` returns `200`; `GET` shows `active` `false`; the user
-   is excluded from active-user reads or is returned with `active` `false`
-   consistently (the same rule on every read path).
+2. `PATCH active=false` returns `200`; a following `GET` returns `200` and
+   shows `active` `false`; the user remains present in `GET /Users` and matches
+   an `active eq false` filter, while `active eq true` excludes it (returned
+   with `active` `false` consistently on every read path; only the DELETE in
+   step 1 makes the resource absent — GET `404` and excluded from the list).
 3. `PATCH active=true` returns the account to `active` `true`, and a login by
    the re-activated user follows the normal SSO path.
 4. After a delete, `POST /Users` with the **same `externalId` and `userName`**
    succeeds (no permanent `409`), and the identity is usable again.
 5. If an operator has banned the account (operator-level ban, not a SCIM
    deactivation), the re-push in step 4 does **not** lift the ban. The response
-   may be `201` or `200`, but a following `GET` and an SSO login attempt both
-   show the account remains blocked.
+   may be `201` or `200`, but a following `GET` shows `active` `false` (the
+   effective active is the global account flag AND a live membership) and an
+   SSO login attempt is refused, so the account remains blocked.
 
 Step 5 is the anti-regression for the re-create path: re-creating a user must
 not be a covert un-ban.
@@ -370,14 +373,16 @@ writes exactly one audit event consistent with the outcome, or changes nothing.
 1. For each successful mutation (`create`, `update`/`PATCH`, `delete` for User
    and Group) exactly one audit event exists with the expected event type
    (`scim_user_created`, `scim_user_updated`, `scim_user_deleted`,
-   `scim_group_created`, `scim_group_updated`, `scim_group_deleted`), the
-   resolved SCIM admin as `actor_user_id`, and a success outcome.
+   `scim_group_created`, `scim_group_updated`, `scim_group_deleted`), machine
+   attribution (`actor_user_id` NULL, `principal_kind` machine, the `scim`
+   channel) and the resource id, with a success outcome.
 2. A mutation the server refuses (unknown user `404`, last-admin `409`,
    invalid PATCH `400`) writes no success event and leaves the resource
    unchanged (a following `GET` equals the pre-mutation `GET`).
 3. The audit row carries no secret, no raw request body and no token.
-4. The audit trail's actor is the same on every event with the same resolved
-   attribution rule, so the provenance is not fabricated.
+4. The audit trail's actor is the same on every event with the same machine
+   attribution (never a fabricated human admin), so the provenance is not
+   fabricated.
 
 **Evidence artefact.** `audit-before-after.sql.txt` (the exact audit query and
 its output before/after the cycle) plus `atomicity.json` holding the
