@@ -594,7 +594,6 @@ async def enforce_secret_use(
     if reason is None:
         return
     if actor is None:
-        # A context-free internal caller is denied fail-closed; audit cannot attribute it.
         raise SecretUseDenied(
             f"secret_use_required: {operation} requires the 'secret.use' permission ({reason})",
             surface=surface,

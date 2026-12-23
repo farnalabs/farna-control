@@ -258,7 +258,6 @@ async def test_enforce_secret_use_grandfather_delta_delivery_and_audit(factory: 
     resource_id = uuid.uuid4()
 
     async with factory() as session:
-        # A new resource binding always requires secret.use.
         with pytest.raises(SecretUseDenied) as excinfo:
             await enforce_secret_use(
                 session,
@@ -285,7 +284,6 @@ async def test_enforce_secret_use_grandfather_delta_delivery_and_audit(factory: 
         assert _SECRET_VALUE not in str(payload)
 
     async with factory() as session:
-        # Without a stamp even an exact unchanged echo is refused.
         with pytest.raises(SecretUseDenied) as excinfo:
             await enforce_secret_use(
                 session,
@@ -310,7 +308,6 @@ async def test_enforce_secret_use_grandfather_delta_delivery_and_audit(factory: 
         await session.commit()
 
     async with factory() as session:
-        # Exact unchanged grandfathered binding is allowed with normal update permission.
         await enforce_secret_use(
             session,
             actor=non_holder,
@@ -321,7 +318,6 @@ async def test_enforce_secret_use_grandfather_delta_delivery_and_audit(factory: 
             incoming=stored,
             stored=stored,
         )
-        # A changed key/target requires secret.use.
         with pytest.raises(SecretUseDenied) as key_exc:
             await enforce_secret_use(
                 session,
@@ -334,7 +330,6 @@ async def test_enforce_secret_use_grandfather_delta_delivery_and_audit(factory: 
                 stored=stored,
             )
         assert key_exc.value.reason == "secret_key_changed"
-        # A delivery-context change requires secret.use.
         with pytest.raises(SecretUseDenied) as delivery_exc:
             await enforce_secret_use(
                 session,
@@ -347,7 +342,6 @@ async def test_enforce_secret_use_grandfather_delta_delivery_and_audit(factory: 
                 stored=stored,
             )
         assert delivery_exc.value.reason == "delivery_context_changed"
-        # Copy/fork/import and CLI apply are never grandfathered.
         for kwargs, expected in (
             ({"copy_or_import": True}, "copy_or_import_requires_secret_use"),
             ({"never_grandfather": True}, "cli_apply_never_grandfathered"),
@@ -365,7 +359,6 @@ async def test_enforce_secret_use_grandfather_delta_delivery_and_audit(factory: 
                     **kwargs,
                 )
             assert exc.value.reason == expected
-        # A holder may change bindings and delivery context.
         await enforce_secret_use(
             session,
             actor=holder,
@@ -468,7 +461,6 @@ async def test_graph_enforcement_stamps_and_profile_delivery_change_denial(facto
                 operation="environment_profile.update",
             )
         assert exc.value.reason == "profile_delivery_context_changed"
-        # The holder can change the profile delivery context.
         await enforce_environment_profile_secret_use(
             session,
             actor=holder,
@@ -1645,7 +1637,6 @@ async def test_agent_row_every_delivery_field_change_requires_secret_use(
                     agent_id=agent_id,
                     updates=updates,
                 )
-    # An unchanged explicit-null update remains a no-op and needs no gate.
     async with factory() as session, session.begin():
         outcome = await secret_use.enforce_agent_row_secret_use(
             session,

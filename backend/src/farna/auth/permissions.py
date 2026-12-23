@@ -68,10 +68,6 @@ API_KEY_MANAGE_ANY_PERMISSION = "api_key.manage_any"
 # grant for one privileged surface cannot imply access to another.
 FERNET_ROTATION_PERMISSION = "admin.rotation.manage"
 SENSITIVE_REVEAL_PERMISSION = "admin.sensitive.manage"
-# The systemic gate for persisting org-vault secret references. Operator and
-# above hold it; viewer and runner never do, and a grant-bearing API key must
-# carry it explicitly. Named in the existing ``secret.*`` namespace alongside
-# ``secret.manage`` so it is a deliberate sibling, not a near-miss typo.
 SECRET_USE_PERMISSION = "secret.use"
 
 PERMISSIONS: dict[str, str] = {

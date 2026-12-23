@@ -306,7 +306,6 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                 {"org": str(other_org), "rid": str(uuid.uuid4())},
             )
 
-        # RLS: the app role sees only the active organisation's stamps.
         async with engine.connect() as conn:
             async with conn.begin():
                 await conn.execute(text("SET LOCAL ROLE farna_control_app"))
@@ -321,8 +320,6 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
     finally:
         await engine.dispose()
 
-    # Enforcement against the real Postgres stamp table: exact grandfathered echo
-    # is allowed for a non-holder, a new key is denied for the same actor.
     engine = create_async_engine(grandfather_db_url, poolclass=NullPool)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
