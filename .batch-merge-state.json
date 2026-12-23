@@ -1,29 +1,12 @@
 {
   "attempt": 0,
   "base_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
-  "batch_head_sha": "507864af058693db11abf408c2ad15d49bd7e116",
+  "batch_head_sha": "f4e9f600bbcaafc9af4a223fb51df0d0c6dc5459",
   "batch_id": "1798038027-87935e9e",
   "branch": "batch/1798038027-87935e9e",
   "checkpointed_at": "2026-12-23T15:00:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798038027-87935e9e::4532": {
-      "agent_returncode": 124,
-      "attempts": 1,
-      "batch_id": "1798038027-87935e9e",
-      "diagnostics": {
-        "agent_stderr": "agent timed out after 900s",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T15:37:57Z",
-      "last_reason": "conflict_agent_timeout",
-      "pr_number": 4532,
-      "timed_out": true,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "863f2fad-8b5e-4b14-9212-f2a1606f5d9b",
   "created_at": "2026-12-23T15:00:27Z",
   "dispatched_at": null,
@@ -185,13 +168,7 @@
       ],
       "number": 4629,
       "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3494-native-multi-runner-fixes3",
       "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
@@ -206,7 +183,13 @@
       ],
       "number": 4532,
       "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "real-roll-3339",
       "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
@@ -285,6 +268,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T15:39:22Z",
+  "updated_at": "2026-12-23T15:44:53Z",
   "version": 1
 }
