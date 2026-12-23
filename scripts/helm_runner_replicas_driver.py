@@ -629,8 +629,7 @@ async def container_exists(docker: Any, container_id: str) -> bool:
 def _proxy_http_base(docker_host: str) -> str:
     if not docker_host.startswith("tcp://"):
         raise EvidenceError(f"denied proxy probe requires a tcp:// Docker endpoint, got {docker_host!r}")
-    # NOSONAR python:S5332: the kind socket-proxy Docker endpoint is a local plaintext TCP service by construction (no TLS configured), and this probe targets only its denied-path status
-    return "http://" + docker_host[len("tcp://") :]
+    return "http://" + docker_host[len("tcp://") :]  # NOSONAR python:S5332 - the kind socket-proxy Docker endpoint is a local plaintext TCP service by construction (no TLS configured), and this probe targets only its denied-path status
 
 
 async def probe_denied_proxy_path(docker_host: str, path: str = PROXY_DENIED_PROBE_PATH, *, timeout_seconds: float = 10.0) -> int:
