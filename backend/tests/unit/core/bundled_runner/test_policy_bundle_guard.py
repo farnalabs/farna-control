@@ -268,3 +268,22 @@ async def test_verify_rejects_invalid_custom_bundle_bytes() -> None:
         await verify_read_only_policy_bundle(provider, "ws", pin=pin, bundle_bytes=bundle.to_baked_bytes())
     assert exc_info.value.reason == "baked_bundle_does_not_match_pin"
     assert not provider.commands
+
+
+async def test_record_policy_violation_event_allows_optional_fields_to_be_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.audit_logger import background
+
+    append = AsyncMock(return_value=True)
+    monkeypatch.setattr(background, "append_background_audit_event", append)
+    assert await record_policy_violation_event(
+        session_factory=object(),
+        org_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        pin=None,
+        operation="write",
+        reason="mutation_refused",
+    )
+    payload = append.await_args.kwargs["payload_json"]
+    assert "policy_bundle_digest" not in payload
+    assert "target_path" not in payload
+    assert "phase" not in payload

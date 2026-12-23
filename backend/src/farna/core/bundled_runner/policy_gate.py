@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
 from farna.binding_snapshot.runtime import snapshot_by_slot
+from farna.binding_snapshot.schema import BindingSnapshotError
 from farna.core.policy_bundle import (
     BAKED_CONTROL_PLANE_POLICY_BUNDLE,
     CONTROL_PLANE_DISPATCH_ACTION,
@@ -107,7 +108,10 @@ async def enforce_runner_dispatch_policy(
             .limit(1)
         )
         record = result.scalar_one_or_none()
-        snapshots = await load_run_binding_snapshot_in_session(session, org_id=org_uuid, run_id=run_uuid)
+        try:
+            snapshots = await load_run_binding_snapshot_in_session(session, org_id=org_uuid, run_id=run_uuid)
+        except BindingSnapshotError as exc:
+            raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_invalid") from exc
     if record is None:
         raise PolicyEnforcementError(action=action, reason="no_control_plane_decision")
     pin = _policy_bundle_pin_from_snapshot(snapshots, action=action)

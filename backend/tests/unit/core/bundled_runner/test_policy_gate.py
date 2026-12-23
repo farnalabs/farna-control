@@ -22,7 +22,7 @@ from farna.core.policy_bundle import (
 )
 from farna.core.policy_decision import author_policy_bundle, control_plane_policy_bundle
 from farna.core.policy_enforcement import PolicyEnforcementError
-from farna.policy_bundle_pin import PolicyBundlePin
+from farna.policy_bundle_pin import PolicyBundlePin, PolicyBundlePinError
 
 
 class _NullTransaction:
@@ -227,6 +227,100 @@ async def test_runner_dispatch_fails_closed_when_decision_slot_pin_differs() -> 
     with pytest.raises(PolicyEnforcementError) as exc_info:
         await enforce_runner_dispatch_policy(
             session_factory=_session_factory_returning(record, snapshots=rows),
+            org_id=org_id,
+            run_id=run_id,
+        )
+    assert exc_info.value.reason == "snapshot_policy_bundle_invalid"
+
+
+def test_policy_bundle_pin_from_dict_rejects_non_mapping_and_malformed_fields() -> None:
+    with pytest.raises(PolicyBundlePinError):
+        PolicyBundlePin.from_dict(object())  # type: ignore[arg-type]
+    with pytest.raises(PolicyBundlePinError):
+        PolicyBundlePin.from_dict({"bundle_id": "x", "version": "1", "digest": "0" * 63})
+
+
+async def test_policy_gate_rejects_missing_enforcement_slot() -> None:
+    org_id = uuid.uuid4()
+    run_id = str(uuid.uuid4())
+    rows = [row for row in _snapshot_rows() if row.slot != "policy_enforcement"]
+    with pytest.raises(PolicyEnforcementError) as exc_info:
+        await enforce_runner_dispatch_policy(
+            session_factory=_session_factory_returning(_decision(org_id, run_id), snapshots=rows),
+            org_id=org_id,
+            run_id=run_id,
+        )
+    assert exc_info.value.reason == "snapshot_policy_bundle_invalid"
+
+
+def test_policy_pin_helper_requires_enforcement_slot() -> None:
+    from farna.core.bundled_runner.policy_gate import _policy_bundle_pin_from_snapshot
+
+    trimmed = tuple(snapshot for snapshot in build_slot_snapshots() if snapshot.slot != "policy_enforcement")
+    with pytest.raises(PolicyEnforcementError) as exc_info:
+        _policy_bundle_pin_from_snapshot(trimmed, action=CONTROL_PLANE_DISPATCH_ACTION)
+    assert exc_info.value.reason == "snapshot_policy_bundle_missing"
+
+
+async def test_policy_gate_rejects_malformed_decision_slot_pin() -> None:
+    org_id = uuid.uuid4()
+    run_id = str(uuid.uuid4())
+    rows = _snapshot_rows()
+    decision = next(row for row in rows if row.slot == "policy_decision")
+    decision.binding_config = {"policy_bundle": {"bundle_id": "bad"}, "read_only": True}
+    with pytest.raises(PolicyEnforcementError) as exc_info:
+        await enforce_runner_dispatch_policy(
+            session_factory=_session_factory_returning(_decision(org_id, run_id), snapshots=rows),
+            org_id=org_id,
+            run_id=run_id,
+        )
+    assert exc_info.value.reason == "snapshot_policy_bundle_invalid"
+
+
+async def test_policy_gate_rejects_pin_identity_disagreeing_with_baked_bundle() -> None:
+    org_id = uuid.uuid4()
+    run_id = str(uuid.uuid4())
+    rows = _snapshot_rows()
+    for slot_name in ("policy_decision", "policy_enforcement"):
+        slot = next(row for row in rows if row.slot == slot_name)
+        config = dict(slot.binding_config)
+        config["policy_bundle"] = {**dict(config["policy_bundle"]), "bundle_id": "renamed-bundle", "version": "2099.1.1"}
+        slot.binding_config = config
+        slot.adapter_identifier = "renamed-bundle"
+        slot.adapter_version = "2099.1.1"
+    with pytest.raises(PolicyEnforcementError) as exc_info:
+        await enforce_runner_dispatch_policy(
+            session_factory=_session_factory_returning(_decision(org_id, run_id), snapshots=rows),
+            org_id=org_id,
+            run_id=run_id,
+        )
+    assert exc_info.value.reason == "policy_bundle_pin_mismatch"
+
+
+async def test_policy_gate_rejects_malformed_enforcement_pin() -> None:
+    org_id = uuid.uuid4()
+    run_id = str(uuid.uuid4())
+    rows = _snapshot_rows()
+    enforcement = next(row for row in rows if row.slot == "policy_enforcement")
+    enforcement.binding_config = {"policy_bundle": {"bundle_id": "bad"}, "read_only": True}
+    with pytest.raises(PolicyEnforcementError) as exc_info:
+        await enforce_runner_dispatch_policy(
+            session_factory=_session_factory_returning(_decision(org_id, run_id), snapshots=rows),
+            org_id=org_id,
+            run_id=run_id,
+        )
+    assert exc_info.value.reason == "snapshot_policy_bundle_invalid"
+
+
+async def test_policy_gate_rejects_mismatched_enforcement_adapter_identity() -> None:
+    org_id = uuid.uuid4()
+    run_id = str(uuid.uuid4())
+    rows = _snapshot_rows()
+    enforcement = next(row for row in rows if row.slot == "policy_enforcement")
+    enforcement.adapter_identifier = "wrong"
+    with pytest.raises(PolicyEnforcementError) as exc_info:
+        await enforce_runner_dispatch_policy(
+            session_factory=_session_factory_returning(_decision(org_id, run_id), snapshots=rows),
             org_id=org_id,
             run_id=run_id,
         )
