@@ -400,6 +400,19 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "expected_status": 201,
     },
     {
+        # FAR-3496 changed ``login`` to apply the durable per-account lockout
+        # before password verification. Seed the fresh write-org account with a
+        # real password hash, then call the actual pre-auth route with its
+        # email/password JSON body. The route declares an inline ``unknown``
+        # success body, so the token shape is asserted semantically below.
+        "path": "/api/v1/auth/login",
+        "method": "post",
+        "operation_id": "login_api_v1_auth_login_post",
+        "seed": "login_session",
+        "request_json": {"email": "placeholder@example.com", "password": _REFRESH_SESSION_PASSWORD},
+        "expected_status": 200,
+    },
+    {
         # FAR-3094 changed ``refresh`` (the rotated access token now carries the
         # LIVE ``is_system_admin`` flag re-read on rotation). Its only credential
         # is the httpOnly refresh cookie a real password login mints,
@@ -1558,6 +1571,14 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "active": True,
         "created_at": "2026-01-02T03:04:05Z",
         "is_system_admin": False,
+        "must_change_password": False,
+    },
+    # FAR-3496: the login route declares an inline ``unknown`` 200 body; the
+    # minted browser token pair is the whole success payload.
+    "/api/v1/auth/login": {
+        "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
+        "token_type": "bearer",
+        "requires_bootstrap": False,
         "must_change_password": False,
     },
     # The refresh route declares an inline ``unknown`` 200 body; the rotated
@@ -4690,17 +4711,8 @@ async def _seed_run_start(
     return url.replace("{batch_id}", fired.json()["batch_id"])
 
 
-async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id: uuid.UUID) -> None:
-    """Log in through the real API to mint a genuine refresh cookie.
-
-    The refresh route reads its only credential from the httpOnly cookie a
-    password login issues, so the live case cannot forge it. The ``write_org``
-    account is seeded with a literal ``'hash'`` placeholder that cannot
-    authenticate, so stamp a real bcrypt hash first, then log in and set the
-    issued cookie on the client (the recommended path; per-request ``cookies=``
-    is deprecated) for the refresh call to carry.
-    """
-    from farna.api.routes.auth import REFRESH_COOKIE
+async def _seed_login_account(db_engine: Any, account_id: uuid.UUID) -> str:
+    """Give the fresh write-org account a real password for the login sample."""
     from farna.auth.passwords import hash_password
 
     async with db_engine.connect() as conn, conn.begin():
@@ -4709,6 +4721,22 @@ async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id:
             text("UPDATE accounts SET password_hash = :hash WHERE id = :id"),
             {"hash": hash_password(_REFRESH_SESSION_PASSWORD), "id": str(account_id)},
         )
+    return str(email)
+
+
+async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id: uuid.UUID) -> None:
+    """Log in through the real API to mint a genuine refresh cookie.
+
+    The refresh route reads its only credential from the httpOnly cookie a real
+    password login issues, so the live case cannot forge it. The ``write_org``
+    account is seeded with a literal ``'hash'`` placeholder that cannot
+    authenticate, so stamp a real bcrypt hash first, then log in and set the
+    issued cookie on the client (the recommended path; per-request ``cookies=``
+    is deprecated) for the refresh call to carry.
+    """
+    from farna.api.routes.auth import REFRESH_COOKIE
+
+    email = await _seed_login_account(db_engine, account_id)
     login = await client.post("/api/v1/auth/login", json={"email": email, "password": _REFRESH_SESSION_PASSWORD})
     assert login.status_code == 200, f"seed POST /api/v1/auth/login -> {login.status_code}: {login.text}"
     refresh_token = login.cookies.get(REFRESH_COOKIE)
@@ -4759,6 +4787,7 @@ async def test_live_response_matches_openapi_and_generated_type(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    request_json = sample.get("request_json")
     if sample.get("seed") == "tier_backend_mapping":
         # Seed a published risk-tiered collection install whose stored mapping is
         # PARTIAL (light bound only), so the response's readiness verdict must
@@ -4770,6 +4799,11 @@ async def test_live_response_matches_openapi_and_generated_type(
         # The refresh credential is the httpOnly cookie a real password login
         # mints; log in through the same API so the client carries that cookie.
         await _seed_refresh_session(integration_client, db_engine, account_id)
+    elif sample.get("seed") == "login_session":
+        # The login route authenticates against the stored bcrypt hash; the
+        # fresh write_org account has a non-loggable placeholder, so stamp a
+        # real password and target that account's actual email in the body.
+        request_json = {**(request_json or {}), "email": await _seed_login_account(db_engine, account_id)}
     elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     params = sample.get("params")
@@ -4803,7 +4837,7 @@ async def test_live_response_matches_openapi_and_generated_type(
     else:
         # A sample that declares no request body (``no_request_body``) or carries
         # no ``request_json`` sends no body; everything else sends its payload.
-        request_kwargs = {} if sample.get("no_request_body") or sample.get("request_json") is None else {"json": sample["request_json"]}
+        request_kwargs = {} if sample.get("no_request_body") or request_json is None else {"json": request_json}
         response = await integration_client.request(sample["method"].upper(), url, headers=headers, **request_kwargs)
     expected_status = sample.get("expected_status", 200)
     assert response.status_code == expected_status, f"{sample['method'].upper()} {url} -> {response.status_code}: {response.text}"
@@ -4843,6 +4877,26 @@ async def test_live_response_matches_openapi_and_generated_type(
         # the wire/OpenAPI checks cannot assert.
         assert body["manifest"]["run_record_file"] == "run-record.json"
         assert "run-record.json" in body["files"]
+
+    if sample["path"] == "/api/v1/auth/login":
+        # The login success body is inline ``unknown`` (the handler returns a
+        # JSONResponse), so the generic wire checks accept anything. The minted
+        # browser token pair and httpOnly refresh cookie ARE the round-trip
+        # (FAR-3496 wrapped the handler in the durable per-account lockout):
+        # assert the access token decodes for the account that logged in and
+        # the httpOnly refresh cookie is still issued.
+        from farna.api.routes.auth import REFRESH_COOKIE
+
+        access_token = body.get("access_token")
+        assert isinstance(access_token, str), f"login body carries no access_token: {body!r}"
+        assert access_token.count(".") == 2, f"access_token is not a JWT: {access_token!r}"
+        assert body.get("token_type") == "bearer", body
+        assert body.get("requires_bootstrap") is False, body
+        assert body.get("must_change_password") is False, body
+        principal = decode_principal(access_token, _VALID_32)
+        assert principal.account_id == account_id, f"login token is for {principal.account_id}, not {account_id}"
+        assert principal.is_system_admin is False, "the sample account is not a system admin"
+        assert response.cookies.get(REFRESH_COOKIE), "login did not set the refresh cookie"
 
     if sample["path"] == "/api/v1/auth/refresh":
         # The route's success body is inline ``unknown`` in the contract, so the
