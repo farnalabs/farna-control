@@ -167,6 +167,11 @@
       "workflow": "helm-runner-replicas.yml",
       "expected_max_silence_minutes": 11520,
       "note": "Weekly Helm two-replica runner proof on kind (Monday 05:17). Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
+    },
+    {
+      "workflow": "real-roll-rehearsal.yml",
+      "expected_max_silence_minutes": 12000,
+      "note": "Weekly real-image Helm rolling-roll rehearsal (Monday 04:23 UTC); eight days plus slack for one missed tick."
     }
   ]
 }

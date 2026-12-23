@@ -64,6 +64,7 @@ from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
 from farna.api.routes._connector_team_gate import enforce_connector_team_gate
 from farna.api.run_scope import team_boundary_blocked
 from farna.api.team_scope import team_membership_exists
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.library_service import AirGapIntegrationImportError
 from farna.core.library_service.grant import (
     GrantError,
@@ -798,6 +799,11 @@ async def install_bundle(
         )
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: caught OUTSIDE the install transaction so the refusal rolls
+        # back any flushed CollectionInstall/primitive rows before returning the
+        # typed validation envelope (retry then creates a clean install).
+        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
     except HTTPException as exc:
         # The connector-team gate raises the named 409 from inside the install
         # transaction (already rolled back by the time it reaches here).

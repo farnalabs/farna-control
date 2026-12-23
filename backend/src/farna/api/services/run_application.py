@@ -37,6 +37,7 @@ from farna.api.db_error_handling import mint_refusal_http
 from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 from farna.api.team_scope import enforce_principal_team_scope, evaluate_team_gate
 from farna.auth.jwt import TenantPrincipal
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.trigger_engine import TriggerEngine
 from farna.db.crud.pipeline import get_pipeline
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
@@ -172,11 +173,17 @@ async def create_manual_run(
     # pipeline, so without this a team-A key could trigger runs on a
     # team-B-owned ORG-VISIBLE pipeline.
     enforce_principal_team_scope(principal, pipeline.owner_team_id)
-    snapshot = await create_snapshot_from_live_graph(
-        session,
-        pipeline_id=pipeline.id,
-        account_id=principal.account_id,
-    )
+    try:
+        snapshot = await create_snapshot_from_live_graph(
+            session,
+            pipeline_id=pipeline.id,
+            account_id=principal.account_id,
+        )
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: a mint-time per-node environment-profile binding refusal is a
+        # typed client-fixable validation error (422), never a generic 500; the
+        # caller's transaction rolls back any pending writes.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

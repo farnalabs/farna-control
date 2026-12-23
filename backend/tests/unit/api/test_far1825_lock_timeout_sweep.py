@@ -110,6 +110,7 @@ _ROW_LOCK_FILES: frozenset[str] = frozenset(
         "api/routes/product_analytics_identity.py",
         "api/routes/triggers.py",
         "auth/api_key.py",
+        "auth/login_lockout.py",
         "auth/oauth.py",
         "core/assistant/context_source_service.py",
         "core/audit_logger/__init__.py",

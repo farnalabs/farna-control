@@ -393,6 +393,28 @@ class TestDiffSnapshots:
         changes = result["nodes_modified"][0]["changes"]
         assert changes["environment_binding"] == {"old": "staging", "new": "prod"}
 
+    async def test_diff_modified_node_environment_profile_id(self):
+        sid_a = uuid.uuid4()
+        sid_b = uuid.uuid4()
+        base = {"id": "a", "agent_id": "ag1", "label": "A"}
+        profile_a = str(uuid.uuid4())
+        profile_b = str(uuid.uuid4())
+        snap_a = _mock_snapshot(sid_a, 1, nodes=[{**base, "environment_profile_id": profile_a}])
+        snap_b = _mock_snapshot(sid_b, 2, nodes=[{**base, "environment_profile_id": profile_b}])
+
+        session = _diff_session(snap_a, snap_b)
+
+        result = await diff_snapshots(session, sid_a, sid_b)
+        assert result is not None
+        assert len(result["nodes_modified"]) == 1
+        changes = result["nodes_modified"][0]["changes"]
+        assert changes["environment_profile_id"] == {"old": profile_a, "new": profile_b}
+        direct = _compute_node_changes(
+            {"id": "a", "environment_profile_id": profile_a},
+            {"id": "a", "environment_profile_id": profile_b},
+        )
+        assert direct["environment_profile_id"] == {"old": profile_a, "new": profile_b}
+
     async def test_diff_returns_full_graph(self):
         sid_a = uuid.uuid4()
         sid_b = uuid.uuid4()

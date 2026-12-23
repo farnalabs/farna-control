@@ -903,6 +903,9 @@ jobs:
   # discovery gate so that every check is evaluated in a single pass. It runs
   # AFTER the exact-commit schema proof above and holds no write permission:
   # the discovery gate must never hold a write token.
+  # FAR-3125: this includes the signing canary precondition - a real signed
+  # release (cut/recut/promote) fails closed unless the latest
+  # signing-canary.yml run on main succeeded; dry-run is exempt.
   # ---------------------------------------------------------------------------
   preflight:
     name: Release Preflight Discovery Gate

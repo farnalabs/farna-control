@@ -112,6 +112,7 @@ def _source_snapshot_row() -> _Row:
         snapshot_version=7,
         account_id=_ACCOUNT_ID,
         environment_profile_id=None,
+        environment_profile_pins_json={"schemaVersion": 1, "leaves": {"00000000-0000-0000-0000-0000000000b1": {"effective_profile_id": None, "scope_source": None, "profile_runtime_digest": None}}},
         graph_json={"nodes": [{"id": _SOURCE_NODE, "node_type": "agent"}], "edges": []},
         connector_bindings_json=[],
         schema_pins_json=[],
@@ -389,3 +390,17 @@ class TestCloneSnapshotsWriterStripsPins:
         assert cloned_snapshot.policy_gate_pins_fingerprint is None
         assert cloned_snapshot.guardrail_pins_json == _guardrail_pins()
         assert "policy_gate pin(s) dropped on clone of pipeline" in caplog.text
+
+
+@_ASYNCIO
+class TestClonePreservesEnvironmentProfilePins:
+    async def test_clone_deep_copies_environment_profile_pins(self, caplog: pytest.LogCaptureFixture) -> None:
+        source = _source_snapshot_row()
+        pin_payload = {"schemaVersion": 1, "leaves": {"leaf-1": {"effective_profile_id": "p1", "scope_source": "node", "profile_runtime_digest": "abc"}}}
+        source.environment_profile_pins_json = pin_payload
+        with caplog.at_level(logging.WARNING, logger="farna.db.crud.pipeline"):
+            main_session, _ = await _clone(source)
+        cloned_snapshot = _cloned_snapshot(main_session)
+        assert cloned_snapshot.environment_profile_pins_json == pin_payload
+        assert cloned_snapshot.environment_profile_pins_json is not pin_payload
+        assert _snapshot_to_dict(source, [])["environment_profile_pins_json"] == pin_payload

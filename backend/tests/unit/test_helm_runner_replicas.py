@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -83,6 +84,48 @@ def test_render_propagates_two_replicas_and_supported_runner_environment() -> No
     assert deployment["spec"]["replicas"] == 2
     assert env["FARNA_CONTROL_DOCKER_HOST"] == "tcp://docker-engine.dind.svc.cluster.local:2375"
     assert env["FARNA_CONTROL_RUNNER_MACHINE_ID"] == "helm-replica-proof"
+    assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in env
+
+
+def test_render_propagates_supported_runner_affinity_and_reconciler_flag() -> None:
+    affinity = json.dumps(
+        {
+            "podAntiAffinity": {
+                "requiredDuringSchedulingIgnoredDuringExecution": [
+                    {
+                        "topologyKey": "kubernetes.io/hostname",
+                        "labelSelector": {
+                            "matchExpressions": [
+                                {
+                                    "key": "app.kubernetes.io/component",
+                                    "operator": "In",
+                                    "values": ["saq-runner"],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        }
+    )
+    docs = _render(
+        "--set",
+        "saqRunner.replicaCount=2",
+        "--set-json",
+        f"saqRunner.affinity={affinity}",
+        "--set",
+        "saqRunner.env.RUNNER_RECONCILER_DESTROY_ENABLED=true",
+        "--set",
+        "saqRunner.env.FARNA_CONTROL_DOCKER_HOST=tcp://docker-socket-proxy:2375",
+    )
+    deployment = _runner_deployment(docs)
+    spec = deployment["spec"]["template"]["spec"]
+    anti_affinity = spec["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+    assert anti_affinity[0]["topologyKey"] == "kubernetes.io/hostname"
+    assert anti_affinity[0]["labelSelector"]["matchExpressions"][0]["values"] == ["saq-runner"]
+    env = _runner_env(deployment)
+    assert env["RUNNER_RECONCILER_DESTROY_ENABLED"] == "true"
+    assert env["FARNA_CONTROL_DOCKER_HOST"] == "tcp://docker-socket-proxy:2375"
     assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in env
 
 
