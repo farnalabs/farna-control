@@ -1322,11 +1322,6 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             _route_provider = _route.provider
             _route_hub = _route.hub
             _pending_workspace_selection = getattr(_route, "pending_workspace_selection", None)
-            if _pending_workspace_selection is not None and _route_provider is not None:
-                profile_key = str(getattr(_route.profile, "id", "") or "")
-                local_pending = getattr(_route_provider, "pending_workspace_selections", None)
-                if isinstance(local_pending, dict) and profile_key:
-                    local_pending[profile_key] = _pending_workspace_selection
             # FAR-1051 review: a kubernetes route carries the bound profile's
             # declared image_ref (None on every other route), so one profile
             # resolves the SAME pod image on both dispatch arms. Read
