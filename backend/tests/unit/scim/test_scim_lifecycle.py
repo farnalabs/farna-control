@@ -379,6 +379,25 @@ def test_repeat_delete_is_an_idempotent_204_without_a_second_mutation(
     assert_scim_error(client.get(f"/scim/v2/Users/{_LIVE_2_ID}", headers=AUTH_HEADERS), 404, scim_type="noTarget")
 
 
+def test_delete_of_deactivated_user_stamps_scim_deleted_and_hides_it(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    client, engine = real_client
+    assert _read_membership_markers(engine, _SUSPENDED_ID) == (True, False)
+
+    delete_mock = AsyncMock(side_effect=_fake_delete)
+    with patch("farna.api.routes.scim.scim_delete_user_by_id", new=delete_mock):
+        response = client.delete(f"/scim/v2/Users/{_SUSPENDED_ID}", headers=AUTH_HEADERS)
+    assert response.status_code == 204, response.text
+    assert delete_mock.await_count == 1
+    assert _read_membership_markers(engine, _SUSPENDED_ID) == (True, True)
+    assert_scim_error(client.get(f"/scim/v2/Users/{_SUSPENDED_ID}", headers=AUTH_HEADERS), 404, scim_type="noTarget")
+
+    listed = client.get("/scim/v2/Users", params={"filter": 'userName eq "suspended@example.com"'}, headers=AUTH_HEADERS)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["totalResults"] == 0
+
+
 def test_delete_after_external_reactivation_re_runs_the_guarded_delete(
     real_client: tuple[TestClient, AsyncEngine],
 ) -> None:
