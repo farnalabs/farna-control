@@ -60,6 +60,7 @@ _VALUES_IMAGE = "  image:"
 _VALUES_PULL_POLICY_NEVER = "    pullPolicy: Never"
 _VALUES_ENV = "  env:"
 _ROLLOUT_TIMEOUT_240S = "--timeout=240s"
+_LOG_TAIL_100 = "--tail=100"
 
 
 class HarnessError(RuntimeError):
@@ -893,9 +894,9 @@ class RunnerReplicaHarness:
             ("pods-dind", ["-n", DIND_NAMESPACE, "get", "pods", "-o", "wide"]),
             ("events", ["get", "events", "-A", "--sort-by=.lastTimestamp"]),
             ("saq-runner-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=saq-runner", "--tail=200", "--prefix"]),
-            ("saq-system-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=saq-system", "--tail=100", "--prefix"]),
-            ("backend-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=backend", "--tail=100", "--prefix"]),
-            ("docker-engine-logs", ["-n", DIND_NAMESPACE, "logs", "-l", "app=docker-engine", "--all-containers=true", "--tail=100", "--prefix"]),
+            ("saq-system-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=saq-system", _LOG_TAIL_100, "--prefix"]),
+            ("backend-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=backend", _LOG_TAIL_100, "--prefix"]),
+            ("docker-engine-logs", ["-n", DIND_NAMESPACE, "logs", "-l", "app=docker-engine", "--all-containers=true", _LOG_TAIL_100, "--prefix"]),
         ]
         parts: list[str] = []
         for name, args in commands:
