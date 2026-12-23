@@ -1430,6 +1430,36 @@ elements:
       - testid: first-run-wizard-failure-reason
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-goal-continue
+        type: button
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-fieldset
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-heading
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-hidden-reason
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-options
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-rule
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-step
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-supporting-line
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-trust-line
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-goal-unavailable
+        type: element
+        dynamic_testid: false
       - testid: first-run-wizard-handoff
         type: element
         dynamic_testid: false
