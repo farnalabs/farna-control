@@ -39,6 +39,13 @@ from farna.auth.jwt import (
     decode_refresh_token_claims,
 )
 from farna.auth.log_redaction import truncate_token_family
+from farna.auth.login_lockout import (
+    LockoutVerdict,
+    begin_login_attempt,
+    normalize_email,
+    policy_from_settings,
+    reset_account_failures,
+)
 from farna.auth.passwords import (
     authenticate_db_user,
     hash_password,
@@ -88,6 +95,8 @@ from farna.db.seed import seed_bundled_runner_profile_guarded
 from farna.settings import Settings, get_settings
 
 _MSG_INCORRECT_EMAIL_PASSWORD = "Incorrect email or password"  # nosec B105 — error message, not a real credential
+_MSG_TOO_MANY_LOGIN_ATTEMPTS = "Too many failed login attempts. Try again later."
+_CODE_LOGIN_ACCOUNT_LOCKED = "login_account_locked"
 _CODE_AUTH_REFRESH = "auth.refresh"
 _CODE_AUTH_LOGOUT = "auth.logout"
 
@@ -419,6 +428,7 @@ async def _run_login_transaction(
     *,
     limiter: AuthRateLimiter | None,
     ip: str,
+    settings: Settings,
     org_slug: str | None = None,
 ) -> _LoginContext:
     """Authenticate, record login, resolve org context, and mint a family.
@@ -447,6 +457,8 @@ async def _run_login_transaction(
 
         if limiter is not None:
             await limiter.record_success(ip)
+        if settings.auth_account_lockout_enabled:
+            await reset_account_failures(session, email)
         await update_last_login(session, account.id)
 
         # FAR-533 (gh-1794): per-org deactivation tombstones the membership
@@ -617,6 +629,77 @@ def _mint_login_response(ctx: _LoginContext, settings: Settings) -> JSONResponse
     return response
 
 
+async def _resolve_lockout_audit_target(session: AsyncSession, email: str) -> tuple[uuid.UUID, uuid.UUID | None]:
+    async with session.begin(), bootstrap_read(session):
+        candidates = [normalize_email(email), email.strip()]
+        account = (await session.execute(select(Account).where(Account.email.in_(candidates)))).scalar_one_or_none()
+        if account is None:
+            return SYSTEM_ORG_ID, None
+        memberships = await list_memberships_for_account(session, account.id, active_only=True)
+    if memberships:
+        return memberships[0].organisation_id, account.id
+    return SYSTEM_ORG_ID, account.id
+
+
+async def _audit_account_lockout_fail_open(session: AsyncSession, verdict: LockoutVerdict, *, email: str) -> None:
+    try:
+        org_id, account_id = await _resolve_lockout_audit_target(session, email)
+        async with session.begin():
+            await set_rls_org(session, org_id)
+            await append_audit_event(
+                session,
+                org_id=org_id,
+                event_type=_CODE_LOGIN_ACCOUNT_LOCKED,
+                resource_type="account",
+                resource_id=account_id,
+                payload_json={
+                    "email_hash": verdict.email_hash,
+                    "strike_count": verdict.strike_count,
+                    "retry_after_seconds": verdict.retry_after_seconds,
+                    "locked_until": verdict.locked_until.isoformat() if verdict.locked_until is not None else None,
+                },
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("auth.account_lockout_audit_failed", extra={"email_hash": verdict.email_hash}, exc_info=True)
+
+
+async def _reset_account_failures_fail_open(session: AsyncSession, email: str) -> None:
+    try:
+        async with session.begin():
+            await reset_account_failures(session, email)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("auth.account_lockout_reset_failed", exc_info=True)
+
+
+async def _begin_account_login_attempt(
+    session: AsyncSession,
+    email: str,
+    *,
+    now: datetime,
+    settings: Settings,
+) -> LockoutVerdict | None:
+    if not settings.auth_account_lockout_enabled:
+        return None
+    policy = policy_from_settings(settings)
+    async with session.begin():
+        verdict = await begin_login_attempt(session, email, now=now, policy=policy)
+    if verdict.lockout_triggered:
+        _log.warning(
+            "auth.account_lockout_triggered",
+            extra={
+                "email_hash": verdict.email_hash,
+                "strike_count": verdict.strike_count,
+                "retry_after": verdict.retry_after_seconds,
+            },
+        )
+        await _audit_account_lockout_fail_open(session, verdict, email=email)
+    return verdict
+
+
 # FAR-1516: PRE-AUTH route — the password is verified inside the handler, so
 # audited(principal_dep=...) has no principal to resolve. The actor-less variant
 # records the attempt with a SYSTEM actor and no fabricated user; the org starts
@@ -641,14 +724,29 @@ async def login(
     bind_audit_org(request, SYSTEM_ORG_ID)
     ip = _client_ip(request)
     limiter = get_auth_rate_limiter(settings)
+    now = get_clock()
 
     try:
+        lockout = await _begin_account_login_attempt(session, req.email, now=now, settings=settings)
+        if lockout is not None and lockout.locked:
+            if limiter is not None:
+                await limiter.record_failure(ip)
+            _log.warning(
+                "auth.login_account_locked",
+                extra={"email_hash": lockout.email_hash, "retry_after": lockout.retry_after_seconds},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=_MSG_TOO_MANY_LOGIN_ATTEMPTS,
+                headers={"Retry-After": str(lockout.retry_after_seconds)},
+            )
         ctx = await _run_login_transaction(
             session,
             req.email,
             req.password,
             limiter=limiter,
             ip=ip,
+            settings=settings,
             org_slug=req.org_slug if settings.multi_org_enabled else None,
         )
     except IntegrityError:
@@ -674,7 +772,9 @@ async def login(
         ) from None
     except asyncio.CancelledError:
         raise
-    except HTTPException:
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_403_FORBIDDEN and settings.auth_account_lockout_enabled:
+            await _reset_account_failures_fail_open(session, req.email)
         raise
     except Exception:
         _log.exception("Unexpected error in login")
