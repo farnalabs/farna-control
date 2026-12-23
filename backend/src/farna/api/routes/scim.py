@@ -175,7 +175,9 @@ from farna.scim.schema import (
     ScimSchema,
     assert_renderers,
     bound_display_name,
+    find_schema_by_urn,
     group_member_ref,
+    strip_schema_urn_prefix,
 )
 from farna.settings import Settings, get_settings
 
@@ -714,28 +716,17 @@ def _render_attributes(schema: ScimSchema, context: Any, renderers: Mapping[str,
     return payload
 
 
-# ── RFC 7644 section 3.4.2.5 attribute projection ────────────────────
-
 _ProjectionPath = tuple[str, ...]
 _PROJECTION_CORE_ATTRIBUTES: Final = frozenset({"id", "meta", "schemas"})
 _PROJECTION_DROP: Final = object()
 
 
 class _ScimProjectionError(ValueError):
-    """An ``attributes``/``excludedAttributes`` path could not be resolved."""
+    pass
 
 
 @dataclass(frozen=True, slots=True)
 class _ScimProjection:
-    """Parsed response projection for one SCIM resource type.
-
-    ``included`` is the parsed ``attributes`` request (``None`` when absent)
-    and ``excluded`` is the parsed ``excludedAttributes`` request. A path is a
-    tuple of canonical schema names (an extension path starts with its URN), so
-    a parent path includes/excludes its sub-attributes and a sub-attribute path
-    keeps its parent container.
-    """
-
     schema: ScimSchema
     extensions: tuple[ScimSchema, ...]
     included: tuple[_ProjectionPath, ...] | None
@@ -748,15 +739,16 @@ class _ScimProjection:
             if key in _PROJECTION_CORE_ATTRIBUTES:
                 result[key] = value
                 continue
-            extension = _find_extension_schema(key, self.extensions)
+            extension = find_schema_by_urn(self.extensions, key)
             if extension is not None:
                 projected_extension = self._project_extension(extension, value)
                 if projected_extension is not None:
                     result[extension.urn] = projected_extension
                     retained_extension_urns.add(extension.urn)
                 continue
-            attribute = _find_attribute(self.schema.attributes, key)
-            if attribute is None:
+            try:
+                attribute = self.schema.find(key)
+            except KeyError:
                 result[key] = value
                 continue
             projected = self._project_value(attribute, value, (attribute.name,))
@@ -845,16 +837,6 @@ def _path_is_prefix(prefix: _ProjectionPath, path: _ProjectionPath) -> bool:
     return len(prefix) <= len(path) and path[: len(prefix)] == prefix
 
 
-def _find_attribute(attributes: Sequence[ScimAttribute], name: str) -> ScimAttribute | None:
-    lowered = name.lower()
-    return next((attribute for attribute in attributes if attribute.name.lower() == lowered), None)
-
-
-def _find_extension_schema(key: str, extensions: Sequence[ScimSchema]) -> ScimSchema | None:
-    lowered = key.lower()
-    return next((extension for extension in extensions if extension.urn.lower() == lowered), None)
-
-
 def _parse_projection(
     schema: ScimSchema,
     *,
@@ -895,52 +877,41 @@ def _resolve_projection_path(
     schema: ScimSchema,
     extensions: tuple[ScimSchema, ...],
 ) -> _ProjectionPath:
-    for extension in extensions:
-        remainder = _schema_urn_remainder(token, extension.urn)
-        if remainder is not None:
-            if not remainder:
-                return (extension.urn,)
-            return (extension.urn, *_resolve_relative_path(extension, remainder, token))
-    core_remainder = _schema_urn_remainder(token, schema.urn)
-    if core_remainder is not None:
-        if not core_remainder:
+    schemas = (schema, *extensions)
+    exact = find_schema_by_urn(schemas, token)
+    if exact is not None:
+        if not exact.extension:
             raise _ScimProjectionError(f"Invalid SCIM attribute path {token!r}")
-        return _resolve_relative_path(schema, core_remainder, token)
+        return (exact.urn,)
+    stripped = strip_schema_urn_prefix(schemas, token)
+    if stripped is not None:
+        candidate, remainder = stripped
+        if not remainder:
+            raise _ScimProjectionError(f"Invalid SCIM attribute path {token!r}")
+        if candidate.extension:
+            return (candidate.urn, *_resolve_relative_path(candidate, remainder, token))
+        return _resolve_relative_path(candidate, remainder, token)
     if token.lower() == "schemas":
         return ("schemas",)
     return _resolve_relative_path(schema, token, token)
-
-
-def _schema_urn_remainder(token: str, urn: str) -> str | None:
-    lowered = token.lower()
-    urn_lower = urn.lower()
-    if lowered == urn_lower:
-        return ""
-    for separator in (":", "."):
-        if lowered.startswith(urn_lower + separator):
-            remainder = token[len(urn) + 1 :]
-            return remainder or None
-    return None
 
 
 def _resolve_relative_path(schema: ScimSchema, relative: str, original: str) -> _ProjectionPath:
     segments = relative.split(".")
     if any(not segment for segment in segments):
         raise _ScimProjectionError(f"Invalid SCIM attribute path {original!r}")
-    resolved: list[str] = []
-    current: ScimAttribute | None = None
-    candidates = schema.attributes
-    for index, segment in enumerate(segments):
-        if index > 0:
-            assert current is not None
-            candidates = current.sub_attributes
-        current = _find_attribute(candidates, segment)
-        if current is None:
-            raise _ScimProjectionError(f"Unknown SCIM attribute path {original!r}")
-        if not current.implemented:
-            raise _ScimProjectionError(f"Unsupported SCIM attribute path {original!r}")
-        resolved.append(current.name)
-    return tuple(resolved)
+    try:
+        attribute = schema.find(relative)
+    except KeyError:
+        raise _ScimProjectionError(f"Unknown SCIM attribute path {original!r}") from None
+    if not attribute.implemented:
+        raise _ScimProjectionError(f"Unsupported SCIM attribute path {original!r}")
+    if len(segments) == 1:
+        return (attribute.name,)
+    top = schema.find(segments[0])
+    if not top.implemented:
+        raise _ScimProjectionError(f"Unsupported SCIM attribute path {original!r}")
+    return (top.name, attribute.name)
 
 
 def _scim_projection(
@@ -950,7 +921,6 @@ def _scim_projection(
     attributes: str | None,
     excluded_attributes: str | None,
 ) -> _ScimProjection | None:
-    """Parse a GET request's projection or raise the SCIM 400 ``invalidPath``."""
     try:
         return _parse_projection(
             schema,

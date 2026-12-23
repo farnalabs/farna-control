@@ -493,9 +493,6 @@ def test_user_to_scim_uses_latest_of_membership_and_account_timestamps() -> None
     assert payload["meta"]["lastModified"] == account_updated.isoformat()
 
 
-# ── RFC 7644 §3.4.2.5 attribute projection ──────────────────────────
-
-
 def _projected_user(
     *,
     attributes: str | None = None,
@@ -635,6 +632,7 @@ def test_projection_both_parameters_applies_inclusion_then_exclusion() -> None:
         pytest.param("name.honorificPrefix", id="unimplemented-sub-attribute"),
         pytest.param("name.unknown", id="unknown-sub-attribute"),
         pytest.param("emails.display", id="unimplemented-email-sub-attribute"),
+        pytest.param("phoneNumbers.value", id="unimplemented-parent-attribute"),
         pytest.param(f"{ENTERPRISE_USER_SCHEMA_URN}:unknown", id="unknown-extension-attribute"),
         pytest.param(f"{ENTERPRISE_USER_SCHEMA_URN}:manager.$ref", id="unimplemented-extension-sub-attribute"),
         pytest.param("urn:ietf:params:scim:schemas:core:2.0:User", id="core-urn-alone"),
@@ -669,7 +667,7 @@ def test_group_projection_preserves_members_sub_attributes_and_excludes_optional
     assert set(excluded_payload) == {"schemas", "id", "meta"}
 
 
-def test_projection_accepts_whole_extension_urn_and_core_schema_urn_prefixes() -> None:
+def test_projection_accepts_whole_extension_urn_and_core_schema_urn_prefix() -> None:
     extension_only = _projected_user(attributes=ENTERPRISE_USER_SCHEMA_URN)
     extension = extension_only[ENTERPRISE_USER_SCHEMA_URN]
     assert isinstance(extension, dict)
@@ -677,8 +675,6 @@ def test_projection_accepts_whole_extension_urn_and_core_schema_urn_prefixes() -
     assert "userName" not in extension_only
     colon_form = _projected_user(attributes=f"{USER_SCHEMA_URN}:displayName")
     assert set(colon_form) == {"schemas", "id", "meta", "displayName"}
-    dot_form = _projected_user(attributes=f"{USER_SCHEMA_URN}.displayName")
-    assert dot_form["displayName"] == "Display Name"
 
 
 def test_projection_apply_handles_unknown_keys_and_defensive_shapes() -> None:

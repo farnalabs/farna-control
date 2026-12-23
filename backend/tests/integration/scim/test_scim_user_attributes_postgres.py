@@ -221,6 +221,22 @@ async def test_get_and_list_users_honour_attribute_projection(
     assert resource["emails"] == [{"value": user_name}, {"value": f"home-{user_name}"}]
     assert resource["meta"]["resourceType"] == "User"
 
+    listed_excluded = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": f'userName eq "{user_name}"', "excludedAttributes": "name,emails,active,groups"},
+        headers=scim_headers(),
+    )
+    assert listed_excluded.status_code == 200, listed_excluded.text
+    excluded_list_payload = listed_excluded.json()
+    assert excluded_list_payload["totalResults"] == 1
+    assert excluded_list_payload["itemsPerPage"] == 1
+    assert excluded_list_payload["startIndex"] == 1
+    excluded_resource = excluded_list_payload["Resources"][0]
+    assert set(excluded_resource) == {"schemas", "id", "meta", "userName", "displayName", _ENTERPRISE_SCHEMA}
+    assert excluded_resource["userName"] == user_name
+    assert excluded_resource["displayName"] == "Jane Q. Doe"
+    assert excluded_resource["meta"]["resourceType"] == "User"
+
 
 async def test_meta_block_is_accurate_and_carries_no_version(
     scim_client: AsyncClient,

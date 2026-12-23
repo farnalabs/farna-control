@@ -47,6 +47,8 @@ from farna.scim.schema import (
     ScimAttribute,
     ScimSchema,
     bound_display_name,
+    find_schema_by_urn,
+    strip_schema_urn_prefix,
 )
 
 #: RFC 7644 PATCH verbs, matched case-insensitively.
@@ -404,23 +406,17 @@ def _expand_nested_schema_object(
 
 
 def _nested_schema_for_urn(schema: ScimSchema, extensions: Sequence[ScimSchema], raw_path: str) -> ScimSchema | None:
-    lowered = raw_path.strip().lower()
-    for candidate in (schema, *extensions):
-        if lowered == candidate.urn.lower():
-            return candidate
-    return None
+    return find_schema_by_urn((schema, *extensions), raw_path)
 
 
 def _strip_schema_urn(schema: ScimSchema, extensions: Sequence[ScimSchema], raw_path: str) -> tuple[str, ScimSchema | None, str | None]:
     """Strip a leading schema URN prefix; return (remainder, owning extension, extension_urn)."""
-    normalized = raw_path.strip()
-    lowered = normalized.lower()
-    for candidate in (schema, *extensions):
-        urn_prefix = f"{candidate.urn.lower()}:"
-        if lowered.startswith(urn_prefix):
-            extension_urn = candidate.urn if candidate.extension else None
-            return normalized[len(urn_prefix) :], candidate, extension_urn
-    return normalized, None, None
+    stripped = strip_schema_urn_prefix((schema, *extensions), raw_path)
+    if stripped is None:
+        return raw_path.strip(), None, None
+    candidate, remainder = stripped
+    extension_urn = candidate.urn if candidate.extension else None
+    return remainder, candidate, extension_urn
 
 
 def _resolve_attribute(

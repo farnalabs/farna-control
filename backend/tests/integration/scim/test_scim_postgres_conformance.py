@@ -932,6 +932,20 @@ async def test_get_and_list_groups_honour_attribute_projection(
     assert resource["members"] == [{"value": str(scim_seed.live_id)}]
     assert resource["meta"]["resourceType"] == "Group"
 
+    listed_excluded = await scim_client.get(
+        "/scim/v2/Groups",
+        params={"excludedAttributes": "displayName,members"},
+        headers=scim_headers(),
+    )
+    assert listed_excluded.status_code == 200, listed_excluded.text
+    excluded_list_payload = listed_excluded.json()
+    assert excluded_list_payload["totalResults"] == 1
+    assert excluded_list_payload["itemsPerPage"] == 1
+    assert excluded_list_payload["startIndex"] == 1
+    excluded_resource = excluded_list_payload["Resources"][0]
+    assert set(excluded_resource) == {"schemas", "id", "meta", "externalId"}
+    assert excluded_resource["meta"]["resourceType"] == "Group"
+
 
 # ── externalId (FAR-3226) ────────────────────────────────────────────
 
