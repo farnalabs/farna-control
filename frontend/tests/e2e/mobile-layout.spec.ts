@@ -89,7 +89,7 @@ const DEACTIVATED_ROUTES: Record<string, string> = {
   '/admin/housekeeping': 'system_admin_only — SYSTEM sidebar group; e2e identities have no is_system_admin claim',
   '/admin/run-retention': 'system_admin_only — SYSTEM sidebar group; e2e identities have no is_system_admin claim',
   '/settings/observability': 'system_admin_only — SYSTEM sidebar group',
-  '/settings/error-forwarders': 'system_admin_only — SYSTEM sidebar group',
+  '/settings/error-forwarders': 'system_admin_only — SYSTEM sidebar group (and required_roles [admin])',
   '/settings/rate-limits': 'system_admin_only — SYSTEM sidebar group',
   '/settings/runtime-config': 'system_admin_only — SYSTEM sidebar group',
   // --- required_permissions: renders for the staging org admin, which holds
