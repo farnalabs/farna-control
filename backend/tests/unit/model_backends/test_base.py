@@ -243,6 +243,22 @@ class TestOpenAICompatibleHealthCheck:
             )
         assert result.ok is False
 
+    async def test_proxy_via_prefers_via_header(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, headers={"via": "proxy/1", "x-forwarded-for": "10.0.0.1"})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check("https://api.example.com/v1", "sk-test")
+        assert result.proxy_via == "proxy/1"
+
+    async def test_proxy_via_uses_forwarded_for_when_via_missing(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, headers={"x-forwarded-for": "10.0.0.1"})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check("https://api.example.com/v1", "sk-test")
+        assert result.proxy_via == "10.0.0.1"
+
     async def test_empty_model_id_field_falls_through_to_name_field(self):
         async def _handler(url, **kwargs):
             return httpx.Response(200, json={"data": [{"id": "", "name": "gpt-4o"}]})
