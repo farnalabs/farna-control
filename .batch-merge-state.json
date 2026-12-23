@@ -532,58 +532,24 @@
   },
   "repair_retries": {
     "51350562242::job:Validation: backend unit (shard 4/6)": {
-      "agent_returncode": 0,
-      "attempts": 1,
+      "agent_returncode": -9,
+      "attempts": 2,
       "checkpointed": false,
       "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": ":0.000600684}}\n{\"type\":\"step_start\",\"timestamp\":1798036717747,\"sessionID\":\"ses_d5cab4bf9ffe4gV1RSwuPd02rS\",\"part\":{\"id\":\"prt_2a35700ac0011a4jDkJlkXjG1A\",\"messageID\":\"msg_2a356f691001AmgHtRGck45yBl\",\"sessionID\":\"ses_d5cab4bf9ffe4gV1RSwuPd02rS\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798036719267,\"sessionID\":\"ses_d5cab4bf9ffe4gV1RSwuPd02rS\",\"part\":{\"id\":\"prt_2a35704a70019WSE84HMK6WPUo\",\"messageID\":\"msg_2a356f691001AmgHtRGck45yBl\",\"sessionID\":\"ses_d5cab4bf9ffe4gV1RSwuPd02rS\",\"type\":\"text\",\"text\":\"Repaired group 4 by adding a migration-graph regression test guarding against two migrations sharing a parent (the root cause of the duplicate-head validation failure). Quick gates: `git diff --check` and `py_compile` passed; ruff unavailable locally.\",\"time\":{\"start\":1798036718759,\"end\":1798036719193}}}\n{\"type\":\"step_finish\",\"timestamp\":1798036719267,\"sessionID\":\"ses_d5cab4bf9ffe4gV1RSwuPd02rS\",\"part\":{\"id\":\"prt_2a357065c001zA0VbqLGyiqHfP\",\"reason\":\"stop\",\"messageID\":\"msg_2a356f691001AmgHtRGck45yBl\",\"sessionID\":\"ses_d5cab4bf9ffe4gV1RSwuPd02rS\",\"type\":\"step-finish\",\"tokens\":{\"total\":82306,\"input\":432,\"output\":54,\"reasoning\":156,\"cache\":{\"write\":0,\"read\":81664}},\"cost\":0.000435792}}\n",
-        "quick_gate_failure": "- ruff_format: Would reformat: backend/tests/unit/db/test_migration_0374_continuous_improvement.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled."
+        "agent_stderr": "",
+        "agent_stdout": ""
       },
       "forbidden_paths": [],
       "group_key": "job:Validation: backend unit (shard 4/6)",
-      "last_failure_at": "2026-12-23T14:38:39Z",
-      "last_reason": "repair_failed_quick_gate",
-      "quick_gate": {
-        "changed_paths": [
-          "backend/tests/unit/db/test_migration_0374_continuous_improvement.py"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "name": "python_syntax",
-            "status": "passed"
-          },
-          {
-            "name": "ruff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "Would reformat: backend/tests/unit/db/test_migration_0374_continuous_improvement.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_format",
-            "status": "failed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "Would reformat: backend/tests/unit/db/test_migration_0374_continuous_improvement.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_format"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
+      "last_failure_at": "2026-12-23T14:51:08Z",
+      "last_reason": "repair_failed_agent_exit",
       "run_id": 51350562242,
       "timed_out": false,
       "timeout_seconds": 1800.0
     }
   },
   "run_id": 51350562242,
-  "updated_at": "2026-12-23T14:38:42Z",
+  "updated_at": "2026-12-23T14:51:08Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4665,
   "version": 1
