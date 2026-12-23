@@ -1851,6 +1851,7 @@ class GraphValidator:
             environment_profile_pins_json=getattr(snapshot, "environment_profile_pins_json", None),
             pipeline_id=getattr(snapshot, "pipeline_id", None),
             org_id=getattr(snapshot, "organisation_id", None),
+            pipeline_config=snapshot.config_json,
         )
 
     async def validate_definition(
@@ -1867,6 +1868,7 @@ class GraphValidator:
         guardrail_definitions: list[Any] | None = None,
         pipeline_name: str | None = None,
         org_id: uuid.UUID | None = None,
+        pipeline_config: dict[str, Any] | None = None,
     ) -> ValidationResult:
         """Validate a live graph definition or an immutable snapshot.
 
@@ -1876,10 +1878,15 @@ class GraphValidator:
         per-node guardrail cap check (FAR-223 item 7). *pipeline_name*, when
         provided, lets the ``{{ model }}`` check consult the live model-class
         registry's pipeline map with real per-pipeline facts (FAR-1743).
+        *pipeline_config*, when provided, is the snapshot's ``config_json``;
+        an optional ``onboarding_job`` declaration in it is validated and a
+        config without one behaves exactly as before.
         Returns warnings and errors. Errors block execution; warnings are
         advisory.
         """
         result = ValidationResult()
+
+        self._check_onboarding_job_policy(pipeline_config, result)
 
         # FAR-613: gate-description requirement (save-time only — see the
         # method docstring for the blast-radius scoping).
@@ -2076,6 +2083,10 @@ class GraphValidator:
         # Parameter schema / set validation.
         await self._check_parameter_references(snapshot.graph_json, session, result)
 
+        # Optional onboarding job policy declaration: a pipeline
+        # config with no declaration behaves exactly as before.
+        self._check_onboarding_job_policy(getattr(snapshot, "config_json", None), result)
+
         # FAR-3248: reject fields the runtime compiler rejects. Runs last (and
         # after the earlier early-returns, each of which already rejects the
         # graph) so a snapshot restored/imported with a stale field fails here
@@ -2083,6 +2094,24 @@ class GraphValidator:
         self._check_unknown_graph_fields(snapshot.graph_json, result)
 
         return self._strip_warnings(result)
+
+    @staticmethod
+    def _check_onboarding_job_policy(pipeline_config: dict[str, Any] | None, result: ValidationResult) -> None:
+        """Validate an optional onboarding job declaration; absent means no-op."""
+        from collections.abc import Mapping
+
+        from farna.core.onboarding_jobs import (
+            ONBOARDING_JOB_POLICY_ERROR_CODE,
+            OnboardingJobPolicyError,
+            parse_onboarding_job_policy,
+        )
+
+        if pipeline_config is not None and not isinstance(pipeline_config, Mapping):
+            return
+        try:
+            parse_onboarding_job_policy(pipeline_config)
+        except OnboardingJobPolicyError as exc:
+            result.error(ONBOARDING_JOB_POLICY_ERROR_CODE, str(exc))
 
     def _strip_warnings(self, result: ValidationResult) -> ValidationResult:
         """Return a copy containing only error-severity issues."""

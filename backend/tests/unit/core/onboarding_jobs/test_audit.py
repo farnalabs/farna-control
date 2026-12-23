@@ -1,0 +1,137 @@
+"""Immutable audit contract tests."""
+
+from __future__ import annotations
+
+import dataclasses
+from datetime import UTC, datetime, timedelta, timezone
+
+import pytest
+
+from farna.core.onboarding_jobs import (
+    ALLOWED_DETAIL_FIELDS,
+    AuditContractError,
+    AuditEvent,
+    AuditEventType,
+    JobKind,
+    build_audit_event,
+)
+
+_AWARE = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
+
+
+def _details_for(event_type: AuditEventType) -> dict[str, object]:
+    mapping: dict[AuditEventType, dict[str, object]] = {
+        AuditEventType.AUTHENTICATED: {"credential_identity": "bot-user"},
+        AuditEventType.CREDENTIAL_SCOPE: {"credential_identity": "bot-user", "credential_scopes": ["pr.review"]},
+        AuditEventType.WORKSPACE_DECISION: {"workspace_decision": "fresh-branch"},
+        AuditEventType.INPUT_HASHED: {"input_sha256": "abc123"},
+        AuditEventType.TOOL_CALL: {"tool": "git"},
+        AuditEventType.CHANGED_PATHS: {"changed_paths": ["src/app.py"]},
+        AuditEventType.COMMIT_RECORDED: {"commit_sha": "deadbeef"},
+        AuditEventType.PR_RECORDED: {"pr_id": "42", "pr_url": "https://forge.test/pr/42"},
+        AuditEventType.REVIEW_RECORDED: {"review_id": "7", "review_url": "https://forge.test/pr/1#r7"},
+        AuditEventType.REFUSAL: {"refusal_reason": "scope exceeded"},
+        AuditEventType.RECOVERY: {"recovery_action": "stop_and_preserve"},
+    }
+    return mapping[event_type]
+
+
+@pytest.mark.parametrize("event_type", list(AuditEventType))
+def test_every_audit_event_builds_with_required_fields(event_type: AuditEventType) -> None:
+    event = build_audit_event(event_type, job=JobKind.DELIVER_A_TICKET, details=_details_for(event_type), occurred_at=_AWARE)
+    assert event.event_type is event_type
+    assert event.job is JobKind.DELIVER_A_TICKET
+    assert event.occurred_at == _AWARE
+    for key in _details_for(event_type):
+        assert key in dict(event.details)
+
+
+def test_audit_event_is_immutable() -> None:
+    event = build_audit_event(AuditEventType.TOOL_CALL, job=JobKind.FIND_AND_FIX, details={"tool": "git"}, occurred_at=_AWARE)
+    assert isinstance(event, AuditEvent)
+    assert isinstance(event.details, tuple)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        event.job = JobKind.REVIEW_A_PR  # type: ignore[misc]
+    copied = dict(event.details)
+    copied["tool"] = "changed"
+    assert dict(event.details)["tool"] == "git"
+
+
+def test_audit_event_rejects_missing_required_and_unknown_fields() -> None:
+    with pytest.raises(AuditContractError) as missing:
+        build_audit_event(AuditEventType.PR_RECORDED, job=JobKind.DELIVER_A_TICKET, details={"pr_id": "1"}, occurred_at=_AWARE)
+    assert "pr_url" in str(missing.value)
+    with pytest.raises(AuditContractError) as unknown:
+        build_audit_event(
+            AuditEventType.TOOL_CALL,
+            job=JobKind.FIND_AND_FIX,
+            details={"tool": "git", "authorization": "Bearer secret"},
+            occurred_at=_AWARE,
+        )
+    assert "authorization" in str(unknown.value)
+    assert "authorization" not in ALLOWED_DETAIL_FIELDS
+
+
+def test_audit_event_rejects_unknown_type_and_job() -> None:
+    with pytest.raises(ValueError, match="not-an-event"):
+        build_audit_event("not-an-event", job=JobKind.FIND_AND_FIX, details={}, occurred_at=_AWARE)
+    with pytest.raises(ValueError, match="nope"):
+        build_audit_event(AuditEventType.TOOL_CALL, job="nope", details={"tool": "git"}, occurred_at=_AWARE)
+
+
+def test_audit_scrubs_secrets_and_host_paths() -> None:
+    event = build_audit_event(
+        AuditEventType.AUTHENTICATED,
+        job=JobKind.FIND_AND_FIX,
+        details={
+            "credential_identity": "token=topsecret",
+            "target": "/home/dev/repo/file.py",
+            "credential_scopes": ("C:\\Users\\dev\\repo", "https://u:p@forge.test"),
+        },
+        occurred_at=_AWARE,
+    )
+    details = dict(event.details)
+    assert details["credential_identity"] == "token=[REDACTED]"
+    assert "topsecret" not in str(details)
+    assert details["target"] == "<host-path>"
+    assert details["credential_scopes"] == ("<host-path>", "https://[REDACTED]forge.test")
+
+
+def test_audit_changed_paths_must_be_repository_relative_sequences() -> None:
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": "src/a.py"}, occurred_at=_AWARE)
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": ["/abs/a.py"]}, occurred_at=_AWARE)
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": ["a/../b"]}, occurred_at=_AWARE)
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": ["C:/a.py"]}, occurred_at=_AWARE)
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": [1]}, occurred_at=_AWARE)
+
+
+def test_audit_detail_values_must_be_simple_and_timestamps_aware() -> None:
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.TOOL_CALL, job=JobKind.FIND_AND_FIX, details={"tool": {"nested": "x"}}, occurred_at=_AWARE)
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.TOOL_CALL, job=JobKind.FIND_AND_FIX, details={"tool": 1.5}, occurred_at=_AWARE)
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.TOOL_CALL, job=JobKind.FIND_AND_FIX, details={"tool": b"bytes"}, occurred_at=_AWARE)
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": 1}, occurred_at=_AWARE)
+    naive = datetime(2026, 12, 23, 12, 0)
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.TOOL_CALL, job=JobKind.FIND_AND_FIX, details={"tool": "git"}, occurred_at=naive)
+    offset = build_audit_event(
+        AuditEventType.TOOL_CALL,
+        job=JobKind.FIND_AND_FIX,
+        details={"tool": "git", "target": ("a", 1, True)},
+        occurred_at=datetime(2026, 12, 23, 12, 0, tzinfo=timezone(timedelta(hours=1))),
+    )
+    assert dict(offset.details)["target"] == ("a", 1, True)
+
+
+def test_audit_default_timestamp_is_utc_aware() -> None:
+    event = build_audit_event(AuditEventType.TOOL_CALL, job=JobKind.FIND_AND_FIX, details={"tool": "git"})
+    assert event.occurred_at.tzinfo is not None
+    assert event.occurred_at.utcoffset() == timedelta(0)
