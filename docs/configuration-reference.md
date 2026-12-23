@@ -513,20 +513,33 @@ Rate limits are hardcoded in `RateLimitMiddleware` (see [`backend/src/farna/api/
 | POST `/api/v1/auth/demo` | 10 | 3600s |
 | POST `/api/v1/runs/{run_id}/hitl/{review_id}/{action}` and POST `/api/v1/runs/{run_id}/manual/{review_id}/submit` (review actions, both surfaces share one aggregate budget) | 20 per user, aggregate across runs/gates/actions (FAR-611) | 60s |
 
-Additionally, the `AuthRateLimitMiddleware` enforces a separate login lockout:
+Additionally, the `AuthRateLimitMiddleware` enforces a separate per-IP login lockout:
 
 | Path | Limit | Window |
 |------|-------|--------|
 | Auth endpoints (all POST/PUT/PATCH) | `FARNA_CONTROL_AUTH_MAX_ATTEMPTS` (default 10) | `FARNA_CONTROL_AUTH_WINDOW_SECONDS` (default 60s) |
 
+Password login also has a durable **per-account lockout** stored in PostgreSQL (`login_lockouts`), independent of the per-IP dimension:
+
+| Scope | Limit | Window | Cool-down |
+|-------|-------|--------|-----------|
+| Per normalised email address | `FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS` (default 5) | `FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS` (default 900s) | `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS` (default 900s), doubling per repeat lockout up to `FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS` (default 3600s) |
+
+A locked account answers `429` with `Retry-After`; the key is a hash of the email address, so existing and non-existing addresses receive the same response. Each attempt is counted atomically under a row lock before password verification, so parallel guesses cannot exceed the threshold; a successful login resets the counter and strike count, and the lockout expires on its own. Live break-glass accounts are exempt from the per-account lockout (still subject to the per-IP dimension).
+
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `FARNA_CONTROL_AUTH_MAX_ATTEMPTS` | No | `10` | Login attempts per sliding window |
-| `FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED` | No | `true` | Enable auth-specific rate limiting |
-| `FARNA_CONTROL_AUTH_WINDOW_SECONDS` | No | `60` | Auth rate limit window in seconds |
+| `FARNA_CONTROL_AUTH_MAX_ATTEMPTS` | No | `10` | Login attempts per sliding window (per-IP) |
+| `FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED` | No | `true` | Enable the per-IP auth rate limiter |
+| `FARNA_CONTROL_AUTH_WINDOW_SECONDS` | No | `60` | Per-IP auth rate limit window in seconds |
+| `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_ENABLED` | No | `true` | Enable the durable per-account login lockout |
+| `FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS` | No | `5` | Failed login attempts per account before cool-down |
+| `FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS` | No | `900` | Per-account failure window in seconds |
+| `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS` | No | `900` | Base per-account cool-down in seconds (doubles per strike) |
+| `FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS` | No | `3600` | Maximum per-account cool-down in seconds (must be ≥ the base) |
 | `FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN` | No | – | Shared secret to bypass rate limiting (for CI/CD) |
 
-Rate limiting uses Redis sliding window (ZADD + ZREMRANGEBYSCORE). Falls back to in-memory no-op without Redis. Auth rate limiter requires Redis and is disabled without it.
+Route-level rate limiting uses a Redis sliding window (ZADD + ZREMRANGEBYSCORE) and falls back to an in-memory no-op without Redis; the per-IP auth limiter requires Redis and is disabled without it. The per-account login lockout is stored in PostgreSQL, so it survives a restart and continues to apply without Redis.
 
 ---
 
