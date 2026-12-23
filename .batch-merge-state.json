@@ -7,23 +7,6 @@
   "checkpointed_at": "2026-12-23T09:15:38Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798017326-aa412dd0::4554": {
-      "agent_returncode": 1,
-      "attempts": 2,
-      "batch_id": "1798017326-aa412dd0",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Wed, 23 Dec 2026 09:35:48 GMT\",\"fly-request-id\":\"01MAH43FZ996PZ3F24718V449B-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"f92a9cfb-94e2-4680-aaee-6e0786d986c7\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/b16bea06-e55c-46c7-a011-30d5b27a2878/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T09:35:49Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 4554,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "46504556-acdf-4304-87eb-0b904fb711be",
   "created_at": "2026-12-23T09:15:26Z",
   "dispatched_at": null,
@@ -147,6 +130,18 @@
       "number": 4658,
       "reason": "batch size limit reached",
       "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
+    },
+    {
+      "agent_returncode": 1,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Wed, 23 Dec 2026 09:39:29 GMT\",\"fly-request-id\":\"01MAH4A7X6TMXCMB46QNJ4VASE-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"90820e9e-f64c-4398-b0f3-1ff81da00173\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/46504556-acdf-4304-87eb-0b904fb711be/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n",
+      "conflict_failure_reason": "conflict_agent_exit",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "6448acfe81c93a5713ea09de8e1419fc95feb9f6",
+      "number": 4554,
+      "reason": "merge conflict unresolved",
+      "title": "docs(FAR-3241): correct SCIM product map, manifest and entitlement description"
     }
   ],
   "included": [],
@@ -155,20 +150,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "deliver/far-3241-product-map",
-      "head_sha": "6448acfe81c93a5713ea09de8e1419fc95feb9f6",
-      "labels": [
-        "agent-generated",
-        "changelog: none",
-        "area: backend",
-        "area: frontend",
-        "area: docs",
-        "batch-carry-forward"
-      ],
-      "number": 4554,
-      "title": "docs(FAR-3241): correct SCIM product map, manifest and entitlement description"
-    },
     {
       "head_ref": "dist/far-3420-key-rotation-revocation",
       "head_sha": "94e05838c999218e70872534c69bc52a2bd822d0",
@@ -278,6 +259,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T09:36:24Z",
+  "updated_at": "2026-12-23T09:39:30Z",
   "version": 1
 }
