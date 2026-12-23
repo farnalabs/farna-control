@@ -296,6 +296,97 @@
       "title": "fix(FAR-3057): canonicalise run error codes across write paths and consumers"
     }
   ],
+  "failed_at": "2026-12-23T01:27:51Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 158192965434,
+      "name": "Validation: backend unit (shard 3/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 158192965436,
+      "name": "Validation: integration shard 2/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 158192965437,
+      "name": "Validation: integration shard 1/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 158192965502,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 158192965521,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 158192965536,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 158192965763,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 158202228077,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 158192965434,
+        "name": "Validation: backend unit (shard 3/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 158192965436,
+        "name": "Validation: integration shard 2/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 158192965437,
+        "name": "Validation: integration shard 1/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 158192965502,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 158192965521,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 158192965536,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 158192965763,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 158202228077,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51215570716
+  },
   "included": [
     {
       "head_ref": "deliver/far-3241-product-map",
@@ -361,10 +452,11 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51215570716,
-  "updated_at": "2026-12-23T01:10:26Z",
+  "updated_at": "2026-12-23T01:27:51Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4649,
   "version": 1
 }
