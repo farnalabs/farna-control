@@ -306,17 +306,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         # the CURRENT allowlist immediately before workspace creation (never
         # resolved during route resolution, and never stored as a trusted path
         # on the provider). Consumed and cleared by create_workspace.
-        # Route resolution can happen concurrently on the shared local
-        # provider. Keep pending selections keyed by profile id instead of one
-        # provider-global slot, so routes for different profiles cannot consume
-        # one another's folder selection. A profile's config is immutable for
-        # the run snapshot, so concurrent dispatches of the same profile share
-        # the same selection rule while each create still supplies its own
-        # run/node audit metadata.
         self.pending_workspace_selections: dict[str, PendingWorkspaceSelection] = {}
-        # Backward-compatible single-selection seam used by direct provider
-        # callers/tests; dispatches use the keyed map above.
-        self.pending_workspace_selection: PendingWorkspaceSelection | None = None
         self._exec_tasks: set[asyncio.Task[None]] = set()
         # Active sandboxed commands per workspace ref: (abort event, finished
         # event). destroy_workspace aborts and waits for these before deleting
@@ -372,10 +362,9 @@ class LocalRuntimeProvider(RuntimeProvider):
         node_id = str(metadata.get(NODE_ID) or "")
         profile_id = str(spec.environment_profile_id) if spec.environment_profile_id is not None else ""
         pending_key = profile_id
-        pending = self.pending_workspace_selections.pop(pending_key, None)
+        pending = spec.pending_workspace_selection
         if pending is None:
-            pending = self.pending_workspace_selection
-            self.pending_workspace_selection = None
+            pending = self.pending_workspace_selections.pop(pending_key, None)
         org_id = pending.org_id if pending is not None and pending.org_id is not None else str(spec.organisation_id)
         session_factory = pending.session_factory if pending is not None else None
         selected: SelectedWorkspaceFolder | None = None

@@ -609,6 +609,7 @@ async def test_local_route_to_provider_uses_allowlist_and_preserves_host_folder(
         organisation_id=org,
         run_id=uuid.uuid4(),
         workspace_metadata={RUN_ID: "run-e2e", NODE_ID: "node-e2e"},
+        pending_workspace_selection=resolved.pending_workspace_selection,
     )
     ref = await resolved.provider.create_workspace(spec)
     await resolved.provider.write_file(ref, "written.txt", b"live on host")
@@ -664,6 +665,7 @@ async def test_local_folder_removed_after_route_resolution_is_refused_at_creatio
         organisation_id=org,
         run_id=uuid.uuid4(),
         workspace_metadata={RUN_ID: "run-removed", NODE_ID: "node-removed"},
+        pending_workspace_selection=resolved.pending_workspace_selection,
     )
     with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
         await resolved.provider.create_workspace(spec)
@@ -1255,6 +1257,7 @@ async def test_local_route_refusal_without_org_context_skips_audit(
         organisation_id=_ORG,
         run_id=uuid.uuid4(),
         workspace_metadata={RUN_ID: "run-no-org", NODE_ID: "node-no-org"},
+        pending_workspace_selection=resolved.pending_workspace_selection,
     )
     with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
         await resolved.provider.create_workspace(spec)

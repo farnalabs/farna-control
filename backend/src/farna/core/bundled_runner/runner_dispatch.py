@@ -675,13 +675,6 @@ async def resolve_sandbox_dispatch_route(
             resolve=_resolve_local_selection,
             audit=_audit_local_mount,
         )
-        # Keep the direct-provider compatibility seam populated for callers
-        # that invoke create_workspace immediately. Production pipeline
-        # dispatch copies the immutable route value into the keyed per-profile
-        # map immediately before creation, so this legacy slot is never used
-        # for concurrent pipeline dispatches.
-        if local_route.provider is not None:
-            local_route.provider.pending_workspace_selection = pending_selection
         return replace(
             local_route,
             pending_workspace_selection=pending_selection,
