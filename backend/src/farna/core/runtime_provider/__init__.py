@@ -358,6 +358,10 @@ class WorkspaceSpec:
     # path exists on the Docker host, not inside this process, so the Docker
     # provider validates it syntactically and lets the daemon check existence.
     host_workspace_daemon_mapped: bool = False
+    # Per-dispatch local selection callback. Carried on the immutable request
+    # rather than stored on the shared provider instance, so concurrent local
+    # dispatches cannot cross-wire folders.
+    pending_workspace_selection: Any | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

@@ -61,7 +61,7 @@ import logging
 import shlex
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, cast
 
 import jinja2
@@ -165,6 +165,10 @@ class RunnerDispatchRoute:
     # so node_runner's sandbox spec uses the same source as the bundled-runner
     # mapper (``_workspace_spec_for_dispatch``); None on every other route.
     image_ref_override: str | None = None
+    # Local route selection is queued per dispatch identity and installed by
+    # the sandbox entrypoint immediately before workspace creation. It must not
+    # live in one provider-global slot because the provider is shared.
+    pending_workspace_selection: PendingWorkspaceSelection | None = None
 
 
 async def load_environment_profile(
@@ -664,14 +668,17 @@ async def resolve_sandbox_dispatch_route(
                 ),
             )
 
-        local_route.provider.pending_workspace_selection = PendingWorkspaceSelection(
+        pending_selection = PendingWorkspaceSelection(
             profile_config=config_copy,
             org_id=str(org_id_raw) if org_id_raw is not None else None,
             session_factory=session_factory,
             resolve=_resolve_local_selection,
             audit=_audit_local_mount,
         )
-        return local_route
+        return replace(
+            local_route,
+            pending_workspace_selection=pending_selection,
+        )
     if provider_type == "runner_docker":
         # Fail-loud (and documented) when the profile still carries the release-
         # advanced placeholder digest: such a profile cannot provision a
