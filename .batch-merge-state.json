@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "f26b728a7f67d5cb826a1cd2948208e6e756f135",
   "batch_head_sha": "7ac5b435a152421ce5b63706e8447d42e3e0b1b8",
   "batch_id": "1798055967-c6a51862",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-23T19:59:39Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "e851d4fa-e5ea-48f1-8a0e-fac8de290eca",
   "created_at": "2026-12-23T19:59:27Z",
-  "dispatched_at": "2026-12-23T20:42:52Z",
+  "dispatched_at": "2026-12-23T21:07:02Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -165,57 +164,6 @@
       "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
     }
   ],
-  "failed_at": "2026-12-23T21:00:34Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 158933198733,
-      "name": "Validation: backend unit (shard 4/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 158933198820,
-      "name": "Validation: backend unit (shard 6/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 158933198852,
-      "name": "Validation: backend unit (shard 1/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 158943701190,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 158933198733,
-        "name": "Validation: backend unit (shard 4/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 158933198820,
-        "name": "Validation: backend unit (shard 6/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 158933198852,
-        "name": "Validation: backend unit (shard 1/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 158943701190,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51433661688
-  },
   "included": [
     {
       "head_ref": "dist/far-3512-node-runner-binding",
@@ -317,8 +265,10 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51433661688
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -359,43 +309,8 @@
     }
   ],
   "repair_commit": "7ac5b435a152421ce5b63706e8447d42e3e0b1b8",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 1/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 1/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 4/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 4/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 6/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: backend unit (shard 4/6)",
-      "job:Validation: backend unit (shard 6/6)"
-    ],
-    "run_id": 51433661688
-  },
-  "run_id": 51433661688,
-  "updated_at": "2026-12-23T21:06:58Z",
-  "validation_conclusion": "failure",
+  "run_id": 51438235825,
+  "updated_at": "2026-12-23T21:07:32Z",
   "validation_pr_number": 4678,
   "version": 1
 }
