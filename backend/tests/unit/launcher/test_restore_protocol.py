@@ -157,6 +157,27 @@ def test_replay_commit_sentinel_is_validated_and_contains_the_marker_id() -> Non
         ({"db_url": ""}, "an incomplete restore needs db_url"),
         ({"app_url": ""}, "an incomplete restore needs app_url"),
     ],
+    ids=[
+        "schema-2",
+        "schema-bool",
+        "marker-short",
+        "backup-empty",
+        "started-str",
+        "started-bool",
+        "reencryption-str",
+        "hash-int",
+        "phase-bogus",
+        "steps-str",
+        "steps-int",
+        "steps-not-prefix",
+        "replaying-committed",
+        "replaying-completed",
+        "committed-str",
+        "completed-str",
+        "db-url-int",
+        "db-url-empty",
+        "app-url-empty",
+    ],
 )
 def test_invalid_restore_markers_fail_closed(tmp_path: Path, overrides: dict[str, Any], match: str) -> None:
     data_dir = _write_raw(tmp_path, _valid_payload(tmp_path, **overrides))

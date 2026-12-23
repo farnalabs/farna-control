@@ -481,7 +481,7 @@ def test_complete_pending_restore_uses_the_bundled_window_and_adoption_only(tmp_
     assert order[0] == "window"
 
 
-def test_re_encrypt_sync_skips_a_row_absent_from_the_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_re_encrypt_sync_skips_a_row_absent_from_the_table(monkeypatch: pytest.MonkeyPatch) -> None:
     cursor = _FakeCursor([None])
     _fake_connect(monkeypatch, cursor)
     creds = {"connector_instances": [{"id": "30000000-0000-0000-0000-000000000003", "credentials_ciphertext": "cafe"}]}
