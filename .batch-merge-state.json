@@ -7,23 +7,6 @@
   "checkpointed_at": "2026-12-22T23:46:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1797983189-5130951e::4532": {
-      "agent_returncode": 124,
-      "attempts": 2,
-      "batch_id": "1797983189-5130951e",
-      "diagnostics": {
-        "agent_stderr": "agent timed out after 900s",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T00:17:53Z",
-      "last_reason": "conflict_agent_timeout",
-      "pr_number": 4532,
-      "timed_out": true,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "616424f7-77b2-4ded-b1d4-d763601cb280",
   "created_at": "2026-12-22T23:46:29Z",
   "dispatched_at": null,
@@ -81,6 +64,21 @@
       "number": 4645,
       "reason": "batch size limit reached",
       "title": "test(FAR-3553): add the python-scim conformance gate to CI"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "ner-replicas, native-runner-matrix).\\n- `runtime_provider/__init__.py`: kept HEAD registration helpers and adopted nullable `build_hub(max_local_concurrency: int | None = None)` with resolver default.\\n- `runtime_provider/local.py`: use `resolve_max_local_concurrency()` in `create_local_provider_from_env` and apply worker split via `effective_local_concurrency` inside the resolver.\\n- `test_workflow_structure.py`: kept HEAD (legacy merge-queue tests intentionally removed; PR only changed a deleted test line).\\n- `docs/configuration-reference.md`: merged both concurrency documentation intents.\\n\\nQuick gates passed: `git diff --check`, `py_compile`, JSON parse, ruff check/format on changed Python files. No conflict markers remain; no git state changed.\",\"time\":{\"start\":1797985445991,\"end\":1797985447335}}}\n{\"type\":\"step_finish\",\"timestamp\":1797985447445,\"sessionID\":\"ses_d5fb968bbffeZy826nUG7U4qZM\",\"part\":{\"id\":\"prt_2a048adab001Lsg1Ld7DxrkOKL\",\"reason\":\"stop\",\"messageID\":\"msg_2a0489f2c001VuzZV43WK5344i\",\"sessionID\":\"ses_d5fb968bbffeZy826nUG7U4qZM\",\"type\":\"step-finish\",\"tokens\":{\"total\":89797,\"input\":233,\"output\":213,\"reasoning\":7,\"cache\":{\"write\":0,\"read\":89344}},\"cost\":0.000434982}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        ".github/pipeline-heartbeat.json"
+      ],
+      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
+      "number": 4532,
+      "reason": "merge conflict unresolved",
+      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
     }
   ],
   "included": [
@@ -120,21 +118,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "deliver/far-3494-native-multi-runner-fixes3",
-      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
-      "labels": [
-        "agent-generated",
-        "cant-autofix",
-        "changelog: fix",
-        "risk: high",
-        "area: backend",
-        "area: ci",
-        "area: docs"
-      ],
-      "number": 4532,
-      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
-    },
     {
       "head_ref": "real-roll-3339",
       "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
@@ -213,6 +196,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T00:18:23Z",
+  "updated_at": "2026-12-23T00:24:08Z",
   "version": 1
 }
