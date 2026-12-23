@@ -82,6 +82,7 @@ export function applyFirstPresetDefaults(
 ): void {
   const first = presets[0]
   if (!first) return
+  if (formData.provider !== 'anthropic') return
   if (formData.model_id || formData.display_name) return
   patch({
     provider: first.provider,

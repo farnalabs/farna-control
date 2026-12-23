@@ -116,10 +116,12 @@ describe('FirstRunWizardActionScreen model step seam', () => {
 
     const runButton = wrapper.find('[data-testid="first-run-wizard-run"]')
     expect(runButton.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="first-run-wizard-model-state"]').text()).toBe('Not configured')
 
     resolveHealth!({ data: { status: 'healthy', detail: null, reason_code: null, checked_at: null }, error: undefined })
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-run"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="first-run-wizard-model-state"]').text()).toBe('Configured')
 
     await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
     await settle()

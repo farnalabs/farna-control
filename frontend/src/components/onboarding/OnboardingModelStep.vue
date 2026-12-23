@@ -175,7 +175,6 @@ const {
   showBaseUrl,
   providerOptions,
   presets,
-  loadPresets,
   canSubmitCreate,
   openAddForm,
   patchForm,
@@ -344,7 +343,6 @@ function chooseAnother(): void {
   applyFirstPreset()
 }
 
-void loadPresets()
 void loadBackends()
 
 onBeforeUnmount(() => {

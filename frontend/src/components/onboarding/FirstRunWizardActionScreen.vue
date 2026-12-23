@@ -193,9 +193,9 @@ function updateSpec(value: unknown): void {
 const { t } = useI18n()
 
 const createdLocally = ref(false)
-const configured = computed(() => props.modelBackendConfigured || createdLocally.value)
-const collapsed = ref(props.modelBackendConfigured)
 const modelStepReady = ref(false)
+const configured = computed(() => props.modelBackendConfigured || createdLocally.value || (props.modelStepEnabled && modelStepReady.value))
+const collapsed = ref(props.modelBackendConfigured)
 const modelStepBackendName = ref<string | null>(null)
 const modelStepSaving = ref(false)
 const modelStepError = ref<string | null>(null)

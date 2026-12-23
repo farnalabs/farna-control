@@ -397,7 +397,7 @@ async def _run_health_check_on_save(
     ``last_health_check_error`` columns, which the graph validator surfaces as
     ``MODEL_BACKEND_UNHEALTHY`` at save/run time.
 
-    Returns ``(status, detail)`` where *detail* is ``None`` on success:
+    Returns a bounded outcome with a status, sanitized detail and optional reason code; detail is ``None`` on success:
 
     * ``"ok"`` — the provider responded; the credentials are valid.
     * ``"unhealthy"`` — the provider responded with a failure (auth, quota,

@@ -278,6 +278,10 @@ describe('preset helpers', () => {
     const emptyPresetPatches: Array<Partial<ModelBackendFormState>> = []
     applyFirstPresetDefaults([], emptyState(), patch => emptyPresetPatches.push(patch))
     expect(emptyPresetPatches).toHaveLength(0)
+
+    const providerPatches: Array<Partial<ModelBackendFormState>> = []
+    applyFirstPresetDefaults(presetsResponse.items, emptyState({ provider: 'google' }), patch => providerPatches.push(patch))
+    expect(providerPatches).toHaveLength(0)
   })
 })
 
