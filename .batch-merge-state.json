@@ -285,15 +285,15 @@
   "repair_retries": {
     "0::preflight:lock_inventory": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "checkpointed": false,
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "ordingConn(org_rows=[(org_id,)], raise_on_contains=\\\"never_dispatched\\\")\\n+        conn = _PgRecordingConn(org_rows=[(org_id,)], raise_on_contains=\\\"harness.dispatch_failed\\\")\\n         monkeypatch.setattr(pe, \\\"get_settings\\\", lambda: _settings_with_bound())\\n         with caplog.at_level(\\\"ERROR\\\", logger=_LOGGER):\\n             result = await stale_run_recovery_sweep(_PgEngine(conn))  # type: ignore[arg-type]\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-repair-k3w5dkff/repo && git diff e145ae0e58eb3a372a690adc9268083f11dfbde0..HEAD -- backend/tests/unit/core/test_far1601_row_lock_bounds.py | head -120\",\"time\":{\"start\":1798042663439,\"end\":1798042663462}},\"id\":\"prt_2a3b1b873001x4yx9tDI7qGEqz\",\"sessionID\":\"ses_d5c4f09f2ffe7SdTgoMUAamfUH\",\"messageID\":\"msg_2a3b1af70001rMKSpkH0X65zpQ\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798042663482,\"sessionID\":\"ses_d5c4f09f2ffe7SdTgoMUAamfUH\",\"part\":{\"id\":\"prt_2a3b1ba290013KcYZxXGjeF2kV\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2a3b1af70001rMKSpkH0X65zpQ\",\"sessionID\":\"ses_d5c4f09f2ffe7SdTgoMUAamfUH\",\"type\":\"step-finish\",\"tokens\":{\"total\":45004,\"input\":1326,\"output\":157,\"reasoning\":1,\"cache\":{\"write\":0,\"read\":43520}},\"cost\":0.00042426}}\n"
+        "agent_stdout": "n50:from farna.db.models.base import SoftDeleteMixin\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-repair-cok34wz2/repo && for f in backend/src/farna/core/events/event_bus.py backend/src/farna/core/library_service/__init__.py backend/src/farna/core/license.py backend/src/farna/core/pipeline_engine/retry_compensation.py backend/src/farna/core/team_visibility.py backend/src/farna/db/crud/_gate_advisory_lock.py backend/src/farna/db/crud/base.py backend/src/farna/db/soft_delete.py; do echo \\\"===== $f\\\"; grep -n \\\"^from typing\\\\|^import typing\\\\|^from __future__\\\\|^import \\\\|^from \\\" \\\"$f\\\" | head -35; done\",\"time\":{\"start\":1798043086419,\"end\":1798043086466}},\"id\":\"prt_2a3b82b57001dG7JUU3xyQFokc\",\"sessionID\":\"ses_d5c4b1859ffeMW4HXKrlXXl32p\",\"messageID\":\"msg_2a3b7fa4e001GPFN9OwwzO8q4N\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798043086520,\"sessionID\":\"ses_d5c4b1859ffeMW4HXKrlXXl32p\",\"part\":{\"id\":\"prt_2a3b82e9e001Odm6jhdN0dYsvj\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2a3b7fa4e001GPFN9OwwzO8q4N\",\"sessionID\":\"ses_d5c4b1859ffeMW4HXKrlXXl32p\",\"type\":\"step-finish\",\"tokens\":{\"total\":90473,\"input\":981,\"output\":329,\"reasoning\":1099,\"cache\":{\"write\":0,\"read\":88064}},\"cost\":0.001268142}}\n"
       },
       "forbidden_paths": [],
       "group_key": "preflight:lock_inventory",
-      "last_failure_at": "2026-12-23T16:17:44Z",
+      "last_failure_at": "2026-12-23T16:24:48Z",
       "last_reason": "repair_failed_empty_diff",
       "preflight": true,
       "run_id": 0,
@@ -302,6 +302,6 @@
     }
   },
   "run_id": null,
-  "updated_at": "2026-12-23T16:17:46Z",
+  "updated_at": "2026-12-23T16:24:48Z",
   "version": 1
 }
