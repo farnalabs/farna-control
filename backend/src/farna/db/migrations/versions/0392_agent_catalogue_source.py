@@ -22,8 +22,8 @@ Downgrade
 Drops ``catalogue_source``, restoring the exact pre-0391 shape. **DATA LOSS**
 for every catalogue provenance recorded after this migration.
 
-Revision ID: 0391_agent_catalogue_source
-Revises: 0390_org_api_keys_revocation_reason
+Revision ID: 0392_agent_catalogue_source
+Revises: 0391_scim_deleted_at
 Create Date: 2026-12-22
 """
 
@@ -33,8 +33,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0391_agent_catalogue_source"
-down_revision: str | None = "0390_org_api_keys_revocation_reason"
+revision: str = "0392_agent_catalogue_source"
+down_revision: str | None = "0391_scim_deleted_at"
 branch_labels = None
 depends_on = None
 
