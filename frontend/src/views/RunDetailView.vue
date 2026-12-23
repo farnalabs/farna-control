@@ -479,7 +479,7 @@
           </div>
         </div>
       </BaseCard>
-      <RunNotProven :items="run.not_proven ?? []" />
+      <RunNotProven :items="run.not_proven" />
       <RunCapabilityDeltas :deltas="run.capability_deltas ?? []" />
       <!-- Guardrail-blocked override (terminal check_failed / check_blocked) -->
       <Notice

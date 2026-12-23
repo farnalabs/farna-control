@@ -5579,7 +5579,8 @@ export default {
     "RunNotProven": {
       "title": "Not proven",
       "hint": "What this run did not cover or verify.",
-      "empty": "Nothing recorded as not proven for this run."
+      "empty": "Nothing recorded as not proven for this run.",
+      "unavailable": "Not proven status was not recorded for this run."
     },
     "RunBindingSnapshot": {
       "title": "Frozen binding snapshot",

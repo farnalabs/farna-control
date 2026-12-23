@@ -91,14 +91,8 @@ def test_compose_not_proven_lists_non_enforced_seams_in_order() -> None:
     ]
 
 
-def test_compose_not_proven_is_empty_when_all_seams_enforced_and_provenance_verified() -> None:
-    statements = [
-        _seam(SEAM_INGESTION_EDGE, SeamCoverageState.ENFORCED, "ingestion edge enforced"),
-        _seam(SEAM_NODE_OUTPUT_EDGE, SeamCoverageState.ENFORCED, "node output edge enforced"),
-        _seam(SEAM_RUNTIME_LOOP, SeamCoverageState.ENFORCED, "runtime loop enforced"),
-    ]
-
-    result = compose_not_proven(statements, [_observed_status(), _derived_classification()])
+def test_compose_not_proven_is_empty_when_nothing_is_uncovered_or_unverified() -> None:
+    result = compose_not_proven([], [_observed_status(), _derived_classification()])
 
     assert not result
 

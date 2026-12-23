@@ -44,15 +44,19 @@ describe('RunDetailView - not proven (FAR-2812)', () => {
     const empty = section.find('[data-testid="run-not-proven-empty"]')
     expect(empty.exists()).toBe(true)
     expect(empty.text()).toContain('Nothing recorded as not proven for this run.')
+    expect(section.find('[data-testid="run-not-proven-unavailable"]').exists()).toBe(false)
     expect(section.findAll('[data-testid="run-not-proven-item"]')).toHaveLength(0)
   })
 
-  it('treats a missing not proven field as the explicit empty state', async () => {
+  it('renders an unavailable state when the field is missing rather than claiming nothing', async () => {
     const wrapper = await mountWith(baseRun(), { outputs_json: null })
 
     const section = wrapper.find('[data-testid="run-detail-not-proven"]')
     expect(section.exists()).toBe(true)
-    expect(section.find('[data-testid="run-not-proven-empty"]').exists()).toBe(true)
+    const unavailable = section.find('[data-testid="run-not-proven-unavailable"]')
+    expect(unavailable.exists()).toBe(true)
+    expect(unavailable.text()).toContain('Not proven status was not recorded for this run.')
+    expect(section.find('[data-testid="run-not-proven-empty"]').exists()).toBe(false)
     expect(section.findAll('[data-testid="run-not-proven-item"]')).toHaveLength(0)
   })
 })
