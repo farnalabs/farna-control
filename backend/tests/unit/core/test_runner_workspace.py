@@ -365,7 +365,7 @@ class TestDockerRunnerFolderAccess:
         self._stat(monkeypatch, uid=1000, gid=1000, mode=0o0005)
         assert _docker_runner_can_access(self._folder(read_only=True)) is True
 
-    def test_mapped_path_is_assumed_accessible(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_mapped_path_is_assumed_accessible(self) -> None:
         mapped = SelectedWorkspaceFolder(
             id=uuid.uuid4(),
             name="Mapped",
