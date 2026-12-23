@@ -1,17 +1,43 @@
 services:
-  # FAR-3546: one-shot root init creating the shared host workspace folder and
-  # making it writable by BOTH runtime users before farna-control starts: the
-  # all-in-one image runs as www-data (uid/gid 33); runner_docker workspace
-  # containers run as 1001:1001. Owner 33 owns it rwx, group 1001 is granted
-  # rwx via mode 0770 (no world access). Reuses the postgres image already in
-  # this stack (air-gap capable, no extra pull). The bind source is the SAME
-  # host path passed to the app as FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR (the
-  # Docker-daemon-visible path of the default workspace folder).
+  # FAR-3546: one-shot best-effort root init for the shared host workspace
+  # folder: the all-in-one image runs as www-data (uid 33); runner_docker
+  # workspace containers run as 1001:1001. Folder owned 33:1001, mode 2770
+  # (setgid group 1001, no world access). farna-control runs with group_add
+  # 1001 + umask 0002 and the Docker runner container runs with umask 0002, so
+  # files either side creates are group-writable (0664) by the other. Reuses
+  # the postgres image already in this stack (air-gap capable, no extra pull).
+  # The bind source is the SAME host path passed to the app as
+  # FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR (daemon-visible).
+  #
+  # NON-BLOCKING: no app service depends on it; a failure logs a visible
+  # warning and exits 0 so the stack still starts (SELinux context, NFS
+  # root-squash, read-only bind, rootless chown). It only creates/chowns/chmods
+  # the dedicated default folder; a custom FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR
+  # is left untouched.
   workspace-init:
     image: postgres:16-alpine
     user: "0:0"
     entrypoint: ["/bin/sh", "-c"]
-    command: ["set -eu; mkdir -p /workspace; chown 33:1001 /workspace; chmod 0770 /workspace"]
+    command:
+      - |
+        set -u
+        app_uid="${WORKSPACE_APP_UID:-33}"
+        host_path="${WORKSPACE_HOST_PATH:-}"
+        default_path="${WORKSPACE_DEFAULT_PATH:-}"
+        if [ -n "$host_path" ] && [ -n "$default_path" ] && [ "$host_path" != "$default_path" ]; then
+          echo "workspace-init: custom FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR is set; leaving folder ownership and mode untouched. Grant uid ${app_uid} and gid 1001 read/write access (shared group, setgid directory, umask 0002)." >&2
+          exit 0
+        fi
+        if mkdir -p /workspace && chown "${app_uid}:1001" /workspace && chmod 2770 /workspace; then
+          echo "workspace-init: prepared /workspace for uid ${app_uid} and gid 1001 (mode 2770)"
+        else
+          echo "workspace-init: WARNING could not prepare /workspace (read-only bind, NFS root-squash, SELinux context, or rootless chown). The stack continues; fix host permissions or mount options so uid ${app_uid} and gid 1001 can read/write the workspace." >&2
+        fi
+        exit 0
+    environment:
+      WORKSPACE_APP_UID: "33"
+      WORKSPACE_HOST_PATH: ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}
+      WORKSPACE_DEFAULT_PATH: ${PWD:-.}/local/workspace
     volumes:
       - ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}:/workspace
     restart: "no"
@@ -114,7 +140,11 @@ services:
     # /entrypoint.sh (alignment guard, snapshot, migrations) exactly as the
     # backend image's entrypoint does; a bootstrap failure aborts the boot
     # instead of starting workers that cannot reach the system role.
-    entrypoint: ["/bin/sh", "-c", "python -m farna.db.bootstrap_role && exec /entrypoint.sh"]
+    # FAR-3546: umask 0002 + supplementary gid 1001 make files created in the
+    # setgid shared workspace group-writable by the Docker runner user (and
+    # vice versa).
+    group_add: ["1001"]
+    entrypoint: ["/bin/sh", "-c", "umask 0002 && python -m farna.db.bootstrap_role && exec /entrypoint.sh"]
     ports:
       - "${PORT:-80}:80"
     # The project-directory .env is BOTH compose's interpolation source (for
@@ -284,8 +314,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      workspace-init:
-        condition: service_completed_successfully
     volumes:
       # READ-ONLY, and read-only on purpose: the monitor only statvfs()es the
       # mount to learn total/free bytes - it never reads a database file. The

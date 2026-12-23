@@ -54,19 +54,36 @@ profile is refused. Native installs leave the host-dir variable empty, so the
 default folder path is identical for both runners.
 
 `workspace-init` (a one-shot root service in each Compose file, reusing the
-`postgres:16-alpine` image already in the stack) runs before the app services
-(`condition: service_completed_successfully`) and creates the bind folder if
-missing, then sets ownership and mode:
+`postgres:16-alpine` image already in the stack) prepares the dedicated default
+bind folder: it sets owner to the app user, group to `1001` (the Docker runner
+uid/gid), and mode `2770` (setgid, no world access).
 
-| Stack | Owner | Group | Mode | Why |
+| Stack | Owner uid | Group | Mode | Why |
 |---|---|---|---|---|
-| Dev stack (`docker-compose.yml`) | `10001` (`appuser`) | `1001` (Docker runner uid/gid) | `0770` | app local runner writes as owner; `runner_docker` workspaces run as `1001:1001` |
-| Local dev compose (`docker-compose.local.yml`) | `10001` | `1001` | `0770` | same users as the dev stack workers |
-| All-in-one prod compose (`deploy/compose/docker-compose.prod.yml`) | `33` (`www-data`) | `1001` | `0770` | app runs as `www-data`; `runner_docker` workspaces run as `1001:1001` |
+| Dev stack (`docker-compose.yml`) | `10001` (`appuser`) | `1001` | `2770` | app local runner writes as owner; `runner_docker` workspaces run as `1001:1001` |
+| Local dev compose (`docker-compose.local.yml`) | `10001` | `1001` | `2770` | same users as the dev stack workers |
+| All-in-one prod compose (`deploy/compose/docker-compose.prod.yml`) | `33` (`www-data`) | `1001` | `2770` | app runs as `www-data`; `runner_docker` workspaces run as `1001:1001` |
 
-No world access is granted, and container privileges are unchanged. On Docker
-Desktop hosts the bind mount's ownership may be virtualised by the host file
-sharing layer; the ownership above is what the Linux engine enforces.
+File-level read/write works both ways: the setgid directory makes every new file
+inherit group `1001`, each app service joins group `1001` (`group_add: ["1001"]`)
+and runs with `umask 0002`, and the Docker runner container sets `HostConfig.Umask`
+to `0002` (Docker 20.10+). Files either side creates are therefore mode `0664`
+(owner rw, group rw) — the other side is in group `1001` and can edit them.
+No world access is granted, and container privileges are unchanged.
+
+`workspace-init` is **non-blocking and best-effort**: no app service depends on
+it (`depends_on` does not reference it), and the script logs a visible
+`workspace-init: WARNING ...` line and exits `0` when it cannot prepare the
+folder — a read-only bind mount, NFS root-squash, a rootless Docker daemon, or
+an SELinux label mismatch can never stop the rest of the stack from starting.
+It only creates/chowns/chmods the **dedicated default** folder. When
+`FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR` points at a custom folder it logs that
+ownership/mode were left untouched; prepare that folder yourself with the same
+owner/group/mode (`chown <app-uid>:1001`, `chmod 2770`) and ensure both writers
+use umask `0002`. On an enforcing SELinux host the bind mount may need an
+appropriate context/relabel outside Farna Control. On Docker Desktop hosts the
+bind mount's ownership may be virtualised by the host file sharing layer; the
+ownership above is what the Linux engine enforces.
 
 ## Selecting a folder for a run
 
@@ -87,11 +104,18 @@ config_json:
 - A raw `config_json.workspace_path` is refused (`workspace_path_not_allowed`):
   a profile may never name an arbitrary host path.
 - Host workspace selection is supported only on `local` and `runner_docker`
-  profiles. A profile on any other provider (E2B, Kubernetes) that carries
-  `workspace_folder_id` or `workspace_path` is refused at dispatch with
-  `workspace_selection_unsupported` rather than silently running in an
-  ephemeral workspace with no mount or audit record.
+  profiles. A profile on any other provider (E2B, Kubernetes, `local_docker`)
+  that carries `workspace_folder_id` or `workspace_path` is refused at dispatch
+  with `workspace_selection_unsupported` rather than silently running in an
+  ephemeral workspace with no mount or audit record. That refusal is recorded
+  as a path-free `runner_workspace_mount_refused` audit event at route
+  resolution (it carries the profile id and outcome code, not run/node ids).
 - No selection keeps the provider's default ephemeral workspace.
+- **Read-only is a property of the allowlisted folder entry, not of a task,
+  run or node.** Every dispatch that selects a read-only folder gets the same
+  read-only mode; there is no per-run override, and the same canonical path
+  cannot be allowlisted twice (so the same folder cannot be both a read-only
+  and a read-write entry). To switch the mode, remove the entry and re-add it.
 
 ### Mount model and read-only support
 
@@ -101,14 +125,17 @@ config_json:
   current allowlist immediately before mounting. Writes are live on the host
   folder (no copy-back; nothing is lost). Teardown detaches the workspace and
   **never deletes** the host folder.
-- **Read-only folders work on the Docker runner only.** The Docker provider
-  bind-mounts the selected folder at `/workspace` with `:ro` when the folder is
-  marked read-only (`/home/user` stays a writable tmpfs for runner control
-  files, so the agent still writes its prompt/output). The OS-sandboxed local
-  runner grants its workspace read-write and cannot enforce a read-only mount;
-  dispatching a read-only folder on a `local` profile is refused with
+- **Read-only folders work on the Docker runner only.** Read-only is stored on
+  the allowlist folder entry (per-folder, not per-task/run — every selection of
+  that folder gets the same mode). The Docker provider bind-mounts the selected
+  folder at `/workspace` with `:ro` when the folder is marked read-only
+  (`/home/user` stays a writable tmpfs for runner control files, so the agent
+  still writes its prompt/output). The OS-sandboxed local runner grants its
+  workspace read-write and cannot enforce a read-only mount; dispatching a
+  read-only folder on a `local` profile is refused with
   `workspace_read_only_unsupported` before any workspace is created, and the
-  Runners UI disables the read-only option when no Docker engine is configured.
+  Runners UI disables the read-only option when no Docker engine (or capable
+  local runner) is configured.
 - **Docker runner**: only the selected folder is bind-mounted at `/workspace`
   inside the workspace container (`rw`, or `ro`). `FARNA_CONTROL_WORKSPACE_DIR=/workspace`
   is exported in the container and the working directory is `/workspace`. No
@@ -171,18 +198,24 @@ default entry is kept first) so list and dispatch responses stay bounded.
 | Method | Path | Permission | Purpose |
 |---|---|---|---|
 | `GET` | `/api/v1/runners/workspaces` | `runners.status` (admin) | List allowlisted folders (resolved absolute path) + runner capability status |
-| `GET` | `/api/v1/runners/workspaces/capability` | `environment_profile.test` (operator) | Non-sensitive runner readiness, default-folder existence and supported mounts — never a host path |
+| `GET` | `/api/v1/runners/workspaces/capability` | `environment_profile.test` (operator) | Non-sensitive runner readiness, default-folder existence, supported mounts and path-free allowlist folder summaries (`id`, `name`, `read_only`, `is_default`) so an operator can select a folder — never a host path |
 | `POST` | `/api/v1/runners/workspaces` | `runners.status` (admin) | Add an allowlisted folder (`path`, optional `name`, `read_only`) |
 | `DELETE` | `/api/v1/runners/workspaces/{folder_id}` | `runners.status` (admin) | Remove an allowlist entry (never deletes the host folder) |
 
 Adding/removing entries writes `runner_workspace_folder_added` /
 `runner_workspace_folder_removed` audit events carrying the folder id (the
-audit `resource_id`), display name and flags — never a host path. Each dispatch
-writes `runner_workspace_mounted` (only after the workspace was successfully
-created) or `runner_workspace_mount_refused` with the folder id, default /
-read-only flags, provider type, outcome code and run/node/profile identifiers —
-never a host path or path-bearing exception text. The allowlist management
-response is the only place a resolved path is returned.
+audit `resource_id`), display name and flags — never a host path. A dispatch
+that selects a folder writes `runner_workspace_mounted` (only after the
+workspace was successfully created) or `runner_workspace_mount_refused` with
+the folder id, default / read-only flags, provider type, outcome code and
+run/node/profile identifiers — never a host path or path-bearing exception
+text. A refusal raised before a run/node exists (the unsupported-provider
+`workspace_selection_unsupported` refusal at route resolution, and the
+environment-profile sandbox test endpoint) writes the same path-free
+`runner_workspace_mount_refused` event with the profile id and outcome code but
+without run/node ids. A dispatch with no workspace selection writes neither
+event. The allowlist management response is the only place a resolved path is
+returned.
 
 The Runners page (Admin > Runners > Profiles) shows a "Workspace folders" panel
 where an admin can add a host folder by path, see the canonical resolved path
@@ -194,8 +227,10 @@ allowlist cap show the typed error message inline.
 
 The allowlist lives in the existing organisation configuration store,
 `organisations.settings_json["runner_workspace_folders"]`, keyed by folder id.
-Add/remove lock the organisation row (`SELECT ... FOR UPDATE`) for the
-transaction before reading the allowlist and write via the atomic settings
-patch helper (`nested_patch` / `nested_delete`), so concurrent adds of one
-canonical path cannot both succeed and concurrent add/remove operations cannot
-drop each other's changes. No new table or migration is required.
+Add/remove lock the organisation row (`SELECT settings_json ... FOR UPDATE`,
+reading the scalar column fresh so an identity-mapped `Organisation` in the
+request session cannot serve pre-lock data) for the transaction before reading
+the allowlist, and write via the atomic settings patch helper (`nested_patch` /
+`nested_delete`), so concurrent adds of one canonical path cannot both succeed
+and concurrent add/remove operations cannot drop each other's changes. No new
+table or migration is required.

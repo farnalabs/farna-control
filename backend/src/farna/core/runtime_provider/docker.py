@@ -397,6 +397,12 @@ class DockerRuntimeProvider(RuntimeProvider):
                 raise RuntimeProviderError(f"Refused host workspace for the Docker runner: {exc.code}") from None
             mode = "ro" if host_workspace_read_only else "rw"
             host_config["Binds"] = [f"{DockerRuntimeProvider._docker_bind_source(canonical_source)}:{_HOST_WORKSPACE_MOUNT}:{mode}"]
+            # FAR-3546: the shared host workspace folder is group-writable
+            # (setgid group 1001, mode 2770) for the app user and this runner
+            # user. umask 0002 makes files this container creates group-writable
+            # (0664) so the app user can edit them too; Docker's default 0022
+            # would leave them 0644 and app-write fails.
+            host_config["Umask"] = "0002"
             config["WorkingDir"] = _HOST_WORKSPACE_MOUNT
             config_env.append(f"{_WORKSPACE_DIR_ENV}={_HOST_WORKSPACE_MOUNT}")
         # FAR-1036: non-root user at provision for ALL images by default.

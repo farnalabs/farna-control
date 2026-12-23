@@ -1,17 +1,44 @@
 services:
-  # FAR-3546: one-shot root init that creates the shared host workspace folder
-  # and makes it writable by BOTH runtime users before any app service starts:
-  # the dev backend image runs as appuser (10001:10001); runner_docker workspace
-  # containers run as 1001:1001. Owner 10001 owns it rwx, group 1001 is granted
-  # rwx via mode 0770 (no world access). Reuses the postgres image already in
-  # the stack (air-gap capable, no extra pull). The host folder is the SAME
-  # path Compose mounts into the app services and the host path the Docker
-  # runner bind-mounts, passed via FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR.
+  # FAR-3546: one-shot best-effort root init that creates the shared host
+  # workspace folder and makes it writable by BOTH runtime users: the dev
+  # backend image runs as appuser (10001); runner_docker workspace containers
+  # run as 1001:1001. The folder is owned app-uid:1001 with mode 2770 (setgid
+  # group 1001, no world access); app services run with group_add 1001 and
+  # umask 0002 and the Docker runner container runs with umask 0002, so files
+  # either side creates are group-writable (0664) by the other. Reuses the
+  # postgres image already in the stack (air-gap capable, no extra pull).
+  #
+  # It is deliberately NON-BLOCKING: no app service depends on it, and the
+  # script logs a visible warning and exits 0 on failure (SELinux context,
+  # NFS root-squash, read-only bind, rootless chown) so an optional workspace
+  # convenience can never turn an upgrade into an outage. It only creates/
+  # chowns/chmods the dedicated default folder; a custom
+  # FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR is left untouched (ownership/mode
+  # are the operator's responsibility).
   workspace-init:
     image: postgres:16-alpine
     user: "0:0"
     entrypoint: ["/bin/sh", "-c"]
-    command: ["set -eu; mkdir -p /workspace; chown 10001:1001 /workspace; chmod 0770 /workspace"]
+    command:
+      - |
+        set -u
+        app_uid="${WORKSPACE_APP_UID:-10001}"
+        host_path="${WORKSPACE_HOST_PATH:-}"
+        default_path="${WORKSPACE_DEFAULT_PATH:-}"
+        if [ -n "$host_path" ] && [ -n "$default_path" ] && [ "$host_path" != "$default_path" ]; then
+          echo "workspace-init: custom FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR is set; leaving folder ownership and mode untouched. Grant uid ${app_uid} and gid 1001 read/write access (shared group, setgid directory, umask 0002)." >&2
+          exit 0
+        fi
+        if mkdir -p /workspace && chown "${app_uid}:1001" /workspace && chmod 2770 /workspace; then
+          echo "workspace-init: prepared /workspace for uid ${app_uid} and gid 1001 (mode 2770)"
+        else
+          echo "workspace-init: WARNING could not prepare /workspace (read-only bind, NFS root-squash, SELinux context, or rootless chown). The stack continues; fix host permissions or mount options so uid ${app_uid} and gid 1001 can read/write the workspace." >&2
+        fi
+        exit 0
+    environment:
+      WORKSPACE_APP_UID: "10001"
+      WORKSPACE_HOST_PATH: ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}
+      WORKSPACE_DEFAULT_PATH: ${PWD:-.}/local/workspace
     volumes:
       - ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}:/workspace
     restart: "no"
@@ -116,11 +143,15 @@ services:
     # uvicorn's own graceful shutdown. 60s matches the Helm chart's backend
     # terminationGracePeriodSeconds and lets in-flight requests finish.
     stop_grace_period: 60s
+    # FAR-3546: supplementary gid 1001 (Docker runner group) + umask 0002 so
+    # files this service creates in the setgid shared workspace are group-
+    # writable by the Docker runner user (and vice versa). The wrapper only
+    # sets the umask and execs the service's existing entrypoint/command.
+    group_add: ["1001"]
+    entrypoint: ["/bin/sh", "-c", "umask 0002 && exec \"$@\"", "--"]
     depends_on:
       db:
         condition: service_healthy
-      workspace-init:
-        condition: service_completed_successfully
     environment:
       DATABASE_URL: postgresql+asyncpg://farna_control_app:${POSTGRES_PASSWORD:-changeme}@db:5432/farna_control
       DATABASE_ADMIN_URL: postgresql+asyncpg://farna_control:${POSTGRES_PASSWORD:-changeme}@db:5432/farna_control
@@ -233,11 +264,13 @@ services:
     # saqRunner.terminationGracePeriodSeconds.
     stop_grace_period: 180s
     command: ["python", "-m", "saq", "farna.core.saq_worker.runs_settings"]
+    # FAR-3546: supplementary gid 1001 + umask 0002 for group-writable files
+    # in the shared setgid workspace (see `workspace-init`).
+    group_add: ["1001"]
+    entrypoint: ["/bin/sh", "-c", "umask 0002 && exec \"$@\"", "--"]
     depends_on:
       db:
         condition: service_healthy
-      workspace-init:
-        condition: service_completed_successfully
     environment:
       # FAR-3543: same runs-worker count as `deploy.replicas` above, so each
       # worker splits the deployment-wide local-agent concurrency total
@@ -307,11 +340,13 @@ services:
     # worker also runs SAQ jobs (cron/reconcile), so it gets the same window.
     stop_grace_period: 180s
     command: ["python", "-m", "farna.core.saq_worker"]
+    # FAR-3546: supplementary gid 1001 + umask 0002 for group-writable files
+    # in the shared setgid workspace (see `workspace-init`).
+    group_add: ["1001"]
+    entrypoint: ["/bin/sh", "-c", "umask 0002 && exec \"$@\"", "--"]
     depends_on:
       db:
         condition: service_healthy
-      workspace-init:
-        condition: service_completed_successfully
     environment:
       # FAR-3543 / FAR-1644: keep the system worker on the same 20-connection
       # pool as the two runs workers (see `saq-runner` for the 2 x 20 + 20 +

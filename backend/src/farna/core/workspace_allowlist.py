@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.workspace_paths import (
@@ -36,6 +37,7 @@ from farna.core.workspace_paths import (
     validate_host_workspace_path,
 )
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch
+from farna.db.models.organisation import Organisation
 
 __all__ = [
     "MAX_RUNNER_WORKSPACE_FOLDERS",
@@ -189,18 +191,23 @@ async def _seed_default_folder(session: AsyncSession, org_id: uuid.UUID) -> dict
 
 
 async def _lock_org_settings(session: AsyncSession, org_id: uuid.UUID) -> dict[str, Any]:
-    """Lock the organisation row for the transaction and return its settings.
+    """Lock the organisation row for the transaction and return its FRESH settings.
 
-    ``SELECT ... FOR UPDATE`` serialises concurrent allowlist mutations: a
-    second add/remove blocks until the first transaction commits, then reads
-    the committed allowlist, so the uniqueness/limit check and the write are
-    atomic with respect to each other. (SQLite tests ignore the row lock, but
-    the Postgres runtime owns production concurrency.)
+    ``SELECT settings_json ... FOR UPDATE`` reads the column directly rather than
+    loading the ORM entity: a request session has usually already loaded the
+    ``Organisation`` into its identity map, and SQLAlchemy would return that
+    cached instance without refreshing it — so a lock-protected read would see
+    pre-lock settings and two concurrent adds could both pass the uniqueness /
+    limit checks. Reading the scalar column always fetches the committed value
+    after the row lock is acquired, making the check and the write atomic.
+    (SQLite tests ignore the row lock, but the Postgres runtime owns production
+    concurrency; the file-backed two-session test proves the fresh read.)
     """
-    org = await get_organisation(session, org_id, for_update=True)
-    if org is None:
+    stmt = select(Organisation.settings_json).where(Organisation.id == org_id).where(Organisation.deleted_at.is_(None)).with_for_update()
+    row = (await session.execute(stmt)).first()
+    if row is None:
         raise LookupError(f"organisation not found: {org_id}")
-    settings = org.settings_json
+    settings = row[0]
     return dict(settings) if isinstance(settings, dict) else {}
 
 

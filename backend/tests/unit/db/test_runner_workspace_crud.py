@@ -5,14 +5,12 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from types import SimpleNamespace
 
 import anyio
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from farna.core import workspace_allowlist as allowlist_module
 from farna.core.workspace_allowlist import (
     MAX_RUNNER_WORKSPACE_FOLDERS,
     RUNNER_WORKSPACE_FOLDERS_KEY,
@@ -28,6 +26,7 @@ from farna.core.workspace_allowlist import (
 )
 from farna.core.workspace_paths import WorkspacePathValidationError
 from farna.core.workspace_selection import WorkspaceSelectionRefusedError, resolve_selected_workspace
+from farna.db.crud.organisation import get_organisation
 from farna.db.models.base import Base
 from farna.db.models.organisation import Organisation
 from farna.db.rls import set_rls_org
@@ -245,39 +244,54 @@ async def test_allowlist_is_bounded_at_the_maximum(maker: async_sessionmaker[Asy
     assert len(folders) == MAX_RUNNER_WORKSPACE_FOLDERS
 
 
-async def test_list_rechecks_the_locked_row_before_seeding_the_default(
-    maker: async_sessionmaker[AsyncSession],
+async def _file_maker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
+    """A file-backed SQLite engine so two real sessions can interleave commits."""
+    monkeypatch.setenv(LOCAL_WORKSPACE_DIR_ENV, str(tmp_path / f"{name}-default"))
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / (name + '.db')}")
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=[Organisation.__table__]))
+    factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+    async with factory() as session, session.begin():
+        session.add(Organisation(id=_ORG, name="Test Org", slug=f"test-{uuid.uuid4().hex[:8]}", settings_json={}))
+    return engine, factory
+
+
+async def test_list_does_not_reseed_when_a_concurrent_session_committed_a_block(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    folder = tmp_path / "already-present"
-    folder.mkdir()
-    existing_id = uuid.uuid4()
-    locked_block = {
-        RUNNER_WORKSPACE_FOLDERS_KEY: {
-            str(existing_id): {
-                "name": "Concurrent",
-                "path": str(folder.resolve()),
-                "read_only": False,
-                "is_default": False,
-                "created_at": "2026-01-01T00:00:00+00:00",
-            }
-        }
-    }
-
-    async def _empty_settings(*_args: object, **_kwargs: object) -> dict[str, object]:
-        return {}
-
-    async def _locked_settings(*_args: object, **_kwargs: object) -> dict[str, object]:
-        return locked_block
-
-    monkeypatch.setattr(allowlist_module, "_load_settings", _empty_settings)
-    monkeypatch.setattr(allowlist_module, "_lock_org_settings", _locked_settings)
-    async with maker() as session, session.begin():
-        await set_rls_org(session, _ORG)
-        folders = await list_runner_workspace_folders(session, _ORG)
-    assert [item.id for item in folders] == [existing_id]
-    assert folders[0].path == str(folder.resolve())
+    """A pre-locked read must see the committed block and never re-seed the default."""
+    engine, factory = await _file_maker(tmp_path, monkeypatch, "seed")
+    try:
+        folder = tmp_path / "custom"
+        folder.mkdir()
+        async with factory() as session_a:
+            # Session A loads the org (empty settings) into its identity map.
+            async with session_a.begin():
+                await set_rls_org(session_a, _ORG)
+                loaded = await get_organisation(session_a, _ORG)
+                assert loaded is not None
+            # Session B seeds the default, adds a custom folder, then removes
+            # the default so the committed block is present with no default.
+            async with factory() as session_b, session_b.begin():
+                await set_rls_org(session_b, _ORG)
+                seeded = await list_runner_workspace_folders(session_b, _ORG)
+                default_id = seeded[0].id
+                await add_runner_workspace_folder(session_b, _ORG, path=str(folder), name="Custom")
+                removed = await remove_runner_workspace_folder(session_b, _ORG, default_id)
+                assert removed is not None
+            # Session A must observe B's block under the lock and NOT re-seed.
+            async with session_a.begin():
+                await set_rls_org(session_a, _ORG)
+                folders = await list_runner_workspace_folders(session_a, _ORG)
+            assert default_id not in [item.id for item in folders]
+            assert [item.name for item in folders] == ["Custom"]
+    finally:
+        await engine.dispose()
 
 
 def test_parse_bounds_oversized_allowlist_and_keeps_default_first() -> None:
@@ -306,74 +320,94 @@ def test_parse_bounds_oversized_allowlist_and_keeps_default_first() -> None:
     assert folders[0].id == default_id
 
 
-async def test_add_uniqueness_check_runs_under_the_org_row_lock(
-    maker: async_sessionmaker[AsyncSession],
+async def test_add_sees_a_concurrently_committed_folder_on_the_fresh_locked_read(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    folder = tmp_path / "locked"
-    folder.mkdir()
-    canonical = str(folder.resolve())
-    existing_id = uuid.uuid4()
-    entry = {
-        str(existing_id): {
-            "name": "Concurrent",
-            "path": canonical,
-            "read_only": False,
-            "is_default": False,
-            "created_at": "2026-01-01T00:00:00+00:00",
-        }
-    }
-    lock_calls: list[bool] = []
-
-    async def _fake_get_organisation(session: AsyncSession, org_id: uuid.UUID, *, for_update: bool = False) -> SimpleNamespace:
-        del session, org_id
-        lock_calls.append(for_update)
-        if for_update:
-            # Simulates a concurrent transaction that committed the folder
-            # while this transaction waited for the row lock.
-            return SimpleNamespace(settings_json={RUNNER_WORKSPACE_FOLDERS_KEY: entry})
-        return SimpleNamespace(settings_json={})
-
-    monkeypatch.setattr(allowlist_module, "get_organisation", _fake_get_organisation)
-    async with maker() as session, session.begin():
-        await set_rls_org(session, _ORG)
-        with pytest.raises(WorkspaceFolderAlreadyAllowedError) as excinfo:
-            await add_runner_workspace_folder(session, _ORG, path=canonical)
-        assert excinfo.value.existing_id == existing_id
-    assert lock_calls == [True]
+    """Duplicate detection runs on the FRESH locked row, not the identity-mapped one."""
+    engine, factory = await _file_maker(tmp_path, monkeypatch, "duplicate")
+    try:
+        folder = tmp_path / "locked"
+        folder.mkdir()
+        canonical = str(folder.resolve())
+        async with factory() as session_a:
+            async with session_a.begin():
+                await set_rls_org(session_a, _ORG)
+                loaded = await get_organisation(session_a, _ORG)
+                assert loaded is not None
+            async with factory() as session_b, session_b.begin():
+                await set_rls_org(session_b, _ORG)
+                added = await add_runner_workspace_folder(session_b, _ORG, path=canonical)
+            async with session_a.begin():
+                await set_rls_org(session_a, _ORG)
+                with pytest.raises(WorkspaceFolderAlreadyAllowedError) as excinfo:
+                    await add_runner_workspace_folder(session_a, _ORG, path=canonical)
+                assert excinfo.value.existing_id == added.id
+    finally:
+        await engine.dispose()
 
 
-async def test_remove_reads_under_the_org_row_lock(
-    maker: async_sessionmaker[AsyncSession],
+async def test_add_enforces_the_limit_from_the_fresh_locked_state(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    folder_id = uuid.uuid4()
-    entry = {
-        str(folder_id): {
-            "name": "Concurrent",
-            "path": "/srv/concurrent",
-            "read_only": False,
-            "is_default": False,
-            "created_at": "2026-01-01T00:00:00+00:00",
-        }
-    }
-    lock_calls: list[bool] = []
+    """The MAX-folder cap is evaluated on the fresh locked row, not a stale block."""
+    engine, factory = await _file_maker(tmp_path, monkeypatch, "limit")
+    try:
+        async with factory() as session_b, session_b.begin():
+            await set_rls_org(session_b, _ORG)
+            await list_runner_workspace_folders(session_b, _ORG)
+        async with factory() as session_a:
+            # Session A loads the block while it holds only the default entry.
+            async with session_a.begin():
+                await set_rls_org(session_a, _ORG)
+                loaded = await get_organisation(session_a, _ORG)
+                assert loaded is not None
+            # Session B fills the allowlist to MAX in its own transactions.
+            for index in range(MAX_RUNNER_WORKSPACE_FOLDERS - 1):
+                folder = tmp_path / f"cap-{index}"
+                folder.mkdir()
+                async with factory() as session_b, session_b.begin():
+                    await set_rls_org(session_b, _ORG)
+                    await add_runner_workspace_folder(session_b, _ORG, path=str(folder))
+            extra = tmp_path / "cap-extra"
+            extra.mkdir()
+            async with session_a.begin():
+                await set_rls_org(session_a, _ORG)
+                with pytest.raises(WorkspaceFolderLimitError) as excinfo:
+                    await add_runner_workspace_folder(session_a, _ORG, path=str(extra))
+                assert excinfo.value.limit == MAX_RUNNER_WORKSPACE_FOLDERS
+    finally:
+        await engine.dispose()
 
-    async def _fake_get_organisation(session: AsyncSession, org_id: uuid.UUID, *, for_update: bool = False) -> SimpleNamespace:
-        del session, org_id
-        lock_calls.append(for_update)
-        if for_update:
-            return SimpleNamespace(settings_json={RUNNER_WORKSPACE_FOLDERS_KEY: entry})
-        return SimpleNamespace(settings_json={})
 
-    monkeypatch.setattr(allowlist_module, "get_organisation", _fake_get_organisation)
-    async with maker() as session, session.begin():
-        await set_rls_org(session, _ORG)
-        removed = await remove_runner_workspace_folder(session, _ORG, folder_id)
-    assert lock_calls == [True]
-    assert removed is not None
-    assert removed.id == folder_id
+async def test_remove_sees_a_concurrently_removed_folder_on_the_fresh_locked_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Remove decides on the fresh locked row, not the identity-mapped block."""
+    engine, factory = await _file_maker(tmp_path, monkeypatch, "remove")
+    try:
+        folder = tmp_path / "gone"
+        folder.mkdir()
+        async with factory() as session_b, session_b.begin():
+            await set_rls_org(session_b, _ORG)
+            added = await add_runner_workspace_folder(session_b, _ORG, path=str(folder))
+        async with factory() as session_a:
+            async with session_a.begin():
+                await set_rls_org(session_a, _ORG)
+                loaded = await get_organisation(session_a, _ORG)
+                assert loaded is not None
+            async with factory() as session_b, session_b.begin():
+                await set_rls_org(session_b, _ORG)
+                removed = await remove_runner_workspace_folder(session_b, _ORG, added.id)
+                assert removed is not None
+            async with session_a.begin():
+                await set_rls_org(session_a, _ORG)
+                result = await remove_runner_workspace_folder(session_a, _ORG, added.id)
+            assert result is None
+    finally:
+        await engine.dispose()
 
 
 async def test_cross_org_folder_is_invisible_and_refused(

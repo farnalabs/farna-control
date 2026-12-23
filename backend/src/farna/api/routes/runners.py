@@ -556,10 +556,12 @@ async def apply_template(
 # ---------------------------------------------------------------------------
 
 #: Read/capability gate: operators (the floor that configures/run pipelines)
-#: can inspect the allowlist and runner readiness; the admin Runners page also
-#: satisfies it. Mutation reuses the admin-only ``runners.status`` key (the
-#: dedicated runners namespace key already classified admin) rather than
-#: inventing a near-colliding permission name.
+#: can inspect the path-free allowlist summaries and runner readiness so they
+#: can pick an allowlisted folder for a profile; the admin Runners page also
+#: satisfies it. The resolved absolute host paths stay behind the admin-only
+#: management list endpoint. Mutation reuses the admin-only ``runners.status``
+#: key (the dedicated runners namespace key already classified admin) rather
+#: than inventing a near-colliding permission name.
 _WORKSPACE_READ_PERMISSION = "environment_profile.test"
 _WORKSPACE_MANAGE_PERMISSION = "runners.status"
 
@@ -579,12 +581,23 @@ class WorkspaceFolderCreateRequest(BaseModel):
     read_only: bool = False
 
 
+class WorkspaceFolderSummary(BaseModel):
+    """Path-free allowlist entry usable by an operator to select a folder."""
+
+    id: uuid.UUID
+    name: str
+    read_only: bool
+    is_default: bool
+
+
 class RunnerWorkspaceCapabilityResponse(BaseModel):
     """Runner readiness + workspace-selection capability for onboarding.
 
-    Non-sensitive only: never carries an absolute host path (the allowlist
-    management list endpoint is admin-gated and is the one place a resolved
-    path is returned).
+    Non-sensitive only: carries path-free allowlist summaries (id, name and
+    flags — never an absolute host path), so an operator with
+    ``environment_profile.test`` can enumerate an allowlisted folder to select.
+    The admin-gated management list endpoint remains the one place a resolved
+    host path is returned.
     """
 
     allowlist_enforced: bool = True
@@ -595,6 +608,7 @@ class RunnerWorkspaceCapabilityResponse(BaseModel):
     docker_supports_read_only: bool = True
     docker_engine_configured: bool
     workspace_selection_field: str = "config_json.workspace_folder_id"
+    folders: list[WorkspaceFolderSummary] = Field(default_factory=list)
 
 
 class RunnerWorkspaceFoldersResponse(BaseModel):
@@ -613,8 +627,8 @@ def _workspace_folder_response(folder: RunnerWorkspaceFolder) -> WorkspaceFolder
     )
 
 
-async def _runner_workspace_capability() -> RunnerWorkspaceCapabilityResponse:
-    """Build the onboarding capability read (local runner readiness + default status)."""
+async def _runner_workspace_capability(folders: list[RunnerWorkspaceFolder]) -> RunnerWorkspaceCapabilityResponse:
+    """Build the onboarding capability read (readiness + path-free folder summaries)."""
     local_status = await local_runner_status(use_cache=True)
     default_exists = await asyncio.to_thread(lambda: Path(default_workspace_path()).is_dir())
     docker_configured, _providers = await asyncio.to_thread(_engine_gate_snapshot)
@@ -623,6 +637,15 @@ async def _runner_workspace_capability() -> RunnerWorkspaceCapabilityResponse:
         local_runner_state=local_status.state,
         default_workspace_exists=default_exists,
         docker_engine_configured=docker_configured,
+        folders=[
+            WorkspaceFolderSummary(
+                id=folder.id,
+                name=folder.name,
+                read_only=folder.read_only,
+                is_default=folder.is_default,
+            )
+            for folder in folders
+        ],
     )
 
 
@@ -635,7 +658,8 @@ async def list_runner_workspace_folders_route(
     """List the organisation's allowlisted host workspace folders + capability.
 
     Admin-gated because the response returns resolved absolute host paths;
-    operators read the non-sensitive capability endpoint instead.
+    operators read the path-free folder summaries and capability from the
+    capability endpoint instead.
     """
     try:
         async with session.begin():
@@ -648,7 +672,7 @@ async def list_runner_workspace_folders_route(
     except LookupError as exc:
         _log.exception(_CODE_RUNNERS_WORKSPACES)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found.") from exc
-    capability = await _runner_workspace_capability()
+    capability = await _runner_workspace_capability(folders)
     return RunnerWorkspaceFoldersResponse(
         folders=[_workspace_folder_response(folder) for folder in folders],
         capability=capability,
@@ -656,14 +680,34 @@ async def list_runner_workspace_folders_route(
 
 
 @router.get("/workspaces/capability")
+@handle_db_errors(_CODE_RUNNERS_WORKSPACES)
 async def get_runner_workspace_capability(
-    _principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_READ_PERMISSION)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_READ_PERMISSION)],
 ) -> RunnerWorkspaceCapabilityResponse:
-    """Runner readiness, default-folder existence and mount support for onboarding.
+    """Runner readiness, default-folder status and path-free allowlist summaries.
 
-    Non-sensitive only: never returns an absolute host path.
+    Non-sensitive only: never returns an absolute host path, so an operator
+    can enumerate an allowlisted folder (id/name/flags) to select for a profile
+    without the admin-only path-returning management list.
     """
-    return await _runner_workspace_capability()
+    try:
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
+            folders = await list_runner_workspace_folders(session, principal.organisation_id)
+    except WorkspacePathValidationError as exc:
+        _log.exception(_CODE_RUNNERS_WORKSPACES)
+        # Path-free detail: this endpoint is operator-readable and must never
+        # echo a resolved host path (the raw validation message names it).
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Default workspace folder configuration is invalid ({exc.code}).",
+        ) from exc
+    except LookupError as exc:
+        _log.exception(_CODE_RUNNERS_WORKSPACES)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organisation not found.") from exc
+    return await _runner_workspace_capability(folders)
 
 
 @router.post(
@@ -675,7 +719,6 @@ async def get_runner_workspace_capability(
                 "api_access_post",
                 "runner_workspace_folder",
                 principal_dep=get_current_tenant_user,
-                success_event_inline=True,
             )
         )
     ],
@@ -730,7 +773,6 @@ async def add_runner_workspace_folder_route(
                 "api_access_delete",
                 "runner_workspace_folder",
                 principal_dep=get_current_tenant_user,
-                success_event_inline=True,
             )
         )
     ],

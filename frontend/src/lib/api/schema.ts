@@ -5713,7 +5713,8 @@ export interface paths {
          * @description List the organisation's allowlisted host workspace folders + capability.
          *
          *     Admin-gated because the response returns resolved absolute host paths;
-         *     operators read the non-sensitive capability endpoint instead.
+         *     operators read the path-free folder summaries and capability from the
+         *     capability endpoint instead.
          */
         get: operations["list_runner_workspace_folders_route_api_v1_runners_workspaces_get"];
         put?: never;
@@ -5737,9 +5738,11 @@ export interface paths {
         };
         /**
          * Get Runner Workspace Capability
-         * @description Runner readiness, default-folder existence and mount support for onboarding.
+         * @description Runner readiness, default-folder status and path-free allowlist summaries.
          *
-         *     Non-sensitive only: never returns an absolute host path.
+         *     Non-sensitive only: never returns an absolute host path, so an operator
+         *     can enumerate an allowlisted folder (id/name/flags) to select for a profile
+         *     without the admin-only path-returning management list.
          */
         get: operations["get_runner_workspace_capability_api_v1_runners_workspaces_capability_get"];
         put?: never;
@@ -23103,9 +23106,11 @@ export interface components {
          * RunnerWorkspaceCapabilityResponse
          * @description Runner readiness + workspace-selection capability for onboarding.
          *
-         *     Non-sensitive only: never carries an absolute host path (the allowlist
-         *     management list endpoint is admin-gated and is the one place a resolved
-         *     path is returned).
+         *     Non-sensitive only: carries path-free allowlist summaries (id, name and
+         *     flags — never an absolute host path), so an operator with
+         *     ``environment_profile.test`` can enumerate an allowlisted folder to select.
+         *     The admin-gated management list endpoint remains the one place a resolved
+         *     host path is returned.
          */
         RunnerWorkspaceCapabilityResponse: {
             /**
@@ -23136,6 +23141,8 @@ export interface components {
              * @default config_json.workspace_folder_id
              */
             workspace_selection_field: string;
+            /** Folders */
+            folders?: components["schemas"]["WorkspaceFolderSummary"][];
         };
         /** RunnerWorkspaceFoldersResponse */
         RunnerWorkspaceFoldersResponse: {
@@ -26355,6 +26362,23 @@ export interface components {
             is_default: boolean;
             /** Created At */
             created_at?: string | null;
+        };
+        /**
+         * WorkspaceFolderSummary
+         * @description Path-free allowlist entry usable by an operator to select a folder.
+         */
+        WorkspaceFolderSummary: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Read Only */
+            read_only: boolean;
+            /** Is Default */
+            is_default: boolean;
         };
         /** WsTokenResponse */
         WsTokenResponse: {

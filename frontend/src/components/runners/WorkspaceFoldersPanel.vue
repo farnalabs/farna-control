@@ -5,6 +5,7 @@
     :description="$t('views.WorkspaceFoldersPanel.description')"
     data-testid="runner-workspace-panel"
   >
+    <div ref="panelRef">
     <p v-if="capability" class="mb-4 text-xs text-muted-foreground" data-testid="runner-workspace-capability">
       {{ capabilitySummary }}
     </p>
@@ -39,15 +40,17 @@
           v-model="readOnlyInput"
           :disabled="!readOnlySupported"
           :label="$t('views.WorkspaceFoldersPanel.read_only_label')"
+          :aria-describedby="readOnlyHint ? 'runner-workspace-readonly-hint' : undefined"
           class="flex items-center gap-2 text-xs text-muted-foreground"
           data-testid="runner-workspace-readonly-input"
         />
         <p
-          v-if="!readOnlySupported"
+          v-if="readOnlyHint"
+          id="runner-workspace-readonly-hint"
           class="mt-1 text-xs text-muted-foreground"
           data-testid="runner-workspace-readonly-hint"
         >
-          {{ $t('views.WorkspaceFoldersPanel.read_only_unavailable') }}
+          {{ readOnlyHint }}
         </p>
       </div>
       <Button
@@ -98,6 +101,7 @@
       <li
         v-for="folder in folders"
         :key="folder.id"
+        :data-folder-id="folder.id"
         class="flex flex-wrap items-center gap-2 rounded-lg border border-input bg-muted/30 p-3 text-xs"
         data-testid="runner-workspace-row"
       >
@@ -156,11 +160,12 @@
         :description="$t('views.WorkspaceFoldersPanel.empty_hint')"
       />
     </div>
+    </div>
   </DataCard>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DataCard from '../ui/DataCard.vue'
 import EmptyState from '../shared/EmptyState.vue'
@@ -207,11 +212,20 @@ const confirmingId = ref<string | null>(null)
 const pathInput = ref('')
 const nameInput = ref('')
 const readOnlyInput = ref(false)
+const panelRef = ref<HTMLElement | null>(null)
 
 const readOnlySupported = computed(() => {
   const cap = capability.value
   if (!cap) return false
-  return Boolean(cap.docker_engine_configured && cap.docker_supports_read_only)
+  return Boolean((cap.docker_engine_configured && cap.docker_supports_read_only) || cap.local_supports_read_only)
+})
+
+const readOnlyHint = computed(() => {
+  const cap = capability.value
+  if (!cap) return t('views.WorkspaceFoldersPanel.read_only_checking')
+  if (readOnlySupported.value) return ''
+  if (!cap.docker_engine_configured) return t('views.WorkspaceFoldersPanel.read_only_unavailable')
+  return t('views.WorkspaceFoldersPanel.read_only_unsupported')
 })
 
 const defaultFolder = computed(() => folders.value.find((folder) => folder.is_default) ?? null)
@@ -240,6 +254,9 @@ const defaultWorkspaceLabel = computed(() => {
   const cap = capability.value
   if (!cap) return ''
   if (defaultFolder.value) {
+    if (!cap.default_workspace_exists) {
+      return t('views.WorkspaceFoldersPanel.default_allowlisted_missing', { name: defaultFolder.value.name })
+    }
     return t('views.WorkspaceFoldersPanel.default_allowlisted', { name: defaultFolder.value.name })
   }
   return cap.default_workspace_exists
@@ -311,14 +328,42 @@ async function addFolder() {
   }
 }
 
+function focusSelector(selector: string) {
+  const element = panelRef.value?.querySelector<HTMLElement>(selector)
+  element?.focus()
+}
+
+async function focusConfirmButton() {
+  await nextTick()
+  focusSelector('[data-testid="runner-workspace-remove-confirm"]')
+}
+
+async function focusRemoveButton(folderId: string) {
+  await nextTick()
+  focusSelector(`[data-folder-id="${folderId}"] [data-testid="runner-workspace-remove"]`)
+}
+
+async function focusAfterRemoval() {
+  await nextTick()
+  const remainingRemove = panelRef.value?.querySelector<HTMLElement>('[data-testid="runner-workspace-remove"]')
+  if (remainingRemove) {
+    remainingRemove.focus()
+    return
+  }
+  focusSelector('#runner-workspace-path-input')
+}
+
 function requestRemove(folder: WorkspaceFolder) {
   actionError.value = null
   statusMessage.value = null
   confirmingId.value = folder.id
+  void focusConfirmButton()
 }
 
-function cancelRemove() {
+async function cancelRemove() {
+  const folderId = confirmingId.value
   confirmingId.value = null
+  if (folderId) await focusRemoveButton(folderId)
 }
 
 async function removeFolder(folder: WorkspaceFolder) {
@@ -336,6 +381,7 @@ async function removeFolder(folder: WorkspaceFolder) {
     confirmingId.value = null
     statusMessage.value = t('views.WorkspaceFoldersPanel.removed', { path: folder.path })
     await loadFolders()
+    await focusAfterRemoval()
   } catch (err) {
     actionError.value = formatApiError(err)
   } finally {

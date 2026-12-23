@@ -91,6 +91,7 @@ from farna.core.workspace_selection import (
     PendingWorkspaceSelection,
     WorkspaceSelectionRefusedError,
     build_workspace_audit_payload,
+    reject_unsupported_workspace_selection,
     resolve_selected_workspace,
 )
 from farna.ports import UnboundSlotError
@@ -552,7 +553,28 @@ async def resolve_sandbox_dispatch_route(
     if is_air_gap_mode_enabled() and not provider_type_is_air_gap_capable(provider_type):
         raise AirGapSubstrateRefusedError(provider_type)
     validate_persistence_for_provider(profile)
-    _reject_workspace_selection_for_unsupported_provider(profile, provider_type)
+    try:
+        _reject_workspace_selection_for_unsupported_provider(profile, provider_type)
+    except WorkspaceFolderRefusedError as refusal:
+        # Emit the path-free refusal audit before re-raising: this refusal is
+        # raised at route resolution (no run/node ids are available here), so
+        # it must still leave a trail rather than failing silently.
+        if org_uuid is not None:
+            cfg = getattr(profile, "config_json", None)
+            raw_folder_id = cfg.get("workspace_folder_id") if isinstance(cfg, dict) else None
+            await _emit_workspace_mount_audit(
+                session_factory,
+                org_uuid,
+                event_type="runner_workspace_mount_refused",
+                resource_id=_parse_uuid(raw_folder_id),
+                payload=build_workspace_audit_payload(
+                    provider_type=provider_type,
+                    profile_id=str(getattr(profile, "id", "") or ""),
+                    folder_id=_parse_uuid(raw_folder_id),
+                    code=refusal.code,
+                ),
+            )
+        raise
     if provider_type == "e2b":
         hub, provider = await _build_dispatch_hub_provider(profile)
         return RunnerDispatchRoute(
@@ -726,25 +748,13 @@ def validate_e2b_dispatch_timeout(sandbox_timeout: Any, *, max_timeout_seconds: 
 def _reject_workspace_selection_for_unsupported_provider(profile: Any, provider_type: str) -> None:
     """Refuse a workspace selection on a provider that cannot mount it.
 
-    Only ``local`` and ``runner_docker`` implement host workspace folders. A
-    profile on any other provider (E2B, Kubernetes) carrying
-    ``workspace_folder_id`` or ``workspace_path`` must fail closed rather than
-    silently ignoring the selection (which would run in an ephemeral workspace
-    with no mount and no audit record).
+    Delegates to the shared rule so the dispatch route and the environment-
+    profile sandbox test refuse the same configurations with the same code.
     """
-    if provider_type in ("local", "runner_docker"):
-        return
-    cfg = getattr(profile, "config_json", None)
-    if not isinstance(cfg, dict):
-        return
-    raw_id = cfg.get("workspace_folder_id")
-    has_selection = "workspace_path" in cfg or (raw_id is not None and raw_id != "")
-    if not has_selection:
-        return
-    raise WorkspaceFolderRefusedError(
-        "workspace_selection_unsupported",
-        f"Environment profile provider '{provider_type}' does not support host workspace selection. Use a local or runner_docker profile, or clear config_json.workspace_folder_id / workspace_path.",
-    )
+    try:
+        reject_unsupported_workspace_selection(getattr(profile, "config_json", None), provider_type)
+    except WorkspaceSelectionRefusedError as refusal:
+        raise WorkspaceFolderRefusedError(refusal.code, refusal.detail) from refusal
 
 
 def _parse_uuid(value: Any) -> uuid.UUID | None:

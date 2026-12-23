@@ -52,6 +52,13 @@ from farna.core.team_visibility import (
     ENVIRONMENT_PROFILE_BINDING_TEAM_MISMATCH,
     environment_profile_team_mismatch,
 )
+from farna.core.workspace_selection import (
+    WorkspaceSelectionRefusedError,
+    build_workspace_audit_payload,
+    emit_workspace_mount_audit,
+    reject_unsupported_workspace_selection,
+    resolve_selected_workspace,
+)
 from farna.db.bundled_runner_template import TEMPLATE_CONFIG_JSON
 from farna.db.crud.environment_profile import (
     create_environment_profile,
@@ -815,7 +822,17 @@ def _egress_tier_for_provider_type(provider_type: str) -> str | None:
     return egress_tier_for_provider_type(provider_type)
 
 
-def _build_workspace_spec(profile: EnvironmentProfile) -> Any:
+def _workspace_session_factory() -> Any:
+    """Session factory for the test endpoint's workspace allowlist resolution.
+
+    Returns ``None`` in production so ``background_session`` uses the process
+    engine (``AsyncSessionLocal``); tests override this seam with their own
+    engine factory.
+    """
+    return None
+
+
+def _build_workspace_spec(profile: EnvironmentProfile, *, workspace_folder: Any | None = None) -> Any:
     from farna.core.pipeline_engine.egress import (
         WORKSPACE_METADATA_EGRESS_ALLOWLIST_KEY,
         resolve_egress,
@@ -857,6 +874,17 @@ def _build_workspace_spec(profile: EnvironmentProfile) -> Any:
     _workspace_metadata: dict[str, str] = {}
     if _egress.policy == "selected" and _egress.allowlist:
         _workspace_metadata[WORKSPACE_METADATA_EGRESS_ALLOWLIST_KEY] = json.dumps(_egress.allowlist)
+    host_workspace_path = ""
+    host_workspace_read_only = False
+    host_workspace_daemon_mapped = False
+    if workspace_folder is not None:
+        if _provider_type == "runner_docker":
+            bind_path, bind_mapped = workspace_folder.docker_bind_path()
+            host_workspace_path = str(bind_path or "")
+            host_workspace_daemon_mapped = bool(bind_mapped)
+        else:
+            host_workspace_path = str(workspace_folder.path or "")
+        host_workspace_read_only = bool(getattr(workspace_folder, "read_only", False))
     return WorkspaceSpec(
         environment_profile_id=profile.id,
         organisation_id=profile.organisation_id,
@@ -869,6 +897,9 @@ def _build_workspace_spec(profile: EnvironmentProfile) -> Any:
         persistence_policy=profile.persistence_policy,
         labels={"profile_name": profile.name},
         workspace_metadata=_workspace_metadata,
+        host_workspace_path=host_workspace_path,
+        host_workspace_read_only=host_workspace_read_only,
+        host_workspace_daemon_mapped=host_workspace_daemon_mapped,
     )
 
 
@@ -978,6 +1009,47 @@ def _sandbox_probe_command(provider_type: str | None) -> list[str]:
     return ["echo", "Hello from Farna Control sandbox"]
 
 
+def _profile_org_uuid(profile: Any) -> uuid.UUID | None:
+    raw = getattr(profile, "organisation_id", None)
+    if isinstance(raw, uuid.UUID):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return uuid.UUID(raw)
+        except ValueError:
+            return None
+    return None
+
+
+async def _emit_test_workspace_audit(
+    profile: Any,
+    *,
+    event_type: str,
+    folder_id: uuid.UUID | None,
+    code: str | None = None,
+    folder: Any | None = None,
+) -> None:
+    """Record a path-free workspace mount/refusal decision for the sandbox test."""
+    org_uuid = _profile_org_uuid(profile)
+    if org_uuid is None:
+        return
+    provider_type = (getattr(profile, "provider_type", "") or "").strip().lower()
+    await emit_workspace_mount_audit(
+        _workspace_session_factory(),
+        org_uuid,
+        event_type=event_type,
+        resource_id=folder_id,
+        payload=build_workspace_audit_payload(
+            provider_type=provider_type,
+            profile_id=str(getattr(profile, "id", "") or ""),
+            folder_id=folder_id,
+            is_default=getattr(folder, "is_default", None) if folder is not None else None,
+            read_only=getattr(folder, "read_only", None) if folder is not None else None,
+            code=code,
+        ),
+    )
+
+
 async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str]:
     """Stream sandbox lifecycle events as SSE."""
     provider_ref: str | None = None
@@ -1003,6 +1075,31 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
             yield local_failure
             return
 
+        # FAR-3546: a profile carrying a workspace selection must exercise the
+        # SAME dispatch-time resolution against the current allowlist (and emit
+        # the same path-free audit events) rather than silently provisioning an
+        # ephemeral workspace. An unsupported provider or a removed/unavailable
+        # folder is refused visibly before the hub is built.
+        provider_type = (profile.provider_type or "").strip().lower()
+        selected_workspace: Any | None = None
+        try:
+            reject_unsupported_workspace_selection(getattr(profile, "config_json", None), provider_type)
+            selected_workspace = await resolve_selected_workspace(
+                profile_config=getattr(profile, "config_json", None),
+                org_id=_profile_org_uuid(profile),
+                session_factory=_workspace_session_factory(),
+                provider_type=provider_type,
+            )
+        except WorkspaceSelectionRefusedError as refusal:
+            await _emit_test_workspace_audit(
+                profile,
+                event_type="runner_workspace_mount_refused",
+                folder_id=refusal.folder_id,
+                code=refusal.code,
+            )
+            yield _sse_event("failed", refusal.detail)
+            return
+
         await asyncio.sleep(0.5)
 
         hub = _get_hub()
@@ -1016,8 +1113,26 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
             return
         binding = assembled.execution_environment
 
-        spec = _build_workspace_spec(profile)
-        provider_ref = await binding.create_workspace(spec)
+        spec = _build_workspace_spec(profile, workspace_folder=selected_workspace)
+        try:
+            provider_ref = await binding.create_workspace(spec)
+        except Exception:
+            if selected_workspace is not None:
+                await _emit_test_workspace_audit(
+                    profile,
+                    event_type="runner_workspace_mount_refused",
+                    folder_id=selected_workspace.id,
+                    code="workspace_provision_failed",
+                    folder=selected_workspace,
+                )
+            raise
+        if selected_workspace is not None:
+            await _emit_test_workspace_audit(
+                profile,
+                event_type="runner_workspace_mounted",
+                folder_id=selected_workspace.id,
+                folder=selected_workspace,
+            )
         yield _sse_event("provisioned", f"Workspace created via {binding.adapter_identity}: {provider_ref}")
         await asyncio.sleep(0.3)
 

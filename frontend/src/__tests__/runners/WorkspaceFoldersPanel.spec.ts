@@ -97,7 +97,7 @@ describe('WorkspaceFoldersPanel', () => {
     const first = mount(WorkspaceFoldersPanel)
     await flushPromises()
     const summary = first.find('[data-testid="runner-workspace-capability"]').text()
-    expect(summary).toContain('MCP executor not found')
+    expect(summary).toContain('MXC executor not found')
     expect(summary).toContain('the default folder is not in the allowlist')
     expect(summary).not.toContain('executor_missing')
 
@@ -111,8 +111,72 @@ describe('WorkspaceFoldersPanel', () => {
     const second = mount(WorkspaceFoldersPanel)
     await flushPromises()
     const secondSummary = second.find('[data-testid="runner-workspace-capability"]').text()
-    expect(secondSummary).toContain('MCP executor unusable')
+    expect(secondSummary).toContain('MXC executor unusable')
     expect(secondSummary).toContain('the default folder is missing on disk')
+  })
+
+  it('marks an allowlisted default folder that is missing on disk', async () => {
+    api.GET.mockResolvedValueOnce(payload([FOLDER], { default_workspace_exists: false }))
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="runner-workspace-capability"]').text()).toContain(
+      'Default workspace (allowlisted, missing on disk)',
+    )
+  })
+
+  it('shows a neutral hint and keeps read-only disabled until capability loads', async () => {
+    let resolveGet: ((value: unknown) => void) | undefined
+    api.GET.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveGet = resolve
+      }),
+    )
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="runner-workspace-capability"]').exists()).toBe(false)
+    const checkbox = wrapper.find('[data-testid="runner-workspace-readonly-input"]')
+    expect((checkbox.element as HTMLInputElement).disabled).toBe(true)
+    const hint = wrapper.find('[data-testid="runner-workspace-readonly-hint"]')
+    expect(hint.text()).toContain('Checking whether read-only folders are supported')
+    expect(hint.text()).not.toContain('not configured on this deployment')
+
+    resolveGet?.(payload())
+    await flushPromises()
+    expect(wrapper.find('[data-testid="runner-workspace-readonly-hint"]').exists()).toBe(false)
+    expect((wrapper.find('[data-testid="runner-workspace-readonly-input"]').element as HTMLInputElement).disabled).toBe(false)
+  })
+
+  it('branches the read-only hint on Docker support and local support', async () => {
+    api.GET.mockResolvedValueOnce(
+      payload([FOLDER], { docker_engine_configured: true, docker_supports_read_only: false, local_supports_read_only: false }),
+    )
+    const unsupported = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+    expect(unsupported.find('[data-testid="runner-workspace-readonly-hint"]').text()).toContain(
+      'not supported by this deployment',
+    )
+
+    api.GET.mockResolvedValueOnce(
+      payload([FOLDER], { docker_engine_configured: false, docker_supports_read_only: false, local_supports_read_only: true }),
+    )
+    const localSupported = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+    expect((localSupported.find('[data-testid="runner-workspace-readonly-input"]').element as HTMLInputElement).disabled).toBe(false)
+    expect(localSupported.find('[data-testid="runner-workspace-readonly-hint"]').exists()).toBe(false)
+  })
+
+  it('links the disabled read-only control to its hint with aria-describedby', async () => {
+    api.GET.mockResolvedValueOnce(
+      payload([FOLDER], { docker_engine_configured: false, docker_supports_read_only: false }),
+    )
+    const wrapper = mount(WorkspaceFoldersPanel)
+    await flushPromises()
+
+    const checkbox = wrapper.find('[data-testid="runner-workspace-readonly-input"]')
+    expect(checkbox.attributes('aria-describedby')).toBe('runner-workspace-readonly-hint')
+    expect(wrapper.find('#runner-workspace-readonly-hint').exists()).toBe(true)
   })
 
   it('disables the read-only option with an explanation when no Docker engine is configured', async () => {
@@ -176,6 +240,49 @@ describe('WorkspaceFoldersPanel', () => {
     expect(wrapper.find('[data-testid="runner-workspace-remove-confirm"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="runner-workspace-remove"]').exists()).toBe(true)
     expect(api.DELETE).not.toHaveBeenCalled()
+  })
+
+  it('moves focus to the confirm button, back to Remove on cancel, and to a sensible target after removal', async () => {
+    api.DELETE.mockResolvedValue({ data: FOLDER, error: null })
+    api.GET.mockResolvedValueOnce(payload()).mockResolvedValueOnce(payload([]))
+    const wrapper = mount(WorkspaceFoldersPanel, { attachTo: document.body })
+    await flushPromises()
+    try {
+      const removeButton = wrapper.find('[data-testid="runner-workspace-remove"]')
+      await removeButton.trigger('click')
+      await nextTick()
+      const confirmButton = wrapper.find('[data-testid="runner-workspace-remove-confirm"]')
+      expect(document.activeElement).toBe(confirmButton.element)
+
+      await wrapper.find('[data-testid="runner-workspace-remove-cancel"]').trigger('click')
+      await nextTick()
+      expect(document.activeElement).toBe(wrapper.find('[data-testid="runner-workspace-remove"]').element)
+
+      await wrapper.find('[data-testid="runner-workspace-remove"]').trigger('click')
+      await nextTick()
+      await wrapper.find('[data-testid="runner-workspace-remove-confirm"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="runner-workspace-empty"]').exists()).toBe(true)
+      expect(document.activeElement).toBe(wrapper.find('[data-testid="runner-workspace-path-input"]').element)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('focuses the next remaining Remove button after a removal', async () => {
+    api.DELETE.mockResolvedValue({ data: FOLDER, error: null })
+    api.GET.mockResolvedValueOnce(payload()).mockResolvedValueOnce(payload([ADDED]))
+    const wrapper = mount(WorkspaceFoldersPanel, { attachTo: document.body })
+    await flushPromises()
+    try {
+      await wrapper.find('[data-testid="runner-workspace-remove"]').trigger('click')
+      await nextTick()
+      await wrapper.find('[data-testid="runner-workspace-remove-confirm"]').trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(wrapper.find('[data-testid="runner-workspace-remove"]').element)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('removes a confirmed folder through the API and announces the outcome', async () => {

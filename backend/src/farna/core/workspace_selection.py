@@ -47,14 +47,19 @@ from farna.core.workspace_paths import (
 )
 
 __all__ = [
+    "SUPPORTED_WORKSPACE_PROVIDERS",
     "PendingWorkspaceSelection",
     "WorkspaceSelectionRefusedError",
     "build_workspace_audit_payload",
     "emit_workspace_mount_audit",
+    "reject_unsupported_workspace_selection",
     "resolve_selected_workspace",
 ]
 
 _log = logging.getLogger(__name__)
+
+#: Providers that can mount an allowlisted host workspace folder.
+SUPPORTED_WORKSPACE_PROVIDERS = frozenset({"local", "runner_docker"})
 
 
 class WorkspaceSelectionRefusedError(ValueError):
@@ -81,11 +86,34 @@ def _parse_uuid(value: Any) -> uuid.UUID | None:
         return None
 
 
+def reject_unsupported_workspace_selection(profile_config: Any, provider_type: str) -> None:
+    """Refuse a workspace selection on a provider that cannot mount it.
+
+    Only ``local`` and ``runner_docker`` implement host workspace folders. A
+    profile on any other provider carrying ``workspace_folder_id`` or
+    ``workspace_path`` must fail closed rather than silently ignoring the
+    selection (which would run in an ephemeral workspace with no mount and no
+    audit record).
+    """
+    if provider_type in SUPPORTED_WORKSPACE_PROVIDERS:
+        return
+    cfg = profile_config if isinstance(profile_config, dict) else {}
+    raw_id = cfg.get("workspace_folder_id")
+    has_selection = "workspace_path" in cfg or (raw_id is not None and raw_id != "")
+    if not has_selection:
+        return
+    raise WorkspaceSelectionRefusedError(
+        "workspace_selection_unsupported",
+        f"Environment profile provider '{provider_type}' does not support host workspace selection. Use a local or runner_docker profile, or clear config_json.workspace_folder_id / workspace_path.",
+        folder_id=_parse_uuid(raw_id) if isinstance(raw_id, str) else None,
+    )
+
+
 def build_workspace_audit_payload(
     *,
     provider_type: str,
-    run_id: str,
-    node_id: str,
+    run_id: str | None = None,
+    node_id: str | None = None,
     profile_id: str,
     folder_id: uuid.UUID | str | None = None,
     is_default: bool | None = None,
@@ -96,14 +124,18 @@ def build_workspace_audit_payload(
 
     Only identifiers, booleans and outcome codes are emitted — a host path is
     never persisted to the audit log (the allowlist management API is the only
-    surface that returns a resolved path).
+    surface that returns a resolved path). ``run_id`` / ``node_id`` are omitted
+    when the decision happens outside a run dispatch (route resolution and the
+    environment-profile sandbox test carry no run/node).
     """
     payload: dict[str, Any] = {
         "provider_type": provider_type,
-        "run_id": run_id,
-        "node_id": node_id,
         "profile_id": profile_id,
     }
+    if run_id is not None:
+        payload["run_id"] = run_id
+    if node_id is not None:
+        payload["node_id"] = node_id
     if folder_id is not None:
         payload["folder_id"] = str(folder_id)
     if is_default is not None:
@@ -236,6 +268,7 @@ async def resolve_selected_workspace(
     unsupported by the selected provider.
     """
     cfg = profile_config if isinstance(profile_config, dict) else {}
+    reject_unsupported_workspace_selection(cfg, provider_type)
     if "workspace_path" in cfg:
         raise WorkspaceSelectionRefusedError(
             "workspace_path_not_allowed",
@@ -266,8 +299,19 @@ async def resolve_selected_workspace(
     from farna.core.workspace_allowlist import get_runner_workspace_folder, revalidate_selected_folder
     from farna.db.background import background_session
 
-    async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
-        folder = await get_runner_workspace_folder(session, org_uuid, folder_id, seed_default=True)
+    try:
+        async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
+            folder = await get_runner_workspace_folder(session, org_uuid, folder_id, seed_default=True)
+    except WorkspacePathValidationError as exc:
+        # A misconfigured default workspace path on a never-seeded org fails
+        # the first-read seed. Raise the typed refusal with a path-free detail
+        # (the raw validation message names the host path) and let the caller
+        # emit the refusal audit.
+        raise WorkspaceSelectionRefusedError(
+            "workspace_allowlist_unavailable",
+            f"The organisation's runner workspace allowlist could not be initialised because the default workspace folder is misconfigured ({exc.code}); correct the default workspace path configuration.",
+            folder_id=folder_id,
+        ) from None
     if folder is None:
         raise WorkspaceSelectionRefusedError(
             "workspace_folder_not_allowlisted",

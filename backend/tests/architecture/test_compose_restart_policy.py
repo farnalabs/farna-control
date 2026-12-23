@@ -37,9 +37,9 @@ Documented exemptions:
   stubs only re-add a bind mount and inherit the base service's restart policy,
   so it is exempt for the same reason as the ``runner*.yml`` overlays below.
 * ``workspace-init`` - the FAR-3546 one-shot root init service
-  (``restart: "no"`` by design; app services gate on
-  ``condition: service_completed_successfully``). It is not long-running and
-  must NOT self-restart on a clean one-shot exit.
+  (``restart: "no"`` by design). It is best-effort and NON-BLOCKING: no app
+  service depends on it, and its script logs a warning and exits 0 on failure,
+  so it must NOT self-restart on a clean one-shot exit.
 
 Overlay files (``deploy/compose/runner.yml``, ``deploy/compose/runner-ci.yml``)
 are deliberately NOT enumerated: they are partial overlays applied on top of a
@@ -87,7 +87,7 @@ _EXEMPT_COMPOSE_FILES: frozenset[Path] = frozenset(
 _EXEMPT_PROFILES: frozenset[str] = frozenset({"observability"})
 
 #: Documented one-shot init services. They must declare ``restart: "no"`` and
-#: gate their consumers with ``service_completed_successfully`` (asserted by
+#: must not block their consumers (asserted by
 #: backend/tests/unit/scripts/test_runner_workspace_provisioning.py).
 _ONE_SHOT_SERVICES: frozenset[str] = frozenset({"workspace-init"})
 

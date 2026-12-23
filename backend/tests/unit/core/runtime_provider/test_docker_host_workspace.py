@@ -29,6 +29,7 @@ def test_no_host_workspace_keeps_tmpfs_defaults_and_no_bind() -> None:
     host_config = config["HostConfig"]
     assert isinstance(host_config, dict)
     assert "Binds" not in host_config
+    assert "Umask" not in host_config
     assert "WorkingDir" not in config
     tmpfs = host_config["Tmpfs"]
     assert isinstance(tmpfs, dict)
@@ -44,6 +45,7 @@ def test_host_workspace_is_the_only_rw_bind_mount(tmp_path: Path) -> None:
     host_config = config["HostConfig"]
     assert isinstance(host_config, dict)
     assert host_config["Binds"] == [f"{folder.resolve().as_posix()}:/workspace:rw"]
+    assert host_config["Umask"] == "0002"
     assert config["WorkingDir"] == "/workspace"
     env = config["Env"]
     assert isinstance(env, list)

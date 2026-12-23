@@ -14,11 +14,18 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
+from farna.api.routes import environment_profiles as env_profiles_routes
 from farna.api.routes import runners as runners_routes
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core.runtime_provider.hub import RuntimeProviderHub
+from farna.core.workspace_allowlist import (
+    add_runner_workspace_folder,
+    remove_runner_workspace_folder,
+)
 from farna.db.models.base import Base
 from farna.db.models.organisation import Organisation
+from farna.db.rls import set_rls_org
 from farna.launcher.env_contract import LOCAL_WORKSPACE_DIR_ENV
 from farna.settings import Settings, get_settings
 
@@ -138,9 +145,17 @@ async def test_list_seeds_default_folder_and_capability(
     assert capability["allowlist_enforced"] is True
     assert capability["local_runner_available"] is True
     assert capability["default_workspace_exists"] is True
-    # The capability payload is non-sensitive: never an absolute host path.
+    # The capability payload is non-sensitive: never an absolute host path,
+    # but it does carry path-free folder summaries for operators.
     assert "default_workspace_path" not in capability
     assert str(tmp_path) not in str(capability)
+    summaries = capability["folders"]
+    assert len(summaries) == 1
+    assert summaries[0]["id"] == folders[0]["id"]
+    assert summaries[0]["name"] == folders[0]["name"]
+    assert summaries[0]["is_default"] is True
+    assert summaries[0]["read_only"] is False
+    assert "path" not in summaries[0]
 
 
 async def test_add_list_remove_folder_and_audit(
@@ -229,6 +244,13 @@ async def test_capability_route_returns_no_host_path(operator_client: AsyncClien
     assert isinstance(body["default_workspace_exists"], bool)
     assert body["workspace_selection_field"] == "config_json.workspace_folder_id"
     assert body["docker_engine_configured"] is True
+    # Operators get path-free folder summaries so they can select a folder.
+    summaries = body["folders"]
+    assert len(summaries) == 1
+    assert summaries[0]["is_default"] is True
+    assert summaries[0]["name"]
+    assert "path" not in summaries[0]
+    assert str(tmp_path) not in str(summaries)
 
 
 async def test_operator_can_read_capability_but_not_the_admin_folder_list_or_mutate(
@@ -239,10 +261,69 @@ async def test_operator_can_read_capability_but_not_the_admin_folder_list_or_mut
     folder.mkdir()
     capability_resp = await operator_client.get("/api/v1/runners/workspaces/capability")
     assert capability_resp.status_code == 200
+    capability_body = capability_resp.json()
+    assert capability_body["folders"][0]["is_default"] is True
+    assert str(tmp_path) not in capability_resp.text
     read_resp = await operator_client.get("/api/v1/runners/workspaces")
     assert read_resp.status_code == 403
     write_resp = await operator_client.post("/api/v1/runners/workspaces", json={"path": str(folder)})
     assert write_resp.status_code == 403
+
+
+async def test_capability_route_invalid_default_path_error_is_path_free(
+    operator_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.workspace_paths import WorkspacePathValidationError
+
+    async def _raise(*_args: object, **_kwargs: object) -> list[object]:
+        raise WorkspacePathValidationError("workspace_path_not_found", "Workspace folder '/secret/host/path' does not exist on this host.")
+
+    monkeypatch.setattr(runners_routes, "list_runner_workspace_folders", _raise)
+    resp = await operator_client.get("/api/v1/runners/workspaces/capability")
+    assert resp.status_code == 500
+    assert "workspace_path_not_found" in resp.json()["detail"]
+    assert "/secret/host/path" not in resp.text
+
+
+async def test_capability_route_maps_missing_org_to_404(
+    operator_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _raise(*_args: object, **_kwargs: object) -> list[object]:
+        raise LookupError("organisation not found")
+
+    monkeypatch.setattr(runners_routes, "list_runner_workspace_folders", _raise)
+    resp = await operator_client.get("/api/v1/runners/workspaces/capability")
+    assert resp.status_code == 404
+
+
+async def test_mutation_success_records_coarse_audited_event(
+    admin_client: AsyncClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The audited dependency must emit the success event even though the
+    handler also writes its rich event post-commit (fail-open)."""
+    coarse = AsyncMock()
+    monkeypatch.setattr("farna.core.audit_coverage.append_audit_event_isolated", coarse)
+    folder = tmp_path / "audited"
+    folder.mkdir()
+    created = await admin_client.post("/api/v1/runners/workspaces", json={"path": str(folder)})
+    assert created.status_code == 201
+    coarse.assert_awaited_once()
+    kwargs = coarse.await_args.kwargs
+    assert kwargs["event_type"] == "api_access_post"
+    assert kwargs["resource_type"] == "runner_workspace_folder"
+    assert kwargs["payload"]["outcome"] == "success"
+
+    coarse.reset_mock()
+    removed = await admin_client.delete(f"/api/v1/runners/workspaces/{created.json()['id']}")
+    assert removed.status_code == 200
+    coarse.assert_awaited_once()
+    delete_kwargs = coarse.await_args.kwargs
+    assert delete_kwargs["event_type"] == "api_access_delete"
+    assert delete_kwargs["payload"]["outcome"] == "success"
 
 
 async def test_viewer_cannot_read_or_mutate(viewer_client: AsyncClient, tmp_path: Path) -> None:
@@ -344,3 +425,221 @@ async def test_cross_org_isolation_through_api(maker: async_sessionmaker[AsyncSe
             assert deleted.status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+# ---------------------------------------------------------------------------
+# Environment-profile sandbox test endpoint: workspace selection resolution
+# ---------------------------------------------------------------------------
+
+
+def _env_profile(config_json: dict[str, object], *, provider_type: str = "runner_docker", profile_id: uuid.UUID | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=profile_id or uuid.uuid4(),
+        organisation_id=_ORG_ID,
+        name="Runner test profile",
+        provider_type=provider_type,
+        config_json=config_json,
+        capabilities_json=[],
+        image_ref="runner:latest@sha256:" + "0" * 64,
+        network_policy="outbound",
+        persistence_policy="ephemeral",
+    )
+
+
+def _stub_hub(provider_type: str, *, create_error: Exception | None = None) -> tuple[RuntimeProviderHub, MagicMock]:
+    hub = RuntimeProviderHub()
+    provider = MagicMock()
+    provider.create_workspace = AsyncMock(return_value="ws-ref-test", side_effect=create_error)
+    provider.exec_command = AsyncMock(return_value=SimpleNamespace(exit_code=0, stdout="ok", stderr="", duration_ms=1))
+    provider.destroy_workspace = AsyncMock()
+    provider.close = AsyncMock()
+    hub.register(provider_type, provider)
+    return hub, provider
+
+
+class _AuditRecorder:
+    def __init__(self) -> None:
+        self.events: list[dict[str, object]] = []
+
+    async def __call__(self, session_factory: object, org_uuid: uuid.UUID, *, event_type: str, resource_id: uuid.UUID | None, payload: dict[str, object]) -> None:
+        self.events.append(
+            {
+                "session_factory": session_factory,
+                "org_uuid": org_uuid,
+                "event_type": event_type,
+                "resource_id": resource_id,
+                "payload": payload,
+            }
+        )
+
+
+async def _collect_test_stream(profile: SimpleNamespace) -> str:
+    chunks: list[str] = []
+    async for chunk in env_profiles_routes._sandbox_test_stream(profile):  # type: ignore[arg-type]  # SimpleNamespace stands in for the profile row
+        chunks.append(chunk)
+    return "".join(chunks)
+
+
+async def test_env_profile_test_uses_selected_workspace_and_audits_mount(
+    maker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = tmp_path / "profile-workspace"
+    folder.mkdir()
+    folder.chmod(0o777)
+    async with maker() as session, session.begin():
+        await set_rls_org(session, _ORG_ID)
+        added = await add_runner_workspace_folder(session, _ORG_ID, path=str(folder), name="Profile folder")
+    profile = _env_profile({"workspace_folder_id": str(added.id)})
+    hub, provider = _stub_hub("runner_docker")
+    audit = _AuditRecorder()
+    monkeypatch.setattr(env_profiles_routes, "_get_hub", lambda: hub)
+    monkeypatch.setattr(env_profiles_routes, "_workspace_session_factory", lambda: maker)
+    monkeypatch.setattr(env_profiles_routes, "emit_workspace_mount_audit", audit)
+
+    body = await _collect_test_stream(profile)
+
+    assert "provisioned" in body
+    assert "command_complete" in body
+    assert "destroyed" in body
+    provider.create_workspace.assert_awaited_once()
+    spec = provider.create_workspace.await_args.args[0]
+    assert spec.host_workspace_path == str(folder.resolve())
+    assert spec.host_workspace_read_only is False
+    assert len(audit.events) == 1
+    event = audit.events[0]
+    assert event["event_type"] == "runner_workspace_mounted"
+    assert event["resource_id"] == added.id
+    payload = event["payload"]
+    assert payload["folder_id"] == str(added.id)
+    assert payload["profile_id"] == str(profile.id)
+    assert "path" not in payload
+    assert "run_id" not in payload
+    assert "node_id" not in payload
+    assert str(folder.resolve()) not in str(payload)
+
+
+async def test_env_profile_test_refuses_removed_workspace_and_audits_refusal(
+    maker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = tmp_path / "removed-workspace"
+    folder.mkdir()
+    async with maker() as session, session.begin():
+        await set_rls_org(session, _ORG_ID)
+        added = await add_runner_workspace_folder(session, _ORG_ID, path=str(folder))
+    async with maker() as session, session.begin():
+        await set_rls_org(session, _ORG_ID)
+        removed = await remove_runner_workspace_folder(session, _ORG_ID, added.id)
+        assert removed is not None
+    profile = _env_profile({"workspace_folder_id": str(added.id)})
+    hub, provider = _stub_hub("runner_docker")
+    audit = _AuditRecorder()
+    monkeypatch.setattr(env_profiles_routes, "_get_hub", lambda: hub)
+    monkeypatch.setattr(env_profiles_routes, "_workspace_session_factory", lambda: maker)
+    monkeypatch.setattr(env_profiles_routes, "emit_workspace_mount_audit", audit)
+
+    body = await _collect_test_stream(profile)
+
+    assert '"event": "failed"' in body
+    assert "not in this organisation's runner workspace allowlist" in body
+    assert '"event": "provisioned"' not in body
+    provider.create_workspace.assert_not_awaited()
+    assert len(audit.events) == 1
+    event = audit.events[0]
+    assert event["event_type"] == "runner_workspace_mount_refused"
+    assert event["payload"]["code"] == "workspace_folder_not_allowlisted"
+    assert event["payload"]["folder_id"] == str(added.id)
+    assert str(folder.resolve()) not in str(event["payload"])
+
+
+async def test_env_profile_test_unsupported_provider_selection_is_refused_and_audited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = _env_profile({"workspace_folder_id": str(uuid.uuid4())}, provider_type="e2b")
+    audit = _AuditRecorder()
+    hub_calls: list[object] = []
+
+    def _get_hub() -> RuntimeProviderHub:
+        hub_calls.append("called")
+        return RuntimeProviderHub()
+
+    monkeypatch.setattr(env_profiles_routes, "_get_hub", _get_hub)
+    monkeypatch.setattr(env_profiles_routes, "emit_workspace_mount_audit", audit)
+
+    body = await _collect_test_stream(profile)
+
+    assert '"event": "failed"' in body
+    assert "does not support host workspace selection" in body
+    assert '"event": "provisioned"' not in body
+    assert not hub_calls
+    assert len(audit.events) == 1
+    assert audit.events[0]["event_type"] == "runner_workspace_mount_refused"
+    assert audit.events[0]["payload"]["code"] == "workspace_selection_unsupported"
+
+
+async def test_env_profile_test_creation_failure_audits_refusal(
+    maker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = tmp_path / "failing-workspace"
+    folder.mkdir()
+    folder.chmod(0o777)
+    async with maker() as session, session.begin():
+        await set_rls_org(session, _ORG_ID)
+        added = await add_runner_workspace_folder(session, _ORG_ID, path=str(folder))
+    profile = _env_profile({"workspace_folder_id": str(added.id)})
+    hub, provider = _stub_hub("runner_docker", create_error=RuntimeError("provider exploded"))
+    audit = _AuditRecorder()
+    monkeypatch.setattr(env_profiles_routes, "_get_hub", lambda: hub)
+    monkeypatch.setattr(env_profiles_routes, "_workspace_session_factory", lambda: maker)
+    monkeypatch.setattr(env_profiles_routes, "emit_workspace_mount_audit", audit)
+
+    body = await _collect_test_stream(profile)
+
+    assert '"event": "failed"' in body
+    provider.create_workspace.assert_awaited_once()
+    assert len(audit.events) == 1
+    assert audit.events[0]["event_type"] == "runner_workspace_mount_refused"
+    assert audit.events[0]["payload"]["code"] == "workspace_provision_failed"
+    assert audit.events[0]["payload"]["folder_id"] == str(added.id)
+    assert str(folder.resolve()) not in str(audit.events[0]["payload"])
+
+
+def test_env_profile_build_spec_uses_local_workspace_path_without_daemon_mapping() -> None:
+    from farna.core.workspace_paths import SelectedWorkspaceFolder
+
+    profile = _env_profile({}, provider_type="local")
+    selected = SelectedWorkspaceFolder(
+        id=uuid.uuid4(),
+        name="Local folder",
+        path="/srv/local-workspace",
+        read_only=False,
+    )
+    spec = env_profiles_routes._build_workspace_spec(profile, workspace_folder=selected)
+    assert spec.host_workspace_path == "/srv/local-workspace"
+    assert spec.host_workspace_daemon_mapped is False
+    assert spec.host_workspace_read_only is False
+
+
+def test_profile_org_uuid_accepts_uuid_and_valid_string_and_rejects_others() -> None:
+    profile_uuid = uuid.uuid4()
+    assert env_profiles_routes._profile_org_uuid(SimpleNamespace(organisation_id=profile_uuid)) == profile_uuid
+    assert env_profiles_routes._profile_org_uuid(SimpleNamespace(organisation_id=str(profile_uuid))) == profile_uuid
+    assert env_profiles_routes._profile_org_uuid(SimpleNamespace(organisation_id="not-a-uuid")) is None
+    assert env_profiles_routes._profile_org_uuid(SimpleNamespace(organisation_id=None)) is None
+
+
+async def test_emit_test_workspace_audit_skips_without_organisation(monkeypatch: pytest.MonkeyPatch) -> None:
+    audit = _AuditRecorder()
+    monkeypatch.setattr(env_profiles_routes, "emit_workspace_mount_audit", audit)
+    profile = SimpleNamespace(id=uuid.uuid4(), organisation_id=None, provider_type="local")
+    await env_profiles_routes._emit_test_workspace_audit(
+        profile,
+        event_type="runner_workspace_mount_refused",
+        folder_id=None,
+    )
+    assert not audit.events

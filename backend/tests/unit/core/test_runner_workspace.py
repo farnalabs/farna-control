@@ -383,3 +383,30 @@ class TestDockerRunnerFolderAccess:
 
         monkeypatch.setattr(Path, "stat", _boom)
         assert _docker_runner_can_access(self._folder()) is False
+
+
+class TestLauncherWorkspaceEnvExport:
+    def test_export_local_workspace_env_sets_and_clears_os_environ(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.launcher.config_source import export_local_workspace_env
+
+        monkeypatch.delenv(LOCAL_WORKSPACE_DIR_ENV, raising=False)
+        monkeypatch.delenv(LOCAL_WORKSPACE_HOST_DIR_ENV, raising=False)
+        export_local_workspace_env(
+            {
+                LOCAL_WORKSPACE_DIR_ENV: "/srv/custom-workspace",
+                LOCAL_WORKSPACE_HOST_DIR_ENV: "/host/custom-workspace",
+            }
+        )
+        assert os.environ[LOCAL_WORKSPACE_DIR_ENV] == "/srv/custom-workspace"
+        assert os.environ[LOCAL_WORKSPACE_HOST_DIR_ENV] == "/host/custom-workspace"
+        monkeypatch.delenv(LOCAL_WORKSPACE_DIR_ENV)
+        monkeypatch.delenv(LOCAL_WORKSPACE_HOST_DIR_ENV)
+        export_local_workspace_env({LOCAL_WORKSPACE_DIR_ENV: "", LOCAL_WORKSPACE_HOST_DIR_ENV: ""})
+        assert LOCAL_WORKSPACE_DIR_ENV not in os.environ
+        assert LOCAL_WORKSPACE_HOST_DIR_ENV not in os.environ
+
+    def test_workspace_env_names_are_persisted_runtime_keys(self) -> None:
+        from farna.launcher.config_source import _RUNTIME_KEY_NAMES
+
+        assert LOCAL_WORKSPACE_DIR_ENV in _RUNTIME_KEY_NAMES
+        assert LOCAL_WORKSPACE_HOST_DIR_ENV in _RUNTIME_KEY_NAMES

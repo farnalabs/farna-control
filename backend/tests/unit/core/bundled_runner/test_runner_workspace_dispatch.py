@@ -1035,30 +1035,95 @@ async def test_workspace_selection_is_refused_on_unsupported_providers(
 ) -> None:
     profile = _profile({"workspace_folder_id": str(_ALLOWED_ID)})
     profile.provider_type = provider_type
+    audit = _RecordingAudit()
     monkeypatch.setattr(runner_dispatch, "load_environment_profile", AsyncMock(return_value=profile))
     monkeypatch.setattr(runner_dispatch, "_assert_team_scope_backstop", AsyncMock(return_value=None))
+    monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", audit)
 
     with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
         await runner_dispatch.resolve_sandbox_dispatch_route(None, str(_ORG), str(profile.id))
 
     assert excinfo.value.code == "workspace_selection_unsupported"
+    assert len(audit.events) == 1
+    event = audit.events[0]
+    assert event["event_type"] == "runner_workspace_mount_refused"
+    assert event["payload"]["code"] == "workspace_selection_unsupported"
+    assert event["payload"]["profile_id"] == str(profile.id)
+    assert event["payload"]["folder_id"] == str(_ALLOWED_ID)
+    assert "run_id" not in event["payload"]
+    assert "node_id" not in event["payload"]
+    assert "path" not in event["payload"]
+
+
+async def test_unsupported_provider_selection_refusal_without_org_context_skips_audit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = _profile({"workspace_folder_id": str(_ALLOWED_ID)})
+    profile.provider_type = "e2b"
+    audit = _RecordingAudit()
+    monkeypatch.setattr(runner_dispatch, "load_environment_profile", AsyncMock(return_value=profile))
+    monkeypatch.setattr(runner_dispatch, "_assert_team_scope_backstop", AsyncMock(return_value=None))
+    monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", audit)
+
+    with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
+        await runner_dispatch.resolve_sandbox_dispatch_route(None, None, str(profile.id))
+
+    assert excinfo.value.code == "workspace_selection_unsupported"
+    assert not audit.events
 
 
 async def test_workspace_path_on_unsupported_provider_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     profile = _profile({"workspace_path": "/srv/raw"})
     profile.provider_type = "e2b"
+    audit = _RecordingAudit()
     monkeypatch.setattr(runner_dispatch, "load_environment_profile", AsyncMock(return_value=profile))
     monkeypatch.setattr(runner_dispatch, "_assert_team_scope_backstop", AsyncMock(return_value=None))
+    monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", audit)
 
     with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
         await runner_dispatch.resolve_sandbox_dispatch_route(None, str(_ORG), str(profile.id))
 
     assert excinfo.value.code == "workspace_selection_unsupported"
+    assert audit.events[0]["event_type"] == "runner_workspace_mount_refused"
+    assert audit.events[0]["payload"]["code"] == "workspace_selection_unsupported"
+    assert "/srv/raw" not in str(audit.events[0]["payload"])
 
 
 def test_unsupported_provider_without_selection_does_not_refuse() -> None:
     assert runner_dispatch._reject_workspace_selection_for_unsupported_provider(_profile(["not", "a", "dict"]), "e2b") is None
     assert runner_dispatch._reject_workspace_selection_for_unsupported_provider(_profile({}), "kubernetes") is None
+
+
+async def test_misconfigured_default_path_on_never_seeded_org_is_typed_refusal_with_audit(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A never-seeded org whose default workspace path is invalid (e.g. '/')
+    must fail with the typed refusal (path-free) and emit the refusal audit."""
+    org = uuid.UUID("00000000-0000-0000-0000-0000000000c3")
+    async with maker() as session, session.begin():
+        session.add(Organisation(id=org, name="Misconfigured Org", slug="runner-workspace-misconfigured", settings_json={}))
+    monkeypatch.setenv(LOCAL_WORKSPACE_DIR_ENV, "/")
+    audit = _RecordingAudit()
+    monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", audit)
+    profile = _profile({"workspace_folder_id": str(_ALLOWED_ID)})
+
+    with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
+        await _resolve_workspace_folder_for_dispatch(
+            profile,
+            org_id=str(org),
+            session_factory=maker,
+            run_id="run-misconfigured",
+            node_id="node-misconfigured",
+        )
+
+    assert excinfo.value.code == "workspace_allowlist_unavailable"
+    assert "workspace_path_root_forbidden" in str(excinfo.value)
+    assert "Refusing to allow the filesystem root" not in str(excinfo.value)
+    assert audit.events[0]["event_type"] == "runner_workspace_mount_refused"
+    assert audit.events[0]["payload"]["code"] == "workspace_allowlist_unavailable"
+    assert audit.events[0]["payload"]["run_id"] == "run-misconfigured"
+    assert "path" not in audit.events[0]["payload"]
 
 
 async def test_local_route_refusal_without_org_context_skips_audit(

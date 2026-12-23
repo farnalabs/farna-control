@@ -87,6 +87,7 @@ __all__ = [
     "compose_config",
     "compose_existing_config",
     "export_analytics_env",
+    "export_local_workspace_env",
     "load_launcher_config_inputs",
     "render_env_file",
     "resolve_pinned_runtime_keys",
@@ -382,6 +383,24 @@ def _resolve_evidence_signing_key(composed: dict[str, str], data_dir: Path) -> N
     composed[EVIDENCE_SIGNING_KEY_FILE_ENV] = str(load_or_create_evidence_signing_key(data_dir))
 
 
+def export_local_workspace_env(composed: dict[str, str]) -> None:
+    """Export the RESOLVED default-workspace settings to ``os.environ``.
+
+    The installers persist ``FARNA_CONTROL_LOCAL_WORKSPACE_DIR`` into
+    ``config.env`` (so the service and installer agree), and the launcher
+    carries it through ``resolve_pinned_runtime_keys``. But the path resolver
+    reads ``os.environ`` directly and the SAQ children are separate processes
+    that inherit the launcher's environment, so the resolved value must be
+    exported before children spawn — otherwise the API and workers would fall
+    back to the per-user default while the installer created a custom folder.
+    Absent/blank values are never exported.
+    """
+    for key in (LOCAL_WORKSPACE_DIR_ENV, LOCAL_WORKSPACE_HOST_DIR_ENV):
+        value = composed.get(key)
+        if value:
+            os.environ[key] = value
+
+
 def write_pinned_env_file(
     data_dir: Path,
     state: LauncherState,
@@ -412,6 +431,7 @@ def write_pinned_env_file(
     except OSError:
         pass  # unreadable existing file: the overwrite proceeds and is logged by the writer
     _write_env_file(str(path), rendered)
+    export_local_workspace_env(composed)
     if is_windows():
         try:
             _harden_windows_config_acl(path)
