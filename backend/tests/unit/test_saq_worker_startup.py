@@ -79,12 +79,16 @@ class TestSettingsWireStartupHook:
             patch.object(sw, "_build_queue", return_value=MagicMock()),
         ):
             settings = sw._base_worker_settings("runs", [])
-        assert settings["startup"] is sw._startup_event_bus_hook
+        assert settings["startup"] == [
+            sw._startup_event_bus_hook,
+            sw._startup_worker_heartbeat_hook,
+            sw._startup_worker_readiness_hook,
+        ]
 
     def test_runs_settings_includes_startup_hook(self) -> None:
-        # FAR-3149: the runs worker carries TWO startup hooks — the event-bus
-        # wiring plus the takeover nudge — so ``startup`` is a list, not the
-        # single base hook.
+        # FAR-3149/FAR-3492: the runs worker carries FOUR startup hooks — the
+        # event-bus wiring, the takeover nudge, the heartbeat refresher and the
+        # opt-in readiness listener — so ``startup`` is a list.
         with (
             patch.object(sw, "get_settings", return_value=_settings()),
             patch.object(sw, "_build_queue", return_value=MagicMock()),
@@ -93,6 +97,8 @@ class TestSettingsWireStartupHook:
         assert settings["startup"] == [
             sw._startup_event_bus_hook,
             sw._startup_takeover_nudge_hook,
+            sw._startup_worker_heartbeat_hook,
+            sw._startup_worker_readiness_hook,
         ]
 
     def test_system_settings_includes_startup_hook(self) -> None:
@@ -101,7 +107,11 @@ class TestSettingsWireStartupHook:
             patch.object(sw, "_build_queue", return_value=MagicMock()),
         ):
             settings = sw.system_settings()
-        assert settings["startup"] is sw._startup_event_bus_hook
+        assert settings["startup"] == [
+            sw._startup_event_bus_hook,
+            sw._startup_worker_heartbeat_hook,
+            sw._startup_worker_readiness_hook,
+        ]
 
     def test_settings_still_build_when_broker_init_would_raise(self) -> None:
         """Broker init raising must not prevent settings construction.
@@ -118,7 +128,11 @@ class TestSettingsWireStartupHook:
             ),
         ):
             settings = sw._base_worker_settings("runs", [])
-        assert settings["startup"] is sw._startup_event_bus_hook
+        assert settings["startup"] == [
+            sw._startup_event_bus_hook,
+            sw._startup_worker_heartbeat_hook,
+            sw._startup_worker_readiness_hook,
+        ]
 
 
 def _team_payload() -> dict[str, Any]:

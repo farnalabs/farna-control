@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -28,6 +29,7 @@ from failure_injection_lib import (  # noqa: E402
     VERDICT_OUTSIDE,
     CaseResult,
     Evidence,
+    RequestMeasurement,
     derive_stub_executions,
     evaluate_case,
     observed_rpo,
@@ -39,6 +41,7 @@ from failure_injection_lib import (  # noqa: E402
     render_report,
     summarise_redis_timeline,
 )
+from failure_injection_rehearsal import Rehearsal, parse_args  # noqa: E402
 
 
 def _clean_work() -> dict[str, int]:
@@ -46,7 +49,7 @@ def _clean_work() -> dict[str, int]:
 
 
 def _clean_requests() -> dict[str, int]:
-    return {"http_5xx": 0, "connection_errors": 0}
+    return {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 0, "ready_connection_errors": 0}
 
 
 def _inside_case(case_id: str) -> dict:
@@ -152,6 +155,149 @@ def test_contract_boundary_defines_inside_outside_and_defect() -> None:
     assert "single-instance Postgres restart is not a failover" in CONTRACT_BOUNDARY
     assert "90s shutdown ceiling" in CONTRACT_BOUNDARY
     assert "FAR-2675" in CONTRACT_BOUNDARY
+    assert "replacement saq-runner pod is Ready only once its own heartbeat" in CONTRACT_BOUNDARY
+    assert "zero readiness 503/timeouts" in CONTRACT_BOUNDARY
+    assert "API contract index" in CONTRACT_BOUNDARY
+
+
+def test_parse_args_defaults_to_all_cases_and_accepts_a_filter(tmp_path: Path) -> None:
+    default = parse_args(["--evidence-dir", str(tmp_path)])
+    assert not default.cases
+    filtered = parse_args(["--evidence-dir", str(tmp_path), "--cases", "node-drain"])
+    assert filtered.cases == "node-drain"
+
+
+def test_parse_args_rejects_an_unknown_case_selection(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        parse_args(["--evidence-dir", str(tmp_path), "--cases", "node-drain,not-a-case"])
+    assert excinfo.value.code == 2
+    assert "unknown case id" in capsys.readouterr().err
+
+
+def _snapshot(t: float, *, pods: list[dict], endpoints: list[str] | None = None) -> str:
+    return json.dumps(
+        {
+            "t": t,
+            "pods": pods,
+            "endpoints": {"addresses": endpoints or [], "not_ready": []},
+            "endpoint_slices": [],
+        }
+    )
+
+
+def test_timeline_summary_reports_deletion_endpoint_and_replacement_times(tmp_path: Path) -> None:
+    args = parse_args(["--evidence-dir", str(tmp_path)])
+    rehearsal = Rehearsal(args)
+    path = tmp_path / "timeline.jsonl"
+    initial = {
+        "name": "backend-old",
+        "component": "backend",
+        "node": "worker",
+        "ip": "10.0.1.1",
+        "ready": "True",
+        "deletion_timestamp": None,
+        "containers": [{"state": {"running": {}}}],
+    }
+    deleted = {
+        **initial,
+        "ready": "True",
+        "deletion_timestamp": "2026-12-22T12:00:10Z",
+    }
+    replacement = {
+        "name": "backend-new",
+        "component": "backend",
+        "node": "control-plane",
+        "ip": "10.0.0.2",
+        "ready": "True",
+        "deletion_timestamp": None,
+        "containers": [{"state": {"running": {}}}],
+    }
+    from datetime import UTC, datetime
+
+    base = datetime(2026, 12, 22, 12, 0, 0, tzinfo=UTC).timestamp()
+    lines = [
+        _snapshot(base, pods=[initial], endpoints=["10.0.1.1"]),
+        _snapshot(base + 1.0, pods=[deleted], endpoints=[]),
+        _snapshot(base + 12.0, pods=[], endpoints=[]),
+        _snapshot(base + 50.0, pods=[replacement], endpoints=["10.0.0.2"]),
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    summary = rehearsal.timeline_summary({"path": path}, base, target_pod="backend-old", target_node="worker")
+    hits = summary["first_observed_seconds"]
+    assert summary["available"] is True
+    assert summary["snapshots"] == 4
+    assert hits["pod_deletion_observed_seconds"] == 1.0
+    assert hits["pod_deletion_deadline_seconds"] == 10.0
+    assert hits["target_ip_removed_from_ready_endpoints_seconds"] == 1.0
+    assert hits["pod_gone_observed_seconds"] == 12.0
+    assert hits["replacement_backend_ready_seconds"] == 50.0
+
+
+def test_timeline_summary_is_unavailable_without_file(tmp_path: Path) -> None:
+    args = parse_args(["--evidence-dir", str(tmp_path)])
+    rehearsal = Rehearsal(args)
+    summary = rehearsal.timeline_summary({"path": tmp_path / "missing.jsonl"}, 1.0, target_pod="p")
+    assert summary == {"available": False}
+
+
+def test_client_diagnostics_splits_error_slow_and_body_lines(tmp_path: Path) -> None:
+    rehearsal = Rehearsal(parse_args(["--evidence-dir", str(tmp_path)]))
+    rehearsal.client_logs["worker-graceful"] = "\n".join(
+        [
+            "REQ 100.0 200 200",
+            "ERR 101.0 http://x/api/v1/deployment phase=response elapsed=5.000 TimeoutError: timed out",
+            "SLOW 102.0 http://x/healthz/ready 200 1.079",
+            'BODY 103.0 http://x/healthz/ready 503 {"status":"unavailable"}',
+        ]
+    )
+    diagnostics = rehearsal.client_diagnostics("worker-graceful")
+    assert diagnostics["error_lines"] == ["ERR 101.0 http://x/api/v1/deployment phase=response elapsed=5.000 TimeoutError: timed out"]
+    assert diagnostics["slow_lines"] == ["SLOW 102.0 http://x/healthz/ready 200 1.079"]
+    assert diagnostics["body_lines"] == ['BODY 103.0 http://x/healthz/ready 503 {"status":"unavailable"}']
+    assert not rehearsal.client_diagnostics("missing")["error_lines"]
+
+
+def test_worker_graceful_case_reads_diagnostics_from_the_client_log_it_wrote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: the case must pass the same client-log key finish_client used."""
+    import failure_injection_rehearsal as rehearsal_mod
+
+    monkeypatch.setattr(rehearsal_mod.time, "sleep", lambda _seconds: None)
+    rehearsal = Rehearsal(parse_args(["--evidence-dir", str(tmp_path)]))
+    rehearsal.pipeline_runs["graceful"] = "pipeline-1"
+    baseline = "START /slow/graceful 1.0\nDONE /slow/graceful 2.0"
+    combined = "\n".join(
+        [
+            baseline,
+            "START /slow/graceful 100.0",
+            "DONE /slow/graceful 4000000000.0",
+            "START /slow/graceful 4000000000.0",
+            "DONE /slow/graceful 4100000000.0",
+        ]
+    )
+    error_line = "ERR 101.0 http://x/api/v1/deployment phase=response elapsed=5.0 TimeoutError: timed out"
+    rehearsal.slow_stub_logs = MagicMock(side_effect=[baseline, combined])
+    rehearsal._runs_worker_pod = MagicMock(return_value="worker-pod")
+    rehearsal.start_timeline_sampler = MagicMock(return_value={"path": tmp_path / "timeline.jsonl"})
+    rehearsal.stop_timeline_sampler = MagicMock()
+    rehearsal.timeline_summary = MagicMock(return_value={"available": True})
+    rehearsal.start_client = MagicMock(return_value="client-pod")
+    rehearsal.trigger_run = MagicMock(return_value="run-1")
+    rehearsal.wait_run_status = MagicMock()
+    rehearsal.wait_inflight_start = MagicMock()
+    rehearsal.kube = MagicMock()
+    rehearsal._poll_run_until_terminal = MagicMock(return_value=({"status": "complete", "error_code": None, "error_detail": ""}, [], 31.0))
+    rehearsal.wait_for = MagicMock()
+    rehearsal.seeded_state_intact = MagicMock(return_value=(True, "seeded pipeline and completed run intact"))
+
+    def _finish_client(name: str, _pod: str, *, wait_timeout: float) -> RequestMeasurement:
+        rehearsal.client_logs[name] = f"REQ 100.0 200 200\n{error_line}"
+        return RequestMeasurement()
+
+    rehearsal.finish_client = _finish_client  # type: ignore[method-assign]
+
+    result = rehearsal.case_worker_graceful_stop()
+
+    assert result.extra["client_diagnostics"]["error_lines"] == [error_line]
 
 
 def test_parse_request_log_extracts_samples_and_derived_timings() -> None:
@@ -514,6 +660,16 @@ def test_graceful_stop_requires_handback_within_window_and_one_completion() -> N
     facts = _inside_case("worker-graceful-stop")
     facts["run_final_status"] = "failed"
     assert evaluate_case("worker-graceful-stop", facts).verdict == VERDICT_DEFECT
+    facts = _inside_case("worker-graceful-stop")
+    facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 56, "ready_connection_errors": 0}
+    verdict = evaluate_case("worker-graceful-stop", facts)
+    assert verdict.verdict == VERDICT_DEFECT
+    assert any("5xx" in item for item in verdict.defects)
+    facts = _inside_case("worker-graceful-stop")
+    facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 0, "ready_connection_errors": 1}
+    verdict = evaluate_case("worker-graceful-stop", facts)
+    assert verdict.verdict == VERDICT_DEFECT
+    assert any("readiness probe saw" in item for item in verdict.defects)
 
 
 def test_hard_kill_stuck_or_misattributed_is_a_defect() -> None:
@@ -537,11 +693,21 @@ def test_node_drain_blocked_or_erroring_is_a_defect() -> None:
     facts["drain_completed"] = False
     assert evaluate_case("node-drain", facts).verdict == VERDICT_DEFECT
     facts = _inside_case("node-drain")
-    facts["requests"] = {"http_5xx": 0, "connection_errors": 2}
+    facts["requests"] = {"http_5xx": 0, "connection_errors": 2, "ready_5xx": 0, "ready_connection_errors": 0}
     assert evaluate_case("node-drain", facts).verdict == VERDICT_DEFECT
     facts = _inside_case("node-drain")
-    facts["requests"] = {"http_5xx": 3, "connection_errors": 0}
+    facts["requests"] = {"http_5xx": 3, "connection_errors": 0, "ready_5xx": 0, "ready_connection_errors": 0}
     assert evaluate_case("node-drain", facts).verdict == VERDICT_DEFECT
+    facts = _inside_case("node-drain")
+    facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 1, "ready_connection_errors": 0}
+    verdict = evaluate_case("node-drain", facts)
+    assert verdict.verdict == VERDICT_DEFECT
+    assert any("5xx" in item for item in verdict.defects)
+    facts = _inside_case("node-drain")
+    facts["requests"] = {"http_5xx": 0, "connection_errors": 0, "ready_5xx": 0, "ready_connection_errors": 1}
+    verdict = evaluate_case("node-drain", facts)
+    assert verdict.verdict == VERDICT_DEFECT
+    assert any("readiness probe saw" in item for item in verdict.defects)
 
 
 def test_single_instance_dependency_cases_must_not_claim_failover() -> None:

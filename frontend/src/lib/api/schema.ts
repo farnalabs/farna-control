@@ -11088,6 +11088,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onboarding/repository-probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Probe Repository Endpoint
+         * @description Probe a repository for a named supported stack tuple.
+         *
+         *     Returns a pass result with the discovered toolchain, lint and test commands
+         *     recorded with provenance, or a decline result with a named reason the
+         *     wizard shows before stopping. The probe never guesses and never claims
+         *     support for a repository outside the named stack tuple. Requires the
+         *     operator-level ``pipeline.create`` permission because it reads fixed
+         *     configuration file names from an operator-supplied path.
+         */
+        post: operations["probe_repository_endpoint_api_v1_onboarding_repository_probe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/onboarding/dismiss": {
         parameters: {
             query?: never;
@@ -14856,6 +14883,12 @@ export interface components {
             /** Warnings */
             warnings?: string[];
         };
+        /**
+         * CommandRole
+         * @description The three commands a passing probe discovers.
+         * @enum {string}
+         */
+        CommandRole: "toolchain" | "lint" | "test";
         /** CompareChecksRequest */
         CompareChecksRequest: {
             /**
@@ -15917,6 +15950,12 @@ export interface components {
             /** Source */
             source: string;
         };
+        /**
+         * DeclineReason
+         * @description Stable named reasons a repository probe can decline.
+         * @enum {string}
+         */
+        DeclineReason: "unknown_stack" | "stack_not_supported" | "repository_not_found" | "repository_path_not_allowed" | "repository_unrecognised" | "pyproject_invalid" | "toolchain_not_uv" | "test_tooling_not_pytest" | "lint_tooling_not_found";
         /** DeleteOAuthClientResponse */
         DeleteOAuthClientResponse: {
             /** Deleted */
@@ -16138,6 +16177,18 @@ export interface components {
             line_number_a?: number | null;
             /** Line Number B */
             line_number_b?: number | null;
+        };
+        /**
+         * DiscoveredCommand
+         * @description One discovered command with its derived provenance and observed evidence.
+         */
+        DiscoveredCommand: {
+            role: components["schemas"]["CommandRole"];
+            /** Command */
+            command: string;
+            provenance: components["schemas"]["ProvenanceRecord"];
+            /** Evidence */
+            evidence: components["schemas"]["ProvenanceRecord"][];
         };
         /** DismissRequest */
         DismissRequest: {
@@ -21200,6 +21251,12 @@ export interface components {
             /** Tenant Label */
             tenant_label: string;
         };
+        /**
+         * ProbeOutcome
+         * @description Closed set of repository probe outcomes.
+         * @enum {string}
+         */
+        ProbeOutcome: "pass" | "decline";
         /** ProfileCreate */
         ProfileCreate: {
             /** Name */
@@ -22350,6 +22407,37 @@ export interface components {
             schedule_type: string;
             /** Created At */
             created_at: string;
+        };
+        /** RepositoryProbeRequest */
+        RepositoryProbeRequest: {
+            /** Stack Id */
+            stack_id: string;
+            /** Repository Path */
+            repository_path: string;
+        };
+        /**
+         * RepositoryProbeResult
+         * @description The outcome of probing a repository for a named stack tuple.
+         */
+        RepositoryProbeResult: {
+            outcome: components["schemas"]["ProbeOutcome"];
+            /** Stack Id */
+            stack_id: string;
+            /** Stack Name */
+            stack_name?: string | null;
+            reason_code?: components["schemas"]["DeclineReason"] | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Commands
+             * @default []
+             */
+            commands: components["schemas"]["DiscoveredCommand"][];
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: components["schemas"]["ProvenanceRecord"][];
         };
         /**
          * RerunAttemptSummary
@@ -50005,6 +50093,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FirstRunReadiness"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    probe_repository_endpoint_api_v1_onboarding_repository_probe_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepositoryProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryProbeResult"];
                 };
             };
             /** @description Validation Error */

@@ -1545,7 +1545,7 @@ class TestReadinessCoalescing:
             patch.object(health_mod, "_READINESS_EVALUATION_BUDGET_SECONDS", 0.05),
         ):
             with pytest.raises(ProblemException) as excinfo:
-                await health_mod.readiness(Response())
+                await health_mod.readiness(Response(), None)
             await asyncio.sleep(0)
 
         assert excinfo.value.status_code == 504
@@ -1564,10 +1564,10 @@ class TestReadinessCoalescing:
 
         with patch.object(health_mod, "evaluate_readiness", fake_evaluate):
             first_response = Response()
-            first_result = await health_mod.readiness(first_response)
+            first_result = await health_mod.readiness(first_response, None)
             await asyncio.sleep(0)
             second_response = Response()
-            second_result = await health_mod.readiness(second_response)
+            second_result = await health_mod.readiness(second_response, None)
             await asyncio.sleep(0)
 
         assert calls == 2

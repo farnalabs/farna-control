@@ -162,6 +162,11 @@
       "workflow": "failure-injection-rehearsal.yml",
       "expected_max_silence_minutes": 11520,
       "note": "Weekly failure-injection rehearsal on the kind/Helm reference topology (Monday 05:47). Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
+    },
+    {
+      "workflow": "helm-runner-replicas.yml",
+      "expected_max_silence_minutes": 11520,
+      "note": "Weekly Helm two-replica runner proof on kind (Monday 05:17). Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
     }
   ]
 }

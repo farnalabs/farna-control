@@ -45,10 +45,10 @@ supported_stacks:
       test: "9.1.1"
       lint: "0.17.8"
     support_window: "Python 3.12 through 3.14 (backend/pyproject.toml requires-python >=3.12,<3.15)"
-    repository_probe: null
-    declined_outcome: null
+    repository_probe: "Pass: the uv toolchain, pytest test command and ruff lint command are discovered from repository files with provenance"
+    declined_outcome: "Decline with a named reason shown in the wizard; setup stops and no run is created"
     proof_cell: beta-reference-stack-base
-    pending_reason: "Exact versions and the Python 3.12-3.14 support window are recorded from the repository pins; the repository probe outcome, declined outcome and a passing base end-to-end proof cell are not recorded yet, so the tuple is not listed as supported."
+    pending_reason: "Exact versions and the Python 3.12-3.14 support window are recorded from the repository pins; the repository probe outcome and declined outcome are recorded from the repository probe; a passing base end-to-end proof cell is not recorded yet, so the tuple is not listed as supported."
   - id: typescript-pnpm-vitest
     name: TypeScript with pnpm and vitest
     milestone: v1

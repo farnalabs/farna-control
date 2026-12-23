@@ -408,7 +408,7 @@ async def test_readiness_unavailable_logs_structured_reason(
         caplog.at_level(logging.WARNING),
     ):
         response = Response()
-        result = await health_routes.readiness(response)
+        result = await health_routes.readiness(response, None)
 
     assert response.status_code == 503
     assert result.status == "unavailable"
