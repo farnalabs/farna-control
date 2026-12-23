@@ -550,4 +550,13 @@ describe('OnboardingModelStep', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
     expect(postMock).not.toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', expect.anything())
   })
+
+  it('treats a backend response without a status field as active', async () => {
+    mockApi({ backends: [backend({ status: undefined })] })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.text()).toContain('My OpenAI — OpenAI · gpt-4o')
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([true])
+  })
 })
