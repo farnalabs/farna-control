@@ -120,8 +120,13 @@ def _patch_delivery_dependencies(
     execute = _AsyncRecorder()
 
     @asynccontextmanager
-    async def fake_background_session(*args: Any, **kwargs: Any) -> AsyncGenerator[SimpleNamespace, None]:
-        del args, kwargs
+    async def fake_background_session(*args: Any, **kwargs: Any) -> AsyncGenerator[Any, None]:
+        del args
+        session_factory = kwargs.get("session_factory")
+        if session_factory is not None:
+            async with session_factory() as session, session.begin():
+                yield session
+            return
         yield SimpleNamespace()
 
     monkeypatch.setattr(ticket_to_pr_delivery, "background_session", fake_background_session)

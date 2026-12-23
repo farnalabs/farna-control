@@ -52,15 +52,32 @@ class TicketToPrDelivery(OrgScoped):
         Index("ix_ticket_to_pr_deliveries_org_created", "organisation_id", "created_at"),
     )
 
+    #: The organisation FK is covered by the composite
+    #: ``ix_ticket_to_pr_deliveries_org_created`` index (and the unique
+    #: ``(organisation_id, ticket_ref, repository)`` constraint), so the model
+    #: overrides ``OrgScoped.organisation_id`` without the mixin's single-column
+    #: ``index=True`` -- matching migration 0392 exactly.
+    organisation_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(),
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
     ticket_ref: Mapped[str] = mapped_column(String(255), nullable=False)
     repository: Mapped[str] = mapped_column(String(255), nullable=False)
+    base_branch: Mapped[str] = mapped_column(String(64), nullable=False, default="main", server_default="main")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=DELIVERY_STATUS_PENDING, server_default=DELIVERY_STATUS_PENDING)
     branch_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    branch_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     branch_created: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     branch_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    pull_request_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     pull_request_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     pull_request_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ticket_link_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     ticket_linked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    lease_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     first_run_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(),
         ForeignKey("runs.id", ondelete="SET NULL", name="fk_ticket_to_pr_deliveries_first_run_id"),

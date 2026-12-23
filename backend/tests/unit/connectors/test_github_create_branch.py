@@ -8,6 +8,7 @@ import httpx
 import pytest
 import respx
 
+from farna.connectors.base import ConnectorQuery
 from farna.connectors.github import GitHubConnector
 
 TOKEN = "ghp_test_token"
@@ -63,3 +64,82 @@ async def test_get_repository_reads_repository_metadata() -> None:
     assert len(route.calls) == 1
     await connector.get_repository("owner/repo")
     assert len(route.calls) == 2
+
+
+@respx.mock
+async def test_get_branch_reads_existing_ref_and_encodes_slashes() -> None:
+    connector = GitHubConnector(token=TOKEN)
+    route = respx.get(f"{_BASE}/repos/owner/repo/git/ref/heads/feature/test").mock(
+        return_value=httpx.Response(200, json={"ref": "refs/heads/feature/test", "object": {"sha": "base-sha"}}),
+    )
+    result = await connector.get_branch("owner/repo", "feature/test")
+    assert result is not None
+    assert result["ref"] == "refs/heads/feature/test"
+    assert len(route.calls) == 1
+    assert route.calls[0].request.method == "GET"
+
+
+@respx.mock
+async def test_get_branch_returns_none_when_ref_is_missing_in_an_existing_repo() -> None:
+    connector = GitHubConnector(token=TOKEN)
+    respx.get(f"{_BASE}/repos/owner/repo/git/ref/heads/missing").mock(return_value=httpx.Response(404, json={"message": "Not Found"}))
+    repo_route = respx.get(f"{_BASE}/repos/owner/repo").mock(return_value=httpx.Response(200, json={"full_name": "owner/repo"}))
+    assert await connector.get_branch("owner/repo", "missing") is None
+    assert len(repo_route.calls) == 1
+
+
+@respx.mock
+async def test_get_branch_raises_when_the_repository_itself_is_not_found() -> None:
+    connector = GitHubConnector(token=TOKEN)
+    respx.get(f"{_BASE}/repos/owner/repo/git/ref/heads/missing").mock(return_value=httpx.Response(404, json={"message": "Not Found"}))
+    respx.get(f"{_BASE}/repos/owner/repo").mock(return_value=httpx.Response(404, json={"message": "Not Found"}))
+    with pytest.raises(ValueError, match="Not Found"):
+        await connector.get_branch("owner/repo", "missing")
+
+
+async def test_get_branch_rejects_blank_branch_and_invalid_repo() -> None:
+    connector = GitHubConnector(token=TOKEN)
+    with pytest.raises(ValueError, match="non-empty 'branch' name"):
+        await connector.get_branch("owner/repo", " ")
+    with pytest.raises(ValueError, match="owner/name"):
+        await connector.get_branch("not-a-repo", "feature/test")
+    with pytest.raises(ValueError, match="not a safe ref path"):
+        await connector.get_branch("owner/repo", "../escape")
+    with pytest.raises(ValueError, match="not a safe ref path"):
+        await connector.get_branch("owner/repo", "feature//test")
+    with pytest.raises(ValueError, match="not a safe ref path"):
+        await connector.get_branch("owner/repo", "a/./b")
+    with pytest.raises(ValueError, match="safe characters"):
+        await connector.get_branch("owner/repo?x=1", "main")
+
+
+async def test_create_branch_rejects_unsafe_branch_reference() -> None:
+    connector = GitHubConnector(token=TOKEN)
+    with pytest.raises(ValueError, match="not a safe ref path"):
+        await connector.create_branch("owner/repo", "..\\escape")
+    with pytest.raises(ValueError, match="not a safe ref path"):
+        await connector.create_branch("owner/repo", "feature", from_ref="../escape")
+
+
+@respx.mock
+async def test_query_pulls_filters_by_head_and_base_and_rejects_unsafe_repo() -> None:
+    connector = GitHubConnector(token=TOKEN)
+    route = respx.get(f"{_BASE}/repos/owner/repo/pulls").mock(return_value=httpx.Response(200, json=[]))
+    result = await connector.query(
+        ConnectorQuery(
+            resource="pulls",
+            filters={"repo": "owner/repo", "state": "open", "base": "main", "head": "owner:feature/test"},
+        ),
+    )
+    assert not result.records
+    assert len(route.calls) == 1
+    params = dict(route.calls[0].request.url.params)
+    assert params["base"] == "main"
+    assert params["head"] == "owner:feature/test"
+    with pytest.raises(ValueError, match="owner/name"):
+        await connector.query(
+            ConnectorQuery(resource="pulls", filters={"repo": "owner/repo/../escape"}),
+        )
+    for bad_filter in ({"repo": "owner/repo", "head": ""}, {"repo": "owner/repo", "base": 123}):
+        with pytest.raises(ValueError, match="non-empty string"):
+            await connector.query(ConnectorQuery(resource="pulls", filters=bad_filter))

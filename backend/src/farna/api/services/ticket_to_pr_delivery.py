@@ -23,7 +23,7 @@ from farna.core.secrets_backend import create_secrets_backend
 from farna.core.ticket_to_pr.config import TicketToPrTriggerConfig, parse_ticket_to_pr_trigger_config
 from farna.core.ticket_to_pr.policy import TicketToPrPolicyGate
 from farna.core.ticket_to_pr.service import TicketToPrInputError, TicketToPrOutcome, execute_governed_ticket_to_pr
-from farna.db.background import apply_background_grant, background_session
+from farna.db.background import background_session
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.settings import get_settings
 
@@ -50,8 +50,7 @@ async def _load_connector_rows(
         config.tracker_connector_instance_id,
         config.source_host_connector_instance_id,
     ]
-    async with session_factory() as session, session.begin():
-        await apply_background_grant(session, organisation_id)
+    async with background_session(organisation_id, session_factory=session_factory) as session:
         rows = (
             (
                 await session.execute(

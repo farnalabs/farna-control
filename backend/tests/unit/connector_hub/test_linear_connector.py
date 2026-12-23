@@ -6,6 +6,7 @@ import httpx
 import pytest
 import respx
 
+import farna.connectors.linear as linear_module
 from farna.connectors.base import ConnectorPayload, ConnectorQuery, ConnectorType
 from farna.connectors.linear import LinearConnector
 
@@ -220,6 +221,102 @@ async def test_get_comments(connector):
     comments = await connector.get_comments("ENG-123")
     assert len(comments) == 2
     assert comments[0]["body"] == "first"
+
+
+@respx.mock
+async def test_get_comments_paginates_until_has_next_page_is_false(connector):
+    first_page = {
+        "data": {
+            "issue": {
+                "comments": {
+                    "nodes": [{"id": "c1", "body": "first", "createdAt": "t1"}],
+                    "pageInfo": {"hasNextPage": True, "endCursor": "cursor-1"},
+                }
+            }
+        }
+    }
+    second_page = {
+        "data": {
+            "issue": {
+                "comments": {
+                    "nodes": [{"id": "c2", "body": "second", "createdAt": "t2"}],
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                }
+            }
+        }
+    }
+    route = respx.post(_URL).mock(
+        side_effect=[httpx.Response(200, json=first_page), httpx.Response(200, json=second_page)],
+    )
+    comments = await connector.get_comments("ENG-123")
+    assert [comment["id"] for comment in comments] == ["c1", "c2"]
+    assert len(route.calls) == 2
+    first_variables = json.loads(route.calls[0].request.content)["variables"]
+    second_variables = json.loads(route.calls[1].request.content)["variables"]
+    assert first_variables["after"] is None
+    assert second_variables["after"] == "cursor-1"
+
+
+@respx.mock
+async def test_get_comments_rejects_malformed_pagination_metadata(connector):
+    malformed_page = {
+        "data": {"issue": {"comments": {"nodes": [{"id": "c1", "body": "first"}], "pageInfo": "bad"}}},
+    }
+    respx.post(_URL).mock(return_value=httpx.Response(200, json=malformed_page))
+    with pytest.raises(ValueError, match="malformed pageInfo"):
+        await connector.get_comments("ENG-123")
+
+    missing_cursor = {
+        "data": {
+            "issue": {
+                "comments": {
+                    "nodes": [{"id": "c2", "body": "second"}],
+                    "pageInfo": {"hasNextPage": True, "endCursor": ""},
+                }
+            }
+        }
+    }
+    respx.post(_URL).mock(return_value=httpx.Response(200, json=missing_cursor))
+    with pytest.raises(ValueError, match="usable endCursor"):
+        await connector.get_comments("ENG-123")
+
+    non_boolean = {
+        "data": {
+            "issue": {
+                "comments": {
+                    "nodes": [{"id": "c3", "body": "third"}],
+                    "pageInfo": {"hasNextPage": "yes"},
+                }
+            }
+        }
+    }
+    respx.post(_URL).mock(return_value=httpx.Response(200, json=non_boolean))
+    with pytest.raises(ValueError, match="missing or non-boolean"):
+        await connector.get_comments("ENG-123")
+
+    missing_has_next = {
+        "data": {
+            "issue": {
+                "comments": {
+                    "nodes": [{"id": "c4", "body": "fourth"}],
+                    "pageInfo": {"endCursor": "cursor"},
+                }
+            }
+        }
+    }
+    respx.post(_URL).mock(return_value=httpx.Response(200, json=missing_has_next))
+    with pytest.raises(ValueError, match="missing or non-boolean"):
+        await connector.get_comments("ENG-123")
+
+    non_mapping_comments = {"data": {"issue": {"comments": ["bad"]}}}
+    respx.post(_URL).mock(return_value=httpx.Response(200, json=non_mapping_comments))
+    with pytest.raises(ValueError, match="non-mapping comments"):
+        await connector.get_comments("ENG-123")
+
+    non_list_nodes = {"data": {"issue": {"comments": {"nodes": "bad"}}}}
+    respx.post(_URL).mock(return_value=httpx.Response(200, json=non_list_nodes))
+    with pytest.raises(ValueError, match="non-list nodes"):
+        await connector.get_comments("ENG-123")
 
 
 # ---------------------------------------------------------------------------
@@ -442,3 +539,47 @@ async def test_comment_create_uses_input_argument(connector):
     assert "input" in variables
     assert variables["input"]["issueId"] == "c1a2b3c4-0000-0000-0000-000000000001"
     assert variables["input"]["body"] == "[Farna Control] hello"
+
+
+@respx.mock
+async def test_get_comments_rejects_repeated_cursor_and_page_limit(connector, monkeypatch):
+    repeated = {
+        "data": {
+            "issue": {
+                "comments": {
+                    "nodes": [{"id": "c1", "body": "first"}],
+                    "pageInfo": {"hasNextPage": True, "endCursor": "same-cursor"},
+                }
+            }
+        }
+    }
+    respx.post(_URL).mock(return_value=httpx.Response(200, json=repeated))
+    with pytest.raises(ValueError, match="repeated an endCursor"):
+        await connector.get_comments("ENG-123")
+
+    monkeypatch.setattr(linear_module, "_MAX_COMMENT_PAGES", 2)
+    pages = [
+        {
+            "data": {
+                "issue": {
+                    "comments": {
+                        "nodes": [{"id": "c1", "body": "first"}],
+                        "pageInfo": {"hasNextPage": True, "endCursor": "cursor-1"},
+                    }
+                }
+            }
+        },
+        {
+            "data": {
+                "issue": {
+                    "comments": {
+                        "nodes": [{"id": "c2", "body": "second"}],
+                        "pageInfo": {"hasNextPage": True, "endCursor": "cursor-2"},
+                    }
+                }
+            }
+        },
+    ]
+    respx.post(_URL).mock(side_effect=[httpx.Response(200, json=page) for page in pages])
+    with pytest.raises(ValueError, match="exceeded the page limit"):
+        await connector.get_comments("ENG-123")

@@ -25,7 +25,15 @@ SOURCE_HOST_OPTIONAL_CAPABILITIES: frozenset[str] = frozenset({CAPABILITY_REPO_W
 
 
 class SourceHostPort(Protocol):
-    """The source-host write operations the governed ticket-to-PR loop consumes."""
+    """The source-host read and write operations the governed ticket-to-PR loop consumes."""
+
+    async def read_branch(self, repo: str, branch: str) -> dict[str, Any] | None:
+        """Read *branch* from *repo*, returning its ref mapping or ``None`` when absent."""
+        ...
+
+    async def find_pull_request(self, repo: str, *, head: str, base: str = "main") -> dict[str, Any] | None:
+        """Find an open pull request from *head* into *base*, or ``None`` when absent."""
+        ...
 
     async def create_branch(self, repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
         """Create a branch from *from_ref*."""

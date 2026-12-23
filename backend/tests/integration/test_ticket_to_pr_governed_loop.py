@@ -53,6 +53,7 @@ from farna.core.ticket_to_pr import (
     execute_governed_ticket_to_pr,
     read_ticket_to_pr_evidence,
 )
+from farna.core.ticket_to_pr import service as ticket_to_pr_service
 from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.ticket_to_pr import DELIVERY_STATUS_COMPLETED, TicketToPrDelivery
@@ -121,6 +122,8 @@ class _FakeTracker:
     def __init__(self) -> None:
         self.reads: list[str] = []
         self.links: list[tuple[str, str]] = []
+        self.find_links: list[tuple[str, str]] = []
+        self.created_link: dict[str, Any] | None = None
 
     async def read_ticket(self, issue_ref: str) -> dict[str, Any]:
         self.reads.append(issue_ref)
@@ -134,17 +137,42 @@ class _FakeTracker:
 
     async def link_ticket(self, issue_ref: str, pull_request_url: str) -> dict[str, Any]:
         self.links.append((issue_ref, pull_request_url))
-        return {"comment_id": "linear-comment-id", "body": f"Linked {pull_request_url}"}
+        result = {"comment_id": "linear-comment-id", "body": f"Linked {pull_request_url}"}
+        self.created_link = {"linked_url": pull_request_url, **result}
+        return result
+
+    async def find_ticket_link(self, issue_ref: str, pull_request_url: str) -> dict[str, Any] | None:
+        self.find_links.append((issue_ref, pull_request_url))
+        if self.created_link is None or self.created_link.get("linked_url") != pull_request_url:
+            return None
+        return {
+            "comment_id": self.created_link["comment_id"],
+            "body": self.created_link["body"],
+            "pull_request_url": pull_request_url,
+        }
 
 
 class _FakeSourceHost:
-    def __init__(self) -> None:
+    def __init__(self, *, pull_request_error: Exception | None = None) -> None:
         self.branches: list[tuple[str, str, str]] = []
         self.pull_requests: list[tuple[str, str, str, str]] = []
+        self.read_branches: list[tuple[str, str]] = []
+        self.find_pull_requests: list[tuple[str, str, str]] = []
+        self.created_branch: dict[str, Any] | None = None
+        self.created_pull_request: dict[str, Any] | None = None
+        self.pull_request_error = pull_request_error
 
     async def create_branch(self, repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
         self.branches.append((repo, branch, from_ref))
-        return {"ref": f"refs/heads/{branch}", "object": {"sha": _BASE_SHA}}
+        result = {"ref": f"refs/heads/{branch}", "object": {"sha": _BASE_SHA}}
+        self.created_branch = result
+        return result
+
+    async def read_branch(self, repo: str, branch: str) -> dict[str, Any] | None:
+        self.read_branches.append((repo, branch))
+        if self.created_branch is None:
+            return None
+        return dict(self.created_branch)
 
     async def create_pull_request(
         self,
@@ -158,13 +186,23 @@ class _FakeSourceHost:
     ) -> dict[str, Any]:
         del body, draft
         self.pull_requests.append((repo, title, head, base))
-        return {
+        if self.pull_request_error is not None:
+            raise self.pull_request_error
+        result = {
             "html_url": _PR_URL,
             "number": 17,
             "state": "open",
             "head": {"ref": head},
             "base": {"ref": base, "repo": {"full_name": repo}},
         }
+        self.created_pull_request = result
+        return dict(result)
+
+    async def find_pull_request(self, repo: str, *, head: str, base: str = "main") -> dict[str, Any] | None:
+        self.find_pull_requests.append((repo, head, base))
+        if self.created_pull_request is None:
+            return None
+        return dict(self.created_pull_request)
 
 
 @dataclass
@@ -612,3 +650,216 @@ async def test_write_without_an_allowing_policy_decision_is_refused_before_any_w
             assert not evidence
     finally:
         await _cleanup_orgs(db_engine, org_id)
+
+
+async def test_resume_refuses_fabricated_and_denied_policy_decisions_on_real_postgres(
+    db_engine: AsyncEngine,
+    test_user: uuid.UUID,
+    integration_client: AsyncClient,
+) -> None:
+    org_id = await _seed_org(db_engine)
+    _pipeline_id, trigger_id = await _seed_pipeline_and_trigger(db_engine, org_id, test_user)
+    tracker = _FakeTracker()
+    source_host = _FakeSourceHost()
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    try:
+        response = await _post_linear(
+            integration_client,
+            trigger_id,
+            _linear_issue_body(),
+            delivery_id=str(uuid.uuid4()),
+        )
+        assert response.status_code == 202, response.text
+        run_id = uuid.UUID(str(response.json()["run_id"]))
+        fabricated_id = str(uuid.uuid4())
+        async with db_engine.connect() as conn, conn.begin():
+            await conn.execute(
+                text(
+                    "INSERT INTO ticket_to_pr_deliveries (id, organisation_id, ticket_ref, repository, status, branch_name, branch_created, branch_ref, policy_decision_ids) VALUES (:id, :oid, :ref, :repo, 'pending', :branch, true, :branch_ref, (:decisions)::jsonb)",
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "oid": str(org_id),
+                    "ref": _TICKET_REF,
+                    "repo": _REPO,
+                    "branch": _BRANCH,
+                    "branch_ref": f"refs/heads/{_BRANCH}",
+                    "decisions": json.dumps([fabricated_id]),
+                },
+            )
+        deny_all_gate = TicketToPrPolicyGate(author_policy_bundle(bundle_id="deny-all-resume", version="1", rules=()))
+        with pytest.raises(PolicyWriteRefusedError) as fabricated:
+            await execute_governed_ticket_to_pr(
+                factory,
+                organisation_id=org_id,
+                run_id=run_id,
+                tracker=tracker,
+                source_host=source_host,
+                repository=_REPO,
+                policy_gate=deny_all_gate,
+            )
+        assert fabricated.value.reason == ticket_to_pr_service._REASON_DECISION_MISSING
+        assert not tracker.reads
+        assert not tracker.links
+        assert not source_host.branches
+        assert not source_host.pull_requests
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            delivery = (await session.execute(select(TicketToPrDelivery))).scalar_one()
+            assert delivery.status == "pending"
+            assert delivery.lease_token is None
+            decisions = (
+                (
+                    await session.execute(
+                        select(PolicyDecisionRecord).where(
+                            PolicyDecisionRecord.organisation_id == org_id,
+                            PolicyDecisionRecord.action.in_(TICKET_TO_PR_WRITE_ACTIONS),
+                        ),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert not decisions, f"unexpected recorded decisions: {[(row.action, row.outcome, row.reason) for row in decisions]}"
+
+        async with db_engine.connect() as conn, conn.begin():
+            await conn.execute(
+                text("DELETE FROM ticket_to_pr_deliveries WHERE organisation_id = :oid"),
+                {"oid": str(org_id)},
+            )
+
+        with pytest.raises(RuntimeError):
+            await execute_governed_ticket_to_pr(
+                factory,
+                organisation_id=org_id,
+                run_id=run_id,
+                tracker=tracker,
+                source_host=_FakeSourceHost(pull_request_error=RuntimeError("pull request failure")),
+                repository=_REPO,
+            )
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            pending = (await session.execute(select(TicketToPrDelivery))).scalar_one()
+            recorded = list(pending.policy_decision_ids)
+            assert len(recorded) == len(TICKET_TO_PR_WRITE_ACTIONS)
+        resumed_source = _FakeSourceHost()
+        with pytest.raises(PolicyWriteRefusedError) as denied:
+            await execute_governed_ticket_to_pr(
+                factory,
+                organisation_id=org_id,
+                run_id=run_id,
+                tracker=tracker,
+                source_host=resumed_source,
+                repository=_REPO,
+                policy_gate=deny_all_gate,
+            )
+        assert denied.value.action == TICKET_TO_PR_BRANCH_CREATE_ACTION
+        assert not resumed_source.branches
+        assert not resumed_source.pull_requests
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            still_pending = (await session.execute(select(TicketToPrDelivery))).scalar_one()
+            assert still_pending.status == "pending"
+            assert still_pending.lease_token is None
+
+        completed = await execute_governed_ticket_to_pr(
+            factory,
+            organisation_id=org_id,
+            run_id=run_id,
+            tracker=tracker,
+            source_host=resumed_source,
+            repository=_REPO,
+            policy_gate=TicketToPrPolicyGate.default(),
+        )
+        assert completed.deduplicated is False
+        assert completed.pull_request_url == _PR_URL
+        assert set(completed.policy_decision_ids).isdisjoint(recorded)
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            final = (await session.execute(select(TicketToPrDelivery))).scalar_one()
+            assert final.status == "completed"
+            assert final.lease_token is None
+    finally:
+        await _cleanup_orgs(db_engine, org_id)
+
+
+async def test_ticket_to_pr_delivery_lookup_is_tenant_isolated_on_real_postgres(
+    db_engine: AsyncEngine,
+    test_user: uuid.UUID,
+    integration_client: AsyncClient,
+) -> None:
+    org_a = await _seed_org(db_engine)
+    org_b = await _seed_org(db_engine)
+    _pipeline_id, trigger_b = await _seed_pipeline_and_trigger(db_engine, org_b, test_user)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    try:
+        response = await _post_linear(
+            integration_client,
+            trigger_b,
+            _linear_issue_body(),
+            delivery_id=str(uuid.uuid4()),
+        )
+        assert response.status_code == 202, response.text
+        run_b = uuid.UUID(str(response.json()["run_id"]))
+        org_a_delivery_id = uuid.uuid4()
+        async with db_engine.connect() as conn, conn.begin():
+            await conn.execute(
+                text(
+                    "INSERT INTO ticket_to_pr_deliveries (id, organisation_id, ticket_ref, repository, status, branch_name) VALUES (:id, :oid, :ref, :repo, 'pending', :branch)",
+                ),
+                {
+                    "id": str(org_a_delivery_id),
+                    "oid": str(org_a),
+                    "ref": _TICKET_REF,
+                    "repo": _REPO,
+                    "branch": _BRANCH,
+                },
+            )
+        tracker = _FakeTracker()
+        source_host = _FakeSourceHost()
+        outcome = await execute_governed_ticket_to_pr(
+            factory,
+            organisation_id=org_b,
+            run_id=run_b,
+            tracker=tracker,
+            source_host=source_host,
+            repository=_REPO,
+        )
+        assert outcome.delivery_id != org_a_delivery_id
+        assert outcome.deduplicated is False
+        assert len(source_host.branches) == 1
+        assert len(source_host.pull_requests) == 1
+        with pytest.raises(ticket_to_pr_service.TicketToPrError) as lookup_error:
+            await ticket_to_pr_service._finalise_delivery(
+                factory,
+                organisation_id=org_b,
+                run_id=run_b,
+                delivery_id=org_a_delivery_id,
+                lease_token="cross-tenant-probe",
+                ticket_linkage={},
+                pull_request_evidence={},
+                dedupe={},
+                pull_request_url=_PR_URL,
+                pull_request_number=17,
+                decision_ids=(),
+            )
+        assert lookup_error.value.error_code == "ticket_to_pr.delivery_not_found"
+        async with db_engine.connect() as conn:
+            org_a_row = (
+                await conn.execute(
+                    text("SELECT status, branch_name FROM ticket_to_pr_deliveries WHERE id = :id"),
+                    {"id": str(org_a_delivery_id)},
+                )
+            ).one()
+            org_b_row = (
+                await conn.execute(
+                    text("SELECT status, branch_name FROM ticket_to_pr_deliveries WHERE organisation_id = :oid"),
+                    {"oid": str(org_b)},
+                )
+            ).one()
+        assert org_a_row.status == "pending"
+        assert org_a_row.branch_name == _BRANCH
+        assert org_b_row.status == "completed"
+        assert org_b_row.branch_name == _BRANCH
+    finally:
+        await _cleanup_orgs(db_engine, org_a, org_b)

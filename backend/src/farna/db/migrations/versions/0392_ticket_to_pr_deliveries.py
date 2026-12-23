@@ -4,9 +4,11 @@ Adds ``ticket_to_pr_deliveries``: one row per
 ``(organisation_id, ticket_ref, repository)`` recording the single branch and
 pull request the governed ticket-to-PR loop created, the per-field provenance
 evidence for the ticket linkage and pull request, the policy decisions that
-authorised the writes, and the dedupe outcome. The unique constraint on
+authorised the writes, the durable per-step write intents and the delivery
+lease, and the dedupe outcome. The unique constraint on
 ``(organisation_id, ticket_ref, repository)`` is the idempotency backstop for a
-repeated trigger for the same ticket.
+repeated trigger for the same ticket; the per-step intent flags let a resume
+reconcile a write whose completion marker was not recorded before retrying.
 
 Tenancy
 -------
@@ -73,13 +75,19 @@ def upgrade() -> None:
         sa.Column("organisation_id", sa.Uuid(), nullable=False),
         sa.Column("ticket_ref", sa.String(length=255), nullable=False),
         sa.Column("repository", sa.String(length=255), nullable=False),
+        sa.Column("base_branch", sa.String(length=64), server_default=sa.text("'main'"), nullable=False),
         sa.Column("status", sa.String(length=16), server_default=sa.text("'pending'"), nullable=False),
         sa.Column("branch_name", sa.String(length=255), nullable=False),
+        sa.Column("branch_requested", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("branch_created", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("branch_ref", sa.String(length=255), nullable=True),
+        sa.Column("pull_request_requested", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("pull_request_url", sa.String(length=2048), nullable=True),
         sa.Column("pull_request_number", sa.Integer(), nullable=True),
+        sa.Column("ticket_link_requested", sa.Boolean(), server_default=sa.text("false"), nullable=False),
         sa.Column("ticket_linked", sa.Boolean(), server_default=sa.text("false"), nullable=False),
+        sa.Column("lease_token", sa.String(length=64), nullable=True),
+        sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("first_run_id", sa.Uuid(), nullable=True),
         sa.Column("ticket_linkage_evidence", postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text("'{}'::jsonb"), nullable=False),
         sa.Column("pull_request_evidence", postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text("'{}'::jsonb"), nullable=False),

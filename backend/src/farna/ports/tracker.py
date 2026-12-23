@@ -31,6 +31,10 @@ class TrackerPort(Protocol):
         """Record pull-request linkage on the work item."""
         ...
 
+    async def find_ticket_link(self, issue_ref: str, pull_request_url: str) -> dict[str, Any] | None:
+        """Find an already-recorded linkage of *pull_request_url* on the work item, or ``None``."""
+        ...
+
 
 __all__ = [
     "CAPABILITY_TICKET_LINK",

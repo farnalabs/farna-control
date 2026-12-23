@@ -1236,9 +1236,18 @@ def test_widened_arms_are_recorded_order_independently(predicate: str, expected_
 # ``onboarding_progress`` is org-scoped by design and is the subject of migration
 # 0366: its org-unset probe is the behavioural proof that an unset context yields
 # zero rows instead of the ``DBAPIError`` the 0351 predicate raised.
-_BEHAVIOURAL_TABLES: tuple[str, ...] = ("pipelines", "runs", "connector_instances", "model_backends", "system_maps", "onboarding_progress", "policy_decisions")
+_BEHAVIOURAL_TABLES: tuple[str, ...] = (
+    "pipelines",
+    "runs",
+    "connector_instances",
+    "model_backends",
+    "system_maps",
+    "onboarding_progress",
+    "policy_decisions",
+    "ticket_to_pr_deliveries",
+)
 _TEAM_SCOPED_TABLES: frozenset[str] = frozenset({"pipelines", "connector_instances", "model_backends", "system_maps"})
-_ORG_SCOPED_TABLES: frozenset[str] = frozenset({"runs", "onboarding_progress", "policy_decisions"})
+_ORG_SCOPED_TABLES: frozenset[str] = frozenset({"runs", "onboarding_progress", "policy_decisions", "ticket_to_pr_deliveries"})
 
 # Rows seeded per behavioural table. Every table except ``onboarding_progress``
 # gets two rows per organisation so the cross-team probe has a sibling team to be
@@ -1254,6 +1263,7 @@ _BEHAVIOURAL_ROW_ALIASES: dict[str, tuple[str, ...]] = {
     "system_maps": ("a1", "a2", "b1", "b2"),
     "onboarding_progress": ("a1", "b1"),
     "policy_decisions": ("a1", "a2", "b1", "b2"),
+    "ticket_to_pr_deliveries": ("a1", "a2", "b1", "b2"),
 }
 
 _ROW_SELECTS: dict[str, str] = {
@@ -1264,6 +1274,7 @@ _ROW_SELECTS: dict[str, str] = {
     "system_maps": "SELECT id::text FROM system_maps WHERE id = ANY(:ids)",
     "onboarding_progress": "SELECT id::text FROM onboarding_progress WHERE id = ANY(:ids)",
     "policy_decisions": "SELECT id::text FROM policy_decisions WHERE id = ANY(:ids)",
+    "ticket_to_pr_deliveries": "SELECT id::text FROM ticket_to_pr_deliveries WHERE id = ANY(:ids)",
 }
 
 _ORGANISATION_INSERT = "INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :name, :slug, '{}'::json)"
@@ -1294,6 +1305,7 @@ _POLICY_DECISION_INSERT = (
     "VALUES (:id, :oid, 'control_plane', :subject, 'sandbox.dispatch', 'allow', 'matched_policy_rule:allow-sandbox-dispatch', "
     "'farna-control-floor', '2026.12.1', :digest, '{}'::jsonb)"
 )
+_TICKET_TO_PR_DELIVERY_INSERT = "INSERT INTO ticket_to_pr_deliveries (id, organisation_id, ticket_ref, repository, status, branch_name) VALUES (:id, :oid, :ticket_ref, 'acme/repo', 'pending', :branch_name)"
 
 
 @dataclass(frozen=True)
@@ -1367,6 +1379,15 @@ async def _seed_tenant_world(db_engine: AsyncEngine) -> TenantSeed:
                     "digest": "dbde40bba3e263ea85db8f1590a44e88070372d2a4082522c8d001bedef97d84",
                 },
             )
+            await conn.execute(
+                text(_TICKET_TO_PR_DELIVERY_INSERT),
+                {
+                    "id": str(rows["ticket_to_pr_deliveries"][alias]),
+                    "oid": org_id,
+                    "ticket_ref": f"{slug}-ticket-{alias}",
+                    "branch_name": f"farna/ticket/{slug}-{alias}",
+                },
+            )
 
         # One ``onboarding_progress`` row per organisation (unique on
         # ``organisation_id``): the org-unset probe only proves "zero rows" if a
@@ -1395,6 +1416,7 @@ async def _cleanup_tenant_world(db_engine: AsyncEngine, seed: TenantSeed) -> Non
     account_ids = [str(seed.account_a1), str(seed.account_a2), str(seed.account_b1), str(seed.account_b2)]
     async with db_engine.connect() as conn, conn.begin():
         for statement in (
+            "DELETE FROM ticket_to_pr_deliveries WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM runs WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM pipeline_snapshots WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM pipelines WHERE organisation_id = ANY(:orgs)",
