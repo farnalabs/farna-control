@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "f26b728a7f67d5cb826a1cd2948208e6e756f135",
-  "batch_head_sha": "f26b728a7f67d5cb826a1cd2948208e6e756f135",
+  "batch_head_sha": "eccd7fb15f9627d4849c98835ffe52898fd93603",
   "batch_id": "1798055967-c6a51862",
   "branch": "batch/1798055967-c6a51862",
   "checkpointed_at": "2026-12-23T19:59:39Z",
@@ -149,12 +149,7 @@
       "title": "feat(FAR-3550): honour SCIM attributes and excludedAttributes projection"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3512-node-runner-binding",
       "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
@@ -171,7 +166,13 @@
       ],
       "number": 4583,
       "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3125-signing-precondition",
       "head_sha": "f93d93b22556a4f6581fbacdf2888cd038ee49c5",
@@ -266,6 +267,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T19:59:43Z",
+  "updated_at": "2026-12-23T20:04:17Z",
   "version": 1
 }
