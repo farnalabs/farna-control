@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "f26b728a7f67d5cb826a1cd2948208e6e756f135",
-  "batch_head_sha": "eccd7fb15f9627d4849c98835ffe52898fd93603",
+  "batch_head_sha": "1c6c39ce677d5e98079d11ae890c6a3ceb795e55",
   "batch_id": "1798055967-c6a51862",
   "branch": "batch/1798055967-c6a51862",
   "checkpointed_at": "2026-12-23T19:59:39Z",
@@ -167,13 +167,7 @@
       ],
       "number": 4583,
       "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3125-signing-precondition",
       "head_sha": "f93d93b22556a4f6581fbacdf2888cd038ee49c5",
@@ -251,7 +245,13 @@
       ],
       "number": 4657,
       "title": "feat(FAR-3400): expose runtime capability manifest and pin execution snapshot"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3383-rules-projection",
       "head_sha": "5c9cf151e092e923ba3aa0f152a066f74a43ee89",
@@ -268,6 +268,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T20:04:19Z",
+  "updated_at": "2026-12-23T20:05:26Z",
   "version": 1
 }
