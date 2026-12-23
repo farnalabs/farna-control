@@ -278,6 +278,24 @@ class TestRequestValidationMapsTo400:
 
     PATCH_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            pytest.param("post", "/scim/v2/Users", id="create-user"),
+            pytest.param("put", f"/scim/v2/Users/{USER_ID}", id="replace-user"),
+            pytest.param("post", "/scim/v2/Groups", id="create-group"),
+            pytest.param("put", f"/scim/v2/Groups/{TEAM_ID}", id="replace-group"),
+        ],
+    )
+    def test_malformed_json_is_400_invalid_syntax(
+        self,
+        method: str,
+        path: str,
+        scim_client: Callable[..., TestClient],
+    ) -> None:
+        response = getattr(scim_client(), method)(path, content=b"{", headers={**AUTH_HEADERS, "Content-Type": "application/scim+json"})
+        assert_scim_error(response, 400, scim_type="invalidSyntax")
+
     def test_create_user_validation_error_is_400_invalid_value(self, scim_client: Callable[..., TestClient]) -> None:
         body = {**USER_CREATE_BODY, "schemas": "urn:ietf:params:scim:schemas:core:2.0:User"}
         resp = scim_client().post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
@@ -310,6 +328,15 @@ class TestRequestValidationMapsTo400:
 
 
 class TestSurfaceLevelErrors:
+    def test_search_requires_authentication(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = scim_client(principal=False).post("/scim/v2/.search")
+        assert_scim_error(resp, 401)
+
+    def test_search_is_a_scim_501_when_authenticated(self, scim_client: Callable[..., TestClient]) -> None:
+        resp = scim_client().post("/scim/v2/.search", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 501)
+        assert "not implemented" in resp.json()["detail"]
+
     def test_unknown_scim_path_is_a_scim_404(self, scim_client: Callable[..., TestClient]) -> None:
         resp = scim_client().get("/scim/v2/NoSuchThing", headers=AUTH_HEADERS)
         assert_scim_error(resp, 404, scim_type="noTarget")
