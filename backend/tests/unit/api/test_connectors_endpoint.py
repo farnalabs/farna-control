@@ -34,6 +34,7 @@ from farna.connectors.base import ConnectorACL, ConnectorPermissionError, Health
 from farna.connectors.ci_runner import GitHubActionsCIRunner
 from farna.connectors.code_source import (
     CodeSourceCapability,
+    CodeSourceError,
     CodeSourceList,
     CodeSourceMissingScopeError,
     CodeSourceNotFoundError,
@@ -2825,6 +2826,7 @@ def test_code_source_route_maps_typical_errors(client: TestClient) -> None:
         (CodeSourceMissingScopeError("missing scope"), 403),
         (CodeSourceRateLimitError("slow down"), 429),
         (CodeSourceProviderError("upstream failed"), 502),
+        (CodeSourceError("invalid code-source input"), 422),
         (ConnectorDecryptError(_CONNECTOR_ID), 502),
         (ConnectorPermissionError("denied"), 403),
         (ValueError("bad input"), 422),

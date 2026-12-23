@@ -427,8 +427,11 @@ class CodeSourceAdapter:
             if not workspace:
                 raise CodeSourceError("bitbucket repository listing requires a workspace")
             filters["workspace"] = workspace
-        elif self.provider is CodeSourceProvider.AZURE_REPOS and (owner or self._owner):
-            filters["project"] = owner or self._owner
+        elif self.provider is CodeSourceProvider.AZURE_REPOS:
+            project = owner or self._owner
+            if not project:
+                raise CodeSourceError("azure_repos repository listing requires a project")
+            filters["project"] = project
         result = await self._query("list_repositories", list_query_resource(self.provider, "repositories"), filters, limit, cursor)
         return CodeSourceList(provider=self.provider, items=[_normalise_item(self.provider, "repositories", record) for record in result.records], next_cursor=result.next_cursor, limit=limit)
 
@@ -445,25 +448,25 @@ class CodeSourceAdapter:
 
     async def get_repository(self, *, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         result = await self._query("get_repository", "repo", self._repository_filters(repository, owner), 1)
-        record = result.records[0] if result.records else {}
+        record = _single_record(self.provider, result.records, "repository")
         return _normalise_item(self.provider, "repositories", record)
 
     async def resolve_ref(self, ref: str | None = None, *, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         filters = self._repository_filters(repository, owner)
         filters["ref"] = ref or "main"
         result = await self._query("resolve_ref", "ref", filters, 1)
-        record = result.records[0] if result.records else {}
+        record = _single_record(self.provider, result.records, "ref")
         return _normalise_item(self.provider, "branches", record)
 
     async def read_file(self, path: str, *, ref: str | None = None, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         if self.provider is CodeSourceProvider.LOCAL:
             result = await self._query("read_file", "file", {"path": path}, 1)
-            return result.records[0] if result.records else {}
+            return _single_record(self.provider, result.records, "file")
         filters = self._repository_filters(repository, owner)
         filters["path"] = path
         filters["ref"] = ref or "main"
         result = await self._query("read_file", "file", filters, 1)
-        return result.records[0] if result.records else {}
+        return _single_record(self.provider, result.records, "file")
 
     async def list_files(self, *, ref: str | None = None, subfolder: str | None = None, repository: str | None = None, owner: str | None = None, limit: int = 100) -> CodeSourceList:
         if self.provider is CodeSourceProvider.LOCAL:
@@ -473,7 +476,7 @@ class CodeSourceAdapter:
         filters["ref"] = ref or "main"
         if subfolder:
             filters["path"] = subfolder
-        filters["recursive"] = False
+        filters["recursive"] = True
         result = await self._query("list_files", "tree", filters, limit)
         return CodeSourceList(provider=self.provider, items=result.records, next_cursor=result.next_cursor, limit=limit)
 
@@ -543,6 +546,8 @@ class CodeSourceAdapter:
             return await self._write("post_pull_request_review", "pr_review", {**filters, "pull_number": str(number), "event": event, "body": body})
         if self.provider is CodeSourceProvider.GITLAB:
             normalised = {"approve": "approve", "request_changes": "request_changes"}.get(decision, decision)
+            if normalised not in {"approve", "request_changes"}:
+                raise CodeSourceError("gitlab review decision must be 'approve' or 'request_changes'")
             return await self._write("post_pull_request_review", "mr_review", {**filters, "iid": str(number), "decision": normalised, "body": body})
         if self.provider is CodeSourceProvider.GITEA:
             event = {"approve": "APPROVED", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}.get(decision, decision)
@@ -557,6 +562,12 @@ class CodeSourceAdapter:
         filters["state"] = "open" if self.provider is CodeSourceProvider.BITBUCKET else _OPEN_STATE[self.provider]
         result = await self._query("tracker_read", "issues", filters, limit, cursor)
         return CodeSourceList(provider=self.provider, items=result.records, next_cursor=result.next_cursor, limit=limit)
+
+
+def _single_record(provider: CodeSourceProvider, records: list[dict[str, Any]], resource: str) -> dict[str, Any]:
+    if not records:
+        raise CodeSourceNotFoundError(f"{provider.value} {resource} not found")
+    return records[0]
 
 
 def _normalise_item(provider: CodeSourceProvider, kind: str, record: Mapping[str, Any]) -> dict[str, Any]:

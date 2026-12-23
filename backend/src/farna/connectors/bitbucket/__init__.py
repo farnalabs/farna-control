@@ -2,10 +2,12 @@
 
 from collections.abc import Sequence
 from typing import Any, cast
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 
 from farna.connectors._egress import egress_ssl_context
+from farna.connectors._safe_cursor import safe_cursor as _safe_cursor
 from farna.connectors._safe_page import safe_paging_total as _safe_paging_total
 from farna.connectors._safe_page import safe_records as _safe_records
 from farna.connectors.base import (
@@ -21,6 +23,28 @@ from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
 
 _BITBUCKET_API = "https://api.bitbucket.org/2.0"
+
+
+def _page_params(cursor: str | None, limit: int) -> dict[str, Any]:
+    params: dict[str, Any] = {"pagelen": limit}
+    if not cursor:
+        return params
+    page: int | None = None
+    if cursor.isdigit():
+        page = int(cursor)
+    else:
+        values = parse_qs(urlparse(cursor).query).get("page")
+        if values and values[0].isdigit():
+            page = int(values[0])
+    if page is not None:
+        params["page"] = page
+    return params
+
+
+def _next_cursor(body: Any) -> str | None:
+    if isinstance(body, dict):
+        return _safe_cursor(body.get("next"))
+    return None
 
 
 class BitbucketConnector(ConnectorBase):
@@ -140,10 +164,10 @@ class BitbucketConnector(ConnectorBase):
                 case "branches":
                     workspace = self._require_filter(q.filters, "workspace", "branches")
                     repo = self._require_filter(q.filters, "repo", "branches")
-                    r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches", params={"pagelen": q.limit})
+                    r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches", params=_page_params(q.cursor, q.limit))
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(records=_safe_records(body, "values"), total=_safe_paging_total(body, "size"))
+                    return ConnectorResult(records=_safe_records(body, "values"), total=_safe_paging_total(body, "size"), next_cursor=_next_cursor(body))
                 case "tree":
                     workspace = self._require_filter(q.filters, "workspace", "tree")
                     repo = self._require_filter(q.filters, "repo", "tree")
@@ -190,13 +214,14 @@ class BitbucketConnector(ConnectorBase):
         workspace = q.filters.get("workspace", "")
         r = await client.get(
             f"/repositories/{workspace}",
-            params={"pagelen": q.limit},
+            params=_page_params(q.cursor, q.limit),
         )
         r.raise_for_status()
         body = r.json()
         return ConnectorResult(
             records=_safe_records(body, "values"),
             total=_safe_paging_total(body, "size"),
+            next_cursor=_next_cursor(body),
         )
 
     async def _query_file(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
@@ -215,7 +240,8 @@ class BitbucketConnector(ConnectorBase):
         workspace = self._require_filter(q, "workspace", "pulls")
         repo = self._require_filter(q, "repo", "pulls")
         state = q.filters.get("state", "OPEN")
-        params: dict[str, Any] = {"pagelen": q.limit, "state": state}
+        params = _page_params(q.cursor, q.limit)
+        params["state"] = state
         r = await client.get(
             f"/repositories/{workspace}/{repo}/pullrequests",
             params=params,
@@ -225,12 +251,13 @@ class BitbucketConnector(ConnectorBase):
         return ConnectorResult(
             records=_safe_records(body, "values"),
             total=_safe_paging_total(body, "size"),
+            next_cursor=_next_cursor(body),
         )
 
     async def _query_issues(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
         workspace = self._require_filter(q, "workspace", "issues")
         repo = self._require_filter(q, "repo", "issues")
-        params: dict[str, Any] = {"pagelen": q.limit}
+        params = _page_params(q.cursor, q.limit)
         if "state" in q.filters:
             params["state"] = q.filters["state"]
         r = await client.get(
@@ -242,6 +269,7 @@ class BitbucketConnector(ConnectorBase):
         return ConnectorResult(
             records=_safe_records(body, "values"),
             total=_safe_paging_total(body, "size"),
+            next_cursor=_next_cursor(body),
         )
 
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:

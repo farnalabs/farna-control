@@ -22,6 +22,18 @@ from farna.core.ssrf import pinned_async_client_sync
 REQUIRED_SCOPES = frozenset({"read:user", "read:repository", "write:repository"})
 
 
+def _page_from_cursor(cursor: str | None) -> int:
+    if cursor and cursor.isdigit():
+        return int(cursor)
+    return 1
+
+
+def _next_page_cursor(page: int, count: int, limit: int) -> str | None:
+    if count >= limit:
+        return str(page + 1)
+    return None
+
+
 class GiteaConnector(ConnectorBase):
     """Read/write Gitea via the REST API v1.
 
@@ -135,10 +147,14 @@ class GiteaConnector(ConnectorBase):
         async with self._client() as client:
             match q.resource:
                 case "repos":
-                    r = await client.get("/user/repos", params={"limit": q.limit})
+                    page = _page_from_cursor(q.cursor)
+                    page_params: dict[str, Any] = {"limit": q.limit}
+                    if page > 1:
+                        page_params["page"] = page
+                    r = await client.get("/user/repos", params=page_params)
                     r.raise_for_status()
                     data = _safe_records_list(r.json())
-                    return ConnectorResult(records=data, total=len(data))
+                    return ConnectorResult(records=data, total=len(data), next_cursor=_next_page_cursor(page, len(data), q.limit))
                 case "repo":
                     owner_repo = q.filters["repo"]
                     r = await client.get(f"/repos/{owner_repo}")
@@ -152,13 +168,14 @@ class GiteaConnector(ConnectorBase):
                     return ConnectorResult(records=[r.json()])
                 case "branches":
                     owner_repo = q.filters["repo"]
+                    page = _page_from_cursor(q.cursor)
                     params: dict[str, Any] = {"limit": q.limit}
-                    if q.cursor and q.cursor.isdigit():
-                        params["page"] = int(q.cursor)
+                    if page > 1:
+                        params["page"] = page
                     r = await client.get(f"/repos/{owner_repo}/branches", params=params)
                     r.raise_for_status()
                     data = _safe_records_list(r.json())
-                    return ConnectorResult(records=data, total=len(data))
+                    return ConnectorResult(records=data, total=len(data), next_cursor=_next_page_cursor(page, len(data), q.limit))
                 case "tree":
                     owner_repo = q.filters["repo"]
                     ref = q.filters.get("ref", "main")
@@ -197,23 +214,25 @@ class GiteaConnector(ConnectorBase):
                 case "pulls":
                     owner_repo = q.filters["repo"]
                     state = q.filters.get("state", "open")
-                    r = await client.get(
-                        f"/repos/{owner_repo}/pulls",
-                        params={"state": state, "limit": q.limit},
-                    )
+                    page = _page_from_cursor(q.cursor)
+                    pull_params: dict[str, Any] = {"state": state, "limit": q.limit}
+                    if page > 1:
+                        pull_params["page"] = page
+                    r = await client.get(f"/repos/{owner_repo}/pulls", params=pull_params)
                     r.raise_for_status()
                     prs = _safe_records_list(r.json())
-                    return ConnectorResult(records=prs, total=len(prs))
+                    return ConnectorResult(records=prs, total=len(prs), next_cursor=_next_page_cursor(page, len(prs), q.limit))
                 case "issues":
                     owner_repo = q.filters["repo"]
                     state = q.filters.get("state", "open")
-                    r = await client.get(
-                        f"/repos/{owner_repo}/issues",
-                        params={"state": state, "limit": q.limit},
-                    )
+                    page = _page_from_cursor(q.cursor)
+                    issue_params: dict[str, Any] = {"state": state, "limit": q.limit}
+                    if page > 1:
+                        issue_params["page"] = page
+                    r = await client.get(f"/repos/{owner_repo}/issues", params=issue_params)
                     r.raise_for_status()
                     issues = _safe_records_list(r.json())
-                    return ConnectorResult(records=issues, total=len(issues))
+                    return ConnectorResult(records=issues, total=len(issues), next_cursor=_next_page_cursor(page, len(issues), q.limit))
                 case _:
                     raise ValueError(f"Unsupported Gitea resource: {q.resource!r}")
 

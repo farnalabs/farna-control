@@ -15,6 +15,7 @@ from farna.connectors.code_source import (
     CodeSourceAdapter,
     CodeSourceCapability,
     CodeSourceError,
+    CodeSourceNotFoundError,
     CodeSourceProvider,
     UnsupportedCodeSourceCapabilityError,
     capabilities_for_connector,
@@ -234,3 +235,14 @@ def test_normalise_item_keeps_unknown_kind_shape() -> None:
     from farna.connectors.code_source import _normalise_item
 
     assert _normalise_item(CodeSourceProvider.GITHUB, "other", {"a": 1}) == {"a": 1}
+
+
+async def test_single_record_operations_fail_closed_when_connector_returns_nothing() -> None:
+    connector = _RecordingConnector(ConnectorType.GITHUB)
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITHUB, owner="owner", repository="repo")
+    with pytest.raises(CodeSourceNotFoundError):
+        await adapter.get_repository()
+    with pytest.raises(CodeSourceNotFoundError):
+        await adapter.resolve_ref("main")
+    with pytest.raises(CodeSourceNotFoundError):
+        await adapter.read_file("README.md")

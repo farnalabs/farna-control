@@ -4,10 +4,11 @@ Credentials are encrypted at rest with Fernet. The ciphertext is never exposed
 in any response — only a boolean `has_credentials` field indicates presence.
 """
 
+import inspect
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal
 
@@ -37,6 +38,7 @@ from farna.connectors.code_source import (
     CodeSourceError,
     CodeSourceMissingScopeError,
     CodeSourceNotFoundError,
+    CodeSourceProviderError,
     CodeSourceRateLimitError,
     UnsupportedCodeSourceCapabilityError,
 )
@@ -82,6 +84,7 @@ _MSG_CONNECTOR_NOT_FOUND = "Connector not found"
 _CODE_CONNECTORS_UPDATE_CONNECTOR_ENDPOINT = "connectors.update_connector_endpoint"
 _CODE_CONNECTORS_DELETE_CONNECTOR_ENDPOINT = "connectors.delete_connector_endpoint"
 _PERM_CONNECTOR_LIST = "connector.list"
+_PERM_CONNECTOR_UPDATE = "connector.update"
 
 
 logger = logging.getLogger(__name__)
@@ -989,7 +992,7 @@ async def _run_code_source_operation(
     session: AsyncSession,
     principal: TenantPrincipal,
     settings: Settings,
-    operation: Callable[[ConnectorHub], Awaitable[Any]],
+    operation: Callable[[ConnectorHub], Any],
 ) -> Any:
     """Load one connector through the hub and run a code-source operation.
 
@@ -1013,7 +1016,10 @@ async def _run_code_source_operation(
                         status_code=status.HTTP_502_BAD_GATEWAY,
                         detail=f"Connector could not be initialised: {skipped[connector_id]}",
                     )
-                return await operation(hub)
+                result = operation(hub)
+                if inspect.isawaitable(result):
+                    return await result
+                return result
         except ConnectorDecryptError:
             logger.exception("connectors.code_source.decrypt_failed connector_id=%s", connector_id)
             raise HTTPException(
@@ -1039,8 +1045,10 @@ async def _run_code_source_operation(
             raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=f"{exc.error_code}: {exc}") from None
         except HTTPException:
             raise
-        except CodeSourceError as exc:
+        except CodeSourceProviderError as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"{exc.error_code}: {exc}") from None
+        except CodeSourceError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"{exc.error_code}: {exc}") from None
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
         except Exception:
@@ -1073,17 +1081,13 @@ async def connector_code_source_descriptor_endpoint(
         session=session,
         principal=principal,
         settings=settings,
-        operation=lambda hub: _async_code_source_descriptor(hub, connector_id),
+        operation=lambda hub: hub.code_source_descriptor(connector_id),
     )
     return CodeSourceDescriptorResponse(
         provider=descriptor["provider"],
         capabilities=descriptor["capabilities"],
         terminology=CodeSourceTerminology(**descriptor["terminology"]),
     )
-
-
-async def _async_code_source_descriptor(hub: ConnectorHub, connector_id: uuid.UUID) -> dict[str, Any]:
-    return hub.code_source_descriptor(connector_id)
 
 
 @router.get("/{connector_id}/code-source/repositories")
@@ -1156,7 +1160,7 @@ async def connector_code_source_operation_endpoint(
     connector_id: uuid.UUID,
     payload: CodeSourceOperationRequest,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_LIST),
+    principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_UPDATE),
     settings: Settings = Depends(get_settings),
 ) -> CodeSourceOperationResponse:
     """Run one provider-neutral code-source operation against a connector."""

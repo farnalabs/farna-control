@@ -9,7 +9,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, NoReturn, cast
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
@@ -47,6 +47,18 @@ from farna.core.ssrf import pinned_async_client_sync
 #: the API's credential-verification warning (FAR-1762) — spell it once.
 DEFAULT_BASE_URL = "https://api.github.com"
 _API_VERSION = "2022-11-28"
+
+
+def _cursor_page(cursor: str | None) -> int | None:
+    """Resolve a numeric or Link-header URL cursor to a 1-based page number."""
+    if not cursor:
+        return None
+    if cursor.isdigit():
+        return int(cursor)
+    page_values = parse_qs(urlparse(cursor).query).get("page")
+    if page_values and page_values[0].isdigit():
+        return int(page_values[0])
+    return None
 
 
 def _search_total(body: dict[str, Any]) -> int | None:
@@ -1255,7 +1267,11 @@ class GitHubConnector(ConnectorBase):
         return await handler(q)
 
     async def _query_repos(self, q: ConnectorQuery) -> ConnectorResult:
-        r = await self._call_api("GET", "/user/repos", params={"per_page": q.limit})
+        params: dict[str, Any] = {"per_page": q.limit}
+        page = _cursor_page(q.cursor)
+        if page is not None:
+            params["page"] = page
+        r = await self._call_api("GET", "/user/repos", params=params)
         data: list[dict[str, Any]] = self._parse_json(r)
         return self._paginated_result(data, r)
 
@@ -1274,8 +1290,9 @@ class GitHubConnector(ConnectorBase):
     async def _query_branches(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "branches"), "branches")
         params: dict[str, Any] = {"per_page": q.limit}
-        if q.cursor and q.cursor.isdigit():
-            params["page"] = int(q.cursor)
+        page = _cursor_page(q.cursor)
+        if page is not None:
+            params["page"] = page
         r = await self._call_api("GET", f"/repos/{owner_repo}/branches", params=params)
         branches: list[dict[str, Any]] = self._parse_json(r)
         return self._paginated_result(branches, r)
@@ -1313,6 +1330,9 @@ class GitHubConnector(ConnectorBase):
         owner_repo = self._require_filter(q.filters, "repo", "pulls")
         state = q.filters.get("state", "open")
         params: dict[str, Any] = {"state": state, "per_page": q.limit}
+        page = _cursor_page(q.cursor)
+        if page is not None:
+            params["page"] = page
         if "sort" in q.filters:
             params["sort"] = q.filters["sort"]
         if "direction" in q.filters:

@@ -16,8 +16,9 @@ A `CodeSource` carries one provider discriminator:
 - `azure_repos`
 - `local`
 
-Remote providers supply a repository plus an owner (the GitLab namespace, the
-Bitbucket workspace, or the Azure Repos project). Local is a first-class
+Remote providers supply a repository plus an owner (the GitHub/Gitea owner,
+the Bitbucket workspace, or the Azure Repos project). GitLab also accepts a
+namespace-qualified repository path without a separate owner. Local is a first-class
 provider: it requires a workspace reference and never uses `owner` or
 `repository`. Local file reads and listings stay inside the filesystem
 connector's chroot and reject path traversal; local is not a bypass around the
@@ -58,8 +59,13 @@ connector's existing `query` contract:
 - `code_source_branches` — branches for one repository/project
 - `code_source_pull_requests` — open pull/merge requests for one repository/project
 
-Each has a limit bounded to 1..100 and a provider cursor. Results are normalised
-to a shared item shape and carry the provider's cursor in `next_cursor`.
+Each has a limit bounded to 1..100 and an opaque provider cursor. Results are
+normalised to a shared item shape. `next_cursor` carries the upstream next-page
+cursor when the provider supplies one (GitHub Link URL, GitLab `X-Next-Page`,
+Gitea page number, Bitbucket `next` URL) and is `null` when there is no next
+page or the provider has no next-page token; pass a returned cursor back
+unchanged to fetch the next page. Azure Repos listings are bounded by `limit`
+and return `null` for `next_cursor` in this release.
 
 The REST surface is exposed under the existing connector routes:
 
@@ -70,7 +76,9 @@ The REST surface is exposed under the existing connector routes:
 - `POST /api/v1/connectors/{connector_id}/code-source/operations` — run one
   declared code-source operation through the same provider-neutral adapter
 
-These routes use the existing connector permission, tenant RLS boundary,
+The read/listing routes require `connector.list` (viewer). The operations route
+can read files and perform writes with the connector's stored credentials, so
+it requires `connector.update` (operator). Both use the tenant RLS boundary,
 credential decryption and connector ACL. Upstream failures are mapped to typed
 provider-neutral errors: `not_found`, `no_access`, `rate_limited`,
 `missing_scope`, `unsupported_capability` and a generic `provider_error`.

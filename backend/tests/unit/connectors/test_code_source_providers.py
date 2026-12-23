@@ -12,7 +12,7 @@ import respx
 from farna.connectors.azure_repos import AzureReposConnector
 from farna.connectors.base import ConnectorQuery
 from farna.connectors.bitbucket import BitbucketConnector
-from farna.connectors.code_source import CodeSourceAccessDeniedError, CodeSourceAdapter, CodeSourceNotFoundError, CodeSourceProvider
+from farna.connectors.code_source import CodeSourceAccessDeniedError, CodeSourceAdapter, CodeSourceError, CodeSourceNotFoundError, CodeSourceProvider
 from farna.connectors.filesystem import FilesystemConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
@@ -48,6 +48,34 @@ async def test_github_operations_and_bounded_listing() -> None:
     assert branches.items[0]["protected"] is True
     assert branches_route.called
 
+    respx.get(
+        f"{_GH}/repos/owner/repo/branches",
+        params={"per_page": 2, "page": 3},
+    ).mock(
+        return_value=httpx.Response(200, json=[{"name": "release", "commit": {"sha": "sha-release"}}]),
+    )
+    next_page = await adapter.list_branches(limit=2, cursor=branches.next_cursor)
+    assert next_page.items[0]["name"] == "release"
+
+    respx.get(f"{_GH}/repos/owner/repo/branches", params={"per_page": 2}).mock(
+        return_value=httpx.Response(200, json=[{"name": "main", "commit": {"sha": "sha-main"}}]),
+    )
+    fallback = await adapter.list_branches(limit=2, cursor="not-a-page")
+    assert fallback.items[0]["name"] == "main"
+
+    respx.get(f"{_GH}/user/repos", params={"per_page": 2}).mock(
+        return_value=httpx.Response(200, json=[{"id": 10, "full_name": "owner/repo", "default_branch": "main"}]),
+    )
+    repos = await adapter.list_repositories(limit=2)
+    assert repos.items[0]["name"] == "owner/repo"
+
+    respx.get(f"{_GH}/repos/owner/repo/pulls", params={"state": "open", "per_page": 2}).mock(
+        return_value=httpx.Response(200, json=[{"number": 12, "title": "Fix", "state": "open", "head": {"ref": "feature"}, "base": {"ref": "main"}}]),
+    )
+    open_pulls = await adapter.list_open_pull_requests(limit=2)
+    assert open_pulls.items[0]["number"] == 12
+    assert open_pulls.items[0]["source_branch"] == "feature"
+
     respx.get(f"{_GH}/repos/owner/repo").mock(
         return_value=httpx.Response(200, json={"id": 10, "full_name": "owner/repo", "html_url": "https://github.com/owner/repo", "default_branch": "main"}),
     )
@@ -67,7 +95,7 @@ async def test_github_operations_and_bounded_listing() -> None:
     assert read["content"] == "Hello"
 
     respx.get(f"{_GH}/repos/owner/repo/commits/main").mock(return_value=httpx.Response(200, json={"sha": "tree-sha"}))
-    respx.get(f"{_GH}/repos/owner/repo/git/trees/tree-sha").mock(
+    respx.get(f"{_GH}/repos/owner/repo/git/trees/tree-sha", params={"recursive": "1"}).mock(
         return_value=httpx.Response(200, json={"tree": [{"path": "src/a.py", "type": "blob"}, {"path": "other.py", "type": "blob"}]}),
     )
     files = await adapter.list_files(ref="main")
@@ -121,18 +149,36 @@ async def test_gitlab_operations_and_bounded_listing() -> None:
     project = "group%2Frepo"
     respx.get("https://gitlab.com/oauth/token/info").mock(return_value=httpx.Response(200, json={"scope": ["api", "write_repository"]}))
 
-    mr_route = respx.get(f"{_GL}/projects/{project}/merge_requests", params={"per_page": 2, "state": "opened"}).mock(
-        return_value=httpx.Response(
+    def _mr_response(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json=[{"iid": 5, "title": "Second", "state": "opened", "source_branch": "b", "target_branch": "main"}])
+        return httpx.Response(
             200,
             json=[{"iid": 4, "title": "Feature", "state": "opened", "source_branch": "feature", "target_branch": "main", "web_url": "https://gitlab.com/group/repo/-/merge_requests/4"}],
             headers={"X-Next-Page": "2"},
-        ),
-    )
+        )
+
+    mr_route = respx.get(f"{_GL}/projects/{project}/merge_requests").mock(side_effect=_mr_response)
     mrs = await adapter.list_open_pull_requests(limit=2)
     assert mrs.next_cursor == "2"
     assert mrs.items[0]["number"] == 4
     assert mrs.items[0]["source_branch"] == "feature"
     assert mr_route.called
+
+    next_mrs = await adapter.list_open_pull_requests(limit=2, cursor=mrs.next_cursor)
+    assert next_mrs.items[0]["number"] == 5
+
+    respx.get(f"{_GL}/projects", params={"per_page": 2}).mock(
+        return_value=httpx.Response(200, json=[{"id": 1, "path_with_namespace": "group/repo", "default_branch": "main"}]),
+    )
+    repos = await adapter.list_repositories(limit=2)
+    assert repos.items[0]["name"] == "group/repo"
+
+    respx.get(f"{_GL}/projects/{project}/repository/branches", params={"per_page": 2}).mock(
+        return_value=httpx.Response(200, json=[{"name": "main", "commit": {"id": "gl-sha"}}]),
+    )
+    branches = await adapter.list_branches(limit=2)
+    assert branches.items[0]["name"] == "main"
 
     respx.get(f"{_GL}/projects/{project}").mock(
         return_value=httpx.Response(200, json={"id": 1, "path_with_namespace": "group/repo", "web_url": "https://gitlab.com/group/repo", "default_branch": "main"}),
@@ -153,7 +199,7 @@ async def test_gitlab_operations_and_bounded_listing() -> None:
     read = await adapter.read_file("README.md", ref="main")
     assert read["content"] == "Hello"
 
-    respx.get(f"{_GL}/projects/{project}/repository/tree", params={"per_page": 100, "ref": "main"}).mock(
+    respx.get(f"{_GL}/projects/{project}/repository/tree", params={"per_page": 100, "ref": "main", "recursive": "true"}).mock(
         return_value=httpx.Response(200, json=[{"path": "src/app.py", "type": "blob"}]),
     )
     files = await adapter.list_files(ref="main")
@@ -182,6 +228,9 @@ async def test_gitlab_operations_and_bounded_listing() -> None:
     review = await adapter.post_pull_request_review("5", "approve")
     assert review["decision"] == "approve"
 
+    with pytest.raises(CodeSourceError, match="review decision"):
+        await adapter.post_pull_request_review("5", "comment")
+
     respx.get(f"{_GL}/projects/{project}/issues", params={"per_page": 3, "state": "opened"}).mock(
         return_value=httpx.Response(200, json=[{"iid": 8, "title": "Bug"}]),
     )
@@ -200,6 +249,12 @@ async def test_gitea_operations_and_bounded_listing() -> None:
     repos = await adapter.list_repositories(limit=2)
     assert repos.items[0]["name"] == "repo"
     assert repo_route.called
+
+    respx.get(f"{_GT}/user/repos", params={"limit": 1}).mock(
+        return_value=httpx.Response(200, json=[{"id": 1, "name": "repo"}]),
+    )
+    paged = await adapter.list_repositories(limit=1)
+    assert paged.next_cursor == "2"
 
     respx.get(f"{_GT}/repos/owner/repo/branches", params={"limit": 2, "page": 2}).mock(
         return_value=httpx.Response(200, json=[{"name": "main", "commit": {"id": "gt-sha"}, "protected": False}]),
@@ -231,7 +286,7 @@ async def test_gitea_operations_and_bounded_listing() -> None:
     read = await adapter.read_file("README.md", ref="main")
     assert read["content"] == "Hello"
 
-    respx.get(f"{_GT}/repos/owner/repo/git/trees/main", params={"ref": "main"}).mock(
+    respx.get(f"{_GT}/repos/owner/repo/git/trees/main", params={"ref": "main", "recursive": "true"}).mock(
         return_value=httpx.Response(200, json={"tree": [{"path": "docs/a.md"}, {"path": "src/b.py"}]}),
     )
     files = await adapter.list_files(ref="main")
@@ -240,16 +295,22 @@ async def test_gitea_operations_and_bounded_listing() -> None:
     assert len(docs_files.items) == 1
     assert docs_files.items[0]["path"] == "docs/a.md"
 
-    respx.get(f"{_GT}/repos/owner/repo/git/trees/main", params={"ref": "main", "recursive": "true"}).mock(
+    respx.get(f"{_GT}/repos/owner/repo/git/trees/main", params={"ref": "main"}).mock(
         return_value=httpx.Response(200, json={"tree": [{"path": "docs/a.md"}]}),
     )
-    recursive = await connector.query(
+    shallow = await connector.query(
         ConnectorQuery(
             resource="tree",
-            filters={"repo": "owner/repo", "ref": "main", "recursive": True},
+            filters={"repo": "owner/repo", "ref": "main"},
         ),
     )
-    assert recursive.records[0]["path"] == "docs/a.md"
+    assert shallow.records[0]["path"] == "docs/a.md"
+
+    respx.get(f"{_GT}/repos/owner/repo/pulls", params={"state": "open", "limit": 2}).mock(
+        return_value=httpx.Response(200, json=[{"number": 5, "title": "PR", "state": "open", "head": {"ref": "feature"}, "base": {"ref": "main"}}]),
+    )
+    open_pulls = await adapter.list_open_pull_requests(limit=2)
+    assert open_pulls.items[0]["number"] == 5
 
     respx.get(f"{_GT}/repos/owner/repo/pulls/5").mock(
         return_value=httpx.Response(200, json={"number": 5, "title": "PR", "state": "open", "head": {"ref": "feature"}, "base": {"ref": "main"}}),
@@ -298,11 +359,35 @@ async def test_bitbucket_operations_and_bounded_listing() -> None:
     assert repos.items[0]["url"] == "https://bitbucket.org/team/repo"
     assert repo_route.called
 
-    respx.get(f"{_BB}/repositories/team/repo/refs/branches", params={"pagelen": 2}).mock(
-        return_value=httpx.Response(200, json={"values": [{"name": "main", "target": {"hash": "bb-sha"}}], "size": 1}),
-    )
+    def _branches_response(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json={"values": [{"name": "release", "target": {"hash": "bb-rel"}}], "size": 1})
+        return httpx.Response(200, json={"values": [{"name": "main", "target": {"hash": "bb-sha"}}], "size": 1})
+
+    respx.get(f"{_BB}/repositories/team/repo/refs/branches").mock(side_effect=_branches_response)
     branches = await adapter.list_branches(limit=2)
     assert branches.items[0]["commit_sha"] == "bb-sha"
+
+    second_branches = await adapter.list_branches(limit=2, cursor="2")
+    assert second_branches.items[0]["name"] == "release"
+
+    next_url = f"{_BB}/repositories/team/repo/pullrequests?page=2"
+
+    def _pulls_response(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json={"values": [{"id": 10, "title": "Next", "state": "OPEN"}], "size": 1})
+        return httpx.Response(
+            200,
+            json={"values": [{"id": 9, "title": "PR", "state": "OPEN", "source": {"branch": {"name": "feature"}}, "destination": {"branch": {"name": "main"}}}], "size": 2, "next": next_url},
+        )
+
+    respx.get(f"{_BB}/repositories/team/repo/pullrequests").mock(side_effect=_pulls_response)
+    open_pulls = await adapter.list_open_pull_requests(limit=2)
+    assert open_pulls.items[0]["id"] == 9
+    assert open_pulls.next_cursor == next_url
+
+    next_pulls = await adapter.list_open_pull_requests(limit=2, cursor=open_pulls.next_cursor)
+    assert next_pulls.items[0]["id"] == 10
 
     respx.get(f"{_BB}/repositories/team/repo/refs/branches/main").mock(
         return_value=httpx.Response(200, json={"name": "main", "target": {"hash": "bb-sha"}}),
@@ -463,6 +548,16 @@ async def test_azure_repos_operations_and_bounded_listing() -> None:
 async def test_azure_repos_branch_edge_cases() -> None:
     connector = AzureReposConnector(token="az_test", organization="myorg")
     adapter = CodeSourceAdapter(connector, CodeSourceProvider.AZURE_REPOS, owner="myproject", repository="myrepo")
+
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/pullrequests", params={"searchCriteria.status": "active", "api-version": "7.0"}).mock(
+        return_value=httpx.Response(200, json={"value": [{"pullRequestId": 3, "title": "PR", "status": "active", "sourceRefName": "refs/heads/feature", "targetRefName": "refs/heads/main"}], "count": 1}),
+    )
+    open_pulls = await adapter.list_open_pull_requests(limit=2)
+    assert open_pulls.items[0]["number"] == 3
+
+    without_project = CodeSourceAdapter(connector, CodeSourceProvider.AZURE_REPOS, repository="myrepo")
+    with pytest.raises(CodeSourceError, match="requires a project"):
+        await without_project.list_repositories()
 
     respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/missing", "api-version": "7.0"}).mock(
         return_value=httpx.Response(200, json={"value": []}),
