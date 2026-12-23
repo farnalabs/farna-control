@@ -43,6 +43,7 @@ from farna.api.models.problem import ProblemException, ProblemType
 from farna.api.pagination_params import MAX_PAGE, validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.library import _can_access_lifecycle_map_primitives
+from farna.auth.api_key import REVOCATION_REASON_OPERATOR, rotate_api_key
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
@@ -1251,13 +1252,14 @@ async def admin_regenerate_api_key(
 ) -> dict[str, str]:
     _require_org_admin(current_user, "regenerate API key")
 
-    from farna.auth.api_key import create_api_key
-
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
 
-            _, raw_key = await create_api_key(
+            # Rotation, not just an extra key: revoke every live default org key
+            # in the same transaction that mints the replacement, so the previous
+            # key stops working immediately.
+            _, raw_key = await rotate_api_key(
                 session,
                 org_id=current_user.organisation_id,
                 account_id=current_user.account_id,
@@ -1427,7 +1429,7 @@ async def _tombstone_org_membership(
             OrgApiKey.organisation_id == org_id,
             OrgApiKey.revoked_at.is_(None),
         )
-        .values(revoked_at=revoked_at)
+        .values(revoked_at=revoked_at, revocation_reason=REVOCATION_REASON_OPERATOR)
     )
 
 

@@ -1065,3 +1065,8 @@ backend/tests/integration/test_flag_model_composition.py	1
 # named in its docstrings - internal identifiers, not brand copy. Count frozen
 # at the nine occurrences in that file.
 backend/tests/integration/test_checkpointer_ddl_setup.py	9
+
+# Added by FAR-3420 (key lifecycle snapshot): `ModuloCredentialIssuer` is the real
+# class name imported by the test and named at its call sites - an internal
+# identifier, not brand copy. Count frozen at the five occurrences in that file.
+backend/tests/integration/test_key_lifecycle_snapshot.py	5
