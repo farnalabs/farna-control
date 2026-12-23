@@ -397,7 +397,7 @@ async def _run_health_check_on_save(
     ``last_health_check_error`` columns, which the graph validator surfaces as
     ``MODEL_BACKEND_UNHEALTHY`` at save/run time.
 
-    Returns a bounded outcome with a status, sanitized detail and optional reason code; detail is ``None`` on success:
+    Returns ``(status, detail)`` where *detail* is ``None`` on success:
 
     * ``"ok"`` — the provider responded; the credentials are valid.
     * ``"unhealthy"`` — the provider responded with a failure (auth, quota,
@@ -630,7 +630,6 @@ class ModelBackendResponse(BaseModel):
     provider: str
     model_id: str
     has_credentials: bool
-    status: str
     # The custom endpoint, if configured. For a caller who may not manage
     # model backends this is redacted to the host only (never the full URL).
     base_url: str | None = None
@@ -638,6 +637,7 @@ class ModelBackendResponse(BaseModel):
     visibility: str
     owner_team_id: uuid.UUID | None = None
     tier: str
+    status: str = "active"
     fallback_backend_ids: list[uuid.UUID] | None = None
     created_by: uuid.UUID = Field(validation_alias="account_id")
     created_at: datetime

@@ -19349,8 +19349,6 @@ export interface components {
             model_id: string;
             /** Has Credentials */
             has_credentials: boolean;
-            /** Status */
-            status: string;
             /** Base Url */
             base_url?: string | null;
             /** Default Params */
@@ -19363,6 +19361,11 @@ export interface components {
             owner_team_id?: string | null;
             /** Tier */
             tier: string;
+            /**
+             * Status
+             * @default active
+             */
+            status: string;
             /** Fallback Backend Ids */
             fallback_backend_ids?: string[] | null;
             /**

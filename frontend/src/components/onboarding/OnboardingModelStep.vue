@@ -182,7 +182,9 @@ const {
   closeForm,
 } = useModelBackendForm(presetProviderChoices)
 
-const eligibleBackends = computed(() => backends.value.filter(backend => backend.has_credentials === true && backend.status === 'active'))
+const eligibleBackends = computed(() =>
+  backends.value.filter(backend => backend.has_credentials === true && (backend.status ?? 'active') === 'active'),
+)
 const selectedBackend = computed(
   () => backends.value.find(backend => backend.id === selectedBackendId.value) ?? null,
 )
