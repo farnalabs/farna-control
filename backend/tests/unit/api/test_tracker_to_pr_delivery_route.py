@@ -53,12 +53,20 @@ def test_finish_tracker_intake_does_not_schedule_ticket_to_pr_without_config() -
     assert calls == [(webhooks._dispatch_webhook_run, str(run.id), str(org_id))]
 
 
-def test_finish_tracker_intake_ignores_non_mapping_ticket_to_pr_block() -> None:
-    state, _run, _org_id, _trigger_id = _state(config={"ticket_to_pr": "not-a-mapping"})
+def test_finish_tracker_intake_schedules_malformed_ticket_to_pr_block_for_error_logging() -> None:
+    state, run, org_id, _trigger_id = _state(config={"ticket_to_pr": "not-a-mapping"})
     background = MagicMock()
-    result = webhooks._finish_tracker_intake(state, background, engine=MagicMock())
+    engine = MagicMock()
+    result = webhooks._finish_tracker_intake(state, background, engine=engine)
     assert result.status == "accepted"
-    assert background.add_task.call_count == 1
+    calls = [call.args for call in background.add_task.call_args_list]
+    assert calls[1] == (
+        webhooks._dispatch_ticket_to_pr_delivery,
+        str(run.id),
+        str(org_id),
+        engine,
+        "not-a-mapping",
+    )
 
 
 def test_finish_tracker_intake_uses_process_engine_when_none_supplied() -> None:

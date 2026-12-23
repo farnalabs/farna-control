@@ -1982,7 +1982,7 @@ async def _dispatch_ticket_to_pr_delivery(
     run_id: str,
     org_id: str,
     engine: AsyncEngine,
-    raw_config: dict[str, Any],
+    raw_config: Any,
 ) -> None:
     """Run the governed ticket-to-PR loop for an accepted tracker run (background).
 
@@ -2041,7 +2041,7 @@ def _finish_tracker_intake(
         )
     background_tasks.add_task(_dispatch_webhook_run, str(state.run.id), str(state.org_id))
     ticket_to_pr_cfg = _trigger_engine.ticket_to_pr_config(state.trigger) if state.trigger is not None else None
-    if isinstance(ticket_to_pr_cfg, dict):
+    if ticket_to_pr_cfg is not None:
         engine = engine if engine is not None else get_or_create_engine(get_settings())
         background_tasks.add_task(
             _dispatch_ticket_to_pr_delivery,

@@ -333,6 +333,7 @@ async def _claim_delivery(
     ticket_ref: str,
     repository: str,
     branch_name: str,
+    decision_ids: tuple[str, ...],
 ) -> tuple[TicketToPrDelivery, bool]:
     delivery = TicketToPrDelivery(
         organisation_id=run.organisation_id,
@@ -341,6 +342,7 @@ async def _claim_delivery(
         status=DELIVERY_STATUS_PENDING,
         branch_name=branch_name,
         first_run_id=run.id,
+        policy_decision_ids=list(decision_ids),
     )
     try:
         async with session.begin_nested():
@@ -482,7 +484,7 @@ async def _claim_or_dedupe(
             repository=repository,
         )
         if existing is not None:
-            if allow_resume and existing.status == DELIVERY_STATUS_PENDING and existing.branch_created:
+            if allow_resume and existing.status == DELIVERY_STATUS_PENDING and existing.branch_created and existing.policy_decision_ids:
                 return None, _resume_state(existing, ticket_kind, ticket_ref), None
             return (
                 await _deduplicated_outcome(
@@ -508,12 +510,14 @@ async def _claim_or_dedupe(
         except PolicyWriteRefusedError as exc:
             authorization_error = exc
         if authorization_error is None:
+            decision_ids = tuple(str(auth.decision_id) for auth in authorizations)
             delivery, claimed = await _claim_delivery(
                 session,
                 run=run,
                 ticket_ref=ticket_ref,
                 repository=repository,
                 branch_name=branch_name,
+                decision_ids=decision_ids,
             )
             if not claimed:
                 return (
@@ -527,7 +531,6 @@ async def _claim_or_dedupe(
                     None,
                     None,
                 )
-            decision_ids = tuple(str(auth.decision_id) for auth in authorizations)
             state = _ClaimState(
                 delivery_id=delivery.id,
                 ticket_ref=ticket_ref,

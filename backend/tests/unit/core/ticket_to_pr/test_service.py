@@ -69,7 +69,13 @@ SessionFactory = async_sessionmaker[AsyncSession]
 class FakeTracker:
     """Tracking double for the tracker port protocol."""
 
-    def __init__(self, *, ticket: dict[str, Any] | None = None, link: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        ticket: dict[str, Any] | None = None,
+        link: dict[str, Any] | None = None,
+        link_error: Exception | None = None,
+    ) -> None:
         self.ticket = (
             ticket
             if ticket is not None
@@ -84,6 +90,7 @@ class FakeTracker:
         self.link = link if link is not None else {"comment_id": "comment-1", "body": "[Farna Control] Linked pull request"}
         self.read_calls: list[str] = []
         self.link_calls: list[tuple[str, str]] = []
+        self.link_error = link_error
 
     async def read_ticket(self, issue_ref: str) -> dict[str, Any]:
         self.read_calls.append(issue_ref)
@@ -91,6 +98,8 @@ class FakeTracker:
 
     async def link_ticket(self, issue_ref: str, pull_request_url: str) -> dict[str, Any]:
         self.link_calls.append((issue_ref, pull_request_url))
+        if self.link_error is not None:
+            raise self.link_error
         return dict(self.link)
 
 
@@ -102,6 +111,7 @@ class FakeSourceHost:
         *,
         branch: dict[str, Any] | None = None,
         pull_request: dict[str, Any] | None = None,
+        pull_request_error: Exception | None = None,
     ) -> None:
         self.branch = branch if branch is not None else {"ref": f"refs/heads/{_BRANCH}", "object": {"sha": "a" * 40}}
         self.pull_request = (
@@ -117,6 +127,7 @@ class FakeSourceHost:
         )
         self.branch_calls: list[tuple[str, str, str]] = []
         self.pull_request_calls: list[tuple[str, str, str, str]] = []
+        self.pull_request_error = pull_request_error
 
     async def create_branch(self, repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
         self.branch_calls.append((repo, branch, from_ref))
@@ -134,6 +145,8 @@ class FakeSourceHost:
     ) -> dict[str, Any]:
         del body, draft
         self.pull_request_calls.append((repo, title, head, base))
+        if self.pull_request_error is not None:
+            raise self.pull_request_error
         return dict(self.pull_request)
 
 
@@ -677,20 +690,104 @@ async def test_resume_pending_delivery_creates_only_the_missing_pull_request_and
     service_factory: SessionFactory,
 ) -> None:
     run_id = await _seed_run(service_factory)
-    async with service_factory() as session, session.begin():
-        session.add(
-            TicketToPrDelivery(
-                organisation_id=_ORG,
-                ticket_ref=_TICKET_REF,
-                repository=_REPO,
-                status=DELIVERY_STATUS_PENDING,
-                branch_name=_BRANCH,
-                branch_created=True,
-                branch_ref=f"refs/heads/{_BRANCH}",
-                first_run_id=run_id,
-                policy_decision_ids=["decision-1", "decision-2", "decision-3"],
-            ),
+    tracker = FakeTracker()
+    failing_source = FakeSourceHost(branch={}, pull_request_error=RuntimeError("transient pull request failure"))
+    with pytest.raises(RuntimeError):
+        await _execute(service_factory, run_id, tracker=tracker, source_host=failing_source)
+    pending = await _deliveries(service_factory)
+    assert len(pending) == 1
+    assert pending[0].status == DELIVERY_STATUS_PENDING
+    assert pending[0].branch_created is True
+    assert len(pending[0].policy_decision_ids) == len(TICKET_TO_PR_WRITE_ACTIONS)
+
+    source_host = FakeSourceHost()
+    outcome = await _execute(
+        service_factory,
+        run_id,
+        tracker=tracker,
+        source_host=source_host,
+        policy_gate=TicketToPrPolicyGate.default(),
+    )
+    assert outcome.deduplicated is False
+    assert outcome.branch_ref is None
+    assert outcome.pull_request_url == _PR_URL
+    assert outcome.policy_decision_ids == tuple(pending[0].policy_decision_ids)
+    assert len(failing_source.branch_calls) == 1
+    assert not source_host.branch_calls
+    assert len(source_host.pull_request_calls) == 1
+    assert tracker.link_calls == [(_TICKET_REF, _PR_URL)]
+    deliveries = await _deliveries(service_factory)
+    assert deliveries[0].status == DELIVERY_STATUS_COMPLETED
+    assert deliveries[0].pull_request_url == _PR_URL
+    assert deliveries[0].ticket_linked is True
+
+
+async def test_resume_pending_delivery_with_pull_request_created_only_links_and_finalises(
+    service_factory: SessionFactory,
+) -> None:
+    run_id = await _seed_run(service_factory)
+    failing_tracker = FakeTracker(link_error=RuntimeError("transient link failure"))
+    source_host = FakeSourceHost()
+    with pytest.raises(RuntimeError):
+        await _execute(
+            service_factory,
+            run_id,
+            tracker=failing_tracker,
+            source_host=source_host,
         )
+    pending = await _deliveries(service_factory)
+    assert len(pending) == 1
+    assert pending[0].status == DELIVERY_STATUS_PENDING
+    assert pending[0].branch_created is True
+    assert pending[0].pull_request_url == _PR_URL
+    assert pending[0].ticket_linked is False
+    assert len(pending[0].policy_decision_ids) == len(TICKET_TO_PR_WRITE_ACTIONS)
+
+    tracker = FakeTracker()
+    resumed_source = FakeSourceHost()
+    outcome = await _execute(
+        service_factory,
+        run_id,
+        tracker=tracker,
+        source_host=resumed_source,
+        policy_gate=TicketToPrPolicyGate.default(),
+    )
+    assert outcome.deduplicated is False
+    assert outcome.branch_ref == f"refs/heads/{_BRANCH}"
+    assert outcome.pull_request_url == _PR_URL
+    assert outcome.policy_decision_ids == tuple(pending[0].policy_decision_ids)
+    assert tracker.read_calls == [_TICKET_REF]
+    assert tracker.link_calls == [(_TICKET_REF, _PR_URL)]
+    assert not resumed_source.branch_calls
+    assert not resumed_source.pull_request_calls
+    deliveries = await _deliveries(service_factory)
+    assert deliveries[0].status == DELIVERY_STATUS_COMPLETED
+    assert deliveries[0].ticket_linked is True
+
+
+async def test_resume_pending_delivery_with_link_recorded_only_finalises(
+    service_factory: SessionFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = await _seed_run(service_factory)
+    real_finalise = service._finalise_delivery
+    fail_once = {"failed": False}
+
+    async def finalise_once_failing(*args: Any, **kwargs: Any) -> None:
+        if not fail_once["failed"]:
+            fail_once["failed"] = True
+            raise RuntimeError("transient finalise failure")
+        await real_finalise(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_finalise_delivery", finalise_once_failing)
+    with pytest.raises(RuntimeError):
+        await _execute(service_factory, run_id)
+    pending = await _deliveries(service_factory)
+    assert len(pending) == 1
+    assert pending[0].status == DELIVERY_STATUS_PENDING
+    assert pending[0].ticket_linked is True
+    assert len(pending[0].policy_decision_ids) == len(TICKET_TO_PR_WRITE_ACTIONS)
+
     tracker = FakeTracker()
     source_host = FakeSourceHost()
     outcome = await _execute(
@@ -703,18 +800,16 @@ async def test_resume_pending_delivery_creates_only_the_missing_pull_request_and
     assert outcome.deduplicated is False
     assert outcome.branch_ref == f"refs/heads/{_BRANCH}"
     assert outcome.pull_request_url == _PR_URL
-    assert outcome.policy_decision_ids == ("decision-1", "decision-2", "decision-3")
+    assert outcome.policy_decision_ids == tuple(pending[0].policy_decision_ids)
+    assert not tracker.read_calls
+    assert not tracker.link_calls
     assert not source_host.branch_calls
-    assert len(source_host.pull_request_calls) == 1
-    assert tracker.read_calls == [_TICKET_REF]
-    assert tracker.link_calls == [(_TICKET_REF, _PR_URL)]
+    assert not source_host.pull_request_calls
     deliveries = await _deliveries(service_factory)
     assert deliveries[0].status == DELIVERY_STATUS_COMPLETED
-    assert deliveries[0].pull_request_url == _PR_URL
-    assert deliveries[0].ticket_linked is True
 
 
-async def test_resume_pending_delivery_with_pull_request_created_only_links_and_finalises(
+async def test_pending_delivery_without_recorded_policy_decisions_does_not_resume_writes(
     service_factory: SessionFactory,
 ) -> None:
     run_id = await _seed_run(service_factory)
@@ -727,53 +822,9 @@ async def test_resume_pending_delivery_with_pull_request_created_only_links_and_
                 status=DELIVERY_STATUS_PENDING,
                 branch_name=_BRANCH,
                 branch_created=True,
-                branch_ref=None,
-                pull_request_url=_PR_URL,
-                pull_request_number=7,
-                pull_request_evidence={"repository": _REPO, "branch_name": _BRANCH, "provenance": []},
-                ticket_linked=False,
-                first_run_id=run_id,
-                policy_decision_ids=["decision-1"],
-            ),
-        )
-    tracker = FakeTracker()
-    source_host = FakeSourceHost()
-    outcome = await _execute(
-        service_factory,
-        run_id,
-        tracker=tracker,
-        source_host=source_host,
-        policy_gate=TicketToPrPolicyGate.default(),
-    )
-    assert outcome.deduplicated is False
-    assert outcome.branch_ref is None
-    assert outcome.pull_request_url == _PR_URL
-    assert outcome.policy_decision_ids == ("decision-1",)
-    assert tracker.read_calls == [_TICKET_REF]
-    assert tracker.link_calls == [(_TICKET_REF, _PR_URL)]
-    assert not source_host.branch_calls
-    assert not source_host.pull_request_calls
-
-
-async def test_resume_pending_delivery_with_link_recorded_only_finalises(service_factory: SessionFactory) -> None:
-    run_id = await _seed_run(service_factory)
-    async with service_factory() as session, session.begin():
-        session.add(
-            TicketToPrDelivery(
-                organisation_id=_ORG,
-                ticket_ref=_TICKET_REF,
-                repository=_REPO,
-                status=DELIVERY_STATUS_PENDING,
-                branch_name=_BRANCH,
-                branch_created=True,
                 branch_ref=f"refs/heads/{_BRANCH}",
-                pull_request_url=_PR_URL,
-                pull_request_number=7,
-                pull_request_evidence={"repository": _REPO, "branch_name": _BRANCH, "provenance": []},
-                ticket_linked=True,
-                ticket_linkage_evidence={"kind": "linear", "ticket_ref": _TICKET_REF, "provenance": []},
-                first_run_id=None,
-                policy_decision_ids=["decision-1"],
+                first_run_id=run_id,
+                policy_decision_ids=[],
             ),
         )
     tracker = FakeTracker()
@@ -785,17 +836,11 @@ async def test_resume_pending_delivery_with_link_recorded_only_finalises(service
         source_host=source_host,
         policy_gate=TicketToPrPolicyGate.default(),
     )
-    assert outcome.deduplicated is False
-    assert outcome.branch_ref == f"refs/heads/{_BRANCH}"
-    assert outcome.pull_request_url == _PR_URL
+    assert outcome.deduplicated is True
+    assert outcome.dedupe_outcome == "pending"
     assert not tracker.read_calls
-    assert not tracker.link_calls
     assert not source_host.branch_calls
     assert not source_host.pull_request_calls
-    deliveries = await _deliveries(service_factory)
-    assert deliveries[0].status == DELIVERY_STATUS_COMPLETED
-    dedupe_records = _ticket_ref_evidence(dict(outcome.dedupe_outcome_evidence))
-    assert dedupe_records["first_run_id"]["provenance_class"] == "unavailable"
 
 
 async def test_finalise_delivery_refuses_missing_mismatched_and_non_pending_rows(
