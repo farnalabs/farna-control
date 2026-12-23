@@ -258,8 +258,8 @@
       "title": "fix(FAR-3057): canonicalise run error codes across write paths and consumers"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T11:08:49Z",
+  "updated_at": "2026-12-23T11:08:53Z",
   "version": 1
 }
