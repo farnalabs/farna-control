@@ -17,12 +17,14 @@ TypeScript stack projection ships with its supported stack in v1.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, Final
+from urllib.parse import unquote
 
 import yaml
 
@@ -63,7 +65,7 @@ _FRONTMATTER_DELIMITER: Final[str] = "---"
 _GUIDANCE_LOAD_VALUES: Final[frozenset[str]] = frozenset({"always", "scoped"})
 _SAFE_DOCUMENT_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SENSITIVE_ASSIGNMENT_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?i)(?P<key>[\"']?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}[\"']?)\s*[:=]\s*(?P<value>\"[^\"]*\"|'[^']*'|\S+)",
+    r"(?i)(?P<key>[\"']?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}[\"']?)\s*[:=]\s*(?:#[^\n]*\s*)*(?P<value>\"[^\"]*\"|'[^']*'|\S+)",
 )
 _BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?i)\bBearer[ \t]+([^\s\"'}]+)")
 _TRAILING_BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?im)\bBearer(?=[ \t]*$)")
@@ -77,7 +79,8 @@ _PLACEHOLDER_CONNECTION_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 _PLACEHOLDER_BEARER_VALUES: Final[frozenset[str]] = frozenset({"token", "redacted", "tombstone"})
 _PROSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keys", "credentials", "secrets", "tokens", "passwords"})
-_NON_SECRET_PLURAL_SCALARS: Final[frozenset[str]] = frozenset({"none", "null", "nil", "~"})
+_PLURAL_SENSITIVE_KEY_SUFFIXES: Final[tuple[str, ...]] = ("_keys", "_credentials", "_secrets", "_tokens", "_passwords")
+_NON_SECRET_PLURAL_SCALARS: Final[frozenset[str]] = frozenset({"none", "null", "nil", "~", "true", "false"})
 _CREDENTIAL_ASSIGNMENT_KEY_EXACT: Final[frozenset[str]] = frozenset(
     {
         "key",
@@ -134,6 +137,10 @@ def _is_sensitive_assignment_key(key: str) -> bool:
 
 def _is_plural_sensitive_key(normalized_key: str) -> bool:
     return normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS or normalized_key.endswith("s")
+
+
+def _is_strict_plural_sensitive_key(normalized_key: str) -> bool:
+    return normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS or normalized_key.endswith(_PLURAL_SENSITIVE_KEY_SUFFIXES)
 
 
 _SAFE_RULE_TARGET_PREFIX: Final[str] = ".farna-rules/"
@@ -326,7 +333,7 @@ def _iter_sensitive_assignments(text: str) -> Iterator[tuple[str, re.Match[str]]
         position = match.start() + 1
 
 
-def _decode_unicode_escapes(text: str) -> str:
+def _normalise_escaped_text(text: str) -> str:
     def _replace(match: re.Match[str]) -> str:
         simple = match.group(4)
         if simple is not None:
@@ -337,21 +344,23 @@ def _decode_unicode_escapes(text: str) -> str:
             return match.group(0)
         return chr(codepoint)
 
-    # Repeatedly decode until stable so double-escaped forms such as
-    # ``\\u0067`` collapse to the escaped sequence and then to its character.
-    # Each pass strictly shortens the text whenever it changes, so the loop
-    # terminates; the cap keeps pathological nesting bounded.
-    decoded = text
+    # Repeatedly normalise until stable so double-escaped forms such as
+    # ``\\u0067`` collapse to the escaped sequence and then to its character,
+    # and percent-encoded or HTML-entity-encoded forms resolve too. Each pass
+    # only replaces escapes, so the cap keeps pathological nesting bounded.
+    current = text
     for _ in range(_ESCAPE_DECODE_PASS_LIMIT):
-        candidate = _UNICODE_ESCAPE_PATTERN.sub(_replace, decoded)
-        if candidate == decoded:
-            return decoded
-        decoded = candidate
-    return decoded
+        candidate = _UNICODE_ESCAPE_PATTERN.sub(_replace, current)
+        candidate = html.unescape(candidate)
+        candidate = unquote(candidate)
+        if candidate == current:
+            return current
+        current = candidate
+    return current
 
 
 def _masked_text(text: str) -> str:
-    decoded = _decode_unicode_escapes(text)
+    decoded = _normalise_escaped_text(text)
     if decoded != text:
         text = decoded
     masked = mask_secret_values_in_text(text)
@@ -437,16 +446,19 @@ def _looks_like_assignment_secret(value: str) -> bool:
     return len(stripped) >= 16
 
 
-def _plural_assignment_is_secret(text: str, match: re.Match[str]) -> bool:
+def _plural_assignment_is_secret(text: str, match: re.Match[str], *, strict: bool) -> bool:
     value = match.group("value")
     raw = value.strip()
-    if raw.startswith(("[", "{")):
-        return False
     if _looks_like_assignment_secret(value):
         return True
+    if not strict or raw.startswith(("[", "{")):
+        return False
+    quoted = len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
     stripped = raw.strip("\"'").strip(".,;:!?").strip("\"'")
     if not stripped or " " in stripped or stripped.lower() in _NON_SECRET_PLURAL_SCALARS:
         return False
+    if quoted:
+        return True
     line_end = text.find("\n", match.end())
     remainder = text[match.end() : len(text) if line_end == -1 else line_end].strip()
     return not remainder or remainder.startswith("#")
@@ -459,7 +471,7 @@ def _has_sensitive_assignment(text: str) -> bool:
         if _is_placeholder_assignment_value(value):
             continue
         if _is_plural_sensitive_key(normalized_key):
-            if _plural_assignment_is_secret(text, match):
+            if _plural_assignment_is_secret(text, match, strict=_is_strict_plural_sensitive_key(normalized_key)):
                 return True
             continue
         return True
@@ -467,14 +479,10 @@ def _has_sensitive_assignment(text: str) -> bool:
 
 
 def _has_credential(text: str) -> bool:
-    decoded = _decode_unicode_escapes(text)
-    candidates = (text, decoded) if decoded != text else (text,)
-    for candidate in candidates:
-        scrubbed = _PLACEHOLDER_CONNECTION_PATTERN.sub("placeholder-connection", candidate)
-        scrubbed = _strip_benign_bearer_prose(scrubbed)
-        if mask_secret_values_in_text(scrubbed) != scrubbed or _has_sensitive_assignment(candidate):
-            return True
-    return False
+    candidate = _normalise_escaped_text(text)
+    scrubbed = _PLACEHOLDER_CONNECTION_PATTERN.sub("placeholder-connection", candidate)
+    scrubbed = _strip_benign_bearer_prose(scrubbed)
+    return mask_secret_values_in_text(scrubbed) != scrubbed or _has_sensitive_assignment(candidate)
 
 
 def _credential_in_value(value: Any) -> bool:
