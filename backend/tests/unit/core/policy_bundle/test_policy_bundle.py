@@ -214,6 +214,8 @@ def test_policy_bundle_pin_round_trips_and_rejects_mutable_or_malformed_pins() -
     with pytest.raises(PolicyBundlePinFormatError):
         PolicyBundlePin(bundle_id="b", version=" ", digest="0" * 64)
     with pytest.raises(PolicyBundlePinFormatError):
+        PolicyBundlePin.from_dict({"version": "1", "digest": "0" * 64})
+    with pytest.raises(PolicyBundlePinFormatError):
         PolicyBundlePin.from_dict({"bundle_id": "b", "version": "1"})
     with pytest.raises(PolicyBundlePinFormatError):
         PolicyBundlePin.from_dict({"bundle_id": "b", "version": "1", "digest": "0" * 64, "artefact": 3})
