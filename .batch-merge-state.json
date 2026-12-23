@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "73db8e99988ebc80c81c91aa668596d61c4570c5",
-  "batch_head_sha": "73f40420e0e5fc41b41e9ec60f0ab2bf3088c343",
+  "batch_head_sha": "50bdc7d0c8c4b61fdef3982ded6620503ddf1f85",
   "batch_id": "1797983189-5130951e",
   "branch": "batch/1797983189-5130951e",
   "checkpointed_at": "2026-12-22T23:46:40Z",
@@ -232,13 +232,7 @@
       ],
       "number": 4629,
       "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-2343-multi-arch-images",
       "head_sha": "6c15863228c62ce53c05373dde9985072ff3c981",
@@ -267,7 +261,13 @@
       ],
       "number": 4640,
       "title": "feat(FAR-3496): add per-account brute-force lockout and cool-down"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3057-error-taxonomy",
       "head_sha": "f790d8766fe07acb2f046fee377f94945c027663",
@@ -285,6 +285,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T00:54:17Z",
+  "updated_at": "2026-12-23T00:55:23Z",
   "version": 1
 }
