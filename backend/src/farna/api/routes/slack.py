@@ -45,6 +45,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.auth.secret_storage import SecretStorageError
 from farna.core.audit_coverage import audited_system, bind_audit_org
 from farna.core.dispatch import dispatch_run
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.error_tracking import ErrorIngestionService
 from farna.core.exceptions import (
     PipelineNotRunnableError,
@@ -283,7 +284,13 @@ async def _create_slack_snapshot(
     if trigger.active:
         await ensure_triggers_resumable(session, org_id, trigger_id=trigger_id, trigger_type="slack_app_mention")
 
-    snapshot = await create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+    try:
+        snapshot = await create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: typed 422 for a mint-time node environment-profile refusal;
+        # the route transaction unwinds so no snapshot/run row persists.
+        _log.warning("slack.receive_event environment_profile_binding_invalid trigger=%s: %s", trigger_id, exc.error_code)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -74,6 +74,7 @@ class PipelineSnapshot(OrgScoped):
         index=True,
     )
     graph_json: Mapped[dict[str, Any]] = mapped_column(JSONB_COL, nullable=False)
+    environment_profile_pins_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True)
     connector_bindings_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False)
     schema_pins_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False)
     prompt_pins_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False)

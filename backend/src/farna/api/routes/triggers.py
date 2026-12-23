@@ -69,6 +69,7 @@ from farna.core.cron_helpers import (
     compute_next_fire,
     validate_cron_expression,
 )
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -1791,7 +1792,13 @@ async def _record_manual_test_run(
 
     Raised as part of the ``manual`` dispatch branch in ``test_trigger``.
     """
-    snapshot = await create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=principal.account_id)
+    try:
+        snapshot = await create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=principal.account_id)
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: typed 422 for a mint-time node environment-profile refusal;
+        # the route transaction unwinds so no snapshot/run/event row persists.
+        _log.warning("triggers.test_trigger environment_profile_binding_invalid trigger=%s: %s", trigger.id, exc.error_code)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

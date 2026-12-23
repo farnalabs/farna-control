@@ -6081,6 +6081,64 @@ def test_windows_installer_sign_job_reuses_the_azure_trusted_signing_contract() 
     assert upload["with"]["name"] == "windows-installer-${{ inputs.version }}"
 
 
+def test_windows_installer_sign_job_verifies_the_embedded_signer_certificate() -> None:
+    """FAR-3125: the sign job must prove the EMBEDDED FARNA LABS signer.
+
+    ``Get-AuthenticodeSignature`` reports the Windows catalog certificate for a
+    catalog-signed PE, so it cannot establish that Azure applied the expected
+    certificate profile. The sign job reuses the signing canary's embedded
+    signer verification (PE certificate table, cryptographic CheckSignature,
+    nested SPC_NESTED_SIGNATURE traversal and the FARNA LABS subject check).
+    """
+    sign = _windows_installer_job("sign")
+    steps = cast(list[dict[str, Any]], sign["steps"])
+    names = _step_names(steps)
+    step_name = "Verify embedded signer certificate (envelope + nested)"
+    assert step_name in names
+    assert names.index("Sign with Azure Trusted Signing") < names.index(step_name)
+    assert names.index(step_name) < names.index("Verify signed installer and record its digest")
+    assert names.index(step_name) < names.index("Attest the signed Windows installer")
+    assert names.index(step_name) < names.index("Upload attested Windows installer")
+
+    run = cast(str, _step_by_name(sign, step_name)["run"])
+    for marker in (
+        "Get-PeSignedDataBlobs",
+        "Get-SignerSubjects",
+        "CheckSignature",
+        "1.3.6.1.4.1.311.2.4.1",
+        "SignedCms",
+        ".Decode(",
+        "Get-AuthenticodeSignature",
+        "Status -ne 'Valid'",
+        "farna-control-$env:VERSION_NUM-windows-amd64.exe",
+        "No signer certificate contains the company identity",
+        "exit 1",
+    ):
+        assert marker in run, marker
+    assert "$subject -notlike" not in run
+    assert "*FARNA LABS LTD*" not in run
+
+    canary_workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "signing-canary.yml").read_text(encoding="utf-8"))
+    canary_steps = next(iter(canary_workflow["jobs"].values()))["steps"]
+    canary_step = next(s for s in canary_steps if str(s.get("name", "")).startswith("Verify Authenticode signature"))
+    canary_run = cast(str, canary_step["run"])
+
+    def _embedded_function_block(script: str) -> str:
+        start = script.index("function Get-PeSignedDataBlobs")
+        end = script.index("$blobs = Get-PeSignedDataBlobs", start)
+        return script[start:end]
+
+    def _company_pattern(script: str) -> str:
+        match = re.search(r"\$companyPattern\s*=\s*'([^']+)'", script)
+        assert match, "missing $companyPattern assignment"
+        return match.group(1)
+
+    # The verification functions and the company-identity pattern are reused
+    # EXACTLY from the canary, so the two checks cannot drift apart.
+    assert _embedded_function_block(run) == _embedded_function_block(canary_run)
+    assert _company_pattern(run) == _company_pattern(canary_run)
+
+
 def test_windows_installer_attests_and_publishes_the_versioned_installer() -> None:
     """FAR-3126: the sign job attests and publishes the release-named artifact."""
     workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8"))

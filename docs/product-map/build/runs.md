@@ -255,7 +255,7 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       <!-- behaviour: runs-16 | tests: backend/tests/unit/pipeline_engine/test_run_classification.py -->
 - [x] Business-expected run outcomes (FAR-707): a pipeline may declare explicit
       benign signatures (`benign_signatures` JSON column on `pipelines`, migration
-      0296 – a list of `{"error_code": "<exact runs.error_code>", "error_detail_contains":
+      0296 – a list of `{"error_code": "<canonical runs.error_code spelling>", "error_detail_contains":
       "<case-insensitive substring, optional>"}` entries) via
       `PATCH /api/v1/pipelines/{id}`, whose wire validation is STRICT: a non-list
       value, a missing/non-string `error_code`, a non-string detail, or any key
@@ -263,7 +263,8 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       a signature to match any detail); `null` clears the config. At
       terminalization a countable failure (`failed` / `check_failed` / `stalled` /
       `compensation_failed`) whose `(error_code, error_detail)` matches a
-      signature classifies `benign` (reason `benign_outcome`) INSTEAD of
+      signature (the code comparison canonicalises legacy and raw exception-class
+      spellings to the same dotted code) classifies `benign` (reason `benign_outcome`) INSTEAD of
       `no_delivery` – checked only in that branch, so `excluded` / `delivered` /
       non-terminal verdicts are never re-routed by a signature. A pipeline with
       no signatures (NULL / `[]`) classifies identically to the pre-FAR-707

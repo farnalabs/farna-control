@@ -1723,3 +1723,26 @@ class TestRequireTeamGateInTxn:
 
         assert exc.value.status_code == 403
         assert exc.value.detail == "Not a member"
+
+
+def test_test_trigger_environment_profile_binding_error_returns_422(client: tuple[TestClient, AsyncMock]) -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    http, session = client
+    session.execute = AsyncMock(return_value=_trigger_result([_make_trigger(trigger_type="manual")]))
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    create_run = AsyncMock()
+    ctxs = list(_happy_patches())
+    ctxs.append(patch(f"{_PREFIX}create_snapshot_from_live_graph", new=AsyncMock(side_effect=error)))
+    ctxs.append(patch(f"{_PREFIX}create_run", new=create_run))
+    for c in ctxs:
+        c.__enter__()
+    try:
+        resp = http.post(f"/api/v1/triggers/{_TRIGGER_ID}/test", json={})
+    finally:
+        for c in reversed(ctxs):
+            c.__exit__(None, None, None)
+
+    assert resp.status_code == 422, resp.text
+    assert "node_environment_profile_invalid" in resp.json()["detail"]
+    create_run.assert_not_awaited()

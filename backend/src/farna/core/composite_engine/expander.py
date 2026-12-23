@@ -16,6 +16,19 @@ from farna.core.composite_engine.composite_binding import (
     ValidationResult,
 )
 from farna.core.composite_engine.schema_mapping import apply_field_mapping
+from farna.core.environment_profile_pinning import ENVIRONMENT_PROFILE_PINS_SCHEMA_VERSION as ENVIRONMENT_PROFILE_PINS_SCHEMA_VERSION  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD as ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import NODE_ENV_PROFILE_INVALID as NODE_ENV_PROFILE_INVALID  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import RESOLVED_ENVIRONMENT_PROFILE_FIELD as RESOLVED_ENVIRONMENT_PROFILE_FIELD  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError as EnvironmentProfileBindingError  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import build_pin_entry as build_pin_entry  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import canonical_profile_id_text as canonical_profile_id_text  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import canonical_profile_runtime_digest as canonical_profile_runtime_digest  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import is_environment_profile_team_mismatch as is_environment_profile_team_mismatch  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import profile_missing_error as profile_missing_error  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import profile_team_mismatch_error as profile_team_mismatch_error  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import resolve_effective_profile_scope as resolve_effective_profile_scope  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import validate_effective_environment_profile_capabilities as validate_effective_environment_profile_capabilities  # noqa: PLC0414 - explicit re-export
 from farna.core.graph_validator.mask_sentinel import (
     MASK_SENTINEL_ISSUE_CODE,
     find_mask_sentinel_values,
@@ -542,11 +555,43 @@ def _rewire_edges(
 class _CompositeExpander:
     """Expands composite nodes in a live pipeline graph at snapshot creation."""
 
-    def __init__(self, session: AsyncSession, org_id: uuid.UUID | None, *, depth_limit: int) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        org_id: uuid.UUID | None,
+        *,
+        depth_limit: int,
+        pipeline_default_profile_id: Any = None,
+    ) -> None:
         self._session = session
         self._org_id = org_id
         self._depth_limit = depth_limit
+        self._pipeline_default_profile_id = pipeline_default_profile_id
         self._template_cache: dict[uuid.UUID, CompositeTemplate | None] = {}
+
+    def _stamp_leaf_profile(self, node: dict[str, Any], inherited_scope: tuple[str | None, str | None] | None) -> None:
+        if node.get("node_type") != "sandbox_agent":
+            return
+        effective, source = resolve_effective_profile_scope(
+            node_profile_id=node.get("environment_profile_id"),
+            enclosing_scope=inherited_scope,
+            pipeline_default_profile_id=self._pipeline_default_profile_id,
+        )
+        node[RESOLVED_ENVIRONMENT_PROFILE_FIELD] = effective
+        node[ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD] = source
+
+    def _inherit_scope(
+        self,
+        composite_node: dict[str, Any],
+        inherited_scope: tuple[str | None, str | None] | None,
+    ) -> tuple[str | None, str | None] | None:
+        own = composite_node.get("environment_profile_id")
+        if own is None:
+            return inherited_scope
+        scope_id = canonical_profile_id_text(own)
+        if not scope_id:
+            return inherited_scope
+        return scope_id, f"composite:{composite_node.get('id')}"
 
     async def _load_template(self, template_id: uuid.UUID) -> CompositeTemplate | None:
         if template_id in self._template_cache:
@@ -559,7 +604,7 @@ class _CompositeExpander:
         self._template_cache[template_id] = template
         return template
 
-    async def expand(
+    async def expand(  # NOSONAR S3776 - composite expansion and scope propagation contract
         self,
         nodes: list[dict[str, Any]],
         edges: list[dict[str, Any]],
@@ -574,7 +619,15 @@ class _CompositeExpander:
         """
         composite_nodes = [n for n in nodes if _is_composite_node(n)]
         if not composite_nodes:
-            return nodes, edges, []
+            stamped_nodes: list[dict[str, Any]] = []
+            for node in nodes:
+                if node.get("node_type") == "sandbox_agent":
+                    stamped = dict(node)
+                    self._stamp_leaf_profile(stamped, None)
+                    stamped_nodes.append(stamped)
+                else:
+                    stamped_nodes.append(node)
+            return stamped_nodes, edges, []
 
         expansions: dict[str, _ExpandedComposite] = {}
         bindings: list[dict[str, Any]] = []
@@ -594,7 +647,7 @@ class _CompositeExpander:
             parameter_values = node.get("composite_parameter_values")
             if not isinstance(parameter_values, dict):
                 parameter_values = {}
-            expansion = await self._expand_composite(node, template, parameter_values, depth=1)
+            expansion = await self._expand_composite(node, template, parameter_values, depth=1, inherited_scope=None)
             expansions[node_id] = expansion
             bindings.extend(expansion.bindings)
             internal_edges.extend(expansion.edges)
@@ -604,6 +657,10 @@ class _CompositeExpander:
             node_expansion = expansions.get(str(node.get("id")))
             if node_expansion is not None:
                 final_nodes.extend(node_expansion.nodes)
+            elif node.get("node_type") == "sandbox_agent":
+                stamped = dict(node)
+                self._stamp_leaf_profile(stamped, None)
+                final_nodes.append(stamped)
             else:
                 final_nodes.append(node)
 
@@ -631,13 +688,14 @@ class _CompositeExpander:
         _reject_mask_sentinel_sub_nodes(sub_nodes, f"Composite template '{template.id}'")
         return sub_nodes, sub_edges
 
-    @staticmethod
     def _expanded_leaf(
+        self,
         sub: dict[str, Any],
         idx: int,
         new_id: str,
         parent_node_id: str,
         parameter_values: dict[str, Any],
+        inherited_scope: tuple[str | None, str | None] | None = None,
     ) -> dict[str, Any]:
         """Clone a leaf sub-node with its fresh id, parent stamp, index and injected parameters."""
         expanded = dict(sub)
@@ -645,6 +703,7 @@ class _CompositeExpander:
         expanded["_composite_parent_id"] = parent_node_id
         expanded["_composite_index"] = idx
         _inject_node_parameters(expanded, parameter_values)
+        self._stamp_leaf_profile(expanded, inherited_scope)
         return expanded
 
     @staticmethod
@@ -673,6 +732,7 @@ class _CompositeExpander:
         outgoing_ids: set[str],
         parameter_values: dict[str, Any],
         depth: int,
+        inherited_scope: tuple[str | None, str | None] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[str], dict[str, _ExpandedComposite]]:
         """Expand each sub-node (recursively for nested composites) into flat nodes.
 
@@ -690,7 +750,7 @@ class _CompositeExpander:
         for idx, sub in enumerate(sub_nodes):
             old_id = str(sub.get("id"))
             if _is_composite_node(sub):
-                nested, nested_entries, nested_exits = await self._expand_nested_composite(old_id, sub, parameter_values, depth)
+                nested, nested_entries, nested_exits = await self._expand_nested_composite(old_id, sub, parameter_values, depth, inherited_scope=inherited_scope)
                 composite_id_map[old_id] = nested
                 del leaf_id_map[old_id]
                 flat_nodes.extend(nested.nodes)
@@ -699,7 +759,7 @@ class _CompositeExpander:
                 continue
 
             new_id = leaf_id_map[old_id]
-            flat_nodes.append(self._expanded_leaf(sub, idx, new_id, parent_node_id, parameter_values))
+            flat_nodes.append(self._expanded_leaf(sub, idx, new_id, parent_node_id, parameter_values, inherited_scope))
             self._record_boundary(old_id, incoming_ids, outgoing_ids, entry_ids, exit_ids, [new_id], [new_id])
 
         return flat_nodes, bindings, entry_ids, exit_ids, composite_id_map
@@ -711,6 +771,7 @@ class _CompositeExpander:
         parameter_values: dict[str, Any],
         *,
         depth: int,
+        inherited_scope: tuple[str | None, str | None] | None = None,
     ) -> _ExpandedComposite:
         """Expand one composite node's sub-pipeline into flat nodes and edges."""
         if depth > self._depth_limit:
@@ -719,6 +780,7 @@ class _CompositeExpander:
         sub_nodes, sub_edges = self._sub_graph_parts(template)
 
         parent_node_id = str(composite_node.get("id"))
+        scope_for_children = self._inherit_scope(composite_node, inherited_scope)
 
         leaf_id_map = _build_leaf_id_map(sub_nodes, template)
 
@@ -733,6 +795,7 @@ class _CompositeExpander:
             outgoing_ids=outgoing_ids,
             parameter_values=parameter_values,
             depth=depth,
+            inherited_scope=scope_for_children,
         )
 
         remapped_edges = _rewire_edges(sub_edges, leaf_map=leaf_id_map, composite_map=composite_id_map)
@@ -763,6 +826,8 @@ class _CompositeExpander:
         sub: dict[str, Any],
         parameter_values: dict[str, Any],
         depth: int,
+        *,
+        inherited_scope: tuple[str | None, str | None] | None = None,
     ) -> tuple[_ExpandedComposite, list[str], list[str]]:
         """Recursively expand a nested composite sub-node and return its entries/exits."""
         ref = sub.get("composite_ref")
@@ -774,7 +839,7 @@ class _CompositeExpander:
         nested_values = sub.get("composite_parameter_values")
         if not isinstance(nested_values, dict):
             nested_values = parameter_values
-        nested = await self._expand_composite(sub, nested_template, nested_values, depth=depth + 1)
+        nested = await self._expand_composite(sub, nested_template, nested_values, depth=depth + 1, inherited_scope=inherited_scope)
         return nested, nested.entry_node_ids, nested.exit_node_ids
 
 
@@ -814,6 +879,12 @@ def _propagate_output_schema(
                 node.setdefault("schema_profile", schema_profile)
 
 
+async def resolve_node_environment_profile_binding_for_mint(*, org_id: uuid.UUID | None, session: Any) -> bool:
+    from farna.core.feature_flags import resolve_node_environment_profile_binding
+
+    return await resolve_node_environment_profile_binding(org_id=org_id, session=session)
+
+
 async def expand_composites_in_graph(
     session: AsyncSession,
     org_id: uuid.UUID | None,
@@ -821,6 +892,7 @@ async def expand_composites_in_graph(
     edges: list[dict[str, Any]],
     *,
     depth_limit: int = _MAX_COMPOSITE_DEPTH,
+    pipeline_default_profile_id: Any = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Expand every composite node in a live pipeline graph into flat sub-nodes.
 
@@ -840,5 +912,5 @@ async def expand_composites_in_graph(
         the resulting snapshot graph unchanged.
 
     """
-    expander = _CompositeExpander(session, org_id, depth_limit=depth_limit)
+    expander = _CompositeExpander(session, org_id, depth_limit=depth_limit, pipeline_default_profile_id=pipeline_default_profile_id)
     return await expander.expand(nodes, edges)

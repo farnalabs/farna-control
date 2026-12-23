@@ -630,6 +630,9 @@ class Notifier:
         retain_payload: bool,
         team_id: uuid.UUID | None = None,
     ) -> list[DispatchResult]:
+        from farna.core.notifier.event_mapper import canonicalize_error_payload
+
+        payload = canonicalize_error_payload(payload)
         # Post-terminal emission guard (hitl.awaiting). ``hitl_awaiting`` is
         # dispatched from the run lifecycle (executor._dispatch_hitl_awaiting)
         # — the sole EVENT_HITL_AWAITING call site — and re-enters it on every

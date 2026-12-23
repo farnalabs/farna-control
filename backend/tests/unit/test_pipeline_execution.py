@@ -534,7 +534,7 @@ class TestTerminalWriteRetry:
             )
         kill.assert_awaited_once()
         wrapper.assert_awaited_once()
-        assert wrapper.await_args.kwargs["error_code"] == "executor_heartbeat_lost"
+        assert wrapper.await_args.kwargs["error_code"] == "harness.executor_heartbeat_lost"
 
     @pytest.mark.asyncio
     async def test_shutdown_cancellation_logs_the_skipped_salvage_and_reraises(self) -> None:
@@ -979,12 +979,12 @@ class TestStaleRunRecoverySweep:
         # + the FAR-1715 zero-progress branch (its own set_config + UPDATE).
         assert len(statements) == 9
         joined = " ".join(statements)
-        assert "never_dispatched" in joined
+        assert "harness.dispatch_failed" in joined
         assert "RETURNING id, organisation_id" in joined
         assert "org_capacity_limited" in joined
         assert "pipeline_capacity" in joined
         assert "queue.expired" in joined
-        assert "worker_lost" in joined
+        assert "harness.worker_lost" in joined
         assert ":nd_window" in joined
         assert ":redispatch_ttl" in joined
         assert "queue_timeout_seconds" in joined
@@ -1012,11 +1012,12 @@ class TestStaleRunRecoverySweep:
         # NEVER-DISPATCHED statement specifically — the stranded branch also
         # carries the capacity markers, so asserting against the join would
         # pass even if this guard were dropped.
-        never_stmts = [s for s in statements if "error_code = 'never_dispatched'" in s]
+        never_stmts = [s for s in statements if "error_code = 'harness.dispatch_failed'" in s and "claim_count = 0" in s]
         assert len(never_stmts) == 1
         never_stmt = never_stmts[0]
         assert "claim_count = 0" in never_stmt
         assert "error_code IS DISTINCT FROM 'heartbeat_stale'" in never_stmt
+        assert "error_code IS DISTINCT FROM 'harness.heartbeat_stale'" in never_stmt
         # The guards must not have landed on the queue-expiry branch instead:
         # that branch must NOT carry the heartbeat_stale exclusion.
         expired_stmts = [s for s in statements if "error_code = 'queue.expired'" in s]
@@ -1293,7 +1294,7 @@ class TestStaleRunRecoverySweep:
                     return _AsyncResult(rows=[(org_id,)])
                 if "RETURNING id, organisation_id" in s:
                     return _AsyncResult()
-                if "never_dispatched" in s:
+                if "error_code = 'harness.dispatch_failed'" in s and "claim_count = 0" in s:
                     return _AsyncResult(rowcount=1, rows=[(never_run,)])
                 if "queue.expired" in s:
                     return _AsyncResult(rowcount=1, rows=[(expired_run,)])
@@ -1303,7 +1304,7 @@ class TestStaleRunRecoverySweep:
                 # test_stale_sweep_dispatcherless_orphans.py).
                 if "error_code = 'harness.worker_lost'" in s:
                     return _AsyncResult()
-                if "error_code = 'worker_lost'" in s:
+                if "error_code = 'harness.dispatch_failed'" in s and "claim_count >= 5" in s:
                     return _AsyncResult(rowcount=1, rows=[(lost_run,)])
                 return _AsyncResult()
 
@@ -1366,7 +1367,7 @@ class TestStaleRunRecoverySweep:
                     return _AsyncResult(rows=[(org_id,)])
                 if "RETURNING id, organisation_id" in s:
                     return _AsyncResult()
-                if "never_dispatched" in s:
+                if "error_code = 'harness.dispatch_failed'" in s and "claim_count = 0" in s:
                     return _AsyncResult(rowcount=1, rows=[(never_run,)])
                 return _AsyncResult()
 
@@ -1850,7 +1851,7 @@ class TestZombieWatchdog:
         # Cancellation is requested (may still be unwinding); let it land.
         assert exec_task.cancelling() or exec_task.cancelled()
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "executor_stalled"
+        assert fail.await_args.kwargs["error_code"] == "agent.stall"
         # The stall signal fires BEFORE fail_run_terminal so the wrapper can
         # tell a watchdog-initiated cancellation from a worker shutdown.
         assert stall.is_set()
@@ -1952,7 +1953,7 @@ class TestRunExecutorWithWatchdog:
         assert result == {"status": "failed"}
         assert started == ["started"]
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "executor_stalled"
+        assert fail.await_args.kwargs["error_code"] == "agent.stall"
         # The run row was terminal-failed by the watchdog → outcome is failed.
         read_status.assert_awaited_once()
 
@@ -2003,7 +2004,7 @@ class TestRunExecutorWithWatchdog:
                     execute_fn=_hang,
                 )
         assert result == {"status": "failed"}
-        assert failed == ["executor_stalled"] * 10
+        assert failed == ["agent.stall"] * 10
 
     @pytest.mark.asyncio
     async def test_worker_shutdown_cancellation_reraises(self) -> None:
@@ -2218,7 +2219,7 @@ class TestRunExecutorWithWatchdog:
         assert result == {"status": "failed"}
         kill.assert_awaited_once()
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "executor_heartbeat_lost"
+        assert fail.await_args.kwargs["error_code"] == "harness.executor_heartbeat_lost"
         read_status.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -2301,7 +2302,7 @@ class TestRunExecutorWithWatchdog:
             )
         assert result == {"status": "failed"}
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "executor_failed"
+        assert fail.await_args.kwargs["error_code"] == "harness.executor_failed"
         assert fail.await_args.kwargs["claim_token"] is None
 
     @pytest.mark.asyncio
@@ -2392,10 +2393,10 @@ class TestRunExecutorWithWatchdog:
             )
         assert result == {"status": "failed"}
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+        assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
         # The zombie watchdog (executor_stalled) must NOT fire — the node DID
         # start, so only the absolute node-deadline watchdog should win.
-        assert fail.await_args.kwargs["error_code"] != "executor_stalled"
+        assert fail.await_args.kwargs["error_code"] != "agent.stall"
         read_status.assert_awaited_once()
 
 
@@ -2610,7 +2611,7 @@ class TestNodeDeadlineWatchdog:
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.wait_for(wd, timeout=2.0)
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+        assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
         # The stall signal fires BEFORE fail_run_terminal so the wrapper can tell
         # a watchdog-initiated cancellation from a worker shutdown.
         assert stall.is_set()
@@ -2658,7 +2659,7 @@ class TestNodeDeadlineWatchdog:
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.wait_for(wd, timeout=2.0)
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+        assert fail.await_args.kwargs["error_code"] == "node.deadline_exceeded"
         assert fail.await_args.kwargs["error_detail"].find("A") != -1
         assert stall.is_set()
         assert exec_task.cancelled()
