@@ -1,10 +1,21 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import type { Mock } from 'vitest'
+import type { ComponentPublicInstance } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { formatHeartbeatAge, heartbeatDisplayText, heartbeatAgeSeconds, isHeartbeatStale, formatRunDate } from '../utils/runUtils'
+import type { RunListItem, RunListResponse } from '../lib/api/runs'
 import i18n from '../i18n'
 
 const t = i18n.global.t
+
+type ApiGetOptions = { params?: { query?: Record<string, unknown> } }
+type ApiResult = { data?: RunListResponse; error?: object; response?: Response }
+type GetMock = Mock<(url: string, options?: ApiGetOptions) => Promise<ApiResult>>
+type PostMock = Mock<(url: string, options?: object) => Promise<ApiResult>>
+
+const getApiMock = () => api.GET as GetMock
+const postApiMock = () => api.POST as PostMock
 
 describe('formatHeartbeatAge (shared heartbeat humanizer, FAR-624)', () => {
   it('humanizes exact-unit and compound-unit boundaries — list + detail stay in sync', () => {
@@ -65,7 +76,7 @@ describe('heartbeatDisplayText (terminal vs live heartbeat, FAR-1839)', () => {
   })
 })
 
-const mockResponses: Record<string, unknown> = {
+const mockResponses: Record<string, RunListResponse> = {
   default: { items: [], total: 0, page: 1, page_size: 20, next_cursor: null, has_more: false },
 }
 
@@ -135,7 +146,7 @@ import RunsListView from '../views/RunsListView.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import { api } from '../lib/api/client'
 
-const baseRun = {
+const baseRun: RunListItem = {
   run_id: 'run1',
   pipeline_id: 'p1',
   pipeline_name: 'Test Pipeline',
@@ -149,9 +160,10 @@ const baseRun = {
   error_detail: null,
   total_cost_usd: 0.5,
   account_id: null,
+  execution_origin: null,
 }
 
-function listWith(items: unknown[], opts: { next_cursor?: string | null; has_more?: boolean; total?: number } = {}) {
+function listWith(items: RunListItem[], opts: { next_cursor?: string | null; has_more?: boolean; total?: number } = {}): RunListResponse {
   return {
     items,
     total: opts.total ?? items.length,
@@ -301,13 +313,12 @@ describe('RunsListView', () => {
   // STATE-3 (ux-conformance): the list page renders a determinate table
   // skeleton, NOT an indeterminate spinner, while the first page loads.
   it('renders the table skeleton (not a spinner) while loading', async () => {
-    const getMock = api.GET as any
+    const getMock = getApiMock()
     const original = getMock.getMockImplementation()
+    if (!original) throw new Error('Runs GET mock implementation is missing')
     getMock.mockImplementation((url: string) => {
       if (url === '/api/v1/runs') return new Promise(() => {})
-      return original
-        ? original(url)
-        : Promise.resolve({ data: mockResponses.default, error: undefined })
+      return original(url)
     })
     try {
       const wrapper = mountView()
@@ -536,8 +547,8 @@ describe('RunsListView', () => {
 
   it('disables the stop button while the cancel request is in flight', async () => {
     mockResponses['/api/v1/runs'] = listWith([{ ...baseRun, status: 'running' }])
-    let resolvePost!: (value: unknown) => void
-    ;(api.POST as any).mockImplementation(() => new Promise((resolve) => { resolvePost = resolve }))
+    let resolvePost!: () => void
+    postApiMock().mockImplementation(() => new Promise((resolve) => { resolvePost = () => resolve({ data: undefined, error: undefined, response: new Response() }) }))
     const wrapper = mountView()
     await flushPromises()
     await nextTick()
@@ -550,7 +561,7 @@ describe('RunsListView', () => {
 
     expect(stopBtn.attributes('disabled')).toBeDefined()
 
-    resolvePost({ data: null, error: undefined })
+    resolvePost()
     await flushPromises()
     await nextTick()
 
@@ -603,11 +614,11 @@ describe('RunsListView', () => {
 
   it('calls the cancel endpoint after a two-step confirm and updates the row status', async () => {
     mockResponses['/api/v1/runs'] = listWith([{ ...baseRun, status: 'pending' }])
-    ;(api.POST as any).mockImplementation(async (url: string) => {
+    postApiMock().mockImplementation(async (url: string) => {
       if (url === '/api/v1/runs/{run_id}/cancel') {
         mockResponses['/api/v1/runs'] = listWith([{ ...baseRun, status: 'cancelled' }])
       }
-      return Promise.resolve({ data: null, error: undefined })
+      return { data: undefined, error: undefined, response: new Response() }
     })
     const wrapper = mountView()
     await flushPromises()
@@ -631,7 +642,7 @@ describe('RunsListView', () => {
 
   it('shows an inline error when the cancel request fails', async () => {
     mockResponses['/api/v1/runs'] = listWith([{ ...baseRun, status: 'running' }])
-    ;(api.POST as any).mockResolvedValue({ data: null, error: { detail: 'run_already_terminal' } })
+    postApiMock().mockResolvedValue({ data: undefined, error: { detail: 'run_already_terminal' }, response: new Response() })
     const wrapper = mountView()
     await flushPromises()
     await nextTick()
@@ -702,13 +713,15 @@ describe('RunsListView', () => {
 
   it('ignores malformed cursor route params and loads without a cursor', async () => {
     for (const badCursor of ['', ['a', 'b'], { c: 1 }]) {
-      routeMocks.query = { cursor: badCursor as unknown as Record<string, unknown> }
+      routeMocks.query = { cursor: badCursor }
       const wrapper = mountView()
       await flushPromises()
       await nextTick()
 
-      const lastCall = (api.GET as any).mock.calls.at(-1)
-      expect(lastCall[1].params.query.cursor).toBeUndefined()
+      const lastCall = getApiMock().mock.calls.at(-1)
+      expect(lastCall).toBeDefined()
+      expect(lastCall?.[1]?.params?.query).toBeDefined()
+      expect(lastCall?.[1]?.params?.query?.cursor).toBeUndefined()
       wrapper.unmount()
     }
   })
@@ -718,11 +731,11 @@ describe('RunsListView', () => {
     await flushPromises()
     await nextTick()
 
-    const firstCall = (api.GET as any).mock.calls[0]
-    expect(firstCall[1].params.query.cursor).toBeUndefined()
-    expect(firstCall[1].params.query.page_size).toBe(20)
+    const firstCall = getApiMock().mock.calls[0]
+    expect(firstCall?.[1]?.params?.query?.cursor).toBeUndefined()
+    expect(firstCall?.[1]?.params?.query?.page_size).toBe(20)
     // The retired offset param must never reappear on the wire.
-    expect(firstCall[1].params.query.page).toBeUndefined()
+    expect(firstCall?.[1]?.params?.query?.page).toBeUndefined()
     expect(routerMocks.replace).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -744,8 +757,10 @@ describe('RunsListView', () => {
     await nextTick()
 
     expect(routerMocks.replace).toHaveBeenCalledWith({ query: { status: 'running' } })
-    const firstCall = (api.GET as any).mock.calls[0]
-    expect(firstCall[1].params.query.page).toBeUndefined()
+    const firstCall = getApiMock().mock.calls[0]
+    expect(firstCall).toBeDefined()
+    expect(firstCall?.[1]?.params?.query).toBeDefined()
+    expect(firstCall?.[1]?.params?.query?.page).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -764,8 +779,8 @@ describe('RunsListView', () => {
     expect(api.GET).toHaveBeenLastCalledWith('/api/v1/runs', expect.objectContaining({
       params: { query: expect.objectContaining({ cursor: 'cursor-1' }) },
     }))
-    const lastCall = (api.GET as any).mock.calls.at(-1)
-    expect(lastCall[1].params.query.page).toBeUndefined()
+    const lastCall = getApiMock().mock.calls.at(-1)
+    expect(lastCall?.[1]?.params?.query?.page).toBeUndefined()
     expect(routerMocks.replace).toHaveBeenLastCalledWith({ query: { cursor: 'cursor-1' } })
     wrapper.unmount()
   })
@@ -776,9 +791,9 @@ describe('RunsListView', () => {
     await flushPromises()
     await nextTick()
 
-    let release: (value: unknown) => void = () => {}
-    ;(api.GET as any).mockImplementationOnce(
-      () => new Promise((resolve) => { release = resolve }),
+    let release: () => void = () => {}
+    ;getApiMock().mockImplementationOnce(
+      () => new Promise((resolve) => { release = () => resolve({ data: listWith(manyRuns.slice(5, 25), { next_cursor: null, has_more: false, total: 25 }), error: undefined }) }),
     )
     const nextBtn = wrapper.find('[data-testid="runs-list-next-page"]')
     await nextBtn.trigger('click')
@@ -786,12 +801,12 @@ describe('RunsListView', () => {
 
     await nextBtn.trigger('click')
     await flushPromises()
-    const cursor1Calls = (api.GET as any).mock.calls.filter(
-      (call: any[]) => call[1]?.params?.query?.cursor === 'cursor-1',
+    const cursor1Calls = getApiMock().mock.calls.filter(
+      (call) => call[1]?.params?.query?.cursor === 'cursor-1',
     )
     expect(cursor1Calls).toHaveLength(1)
 
-    release({ data: listWith(manyRuns.slice(5, 25), { next_cursor: null, has_more: false, total: 25 }), error: undefined })
+    release()
     await flushPromises()
     await nextTick()
     expect(wrapper.text()).toContain('Page 2')
@@ -836,9 +851,9 @@ describe('RunsListView', () => {
     const statusElement = status.element
 
     // Hold the next page's response so the loading swap is observable.
-    let resolveNext: ((value: unknown) => void) | undefined
-    const getMock = api.GET as any
-    getMock.mockImplementationOnce(() => new Promise((resolve) => { resolveNext = resolve }))
+    let resolveNext: (() => void) | undefined
+    const getMock = getApiMock()
+    getMock.mockImplementationOnce(() => new Promise((resolve) => { resolveNext = () => resolve({ data: listWith(manyRuns.slice(5, 25), { next_cursor: 'cursor-2', has_more: true, total: 35 }), error: undefined }) }))
 
     await wrapper.get('[data-testid="runs-list-next-page"]').trigger('click')
     await nextTick()
@@ -851,7 +866,7 @@ describe('RunsListView', () => {
     expect(duringLoad.text()).toBe('Page 2')
     expect(duringLoad.attributes('aria-live')).toBe('polite')
 
-    resolveNext?.({ data: listWith(manyRuns.slice(5, 25), { next_cursor: 'cursor-2', has_more: true, total: 35 }), error: undefined })
+    resolveNext?.()
     await flushPromises()
     await nextTick()
 
@@ -901,8 +916,8 @@ describe('RunsListView', () => {
     await wrapper.find('[data-testid="runs-list-prev-page"]').trigger('click')
     await flushPromises()
     await nextTick()
-    const lastCall = (api.GET as any).mock.calls.at(-1)
-    expect(lastCall[1].params.query.cursor).toBeUndefined()
+    const lastCall = getApiMock().mock.calls.at(-1)
+    expect(lastCall?.[1]?.params?.query?.cursor).toBeUndefined()
     expect(wrapper.text()).toContain('Page 1')
     wrapper.unmount()
   })
@@ -925,9 +940,9 @@ describe('RunsListView', () => {
     await flushPromises()
     await nextTick()
 
-    const lastCall = (api.GET as any).mock.calls.at(-1)
-    expect(lastCall[1].params.query.status).toBe('running')
-    expect(lastCall[1].params.query.cursor).toBeUndefined()
+    const lastCall = getApiMock().mock.calls.at(-1)
+    expect(lastCall?.[1]?.params?.query?.status).toBe('running')
+    expect(lastCall?.[1]?.params?.query?.cursor).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -949,9 +964,9 @@ describe('RunsListView', () => {
     await flushPromises()
     await nextTick()
 
-    const lastCall = (api.GET as any).mock.calls.at(-1)
-    expect(lastCall[1].params.query.search).toBe('foo')
-    expect(lastCall[1].params.query.cursor).toBeUndefined()
+    const lastCall = getApiMock().mock.calls.at(-1)
+    expect(lastCall?.[1]?.params?.query?.search).toBe('foo')
+    expect(lastCall?.[1]?.params?.query?.cursor).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -1146,8 +1161,9 @@ describe('RunsListView', () => {
 
 describe('RunsListView load failure recovery', () => {
   it('renders the recovery guidance through the real error formatter and keeps Retry working', async () => {
-    const getMock = api.GET as any
-    const healthyGet = getMock.getMockImplementation()!
+    const getMock = getApiMock()
+    const healthyGet = getMock.getMockImplementation()
+    if (!healthyGet) throw new Error('Runs GET mock implementation is missing')
     // The wire shape openapi-fetch hands back on failure: the view formats it
     // with the real `formatApiError` and appends the recovery hint.
     getMock.mockImplementation((url: string) => {
@@ -1193,7 +1209,7 @@ describe('RunsListView load failure recovery', () => {
     await flushPromises()
     await nextTick()
 
-    const vm = wrapper.vm as unknown as { loadErrorMessage: string }
+    const vm = wrapper.vm as ComponentPublicInstance & { loadErrorMessage: string }
     expect(vm.loadErrorMessage).toBe('')
     expect(wrapper.text()).not.toContain(t('views.RunsListView.load_error_recovery'))
     wrapper.unmount()
@@ -1204,8 +1220,9 @@ describe('RunsListView failure and retry', () => {
   it('announces a load failure and retry re-fetches the same filtered request', async () => {
     routeMocks.query = { status: 'running' }
     let fail = true
-    const getMock = api.GET as any
+    const getMock = getApiMock()
     const original = getMock.getMockImplementation()
+    if (!original) throw new Error('Runs GET mock implementation is missing')
     getMock.mockImplementation((url: string) => {
       if (url === '/api/v1/runs') {
         return fail
@@ -1234,8 +1251,8 @@ describe('RunsListView failure and retry', () => {
       expect(wrapper.find('[role="alert"]').exists()).toBe(false)
       expect(wrapper.text()).toContain('Test Pipeline')
       // Retry kept the active filter rather than silently widening the list.
-      const lastCall = getMock.mock.calls[getMock.mock.calls.length - 1]
-      expect(lastCall[1].params.query.status).toBe('running')
+      const lastCall = getMock.mock.calls.at(-1)
+      expect(lastCall?.[1]?.params?.query?.status).toBe('running')
       wrapper.unmount()
     } finally {
       getMock.mockImplementation(original)
@@ -1244,8 +1261,9 @@ describe('RunsListView failure and retry', () => {
 
   it('offers a retry that re-requests the same cursor page after a next-page failure', async () => {
     mockResponses['/api/v1/runs'] = listWith(manyRuns.slice(0, 20), { next_cursor: 'cursor-1', has_more: true, total: 25 })
-    const getMock = api.GET as any
+    const getMock = getApiMock()
     const original = getMock.getMockImplementation()
+    if (!original) throw new Error('Runs GET mock implementation is missing')
     const wrapper = mountViewWithRealErrors()
     await flushPromises()
     await nextTick()
@@ -1277,7 +1295,7 @@ describe('RunsListView failure and retry', () => {
       // The retried request is the SAME cursor page — not a silent jump back
       // to page 1, which would strand the user on the wrong page.
       const cursorCalls = getMock.mock.calls.filter(
-        (call: any[]) => call[1]?.params?.query?.cursor === 'cursor-1',
+        (call) => call[1]?.params?.query?.cursor === 'cursor-1',
       )
       expect(cursorCalls.length).toBeGreaterThanOrEqual(2)
       expect(wrapper.text()).toContain('Test Pipeline')

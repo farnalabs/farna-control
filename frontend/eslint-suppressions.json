@@ -199,11 +199,6 @@
       "count": 1
     }
   },
-  "src/__tests__/RunsListView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 19
-    }
-  },
   "src/__tests__/SchemaEditorView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 51
