@@ -225,13 +225,11 @@ async def _docker_host_path_for_selected(
 ) -> SelectedWorkspaceFolder:
     """Translate a container-visible workspace path to the Docker host path.
 
-    With ``FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`` set (a containerised
-    deployment), the Docker daemon resolves bind sources on the HOST while the
-    allowlist stores app-visible paths. The seeded default entry translates to
-    the configured host root, and a custom entry under the app-visible default
-    root translates by appending its relative path to that host root. A custom
-    entry outside that root is refused rather than silently binding a container
-    path the daemon would resolve to an unrelated/empty host directory.
+    Translate an app-visible path to the Docker daemon's host-visible path.
+
+    The default entry maps to the configured host root; a custom entry below
+    the app-visible default root maps by appending its relative path. Entries
+    outside that root are refused.
     """
     from farna.core.workspace_allowlist import default_workspace_folder_id
 

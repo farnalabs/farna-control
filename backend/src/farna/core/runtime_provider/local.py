@@ -302,10 +302,6 @@ class LocalRuntimeProvider(RuntimeProvider):
         # Refs backed by an allowlisted host folder. destroy_workspace
         # NEVER deletes these paths; only ephemeral mkdtemp workspaces are removed.
         self._host_workspaces: set[str] = set()
-        # Route-applied raw allowlist selection, resolved/revalidated against
-        # the CURRENT allowlist immediately before workspace creation (never
-        # resolved during route resolution, and never stored as a trusted path
-        # on the provider). Consumed and cleared by create_workspace.
         self.pending_workspace_selections: dict[str, PendingWorkspaceSelection] = {}
         self._exec_tasks: set[asyncio.Task[None]] = set()
         # Active sandboxed commands per workspace ref: (abort event, finished
