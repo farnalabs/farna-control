@@ -255,6 +255,18 @@ class TestOpenAICompatibleHealthCheck:
             )
         assert result.ok is True
 
+    async def test_non_string_model_id_field_falls_through_to_name_field(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": [{"id": None, "name": "gpt-4o"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+
     async def test_trailing_slash_is_stripped_from_url(self):
         requested_urls = []
 
