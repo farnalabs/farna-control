@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
-  "batch_head_sha": "7147df334b7a5894abcfc08988f026f6acfca08b",
+  "batch_head_sha": "445e077b07d4b257bde9b2350a5ce3e62243e322",
   "batch_id": "1798046126-0fcfd832",
   "branch": "batch/1798046126-0fcfd832",
   "checkpointed_at": "2026-12-23T17:15:38Z",
@@ -225,13 +225,7 @@
       ],
       "number": 4532,
       "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "real-roll-3339",
       "head_sha": "1b7f529159338f18067c403b3c96623e620a037f",
@@ -246,7 +240,13 @@
       ],
       "number": 4547,
       "title": "test(FAR-3339): real-image two-replica roll rehearsal"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3512-node-runner-binding",
       "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
@@ -310,6 +310,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T17:26:49Z",
+  "updated_at": "2026-12-23T17:27:26Z",
   "version": 1
 }
