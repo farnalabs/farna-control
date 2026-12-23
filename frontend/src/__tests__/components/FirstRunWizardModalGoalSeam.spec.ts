@@ -112,6 +112,14 @@ describe('FirstRunWizardModal goal-step seam', () => {
     expect(document.body.querySelector('[data-testid="first-run-wizard-goal-step"]')).toBeNull()
   })
 
+  it('keeps the existing action screen when the gate is explicitly off', async () => {
+    mountModal({ goalStepEnabled: false, runnableGoals: ['find_bug'], sourceRunnable: true })
+    await settle()
+
+    expect(document.body.querySelector('[data-testid="first-run-wizard-action-screen"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-testid="first-run-wizard-goal-step"]')).toBeNull()
+  })
+
   it('renders the goal step, focuses its heading and announces the step once when gated on', async () => {
     mountModal({
       goalStepEnabled: true,

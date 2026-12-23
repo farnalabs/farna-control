@@ -58,12 +58,39 @@ describe('FirstRunWizardGoalStep', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-goal-find_bug"]').exists()).toBe(false)
   })
 
-  it('shows a plain unavailable state without a dead-end card', () => {
+  it('shows a plain unavailable state without a dead-end card', async () => {
     const wrapper = mountStep({ runnableGoals: [] })
 
     expect(wrapper.findAll('input[type="radio"]')).toHaveLength(0)
     expect(wrapper.get('[data-testid="first-run-wizard-goal-unavailable"]').text()).toContain('No onboarding job')
-    expect(wrapper.get('[data-testid="first-run-wizard-goal-continue"]').attributes('disabled')).toBeDefined()
+    const button = wrapper.get('[data-testid="first-run-wizard-goal-continue"]')
+    expect(button.attributes('disabled')).toBeDefined()
+    button.element.removeAttribute('disabled')
+    await button.trigger('click')
+    expect(wrapper.emitted('continue')).toBeUndefined()
+  })
+
+  it('re-selects a runnable goal when the available goals change', async () => {
+    const wrapper = mountStep({ runnableGoals: ['find_bug'] })
+
+    await wrapper.setProps({ runnableGoals: ['review_pr', 'deliver_ticket'] })
+    expect((wrapper.get('[data-testid="first-run-wizard-goal-review_pr"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-goal-find_bug"]').exists()).toBe(false)
+  })
+
+  it('selects the first runnable goal when goals become available later', async () => {
+    const wrapper = mountStep({ runnableGoals: [] })
+
+    await wrapper.setProps({ runnableGoals: ['review_pr'] })
+    expect((wrapper.get('[data-testid="first-run-wizard-goal-review_pr"]').element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-goal-unavailable"]').exists()).toBe(false)
+  })
+
+  it('restores a runnable initial goal when it changes in flow state', async () => {
+    const wrapper = mountStep({ runnableGoals: ['find_bug', 'deliver_ticket'] })
+
+    await wrapper.setProps({ initialGoal: 'deliver_ticket' })
+    expect((wrapper.get('[data-testid="first-run-wizard-goal-deliver_ticket"]').element as HTMLInputElement).checked).toBe(true)
   })
 
   it('selects with native keyboard radio navigation and emits the selected goal', async () => {

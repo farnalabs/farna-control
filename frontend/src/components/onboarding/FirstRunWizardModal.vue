@@ -108,7 +108,7 @@ import {
   type FirstRunGoal,
 } from '../../stores/onboardingFirstRun'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /**
    * The single gate for the outcome-first goal step. Defaults to the exported
    * flag so production stays on the existing action flow until the Source,
@@ -119,7 +119,11 @@ const props = defineProps<{
   runnableGoals?: FirstRunGoal[]
   /** Whether a codebase source is connected and readable. */
   sourceRunnable?: boolean
-}>()
+}>(), {
+  goalStepEnabled: undefined,
+  runnableGoals: () => [],
+  sourceRunnable: false,
+})
 
 const emit = defineEmits<{
   (e: 'goal-continue', goal: FirstRunGoal): void
@@ -164,7 +168,7 @@ const goalStepRef = ref<InstanceType<typeof FirstRunWizardGoalStep> | null>(null
 let previousFocus: HTMLElement | null = null
 
 const goalStepActive = computed(() => props.goalStepEnabled ?? ONBOARDING_GOAL_STEP_ENABLED)
-const normalizedRunnableGoals = computed(() => normalizeRunnableGoals(props.runnableGoals ?? []))
+const normalizedRunnableGoals = computed(() => normalizeRunnableGoals(props.runnableGoals))
 const recommendedGoal = computed(() =>
   recommendedFirstRunGoal({
     runnableGoals: normalizedRunnableGoals.value,
