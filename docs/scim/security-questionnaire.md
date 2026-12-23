@@ -100,7 +100,9 @@ Evidence: `backend/src/farna/api/routes/scim.py` (`_is_break_glass`,
 **Q: Does a SCIM deactivation disable the account globally?**
 
 A: No. SCIM deactivation, deletion and reactivation are membership-scoped: they
-set or clear `org_memberships.deactivated_at` for the configured organisation
+set or clear `org_memberships.deactivated_at` (and set/clear
+`org_memberships.scim_deleted_at` for a SCIM delete or re-create) for the
+configured organisation
 through the caller-bound `deactivate_break_glass` SECURITY DEFINER or the
 membership revive path. They never write the account-global `accounts.active`
 flag, which is the operator-only global ban. A SCIM reactivation never lifts an
@@ -121,7 +123,7 @@ blocked).
 
 A: Every successful user and group mutation that changes state writes exactly
 one audit event inside the same database transaction as the mutation. A no-op
-idempotent repeat (a re-POST returning the existing live resource, or a repeat
+idempotent repeat (a re-POST returning the existing visible resource, or a repeat
 DELETE) writes no success event. The event types are
 `scim_user_created`, `scim_user_updated`, `scim_user_deleted`,
 `scim_group_created`, `scim_group_updated` and `scim_group_deleted`. SCIM has

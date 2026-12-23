@@ -140,7 +140,7 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count`
-- **Note:** count is bounded 1..100, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging.
+- **Note:** count is bounded 1..100, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed.
 
 ### rfc7644-create (implemented)
 
@@ -152,7 +152,9 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestCreateGroup::test_returns_201`
   - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_user_create_is_idempotent_on_external_id`
   - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_group_external_id_persists_is_idempotent_filtered_and_patchable`
-- **Note:** POST creates 201, a duplicate live userName or displayName is 409 uniqueness, and a repeated externalId returns 200 with the existing resource.
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestCrudCreate::test_create_over_a_deactivated_visible_membership_collides`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_external_id_clears_both_lifecycle_markers`
+- **Note:** POST creates 201, a duplicate visible userName or displayName (live or deactivated active=false) is 409 uniqueness, a repeated externalId returns 200 with the existing visible resource, and a SCIM-deleted membership carrying the externalId is revived in place with 201.
 
 ### rfc7644-read (implemented)
 
@@ -160,11 +162,12 @@ checks that the matrix, its cited tests and this companion agree.
 - **Requirement:** Read a known resource and list Users and Groups.
 - **Proving tests:**
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestGetUser::test_returns_200`
-  - `backend/tests/unit/scim/test_scim_provisioning.py::TestGetUser::test_tombstoned_membership_get_is_404_no_target`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestGetUser::test_deactivated_membership_get_is_200_with_active_false`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestGetUser::test_scim_deleted_membership_get_is_404_no_target`
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestGetGroup::test_returns_200`
   - `backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_then_get_is_404_no_target_and_list_excludes`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_delete_then_get_404_list_excludes_filter_never_resurrects_and_repeat_delete_is_idempotent`
-- **Note:** GET returns a resource for a live membership and 404 noTarget for unknown, tombstoned, service or break-glass ids; list returns a SCIM ListResponse.
+- **Note:** GET returns a resource for a visible membership (live, or deactivated with active=false) and 404 noTarget for unknown, SCIM-deleted, service or break-glass ids; list returns a SCIM ListResponse.
 
 ### rfc7644-replace (implemented)
 
@@ -174,9 +177,9 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestReplaceUser::test_returns_200`
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestReplaceGroup::test_returns_200`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_replace_replaces_and_clears_absent_attributes`
-  - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_put_active_false_echoes_false_and_get_is_404`
+  - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_put_active_false_echoes_false_and_get_is_200_inactive`
   - `backend/tests/unit/scim/test_scim_validation.py::test_resource_request_ignores_read_only_attributes_on_create_or_replace`
-- **Note:** PUT replaces writable attributes, clears absent externalId and stored attributes, revives on active=true and deprovisions on active=false.
+- **Note:** PUT replaces writable attributes, clears absent externalId and stored attributes, deactivates on active=false (visible, active=false) and reactivates a deactivated membership on active=true.
 
 ### rfc7644-patch (implemented)
 
@@ -199,10 +202,13 @@ checks that the matrix, its cited tests and this companion agree.
 - **Proving tests:**
   - `backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_then_get_is_404_no_target_and_list_excludes`
   - `backend/tests/unit/scim/test_scim_lifecycle.py::test_repeat_delete_is_an_idempotent_204_without_a_second_mutation`
-  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_active_false_marks_the_user_gone_from_get_and_list`
-  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_active_true_revives_a_tombstoned_membership`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_active_false_keeps_the_user_visible_and_inactive`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_active_true_revives_a_deactivated_membership`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_scim_deleted_user_is_absent_for_put_and_patch_by_id`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_external_id_clears_both_lifecycle_markers`
+  - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_recreate_with_external_id_clears_both_markers`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_revive_never_lifts_an_operator_ban`
-- **Note:** DELETE tombstones the membership with 204 and repeat DELETE is idempotent; active=false and active=true are membership-scoped and never lift an operator ban.
+- **Note:** DELETE stamps deactivated_at and scim_deleted_at with 204 and repeat DELETE is idempotent; a membership is SCIM-deleted only while both markers are set (a non-SCIM reactivation that clears deactivated_at makes it visible and live again, and a later DELETE re-runs the guarded deactivation); active=false is visible with active=false, active=true reactivates a deactivated membership, a SCIM-deleted user is absent for GET/PUT/PATCH by id and revived only by POST (clearing both markers); effective active is the global account flag AND a live membership and never lifts an operator ban.
 
 ### rfc7644-bulk (not_supported)
 

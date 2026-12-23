@@ -1,0 +1,130 @@
+name: "Helm runner replicas (kind)"
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "deploy/helm/**"
+      - "scripts/**"
+      - "deploy/kind/**"
+      - "backend/Dockerfile"
+      - "backend/pyproject.toml"
+      - "backend/uv.lock"
+      - "backend/src/farna/core/saq_worker.py"
+      - "frontend/Dockerfile.prod"
+      - ".github/workflows/helm-runner-replicas.yml"
+  push:
+    branches: [main]
+    paths:
+      - "deploy/helm/**"
+      - "scripts/**"
+      - "deploy/kind/**"
+      - "backend/Dockerfile"
+      - "backend/pyproject.toml"
+      - "backend/uv.lock"
+      - "backend/src/farna/core/saq_worker.py"
+      - "frontend/Dockerfile.prod"
+      - ".github/workflows/helm-runner-replicas.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-runner-replicas-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  KIND_VERSION: v0.33.0
+  KUBECTL_VERSION: v1.36.0
+  HELM_VERSION: v3.21.4
+
+jobs:
+  runner-replicas:
+    name: Two saq-runner replicas on one queue
+    runs-on: ubicloud-standard-4
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install helm (pinned)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --proto-redir '=https' -o helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          tar -xzf helm.tgz
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+          rm -rf helm.tgz linux-amd64
+          helm version
+
+      - name: Install kind and kubectl (pinned)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --proto-redir '=https' -o ./kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          chmod +x ./kind && sudo mv ./kind /usr/local/bin/kind
+          curl -fsSL --proto '=https' --proto-redir '=https' -o ./kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          chmod +x ./kubectl && sudo mv ./kubectl /usr/local/bin/kubectl
+          kind version
+          kubectl version --client=true
+
+      - name: Lint the chart
+        shell: bash
+        timeout-minutes: 3
+        run: helm lint deploy/helm/farna-control
+
+      - name: Verify two-replica chart render
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          RENDER="$(helm template farna-control deploy/helm/farna-control \
+            --set saqRunner.replicaCount=2 \
+            --set saqRunner.env.FARNA_CONTROL_DOCKER_HOST=tcp://docker-engine.dind.svc.cluster.local:2375 \
+            --set saqRunner.env.FARNA_CONTROL_RUNNER_MACHINE_ID=helm-replica-proof \
+            --set backend.env.SECRET_KEY=test-secret-key-012345678901234567890123 \
+            --set backend.env.FERNET_KEY=test-fernet-key-012345678901234567890123 \
+            --set backend.admin.users=admin@example.com:test-password \
+            --show-only templates/saq-runner-deployment.yaml)"
+          grep -q '^  replicas: 2$' <<<"$RENDER"
+          grep -q 'FARNA_CONTROL_DOCKER_HOST' <<<"$RENDER"
+          grep -q 'FARNA_CONTROL_RUNNER_MACHINE_ID' <<<"$RENDER"
+
+      - name: Run the Helm runner replica proof
+        shell: bash
+        timeout-minutes: 65
+        run: python3 deploy/kind/verify_helm_runner_replicas.py --evidence-dir evidence
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helm-runner-replicas-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Summarise the proof
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Helm runner replicas (kind)"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f evidence/report.txt ]; then
+            {
+              echo '```'
+              cat evidence/report.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::the proof produced no report.txt; see the artifact and job log"
+          fi

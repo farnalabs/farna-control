@@ -739,6 +739,18 @@ jobs:
           print(f"Wheel metadata: name=farna-verifier version={metadata['Version']}")
           PY
 
+      - name: Check out the workflow commit for the PyPI state helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Release TOOLING, not release content: the publication-state helper
+          # must come from the workflow commit that is running, because the
+          # verified tag's tree cannot carry a post-tag fix to the helper. The
+          # wheel and its metadata stay on the verified release commit above;
+          # the post-publish verification keeps reading the tag's shipped copy.
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          persist-credentials: false
+
       - name: Check whether this version is already published on PyPI
         id: pypi-state
         working-directory: packaging/farna-verifier
@@ -748,10 +760,12 @@ jobs:
           # Same idempotency pattern as release-unified.yml's publish-pypi job:
           # the helper queries BOTH the JSON API and the simple index, treats a
           # single 404 as inconclusive, and reports ABSENT only when both agree.
+          # It runs from the `.workflow-tools` checkout of the workflow commit,
+          # not from the verified release tag's scripts.
           # Exit codes: 0 PUBLISHED, 1 ABSENT, 2 UNKNOWN.
           STATE_FILE="$RUNNER_TEMP/pypi-publication-state.txt"
           set +e
-          python3 ../../scripts/pypi_publication_state.py \
+          python3 ../../.workflow-tools/scripts/pypi_publication_state.py \
             --package farna-verifier \
             --version "$VERSION" \
             --attempts 6 \

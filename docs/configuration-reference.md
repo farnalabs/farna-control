@@ -425,7 +425,7 @@ the configured policy), and `capacity_recovered` when it drops back. If the
 | `SAQ_NEVER_DISPATCHED_WINDOW` | No | `300` | Legacy never-dispatched sweep window (non-SAQ rows only) |
 | `SAQ_WORKER_LOST_WINDOW` | No | `600` | Legacy worker-lost sweep window (non-SAQ rows only) |
 | `SAQ_WORKER_DB_POOL_SIZE` | No | `65` in Settings; `20` in the shipped native launcher (every SAQ worker) and Compose files (every SAQ worker) | SAQ worker Postgres pool size (per worker). The effective pool is floored at `SAQ_WORKER_CONCURRENCY * 3 + 5` (max() in `saq_worker._effective_db_pool_size`; each concurrent run draws multiple DB connections, +5 reserve for the watchdog terminalize writes and shared system-cron connections). Settings defaults to 65 (sized for Fly's 300-connection Postgres); the native launcher defaults EVERY native SAQ worker (the two runs workers plus the `saq-system` worker) to 20, and the root, local, prod and coexistence Compose files set every SAQ worker to 20 (the concurrency-5 floor). Both the native and the Compose/all-in-one stacks therefore give two runs workers + one system worker (3 × 20 = 60) plus the API's 30-connection pool ceiling (20 + 10 overflow) = 90 <= the bundled Postgres `max_connections=100`, leaving headroom for the system cron engine pool (30-connection ceiling, ~1 real connection). An operator value in `config.env` (native) or the environment overrides the native default. Operators on a small Postgres tier may lower it further; raise only with a matching `max_connections` override. |
-| `SAQ_RUNS_WORKER_COUNT` | No | `2` | Number of SAQ `runs` worker processes the native launcher starts (range 1-4; each child gets `SAQ_RUNS_WORKER_INDEX` 0..count-1). Root and local Compose read the same variable for the `saq-runner` replica count (`deploy.replicas: ${SAQ_RUNS_WORKER_COUNT:-2}`) and pass it to the worker; the all-in-one image's supervisord sets `SAQ_RUNS_WORKER_COUNT="2"` per `saq-runs`/`saq-runs-2` program. Not read by the Helm chart (`saqRunner.replicaCount` stays 1; more than one runner on separate machines is not live-proven) or Fly (one machine). Raising it to 4 requires higher Postgres `max_connections` / pool sizing. |
+| `SAQ_RUNS_WORKER_COUNT` | No | `2` | Number of SAQ `runs` worker processes the native launcher starts (range 1-4; each child gets `SAQ_RUNS_WORKER_INDEX` 0..count-1). Root and local Compose read the same variable for the `saq-runner` replica count (`deploy.replicas: ${SAQ_RUNS_WORKER_COUNT:-2}`) and pass it to the worker; the all-in-one image's supervisord sets `SAQ_RUNS_WORKER_COUNT="2"` per `saq-runs`/`saq-runs-2` program. Not read by the Helm chart (`saqRunner.replicaCount` is the explicit Helm knob and defaults to 1; two Helm runner replicas on one shared Docker endpoint are live-proven by `scripts/helm-runner-replicas-test.sh`, while separate-machine runners are not) or Fly (one machine). Raising it to 4 requires higher Postgres `max_connections` / pool sizing. |
 | `SAQ_RUNS_WORKER_INDEX` | No | `0` | Per-worker index (0-based) the native launcher sets on each `runs` worker child and the all-in-one supervisord sets on `saq-runs` (0) and `saq-runs-2` (1). Together with `SAQ_RUNS_WORKER_COUNT` it splits the deployment-wide `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` total across runs workers instead of multiplying it. Not an operator setting. |
 | `DB_POOL_RECYCLE_SECONDS` | No | `1500` | Recycle age (seconds) for pooled connections on the app's long-lived Postgres engines (the shared engine plus the system-role, reports, SAQ-hook and break-glass engines). MUST stay strictly below the HAProxy session window in front of Postgres (`timeout client/server 30m` = 1800 s in Fly's `/fly/haproxy.cfg`) - the field rejects values ≥ 1800 at load (fail-fast), so a pooled connection is always recycled by SQLAlchemy before the proxy can silently close it (FAR-1524; `pool_pre_ping` remains on as the checkout-time safety net). The 60 s floor exists because recycling more often than that buys nothing - connections already recirculate constantly under normal load - while adding needless reconnect churn; below ~60 s the churn cost dominates any benefit. |
 | `SAQ_REDIS_POOL_SIZE` | No | `20` | SAQ Redis client pool size (Upstash connection budget). The effective pool is floored at `SAQ_WORKER_CONCURRENCY + 5` (max() in `saq_worker._effective_redis_pool_size`; blocking dequeue holds one connection per concurrent slot, +5 reserve for upkeep ops). Prod pins `50` in `fly.toml`; staging pins `10` in `deploy/fly/fly.staging.toml` (2026-09 Redis-usage audit right-size). Operators on a small Redis tier may lower it further. |
@@ -466,7 +466,7 @@ Controls runner-slot reservation for sandbox-agent dispatches (FAR-594 D8).
 | `RUNNER_MARKER_STALE_SECONDS` | No | `90000` | Stale threshold for runner dispatch markers (marker `written_at`, legacy tier-less fall back to `runs.updated_at`). Markers older than this are cleared by the reconciliation sweep. Min 3600, max 604800. |
 | `RUNNER_MARKER_SWEEP_LOCK_TIMEOUT_SECONDS` | No | `5` | Lock timeout in seconds for the runner marker sweep transaction. Min 1, max 30. |
 | `RUNNER_RECONCILER_DESTROY_ENABLED` | No | `false` | Enable the runner workspace orphan reconciler destroy path. When OFF (default), the reconciler runs in log-only soak mode and does not destroy orphaned workspace containers. |
-| `FARNA_CONTROL_RUNNER_MACHINE_ID` | No | `""` | Deployment-identity label for the runner workspace reconciler. When empty, falls back to the machine hostname. Used to scope container orphan sweeps to a single deployment. |
+| `FARNA_CONTROL_RUNNER_MACHINE_ID` | No | `""` | Deployment-identity label for the runner workspace reconciler. When empty, falls back to the machine hostname. Used to scope container orphan sweeps to a single deployment. On Helm with more than one `saq-runner` replica and a Docker engine, set the same value on the `backend`, `saqRunner` and `saqSystem` env maps so the orphan sweep sees workspaces created by every pod. |
 
 **Observed runner concurrency on a native Linux install (FAR-3494).** The native
 launcher starts TWO `saq-runs` workers by default (`SAQ_RUNS_WORKER_COUNT`
@@ -995,21 +995,28 @@ Authentication and plan gates are SCIM errors: missing or invalid token `401`;
 
 `externalId` is persisted per organisation on the org membership (Users) and the
 team (Groups), echoed when present, omitted when null, writable through POST, PUT
-and PATCH, and filterable. A POST carrying an existing live `externalId` returns
-`200` with the existing resource; a POST whose `externalId` matches a tombstoned
-user membership revives that membership and returns `201`; a new `externalId`
-creates a distinct resource (`201`). A duplicate live `userName` or `displayName`
-is `409` with `scimType: uniqueness`.
+and PATCH, and filterable. A POST carrying an existing visible `externalId`
+returns `200` with the existing resource unchanged; a POST whose `externalId`
+matches a SCIM-deleted user membership revives that membership (clearing both
+lifecycle markers) and returns `201`; a new `externalId` creates a distinct
+resource (`201`). A duplicate visible `userName` or `displayName` is `409` with
+`scimType: uniqueness`.
 
-A SCIM User resource exists for the organisation only while its org membership
-is live. `DELETE /scim/v2/Users/{id}` tombstones the membership (`204`); a repeat
-DELETE is an idempotent `204`; `PATCH` or `PUT` with `active=false` deprovisions
-the same way. A tombstoned user returns `404` (`noTarget`) on GET and is excluded
-from lists and filters; `active=true` revives it. Deactivation and reactivation
-are membership-scoped: they never write the account-global `accounts.active` flag
-and never lift an operator ban. Break-glass accounts are excluded from SCIM
-reads and lists (`404`) and cannot be modified. `DELETE /scim/v2/Groups/{id}`
-removes the group (team).
+A SCIM User resource is the org membership. Deactivation (`PATCH` or `PUT` with
+`active=false`) sets `deactivated_at` only: the resource stays readable with
+`active=false` (`GET` `200`, listed, matching `active eq false`) and is not
+deleted. `DELETE /scim/v2/Users/{id}` sets both `deactivated_at` and
+`scim_deleted_at` and returns `204`; a repeat DELETE on the still-deactivated
+membership is an idempotent `204`, and a SCIM-deleted user (both markers set)
+returns `404` (`noTarget`) on GET and is excluded from lists and filters. A
+non-SCIM reactivation clearing `deactivated_at` makes the membership live and
+SCIM-visible again. `active=true`
+reactivates a deactivated membership; a POST with the same `externalId` or
+`userName` revives a SCIM-deleted one. The rendered `active` is the
+account-global `accounts.active` flag AND a live membership: deactivation,
+deletion and reactivation never write `accounts.active` and never lift an
+operator ban. Break-glass accounts are excluded from SCIM reads and lists (`404`)
+and cannot be modified. `DELETE /scim/v2/Groups/{id}` removes the group (team).
 
 Filters accept `eq`, `ne`, `co`, `sw`, `ew` and `pr` combined with `and`, `or`,
 `not` and parentheses, case-insensitively. Filterable User attributes are

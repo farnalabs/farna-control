@@ -37,6 +37,7 @@ KNOWN GAPS on this branch (stated, NOT skipped):
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -137,6 +138,13 @@ class _FakeScalarResult:
 
     def scalar_one_or_none(self) -> str:
         return "exists"
+
+    def scalars(self) -> SimpleNamespace:
+        # KEYS-04 token-mint gate: no run-linked API keys in this fixture.
+        return SimpleNamespace(all=list)
+
+    def one_or_none(self) -> None:
+        return None
 
 
 def _fake_session_factory() -> Any:

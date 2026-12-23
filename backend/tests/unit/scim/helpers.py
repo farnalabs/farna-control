@@ -167,7 +167,7 @@ def only_org_owns(user_id: uuid.UUID) -> object:
     """
     default_user = make_user()
 
-    def _get_user(_session: MagicMock, _org_id: uuid.UUID, uid: uuid.UUID) -> MagicMock | None:
+    def _get_user(_session: MagicMock, _org_id: uuid.UUID, uid: uuid.UUID, **_kwargs: object) -> MagicMock | None:
         return default_user if uid == user_id else None
 
     return _get_user
