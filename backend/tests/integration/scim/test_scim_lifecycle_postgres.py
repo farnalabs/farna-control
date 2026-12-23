@@ -245,6 +245,40 @@ async def test_active_true_revives_a_deactivated_membership(
     assert fetched.json()["active"] is True
 
 
+async def test_deactivation_after_external_reactivation_keeps_the_user_visible(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    """Real Postgres: PATCH active=false clears a stale scim_deleted_at marker.
+
+    A deleted membership reactivated outside SCIM (deactivated_at cleared,
+    scim_deleted_at left set) is visible/live again. Deactivating it through
+    SCIM must leave it in the readable deactivated state, never hidden as 404.
+    """
+    user_id = scim_seed.deleted_id
+    assert await _membership_deactivated(db_engine, scim_seed.org_id, user_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, user_id) is True
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("UPDATE org_memberships SET deactivated_at = NULL WHERE organisation_id = :oid AND account_id = :aid"),
+            {"oid": str(scim_seed.org_id), "aid": str(user_id)},
+        )
+    visible = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert visible.status_code == 200, visible.text
+    assert visible.json()["active"] is True
+
+    deactivated = await scim_client.patch(f"/scim/v2/Users/{user_id}", json=_patch_active(False), headers=scim_headers())
+    assert deactivated.status_code == 200, deactivated.text
+    assert deactivated.json()["active"] is False
+    assert await _membership_deactivated(db_engine, scim_seed.org_id, user_id) is True
+    assert await _membership_scim_deleted(db_engine, scim_seed.org_id, user_id) is False
+
+    fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["active"] is False
+
+
 @pytest.mark.parametrize("method", ["PUT", "PATCH"])
 async def test_scim_deleted_user_is_404_for_put_and_patch(
     scim_client: AsyncClient,

@@ -241,7 +241,7 @@ async def _fake_deactivate(
     if account is None:
         return None
     await session.execute(
-        text("UPDATE org_memberships SET deactivated_at = CURRENT_TIMESTAMP WHERE account_id = :account_id AND organisation_id = :org_id"),
+        text("UPDATE org_memberships SET deactivated_at = CURRENT_TIMESTAMP, scim_deleted_at = NULL WHERE account_id = :account_id AND organisation_id = :org_id"),
         {"account_id": user_id.hex, "org_id": org_id.hex},
     )
     await session.refresh(account)
@@ -660,6 +660,37 @@ def test_recreate_with_external_id_on_deactivated_visible_user_does_not_change_s
     assert recreated.status_code == 200, recreated.text
     assert recreated.json()["active"] is False
     assert _read_membership_markers(engine, _SUSPENDED_ID) == (True, False)
+
+
+def test_deactivation_after_external_reactivation_keeps_the_user_visible(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    """`active=false` after external reactivation must not re-conceal the user.
+
+    A stale ``scim_deleted_at`` marker left by an earlier DELETE must be cleared
+    by the deactivation, so the membership ends in the readable deactivated
+    state (deactivated set, not SCIM-deleted) rather than hidden as 404.
+    """
+    client, engine = real_client
+
+    async def _reactivate_externally() -> None:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE org_memberships SET deactivated_at = NULL WHERE account_id = :aid AND organisation_id = :oid"),
+                {"aid": _TOMBSTONED_ID.hex, "oid": ORG_ID.hex},
+            )
+
+    asyncio.run(_reactivate_externally())
+    assert _read_membership_markers(engine, _TOMBSTONED_ID) == (False, True)
+
+    with patch("farna.api.routes.scim.scim_deactivate_user", new=AsyncMock(side_effect=_fake_deactivate)):
+        response = client.patch(f"/scim/v2/Users/{_TOMBSTONED_ID}", json=PATCH_USER_BODY, headers=AUTH_HEADERS)
+    assert response.status_code == 200, response.text
+    assert response.json()["active"] is False
+    assert _read_membership_markers(engine, _TOMBSTONED_ID) == (True, False)
+    fetched = client.get(f"/scim/v2/Users/{_TOMBSTONED_ID}", headers=AUTH_HEADERS)
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["active"] is False
 
 
 def test_recreate_with_external_id_on_externally_reactivated_deleted_user_returns_visible_resource(

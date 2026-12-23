@@ -498,9 +498,11 @@ class TestScimDeactivateDelete:
                 caller_account_id=_ACCOUNT_ID,
             )
         get_user.assert_awaited_once_with(mock_session, _ORG_ID, _ACCOUNT_ID)
-        executed_stmt, params = mock_session.execute.call_args.args
+        executed_stmt, params = mock_session.execute.call_args_list[0].args
         assert params == {"caller": _ACCOUNT_ID, "target": _ACCOUNT_ID}
         assert str(executed_stmt) == "SELECT public.deactivate_break_glass(:caller, :target, false)"
+        update_stmt = mock_session.execute.call_args_list[1].args[0]
+        assert "scim_deleted_at" in str(update_stmt)
         mock_session.refresh.assert_awaited_once_with(account)
         assert result is account
 

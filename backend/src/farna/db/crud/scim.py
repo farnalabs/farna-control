@@ -704,6 +704,9 @@ async def scim_update_user(
             raise ValueError(f"SCIM update for account {account.id} has no membership in organisation {org_id}")
         if membership.deactivated_at is not None:
             await reactivate_membership(session, membership, membership.role)
+        # A re-enable is not a SCIM delete; clear a stale delete marker left by
+        # an external reactivation so the membership cannot become hidden.
+        membership.scim_deleted_at = None
     await session.flush()
     # Populate the server-generated columns (``updated_at`` is ``onupdate``)
     # while the transaction is open. Without this a backend that does not
@@ -729,6 +732,11 @@ async def scim_deactivate_user(
     is operator/break-glass only), and applies the destructive tombstone for
     break-glass targets. Atomic single statement; raises M2010/M2020/M2040 via
     custom ERRCODE that the route maps to SCIM status codes.
+
+    Deactivation is not deletion: any stale ``scim_deleted_at`` marker (left by
+    an earlier DELETE whose ``deactivated_at`` an external reactivation later
+    cleared) is cleared here so ``active=false`` always leaves the membership
+    readable rather than hidden as a SCIM-deleted resource.
     """
     account = await scim_get_user(session, org_id, user_id)
     if account is None:
@@ -737,6 +745,14 @@ async def scim_deactivate_user(
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
         {"caller": caller_account_id, "target": user_id},
+    )
+    await session.execute(
+        sa_update(OrgMembership)
+        .where(
+            OrgMembership.account_id == user_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .values(scim_deleted_at=None)
     )
     await session.refresh(account)
     return account
