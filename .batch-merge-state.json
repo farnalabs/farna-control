@@ -7,6 +7,23 @@
   "checkpointed_at": "2026-12-23T11:08:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "conflict_retries": {
+    "1798024113-d9a2f277::4583": {
+      "agent_returncode": 1,
+      "attempts": 1,
+      "batch_id": "1798024113-d9a2f277",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Wed, 23 Dec 2026 11:54:12 GMT\",\"fly-request-id\":\"01MAHC0XA066TPFCNEXPK8VSXF-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"89a03b1f-5ca8-4e65-9986-ed9a111ff3e8\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/fbad66c2-ec4d-42c8-aaf6-3fd42e5422d5/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
+      },
+      "forbidden_paths": [],
+      "last_failure_at": "2026-12-23T11:54:13Z",
+      "last_reason": "conflict_agent_exit",
+      "pr_number": 4583,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "continuation_run_id": "fbad66c2-ec4d-42c8-aaf6-3fd42e5422d5",
   "created_at": "2026-12-23T11:08:33Z",
   "dispatched_at": null,
@@ -254,6 +271,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T11:51:21Z",
+  "updated_at": "2026-12-23T11:54:13Z",
   "version": 1
 }
