@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "73db8e99988ebc80c81c91aa668596d61c4570c5",
-  "batch_head_sha": "bd4375c76bb6e39e23ca1277e9708b29d4b5a885",
+  "batch_head_sha": "476ceef035872564e3e1b44f5b6750208e7cac16",
   "batch_id": "1797992125-7ec50457",
   "branch": "batch/1797992125-7ec50457",
   "checkpointed_at": "2026-12-23T02:16:17Z",
@@ -104,13 +104,7 @@
       ],
       "number": 4554,
       "title": "docs(FAR-3241): correct SCIM product map, manifest and entitlement description"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3420-key-rotation-revocation",
       "head_sha": "94e05838c999218e70872534c69bc52a2bd822d0",
@@ -126,7 +120,13 @@
       ],
       "number": 4629,
       "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3494-native-multi-runner-fixes3",
       "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
@@ -220,6 +220,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T02:38:04Z",
+  "updated_at": "2026-12-23T02:42:55Z",
   "version": 1
 }
