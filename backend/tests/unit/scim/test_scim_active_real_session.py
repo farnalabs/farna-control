@@ -2,9 +2,8 @@
 
 The SCIM ``active`` value is the conjunction of the operator-only global
 ``accounts.active`` flag and a live membership (``org_memberships.deactivated_at``
-clear and ``scim_deleted_at`` clear); the global flag is never emitted on its
-own. Deactivation (``active=false``) stays visible; only DELETE hides. Two
-defects hid behind mocked tests:
+null); the global flag is never emitted on its own. Deactivation (``active=false``)
+stays visible; only DELETE hides. Two defects hid behind mocked tests:
 
 1. PUT/PATCH ``active=true`` on a tombstoned membership was a no-op — the
    request was accepted, the tombstone stayed, and the response echoed
@@ -109,7 +108,6 @@ async def _seed(engine: AsyncEngine) -> None:
         session.add(_membership(_ADMIN_ID, role="admin"))
         session.add(_membership(_SUSPENDED_ID, role="operator", deactivated_at=datetime(2025, 1, 1, tzinfo=UTC)))
         session.add(_membership(_LIVE_ID))
-        # Global ban on a LIVE membership: visible, effective active=false.
         session.add(_membership(_BANNED_ID))
         session.add(_membership(_BREAK_GLASS_ID, role="admin"))
 
@@ -257,7 +255,6 @@ def test_revive_does_not_lift_an_operator_ban(real_client: tuple[TestClient, Asy
     resp = client.put(f"/scim/v2/Users/{_BANNED_ID}", json=body, headers=AUTH_HEADERS)
 
     assert resp.status_code == 200, resp.text
-    # The membership is live, but the operator ban keeps effective active false.
     assert resp.json()["active"] is False
     assert _read_account_active(engine, _BANNED_ID) is False
     _role, live = _read_membership(engine, _BANNED_ID)

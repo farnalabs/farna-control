@@ -115,9 +115,7 @@ class _Attribute:
 #: Users: ``userName`` (the account email), ``displayName`` (the rendered value:
 #: the stored membership override when present, else the account display name),
 #: ``emails.value`` (the account email only; additional stored SCIM emails are
-#: not matched), ``active`` (global ``accounts.active`` AND a live membership:
-#: not ``deactivated_at`` — a SCIM-deleted membership carries both markers, so
-#: a non-SCIM reactivation clearing ``deactivated_at`` is live again),
+#: not matched), ``active`` (global ``accounts.active`` AND a live membership),
 #: ``externalId`` (membership-scoped IdP identifier) and ``id``.
 _USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
     {
@@ -128,9 +126,6 @@ _USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
             func.coalesce(OrgMembership.scim_display_name, Account.display_name),
         ),
         "emails.value": _Attribute("emails.value", _KIND_TEXT, Account.email),
-        # The column binding is unused for ``active``: ``_active_predicate``
-        # evaluates the effective lifecycle predicate (global flag AND not
-        # deactivated), not a single membership column.
         "active": _Attribute("active", _KIND_ACTIVE, OrgMembership.deactivated_at),
         "externalid": _Attribute("externalId", _KIND_TEXT, OrgMembership.scim_external_id),
         "id": _Attribute("id", _KIND_UUID, Account.id),
@@ -476,11 +471,6 @@ def _uuid_predicate(attribute: _Attribute, operator: str, value: uuid.UUID) -> C
 
 
 def _active_predicate(attribute: _Attribute, operator: str, wanted: bool) -> ColumnElement[bool]:
-    # FAR-3549: ``active`` is the conjunction of the operator-only global
-    # ``accounts.active`` flag and a live membership (not deactivated; a
-    # SCIM-deleted membership always carries ``deactivated_at``, and a non-SCIM
-    # reactivation clearing it is live again). The global flag is never emitted
-    # on its own; ``ne`` is the logical inverse of ``eq``.
     is_active = wanted if operator == "eq" else not wanted
     live = and_(
         Account.active.is_(True),

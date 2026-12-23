@@ -13,8 +13,8 @@ global account flag — otherwise SCIM could lift an operator ban, or globally
 suspend an account that is live in another organisation.
 
 The rendered SCIM ``active`` value is the conjunction of the operator's global
-``accounts.active`` flag and a live membership (neither deactivated nor
-SCIM-deleted); the global flag is never emitted on its own.
+``accounts.active`` flag and a live membership (``deactivated_at`` null); the
+global flag is never emitted on its own.
 
 For the single-organisation Beta, ``accounts.email`` and
 ``accounts.display_name`` remain account-global and are still updated by SCIM
@@ -53,8 +53,8 @@ are set. Deactivation (``deactivated_at`` alone) is a separate, readable state:
   is never underfilled by post-paging filtering;
 * a non-SCIM reactivation (admin UI, SSO, invitation) clears ``deactivated_at``
   without clearing ``scim_deleted_at``; the membership is live again, so SCIM
-  treats the resource as visible/live again (the pre-FAR-3549 behaviour) and a
-  later SCIM DELETE re-runs the guarded deactivation instead of short-circuiting;
+  treats the resource as visible/live again and a later SCIM DELETE re-runs
+  the guarded deactivation instead of short-circuiting;
 * internal mutation lookups (PUT/PATCH) use the default visible lookup so a
   deactivated membership can be reactivated by ``active=true``; DELETE passes
   ``include_deleted=True`` so a repeat DELETE can answer idempotently and is
@@ -429,10 +429,6 @@ async def scim_create_user(
             )
         elif membership.deactivated_at is not None or membership.scim_deleted_at is not None:
             # Re-create reversibility: an IdP delete-then-recreate must not 409
-            # forever. The membership is tombstoned (deactivated_at and/or
-            # scim_deleted_at set), so clear BOTH markers and reset the hash
-            # (SCIM-managed accounts authenticate via the IdP/SSO flow — a
-            # password login on a NULL-hash SCIM account is 401 by design).
             membership.deactivated_at = None
             membership.scim_deleted_at = None
             existing.password_hash = None
@@ -704,8 +700,6 @@ async def scim_update_user(
             raise ValueError(f"SCIM update for account {account.id} has no membership in organisation {org_id}")
         if membership.deactivated_at is not None:
             await reactivate_membership(session, membership, membership.role)
-        # A re-enable is not a SCIM delete; clear a stale delete marker left by
-        # an external reactivation so the membership cannot become hidden.
         membership.scim_deleted_at = None
     await session.flush()
     # Populate the server-generated columns (``updated_at`` is ``onupdate``)

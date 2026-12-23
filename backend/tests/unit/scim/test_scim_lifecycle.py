@@ -167,8 +167,6 @@ async def _seed(engine: AsyncEngine) -> None:
     async with maker() as session, session.begin():
         session.add(Organisation(id=ORG_ID, name="SCIM Lifecycle Org", slug="scim-lifecycle-org"))
         # Service and break-glass accounts get the EARLIEST timestamps so a
-        # query that pages before excluding them would underfill page one. The
-        # SCIM-deleted row also sorts before every visible row.
         session.add(_account(_SERVICE_ID, None, "SCIM Service", kind="service", created_at=datetime(2020, 1, 1, tzinfo=UTC)))
         session.add(
             _account(
@@ -198,7 +196,6 @@ async def _seed(engine: AsyncEngine) -> None:
         session.add(_membership(_ADMIN_ID, role="admin"))
         session.add(_membership(_SERVICE_ID, role="viewer"))
         session.add(_membership(_BREAK_GLASS_ID, role="operator"))
-        # SCIM-deleted: both markers set, hidden from SCIM reads.
         session.add(
             _membership(
                 _TOMBSTONED_ID,
@@ -207,9 +204,7 @@ async def _seed(engine: AsyncEngine) -> None:
                 scim_external_id="ext-deleted",
             )
         )
-        # Globally banned but membership live: visible, effective active=false.
         session.add(_membership(_BANNED_ID))
-        # Deactivated (active=false) but not SCIM-deleted: visible, active=false.
         session.add(
             _membership(
                 _SUSPENDED_ID,
@@ -405,9 +400,6 @@ def test_delete_after_external_reactivation_re_runs_the_guarded_delete(
     asyncio.run(_reactivate_externally())
     assert _read_membership_markers(engine, _TOMBSTONED_ID) == (False, True)
 
-    # A SCIM-deleted membership is deleted only while BOTH markers are set: the
-    # non-SCIM reactivation made the membership live again, so the resource is
-    # visible and active again (no live membership stays hidden from SCIM).
     reactivated = client.get(f"/scim/v2/Users/{_TOMBSTONED_ID}", headers=AUTH_HEADERS)
     assert reactivated.status_code == 200, reactivated.text
     assert reactivated.json()["active"] is True
@@ -427,13 +419,6 @@ def test_delete_after_external_reactivation_re_runs_the_guarded_delete(
 def test_migration_0391_backfill_hides_only_pre_existing_tombstones(
     real_client: tuple[TestClient, AsyncEngine],
 ) -> None:
-    """The 0391 backfill stamps every deactivated tombstone as SCIM-deleted.
-
-    A pre-0391 deactivated row had no ``scim_deleted_at`` and was hidden by the
-    old conflated policy; the migration must keep it hidden, while a live
-    membership stays ``scim_deleted_at IS NULL``. Executing the migration's own
-    SQL against the seeded state proves deleting or breaking the backfill fails.
-    """
     import importlib.util
     from pathlib import Path
 
@@ -445,18 +430,44 @@ def test_migration_0391_backfill_hides_only_pre_existing_tombstones(
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
 
+    executed: list[str] = []
+    dropped: list[str] = []
+    added: list[str] = []
+
+    class _FakeOp:
+        @staticmethod
+        def add_column(table: str, _column: object) -> None:
+            added.append(table)
+
+        @staticmethod
+        def execute(sql: str) -> None:
+            executed.append(sql)
+
+        @staticmethod
+        def drop_column(table: str, column: str) -> None:
+            dropped.append(f"{table}.{column}")
+
+    original_op = migration.op
+    migration.op = _FakeOp()
+    try:
+        migration.upgrade()
+        migration.downgrade()
+    finally:
+        migration.op = original_op
+
+    assert added == ["org_memberships"]
+    assert len(executed) == 1
+    assert dropped == ["org_memberships.scim_deleted_at"]
+
     async def _apply_backfill() -> None:
         async with engine.begin() as conn:
-            await conn.execute(text(migration._BACKFILL_SCIM_DELETED))
+            await conn.execute(text(executed[0]))
 
-    # _SUSPENDED_ID is the pre-existing tombstone shape (deactivated, not yet
-    # SCIM-deleted); the live/banned rows have no deactivation marker.
     assert _read_membership_markers(engine, _SUSPENDED_ID) == (True, False)
     asyncio.run(_apply_backfill())
     assert _read_membership_markers(engine, _SUSPENDED_ID) == (True, True)
     assert _read_membership_markers(engine, _LIVE_1_ID) == (False, False)
     assert _read_membership_markers(engine, _BANNED_ID) == (False, False)
-    # Re-running the backfill is a no-op.
     asyncio.run(_apply_backfill())
     assert _read_membership_markers(engine, _SUSPENDED_ID) == (True, True)
     assert _read_membership_markers(engine, _LIVE_1_ID) == (False, False)
@@ -466,9 +477,6 @@ def test_delete_of_unknown_id_is_404(real_client: tuple[TestClient, AsyncEngine]
     client, _engine = real_client
     response = client.delete(f"/scim/v2/Users/{uuid.uuid4()}", headers=AUTH_HEADERS)
     assert_scim_error(response, 404, scim_type="noTarget")
-
-
-# ── PUT/PATCH active=false (visible, inactive) ──────────────────────
 
 
 @pytest.mark.parametrize(
@@ -489,7 +497,6 @@ def test_active_false_keeps_the_user_visible_and_inactive(
         response = client.request(method, f"/scim/v2/Users/{user_id}", json=body, headers=AUTH_HEADERS)
     assert response.status_code == 200, response.text
     assert response.json()["active"] is False
-    # Deactivation revokes membership access but does NOT SCIM-delete it.
     assert _read_membership_markers(engine, user_id) == (True, False)
     assert _read_account_active(engine, user_id) is True
 
@@ -562,7 +569,6 @@ def test_active_true_revives_a_deactivated_membership(
     body: dict[str, object],
 ) -> None:
     client, engine = real_client
-    # A deactivated membership is visible with active=false, revivable by id.
     hidden = client.get(f"/scim/v2/Users/{_SUSPENDED_ID}", headers=AUTH_HEADERS)
     assert hidden.status_code == 200, hidden.text
     assert hidden.json()["active"] is False
@@ -756,8 +762,6 @@ def test_revive_never_lifts_the_operator_ban(
     body: dict[str, object],
 ) -> None:
     client, engine = real_client
-    # The banned user has a LIVE membership and the operator ban only; effective
-    # active is the conjunction, so it is visible with active=false.
     banned = client.get(f"/scim/v2/Users/{_BANNED_ID}", headers=AUTH_HEADERS)
     assert banned.status_code == 200, banned.text
     assert banned.json()["active"] is False
@@ -786,9 +790,6 @@ def test_break_glass_stays_404_for_every_lifecycle_operation(
     delete = client.delete(f"/scim/v2/Users/{_BREAK_GLASS_ID}", headers=AUTH_HEADERS)
     assert delete.status_code == 404
     assert _read_account_active(engine, _BREAK_GLASS_ID) is True
-
-
-# ── group member resolution requires a LIVE membership ──────────────
 
 
 def test_group_add_rejects_a_deactivated_member(
@@ -821,9 +822,6 @@ def test_list_users_pagination_totals_and_exclusions_are_truthful(
     assert full_ids == visible_ids
     assert full_ids & _EXCLUDED_IDS == set()
 
-    # Page one must NOT be underfilled by service-principal / break-glass /
-    # SCIM-deleted removal after paging: those rows predate every human and are
-    # excluded in the SQL predicate before OFFSET/LIMIT.
     first = client.get("/scim/v2/Users", params={"startIndex": 1, "count": 2}, headers=AUTH_HEADERS)
     assert first.status_code == 200, first.text
     first_body = first.json()
@@ -847,14 +845,12 @@ def test_list_users_pagination_totals_and_exclusions_are_truthful(
     assert middle_body["itemsPerPage"] == 2
     assert {resource["id"] for resource in middle_body["Resources"]} == {str(_ADMIN_ID), str(_LIVE_1_ID)}
 
-    # A filter on an excluded resource (SCIM-deleted or break-glass) returns empty.
     for email in ("tombstoned@example.com", "break-glass@example.com"):
         filtered = client.get("/scim/v2/Users", params={"filter": f'userName eq "{email}"'}, headers=AUTH_HEADERS)
         assert filtered.status_code == 200, filtered.text
         assert filtered.json()["totalResults"] == 0
         assert not filtered.json()["Resources"]
 
-    # A deactivated-but-visible user IS listed and filterable with active=false.
     visible_inactive = client.get(
         "/scim/v2/Users",
         params={"filter": 'userName eq "suspended@example.com"'},
@@ -873,7 +869,6 @@ def test_list_users_active_filter_matches_inactive_and_excludes_active(
     inactive = client.get("/scim/v2/Users", params={"filter": "active eq false"}, headers=AUTH_HEADERS)
     assert inactive.status_code == 200, inactive.text
     inactive_ids = {resource["id"] for resource in inactive.json()["Resources"]}
-    # banned (global ban + live membership) and suspended (deactivated membership)
     assert inactive_ids == {str(_BANNED_ID), str(_SUSPENDED_ID)}
 
     active = client.get("/scim/v2/Users", params={"filter": "active eq true"}, headers=AUTH_HEADERS)

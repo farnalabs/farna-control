@@ -418,8 +418,6 @@ async def test_operator_ban_survives_a_full_cycle(
     assert put.json()["active"] is False
     assert (await _account_row(db_engine, banned_id))["active"] is False
 
-    # A revive re-enables the membership; it must not lift the operator ban,
-    # so effective active stays false (global flag AND live membership).
     patch = await scim_client.patch(f"/scim/v2/Users/{banned_id}", json=_patch_active(True), headers=scim_headers())
     assert patch.status_code == 200, patch.text
     assert patch.json()["active"] is False

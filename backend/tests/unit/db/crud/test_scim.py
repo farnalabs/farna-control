@@ -347,9 +347,6 @@ class TestScimUserActive:
     async def test_scim_deleted_membership_is_inactive(self, mock_session: AsyncMock) -> None:
         from farna.db.crud.scim import scim_user_active
 
-        # DELETE stamps both markers, so the deleted membership is deactivated;
-        # effective active reads the deactivation column (a stale delete marker
-        # on an externally reactivated live membership does not keep it inactive).
         mock_session.execute = AsyncMock(return_value=_active_result(deactivated_at=object()))
         assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is False
         (stmt,) = mock_session.execute.call_args.args

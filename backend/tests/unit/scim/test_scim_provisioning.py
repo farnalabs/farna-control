@@ -1141,8 +1141,6 @@ class TestCrudCreate:
             assert resp.status_code == 409
             return
 
-        # An ACTIVE membership (deactivated_at is None) must still 409 on re-create;
-        # tombstoned (deactivated_at set) memberships are re-creatable (see
         # test_scim_deactivate_and_recreate_reversible).
         mock_membership = MagicMock()
         mock_membership.deactivated_at = None

@@ -256,7 +256,6 @@ async def scim_seed(db_engine: AsyncEngine) -> ScimSeed:
         await _insert_membership(conn, org_id=org_id, account_id=admin_id, role="admin")
         await _insert_membership(conn, org_id=org_id, account_id=live_id, role="runner")
         await _insert_membership(conn, org_id=org_id, account_id=suspended_id, role="runner", deactivated=True)
-        # A SCIM-deleted membership: both markers set, hidden from SCIM reads.
         await _insert_membership(conn, org_id=org_id, account_id=deleted_id, role="runner", deactivated=True, scim_deleted=True)
         # The banned account keeps a LIVE membership: the ban is the global
         # ``accounts.active`` flag and must survive every SCIM membership write.

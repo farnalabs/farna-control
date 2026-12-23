@@ -179,7 +179,6 @@ async def test_active_false_keeps_the_user_visible_and_inactive(
     response = await scim_client.request(method, f"/scim/v2/Users/{user_id}", json=body, headers=scim_headers())
     assert response.status_code == 200, response.text
     assert response.json()["active"] is False
-    # Access revoked (deactivated_at) but NOT SCIM-deleted (scim_deleted_at null).
     assert await _membership_deactivated(db_engine, scim_seed.org_id, user_id) is True
     assert await _membership_scim_deleted(db_engine, scim_seed.org_id, user_id) is False
     assert await _account_active(db_engine, user_id) is True
@@ -372,7 +371,6 @@ async def test_revive_never_lifts_an_operator_ban(
     body = _user_body(email, active=True) if method == "PUT" else _patch_active(True)
     revived = await scim_client.request(method, f"/scim/v2/Users/{banned_id}", json=body, headers=scim_headers())
     assert revived.status_code == 200, revived.text
-    # The membership is live, but the operator ban keeps effective active false.
     assert revived.json()["active"] is False
     assert await _account_active(db_engine, banned_id) is False
 
@@ -412,9 +410,6 @@ async def test_list_users_paging_totals_partial_last_page_and_exclusions(
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
 ) -> None:
-    # Seed has 4 visible human memberships (admin, live, suspended active=false,
-    # banned active=false) plus hidden principals (SCIM-deleted, service,
-    # break-glass). Add 3 more live humans => 7 visible.
     created_ids = {str(await _create_user(scim_client, _unique_email("paging"))) for _ in range(3)}
     expected_ids = {
         str(scim_seed.admin_id),

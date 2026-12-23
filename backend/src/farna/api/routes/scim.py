@@ -50,8 +50,8 @@ and SCIM deletion (``scim_deleted_at``) are distinct states:
   (``scim_revive_user``); a revive never writes the operator-only
   ``accounts.active`` ban and never touches a break-glass account;
 * the rendered ``active`` value is the global ``accounts.active`` flag AND a
-  live membership (not deactivated, not SCIM-deleted); the global flag is never
-  emitted on its own;
+  live membership (not deactivated); the global flag is never emitted on its
+  own;
 * a 404 is returned only when the id is not a visible human SCIM resource in
   the caller's organisation (unknown, foreign-org, SCIM-deleted, service
   principal or break-glass).
@@ -339,9 +339,6 @@ async def _resolve_group_member_ids(
             member_id = uuid.UUID(raw_value)
         except (ValueError, AttributeError, TypeError):
             raise _invalid_group_member_error(raw_value) from None
-        # FAR-3549: a deactivated membership is visible but NOT a live candidate
-        # for group membership; only a live (not deactivated, not deleted)
-        # membership can be added to a group.
         user = await scim_get_user(session, org_id, member_id, live_only=True)
         if user is None or is_service_account(user) or _is_break_glass(user):
             raise _invalid_group_member_error(raw_value)
@@ -376,10 +373,6 @@ async def _assert_user_create_allowed(
         bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
         raise _user_create_collision_error(user_name)
     membership = await get_membership_by_account_and_org(session, existing.id, org_id)
-    # FAR-3549: a visible membership (live OR deactivated active=false, or a
-    # non-SCIM reactivation of a previously deleted row) is an existing SCIM
-    # resource and collides (409). Only a currently SCIM-deleted membership
-    # (both lifecycle markers set) may be revived/recreated by POST.
     if membership is not None and not scim_membership_is_deleted(membership):
         raise _user_create_collision_error(user_name)
 
@@ -737,11 +730,10 @@ def _user_to_scim(
 ) -> dict[str, object]:
     """Render a SCIM User resource from the schema registry.
 
-    ``active`` is the EFFECTIVE membership state. Every read and mutation path
-    passes it explicitly (GET/LIST resolve it from the org membership;
-    create/replace/patch echo the just-written membership state) so the SCIM
-    ``active`` value is always membership-scoped and never the account-global
-    ``accounts.active`` operator ban, which SCIM does not write.
+    ``active`` is the EFFECTIVE active state: the account-global flag AND a
+    live org membership. Every read and mutation path passes it explicitly
+    (GET/LIST resolve it from the org membership; create/replace/patch echo the
+    just-written membership state); SCIM never writes the account-global flag.
     ``account.active`` remains only as a defensive fallback for a future call
     site that omits the membership state.
 
@@ -1150,10 +1142,6 @@ async def list_users(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            # FAR-3549: scim_list_users excludes SCIM-deleted memberships,
-            # service principals and break-glass accounts in the same SQL
-            # predicate as the count and the filter, BEFORE paging, so
-            # totalResults is exact; a deactivated active=false user stays.
             accounts, total = await scim_list_users(
                 session,
                 principal.organisation_id,
@@ -1161,9 +1149,6 @@ async def list_users(
                 start_index=start_index,
                 count=count,
             )
-            # FAR-3549: resolve the effective ``active`` for the whole page in
-            # one query (never one lookup per row) so the list projects the same
-            # state as a single GET or a mutation.
             active_by_account = await scim_user_active_map(
                 session,
                 principal.organisation_id,
@@ -1298,6 +1283,10 @@ async def _revive_tombstoned_external_id_user(
     return account
 
 
+def _account_is_scim_deleted(account: Account) -> bool:
+    return getattr(account, "scim_membership_scim_deleted", False) is True and getattr(account, "scim_membership_deactivated", False) is True
+
+
 async def _resolve_existing_user_for_create(
     session: AsyncSession,
     request: Request,
@@ -1314,7 +1303,7 @@ async def _resolve_existing_user_for_create(
     (``active=false``) — is an existing resource, so the POST answers 200
     unchanged (no state change, no success audit event).
     """
-    deleted = getattr(existing, "scim_membership_scim_deleted", False) is True and getattr(existing, "scim_membership_deactivated", False) is True
+    deleted = _account_is_scim_deleted(existing)
     if not deleted:
         await scim_load_user_profile(session, org_id, existing)
         active = await scim_user_active(session, org_id, existing.id)
@@ -1485,19 +1474,8 @@ async def get_user(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            # FAR-3549: external GET resolves a visible membership (live or
-            # deactivated active=false); only a SCIM-deleted membership is
-            # absent and resolves to 404 noTarget.
             account = await scim_get_user(session, principal.organisation_id, user_id)
-            # FAR-3549: GET reports the same effective ``active`` as a mutation
-            # (global account flag AND live membership), never the global flag
-            # alone. A missing/deleted account is 404 below, so its active value
-            # is irrelevant.
             if account is not None:
-                # Reject a service principal / break-glass account BEFORE any
-                # active lookup or projection work, so the refusal never probes
-                # a principal that is not SCIM-addressable (and never exposes
-                # it).
                 account = _require_human_scim_user(account, user_id, request)
                 active = await scim_user_active(session, principal.organisation_id, user_id)
                 external_id = _stored_external_id(account)
@@ -1588,9 +1566,6 @@ async def replace_user(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             bind_audit_resource(request, user_id)
-            # FAR-3549: PUT resolves a visible membership (live or deactivated
-            # active=false) so active=true can reactivate it; a SCIM-deleted
-            # membership is absent (404 noTarget) and is revived only by POST.
             account = await scim_get_user(session, principal.organisation_id, user_id)
             account = _require_human_scim_user(account, user_id, request)
 
@@ -1621,7 +1596,6 @@ async def replace_user(
                 attributes=attributes,
             )
             scim_stamp_user_timestamps(account, membership)
-            # FAR-3549: echo the effective active state.
             active = await scim_user_active(session, principal.organisation_id, account.id)
             groups, manager_display_name = await _load_user_projection(
                 session,
@@ -1726,9 +1700,6 @@ async def patch_user(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             bind_audit_resource(request, user_id)
-            # FAR-3549: PATCH resolves a visible membership (live or deactivated
-            # active=false) so active=true can reactivate it; a SCIM-deleted
-            # membership is absent (404 noTarget) and is revived only by POST.
             account = await scim_get_user(session, principal.organisation_id, user_id)
             account = _require_human_scim_user(account, user_id, request)
             external_id = _stored_external_id(account)
@@ -1743,9 +1714,6 @@ async def patch_user(
             if outcome.deactivate_requested:
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
             elif outcome.activate_requested:
-                # FAR-3549: an explicit ``active=true`` reactivates a
-                # deactivated membership, so re-enabling is not a no-op that
-                # echoes false.
                 account = await scim_update_user(
                     session,
                     account,
@@ -1787,7 +1755,6 @@ async def patch_user(
                 account,
                 user_attributes,
             )
-            # FAR-3549: echo the effective active state.
             active = await scim_user_active(session, principal.organisation_id, account.id)
             await append_machine_audit_event(
                 session,
@@ -1887,22 +1854,9 @@ async def delete_user(
                     _MSG_NO_ACTIVE_ADMIN_EXISTS,
                 )
             bind_audit_resource(request, user_id)
-            # FAR-3549: DELETE resolves a SCIM-deleted membership too so a
-            # repeat DELETE can be an idempotent 204 no-op instead of disclosing
-            # it as a live resource. 404 is reserved for an id that is not a
-            # human SCIM resource here.
             account = await scim_get_user(session, principal.organisation_id, user_id, include_deleted=True)
             account = _require_human_scim_user(account, user_id, request)
-            already_scim_deleted = getattr(account, "scim_membership_scim_deleted", False) is True
-            still_deactivated = getattr(account, "scim_membership_deactivated", False) is True
-            if already_scim_deleted and still_deactivated:
-                # Already SCIM-deleted AND access still revoked: idempotent
-                # DELETE, no mutation and no success audit event (no state
-                # changed). If an external (non-SCIM) reactivation cleared
-                # ``deactivated_at`` while leaving ``scim_deleted_at`` set, the
-                # membership is live again, so fall through to the guarded
-                # last-admin check and deactivation rather than returning a
-                # false idempotent 204.
+            if _account_is_scim_deleted(account):
                 deleted = True
             else:
                 await assert_not_last_admin(

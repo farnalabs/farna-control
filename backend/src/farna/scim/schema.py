@@ -516,7 +516,7 @@ USER_SCHEMA = ScimSchema(
         _string("timezone", "The User's time zone, in the IANA Time Zone Database format.", implemented=False, note=_NOT_STORED),
         _boolean(
             "active",
-            "Whether the User's membership in this organisation is live (membership-scoped, never the account-global operator ban).",
+            "Whether the User is active: the account-global flag AND a live org membership (not deactivated).",
         ),
         _complex(
             "emails",

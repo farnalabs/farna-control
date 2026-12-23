@@ -56,7 +56,6 @@ _ENG_OPS = uuid.UUID("00000000-0000-0000-0000-000000000022")
 
 _TABLES = [Organisation.__table__, Account.__table__, OrgMembership.__table__, Team.__table__]
 
-#: Every visible SCIM resource in the seeded org (SCIM-deleted excluded).
 _VISIBLE_EMAILS = {
     "alice@example.com",
     "bob@example.com",
@@ -64,9 +63,7 @@ _VISIBLE_EMAILS = {
     "banned@example.com",
     "weird%_@example.com",
 }
-#: Effective active = accounts.active AND live membership (not deactivated, not deleted).
 _EFFECTIVELY_ACTIVE = {"alice@example.com", "bob@example.com", "weird%_@example.com"}
-#: Visible but inactive (deactivated membership OR global ban on a live membership).
 _EFFECTIVELY_INACTIVE = {"carol@example.com", "banned@example.com"}
 _ALL_MEMBERSHIP_EMAILS = _VISIBLE_EMAILS | {"deleted@example.com"}
 
@@ -137,15 +134,11 @@ async def _seed(session: AsyncSession) -> None:
         session.add(_account(_ALICE, "alice@example.com", "Alice Smith"))
         session.add(_account(_BOB, "bob@example.com", "Bob Jones"))
         session.add(_account(_CAROL, "carol@example.com", "Carol White"))
-        # Globally banned (accounts.active=False) but a LIVE membership: the
-        # effective SCIM ``active`` is the global flag AND a live membership, so
-        # this user reads as inactive.
         session.add(_account(_BANNED, "banned@example.com", "Banned User", active=False))
         session.add(_account(_WEIRD, "weird%_@example.com", "Weird Percent"))
         session.add(_account(_DELETED, "deleted@example.com", "Deleted User"))
         session.add(_membership(_ALICE, scim_external_id="ext-alice"))
         session.add(_membership(_BOB, scim_external_id="ext-bob"))
-        # Deactivated (active=false) but NOT SCIM-deleted: visible, inactive.
         session.add(
             _membership(
                 _CAROL,
@@ -153,10 +146,8 @@ async def _seed(session: AsyncSession) -> None:
                 scim_external_id="ext-carol",
             )
         )
-        # Global ban on a live membership: visible, inactive (conjunction).
         session.add(_membership(_BANNED, scim_external_id="ext-banned"))
         session.add(_membership(_WEIRD, scim_external_id="ext-weird"))
-        # SCIM-deleted: both markers set, hidden from SCIM list reads.
         session.add(
             _membership(
                 _DELETED,
@@ -493,8 +484,6 @@ class TestUserFilterSemantics:
                 _ALL_MEMBERSHIP_EMAILS - {"alice@example.com"},
             ),
             ("active pr", _ALL_MEMBERSHIP_EMAILS),
-            # active is the conjunction of the global flag and a live membership
-            # (not deactivated, not SCIM-deleted).
             ("active eq true", _EFFECTIVELY_ACTIVE),
             ('active eq "true"', _EFFECTIVELY_ACTIVE),
             ("active eq false", _EFFECTIVELY_INACTIVE | {"deleted@example.com"}),
@@ -540,9 +529,6 @@ class TestUserFilterSemantics:
         assert await _matched_emails(session, filter_text) == expected
 
     async def test_active_is_the_conjunction_of_global_flag_and_live_membership(self, session: AsyncSession) -> None:
-        # banned@example.com carries accounts.active=False (live membership) and
-        # carol@example.com has a deactivated membership (global flag true):
-        # both are inactive; active is never the global flag on its own.
         active = await _matched_emails(session, "active eq true")
         assert "banned@example.com" not in active
         assert "carol@example.com" not in active
