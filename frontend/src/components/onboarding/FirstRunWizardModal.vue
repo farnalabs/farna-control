@@ -235,9 +235,6 @@ function handleRun(payload: { modelBackendName: string | null }): void {
   void startFirstRun(spec.value)
 }
 
-// Continue from the goal step hands the chosen goal to the next step and
-// stores it in the shared flow state. The source step is not built yet, so
-// the gate stays off in production until the next step consumes the payload.
 function handleGoalContinue(goal: FirstRunGoal): void {
   store.setSelectedGoal(goal)
   goalChosen.value = true
