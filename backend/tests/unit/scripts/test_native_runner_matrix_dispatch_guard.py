@@ -1,11 +1,3 @@
-"""Unit tests for the native-runner-matrix dispatch guard (FAR-3494).
-
-A manual ``workflow_dispatch`` from a non-main ref cannot run the signing-key
-gated bundle job or the matrix job that needs it, so without the guard the run
-would conclude SUCCESS having proved nothing (the FAR-2152 class). These tests
-pin the guard's behaviour and the workflow wiring that makes it fire.
-"""
-
 from __future__ import annotations
 
 import sys

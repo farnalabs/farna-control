@@ -1,10 +1,3 @@
-"""Unit tests for the native matrix's Docker evidence helpers (FAR-3494).
-
-A Docker engine/client error must never look like "container absent" or an
-empty live-container sample: teardown and liveness assertions would pass on a
-broken engine.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -160,12 +153,6 @@ def test_docker_observer_never_fabricates_an_interval_end() -> None:
 
 
 class _PinnedClock:
-    """Stand-in for the ``time`` module with a pinned ``monotonic`` clock.
-
-    Replaces only the module under test's ``time`` reference: patching the
-    stdlib ``time.monotonic`` directly would also pin asyncio's event-loop clock.
-    """
-
     def __init__(self, now: float) -> None:
         self.now = now
 
@@ -177,13 +164,6 @@ class _PinnedClock:
 
 
 async def test_api_reauthenticates_before_the_access_token_expires(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fresh client logs in on first use; the token refreshes only after the window.
-
-    The pinned clock starts 120s after boot: a ``0.0`` issued-at sentinel would
-    read that as "issued 120s ago" and skip the first login on a freshly booted
-    host. The first call goes through a real API method (``get_concurrency``), so
-    deleting its ``_ensure_fresh_token()`` call leaves it unauthenticated.
-    """
     config = NativeMatrixConfig(
         base_url="http://127.0.0.1:1",
         data_dir=tmp_path / "data",

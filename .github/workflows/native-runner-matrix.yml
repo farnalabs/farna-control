@@ -1,60 +1,5 @@
 name: "Native: runner matrix proof (local MXC + Docker under one org cap)"
 
-# FAR-3494: prove a NATIVE install runs multiple runners at once under one org
-# capacity cap on the launcher's default TWO saq-runs workers:
-#   * Native default - SAQ_RUNS_WORKER_COUNT is left unset (Settings default 2),
-#     so the launcher starts saq-runs and saq-runs-2. Each worker gets the
-#     deployment-wide local concurrency total (FARNA_CONTROL_MAX_LOCAL_CONCURRENCY,
-#     default 2) split by effective_local_concurrency into an effective
-#     per-worker semaphore of 1, host total 2; asserted from `farna-control
-#     status --json` worker pids, each worker's /proc/<pid>/environ split env,
-#     and the shipped split resolver.
-#   * Matrix A - two local MXC environment profiles, org cap 2, four
-#     sandbox_agent nodes triggered in two stages (an admission batch of
-#     exactly cap=2 runs, then the remaining two while the batch's live markers
-#     hold the cap): the sampled live dispatch-marker population reaches 2 and
-#     is never sampled above it; at most 2 real bundled-executor processes
-#     (observed from /proc) overlap and no single worker parent exceeds its
-#     per-worker limit of 1; the overflow runs are waited into the sustained
-#     parked state and re-claimed from product records; all four complete, each
-#     executes once in its own workspace, both profiles are used, capacity
-#     denials recover, and no marker leaks (terminal or after the shipped
-#     reconciliation sweep).
-#   * Matrix A (cap absent) - no org gate (live markers reach 5, above the
-#     default 4) and the deterministic two-worker host-total proof: the matrix
-#     pins SAQ_WORKER_CONCURRENCY=3 (two workers = 6 SAQ job slots), so all five
-#     runs are claimed at once while no single worker can hold more than 3 -
-#     both workers provably take work, each bounded by its per-worker semaphore
-#     of 1, and the sampled /proc host peak reaches exactly 2 with the two
-#     distinct worker parent pids.
-#   * Matrix B - a sandbox_agent node through the seeded Bundled Runner (Docker)
-#     profile (real container create/start/exec + teardown from the engine), a
-#     mixed local MXC + Docker pair under the same cap 2, and the mixed pair
-#     binding at cap 1 (the shared cap holds across both providers).
-#
-# It installs the REAL freshly built bundle (built through bundle-release.yml
-# with the published Bundled Runner digest pinned, then installed via the
-# TRUSTED checked-out scripts/install.sh --from-file), boots it, and drives the
-# installed app over its public API plus its own database and Docker engine.
-#
-# When it runs (post-merge / scheduled only — never on pull_request):
-#   * schedule - the documented weekly schedule builds main's bundle and runs
-#     the matrix (consistent with the native release smoke pattern);
-#   * workflow_dispatch - on demand, on refs/heads/main only: the standalone
-#     dispatch-guard job FAILS a dispatch from any other ref so a branch
-#     dispatch cannot conclude SUCCESS having skipped the bundle and matrix
-#     jobs;
-#   * push - ONLY `branches: [main]`, when the proof's own inputs or the
-#     product inputs it exercises change, so a regression is caught after merge
-#     and by the weekly schedule (not pre-merge on a PR branch).
-#
-# The bundle job receives BUNDLE_MANIFEST_SIGNING_KEY and the reusable
-# workflow's write/attestation permissions. Its `if:` restricts it to
-# `refs/heads/main`; the dispatch-guard job fails a manual workflow_dispatch
-# from any other ref loudly instead of letting that run skip the bundle and
-# matrix jobs and still conclude SUCCESS.
-#
-# Every matrix assertion fails the job; there is no warning-only path.
 
 on:
   workflow_dispatch:
@@ -72,7 +17,6 @@ on:
       - ".github/scripts/native_runner_matrix_dispatch_guard.py"
       - "backend/tests/native/**"
       - "backend/tests/docker/_two_worker_harness.py"
-      # Product inputs the native matrix proof exercises.
       - "backend/src/farna/core/runtime_provider/local.py"
       - "backend/src/farna/core/runtime_provider/__init__.py"
       - "backend/src/farna/core/runtime_provider/process_sandbox.py"
@@ -83,14 +27,22 @@ on:
       - "backend/src/farna/core/runtime_config/key_bridge.py"
       - "backend/src/farna/settings.py"
       - "backend/src/farna/api/routes/environment_profiles.py"
+      - "backend/src/farna/api/routes/runners.py"
       - "backend/src/farna/core/bundled_runner/runner_dispatch.py"
+      - "backend/src/farna/core/bundled_runner/runner_reconciler.py"
       - "backend/src/farna/core/workspace_labels.py"
       - "backend/src/farna/core/runner_capacity.py"
+      - "backend/src/farna/core/saq_worker.py"
+      - "backend/src/farna/core/saq_supervised.py"
+      - "backend/src/farna/core/cron_helpers.py"
       - "backend/src/farna/db/crud/run.py"
       - "backend/src/farna/core/pipeline_engine/executor_parts/admission.py"
       - "backend/src/farna/core/pipeline_engine/executor.py"
       - "backend/src/farna/core/dispatch.py"
+      - "backend/src/farna/cli/main.py"
       - "backend/src/farna/launcher/entry.py"
+      - "backend/src/farna/launcher/supervisor.py"
+      - "backend/src/farna/launcher/config_source.py"
       - "deploy/mxc/PIN.json"
       - "deploy/docker/runner-opencode.Dockerfile"
 
@@ -106,12 +58,6 @@ permissions:
   contents: read
 
 jobs:
-  # FAR-3494: a manual dispatch from a non-main ref skips the bundle job (gated
-  # to refs/heads/main because it receives the manifest signing key) and the
-  # matrix job that needs it, concluding SUCCESS having proved nothing (the
-  # FAR-2152 class). Reject that dispatch loudly. Deliberately standalone: a
-  # `needs` edge would make the scheduled/push jobs skip when this job is
-  # skipped.
   dispatch-guard:
     name: Reject a non-main workflow_dispatch (FAR-3494)
     if: github.event_name == 'workflow_dispatch'
@@ -121,7 +67,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout (the guard script lives in the repo)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: refs/heads/main
@@ -170,18 +116,7 @@ jobs:
   bundle:
     name: Build the bundle to prove
     needs: [runner-image]
-    # The bundle build runs scripts from `ref` and receives
-    # BUNDLE_MANIFEST_SIGNING_KEY; its `if:` restricts this job to
-    # refs/heads/main. A non-main workflow_dispatch is rejected loudly by the
-    # dispatch-guard job (which checks out main's guard script), so it
-    # concludes failed instead of green with this job and the matrix job queued
-    # behind it skipped.
     if: github.ref == 'refs/heads/main'
-    # bundle-release.yml declares contents: write, actions: read,
-    # attestations: write and id-token: write on its publish/verify jobs.
-    # Permissions cannot be elevated across a reusable-workflow boundary, so the
-    # caller grants the callee's maximum even though publish_release stays
-    # false (this run builds a rehearsal bundle, it publishes nothing).
     permissions:
       contents: write
       actions: read
@@ -192,8 +127,6 @@ jobs:
       version: "0.0.0"
       rc_tag: "v0.0.0-native-runner-matrix"
       ref: ${{ github.sha }}
-      # A real pin so the seeded Bundled Runner (Docker) profile is dispatchable
-      # on the installed bundle; the build fails closed if the pin is invalid.
       runner_image_ref: ${{ needs.runner-image.outputs.image_ref }}
       require_runner_image_pin: true
       publish_release: false
@@ -205,16 +138,13 @@ jobs:
     name: Native runner matrix (local MXC profiles + Docker, one org cap)
     needs: [runner-image, bundle]
     if: ${{ !cancelled() && needs.runner-image.result == 'success' && needs.bundle.result == 'success' }}
-    # ubuntu-22.04: the bundle's build baseline (glibc 2.35) and a host where the
-    # Linux MXC bubblewrap backend runs without the 24.04 user-namespace
-    # restriction. The GitHub-hosted runner ships a local Docker engine.
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     permissions:
       contents: read
     steps:
       - name: Checkout (the matrix suite + smoke driver live in the repo)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -225,7 +155,7 @@ jobs:
           enable-cache: true
 
       - name: Download the freshly built bundle + signed manifest
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: bundle-artefacts-amd64
           path: bundle-artefacts
@@ -252,9 +182,6 @@ jobs:
 
       - name: Sync backend deps (matrix suite)
         working-directory: backend
-        # --no-build is deliberately OFF: pytest-bdd in uv.lock is a direct
-        # GitHub-archive sdist with no binary distribution, so --no-build
-        # hard-fails a cold uv cache (same reason as the runner harness job).
         # NOSONAR: pytest-bdd is a pinned source-archive dep that requires a build; --frozen locks the exact revision so the build is deterministic and trusted (no untrusted setup scripts execute)
         run: uv sync --frozen  # NOSONAR
 
@@ -271,10 +198,6 @@ jobs:
           bash scripts/linux/native-runner-matrix.sh "${tarball}"
 
       - name: Container inventory (always)
-        # Workspace containers are AutoRemove and torn down by the provider, so
-        # any NEW container still carrying the run label after the matrix is a
-        # leak and FAILS the job; containers present in the pre-run baseline are
-        # excluded (the smoke script's cleanup removes leftovers first).
         if: always()
         run: |
           set -euo pipefail

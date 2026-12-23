@@ -1,13 +1,3 @@
-"""FAR-3494 — ``ns_cleanup_workdir`` must only delete a workdir this run owns.
-
-The shared native-install driver accepts an optional workdir override
-(``NATIVE_MATRIX_WORKDIR`` / ``SMOKE_WORKDIR``). Cleanup recursively deletes
-that directory because it holds ``config.env`` secrets and the admin database,
-so a pre-existing or attacker-controlled path must never be accepted: only a
-fresh directory claimed by ``ns_claim_workdir``, carrying this run's ownership
-marker, can be removed.
-"""
-
 from __future__ import annotations
 
 import os
@@ -15,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from subprocess import Popen
 
 import pytest
 
@@ -44,7 +35,6 @@ def _run(
 
 
 def _fake_tool(directory: Path, name: str, *, exit_code: int, marker: str) -> None:
-    """Install an executable fake command that records its argv and exits."""
     directory.mkdir(parents=True, exist_ok=True)
     tool = directory / name
     tool.write_text(
@@ -110,6 +100,40 @@ def test_with_timeout_python_fallback_times_out_and_kills_the_child(tmp_path: Pa
 
 
 @pytest.mark.skipif(shutil.which("python3") is None, reason="python3 is required for the fallback wrapper")
+def test_with_timeout_python_fallback_kills_a_grandchild_that_outlives_the_parent(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python = shutil.which("python3")
+    assert python is not None
+    (bin_dir / "python3").symlink_to(python)
+    child_file = tmp_path / "grandchild.pid"
+    child_code = (
+        "import signal, subprocess, sys, time\n"
+        "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+        'gc = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"])\n'
+        'open(sys.argv[1], "w").write(str(gc.pid) + "\\n")\n'
+        "time.sleep(60)\n"
+    )
+    body = (
+        "rc=0\n"
+        f'ns_with_timeout 1 "{python}" -c \'{child_code}\' "$2/grandchild.pid" || rc=$?\n'
+        'printf "rc=%s\\n" "$rc"\n'
+        '[ "$rc" -eq 124 ]\n'
+        'IFS= read -r grandchild_pid < "$2/grandchild.pid"\n'
+        "for _ in 1 2 3 4 5; do\n"
+        '  if ! kill -0 "$grandchild_pid" 2>/dev/null; then exit 0; fi\n'
+        "  sleep 1\n"
+        "done\n"
+        'echo "grandchild survived the timeout" >&2\n'
+        "exit 9\n"
+    )
+    result = _run(tmp_path, body, env={"PATH": str(bin_dir)})
+    assert result.returncode == 0, result.stderr
+    assert "rc=124" in result.stdout, result.stdout
+    assert child_file.read_text(encoding="utf-8").strip().isdigit()
+
+
+@pytest.mark.skipif(shutil.which("python3") is None, reason="python3 is required for the fallback wrapper")
 def test_with_timeout_python_fallback_preserves_the_callers_stdin(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -140,7 +164,6 @@ def test_with_timeout_fails_closed_when_no_mechanism_exists(tmp_path: Path) -> N
 
 
 def _fake_users_cli(tmp_path: Path, *, exact_exit: int | None = None) -> Path:
-    """Write a fake ``farna-control`` CLI for the pty password driver tests."""
     fake_cli = tmp_path / "fake-cli"
     if exact_exit is not None:
         fake_cli.write_text(f"#!/bin/sh\nexit {exact_exit}\n", encoding="utf-8")
@@ -199,13 +222,26 @@ def _fake_docker(tmp_path: Path) -> tuple[Path, Path]:
     fake.write_text(
         "#!/bin/sh\n"
         'state="${FAKE_DOCKER_STATE}"\n'
-        'if [ "$1" = "ps" ]; then cat "${state}"; exit 0; fi\n'
+        'if [ "$1" = "ps" ]; then\n'
+        '  if [ "${FAKE_DOCKER_LIST_FAIL:-0}" = "1" ]; then exit 1; fi\n'
+        '  for arg in "$@"; do\n'
+        '    case "$arg" in\n'
+        "      label=farna-control.run.id=*)\n"
+        '        want="${arg#label=farna-control.run.id=}"\n'
+        "        while read -r cid rid; do\n"
+        '          [ "$rid" = "$want" ] && printf "%s\\n" "$cid"\n'
+        '        done < "${state}"\n'
+        "        exit 0 ;;\n"
+        "    esac\n"
+        "  done\n"
+        "  exit 1\n"
+        "fi\n"
         'if [ "$1" = "rm" ]; then\n'
         "  shift\n"
         '  [ "$1" = "-f" ] && shift\n'
         '  for id in "$@"; do\n'
         '    if [ -n "${FAKE_DOCKER_KEEP:-}" ] && [ "${id}" = "${FAKE_DOCKER_KEEP}" ]; then continue; fi\n'
-        '    grep -v "^${id}$" "${state}" > "${state}.next" || true\n'
+        '    grep -v "^${id} " "${state}" > "${state}.next" || true\n'
         '    mv "${state}.next" "${state}"\n'
         "  done\n"
         "  exit 0\n"
@@ -217,34 +253,72 @@ def _fake_docker(tmp_path: Path) -> tuple[Path, Path]:
     return bin_dir, state
 
 
-def _docker_env(bin_dir: Path, state: Path, *, keep: str = "") -> dict[str, str]:
+def _docker_env(bin_dir: Path, state: Path, *, keep: str = "", list_fail: bool = False) -> dict[str, str]:
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
     env["FAKE_DOCKER_STATE"] = str(state)
+    env["FAKE_DOCKER_LIST_FAIL"] = "1" if list_fail else "0"
     if keep:
         env["FAKE_DOCKER_KEEP"] = keep
     return env
 
 
-def test_remove_labelled_containers_preserves_baseline_and_removes_new(tmp_path: Path) -> None:
+_OUR_RUN = "11111111-1111-4111-8111-111111111111"
+_OTHER_RUN = "22222222-2222-4222-8222-222222222222"
+
+
+def test_remove_labelled_containers_removes_only_recorded_run_ids(tmp_path: Path) -> None:
     bin_dir, state = _fake_docker(tmp_path)
-    state.write_text("baseline\nnew\n", encoding="utf-8")
-    result = _run(tmp_path, 'ns_remove_labelled_containers "baseline"\n', env=_docker_env(bin_dir, state))
+    state.write_text(f"ours-1 {_OUR_RUN}\nother-1 {_OTHER_RUN}\nours-2 {_OUR_RUN}\n", encoding="utf-8")
+    (tmp_path / "run-ids").write_text(f"{_OUR_RUN}\n", encoding="utf-8")
+    result = _run(tmp_path, 'ns_remove_labelled_containers "$2/run-ids"\n', env=_docker_env(bin_dir, state))
     assert result.returncode == 0, result.stderr
-    assert state.read_text(encoding="utf-8") == "baseline\n"
+    assert state.read_text(encoding="utf-8") == f"other-1 {_OTHER_RUN}\n"
 
 
-def test_remove_labelled_containers_reports_when_new_container_remains(tmp_path: Path) -> None:
+def test_remove_labelled_containers_removes_every_recorded_run(tmp_path: Path) -> None:
     bin_dir, state = _fake_docker(tmp_path)
-    state.write_text("baseline\nstuck\n", encoding="utf-8")
+    state.write_text(f"ours-1 {_OUR_RUN}\nother-1 {_OTHER_RUN}\n", encoding="utf-8")
+    (tmp_path / "run-ids").write_text(f"{_OUR_RUN}\n{_OTHER_RUN}\n", encoding="utf-8")
+    result = _run(tmp_path, 'ns_remove_labelled_containers "$2/run-ids"\n', env=_docker_env(bin_dir, state))
+    assert result.returncode == 0, result.stderr
+    assert not state.read_text(encoding="utf-8")
+
+
+def test_remove_labelled_containers_reports_when_a_recorded_container_remains(tmp_path: Path) -> None:
+    bin_dir, state = _fake_docker(tmp_path)
+    state.write_text(f"stuck-1 {_OUR_RUN}\n", encoding="utf-8")
+    (tmp_path / "run-ids").write_text(f"{_OUR_RUN}\n", encoding="utf-8")
     result = _run(
         tmp_path,
-        'rc=0\nns_remove_labelled_containers "baseline" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
-        env=_docker_env(bin_dir, state, keep="stuck"),
+        'rc=0\nns_remove_labelled_containers "$2/run-ids" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+        env=_docker_env(bin_dir, state, keep="stuck-1"),
     )
     assert result.returncode == 0, result.stderr
     assert "rc=1" in result.stdout, result.stdout
-    assert state.read_text(encoding="utf-8") == "baseline\nstuck\n"
+    assert state.read_text(encoding="utf-8") == f"stuck-1 {_OUR_RUN}\n"
+
+
+def test_remove_labelled_containers_without_a_run_ids_file_removes_nothing(tmp_path: Path) -> None:
+    bin_dir, state = _fake_docker(tmp_path)
+    state.write_text(f"ours-1 {_OUR_RUN}\n", encoding="utf-8")
+    result = _run(tmp_path, 'ns_remove_labelled_containers "$2/missing-ids"\n', env=_docker_env(bin_dir, state))
+    assert result.returncode == 0, result.stderr
+    assert state.read_text(encoding="utf-8") == f"ours-1 {_OUR_RUN}\n"
+
+
+def test_remove_labelled_containers_fails_when_the_docker_listing_fails(tmp_path: Path) -> None:
+    bin_dir, state = _fake_docker(tmp_path)
+    state.write_text(f"ours-1 {_OUR_RUN}\n", encoding="utf-8")
+    (tmp_path / "run-ids").write_text(f"{_OUR_RUN}\n", encoding="utf-8")
+    result = _run(
+        tmp_path,
+        'rc=0\nns_remove_labelled_containers "$2/run-ids" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+        env=_docker_env(bin_dir, state, list_fail=True),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "rc=1" in result.stdout, result.stdout
+    assert state.read_text(encoding="utf-8") == f"ours-1 {_OUR_RUN}\n"
 
 
 def test_cleanup_refuses_an_unclaimed_existing_directory(tmp_path: Path) -> None:
@@ -254,11 +328,12 @@ def test_cleanup_refuses_an_unclaimed_existing_directory(tmp_path: Path) -> None
 
     result = _run(
         tmp_path,
-        'ns_cleanup_workdir "$2/victim"\ntest -f "$2/victim/keep"\n',
+        'rc=0\nns_cleanup_workdir "$2/victim" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\ntest -f "$2/victim/keep"\n',
     )
 
     assert result.returncode == 0, result.stderr
-    assert "refusing cleanup of unclaimed workdir" in result.stderr
+    assert "rc=1" in result.stdout, result.stdout
+    assert "refusing cleanup of unclaimed workdir" in (tmp_path / "err").read_text(encoding="utf-8")
     assert (victim / "keep").is_file()
 
 
@@ -297,10 +372,11 @@ def test_claim_then_cleanup_removes_the_fresh_workdir(tmp_path: Path) -> None:
 def test_cleanup_refuses_when_ownership_marker_is_tampered(tmp_path: Path) -> None:
     result = _run(
         tmp_path,
-        'ns_claim_workdir "$2/fresh"\nwd="${NS_CLAIMED_WORKDIR}"\ntouch "$wd/keep"\nprintf "bogus\\n" > "$wd/.ns-workdir-owner"\nns_cleanup_workdir "$wd" 2>"$2/err"\ntest -f "$wd/keep"\ngrep -q "ownership marker does not match" "$2/err"\n',
+        'ns_claim_workdir "$2/fresh"\nwd="${NS_CLAIMED_WORKDIR}"\ntouch "$wd/keep"\nprintf "bogus\\n" > "$wd/.ns-workdir-owner"\nrc=0\nns_cleanup_workdir "$wd" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\ntest -f "$wd/keep"\ngrep -q "ownership marker does not match" "$2/err"\n',
     )
 
     assert result.returncode == 0, result.stderr
+    assert "rc=1" in result.stdout, result.stdout
     assert (tmp_path / "fresh" / "keep").is_file()
 
 
@@ -322,8 +398,97 @@ def test_scrub_install_env_unsets_the_canonical_overrides(tmp_path: Path) -> Non
 def test_cleanup_refuses_a_path_other_than_the_claimed_workdir(tmp_path: Path) -> None:
     result = _run(
         tmp_path,
-        'ns_claim_workdir "$2/fresh"\nwd="${NS_CLAIMED_WORKDIR}"\nmkdir "$2/other"\ntouch "$2/other/keep"\nns_cleanup_workdir "$2/other" 2>"$2/err"\ntest -f "$2/other/keep"\ngrep -q "refusing cleanup of unclaimed workdir" "$2/err"\nns_cleanup_workdir "$wd"\ntest ! -e "$wd"\n',
+        'ns_claim_workdir "$2/fresh"\nwd="${NS_CLAIMED_WORKDIR}"\nmkdir "$2/other"\ntouch "$2/other/keep"\n'
+        'rc=0\nns_cleanup_workdir "$2/other" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n'
+        'test -f "$2/other/keep"\ngrep -q "refusing cleanup of unclaimed workdir" "$2/err"\n'
+        'ns_cleanup_workdir "$wd"\ntest ! -e "$wd"\n',
     )
 
     assert result.returncode == 0, result.stderr
+    assert "rc=1" in result.stdout, result.stdout
     assert (tmp_path / "other" / "keep").is_file()
+
+
+def _fake_cli(tmp_path: Path, *, status_line: str, stop_exit: int) -> Path:
+    cli = tmp_path / "fake-cli"
+    cli.write_text(
+        f'#!/bin/sh\nif [ "$1" = "status" ]; then\n  {status_line}\n  exit 0\nfi\nexit {stop_exit}\n',
+        encoding="utf-8",
+    )
+    cli.chmod(0o755)
+    return cli
+
+
+def test_stop_stack_fails_when_status_json_is_unparseable(tmp_path: Path) -> None:
+    _fake_cli(tmp_path, status_line="printf 'not-json\\n'", stop_exit=0)
+    result = _run(
+        tmp_path,
+        'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() != "rc=0", result.stdout
+    assert "could not be parsed" in (tmp_path / "err").read_text(encoding="utf-8")
+
+
+def test_stop_stack_terminates_a_recorded_process_when_stop_fails(tmp_path: Path) -> None:
+    sleep_bin = shutil.which("sleep")
+    assert sleep_bin is not None, "sleep is required for this test"
+    recorded = Popen([sleep_bin, "300"], start_new_session=True)  # noqa: S603 - resolved sleep executable owned by this test
+    untouched = Popen([sleep_bin, "300"], start_new_session=True)  # noqa: S603 - resolved sleep executable owned by this test
+    try:
+        fastbin = tmp_path / "fastbin"
+        fastbin.mkdir()
+        fake_sleep = fastbin / "sleep"
+        fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_sleep.chmod(0o755)
+        _fake_cli(
+            tmp_path,
+            status_line=f'printf \'{{"launcher": {{"pid": {recorded.pid}}}, "components": {{}}}}\\n\'',
+            stop_exit=1,
+        )
+        env = dict(os.environ)
+        env["PATH"] = f"{fastbin}{os.pathsep}{env.get('PATH', '')}"
+        result = _run(
+            tmp_path,
+            'rc=0\nns_stop_stack "$2/fake-cli" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() != "rc=0", result.stdout
+        assert recorded.wait(timeout=10) is not None
+        assert untouched.poll() is None, "an unrelated process was signalled"
+    finally:
+        for proc in (recorded, untouched):
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def test_stop_stack_fails_when_a_recorded_process_survives_stop(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_ps = bin_dir / "ps"
+    fake_ps.write_text(
+        '#!/bin/sh\nif [ "$1" = "-p" ]; then printf "fake-stack-process\\n"; exit 0; fi\nif [ "$1" = "-A" ]; then printf "%s 1\\n" "${FAKE_PS_PID}"; exit 0; fi\nexit 0\n',
+        encoding="utf-8",
+    )
+    fake_ps.chmod(0o755)
+    fake_sleep = bin_dir / "sleep"
+    fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_sleep.chmod(0o755)
+    _fake_cli(
+        tmp_path,
+        status_line='printf \'{"launcher": {"pid": %s}, "components": {}}\\n\' "${FAKE_PS_PID}"',
+        stop_exit=0,
+    )
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["FAKE_PS_PID"] = "424242"
+    result = _run(
+        tmp_path,
+        'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=1", result.stdout
+    assert "survived SIGKILL verification" in (tmp_path / "err").read_text(encoding="utf-8")

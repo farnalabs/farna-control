@@ -69,11 +69,6 @@ _PREPUSH_DEFERRED_SUITES: dict[str, str] = {
     "conformance": "needs a live Kubernetes cluster; the K8s conformance workflow selects it explicitly",
     "native": _NATIVE_SUITE_DEFERRED_REASON,
 }
-#: Suites deferred in EVERY mode, including the default ad hoc invocation.
-#: These skip at module level (or collect zero tests and exit 5) without an
-#: environment this gate never provides; running one would report a false
-#: FAILED. ``pr_ready.verify_boundaries`` reads ``_PREPUSH_DEFERRED_SUITES``,
-#: where ``native`` stays listed too.
 _ALL_MODES_DEFERRED_SUITES: dict[str, str] = {"native": _NATIVE_SUITE_DEFERRED_REASON}
 _PREPUSH_MAX_FILES = 40
 _PREPUSH_TIME_BUDGET_SECONDS = 600
@@ -352,12 +347,6 @@ def _split_deferred(
     *,
     prepush: bool = True,
 ) -> tuple[dict[str, list[str]], list[tuple[str, str, list[str]]]]:
-    """Split *grouped* into (runnable, deferred).
-
-    Some suites are deferred in every mode (the native matrix needs a real
-    installed bundle); the infrastructure-dependent ones are deferred in the
-    bounded pre-push profile only.
-    """
     runnable: dict[str, list[str]] = {}
     deferred: list[tuple[str, str, list[str]]] = []
     for suite, paths in grouped.items():
@@ -372,7 +361,6 @@ def _split_deferred(
 
 
 def _report_deferred(deferred: list[tuple[str, str, list[str]]], *, prepush: bool = True) -> None:
-    """Print one loud line per suite the gate did not run."""
     where = "at pre-push" if prepush else "by the affected-tests gate"
     for suite, reason, paths in deferred:
         print(

@@ -314,13 +314,6 @@ def test_prepush_defers_infrastructure_dependent_suites_with_a_reason(tmp_path, 
 
 
 def test_default_mode_defers_the_native_suite_with_a_reason(tmp_path, monkeypatch, capsys):
-    """The default mode also defers the native suite.
-
-    The native matrix test module skips at module level without a real native
-    bundle install, and pytest collecting zero tests exits 5 — which the gate
-    would report as a false FAILED. Selecting it in default mode must defer it
-    with a reason and never invoke pytest for it.
-    """
     monkeypatch.chdir(tmp_path)
     grouped = {
         "unit": ["backend/tests/unit/test_a.py"],
@@ -342,7 +335,6 @@ def test_default_mode_defers_the_native_suite_with_a_reason(tmp_path, monkeypatc
 
 
 def test_default_mode_native_only_selection_is_deferred_not_failed(tmp_path, monkeypatch, capsys):
-    """A native-only selection exits 0 without running pytest (no exit-5 FAILED)."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(mod, "_collect_changed_files", lambda base: ["backend/tests/native/test_native_runner_matrix.py"])
     monkeypatch.setattr(mod, "_select_test_files", lambda changed: ["backend/tests/native/test_native_runner_matrix.py"])

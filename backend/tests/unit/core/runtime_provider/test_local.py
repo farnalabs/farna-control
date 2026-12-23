@@ -40,6 +40,12 @@ from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxE
 from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
 
 
+@pytest.fixture(autouse=True)
+def _isolate_saq_worker_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
+    monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
+
+
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -322,14 +328,6 @@ class TestExec:
         await provider.destroy_workspace(ref)
 
     async def test_concurrency_semaphore_is_process_wide_across_provider_instances(self, spec: WorkspaceSpec) -> None:
-        """The bound is shared by every provider instance on this event loop.
-
-        Each dispatch resolves its own LocalRuntimeProvider (a fresh hub, per
-        provision disposal), so a per-instance semaphore would let N dispatches
-        each run ``max_concurrency`` commands. Two independent instances with a
-        limit of one must still run at most one command at a time.
-        """
-
         blocking = _BlockingSandbox()
         first_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]  # test double implements the sandbox protocol partially
         second_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]  # test double implements the sandbox protocol partially
@@ -365,13 +363,6 @@ class TestExec:
             await second_provider.destroy_workspace(second_ref)
 
     async def test_queued_exec_abort_returns_promptly_without_running_or_holding_a_slot(self, spec: WorkspaceSpec) -> None:
-        """A command queued behind the process-wide bound is abort-aware.
-
-        With the limit at one and the slot held by a first command, a second
-        streaming command waits for a slot. Killing it must end the wait
-        promptly without running command two, and the slot must not leak: once
-        the first finishes, a third command acquires the freed slot.
-        """
         import farna.core.runtime_provider.local as local_mod
 
         sandbox = _FirstCallBlockingSandbox()

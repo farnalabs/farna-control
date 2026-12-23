@@ -79,7 +79,6 @@ _PROCESS_CONCURRENCY_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEvent
 
 
 def _positive_concurrency(source: str, raw: object) -> int | None:
-    """Parse one concurrency source value as a positive int, or None when unusable."""
     if raw is None:
         return None
     try:
@@ -93,20 +92,6 @@ def _positive_concurrency(source: str, raw: object) -> int | None:
 
 
 def resolve_max_local_concurrency() -> int:
-    """Resolve the effective local concurrency limit: override > env > Settings > default 2.
-
-    The ONE resolver every production builder uses (``build_hub`` /
-    ``create_default_hub``, the environment-profile route, ``runner_dispatch``
-    and :func:`create_local_provider_from_env`) so they all pass the SAME limit
-    to :class:`LocalRuntimeProvider` and therefore share one semaphore per event
-    loop. Each rung is tried in precedence order: the runtime-config override,
-    then ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``, then the Settings value. An
-    unparseable or non-positive value at any rung is logged and ignored so
-    resolution falls through to the next rung; when no rung yields a positive
-    integer the default 2 applies. The resolved deployment-wide total is then
-    split into this SAQ ``runs`` worker's share by
-    :func:`farna.settings.effective_local_concurrency`.
-    """
     from farna.core.runtime_config.key_bridge import get_override
     from farna.settings import get_settings
 
@@ -126,13 +111,6 @@ def resolve_max_local_concurrency() -> int:
 
 
 def _process_concurrency_semaphore(max_concurrency: int) -> asyncio.Semaphore:
-    """The local-sandbox bound for *max_concurrency* on this event loop.
-
-    Effectively process-wide in production (one event loop per worker): every
-    provider instance configured with the same limit shares it. A changed
-    limit gets a fresh semaphore; executions already running under the old one
-    keep the old bound until they finish.
-    """
     loop = asyncio.get_running_loop()
     by_limit = _PROCESS_CONCURRENCY_SEMAPHORES.get(loop)
     if by_limit is None:
@@ -149,14 +127,6 @@ async def _acquire_semaphore_or_abort(
     semaphore: asyncio.Semaphore,
     abort_event: asyncio.Event | None,
 ) -> bool:
-    """Acquire *semaphore*, or give up promptly when *abort_event* fires.
-
-    Returns ``True`` only while a slot is held for the caller. Returns
-    ``False`` without running anything when the abort fires before a slot is
-    obtained, and never leaks a slot: if the acquire completed in the same tick
-    as the abort (or the waiting task is cancelled while unwinding), the slot
-    it took is released before returning or re-raising.
-    """
     if abort_event is None:
         await semaphore.acquire()
         return True

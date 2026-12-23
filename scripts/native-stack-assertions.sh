@@ -5,13 +5,6 @@
 # installer smoke (.github/workflows/macos-installer.yml) so both platforms
 # assert the same thing.
 #
-# It is ALSO the shared native-install DRIVER library (FAR-3494): the Linux
-# smokes source this file for the shared functions (install from the trusted
-# checked-out installer, env scrub, detached start, bounded status/stop,
-# diagnostics and workdir cleanup) and never duplicate them. Sourcing defines
-# functions only; it runs the assertions below only when executed directly.
-#
-# Usage (assertions):
 #   scripts/native-stack-assertions.sh <farna-control-cli> <scratch-dir> [<data-dir>]
 #
 # <farna-control-cli>  the installed CLI (Linux shim / macOS app executable)
@@ -41,23 +34,9 @@
 #      nil-UUID orphan org
 #   e. an authenticated GET /api/v1/pipelines answers 200
 #
-# Requires bash (3.2+ is fine), python3, curl, openssl. Bounded commands use
-# GNU `timeout` when present (Linux/coreutils containers), else `gtimeout`
-# (coreutils on macOS/Homebrew), else a python3 wrapper that kills the child
-# on expiry and returns 124 - never an unbounded run while a mechanism exists.
-# Exit 0 = all passed.
 
 set -euo pipefail
 
-# ===========================================================================
-# Shared native-install driver (sourced by the Linux smokes; FAR-3494)
-# ===========================================================================
-# Sourcing sets shell options and the NS_* defaults and defines these helpers.
-# Callers set NS_LOG_TAG (and optionally NS_DIAG_TAIL_LINES) before using
-# them. Long-running commands run through ns_with_timeout (timeout -> gtimeout
-# -> python3 wrapper; fails closed only when no bounded mechanism exists); the
-# shared stop waits for every PID the stack reported and terminates only those
-# still alive.
 
 NS_LOG_TAG="${NS_LOG_TAG:-native}"
 NS_DIAG_TAIL_LINES="${NS_DIAG_TAIL_LINES:-60}"
@@ -78,12 +57,6 @@ ns_with_timeout() {
     return "${rc}"
   fi
   if command -v python3 >/dev/null 2>&1; then
-    # macOS hosts (including GitHub macOS runners) have no coreutils `timeout`.
-    # This wrapper keeps the GNU semantics the callers rely on: the child runs
-    # in its own process group, expiry sends SIGTERM then SIGKILL after 10s
-    # (`--kill-after=10`), and expiry returns 124. It never runs unbounded.
-    # The script is passed with -c (not stdin) so the child keeps the caller's
-    # stdin untouched.
     local wrapper=""
     IFS= read -r -d '' wrapper <<'PY' || true
 import os
@@ -111,11 +84,15 @@ except subprocess.TimeoutExpired:
     try:
         child.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        child.wait()
+        pass
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        child.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
     sys.exit(124)
 if status < 0:
     sys.exit(128 - status)
@@ -129,12 +106,6 @@ PY
 }
 
 ns_users_add_with_password() {
-  # Usage: ns_users_add_with_password <cli> <email> <password> <seconds>
-  # Creates the first admin without putting the password on argv or in an
-  # environment variable: the CLI's hidden double prompt (click getpass, which
-  # FLUSHES buffered type-ahead) is driven through a real pty, answering only
-  # after each prompt has been printed. The password arrives on this function's
-  # stdin pipe and stays in memory. Exit code is the CLI's own.
   local cli="$1"
   local email="$2"
   local password="$3"
@@ -146,6 +117,7 @@ ns_users_add_with_password() {
 import os
 import pty
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -178,7 +150,10 @@ returncode = 1
 try:
     while True:
         if time.monotonic() > deadline:
-            proc.kill()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -210,8 +185,13 @@ try:
 finally:
     os.close(master)
     if proc.poll() is None:
-        proc.kill()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         proc.wait()
+if returncode < 0:
+    returncode = 128 - returncode
 sys.exit(returncode)
 PY
 )
@@ -223,20 +203,9 @@ PY
   return 0
 }
 
-# The CLI's own detached handshake waits up to 300s
-# (backend/src/farna/launcher/entry.py _DETACH_HANDSHAKE_TIMEOUT_SECONDS = 300.0)
-# and a first boot runs initdb + every migration before signalling readiness.
-# The outer bound must sit comfortably ABOVE the CLI's own handshake: a wrapper
-# timeout below 300s would kill a legitimate first boot with exit 124 (the CLI
-# reports its own stall diagnostic first when a boot genuinely hangs). The
-# shared readiness wait in native_stack_assertions_main stays 900s.
 NS_START_TIMEOUT_SECONDS="${NS_START_TIMEOUT_SECONDS:-360}"
 
 ns_start_stack() {
-  # Usage: ns_start_stack <cli> [<cwd>]
-  # Starts the native stack detached, bounded ABOVE the CLI's 300s handshake.
-  # When <cwd> is given, start runs from that directory (the FAR-2589
-  # unwritable-cwd proof).
   local cli="$1"
   local start_cwd="${2:-}"
   if [[ -n "${start_cwd}" ]]; then
@@ -247,7 +216,6 @@ ns_start_stack() {
 }
 
 ns_scrub_install_env() {
-  # Scrub provider/install overrides so a proof exercises the shipped defaults.
   unset XDG_DATA_HOME FARNA_CONTROL_INSTALL_ROOT FARNA_CONTROL_BIN_DIR FARNA_CONTROL_DATA_DIR \
     FARNA_CONTROL_MXC_EXECUTOR FARNA_CONTROL_DOCKER_HOST DOCKER_HOST \
     FARNA_CONTROL_MAX_LOCAL_CONCURRENCY RUNNER_CAPACITY_GATE_ENABLED \
@@ -284,11 +252,6 @@ NS_CLEANUP_PATH=""
 NS_CLAIMED_WORKDIR=""
 
 ns_claim_workdir() {
-  # Create and claim a FRESH workdir for this run and record it in
-  # NS_CLAIMED_WORKDIR. A caller-supplied path must not already exist (or be a
-  # symlink), so a typo or attacker-controlled env value can never point
-  # cleanup at an existing tree. ns_cleanup_workdir refuses to delete any
-  # directory not carrying this run's ownership marker.
   local requested="${1:-}"
   local created=""
   if [[ -z "${requested}" ]]; then
@@ -313,36 +276,32 @@ ns_claim_workdir() {
 }
 
 ns_cleanup_workdir() {
-  # Remove ONLY the fresh workdir claimed by ns_claim_workdir in this process:
-  # it holds config.env (SECRET_KEY, FERNET_KEY, DATABASE_ADMIN_URL) and the
-  # admin database, so it must not be left behind, but an unclaimed or swapped
-  # path must never be recursively deleted.
   local workdir="${1:-}"
   [[ -n "${workdir}" && -d "${workdir}" ]] || return 0
   if [[ -z "${NS_CLEANUP_TOKEN}" || -z "${NS_CLEANUP_PATH}" ]]; then
     printf '[%s] WARNING: refusing cleanup of unclaimed workdir %s\n' "${NS_LOG_TAG}" "${workdir}" >&2
-    return 0
+    return 1
   fi
   local resolved=""
   resolved="$(cd -- "${workdir}" 2>/dev/null && pwd -P)" || {
     printf '[%s] WARNING: could not resolve workdir %s; not deleting\n' "${NS_LOG_TAG}" "${workdir}" >&2
-    return 0
+    return 1
   }
   if [[ -z "${resolved}" || "${resolved}" == "/" || "${resolved}" != "${NS_CLEANUP_PATH}" ]]; then
     printf '[%s] WARNING: refusing cleanup of unclaimed workdir %s (claimed %s)\n' \
       "${NS_LOG_TAG}" "${workdir}" "${NS_CLEANUP_PATH}" >&2
-    return 0
+    return 1
   fi
   local marker="${resolved}/.ns-workdir-owner"
   local recorded=""
   if [[ ! -f "${marker}" || -L "${marker}" ]]; then
     printf '[%s] WARNING: refusing cleanup of %s: ownership marker is missing\n' "${NS_LOG_TAG}" "${resolved}" >&2
-    return 0
+    return 1
   fi
   IFS= read -r recorded < "${marker}" || recorded=""
   if [[ "${recorded}" != "${NS_CLEANUP_TOKEN}" ]]; then
     printf '[%s] WARNING: refusing cleanup of %s: ownership marker does not match this run\n' "${NS_LOG_TAG}" "${resolved}" >&2
-    return 0
+    return 1
   fi
   if ! ( cd / && rm -rf -- "${resolved}" ); then
     printf '[%s] WARNING: failed to remove workdir %s\n' "${NS_LOG_TAG}" "${resolved}" >&2
@@ -350,60 +309,48 @@ ns_cleanup_workdir() {
   fi
   NS_CLEANUP_TOKEN=""
   NS_CLEANUP_PATH=""
-  # Read by the sourced callers (scripts/linux/native-runner-matrix.sh), which
-  # the linter does not see when analysing this file standalone.
   # shellcheck disable=SC2034
   NS_CLAIMED_WORKDIR=""
 }
 
-ns_list_labelled_containers() {
-  command -v docker >/dev/null 2>&1 || return 0
-  ns_with_timeout 30 docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}" 2>/dev/null || true
-}
-
 ns_remove_labelled_containers() {
-  # Usage: ns_remove_labelled_containers [<baseline-ids>]
-  # Removes workspace containers labelled for this run that were NOT present in
-  # the caller's pre-run baseline, so another deployment sharing the Docker
-  # engine keeps its workspaces. Returns non-zero when any non-baseline
-  # labelled container remains. Safe when docker is absent.
   command -v docker >/dev/null 2>&1 || return 0
-  local baseline="${1:-}"
-  local id=""
-  local all_ids=""
-  local remaining_ids=""
-  all_ids="$(ns_list_labelled_containers)"
-  for id in ${all_ids}; do
-    case $'\n'"${baseline}"$'\n' in
-      *$'\n'"${id}"$'\n'*) continue ;;
-    esac
-    ns_with_timeout 60 docker rm -f "${id}" >/dev/null 2>&1 || true
-  done
-  remaining_ids="$(ns_list_labelled_containers)"
-  for id in ${remaining_ids}; do
-    case $'\n'"${baseline}"$'\n' in
-      *$'\n'"${id}"$'\n'*) continue ;;
-    esac
-    return 1
-  done
-  return 0
+  local ids_file="${1:-}"
+  [[ -n "${ids_file}" && -f "${ids_file}" ]] || return 0
+  local run_id=""
+  local listing=""
+  local container_id=""
+  local failed=0
+  while IFS= read -r run_id; do
+    [[ "${run_id}" =~ ^[0-9a-fA-F-]{36}$ ]] || continue
+    if ! listing="$(ns_with_timeout 30 docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}=${run_id}" 2>/dev/null)"; then
+      failed=1
+      continue
+    fi
+    for container_id in ${listing}; do
+      if ! ns_with_timeout 60 docker rm -f "${container_id}" >/dev/null 2>&1; then
+        failed=1
+      fi
+    done
+  done < "${ids_file}"
+  while IFS= read -r run_id; do
+    [[ "${run_id}" =~ ^[0-9a-fA-F-]{36}$ ]] || continue
+    if ! listing="$(ns_with_timeout 30 docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}=${run_id}" 2>/dev/null)"; then
+      failed=1
+      continue
+    fi
+    if [[ -n "${listing}" ]]; then
+      failed=1
+    fi
+  done < "${ids_file}"
+  return "${failed}"
 }
 
 ns_install_bundle() {
-  # Usage: ns_install_bundle <trusted-installer> <tarball> <workdir>
-  # The installer MUST be the trusted checked-out copy (repo scripts/install.sh),
-  # never one extracted from the tarball being verified: the trust key lives in
-  # the installer, so running a copy from the tarball would let a tampered
-  # tarball carry its own trusted key.
   local installer="$1"
   local tarball="$2"
   local workdir="$3"
   [[ -f "${installer}" ]] || ns_fail "trusted installer not found at ${installer}"
-  # FAR-2589: run the installer from a cwd the user cannot search (mode 0000,
-  # entered before the chmod - the shape of `sudo -u` from another user's 0700
-  # home): GNU find aborted there with "Failed to restore initial working
-  # directory" until the installer stopped depending on its cwd. An enter-only
-  # (0311) cwd does not reproduce it.
   local install_cwd="${workdir}/inaccessible-install-cwd"
   mkdir -p -- "${install_cwd}"
   ns_log "running trusted installer ${installer} from inaccessible (mode 0000) cwd ${install_cwd}"
@@ -417,20 +364,26 @@ ns_process_command() {
   ps -p "$1" -o command= 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true
 }
 
+ns_descendant_pids() {
+  local ps_table=""
+  ps_table="$(ps -A -o pid=,ppid= 2>/dev/null || true)"
+  printf '%s\n' "${ps_table}" | awk -v roots=" $* " '
+    { pid[NR] = $1; ppid[NR] = $2; n = NR }
+    END {
+      m = split(roots, arr, " ")
+      for (i = 1; i <= m; i++) if (arr[i] != "") known[arr[i]] = 1
+      do {
+        changed = 0
+        for (i = 1; i <= n; i++) if (!(pid[i] in known) && (ppid[i] in known)) {
+          known[pid[i]] = 1
+          print pid[i]
+          changed = 1
+        }
+      } while (changed)
+    }'
+}
+
 ns_stop_stack() {
-  # Usage: ns_stop_stack <cli>
-  # Stops the launcher (bounded) and waits (bounded) for every PID the stack
-  # reported, terminating only those still alive AND still carrying the command
-  # line it had before stop (a reused PID is never signalled). Returns the stop
-  # exit code.
-  #
-  # Reads `status --json` BEFORE `stop` (after `stop` the PIDs are gone). The
-  # parse uses python3, which the bundle's minimal ubuntu:22.04 smoke image and
-  # the macOS host both carry; jq is NOT installed in that smoke image, so a
-  # jq parse silently yielded an empty PID list there. A status that genuinely
-  # produced no output is tolerated with a warning (the bounded stop still
-  # runs); a malformed status is NOT silently swallowed: it reports an error
-  # and returns non-zero after still attempting the bounded stop.
   local cli="$1"
   if ! command -v ps >/dev/null 2>&1; then
     printf '[%s] ERROR: ps is required to verify stack process identity before signalling\n' "${NS_LOG_TAG}" >&2
@@ -476,6 +429,16 @@ print("\n".join(pids))
       done <<< "${pid_list}"
     fi
   fi
+  if [[ "${#pids[@]}" -gt 0 ]]; then
+    local desc=""
+    desc="$(ns_descendant_pids ${pids[@]+"${pids[@]}"})"
+    for pid in ${desc}; do
+      if [[ "${pid}" =~ ^[0-9]+$ ]]; then
+        pids+=("${pid}")
+        pid_cmds+=("$(ns_process_command "${pid}")")
+      fi
+    done
+  fi
   ns_with_timeout 150 "${cli}" stop >/dev/null 2>&1 || stop_rc=$?
   if [[ "${#pids[@]}" -gt 0 ]]; then
     local _
@@ -498,6 +461,14 @@ print("\n".join(pids))
       sleep 1
     done
     if [[ "${remaining}" -ne 0 ]]; then
+      local desc2=""
+      desc2="$(ns_descendant_pids ${pids[@]+"${pids[@]}"})"
+      for pid in ${desc2}; do
+        if [[ "${pid}" =~ ^[0-9]+$ ]]; then
+          pids+=("${pid}")
+          pid_cmds+=("$(ns_process_command "${pid}")")
+        fi
+      done
       idx=0
       for pid in ${pids[@]+"${pids[@]}"}; do
         expected="${pid_cmds[$idx]:-}"
@@ -515,17 +486,35 @@ print("\n".join(pids))
         fi
         idx=$((idx + 1))
       done
+      for _ in $(seq 1 10); do
+        remaining=0
+        idx=0
+        for pid in ${pids[@]+"${pids[@]}"}; do
+          expected="${pid_cmds[$idx]:-}"
+          if [[ -n "${expected}" && "$(ns_process_command "${pid}")" == "${expected}" ]]; then
+            remaining=1
+          fi
+          idx=$((idx + 1))
+        done
+        if [[ "${remaining}" -eq 0 ]]; then
+          break
+        fi
+        sleep 1
+      done
+      if [[ "${remaining}" -ne 0 ]]; then
+        printf '[%s] ERROR: a recorded stack process survived SIGKILL verification\n' "${NS_LOG_TAG}" >&2
+      fi
     fi
   fi
   if [[ "${parse_rc}" -ne 0 ]]; then
     return "${parse_rc}"
   fi
+  if [[ "${remaining}" -ne 0 ]]; then
+    return 1
+  fi
   return "${stop_rc}"
 }
 
-# ===========================================================================
-# Post-start assertions (run when this file is executed directly)
-# ===========================================================================
 
 native_stack_assertions_main() {
   ORPHAN_ORG_ID="00000000-0000-0000-0000-000000000000"
@@ -554,14 +543,6 @@ native_stack_assertions_main() {
     exit 1
   }
 
-  # --- 0. first boot finishes: /healthz/ready answers 200 -----------------------
-  # First boot runs initdb + every migration before the SAQ workers may start
-  # (they are gated on migration head), and /healthz/ready only answers 200 once
-  # the SAQ system worker's reconcile has run. On a slow host that takes
-  # minutes, so the settle window below starts AFTER the stack first reports
-  # ready: the crash-cap check is "still healthy >= SETTLE seconds after it came
-  # up", not "healthy SETTLE seconds after start". A stack that never becomes
-  # ready (the FAR-2581 saq-system crash loop) fails here.
   READY_TIMEOUT="${SMOKE_READY_TIMEOUT_SECONDS:-900}"
   [[ "${READY_TIMEOUT}" =~ ^[0-9]+$ ]] || { printf 'SMOKE_READY_TIMEOUT_SECONDS must be an integer\n' >&2; exit 2; }
   log "0: waiting up to ${READY_TIMEOUT}s for first boot to report /healthz/ready 200"
@@ -580,7 +561,6 @@ native_stack_assertions_main() {
   [[ -n "${first_ready}" ]] || fail "the stack never reported /healthz/ready 200 within ${READY_TIMEOUT}s"
   log "  first /healthz/ready 200 at ${first_ready}"
 
-  # --- a. settle, then every component alive and not degraded -------------------
   log "a: settling ${SETTLE}s after first readiness before asserting component health"
   sleep "${SETTLE}"
   ns_with_timeout 30 "${CLI}" status ${DATA_DIR_ARGS[@]+"${DATA_DIR_ARGS[@]}"} --json > "${SCRATCH}/status.json" || fail "status --json exited non-zero"
@@ -612,16 +592,12 @@ PY
   [[ "${api_port}" =~ ^[0-9]+$ ]] || fail "could not read the api port from status (got '${api_port}')"
   BASE="http://127.0.0.1:${api_port}"
 
-  # --- b. readiness ---------------------------------------------------------------
   log "b: GET ${BASE}/healthz/ready"
   ready_meta="$(curl -sS -o "${SCRATCH}/ready.json" -w '%{http_code} %{time_total}' --max-time 60 "${BASE}/healthz/ready")" || \
     fail "/healthz/ready request failed"
   ready_code="${ready_meta%% *}"
   log "  /healthz/ready -> ${ready_code} in ${ready_meta#* }s $(head -c 400 "${SCRATCH}/ready.json")"
   [[ "${ready_code}" == "200" ]] || fail "/healthz/ready answered ${ready_code}, expected 200"
-  # FAR-2589: when the caller knows the build version, the running app must
-  # report it (the macOS app reported "0.0.0-dev" while the Linux bundle carried
-  # its VERSION stamp).
   if [[ -n "${SMOKE_EXPECTED_VERSION:-}" ]]; then
     reported_version="$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1], encoding="utf-8")).get("version"); print(v if isinstance(v, str) else "")' "${SCRATCH}/ready.json" 2>/dev/null || true)"
     log "  /healthz/ready version=${reported_version:-<none>} expected=${SMOKE_EXPECTED_VERSION}"
@@ -629,14 +605,6 @@ PY
       fail "/healthz/ready reports version '${reported_version}', expected the build version '${SMOKE_EXPECTED_VERSION}'"
   fi
 
-  # --- b2. first-run setup is advertised on a fresh install ---------------------
-  # A native single-user install boots with zero human accounts, and the bundled
-  # launcher opts the browser setup screen in by composing
-  # FARNA_CONTROL_FIRST_RUN_SETUP=1 into the config it writes. The SPA decides
-  # whether to route the operator to /setup from this public flag. Assert it
-  # BEFORE the first admin is seeded below: seeding a human account flips
-  # requires_setup to false. A regression that closes the screen strands a fresh
-  # install with no way in, which is exactly what this gate must catch.
   log "b2: GET ${BASE}/api/v1/setup/status (fresh install, no human account)"
   setup_code="$(curl -sS -o "${SCRATCH}/setup-status.json" -w '%{http_code}' --max-time 60 "${BASE}/api/v1/setup/status")" || \
     fail "/api/v1/setup/status request failed"
@@ -658,7 +626,6 @@ sys.exit(1 if problems else 0)
 PY
   log "  requires_setup=true setup_allowed=true"
 
-  # --- c. first admin -------------------------------------------------------------
   log "c: users add (first admin)"
   admin_email="smoke-admin@example.com"
   admin_password="$(openssl rand -hex 24)Aa1-"
@@ -668,7 +635,6 @@ PY
   [[ "${add_out}" != *"${ORPHAN_ORG_NAME}"* ]] || fail "the first admin landed in the orphan org: ${add_out}"
   [[ "${add_out}" == *"admin in organisation"* ]] || fail "users add did not report an admin membership: ${add_out}"
 
-  # --- d. login -------------------------------------------------------------------
   log "d: POST ${BASE}/api/v1/auth/login"
   python3 -c 'import json,sys; print(json.dumps({"email": sys.argv[1], "password": sys.argv[2]}))' \
     "${admin_email}" "${admin_password}" > "${SCRATCH}/login-body.json"
@@ -696,7 +662,6 @@ PY
   [[ "${token_org}" != "${ORPHAN_ORG_ID}" ]] || fail "the admin's token is scoped to the orphan org"
   token="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["access_token"])' "${SCRATCH}/login.json")"
 
-  # --- e. authenticated read ------------------------------------------------------
   log "e: GET ${BASE}/api/v1/pipelines (authenticated)"
   pipelines_code="$(curl -sS -o "${SCRATCH}/pipelines.json" -w '%{http_code}' --max-time 60 \
     -H "Authorization: Bearer ${token}" "${BASE}/api/v1/pipelines")" || fail "pipelines request failed"

@@ -445,7 +445,9 @@ Compose replicas share one environment and carry no index, so each replica gets
 the floor `total // count` instead; the replicas then never exceed the total
 while the total is at least the worker count. Every worker is clamped to at
 least 1, so a total below the worker count yields one per worker — lower
-`SAQ_RUNS_WORKER_COUNT` to reduce it.
+`SAQ_RUNS_WORKER_COUNT` to reduce it. A non-positive or unparseable total is
+ignored (the admin runtime-config route rejects a value below 1) and
+resolution falls back to the default 2.
 
 **What is proved today.**
 

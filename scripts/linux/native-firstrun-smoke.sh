@@ -6,9 +6,6 @@
 #
 # RELEASE_MANIFEST.json and RELEASE_MANIFEST.json.sig must sit beside the
 # tarball: the install goes through the real `install.sh --from-file` path,
-# signature verification included. The installer is the TRUSTED checked-out
-# `scripts/install.sh` from this repo (never a copy extracted from the tarball,
-# whose trust key would then be attacker-controlled).
 #
 # What it proves, in order (each step fails the run loudly):
 #   1. install.sh --from-file installs the bundle into a FRESH home, run from
@@ -31,16 +28,8 @@
 #   8. `farna-control --version` names farna-control and the bundle's version
 #   9. `farna-control stop` stops the stack
 #
-# Cleanup always stops a started stack, bounds every wait, and removes the
-# generated workdir (it holds config.env secrets and the admin database).
-#
-# Requirements: bash, python3, openssl (>= 3.0), curl, tar, gzip, sha256sum, timeout.
 # Environment knobs:
-#   SMOKE_WORKDIR          work dir (default: a fresh mktemp -d); a supplied
-#                          path must not already exist. The fresh HOME, install
-#                          root and data dir all live under it
 #   SMOKE_SETTLE_SECONDS   settle window before asserting (default 180, min 180)
-#   SMOKE_KEEP_RUNNING=1   skip the final stop (debugging only; keeps the workdir)
 #   SMOKE_START_CWD        run `start --detach` from this directory (e.g. one
 #                          the smoke user can enter but neither read nor
 #                          write) — proves the launcher never depends on its
@@ -54,7 +43,6 @@ SCRIPT_DIR="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 ASSERTIONS="${REPO_ROOT}/scripts/native-stack-assertions.sh"
 [[ -f "${ASSERTIONS}" ]] || { printf 'missing %s (run from a checkout)\n' "${ASSERTIONS}" >&2; exit 2; }
-# Shared native-install driver (FAR-3494): install/start/stop/diagnostics/cleanup.
 # shellcheck source=../native-stack-assertions.sh
 # shellcheck disable=SC1091
 source "${ASSERTIONS}"
@@ -77,7 +65,7 @@ TARBALL_DIR="$(dirname -- "${TARBALL}")"
 for required in RELEASE_MANIFEST.json RELEASE_MANIFEST.json.sig; do
   [[ -f "${TARBALL_DIR}/${required}" ]] || { printf 'missing %s beside the tarball\n' "${required}" >&2; exit 2; }
 done
-for tool in python3 openssl curl tar gzip sha256sum timeout; do
+for tool in python3 openssl curl tar gzip sha256sum ps; do
   command -v "${tool}" >/dev/null 2>&1 || { printf 'required tool missing: %s\n' "${tool}" >&2; exit 2; }
 done
 
@@ -89,8 +77,6 @@ ns_claim_workdir "${SMOKE_WORKDIR:-}" || \
   { printf '[smoke] could not claim a fresh workdir (refusing pre-existing SMOKE_WORKDIR)\n' >&2; exit 2; }
 WORKDIR="${NS_CLAIMED_WORKDIR}"
 # Everything this script does itself runs from the work dir; only the
-# installer (an inaccessible cwd, see ns_install_bundle) and `start`
-# (SMOKE_START_CWD when given) run elsewhere.
 cd -- "${WORKDIR}"
 # A FRESH home: install root, bin dir and data dir all derive from it, so no
 # earlier install, config.env or data dir on this machine can leak in.
@@ -130,12 +116,7 @@ ns_install_bundle "${TRUSTED_INSTALLER}" "${TARBALL}" "${WORKDIR}"
 [[ -x "${CLI}" ]] || fail "install did not create the shim ${CLI}"
 
 # --- 2. start -------------------------------------------------------------------
-# Bound ABOVE the CLI's own 300s detached handshake (the first boot runs initdb
-# plus every migration); the shared ns_start_stack owns the bound and holds a
-# comment explaining why it must not sit below 300s.
 log "step 2: farna-control start --detach"
-# Mark started BEFORE the call: a start that exits non-zero may still have
-# spawned a booting stack, so cleanup must always attempt the bounded stop.
 STARTED=1
 if [[ -n "${SMOKE_START_CWD:-}" ]]; then
   log "  starting from cwd ${SMOKE_START_CWD}"

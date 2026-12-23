@@ -31,18 +31,10 @@ TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "rejected", "s
 
 
 class NativeMatrixError(AssertionError):
-    """A bounded wait expired or an observed fact contradicted the contract."""
+    pass
 
 
 def read_composed_env(data_dir: Path) -> dict[str, str]:
-    """Parse the launcher-written ``config.env`` (dotenv) from the data dir.
-
-    Parsed with python-dotenv (the parser the product's dotenv read uses)
-    rather than a hand-rolled splitter, with interpolation off so a literal
-    value is returned unchanged. Unlike the CLI's private evidence reader this
-    raises when the file is unreadable: a missing composed config is a matrix
-    precondition failure, not "no key configured".
-    """
     path = data_dir / "config.env"
     try:
         with path.open(encoding="utf-8") as stream:
@@ -53,14 +45,6 @@ def read_composed_env(data_dir: Path) -> dict[str, str]:
 
 
 def _asyncpg_sqlalchemy_url(url: str) -> str:
-    """Normalise the installed DB URL to the asyncpg SQLAlchemy scheme.
-
-    The shared boot normaliser (``farna.db.url_utils.fix_database_url``) owns
-    the legacy ``postgres://`` rewrite. The remaining ``postgresql://`` to
-    ``postgresql+asyncpg://`` step stays local because no public product helper
-    exposes it (``farna.cli.backup._as_asyncpg_url`` is private, Click-coupled
-    and rewrites a legacy database name).
-    """
     fixed = fix_database_url(url)
     if fixed.startswith("postgresql://"):
         return "postgresql+asyncpg://" + fixed[len("postgresql://") :]
@@ -69,8 +53,6 @@ def _asyncpg_sqlalchemy_url(url: str) -> str:
 
 @dataclass(frozen=True)
 class NativeMatrixConfig:
-    """The installed native app this proof drives."""
-
     base_url: str
     data_dir: Path
     install_root: Path
@@ -111,7 +93,6 @@ class NativeMatrixConfig:
 
     @property
     def bundled_executor(self) -> Path:
-        """The Linux executor path the bundled layout must resolve from."""
         return self.install_root / "mxc" / "lxc-exec"
 
     @property
@@ -134,11 +115,6 @@ class NativeMatrixConfig:
 
 
 async def launcher_status(config: NativeMatrixConfig) -> dict[str, Any]:
-    """Read the installed CLI's ``status --json`` product record (bounded 30s).
-
-    This is the launcher's own child/health surface: the ``saq-runs`` component
-    reports the runs-worker names, pids, observed count and expected count.
-    """
     cli = config.cli
     if cli is None:
         raise NativeMatrixError("FARNA_NATIVE_MATRIX_CLI is not configured; the worker-topology proof needs the installed CLI's status --json")
@@ -170,7 +146,6 @@ async def launcher_status(config: NativeMatrixConfig) -> dict[str, Any]:
 
 
 def read_proc_environ(pid: int) -> dict[str, str]:
-    """Parse ``/proc/<pid>/environ`` into a mapping (NUL-separated KEY=VALUE)."""
     try:
         raw = Path(f"/proc/{pid}/environ").read_bytes()
     except OSError as exc:
@@ -186,7 +161,6 @@ def read_proc_environ(pid: int) -> dict[str, str]:
 
 
 def read_proc_cmdline(pid: int) -> list[str]:
-    """Read ``/proc/<pid>/cmdline`` as an argv list."""
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError as exc:
@@ -195,7 +169,6 @@ def read_proc_cmdline(pid: int) -> list[str]:
 
 
 def child_pids_of(pid: int) -> list[int]:
-    """Direct child pids of *pid* from ``/proc/<pid>/task/<pid>/children``."""
     children_path = Path(f"/proc/{pid}/task/{pid}/children")
     try:
         raw = children_path.read_text(encoding="utf-8", errors="replace").strip()
@@ -211,8 +184,6 @@ def _require_ok(response: httpx.Response, what: str) -> Any:
 
 
 class NativeMatrixApi:
-    """Minimal client for the installed app's public API."""
-
     _TOKEN_REFRESH_SECONDS = 300.0
 
     def __init__(self, config: NativeMatrixConfig) -> None:
@@ -240,7 +211,6 @@ class NativeMatrixApi:
         self._token_issued_at = time.monotonic()
 
     async def _ensure_fresh_token(self) -> None:
-        """Log in on first use, then refresh before the access token expires mid-run."""
         if self._token_issued_at is None or time.monotonic() - self._token_issued_at >= self._TOKEN_REFRESH_SECONDS:
             await self.login()
 
@@ -322,7 +292,6 @@ class NativeMatrixApi:
 
 
 def script_node(node_id: str, *, hold_seconds: int) -> dict[str, Any]:
-    """A sandbox_agent script-mode graph node (its token is read from input.json)."""
     command = f'TOKEN=$(sed -n \'s/.*"matrix_token"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p\' /home/user/input.json | head -n 1); printf \'{{"status":"completed","summary":"matrix-proof-%s"}}\' "$TOKEN" > /home/user/output.json; printf \'matrix-hold-%s\\n\' "$TOKEN"; sleep {hold_seconds}'
     return {
         "id": node_id,
@@ -342,12 +311,6 @@ async def live_marker_entries(
     *,
     conn: Any | None = None,
 ) -> dict[uuid.UUID, str]:
-    """``run_id -> marker provider`` for the gate's LIVE marker population.
-
-    Uses the shipped tombstone-exclusion predicate so the population matches
-    ``count_active_runner_dispatches_for_org`` exactly. Pass *conn* to reuse an
-    existing connection (the sampler holds one); omit it to open a connection.
-    """
     from sqlalchemy import select, text
 
     from farna.db.crud.run import RUNNER_TOMBSTONE_EXCLUSION_SQL
@@ -397,12 +360,6 @@ async def run_status_and_errors(
 
 
 async def run_claimed_by(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uuid.UUID, str | None]:
-    """Read each run's ``runs.claimed_by`` product record (worker identity).
-
-    The executor stamps ``hostname:pid`` of the worker process that claimed and
-    executed the run (``_WORKER_ID``), so the set of values names the worker
-    processes that did the work.
-    """
     from sqlalchemy import select
 
     from farna.db.models import Run
@@ -420,7 +377,6 @@ async def wait_until_markers_cleared(
     deadline_seconds: float,
     poll_seconds: float = 2.0,
 ) -> float:
-    """Wait for the shipped reconcile sweep to clear every marker; returns seconds."""
     started = time.monotonic()
     deadline = started + deadline_seconds
     while time.monotonic() < deadline:
@@ -449,13 +405,6 @@ async def wait_until_live_markers_reach(
     deadline_seconds: float,
     poll_seconds: float = 0.5,
 ) -> dict[uuid.UUID, str]:
-    """Wait until *expected* runs carry a LIVE dispatch marker at once.
-
-    Reads the shipped live-marker predicate from product records. This waits on
-    a SUSTAINED state (the marker stays live for the node's whole hold window),
-    not on a single poll sample: it returns as soon as the expected number of
-    the named runs hold a marker simultaneously.
-    """
     deadline = time.monotonic() + deadline_seconds
     entries: dict[uuid.UUID, str] = {}
     while time.monotonic() < deadline:
@@ -474,14 +423,6 @@ async def wait_until_runs_parked(
     deadline_seconds: float = 120.0,
     poll_seconds: float = 0.5,
 ) -> dict[uuid.UUID, str]:
-    """Wait until EVERY run is parked ``pending`` with *expected_error_code*.
-
-    Reads product records (``runs.status`` and ``runs.error_code``) directly. A
-    claim-time capacity park leaves the run ``pending`` carrying
-    ``org_capacity_limited`` for the re-dispatch TTL (``SAQ_RUN_TTL`` = 300s
-    plus the reconcile tick), so this is a SUSTAINED product-record state, not
-    a fleeting sample window: the wait cannot miss it by sampling too slowly.
-    """
     deadline = time.monotonic() + deadline_seconds
     parked: dict[uuid.UUID, str] = {}
     while time.monotonic() < deadline:
@@ -500,15 +441,6 @@ async def sample_markers_until_terminal(
     deadline_seconds: float,
     poll_seconds: float = 0.2,
 ) -> MarkerObservation:
-    """Sample the gate's LIVE marker population until every run is terminal.
-
-    One database connection is held for the whole wait (one short read
-    transaction per sample) instead of opening new connections on each poll.
-    Every field on the returned observation is a SAMPLE (peak marker count and
-    providers); parked/re-claimed facts are asserted deterministically from
-    product records by :func:`wait_until_runs_parked` and the shared
-    ``claim_counts`` helper.
-    """
     deadline = time.monotonic() + deadline_seconds
     peak = 0
     peak_ids: frozenset[uuid.UUID] = frozenset()
@@ -539,8 +471,6 @@ async def sample_markers_until_terminal(
 
 @dataclass
 class MxcExecution:
-    """One real bundled-executor process observed via /proc."""
-
     container_id: str
     pid: int
     parent_pid: int
@@ -563,16 +493,6 @@ def _profile_id_from_workspace(workspace_dir: str) -> str | None:
 
 
 class MxcProcessObserver:
-    """Samples ``/proc`` for executions of the bundled MXC executor.
-
-    Real process evidence, not a mock: a process counts only when its
-    ``/proc/<pid>/exe`` resolves to the bundled executor AND the request file it
-    was started with names a node workspace (the shared
-    :data:`farna.core.runtime_provider.local.WORKSPACE_DIR_PREFIX` layout) -
-    the adapter's own discovery probes are excluded. One execution is one
-    distinct ``containerId`` from that request.
-    """
-
     def __init__(self, expected_executor: Path, *, poll_seconds: float = 0.2) -> None:
         self._expected = expected_executor.resolve()
         self._poll_seconds = poll_seconds
@@ -678,7 +598,6 @@ class MxcProcessObserver:
 
     @staticmethod
     def _parent_pid(pid: int) -> int | None:
-        """The executor process's parent pid (the SAQ worker that spawned it)."""
         try:
             status_text = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -707,8 +626,6 @@ class DockerEventRecord:
 
 
 class DockerEngineObserver:
-    """Records workspace container events and live-container samples by run id."""
-
     def __init__(self, docker: Any, *, poll_seconds: float = 0.2) -> None:
         self._docker = docker
         self._poll_seconds = poll_seconds
@@ -799,11 +716,6 @@ class DockerEngineObserver:
         return max((len(sample & targets) for sample in self.samples), default=0)
 
     def activity_interval(self, run_id: uuid.UUID) -> tuple[float, float] | None:
-        """(first create/start ts, last die/destroy ts) for a run, if fully observed.
-
-        Returns ``None`` unless BOTH a start and a die/destroy event were
-        observed: an unobserved end is never fabricated from the current clock.
-        """
         events = self.events_for_run(run_id)
         starts = [event.ts for event in events if event.action in ("create", "start")]
         ends = [event.ts for event in events if event.action in ("die", "destroy")]
@@ -813,12 +725,6 @@ class DockerEngineObserver:
 
 
 async def container_absent(docker: Any, container_id: str, *, deadline_seconds: float = 30.0) -> bool:
-    """Wait until the container id is gone from the engine (bounded).
-
-    Only a Docker 404 ("no such container") counts as absent; every other
-    engine/client failure re-raises so a teardown check can never pass on an
-    engine error.
-    """
     deadline = time.monotonic() + deadline_seconds
     while time.monotonic() < deadline:
         try:
