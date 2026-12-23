@@ -1596,11 +1596,10 @@ def test_run_detail_not_proven_reports_missing_coverage_for_legacy_run(client: T
     ]
 
 
-def test_run_response_not_proven_defaults_to_explicit_empty_list() -> None:
-    """The response model's default is an explicit [] when nothing is passed."""
-    default_factory = runs_module.RunResponse.model_fields["not_proven"].default_factory
-    assert default_factory is not None
-    assert not default_factory()
+def test_run_response_not_proven_absence_is_not_collapsed_to_empty_list() -> None:
+    """An unset field stays None so absence cannot read as nothing uncovered."""
+    default = runs_module.RunResponse.model_fields["not_proven"].default
+    assert default is None
 
 
 def test_run_response_gate_fired_true_on_idempotency_gate_code(client: TestClient) -> None:

@@ -1400,10 +1400,11 @@ class RunResponse(BaseModel):
     # stream. NULL only for runs created before the column shipped.
     seam_coverage: list[SeamCoverageStatement] | None = None
     # FAR-2812: first-class NOT PROVEN list — what the run did not cover or
-    # verify, in stable deterministic order. Explicit ``[]`` when every seam
-    # was enforced; a legacy run without recorded seam coverage reports that
-    # gap instead of claiming full coverage.
-    not_proven: list[str] = Field(default_factory=list)
+    # verify, in stable deterministic order. Explicit ``[]`` when the composer
+    # finds nothing uncovered or unverified; a legacy run without recorded seam
+    # coverage reports that gap instead of claiming full coverage. None only
+    # when the field was never supplied (absence is never collapsed to []).
+    not_proven: list[str] | None = None
     # FAR-147: the agent's self-reported verdict ("failed") found in the run's
     # node outputs, or None. Read-only exposure for dashboards and consumers;
     # it reports what an agent claimed and makes no statement about the run's

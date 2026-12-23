@@ -22899,7 +22899,7 @@ export interface components {
             /** Seam Coverage */
             seam_coverage?: components["schemas"]["SeamCoverageStatement"][] | null;
             /** Not Proven */
-            not_proven?: string[];
+            not_proven?: string[] | null;
             /** Legacy Agent Verdict */
             legacy_agent_verdict?: string | null;
             /** Trigger Type */
