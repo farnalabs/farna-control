@@ -158,17 +158,17 @@ kind load docker-image "$BACKEND_IMAGE" "$STUB_IMAGE" "$PG_IMAGE" --name "$CLUST
 log "Deploying the Postgres 16 fixture"
 kubectl create namespace "$PG_NS" >/dev/null
 kubectl -n "$PG_NS" run postgres --image="$PG_IMAGE" --image-pull-policy=IfNotPresent \
-  --env="POSTGRES_USER=modulo" --env="POSTGRES_PASSWORD=${PG_PASSWORD}" \
+  --env="POSTGRES_USER=farna_admin" --env="POSTGRES_PASSWORD=${PG_PASSWORD}" \
   --env="POSTGRES_DB=farna_control" --port=5432 >/dev/null
 kubectl -n "$PG_NS" expose pod postgres --port=5432 --name=postgres >/dev/null
 kubectl -n "$PG_NS" wait --for=condition=Ready pod/postgres --timeout=120s
 for _ in $(seq 1 60); do
-  if kubectl -n "$PG_NS" exec postgres -- pg_isready -U modulo -d farna_control >/dev/null 2>&1; then
+  if kubectl -n "$PG_NS" exec postgres -- pg_isready -U farna_admin -d farna_control >/dev/null 2>&1; then
     break
   fi
   sleep 1
 done
-kubectl -n "$PG_NS" exec postgres -- pg_isready -U modulo -d farna_control >/dev/null \
+kubectl -n "$PG_NS" exec postgres -- pg_isready -U farna_admin -d farna_control >/dev/null \
   || fail "Postgres did not become ready"
 
 # ----------------------------------------------------------------------------
@@ -176,7 +176,7 @@ kubectl -n "$PG_NS" exec postgres -- pg_isready -U modulo -d farna_control >/dev
 # ----------------------------------------------------------------------------
 psql_query() {
   local db="$1" sql="$2"
-  kubectl -n "$PG_NS" exec postgres -- psql -U modulo -d "$db" -tAc "$sql" | tr -d '[:space:]'
+  kubectl -n "$PG_NS" exec postgres -- psql -U farna_admin -d "$db" -tAc "$sql" | tr -d '[:space:]'
 }
 
 write_values() {
@@ -203,7 +203,7 @@ postgres:
   port: 5432
   database: ${db}
   username: farna_control_app
-  adminUsername: modulo
+  adminUsername: farna_admin
   systemUsername: farna_control_system
   password: "${PG_PASSWORD}"
 backend:
@@ -305,7 +305,7 @@ YAML
 seed_database() {
   local db="$1"
   local pod="seed-${db//_/-}"
-  local admin_url="postgresql+asyncpg://modulo:${PG_PASSWORD}@postgres.${PG_NS}.svc.cluster.local:5432/${db}"
+  local admin_url="postgresql+asyncpg://farna_admin:${PG_PASSWORD}@postgres.${PG_NS}.svc.cluster.local:5432/${db}"
   kubectl -n "$PG_NS" delete pod "$pod" --ignore-not-found >/dev/null 2>&1 || true
   cat <<POD | kubectl -n "$PG_NS" apply -f - >/dev/null
 apiVersion: v1
@@ -334,7 +334,7 @@ spec:
       command: ["sh", "-ec"]
       args:
         - |
-          HEADS="\$(python -c 'from alembic.script import ScriptDirectory; from farna.db.health_checks import build_alembic_config; s=ScriptDirectory.from_config(build_alembic_config()); h=s.get_current_head(); r=s.get_revision(h); d=r.down_revision; assert isinstance(d, str), repr(d); print(h); print(d)')"
+          HEADS="\$(python -c 'from alembic.script import ScriptDirectory; from farna.db.health_checks import build_alembic_config; s=ScriptDirectory.from_config(build_alembic_config()); heads=sorted(s.get_heads()); assert heads, "no migration heads"; r=s.get_revision(heads[0]); d=r.down_revision; parents=(d,) if isinstance(d, str) else tuple(d or ()); assert parents, f"head {heads[0]} has no previous revision"; print(",".join(heads)); print(parents[0])')"
           HEAD_REV="\$(printf '%s\n' "\$HEADS" | sed -n 1p)"
           PREV_REV="\$(printf '%s\n' "\$HEADS" | sed -n 2p)"
           echo "SEED_HEAD=\${HEAD_REV}"
@@ -360,7 +360,7 @@ POD
   PREV_REV="$(sed -n 's/^SEED_PREV=//p' <<<"$logs" | tail -1)"
   [[ -n "$HEAD_REV" && -n "$PREV_REV" ]] || fail "could not read the seed revisions from ${pod}"
   local seeded_rev
-  seeded_rev="$(psql_query "$db" "SELECT version_num FROM alembic_version")"
+  seeded_rev="$(psql_query "$db" "SELECT string_agg(version_num, ',' ORDER BY version_num) FROM alembic_version")"
   [[ "$seeded_rev" == "$PREV_REV" ]] \
     || fail "seed did not leave ${db} at the previous revision (got ${seeded_rev}, expected ${PREV_REV})"
   log "${db}: seeded at ${PREV_REV}; image head is ${HEAD_REV}"
@@ -528,7 +528,7 @@ ALEMBIC_LINE="$(grep -n '=== Migration Job: alembic upgrade heads ===' <<<"$JOB_
 [[ "$SNAP_LINE" -lt "$ALEMBIC_LINE" ]] || fail "snapshot line did not precede Alembic in the Job log"
 log "Job log order proven: snapshot line ${SNAP_LINE} < alembic line ${ALEMBIC_LINE}; snapshot ${SNAP_PATH}"
 
-DB_HEAD="$(psql_query farna_control "SELECT version_num FROM alembic_version")"
+DB_HEAD="$(psql_query farna_control "SELECT string_agg(version_num, ',' ORDER BY version_num) FROM alembic_version")"
 [[ "$DB_HEAD" == "$OK_HEAD" ]] || fail "migration did not reach head (got ${DB_HEAD}, expected ${OK_HEAD})"
 probe_snapshot "$NS_OK" "${RELEASE_OK}-farna-control-snapshots" "$SNAP_NAME" "$OK_PREV"
 log "Snapshot verified on the claim: pre-migration schema ${OK_PREV}, dump present, marker data present"
@@ -536,7 +536,7 @@ log "Snapshot verified on the claim: pre-migration schema ${OK_PREV}, dump prese
 log "Restoring the snapshot with a one-off farna-control restore pod"
 restore_snapshot "$NS_OK" "$RELEASE_OK" "$SNAP_PATH"
 
-DB_AFTER="$(psql_query farna_control "SELECT version_num FROM alembic_version")"
+DB_AFTER="$(psql_query farna_control "SELECT string_agg(version_num, ',' ORDER BY version_num) FROM alembic_version")"
 [[ "$DB_AFTER" == "$OK_PREV" ]] || fail "restore did not return the schema to the snapshot revision (got ${DB_AFTER}, expected ${OK_PREV})"
 MARKER="$(psql_query farna_control "SELECT note FROM rehearsal_marker")"
 [[ "$MARKER" == "pre-upgrade" ]] || fail "seeded pre-upgrade data did not survive the restore (got '${MARKER}')"

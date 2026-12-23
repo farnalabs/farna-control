@@ -49,23 +49,24 @@
   (templates/snapshot-pvc.yaml), never the database volume. The workloads never
   get FARNA_CONTROL_SNAPSHOT_DIR, so nothing snapshots twice or inside a pod.
 
-  Why the mount is gated: the chart-created claim is a normal release resource
-  once it exists, but Helm creates normal resources after hooks, so a claim that
-  is absent must be created as a hook before this Job. templates/snapshot-pvc.yaml
-  does that (pre-install or pre-upgrade at weight -20) and the Job mounts the
-  claim whenever `.Release.IsUpgrade` is true (or `existingClaim` is set), so
-  every upgrade - including the first upgrade of a release installed before
-  this chart version - has the claim available at hook time. On a fresh install
-  the chart-created claim is created by the pre-install hook, but the Job does
-  not mount it: a pristine fresh install takes no snapshot, and `existingClaim`
-  is the opt-in for installing against an existing database. The workloads
-  never receive FARNA_CONTROL_SNAPSHOT_DIR.
+  Why the mount is created as a hook: the chart-created claim is a normal release
+  resource once it exists, but Helm creates normal resources after hooks, so a
+  claim that is absent must be created as a hook before this Job.
+  templates/snapshot-pvc.yaml does that (pre-install or pre-upgrade at weight
+  -20) and the Job mounts the claim on install and upgrade alike (EITHER the
+  chart-created claim or `existingClaim`), so every migration path - including
+  a fresh install and the first upgrade of a release installed before this
+  chart version - has the claim available at hook time. Mounting on install is
+  safe because the snapshot helper runs with `--skip-if-pristine`: a pristine
+  fresh database takes no dump, while an install against an already-populated
+  database still gets a pre-migration snapshot. The workloads never receive
+  FARNA_CONTROL_SNAPSHOT_DIR.
 */}}
 {{- $fullname := include "farna-control.fullname" . }}
 {{- $namespace := include "farna-control.namespace" . }}
 {{- $secretName := printf "%s-secrets" $fullname }}
 {{- $secretExists := lookup "v1" "Secret" $namespace $secretName }}
-{{- $snapshotEnabled := and .Values.migration.snapshot.enabled (or .Values.migration.snapshot.existingClaim (not .Release.IsInstall)) }}
+{{- $snapshotEnabled := .Values.migration.snapshot.enabled }}
 {{- $snapshotClaim := include "farna-control.snapshotClaimName" . }}
 apiVersion: batch/v1
 kind: Job
@@ -174,7 +175,7 @@ spec:
               value: {{ .Chart.AppVersion | quote }}
             {{- if $snapshotEnabled }}
             # FAR-2675: the pre-upgrade snapshot volume (a separate PVC, never
-            # the database volume). Set only on the upgrade hook, and never on
+            # the database volume). Set on the migration Job only, and never on
             # the workloads, so a snapshot is taken once and before the migration.
             - name: FARNA_CONTROL_SNAPSHOT_DIR
               value: {{ .Values.migration.snapshot.mountPath | quote }}

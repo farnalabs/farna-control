@@ -119,7 +119,7 @@ def test_values_default_snapshot_shape() -> None:
     assert snapshot["mountPath"] == "/backups"
 
 
-def test_install_render_creates_snapshot_pvc_and_does_not_mount_it() -> None:
+def test_install_render_creates_snapshot_pvc_and_mounts_it() -> None:
     docs = _render_docs()
     pvcs = _snapshot_pvcs(docs)
     assert len(pvcs) == 1
@@ -136,8 +136,29 @@ def test_install_render_creates_snapshot_pvc_and_does_not_mount_it() -> None:
     assert "storageClassName" not in pvc["spec"]
     job = _migration_job(docs)
     env = _env(job)
-    assert "FARNA_CONTROL_SNAPSHOT_DIR" not in env
-    assert "snapshots" not in _volume_names(job)
+    assert env["FARNA_CONTROL_SNAPSHOT_DIR"]["value"] == "/backups"
+    assert env["FARNA_CONTROL_VERSION"]["value"] == _APP_VERSION
+    assert _mount(job, "snapshots")["mountPath"] == "/backups"
+    assert _volume(job, "snapshots")["persistentVolumeClaim"]["claimName"] == _CLAIM_NAME
+
+
+def test_snapshot_templates_mount_on_install_and_upgrade_without_helm() -> None:
+    """Structural assertion so the install/upgrade mount proof cannot silently skip.
+
+    The backend test jobs do not install helm, so the render tests above skip
+    there. This reads the committed templates directly and proves the snapshot
+    volume is enabled on install as well as upgrade (no `.Release.IsInstall`
+    gate on the Job), mounts the chart or operator claim, and keeps the
+    pristine-install skip.
+    """
+    job_template = _TEMPLATE.read_text(encoding="utf-8")
+    pvc_template = (_CHART / "templates" / "snapshot-pvc.yaml").read_text(encoding="utf-8")
+    assert "$snapshotEnabled := .Values.migration.snapshot.enabled" in job_template
+    assert "not .Release.IsInstall" not in job_template
+    assert "FARNA_CONTROL_SNAPSHOT_DIR" in job_template
+    assert "farna-control.snapshotClaimName" in job_template
+    assert "--skip-if-pristine" in job_template
+    assert '"helm.sh/hook": {{ ternary "pre-install" "pre-upgrade" .Release.IsInstall }}' in pvc_template
 
 
 def test_snapshot_pvc_ownership_uses_the_release_namespace() -> None:

@@ -564,7 +564,7 @@ ordering a guarantee rather than a hope. A fresh install migrates through the
 | `migration.backoffLimit` | `2` | Job retries for a transient connection failure at start. |
 | `migration.hookDeletePolicy` | `before-hook-creation,hook-succeeded,hook-failed` | Helm hook delete policy for the Job. The default deletes it on success (`hook-succeeded`) and on failure (`hook-failed`) so a fresh-install plaintext Job spec — which carries the DB URL because the release Secret does not exist yet at pre-install — never lingers for a reader who can `get jobs` but not `get secrets`; the kind lifecycle test overrides it to keep the completed Job for its ordering check. |
 | `migration.snapshot.enabled` | `true` | Run the shared FAR-2667 pre-upgrade snapshot helper in the migration Job before Alembic. The Job uses `DATABASE_ADMIN_URL`, skips pristine/already-at-head databases, and fails before migration when the disk guard cannot fit the dump. Set false only when an external migration owner provides its own recovery point. |
-| `migration.snapshot.existingClaim` | `""` | Operator-managed PVC to mount for snapshots. Use this for GitOps, clusters without a default StorageClass, or a fresh install against an existing database. The claim must be writable by uid/fsGroup 1000. Empty uses the chart-created `<fullname>-snapshots` claim. |
+| `migration.snapshot.existingClaim` | `""` | Operator-managed PVC to mount for snapshots. Use this for GitOps, clusters without a default StorageClass, or an operator-managed claim. The claim must be writable by uid/fsGroup 1000. Empty uses the chart-created `<fullname>-snapshots` claim, mounted on install and upgrade. |
 | `migration.snapshot.size` | `10Gi` | Requested size for the chart-created snapshot PVC. Size it for `max(2 GiB, 1.25 x pg_database_size)` plus the retained snapshots. The Job refuses before migrating if free space is insufficient. |
 | `migration.snapshot.storageClass` | `""` | StorageClass for the chart-created claim; empty uses the cluster default. |
 | `migration.snapshot.accessModes` | `[ReadWriteOnce]` | Access modes for the chart-created claim. The migration Job is the only writer. |
@@ -589,11 +589,13 @@ is separate from Postgres and has `helm.sh/resource-policy: keep`, so it survive
 `helm rollback` and `helm uninstall` until an operator deletes it. The chart
 creates that claim as a pre-install / pre-upgrade hook at weight -20 only while
 it does not exist (lookup-gated), so it is available to the migration Job on
-every upgrade, including the first upgrade of a release installed before this
-chart version; once it exists, Helm manages it as an ordinary resource and never
-recreates it. A pristine fresh install needs no dump. Set `existingClaim` to
-snapshot a fresh install against an existing database or to manage the claim
-yourself (for example with GitOps). See [Recovering from a failed migration
+every install and upgrade, including a fresh install and the first upgrade of a
+release installed before this chart version; once it exists, Helm manages it as
+an ordinary resource and never recreates it. The Job mounts the claim on install
+too: a pristine fresh install takes no dump (the helper skips it), while an
+install against an already-populated database still gets a pre-migration
+snapshot. Set `existingClaim` to use an operator-managed claim (for example
+with GitOps). See [Recovering from a failed migration
 (Kubernetes)](#recovering-from-a-failed-migration-kubernetes).
 
 ### Recovering from a failed migration (Kubernetes)
@@ -604,9 +606,10 @@ half of the recovery.
 
 **What the snapshot is and where it lives.**
 
-- The migration Job takes it before `alembic upgrade heads` on every upgrade,
-  only when a migration is pending and the database is not pristine. It runs as
-  the owner role (`DATABASE_ADMIN_URL`), never the NOBYPASSRLS application role.
+- The migration Job takes it before `alembic upgrade heads` on every install
+  and upgrade, only when a migration is pending and the database is not
+  pristine. It runs as the owner role (`DATABASE_ADMIN_URL`), never the
+  NOBYPASSRLS application role.
 - It is written to the snapshot PVC (`<fullname>-snapshots`, or
   `migration.snapshot.existingClaim`) at `migration.snapshot.mountPath`
   (`/backups`). This is a separate PVC from the database, so restoring does not
