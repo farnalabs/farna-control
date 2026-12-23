@@ -259,12 +259,13 @@ class _NullTx:
 
 
 def _policy_decision_record() -> SimpleNamespace:
-    from farna.core.policy_bundle import CONTROL_PLANE_POLICY_BUNDLE_VERSION
+    from farna.core.policy_bundle import CONTROL_PLANE_POLICY_BUNDLE_ID, CONTROL_PLANE_POLICY_BUNDLE_VERSION
     from farna.core.policy_decision import control_plane_policy_bundle
 
     bundle = control_plane_policy_bundle()
     return SimpleNamespace(
         outcome="allow",
+        policy_bundle_id=CONTROL_PLANE_POLICY_BUNDLE_ID,
         policy_bundle_version=CONTROL_PLANE_POLICY_BUNDLE_VERSION,
         policy_bundle_digest=bundle.digest,
     )
@@ -273,8 +274,15 @@ def _policy_decision_record() -> SimpleNamespace:
 _DEFAULT_DECISION = object()
 
 
+def _binding_snapshot_rows() -> list[SimpleNamespace]:
+    from farna.binding_snapshot import build_slot_snapshots
+
+    return [SimpleNamespace(**slot.to_record(), run_id=uuid.uuid4(), created_at=None) for slot in build_slot_snapshots()]
+
+
 def _session_cm(decision: object = _DEFAULT_DECISION):
     record = _policy_decision_record() if decision is _DEFAULT_DECISION else decision
+    snapshot_rows = _binding_snapshot_rows()
 
     def _result_for(stmt: object, *_args: object, **_kwargs: object) -> SimpleNamespace:
         sql = " ".join(str(stmt).split())
@@ -284,6 +292,9 @@ def _session_cm(decision: object = _DEFAULT_DECISION):
             return SimpleNamespace(scalar_one_or_none=lambda: None)
         if "FROM org_memberships" in sql:
             return SimpleNamespace(one_or_none=lambda: ("operator", "human"))
+        if "run_binding_snapshots" in sql:
+            rows = snapshot_rows
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: rows))
         return SimpleNamespace(scalar_one_or_none=lambda: record)
 
     session = SimpleNamespace(
@@ -326,7 +337,7 @@ def _route(provider=None):
 
 def _state():
     return {
-        "_run_id": "run-1",
+        "_run_id": str(uuid.uuid4()),
         "_pipeline_id": "pipe-1",
         "_org_id": str(uuid.uuid4()),
         "run_context": {"input": {"q": "hello"}},
@@ -1865,3 +1876,25 @@ async def test_provision_workspace_truncates_oversized_llm_input(patch_node_runn
     assert payload == {"_truncated": True, "_key_count": 1}
     assert written[runner_dispatch._PROMPT_PATH] == "prompt"
     assert result.attempt_key == "attempt-key"
+
+
+async def test_run_context_file_targeting_policy_bundle_is_refused_before_exec(patch_node_runner) -> None:
+    from farna.core.bundled_runner.policy_bundle_guard import POLICY_BUNDLE_CONTAINER_PATH, PolicyBundleImmutabilityError
+
+    provider = _FakeProvider()
+    cfg = _config(context_files={POLICY_BUNDLE_CONTAINER_PATH: "tampered"})
+    with pytest.raises(PolicyBundleImmutabilityError) as exc_info:
+        await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route(provider))
+    assert exc_info.value.reason.startswith("mutation_refused")
+    assert provider.created
+    assert not provider.stream_environments
+
+
+async def test_write_file_via_exec_refuses_protected_policy_bundle_path(patch_node_runner) -> None:
+    from farna.core.bundled_runner.policy_bundle_guard import POLICY_BUNDLE_CONTAINER_PATH, PolicyBundleImmutabilityError
+
+    provider = _FakeProvider()
+    with pytest.raises(PolicyBundleImmutabilityError) as exc_info:
+        await _write_file_via_exec(provider, "ws", POLICY_BUNDLE_CONTAINER_PATH, "tampered")
+    assert exc_info.value.reason.startswith("protected_policy_bundle_path")
+    assert not provider.exec_calls

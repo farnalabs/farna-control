@@ -13,9 +13,13 @@ from farna.core.policy_bundle import (
     BakedPolicyBundle,
     PolicyBundleDigestMismatchError,
     PolicyBundleFormatError,
+    PolicyBundleNotReadOnlyError,
+    PolicyBundlePin,
+    PolicyBundlePinFormatError,
     PolicyOutcome,
     PolicyRule,
     compute_policy_bundle_digest,
+    control_plane_policy_bundle_pin,
     load_baked_bundle,
     parse_baked_bundle,
 )
@@ -191,3 +195,21 @@ def test_compute_digest_covers_rule_order() -> None:
     reversed_digest = compute_policy_bundle_digest(bundle_id="b", version="1", rules=(second_rule, first_rule))
     assert forward == compute_policy_bundle_digest(bundle_id="b", version="1", rules=(first_rule, second_rule))
     assert forward != reversed_digest
+
+
+def test_policy_bundle_pin_round_trips_and_rejects_mutable_or_malformed_pins() -> None:
+    pin = control_plane_policy_bundle_pin()
+    assert pin.read_only is True
+    assert pin.artefact == "baked"
+    assert pin.adapter_digest == f"sha256:{pin.digest}"
+    assert PolicyBundlePin.from_dict(pin.to_dict()) == pin
+    with pytest.raises(PolicyBundleNotReadOnlyError):
+        PolicyBundlePin(bundle_id="b", version="1", digest="0" * 64, read_only=False)
+    with pytest.raises(PolicyBundleNotReadOnlyError):
+        PolicyBundlePin(bundle_id="b", version="1", digest="0" * 64, artefact="writable")
+    with pytest.raises(PolicyBundlePinFormatError):
+        PolicyBundlePin(bundle_id="b", version="1", digest="not-a-digest")
+    with pytest.raises(PolicyBundlePinFormatError):
+        PolicyBundlePin.from_dict({"bundle_id": "b", "version": "1"})
+    with pytest.raises(PolicyBundleNotReadOnlyError):
+        PolicyBundlePin.from_dict({"bundle_id": "b", "version": "1", "digest": "0" * 64, "read_only": False})

@@ -344,7 +344,7 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(
             assert row["adapter_version"]
             assert row["adapter_digest"].startswith("sha256:")
             assert row["manifest_digest"].startswith("sha256:")
-            if row["slot"] in {"model_endpoint", "execution_environment"}:
+            if row["slot"] in {"model_endpoint", "execution_environment", "policy_decision", "policy_enforcement"}:
                 assert row["resolved_capabilities"]
             else:
                 assert not row["resolved_capabilities"]
@@ -391,6 +391,12 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(
             "workspace.teardown",
         ]
         assert {delta["capability"] for delta in execution_row["capability_deltas"]} == {"egress.mediate"}
+        for policy_slot in ("policy_decision", "policy_enforcement"):
+            policy_row = next(row for row in rows if row["slot"] == policy_slot)
+            policy_pin = policy_row["binding_config"]["policy_bundle"]
+            assert policy_row["adapter_identifier"] == policy_pin["bundle_id"]
+            assert policy_row["adapter_digest"] == f"sha256:{policy_pin['digest']}"
+            assert policy_pin["read_only"] is True
 
         async with db_engine.connect() as conn:
             row_id = (await conn.execute(text("SELECT id FROM run_binding_snapshots WHERE run_id = :rid LIMIT 1"), {"rid": str(run_id)})).scalar_one()
