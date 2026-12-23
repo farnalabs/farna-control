@@ -245,6 +245,11 @@ jobs:
           set -euo pipefail
           docker pull "${RUNNER_IMAGE_REF}"
 
+      - name: Record pre-existing labelled containers
+        run: |
+          set -euo pipefail
+          docker ps -aq --filter "label=farna-control.run.id" > "${RUNNER_TEMP}/native-matrix-baseline.txt"
+
       - name: Sync backend deps (matrix suite)
         working-directory: backend
         # --no-build is deliberately OFF: pytest-bdd in uv.lock is a direct
@@ -267,13 +272,24 @@ jobs:
 
       - name: Container inventory (always)
         # Workspace containers are AutoRemove and torn down by the provider, so
-        # any container still carrying the run label after the matrix is a leak
-        # and FAILS the job (the smoke script's cleanup removes leftovers first;
-        # this inventory is the ground-truth check in a fresh step).
+        # any NEW container still carrying the run label after the matrix is a
+        # leak and FAILS the job; containers present in the pre-run baseline are
+        # excluded (the smoke script's cleanup removes leftovers first).
         if: always()
         run: |
           set -euo pipefail
-          leftovers="$(docker ps -aq --filter "label=farna-control.run.id")"
+          baseline_file="${RUNNER_TEMP}/native-matrix-baseline.txt"
+          baseline=""
+          if [ -f "${baseline_file}" ]; then
+            baseline="$(cat "${baseline_file}")"
+          fi
+          leftovers=""
+          for id in $(docker ps -aq --filter "label=farna-control.run.id"); do
+            case $'\n'"${baseline}"$'\n' in
+              *$'\n'"${id}"$'\n'*) continue ;;
+            esac
+            leftovers="${leftovers}${leftovers:+ }${id}"
+          done
           if [ -n "${leftovers}" ]; then
             docker ps -a --filter "label=farna-control.run.id" || true
             echo "::error::workspace containers carrying the farna-control.run.id label survived the matrix: ${leftovers}"

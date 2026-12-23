@@ -413,10 +413,16 @@ ns_install_bundle() {
   [[ "${install_rc}" -eq 0 ]] || ns_fail "install.sh --from-file (trusted ${installer}, cwd ${install_cwd}) exited ${install_rc}"
 }
 
+ns_process_command() {
+  ps -p "$1" -o command= 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true
+}
+
 ns_stop_stack() {
   # Usage: ns_stop_stack <cli>
   # Stops the launcher (bounded) and waits (bounded) for every PID the stack
-  # reported, terminating only those still alive. Returns the stop exit code.
+  # reported, terminating only those still alive AND still carrying the command
+  # line it had before stop (a reused PID is never signalled). Returns the stop
+  # exit code.
   #
   # Reads `status --json` BEFORE `stop` (after `stop` the PIDs are gone). The
   # parse uses python3, which the bundle's minimal ubuntu:22.04 smoke image and
@@ -426,8 +432,14 @@ ns_stop_stack() {
   # runs); a malformed status is NOT silently swallowed: it reports an error
   # and returns non-zero after still attempting the bounded stop.
   local cli="$1"
+  if ! command -v ps >/dev/null 2>&1; then
+    printf '[%s] ERROR: ps is required to verify stack process identity before signalling\n' "${NS_LOG_TAG}" >&2
+    return 1
+  fi
   local status_json="" pid="" remaining=0 stop_rc=0 parse_rc=0 pid_list=""
+  local idx=0 expected="" now=""
   local pids=()
+  local pid_cmds=()
   status_json="$(ns_with_timeout 30 "${cli}" status --json 2>/dev/null || true)"
   if [[ -z "${status_json}" ]]; then
     printf '[%s] WARNING: status --json produced no output before stop; the PID wait is skipped (the bounded stop below is still attempted)\n' "${NS_LOG_TAG}" >&2
@@ -459,22 +471,26 @@ print("\n".join(pids))
       while IFS= read -r pid; do
         if [[ "${pid}" =~ ^[0-9]+$ ]]; then
           pids+=("${pid}")
+          pid_cmds+=("$(ns_process_command "${pid}")")
         fi
       done <<< "${pid_list}"
     fi
   fi
   ns_with_timeout 150 "${cli}" stop >/dev/null 2>&1 || stop_rc=$?
-  # `stop` can return while the launcher or a child worker is still exiting;
-  # wait (bounded) for every PID this stack reported so none outlives the
-  # script, then terminate only those still alive by PID.
   if [[ "${#pids[@]}" -gt 0 ]]; then
     local _
     for _ in $(seq 1 30); do
       remaining=0
+      idx=0
       for pid in ${pids[@]+"${pids[@]}"}; do
-        if kill -0 "${pid}" 2>/dev/null; then
-          remaining=1
+        expected="${pid_cmds[$idx]:-}"
+        if [[ -n "${expected}" ]]; then
+          now="$(ns_process_command "${pid}")"
+          if [[ -n "${now}" && "${now}" == "${expected}" ]]; then
+            remaining=1
+          fi
         fi
+        idx=$((idx + 1))
       done
       if [[ "${remaining}" -eq 0 ]]; then
         break
@@ -482,12 +498,22 @@ print("\n".join(pids))
       sleep 1
     done
     if [[ "${remaining}" -ne 0 ]]; then
+      idx=0
       for pid in ${pids[@]+"${pids[@]}"}; do
-        kill -TERM "${pid}" 2>/dev/null || true
+        expected="${pid_cmds[$idx]:-}"
+        if [[ -n "${expected}" && "$(ns_process_command "${pid}")" == "${expected}" ]]; then
+          kill -TERM "${pid}" 2>/dev/null || true
+        fi
+        idx=$((idx + 1))
       done
       sleep 2
+      idx=0
       for pid in ${pids[@]+"${pids[@]}"}; do
-        kill -KILL "${pid}" 2>/dev/null || true
+        expected="${pid_cmds[$idx]:-}"
+        if [[ -n "${expected}" && "$(ns_process_command "${pid}")" == "${expected}" ]]; then
+          kill -KILL "${pid}" 2>/dev/null || true
+        fi
+        idx=$((idx + 1))
       done
     fi
   fi

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import time
 import uuid
@@ -23,6 +24,8 @@ from tests.docker._two_worker_harness import (
     marker_bearing_run_ids,
     run_diagnostics,
 )
+
+_log = logging.getLogger(__name__)
 
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "rejected", "superseded"})
 
@@ -733,8 +736,10 @@ class DockerEngineObserver:
             task.cancel()
         results = await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
-        with contextlib.suppress(Exception):
+        try:
             await self._docker.events.stop()
+        except Exception:
+            _log.warning("docker event stream stop failed", exc_info=True)
         for result in results:
             if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
                 raise result

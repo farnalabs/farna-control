@@ -10,6 +10,7 @@ marker, can be removed.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -188,6 +189,62 @@ def test_users_add_with_password_propagates_the_cli_exit_code(tmp_path: Path) ->
     )
     assert result.returncode == 0, result.stderr
     assert "rc=7" in result.stdout, result.stdout
+
+
+def _fake_docker(tmp_path: Path) -> tuple[Path, Path]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    state = tmp_path / "containers.txt"
+    fake = bin_dir / "docker"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'state="${FAKE_DOCKER_STATE}"\n'
+        'if [ "$1" = "ps" ]; then cat "${state}"; exit 0; fi\n'
+        'if [ "$1" = "rm" ]; then\n'
+        "  shift\n"
+        '  [ "$1" = "-f" ] && shift\n'
+        '  for id in "$@"; do\n'
+        '    if [ -n "${FAKE_DOCKER_KEEP:-}" ] && [ "${id}" = "${FAKE_DOCKER_KEEP}" ]; then continue; fi\n'
+        '    grep -v "^${id}$" "${state}" > "${state}.next" || true\n'
+        '    mv "${state}.next" "${state}"\n'
+        "  done\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return bin_dir, state
+
+
+def _docker_env(bin_dir: Path, state: Path, *, keep: str = "") -> dict[str, str]:
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["FAKE_DOCKER_STATE"] = str(state)
+    if keep:
+        env["FAKE_DOCKER_KEEP"] = keep
+    return env
+
+
+def test_remove_labelled_containers_preserves_baseline_and_removes_new(tmp_path: Path) -> None:
+    bin_dir, state = _fake_docker(tmp_path)
+    state.write_text("baseline\nnew\n", encoding="utf-8")
+    result = _run(tmp_path, 'ns_remove_labelled_containers "baseline"\n', env=_docker_env(bin_dir, state))
+    assert result.returncode == 0, result.stderr
+    assert state.read_text(encoding="utf-8") == "baseline\n"
+
+
+def test_remove_labelled_containers_reports_when_new_container_remains(tmp_path: Path) -> None:
+    bin_dir, state = _fake_docker(tmp_path)
+    state.write_text("baseline\nstuck\n", encoding="utf-8")
+    result = _run(
+        tmp_path,
+        'rc=0\nns_remove_labelled_containers "baseline" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+        env=_docker_env(bin_dir, state, keep="stuck"),
+    )
+    assert result.returncode == 0, result.stderr
+    assert "rc=1" in result.stdout, result.stdout
+    assert state.read_text(encoding="utf-8") == "baseline\nstuck\n"
 
 
 def test_cleanup_refuses_an_unclaimed_existing_directory(tmp_path: Path) -> None:
