@@ -1624,6 +1624,7 @@ class GitHubConnector(ConnectorBase):
             "pr_label": self._write_pr_label,
             "issue_assign": self._write_issue_assign,
             "commit_status": self._write_commit_status,
+            "branch": self._write_branch,
         }
         handler = handlers.get(payload.resource)
         if handler is None:
@@ -1746,6 +1747,14 @@ class GitHubConnector(ConnectorBase):
     def _tree_blob_entry(path: str, sha: str | None) -> dict[str, Any]:
         """Build a single Git tree blob entry dict."""
         return {"path": path, "mode": "100644", "type": "blob", "sha": sha}
+
+    async def _write_branch(self, payload: ConnectorPayload) -> dict[str, Any]:
+        owner_repo = self._require_write_filter(payload.data, "repo", "branch")
+        branch = payload.data.get("branch")
+        if not isinstance(branch, str) or not branch.strip():
+            raise ValueError("GitHub branch creation requires a non-empty 'branch' name")
+        from_ref = payload.data.get("from_ref", payload.data.get("ref", "main"))
+        return await self.create_branch(owner_repo, branch, from_ref=from_ref)
 
     async def _write_file(self, payload: ConnectorPayload) -> dict[str, Any]:
         owner_repo = self._require_write_filter(payload.data, "repo", "file")

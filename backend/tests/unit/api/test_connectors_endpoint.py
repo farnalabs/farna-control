@@ -2700,9 +2700,6 @@ def test_patch_connector_row_gone_at_write_time_returns_404(client: TestClient) 
     assert resp.json()["detail"] == "Connector not found"
 
 
-# ── FAR-3565: code-source contract routes ──────────────────────────────────
-
-
 def _fake_code_source_hub(error: Exception | None = None, skipped: dict[uuid.UUID, str] | None = None) -> Any:
     class _FakeHub:
         def __init__(self, secrets_backend: object, **kwargs: object) -> None:
@@ -2863,7 +2860,13 @@ def test_code_source_route_missing_connector_returns_404(client: TestClient) -> 
 
 def test_code_source_operation_endpoint_dispatches_payload(client: TestClient) -> None:
     secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub()
-    with secret_patch, hub_patch, rls_patch, user_patch:
+    with (
+        secret_patch,
+        hub_patch,
+        rls_patch,
+        user_patch,
+        patch("farna.api.routes.connectors.audited", return_value=lambda: None),
+    ):
         resp = client.post(
             f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/operations",
             json={"operation": "get_repository", "owner": "owner", "repository": "repo"},

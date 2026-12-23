@@ -9,7 +9,7 @@ upstream failures to typed, provider-neutral errors.
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, cast
+from typing import Any
 
 from farna.connectors.base import ConnectorBase, ConnectorPayload, ConnectorPermissionError, ConnectorQuery, ConnectorResult, ConnectorType
 
@@ -486,23 +486,10 @@ class CodeSourceAdapter:
         filters["iid"] = str(number)
         resource = "merge_request" if self.provider is CodeSourceProvider.GITLAB else "pull"
         result = await self._query("get_pull_request", resource, filters, 1)
-        record = result.records[0] if result.records else {}
+        record = _single_record(self.provider, result.records, "pull request")
         return _normalise_item(self.provider, "pull_requests", record)
 
     async def create_branch(self, branch: str, *, from_ref: str = "main", repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
-        self._require("create_branch")
-        own, repo = self._location(repository, owner)
-        if self.provider is CodeSourceProvider.GITHUB:
-            connector = self._connector
-            get_branch = getattr(connector, "create_branch", None)
-            if get_branch is None:
-                raise UnsupportedCodeSourceCapabilityError(self.provider, CodeSourceCapability.CREATE_BRANCH)
-            try:
-                return cast("dict[str, Any]", await get_branch(f"{own}/{repo}", branch, from_ref=from_ref))
-            except ConnectorPermissionError:
-                raise
-            except Exception as exc:
-                raise map_provider_error(self.provider, exc) from exc
         filters = self._repository_filters(repository, owner)
         data: dict[str, Any] = {**filters, "branch": branch, "from_ref": from_ref, "ref": from_ref}
         return await self._write("create_branch", "branch", data)

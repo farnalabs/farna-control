@@ -555,6 +555,25 @@ async def test_azure_repos_branch_edge_cases() -> None:
     open_pulls = await adapter.list_open_pull_requests(limit=2)
     assert open_pulls.items[0]["number"] == 3
 
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/", "api-version": "7.0"}).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "value": [
+                    {"name": "refs/heads/main", "objectId": "sha-1"},
+                    {"name": "refs/heads/next", "objectId": "sha-2"},
+                    {"name": "refs/heads/third", "objectId": "sha-3"},
+                ],
+            },
+        ),
+    )
+    first_branches = await adapter.list_branches(limit=2)
+    assert len(first_branches.items) == 2
+    assert first_branches.next_cursor == "2"
+    second_branches = await adapter.list_branches(limit=2, cursor=first_branches.next_cursor)
+    assert len(second_branches.items) == 1
+    assert second_branches.items[0]["name"] == "third"
+
     without_project = CodeSourceAdapter(connector, CodeSourceProvider.AZURE_REPOS, repository="myrepo")
     with pytest.raises(CodeSourceError, match="requires a project"):
         await without_project.list_repositories()

@@ -87,6 +87,18 @@ async def test_code_source_hub_listings_use_connector_query_and_acl() -> None:
     assert pulls.items[0]["source_branch"] == "feature"
 
 
+async def test_code_source_hub_branch_creation_enforces_write_acl() -> None:
+    ci = _FakeCI(
+        id=uuid.uuid4(),
+        connector_type_id="github",
+        credentials_ciphertext=encrypt_credentials({"token": "ghp_test"}),
+        allowed_operations=["read"],
+    )
+    hub = await _hub_for(ci, {"token": "ghp_test"})
+    with pytest.raises(ConnectorPermissionError):
+        await hub.code_source_operation(ci.id, "create_branch", owner="owner", repository="repo", branch="feature")
+
+
 @respx.mock
 async def test_code_source_hub_listing_enforces_read_acl() -> None:
     ci = _FakeCI(

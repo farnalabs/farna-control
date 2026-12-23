@@ -246,3 +246,5 @@ async def test_single_record_operations_fail_closed_when_connector_returns_nothi
         await adapter.resolve_ref("main")
     with pytest.raises(CodeSourceNotFoundError):
         await adapter.read_file("README.md")
+    with pytest.raises(CodeSourceNotFoundError):
+        await adapter.get_pull_request("7")

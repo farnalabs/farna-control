@@ -1155,7 +1155,12 @@ async def connector_code_source_pull_requests_endpoint(
     return _code_source_list_response(result)
 
 
-@router.post("/{connector_id}/code-source/operations")
+@router.post(
+    "/{connector_id}/code-source/operations",
+    dependencies=[
+        Depends(audited("connector_code_source_operated", "connector", principal_dep=get_current_tenant_user)),
+    ],
+)
 async def connector_code_source_operation_endpoint(
     connector_id: uuid.UUID,
     payload: CodeSourceOperationRequest,

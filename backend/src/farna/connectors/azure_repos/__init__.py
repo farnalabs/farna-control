@@ -22,6 +22,14 @@ from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
 
 
+def _bounded_page(records: list[dict[str, Any]], q: ConnectorQuery) -> tuple[list[dict[str, Any]], str | None]:
+    offset = int(q.cursor) if q.cursor and q.cursor.isdigit() else 0
+    page = records[offset : offset + q.limit]
+    next_offset = offset + q.limit
+    next_cursor = str(next_offset) if next_offset < len(records) else None
+    return page, next_cursor
+
+
 class AzureReposConnector(ConnectorBase):
     """Read/write Azure Repos via the Azure DevOps REST API v7.0.
 
@@ -140,9 +148,12 @@ class AzureReposConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
+                    all_records = _safe_records(body, "value")
+                    page_records, next_cursor = _bounded_page(all_records, q)
                     return ConnectorResult(
-                        records=_safe_records(body, "value"),
+                        records=page_records,
                         total=_safe_paging_total(body, "count"),
+                        next_cursor=next_cursor,
                     )
                 case "repo":
                     project = q.filters["project"]
@@ -173,7 +184,8 @@ class AzureReposConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(records=_safe_records(body, "value"))
+                    page_records, next_cursor = _bounded_page(_safe_records(body, "value"), q)
+                    return ConnectorResult(records=page_records, next_cursor=next_cursor)
                 case "tree":
                     project = q.filters["project"]
                     repo = q.filters["repo"]
@@ -228,9 +240,11 @@ class AzureReposConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
+                    page_records, next_cursor = _bounded_page(_safe_records(body, "value"), q)
                     return ConnectorResult(
-                        records=_safe_records(body, "value"),
+                        records=page_records,
                         total=_safe_paging_total(body, "count"),
+                        next_cursor=next_cursor,
                     )
                 case "commits":
                     project = q.filters["project"]
