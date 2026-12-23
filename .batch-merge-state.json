@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
   "batch_head_sha": "f26b728a7f67d5cb826a1cd2948208e6e756f135",
   "batch_id": "1798046126-0fcfd832",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-23T17:15:38Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "b962e495-fb29-4067-a502-a98e6e00cd7f",
   "created_at": "2026-12-23T17:15:26Z",
-  "dispatched_at": "2026-12-23T19:03:07Z",
+  "dispatched_at": "2026-12-23T19:32:40Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -286,37 +285,6 @@
       "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
     }
   ],
-  "failed_at": "2026-12-23T19:26:37Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 158877667089,
-      "name": "Validation: sonarcloud"
-    },
-    {
-      "conclusion": "failure",
-      "id": 158881027290,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 158877667089,
-        "name": "Validation: sonarcloud"
-      },
-      {
-        "conclusion": "failure",
-        "id": 158881027290,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51413918709
-  },
   "included": [
     {
       "head_ref": "deliver/far-3241-product-map",
@@ -426,9 +394,10 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    51399421824
+    51399421824,
+    51413918709
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -470,25 +439,8 @@
     }
   ],
   "repair_commit": "f26b728a7f67d5cb826a1cd2948208e6e756f135",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: sonarcloud"
-        ],
-        "key": "job:Validation: sonarcloud",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: sonarcloud"
-    ],
-    "run_id": 51413918709
-  },
-  "run_id": 51413918709,
-  "updated_at": "2026-12-23T19:32:36Z",
-  "validation_conclusion": "failure",
+  "run_id": 51419893111,
+  "updated_at": "2026-12-23T19:33:11Z",
   "validation_pr_number": 4673,
   "version": 1
 }
