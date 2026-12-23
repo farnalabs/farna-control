@@ -233,6 +233,7 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "path": "/api/v1/agents",
         "method": "get",
         "operation_id": "list_agents_endpoint_api_v1_agents_get",
+        "params": {"catalogue_only": "true"},
     },
     {
         "path": "/api/v1/agents/catalogue/{identifier}/copy",

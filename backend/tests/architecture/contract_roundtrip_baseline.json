@@ -87,7 +87,6 @@
     "get /api/v1/admin/telemetry",
     "get /api/v1/admin/tiers",
     "get /api/v1/admin/trigger-events",
-    "get /api/v1/agents",
     "get /api/v1/agents/{agent_id}",
     "get /api/v1/agents/{agent_id}/bindings",
     "get /api/v1/analytics/capacity",
