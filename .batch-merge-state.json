@@ -7,6 +7,25 @@
   "checkpointed_at": "2026-12-23T21:45:44Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "conflict_retries": {
+    "1798062332-0038b167::4658": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798062332-0038b167",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "Ah\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798062662281,\"sessionID\":\"ses_d5b1e6baaffeG0B3bPr5pKhNAh\",\"part\":{\"id\":\"prt_2a4e2df67001ewnY1IQZIl778K\",\"messageID\":\"msg_2a4e2d279001O9iTlNNfGEuyU2\",\"sessionID\":\"ses_d5b1e6baaffeG0B3bPr5pKhNAh\",\"type\":\"text\",\"text\":\"Resolved all three conflicted paths:\\n\\n- `backend/tests/architecture/behaviour_bindings_baseline.json`: kept HEAD's updated fingerprints and added PR's `rules-projection-01..05` entries.\\n- `docs/product-map/core/capability-manifest.md`: kept both QA history entries.\\n- `docs/product-map/unbound-behaviours.md`: combined counts to `863 of 1067` (`484` node, `152` feature, `227` module).\\n\\nQuick gates passed: no conflict markers remain, JSON parses cleanly, `git diff --check` exits 0.\",\"time\":{\"start\":1798062661479,\"end\":1798062662184}}}\n{\"type\":\"step_finish\",\"timestamp\":1798062662281,\"sessionID\":\"ses_d5b1e6baaffeG0B3bPr5pKhNAh\",\"part\":{\"id\":\"prt_2a4e2e22e001I4uM4w1fz4e7kj\",\"reason\":\"stop\",\"messageID\":\"msg_2a4e2d279001O9iTlNNfGEuyU2\",\"sessionID\":\"ses_d5b1e6baaffeG0B3bPr5pKhNAh\",\"type\":\"step-finish\",\"tokens\":{\"total\":47925,\"input\":746,\"output\":129,\"reasoning\":202,\"cache\":{\"write\":0,\"read\":46848}},\"cost\":0.000451044}}\n"
+      },
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "last_failure_at": "2026-12-23T21:51:02Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4658,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "created_at": "2026-12-23T21:45:33Z",
   "dispatched_at": null,
   "excluded": [
@@ -244,6 +263,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T21:45:49Z",
+  "updated_at": "2026-12-23T21:51:02Z",
   "version": 1
 }
