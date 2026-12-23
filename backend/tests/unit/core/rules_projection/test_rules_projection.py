@@ -650,7 +650,12 @@ def test_benign_plural_sensitive_assignments_remain_projectable() -> None:
         "passwords: \\<placeholder\\>\nUse token auth: see the docs.\n"
         "The password policy: rotate every 90 days.\n"
         "The secret rotation procedure: follow the runbook.\n"
-        "The key management guide: check the vault.\n",
+        "The key management guide: check the vault.\n"
+        "Use token auth: `git` for auth.\n"
+        "Use token auth: `git clone` for auth.\n"
+        "The password policy: 90-day rotation.\n"
+        "Git operations need explicit token auth: `git clone https://x-access-token:$GITHUB_TOKEN@farnalabs/repo`, push the same way.\n"
+        "The key format: `ghp_demo` is documented.\n",
         rule_id="plural-prose",
     )
     assert ".farna-rules/plural-prose.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(prose_source)).files]
@@ -682,7 +687,27 @@ def test_compound_underscore_sensitive_key_assignments_are_refused(assignment: s
     assert secret not in str(front_info.value)
 
 
-def test_compound_sensitive_assignment_path_is_masked_in_error() -> None:
+def test_credential_detector_prose_and_flow_branch_controls() -> None:
+    prose_match = rules_projection._SENSITIVE_ASSIGNMENT_PATTERN.search("Use token auth: `git` for auth.")
+    assert prose_match is not None
+    assert rules_projection._is_prose_key_phrase("token auth", "Use token auth: `git` for auth.", prose_match) is True
+    long_match = rules_projection._SENSITIVE_ASSIGNMENT_PATTERN.search("Use token auth: abcdefghijk for auth.")
+    assert long_match is not None
+    assert rules_projection._is_prose_key_phrase("token auth", "Use token auth: abcdefghijk for auth.", long_match) is False
+    masked_match = rules_projection._SENSITIVE_ASSIGNMENT_PATTERN.search("Use token auth: ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA for auth.")
+    assert masked_match is not None
+    assert (
+        rules_projection._is_prose_key_phrase(
+            "token auth",
+            "Use token auth: ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA for auth.",
+            masked_match,
+        )
+        is False
+    )
+    flow_match = rules_projection._SENSITIVE_ASSIGNMENT_PATTERN.search("tokens: [ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA]")
+    assert flow_match is not None
+    assert rules_projection._flow_list_is_secret("tokens: [ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA]", flow_match) is True
+
     adapter = _adapter()
     path = ".farna/resources/rules/token_value=Passw0rd123!.md"
     source = clean_reference_source()

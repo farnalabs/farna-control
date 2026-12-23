@@ -103,6 +103,7 @@ _NON_PROSE_KEY_TAIL_WORDS: Final[frozenset[str]] = frozenset(
     },
 )
 _ASSIGNMENT_TAIL_WORDS: Final[frozenset[str]] = frozenset({"value", "values", "enc", "primary", "url"})
+_PROSE_KEY_VALUE_LIMIT: Final[int] = 10
 _LOOSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keywords"})
 _NON_SECRET_PLURAL_SCALARS: Final[frozenset[str]] = frozenset({"none", "null", "nil", "~", "true", "false"})
 _FLOW_LIST_IDENTIFIER_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
@@ -561,7 +562,12 @@ def _is_prose_key_phrase(key: str, text: str, match: re.Match[str]) -> bool:
     if set(_key_words(words[-1])) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS:
         return False
     value = match.group("value")
-    if not value.isalpha() or len(value) > 6:
+    raw = value.strip().strip("\"'`")
+    if not raw or len(raw) > _PROSE_KEY_VALUE_LIMIT:
+        return False
+    if any(character.isdigit() for character in raw):
+        return any(not character.isalnum() for character in raw)
+    if mask_secret_values_in_text(raw) != raw:
         return False
     line_end = text.find("\n", match.end())
     remainder = text[match.end() : len(text) if line_end == -1 else line_end].strip()
