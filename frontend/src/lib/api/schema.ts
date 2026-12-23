@@ -12640,6 +12640,34 @@ export interface components {
             /** Content */
             content: string;
         };
+        /** AgentExportProvenance */
+        AgentExportProvenance: {
+            /** Source */
+            source: string;
+            agent_version: components["schemas"]["AgentExportProvenanceVersion"];
+            /** Snippets */
+            snippets: components["schemas"]["AgentExportProvenanceSnippet"][];
+        };
+        /** AgentExportProvenanceSnippet */
+        AgentExportProvenanceSnippet: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+        };
+        /** AgentExportProvenanceVersion */
+        AgentExportProvenanceVersion: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+        };
         /** AgentExportResponse */
         AgentExportResponse: {
             /**
@@ -12660,6 +12688,31 @@ export interface components {
             bundle_digest: string;
             /** Files */
             files: components["schemas"]["AgentExportFile"][];
+            provenance: components["schemas"]["AgentExportProvenance"];
+            /** Snippets */
+            snippets: components["schemas"]["AgentExportSnippet"][];
+        };
+        /** AgentExportSnippet */
+        AgentExportSnippet: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Slug */
+            slug: string;
+            /** Kind */
+            kind: string;
+            /** Version */
+            version: number;
+            /** Body */
+            body: string;
+            /** Body Sha256 */
+            body_sha256: string;
+            /** Config Json */
+            config_json: {
+                [key: string]: unknown;
+            };
         };
         /** AgentListResponse */
         AgentListResponse: {

@@ -592,3 +592,52 @@ def test_agent_version_malformed_nested_shapes_are_422(api: tuple[TestClient, As
     for payload in bad_files:
         updated = client.patch(f"/api/v1/agents/{agent_id}/versions/{draft['id']}", json=payload)
         assert updated.status_code == 422, updated.text
+
+
+def test_agent_export_endpoint_round_trips_provenance_and_snippet_definitions(
+    api: tuple[TestClient, AsyncEngine, Any],
+    registry: None,
+) -> None:
+    client, engine, _factory = api
+    agent = _create_harness_agent(client, engine, slug="export-roundtrip")
+    agent_id = agent["id"]
+    snippet_resp = client.post(
+        "/api/v1/snippets",
+        json={"name": "Export Role", "slug": "export-role", "kind": "role", "body": "Review carefully.\n"},
+    )
+    assert snippet_resp.status_code == 201, snippet_resp.text
+    snippet = snippet_resp.json()
+    version_payload = _version_payload(
+        snippets=[
+            {
+                "mode": "include",
+                "target_key": "export-role",
+                "snippet_version_id": snippet["latest_version"]["id"],
+                "ordinal": 0,
+            }
+        ]
+    )
+    create_resp = client.post(f"/api/v1/agents/{agent_id}/versions", json=version_payload)
+    assert create_resp.status_code == 201, create_resp.text
+    version = create_resp.json()
+    publish_resp = client.post(f"/api/v1/agents/{agent_id}/versions/{version['id']}/publish")
+    assert publish_resp.status_code == 200, publish_resp.text
+    export_resp = client.get(f"/api/v1/agents/{agent_id}/export", params={"format": "farna"})
+    assert export_resp.status_code == 200, export_resp.text
+    exported = export_resp.json()
+    assert exported["provenance"] == {
+        "source": "authored",
+        "agent_version": {"id": version["id"], "version": 1},
+        "snippets": [{"id": snippet["id"], "version": 1}],
+    }
+    assert exported["snippets"] == [
+        {
+            "id": snippet["id"],
+            "slug": "export-role",
+            "kind": "role",
+            "version": 1,
+            "body": snippet["latest_version"]["body"],
+            "body_sha256": snippet["latest_version"]["body_sha256"],
+            "config_json": {},
+        }
+    ]

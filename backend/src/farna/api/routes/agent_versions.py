@@ -208,6 +208,32 @@ class AgentExportFile(BaseModel):
     content: str
 
 
+class AgentExportSnippet(BaseModel):
+    id: uuid.UUID
+    slug: str
+    kind: str
+    version: int
+    body: str
+    body_sha256: str
+    config_json: dict[str, Any]
+
+
+class AgentExportProvenanceVersion(BaseModel):
+    id: uuid.UUID
+    version: int
+
+
+class AgentExportProvenanceSnippet(BaseModel):
+    id: uuid.UUID
+    version: int
+
+
+class AgentExportProvenance(BaseModel):
+    source: str
+    agent_version: AgentExportProvenanceVersion
+    snippets: list[AgentExportProvenanceSnippet]
+
+
 class AgentExportResponse(BaseModel):
     agent_id: uuid.UUID
     agent_version_id: uuid.UUID
@@ -215,6 +241,8 @@ class AgentExportResponse(BaseModel):
     format: str
     bundle_digest: str
     files: list[AgentExportFile]
+    provenance: AgentExportProvenance
+    snippets: list[AgentExportSnippet]
 
 
 def _version_response(version: AgentVersion, children: AgentVersionChildren) -> AgentVersionResponse:
