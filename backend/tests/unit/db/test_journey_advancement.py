@@ -1364,9 +1364,9 @@ class TestStaleRunSweepJourneyAdvance:
         result, advanced = await self._run_sweep(
             monkeypatch,
             terminal_rows={
-                "never_dispatched": nd_run,
+                "claim_count = 0": nd_run,
                 "queue.expired": qx_run,
-                "error_code = 'worker_lost'": wl_run,
+                "claim_count >= 5": wl_run,
             },
         )
         assert result["never_dispatched_swept"] == 1
@@ -1393,7 +1393,7 @@ class TestStaleRunSweepJourneyAdvance:
         # The sweep wires the helper for every terminalised run even when the
         # run has no refs — the helper no-ops on empty refs (fail-open).
         nd_run = uuid.uuid4()
-        result, advanced = await self._run_sweep(monkeypatch, terminal_rows={"never_dispatched": nd_run})
+        result, advanced = await self._run_sweep(monkeypatch, terminal_rows={"claim_count = 0": nd_run})
         assert result["never_dispatched_swept"] == 1
         assert advanced.await_count == 1
 

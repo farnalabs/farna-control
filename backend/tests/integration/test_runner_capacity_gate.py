@@ -828,7 +828,7 @@ async def test_sweep_clears_terminal_non_fence_and_transitions_stale_running(
     row = await _run_row(db_engine, org_id, stale_running)
     assert row["marker"] is None
     assert row["status"] == "failed", "a stale non-terminal RUNNING run transitions terminal"
-    assert row["error_code"] == "worker_lost"
+    assert row["error_code"] == "harness.dispatch_failed"
 
     row = await _run_row(db_engine, org_id, stale_awaiting)
     assert row["marker"] is None, "a stale non-fence awaiting_human leak is cleared"
@@ -1215,7 +1215,7 @@ async def test_sweep_far1808_reclaims_node_started_leak_frees_slot(
 
     row = await _run_row(db_engine, org_id, run_id)
     assert row["status"] == "failed"
-    assert row["error_code"] == "worker_lost"
+    assert row["error_code"] == "harness.dispatch_failed"
     assert row["marker"] is None, "the reclaimed run's marker must be nulled"
 
     _cap_after, active_after = await _live_capacity(db_engine, org_id)
@@ -1323,7 +1323,7 @@ async def test_sweep_far2122_checkpointless_dispatcherless_node_started_reclaime
 
     row = await _run_row(db_engine, org_id, run_id)
     assert row["status"] == "failed"
-    assert row["error_code"] == "worker_lost"
+    assert row["error_code"] == "harness.dispatch_failed"
     assert row["marker"] is None
 
 

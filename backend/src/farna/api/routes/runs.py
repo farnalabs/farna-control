@@ -76,6 +76,7 @@ from farna.core.line_diff import iter_line_diffs
 from farna.core.node_output_split import node_return, node_stderr_artifact, node_stdout_artifact, node_telemetry
 from farna.core.pipeline_engine.classify import REASON_DELIVERED_EMAIL, _any_marker_delivery_done
 from farna.core.pipeline_engine.error_codes import (
+    canonicalize_error_code_for_write,
     map_legacy_code,
     match_known_fixes,
     present_error,
@@ -3284,7 +3285,7 @@ async def list_run_attempts(
             ended_at=attempt.ended_at,
             terminal_reason=attempt.terminal_reason,
             model_used=attempt.model_used,
-            error_code=attempt.error_code,
+            error_code=canonicalize_error_code_for_write(attempt.error_code) if attempt.error_code else None,
         )
         for attempt in ordered[:_MAX_ATTEMPTS_PER_RUN]
     ]
