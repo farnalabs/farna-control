@@ -242,8 +242,8 @@
       "title": "refactor(FAR-3293) [partial]: extract inspector edge-form population from PipelineEditorView"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T21:45:44Z",
+  "updated_at": "2026-12-23T21:45:49Z",
   "version": 1
 }
