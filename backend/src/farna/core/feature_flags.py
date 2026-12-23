@@ -675,6 +675,7 @@ FEATURE_DISPLAY_NAMES: dict[str, str] = {
     "observability": "Observability",
     "email_config": "Email configuration",
     "environment_profiles": "Environment profiles",
+    "node_environment_profile_binding": "Node environment-profile binding",
     "schema_version_history": "Schema version history",
     "sso": "Single sign-on (SSO)",
     "team_rbac": "Team RBAC",
