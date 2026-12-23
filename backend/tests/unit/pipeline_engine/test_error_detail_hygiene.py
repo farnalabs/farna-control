@@ -44,9 +44,9 @@ def test_state_serialization_failure_detail_is_readable_not_a_traceback(caplog):
         )
 
     assert status == "failed"
-    # Error-code semantics are unchanged: the write-site code is the exception
-    # class name, and presentation still resolves the dotted taxonomy code.
-    assert error_code == "TypeError"
+    # The write-site code is already the canonical dotted code; the raw
+    # exception class name stays in the readable error_detail.
+    assert error_code == "harness.state_serialization"
     assert map_legacy_code(error_code) == "harness.state_serialization"
 
     assert error_detail is not None

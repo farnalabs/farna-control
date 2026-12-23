@@ -70,6 +70,8 @@ class DispatchWaitTimeoutError(Exception):
     on, and the two retryability classes must stay disjoint.
     """
 
+    error_code: str = "dispatch.wait_timeout"
+
 
 def _resolve_binding_connector(
     binding: dict[str, Any],

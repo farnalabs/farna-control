@@ -71,6 +71,8 @@ class SandboxBindingResolutionError(SandboxNodeFailedError):
     started, so re-dispatch is safe.
     """
 
+    error_code: str = "sandbox.binding_resolution"
+
 
 # FAR-766 module-level fallback. The runtime value is read at call time from
 # settings so tests can patch it without a full settings round-trip; a settings

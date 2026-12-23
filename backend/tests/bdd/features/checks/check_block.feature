@@ -22,7 +22,7 @@ Feature: Check Gate Enforcement
     When the check engine raises CheckBlockedError
     Then the pipeline executor catches the error
     And the run status transitions to "check_failed"
-    And the error_code is "check_blocked"
+    And the error_code is "check.blocked"
 
   Scenario: Warn behaviour logs but does not halt when regex does not match
     Given node "code-reviewer" has a regex check "no-secrets"

@@ -94,12 +94,12 @@ def test_node_output_stall_reason_ignores_non_stalled_output():
 
 async def test_stream_graph_returns_stalled_when_node_output_carries_stall_reason():
     """The core fix: a stalled node output produces terminal status 'stalled'
-    with error code 'executor_stalled', never 'complete'."""
+    with the canonical error code 'agent.stall', never 'complete'."""
     reason = "agent produced no output for 60s"
     final_status, error_code, error_detail, _node_token_usage = await _run_stream_graph([_stalled_event(reason)])
 
     assert final_status == "stalled"
-    assert error_code == "executor_stalled"
+    assert error_code == "agent.stall"
     assert error_detail == reason
 
 

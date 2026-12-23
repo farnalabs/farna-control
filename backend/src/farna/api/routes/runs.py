@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NoReturn, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
@@ -76,6 +76,7 @@ from farna.core.line_diff import iter_line_diffs
 from farna.core.node_output_split import node_return, node_stderr_artifact, node_stdout_artifact, node_telemetry
 from farna.core.pipeline_engine.classify import REASON_DELIVERED_EMAIL, _any_marker_delivery_done
 from farna.core.pipeline_engine.error_codes import (
+    canonicalize_error_code_for_write,
     map_legacy_code,
     match_known_fixes,
     present_error,
@@ -171,6 +172,7 @@ _CODE_RUN_STATUS = "run.status"
 
 
 _log = logging.getLogger(__name__)
+_R = TypeVar("_R")
 
 # Guardrail-override rate limit (FAR-223 PR C gap). The override re-runs the
 # guardrail pass and re-dispatches the run, so an operator must not be able to
@@ -243,9 +245,9 @@ class RunNotFoundError(KeyError):
 
 
 @_RETRY_TRANSIENT
-async def _run_with_retry[R](
-    fn: Callable[[], Awaitable[R]],
-) -> R:
+async def _run_with_retry(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
+    fn: Callable[[], Awaitable[_R]],
+) -> _R:
     """Execute fn with retry on transient connection errors."""
     return await fn()
 
@@ -3284,7 +3286,7 @@ async def list_run_attempts(
             ended_at=attempt.ended_at,
             terminal_reason=attempt.terminal_reason,
             model_used=attempt.model_used,
-            error_code=attempt.error_code,
+            error_code=canonicalize_error_code_for_write(attempt.error_code) if attempt.error_code else None,
         )
         for attempt in ordered[:_MAX_ATTEMPTS_PER_RUN]
     ]

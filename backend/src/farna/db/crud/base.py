@@ -1,7 +1,7 @@
 """Shared types for CRUD service layer."""
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 _IMMUTABLE_FIELDS = frozenset(
     {
@@ -27,9 +27,12 @@ def apply_updates(entity: Any, updates: dict[str, Any]) -> None:
             setattr(entity, key, value)
 
 
+_T = TypeVar("_T")
+
+
 @dataclass
-class PageResult[T]:
-    items: list[T]
+class PageResult(Generic[_T]):  # noqa: UP046 - Python 3.11 preflight AST cannot parse PEP 695 syntax
+    items: list[_T]
     total: int
     page: int
     page_size: int

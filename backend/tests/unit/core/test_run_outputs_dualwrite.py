@@ -392,14 +392,14 @@ class TestMarkRunFailedGuard:
         assert row["error_code"] == "dual_write_failed"
 
     @pytest.mark.asyncio
-    async def test_default_error_code_is_task_failure(self, sqlite_sessionmaker: Any) -> None:
+    async def test_default_error_code_canonicalises_to_harness_worker_failed(self, sqlite_sessionmaker: Any) -> None:
         run_id = uuid.uuid4()
         await _seed_run(sqlite_sessionmaker, run_id)
         with patch.object(saq_hooks, "_open_factory", return_value=sqlite_sessionmaker):
             rowcount = await saq_hooks._mark_run_failed(run_id.hex, _ORG.hex)
         assert rowcount == 1
         row = await _read_run(sqlite_sessionmaker, run_id)
-        assert row["error_code"] == "task_failure"
+        assert row["error_code"] == "harness.worker_failed"
 
     @pytest.mark.asyncio
     async def test_unknown_run_is_never_transitioned(self, sqlite_sessionmaker: Any) -> None:

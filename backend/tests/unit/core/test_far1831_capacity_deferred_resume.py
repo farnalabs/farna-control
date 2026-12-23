@@ -250,7 +250,7 @@ class TestRunExecutorCapacityDeferred:
         assert result == {"status": "failed"}
         defer.assert_not_awaited()
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "executor_failed"
+        assert fail.await_args.kwargs["error_code"] == "harness.executor_failed"
 
     async def test_generic_error_still_terminal_fails(self) -> None:
         """Regression guard: only the capacity error is deferred; every other
@@ -281,7 +281,7 @@ class TestRunExecutorCapacityDeferred:
 
         assert result == {"status": "failed"}
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "executor_failed"
+        assert fail.await_args.kwargs["error_code"] == "harness.executor_failed"
         defer.assert_not_awaited()
 
 

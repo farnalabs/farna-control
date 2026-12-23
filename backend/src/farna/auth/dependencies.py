@@ -2,7 +2,7 @@
 
 import logging
 import uuid
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TypeVar, cast
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from farna.db.models.api_key import OrgApiKey
 
 _log = logging.getLogger(__name__)
+PrincipalT = TypeVar("PrincipalT", bound=AuthenticatedPrincipal)
 
 _bearer = HTTPBearer()
 _bearer_optional = HTTPBearer(auto_error=False)
@@ -80,7 +81,7 @@ class OrganisationMembershipNotFound(HTTPException):
         )
 
 
-def bind_principal_context[PrincipalT: AuthenticatedPrincipal](
+def bind_principal_context(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     request: Request | None,
     principal: PrincipalT,
 ) -> PrincipalT:
