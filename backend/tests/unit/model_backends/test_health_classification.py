@@ -41,3 +41,17 @@ def test_classify_health_failure_maps_detail_to_reason_code(detail: str, expecte
 def test_classify_health_failure_treats_missing_detail_as_unknown() -> None:
     assert classify_health_failure(None) == "unknown"
     assert classify_health_failure("") == "unknown"
+
+
+def test_classify_health_failure_prefers_structured_status_code() -> None:
+    assert classify_health_failure("", status_code=401) == "invalid_credentials"
+    assert classify_health_failure("", status_code=403) == "invalid_credentials"
+    assert classify_health_failure("", status_code=404) == "model_not_found"
+    assert classify_health_failure("", status_code=429) == "rate_limited"
+    assert classify_health_failure("", status_code=503) == "unreachable"
+    assert classify_health_failure("model not found", status_code=400) == "model_not_found"
+
+
+def test_classify_health_failure_prefers_transport_error_kind() -> None:
+    assert classify_health_failure("", error_kind="timeout") == "timeout"
+    assert classify_health_failure("", error_kind="connection") == "unreachable"

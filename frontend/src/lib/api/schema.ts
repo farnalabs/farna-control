@@ -4767,6 +4767,9 @@ export interface paths {
          *     The stored credential is decrypted and re-pinged against the provider; the
          *     result is persisted in a short transaction after the read transaction
          *     commits, so the network call never holds a DB connection or row lock.
+         *     The check is bounded by ``HEALTH_CHECK_TIMEOUT``; an unhealthy result also
+         *     carries a stable ``reason_code`` classified from the sanitized provider
+         *     result so onboarding can show specific recovery copy.
          */
         post: operations["recheck_model_backend_health_endpoint_api_v1_model_backends__backend_id__health_check_post"];
         delete?: never;

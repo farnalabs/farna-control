@@ -1,17 +1,3 @@
-"""Classify a model-backend health-check failure into a stable reason code.
-
-The provider's health check returns a human-readable detail (already redacted
-before it reaches this module). The onboarding model step needs a machine-
-branchable result to show specific, recoverable copy (invalid credentials,
-rate limit, missing model, unreachable provider) instead of parsing the
-provider's wording client-side. This is the one classifier for that mapping.
-
-Classification reads the detail text because the existing save-time health
-helper projects ``HealthResult`` to ``(status, detail)``; the provider's error
-body and exception message carry the status (``401``, ``429``, ``404``,
-``timed out``, connection failure) for every supported backend.
-"""
-
 from __future__ import annotations
 
 from typing import Literal
@@ -68,14 +54,26 @@ _UNREACHABLE_MARKERS = (
 )
 
 
-def classify_health_failure(detail: str | None) -> HealthReasonCode:
-    """Map a redacted provider failure detail to a stable reason code.
-
-    Markers are checked in specificity order: credentials, rate limit, missing
-    model, timeout, then connectivity. An unrecognised failure returns
-    ``"unknown"`` so the caller still surfaces the failure instead of assuming
-    the backend is healthy.
-    """
+def classify_health_failure(
+    detail: str | None,
+    *,
+    status_code: int | None = None,
+    error_kind: str | None = None,
+) -> HealthReasonCode:
+    """Map a redacted health-check failure result to a stable reason code."""
+    if status_code is not None:
+        if status_code in (401, 403):
+            return "invalid_credentials"
+        if status_code == 404:
+            return "model_not_found"
+        if status_code == 429:
+            return "rate_limited"
+        if status_code >= 500:
+            return "unreachable"
+    if error_kind == "timeout":
+        return "timeout"
+    if error_kind == "connection":
+        return "unreachable"
     text = (detail or "").lower()
     if any(marker in text for marker in _CREDENTIAL_MARKERS):
         return "invalid_credentials"

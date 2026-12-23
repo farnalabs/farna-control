@@ -12,9 +12,14 @@ vi.mock('../../lib/api/client', () => ({
   api: { GET: mockGet, POST: mockPost, PATCH: mockPatch },
 }))
 
-import { useModelBackendForm } from '../../composables/useModelBackendForm'
+import {
+  applyFirstPresetDefaults,
+  providerChoicesFromPresets,
+  useModelBackendForm,
+} from '../../composables/useModelBackendForm'
 import type {
   ModelBackendForm,
+  ModelBackendFormState,
   ModelBackendItem,
   ModelBackendPresetListResponse,
   ProviderOption,
@@ -225,5 +230,72 @@ describe('useModelBackendForm', () => {
     expect(form.formData.base_url).toBe('http://legacy.internal.example/v1')
     expect(form.formData.allow_insecure_http).toBe(true)
     expect(form.formData.api_key).toBe('')
+  })
+})
+
+describe('preset helpers', () => {
+  function emptyState(over: Partial<ModelBackendFormState> = {}): ModelBackendFormState {
+    return {
+      name: '',
+      display_name: '',
+      provider: 'anthropic',
+      model_id: '',
+      api_key: '',
+      base_url: '',
+      allow_insecure_http: false,
+      default_params: '',
+      visibility: 'org',
+      ...over,
+    }
+  }
+
+  it('deduplicates provider choices while keeping the first label', () => {
+    const choices = providerChoicesFromPresets([
+      ...presetsResponse.items,
+      { ...presetsResponse.items[0], id: 'openai-fast', display_name: 'OpenAI fast' },
+    ])
+
+    expect(choices).toEqual([
+      { value: 'openai', label: 'OpenAI' },
+      { value: 'anthropic', label: 'Anthropic' },
+    ])
+  })
+
+  it('applies first preset defaults only when the model fields are empty', () => {
+    const emptyPatches: Array<Partial<ModelBackendFormState>> = []
+    applyFirstPresetDefaults(presetsResponse.items, emptyState(), patch => emptyPatches.push(patch))
+    expect(emptyPatches).toEqual([{ provider: 'openai', model_id: 'gpt-4o', display_name: 'OpenAI' }])
+
+    const modelIdPatches: Array<Partial<ModelBackendFormState>> = []
+    applyFirstPresetDefaults(presetsResponse.items, emptyState({ model_id: 'typed-model' }), patch => modelIdPatches.push(patch))
+    expect(modelIdPatches).toHaveLength(0)
+
+    const displayNamePatches: Array<Partial<ModelBackendFormState>> = []
+    applyFirstPresetDefaults(presetsResponse.items, emptyState({ display_name: 'Typed Name' }), patch => displayNamePatches.push(patch))
+    expect(displayNamePatches).toHaveLength(0)
+
+    const emptyPresetPatches: Array<Partial<ModelBackendFormState>> = []
+    applyFirstPresetDefaults([], emptyState(), patch => emptyPresetPatches.push(patch))
+    expect(emptyPresetPatches).toHaveLength(0)
+  })
+})
+
+describe('presetsImmediate option', () => {
+  it('skips the presets request until loadPresets is called when disabled', async () => {
+    mockGet.mockClear()
+    let form: ModelBackendForm | undefined
+    const Host = defineComponent({
+      setup() {
+        form = useModelBackendForm(suppliedChoices, { presetsImmediate: false })
+        return () => h('div')
+      },
+    })
+    mount(Host)
+    await flushPromises()
+
+    expect(mockGet).not.toHaveBeenCalled()
+    form!.loadPresets()
+    await flushPromises()
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/model-backends/presets')
   })
 })

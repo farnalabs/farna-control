@@ -64,7 +64,8 @@ LangChain `BaseChatModel` internally).
 The bounded health-check route (`POST /api/v1/model-backends/{backend_id}/health-check`,
 reusing `HEALTH_CHECK_TIMEOUT`) returns a stable `reason_code` on an unhealthy result
 (`invalid_credentials`, `rate_limited`, `model_not_found`, `unreachable`, `timeout`,
-`unknown`) classified from the redacted detail by `classify_health_failure` in
+`unknown`) classified from the redacted health result (status code, transport
+error kind or detail) by `classify_health_failure` in
 `backend/src/farna/model_backends/health.py`; healthy and `not_applicable` results
 carry no `reason_code`.
 

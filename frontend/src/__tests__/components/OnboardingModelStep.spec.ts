@@ -346,9 +346,8 @@ describe('OnboardingModelStep', () => {
     expect(section.attributes('aria-labelledby')).toBe('first-run-wizard-model-heading')
     expect(heading.text()).toBe('Model backend')
 
-    const announcer = wrapper.find('[data-testid="first-run-wizard-model-health-announcer"]')
-    expect(announcer.attributes('aria-live')).toBe('polite')
-    expect(announcer.text()).toContain('Model check passed')
+    const pass = wrapper.find('[data-testid="first-run-wizard-model-health-pass"]')
+    expect(pass.attributes('aria-live')).toBe('polite')
 
     const change = wrapper.find('[data-testid="first-run-wizard-model-change"]')
     expect(change.element.tagName).toBe('BUTTON')
@@ -357,6 +356,75 @@ describe('OnboardingModelStep', () => {
     await change.trigger('click')
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-model-health-pass"]').exists()).toBe(false)
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
+    expect(wrapper.findComponent(AppSelect).exists()).toBe(true)
+
+    wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', 'backend-1')
+    await settle()
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([true])
+  })
+
+  it('clears an unsaved API key from form state on unmount', async () => {
+    mockApi({ backends: [] })
+    const wrapper = mountStep()
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-model-api-key"]').setValue('sk-live-secret')
+    const fields = wrapper.findComponent(ModelBackendFormFields)
+    const reactiveForm = fields.props('formData') as { api_key: string }
+    expect(reactiveForm.api_key).toBe('sk-live-secret')
+
+    wrapper.unmount()
+    expect(reactiveForm.api_key).toBe('')
+  })
+
+  it('does not overwrite a model ID the user typed before presets arrive', async () => {
+    let resolvePresets: ((value: unknown) => void) | null = null
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/model-backends/presets') {
+        return new Promise((resolve) => { resolvePresets = resolve })
+      }
+      if (url === '/api/v1/model-backends') {
+        return Promise.resolve({ data: { items: [], total: 0, page: 1, page_size: 100 }, error: undefined })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mountStep()
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-model-model-id"]').setValue('user-model')
+    resolvePresets!({ data: presets, error: undefined })
+    await settle()
+    expect((wrapper.find('[data-testid="first-run-wizard-model-model-id"]').element as HTMLInputElement).value)
+      .toBe('user-model')
+  })
+
+  it('does not overwrite a display name the user typed before presets arrive', async () => {
+    let resolvePresets: ((value: unknown) => void) | null = null
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/model-backends/presets') {
+        return new Promise((resolve) => { resolvePresets = resolve })
+      }
+      if (url === '/api/v1/model-backends') {
+        return Promise.resolve({ data: { items: [], total: 0, page: 1, page_size: 100 }, error: undefined })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mountStep()
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-model-display-name"]').setValue('Typed Name')
+    resolvePresets!({ data: presets, error: undefined })
+    await settle()
+    expect((wrapper.find('[data-testid="first-run-wizard-model-display-name"]').element as HTMLInputElement).value)
+      .toBe('Typed Name')
+  })
+
+  it('shows localized list error copy when the backend list fails', async () => {
+    mockApi({ listError: { detail: 'list offline' } })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-list-error"]').text())
+      .toContain('Could not load the configured model backends')
   })
 
   it('shows the recoverable error when the health check request throws', async () => {

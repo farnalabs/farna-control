@@ -1,7 +1,6 @@
 <template>
   <section class="space-y-2" aria-labelledby="first-run-wizard-model-heading" data-testid="first-run-wizard-model-step">
     <h3 id="first-run-wizard-model-heading" class="text-sm font-semibold">{{ $t('components.onboarding.OnboardingModelStep.heading') }}</h3>
-    <output aria-live="polite" class="sr-only" data-testid="first-run-wizard-model-health-announcer">{{ healthAnnouncement }}</output>
 
     <ErrorAlert
       v-if="listError"
@@ -17,7 +16,7 @@
     </p>
 
     <template v-else>
-      <div v-if="eligibleBackends.length > 1" class="space-y-1">
+      <div v-if="showBackendChoice" class="space-y-1">
         <label for="first-run-wizard-model-backend-choice" class="block text-sm font-medium">
           {{ $t('components.onboarding.OnboardingModelStep.backend_choice_label') }}
         </label>
@@ -134,13 +133,18 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, type components } from '@/lib/api/client'
-import { formatApiError } from '@/lib/api/formatError'
 import ModelBackendFormFields from '../model-backends/ModelBackendFormFields.vue'
 import AppSelect from '../shared/AppSelect.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Notice from '../shared/Notice.vue'
 import Button from '../ui/Button.vue'
-import { useModelBackendForm, type ModelBackendItem, type ProviderOption } from '../../composables/useModelBackendForm'
+import {
+  applyFirstPresetDefaults,
+  providerChoicesFromPresets,
+  useModelBackendForm,
+  type ModelBackendItem,
+  type ProviderOption,
+} from '../../composables/useModelBackendForm'
 
 type HealthCheckStatus = components['schemas']['ModelBackendHealthCheckResponse']['status']
 type HealthState = 'idle' | 'checking' | HealthCheckStatus | 'error'
@@ -184,6 +188,9 @@ const selectedBackend = computed(
   () => backends.value.find(backend => backend.id === selectedBackendId.value) ?? null,
 )
 const isCreating = computed(() => mode.value === 'create')
+const showBackendChoice = computed(() =>
+  eligibleBackends.value.length > 1 || (isCreating.value && eligibleBackends.value.length > 0),
+)
 const backendChoices = computed(() =>
   eligibleBackends.value.map(backend => ({ value: backend.id, label: backendIdentity(backend) })),
 )
@@ -193,13 +200,6 @@ const backendSummary = computed(() => {
   const providerLabel = providerOptions.value.find(option => option.value === backend.provider)?.label ?? backend.provider
   return `${backend.display_name} — ${providerLabel} · ${backend.model_id}`
 })
-const healthAnnouncement = computed(() => {
-  if (healthState.value === 'checking') return t('components.onboarding.OnboardingModelStep.health_checking')
-  if (healthState.value === 'healthy') return t('components.onboarding.OnboardingModelStep.health_passed')
-  if (healthState.value === 'not_applicable') return t('components.onboarding.OnboardingModelStep.health_not_applicable')
-  return healthMessage.value ?? ''
-})
-
 watch(saving, value => emit('update:saving', value), { immediate: true })
 watch(
   [formError, healthMessage],
@@ -207,29 +207,18 @@ watch(
   { immediate: true },
 )
 function applyFirstPreset(): void {
-  const first = presets.value[0]
-  if (!first) return
-  patchForm({
-    provider: first.provider,
-    model_id: first.default_model_id,
-    display_name: first.display_name,
-  })
+  applyFirstPresetDefaults(presets.value, formData, patchForm)
 }
 
 watch(presets, (list) => {
-  const seen = new Set<string>()
-  const choices: ProviderOption[] = []
-  for (const preset of list) {
-    if (seen.has(preset.provider)) continue
-    seen.add(preset.provider)
-    choices.push({ value: preset.provider, label: preset.display_name })
-  }
-  presetProviderChoices.value = choices
+  presetProviderChoices.value = providerChoicesFromPresets(list)
   applyFirstPreset()
 }, { immediate: true })
 
 watch(collapsed, (value) => {
   if (!value && mode.value === null) {
+    selectedBackendId.value = null
+    clearHealth()
     openAddForm()
     applyFirstPreset()
   }
@@ -297,7 +286,7 @@ async function loadBackends(): Promise<void> {
   try {
     const { data, error } = await api.GET('/api/v1/model-backends', { params: { query: { page_size: 100 } } })
     if (error || !data) {
-      listError.value = formatApiError(error)
+      listError.value = t('components.onboarding.OnboardingModelStep.list_error')
       emit('update:ready', false)
       return
     }
@@ -315,8 +304,8 @@ async function loadBackends(): Promise<void> {
     openAddForm()
     applyFirstPreset()
     clearHealth()
-  } catch (error: unknown) {
-    listError.value = formatApiError(error)
+  } catch {
+    listError.value = t('components.onboarding.OnboardingModelStep.list_error')
     emit('update:ready', false)
   } finally {
     loadingBackends.value = false

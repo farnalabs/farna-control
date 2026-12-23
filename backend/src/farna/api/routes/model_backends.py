@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -111,6 +111,17 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/model-backends", tags=["model-backends"])
 
 HealthCheckStatus = Literal["ok", "unhealthy", "not_applicable"]
+
+
+@dataclass(frozen=True)
+class _HealthCheckOutcome:
+    status: HealthCheckStatus
+    detail: str | None
+    reason_code: HealthReasonCode | None = None
+
+    def __iter__(self) -> Iterator[Any]:
+        yield self.status
+        yield self.detail
 
 
 def _encrypt(api_key: str, fernet_key: str) -> bytes:
@@ -376,7 +387,7 @@ async def _run_health_check_on_save(
     api_key: str | None,
     default_params: dict[str, Any],
     base_url: str | None = None,
-) -> tuple[HealthCheckStatus, str | None]:
+) -> _HealthCheckOutcome:
     """Best-effort test-inference health check run on save (PRD §8.1 ``health_check``).
 
     Builds the configured backend and runs its health check — a ``GET /models``
@@ -411,18 +422,27 @@ async def _run_health_check_on_save(
         # Provider cannot be constructed from API-supplied credentials — not a
         # health failure. Never persisted as last_health_check_error (the graph
         # validator would surface it as MODEL_BACKEND_UNHEALTHY on every run).
-        return "not_applicable", None
+        return _HealthCheckOutcome("not_applicable", None)
     try:
         result = await asyncio.wait_for(backend.health_check(), timeout=HEALTH_CHECK_TIMEOUT)
         if result.ok:
-            return "ok", None
-        return "unhealthy", _redact_health_error_detail(result.detail)
+            return _HealthCheckOutcome("ok", None)
+        detail = _redact_health_error_detail(result.detail)
+        reason_code = classify_health_failure(
+            detail,
+            status_code=result.status_code,
+            error_kind=result.error_kind,
+        )
+        return _HealthCheckOutcome("unhealthy", detail, reason_code)
     except asyncio.CancelledError:
         raise
     except HTTPException:
         raise
+    except TimeoutError:
+        return _HealthCheckOutcome("unhealthy", "Health check timed out", "timeout")
     except Exception as exc:
-        return "unhealthy", _redact_health_error_detail(str(exc))
+        detail = _redact_health_error_detail(str(exc))
+        return _HealthCheckOutcome("unhealthy", detail, classify_health_failure(detail))
 
 
 async def _persist_health_check_result(
@@ -472,20 +492,26 @@ async def _run_health_check_on_save_and_persist(
     user_id: uuid.UUID,
     org_role: str,
     base_url: str | None = None,
-) -> tuple[HealthCheckStatus, str | None]:
+) -> _HealthCheckOutcome:
     """Run the save-time health check outside the write transaction and persist it.
 
     Best-effort end to end: the entity write has already committed before this
     runs, so a check or persistence failure must not fail the request — the
     result is logged, not propagated.
     """
-    status_, detail = await _run_health_check_on_save(provider, model_id, api_key, default_params, base_url)
+    raw: Any = await _run_health_check_on_save(provider, model_id, api_key, default_params, base_url)
+    if isinstance(raw, _HealthCheckOutcome):
+        outcome = raw
+    else:
+        status_value, detail_value = raw
+        reason_value = classify_health_failure(detail_value) if status_value == "unhealthy" else None
+        outcome = _HealthCheckOutcome(status_value, detail_value, reason_value)
     try:
         await _persist_health_check_result(
             session,
             backend.id,
-            status_,
-            detail,
+            outcome.status,
+            outcome.detail,
             org_id=org_id,
             user_id=user_id,
             org_role=org_role,
@@ -494,7 +520,7 @@ async def _run_health_check_on_save_and_persist(
         raise
     except Exception:
         logger.exception("Failed to persist health check result for model backend %s", backend.id)
-    return status_, detail
+    return outcome
 
 
 def _audit_safe_backend_fields(updates: dict[str, Any]) -> dict[str, Any]:
@@ -631,8 +657,6 @@ class ModelBackendListResponse(BaseModel):
 class ModelBackendHealthCheckResponse(BaseModel):
     status: Literal["healthy", "unhealthy", "not_applicable"]
     detail: str | None = None
-    # A stable classification of an unhealthy result so the onboarding model
-    # step can show specific, recoverable copy instead of parsing provider text.
     reason_code: HealthReasonCode | None = None
     checked_at: datetime | None = None
 
@@ -1985,8 +2009,8 @@ async def recheck_model_backend_health_endpoint(
     result is persisted in a short transaction after the read transaction
     commits, so the network call never holds a DB connection or row lock.
     The check is bounded by ``HEALTH_CHECK_TIMEOUT``; an unhealthy result also
-    carries a stable ``reason_code`` classified from the sanitized detail so
-    onboarding can show specific recovery copy.
+    carries a stable ``reason_code`` classified from the sanitized provider
+    result so onboarding can show specific recovery copy.
     """
     base_url: str | None = None
     try:
@@ -2008,7 +2032,7 @@ async def recheck_model_backend_health_endpoint(
             except Exception:
                 logger.warning("Failed to decrypt credentials for model backend %s; health check skipped", backend_id)
                 api_key = None
-        status_, detail = await _run_health_check_on_save_and_persist(
+        outcome: Any = await _run_health_check_on_save_and_persist(
             session,
             mb,
             mb.provider,
@@ -2020,6 +2044,7 @@ async def recheck_model_backend_health_endpoint(
             org_role=principal.org_role,
             base_url=base_url,
         )
+        status_, detail = outcome
     except IntegrityError:
         logger.exception(_CODE_MODEL_BACKENDS_RECHECK_MODEL)
         raise HTTPException(
@@ -2048,7 +2073,9 @@ async def recheck_model_backend_health_endpoint(
             detail="An unexpected error occurred while re-checking model backend health.",
         ) from None
     label = {"ok": "healthy", "unhealthy": "unhealthy", "not_applicable": "not_applicable"}[status_]
-    reason_code = classify_health_failure(detail) if label == "unhealthy" else None
+    reason_code = getattr(outcome, "reason_code", None)
+    if reason_code is None and label == "unhealthy":
+        reason_code = classify_health_failure(detail)
     return ModelBackendHealthCheckResponse(status=label, detail=detail, reason_code=reason_code, checked_at=datetime.now(UTC))
 
 

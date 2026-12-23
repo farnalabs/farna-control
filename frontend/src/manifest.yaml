@@ -1529,9 +1529,6 @@ elements:
       - testid: first-run-wizard-model-backend-choice
         type: element
         dynamic_testid: false
-      - testid: first-run-wizard-model-health-announcer
-        type: element
-        dynamic_testid: false
       - testid: first-run-wizard-model-health-change
         type: button
         dynamic_testid: false
@@ -8994,7 +8991,7 @@ features:
         behaviours:
             # Model Backends table actions (FAR-3497)
             - "[x] The /admin/model-backends table shows a Pipelines count column populated by a batched pipeline_count in the model-backends list response (no per-row pipeline-references requests), opens a backend's paginated pipeline-reference list in a dialog from its non-zero count, and puts Edit and Delete in the shared row action menu while preserving the delete confirmation and accessible labels (frontend/src/views/AdminModelBackendsView.vue, frontend/src/__tests__/AdminModelBackendsView.spec.ts, backend/src/farna/api/routes/model_backends.py, backend/tests/unit/api/test_model_backends_endpoint.py)"
-            - "[x] POST /api/v1/model-backends/{backend_id}/health-check returns a stable reason_code on an unhealthy result (invalid_credentials, rate_limited, model_not_found, unreachable, timeout or unknown) classified from the sanitized provider detail via farna.model_backends.health.classify_health_failure, keeping the existing bounded health-check timeout, credential redaction and model_backend.update (operator) permission; healthy and not_applicable results carry no reason_code (backend/src/farna/model_backends/health.py, backend/src/farna/api/routes/model_backends.py, backend/tests/unit/model_backends/test_health_classification.py, backend/tests/unit/api/test_model_backend_health_check_classification.py)"
+            - "[x] POST /api/v1/model-backends/{backend_id}/health-check returns a stable reason_code on an unhealthy result (invalid_credentials, rate_limited, model_not_found, unreachable, timeout or unknown) classified from the sanitized provider result (status code, transport error kind or detail) via farna.model_backends.health.classify_health_failure, keeping the existing bounded health-check timeout, credential redaction and model_backend.update (operator) permission; healthy and not_applicable results carry no reason_code (backend/src/farna/model_backends/health.py, backend/src/farna/api/routes/model_backends.py, backend/tests/unit/model_backends/test_health_classification.py, backend/tests/unit/api/test_model_backend_health_check_classification.py)"
             # Per-agent runner bindings (FAR-592 / D6)
             - "[x] A per-agent runner binding resolves one decrypted Model Backend credential field host-side at provision time, keyed by a named target env var and sealed into the per-run egress broker token — the job container receives only the opaque token, never the provider credential (agent_runner_bindings, org-scoped, UNIQUE per org+agent+target; RESTRICT FK blocks deleting a bound backend at the DB level while the CRUD pre-delete inventory reports 'in use by N agents')"
             - "[x] Save-time validation: target_env_var must match [A-Za-z_][A-Za-z0-9_]*, be unique per agent, and never target a Farna Control-reserved var (RESERVED_ENV_VARS + FARNA_CONTROL_/GIT_ prefixes, tested constant); source_field must be a known credential field of the referenced backend's provider; the backend must be visible to the org"

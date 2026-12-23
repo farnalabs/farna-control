@@ -14,6 +14,7 @@ from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.db.models.model_backend import ModelBackend
+from farna.model_backends.base import HealthResult
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -195,3 +196,44 @@ def test_health_check_endpoint_refuses_viewer(health_client: tuple[TestClient, M
             client.close()
 
     assert resp.status_code == 403
+
+
+def test_health_check_endpoint_classifies_when_persist_mock_returns_a_plain_tuple(
+    health_client: tuple[TestClient, ModelBackend],
+) -> None:
+    client, _ = health_client
+    with patch(
+        "farna.api.routes.model_backends._run_health_check_on_save_and_persist",
+        new=AsyncMock(return_value=("unhealthy", "429 rate limit exceeded")),
+    ):
+        resp = client.post(f"/api/v1/model-backends/{_BACKEND_ID}/health-check")
+
+    assert resp.status_code == 200
+    assert resp.json()["reason_code"] == "rate_limited"
+
+
+@pytest.mark.asyncio
+async def test_bounded_health_check_uses_provider_status_code_for_reason() -> None:
+    from farna.api.routes import model_backends
+
+    fake = AsyncMock()
+    fake.health_check = AsyncMock(return_value=HealthResult(ok=False, detail="", status_code=403))
+    with patch("farna.api.routes.model_backends._build_backend", return_value=fake):
+        outcome = await model_backends._run_health_check_on_save("openai", "gpt-4o", "sk-test", {})
+
+    assert outcome.status == "unhealthy"
+    assert outcome.reason_code == "invalid_credentials"
+
+
+@pytest.mark.asyncio
+async def test_bounded_health_check_classifies_provider_timeout() -> None:
+    from farna.api.routes import model_backends
+
+    fake = AsyncMock()
+    fake.health_check = AsyncMock(side_effect=TimeoutError())
+    with patch("farna.api.routes.model_backends._build_backend", return_value=fake):
+        outcome = await model_backends._run_health_check_on_save("openai", "gpt-4o", "sk-test", {})
+
+    assert outcome.status == "unhealthy"
+    assert outcome.detail == "Health check timed out"
+    assert outcome.reason_code == "timeout"

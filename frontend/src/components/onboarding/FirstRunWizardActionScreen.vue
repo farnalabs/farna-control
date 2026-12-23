@@ -160,7 +160,12 @@ import Notice from '../shared/Notice.vue'
 import Input from '../ui/Input.vue'
 import Textarea from '../ui/Textarea.vue'
 import Button from '../ui/Button.vue'
-import { useModelBackendForm, type ProviderOption } from '../../composables/useModelBackendForm'
+import {
+  applyFirstPresetDefaults,
+  providerChoicesFromPresets,
+  useModelBackendForm,
+  type ProviderOption,
+} from '../../composables/useModelBackendForm'
 
 const props = withDefaults(defineProps<{
   modelBackendConfigured: boolean
@@ -215,25 +220,11 @@ const {
   patchForm,
   createBackend,
   closeForm,
-} = useModelBackendForm(presetProviderChoices)
+} = useModelBackendForm(presetProviderChoices, { presetsImmediate: !props.modelStepEnabled })
 
 watch(presets, (list) => {
-  const seen = new Set<string>()
-  const choices: ProviderOption[] = []
-  for (const preset of list) {
-    if (seen.has(preset.provider)) continue
-    seen.add(preset.provider)
-    choices.push({ value: preset.provider, label: preset.display_name })
-  }
-  presetProviderChoices.value = choices
-  if (list.length > 0 && !seen.has(formData.provider)) {
-    const first = list[0]
-    patchForm({
-      provider: first.provider,
-      model_id: formData.model_id || first.default_model_id,
-      display_name: formData.display_name || first.display_name,
-    })
-  }
+  presetProviderChoices.value = providerChoicesFromPresets(list)
+  applyFirstPresetDefaults(list, formData, patchForm)
 }, { immediate: true })
 
 if (!configured.value) openAddForm()

@@ -60,6 +60,36 @@ export interface ModelBackendPresetListResponse {
   base_url_providers: string[]
 }
 
+export interface ModelBackendFormOptions {
+  presetsImmediate?: boolean
+}
+
+export function providerChoicesFromPresets(presets: ModelBackendPreset[]): ProviderOption[] {
+  const seen = new Set<string>()
+  const choices: ProviderOption[] = []
+  for (const preset of presets) {
+    if (seen.has(preset.provider)) continue
+    seen.add(preset.provider)
+    choices.push({ value: preset.provider, label: preset.display_name })
+  }
+  return choices
+}
+
+export function applyFirstPresetDefaults(
+  presets: ModelBackendPreset[],
+  formData: ModelBackendFormState,
+  patch: (patch: Partial<ModelBackendFormState>) => void,
+): void {
+  const first = presets[0]
+  if (!first) return
+  if (formData.model_id || formData.display_name) return
+  patch({
+    provider: first.provider,
+    model_id: first.default_model_id,
+    display_name: first.display_name,
+  })
+}
+
 export interface ModelBackendForm {
   formData: ModelBackendFormState
   mode: Ref<ModelBackendFormMode | null>
@@ -162,6 +192,7 @@ function emptyForm(): ModelBackendFormState {
  */
 export function useModelBackendForm(
   providerChoices: MaybeRefOrGetter<ProviderOption[]>,
+  options: ModelBackendFormOptions = {},
 ): ModelBackendForm {
   const { t, te } = useI18n()
 
@@ -169,6 +200,7 @@ export function useModelBackendForm(
     () => api.GET('/api/v1/model-backends/presets'),
     {
       initialValue: { items: [], base_url_providers: [] } as ModelBackendPresetListResponse,
+      immediate: options.presetsImmediate !== false,
     },
   )
 
