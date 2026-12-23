@@ -19,12 +19,15 @@ from farna.core.runtime_provider import ExecProcess, ExecResult, ExecStreamChunk
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
+from farna.core.runtime_provider.local import WORKSPACE_DIR_PREFIX
 from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, stamp
 
 _log = logging.getLogger(__name__)
 
 _DEFAULT_IMAGE = "python:3.13-slim"
-_WORKSPACE_PREFIX = "modulo-workspace-"
+# The container-name prefix is the shared workspace prefix owned by the local
+# provider module (one definition for both tiers' workspace naming).
+_WORKSPACE_PREFIX = WORKSPACE_DIR_PREFIX
 _UUID_TRUNC_LEN = 12
 _CLOSE_DESTROY_TIMEOUT_S = 30
 # Bound for confirming an already-initiated container removal (AutoRemove

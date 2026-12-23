@@ -8,7 +8,8 @@ CI's "Test (Backend)" job.
 Modes
 -----
 Default (``--base origin/main``): every affected test file, every suite.
-Used ad hoc.
+Used ad hoc.  The ``native`` suite is deferred with a reason in this mode too
+(it needs a real installed native bundle and would otherwise skip/exit 5).
 
 ``--prepush``: the bounded profile wired into the ``prepush-affected-tests``
 hook.  It exists because a source change should exercise its tests *before* the
@@ -64,6 +65,19 @@ _PREPUSH_DEFERRED_SUITES: dict[str, str] = {
     # exits 5. It IS exercised by the dedicated K8s conformance workflow, so it
     # is deferred here like the other infrastructure-dependent suites.
     "conformance": "needs a live Kubernetes cluster; the K8s conformance workflow selects it explicitly",
+    # The native runner matrix drives a REAL installed native bundle (bundled
+    # MXC executor, bundled Postgres/Redis, local Docker engine); it skips at
+    # module level without that install and the dedicated
+    # native-runner-matrix.yml workflow runs it against a freshly built bundle.
+    "native": "needs a native bundle install (real MXC executor + local Docker engine); run by native-runner-matrix.yml",
+}
+#: Suites deferred in EVERY mode, including the default ad hoc invocation.
+#: These skip at module level (or collect zero tests and exit 5) without an
+#: environment this gate never provides; running one would report a false
+#: FAILED. ``pr_ready.verify_boundaries`` reads ``_PREPUSH_DEFERRED_SUITES``,
+#: where ``native`` stays listed too.
+_ALL_MODES_DEFERRED_SUITES: dict[str, str] = {
+    "native": "needs a native bundle install (real MXC executor + local Docker engine); run by native-runner-matrix.yml",
 }
 _PREPUSH_MAX_FILES = 40
 _PREPUSH_TIME_BUDGET_SECONDS = 600
@@ -339,12 +353,21 @@ def _apply_prepush_bounds(
 
 def _split_deferred(
     grouped: dict[str, list[str]],
+    *,
+    prepush: bool = True,
 ) -> tuple[dict[str, list[str]], list[tuple[str, str, list[str]]]]:
-    """Split *grouped* into (runnable, deferred) for the pre-push profile."""
+    """Split *grouped* into (runnable, deferred).
+
+    Some suites are deferred in every mode (the native matrix needs a real
+    installed bundle); the infrastructure-dependent ones are deferred in the
+    bounded pre-push profile only.
+    """
     runnable: dict[str, list[str]] = {}
     deferred: list[tuple[str, str, list[str]]] = []
     for suite, paths in grouped.items():
-        reason = _PREPUSH_DEFERRED_SUITES.get(suite)
+        reason = _ALL_MODES_DEFERRED_SUITES.get(suite)
+        if reason is None and prepush:
+            reason = _PREPUSH_DEFERRED_SUITES.get(suite)
         if reason is None:
             runnable[suite] = paths
         else:
@@ -352,11 +375,12 @@ def _split_deferred(
     return runnable, deferred
 
 
-def _report_deferred(deferred: list[tuple[str, str, list[str]]]) -> None:
-    """Print one loud line per suite the pre-push profile did not run."""
+def _report_deferred(deferred: list[tuple[str, str, list[str]]], *, prepush: bool = True) -> None:
+    """Print one loud line per suite the gate did not run."""
+    where = "at pre-push" if prepush else "by the affected-tests gate"
     for suite, reason, paths in deferred:
         print(
-            f"deferred to CI: suite [{suite}] ({len(paths)} file(s)) — {reason}; not run at pre-push (never silently skipped)",
+            f"deferred to CI: suite [{suite}] ({len(paths)} file(s)) — {reason}; not run {where} (never silently skipped)",
             file=sys.stderr,
         )
 
@@ -472,9 +496,8 @@ def main(argv: list[str] | None = None) -> int:
     # fail them spuriously (mirrors CI, which runs each suite as a separate
     # job). Selection is unchanged — every affected test still runs.
     grouped = _group_by_suite(test_paths)
-    if prepush:
-        grouped, deferred = _split_deferred(grouped)
-        _report_deferred(deferred)
+    grouped, deferred = _split_deferred(grouped, prepush=prepush)
+    _report_deferred(deferred, prepush=prepush)
 
     worst = 0
     deferred_by_budget: list[str] = []
