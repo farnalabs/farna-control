@@ -7,23 +7,6 @@
   "checkpointed_at": "2026-12-23T23:03:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798067009-5d5ecf97::4658": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1798067009-5d5ecf97",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "-lines coverage gate (before every backend PR)\\n\\nCI's merge train enforces 98% line and 98% branch coverage on changed production lines. Lead with the fast local check (only the selected tests run) - from the repo root after `uv sync --frozen` in `backend/`:\\n\\n```\\npython3 scripts/check_changed_coverage.py --modules <changed-module>[,<more>] [--tests <affected-test-path>]\\n```\\n\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-conflict-9p4pgdpy/repo && git log --oneline -5 && echo \\\"---\\\" && git diff --name-only --diff-filter=U && echo \\\"---\\\" && ls AGENTS.md 2>/dev/null && head -60 AGENTS.md 2>/dev/null\",\"time\":{\"start\":1798068725986,\"end\":1798068728106}},\"id\":\"prt_2a53f68c0001dexkeLP7ViAeFk\",\"sessionID\":\"ses_d5ac0b611ffeecDOyEIfX3I5fL\",\"messageID\":\"msg_2a53f5535001kKPoIN0KlMSsM2\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798068728156,\"sessionID\":\"ses_d5ac0b611ffeecDOyEIfX3I5fL\",\"part\":{\"id\":\"prt_2a53f7130001UZggl0LNSHRtru\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2a53f5535001kKPoIN0KlMSsM2\",\"sessionID\":\"ses_d5ac0b611ffeecDOyEIfX3I5fL\",\"type\":\"step-finish\",\"tokens\":{\"total\":23609,\"input\":1136,\"output\":187,\"reasoning\":14,\"cache\":{\"write\":0,\"read\":22272}},\"cost\":0.000357816}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T23:32:09Z",
-      "last_reason": "conflict_unresolved",
-      "pr_number": 4658,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "543d31bc-979a-443a-9900-9985c7175c47",
   "created_at": "2026-12-23T23:03:29Z",
   "dispatched_at": null,
@@ -141,6 +124,18 @@
       "number": 4667,
       "reason": "PR head changed before compose",
       "title": "feat(FAR-547): re-enable the Error Forwarders settings route"
+    },
+    {
+      "agent_returncode": 124,
+      "agent_stderr": "agent timed out after 900s",
+      "agent_timed_out": true,
+      "conflict_failure_reason": "conflict_agent_timeout",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "db2bd3303ba63489b9f29261822fc3482d7669d4",
+      "number": 4658,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
     }
   ],
   "included": [
@@ -166,19 +161,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "dist/far-3383-rules-projection",
-      "head_sha": "db2bd3303ba63489b9f29261822fc3482d7669d4",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: none",
-        "area: backend",
-        "area: docs"
-      ],
-      "number": 4658,
-      "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
-    },
     {
       "head_ref": "slop/FAR-3175-schema-editor-spec",
       "head_sha": "124142256e17f33049bf569c1296a0feee14fdb3",
@@ -244,6 +226,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T23:33:20Z",
+  "updated_at": "2026-12-23T23:48:45Z",
   "version": 1
 }
