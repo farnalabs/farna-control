@@ -9,16 +9,18 @@
   "compose_checkpoints": [],
   "conflict_retries": {
     "1798030465-bbacaf56::4547": {
-      "agent_returncode": 1,
-      "attempts": 1,
+      "agent_returncode": 0,
+      "attempts": 2,
       "batch_id": "1798030465-bbacaf56",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Wed, 23 Dec 2026 13:33:09 GMT\",\"fly-request-id\":\"01MAHHP2W2Y6306V5CXT26F08M-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"55f6a765-5721-42ca-9943-bc8475958b5a\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/e06a2938-7371-473b-a3b6-f6a44eab2536/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
+        "agent_stdout": "write\":0,\"read\":35328}},\"cost\":0.000253434}}\n{\"type\":\"step_start\",\"timestamp\":1798033099489,\"sessionID\":\"ses_d5ce0b45dffe0LiQD6tzAiJY1Y\",\"part\":{\"id\":\"prt_2a31fcad9001IdwWnZNnQcdkzD\",\"messageID\":\"msg_2a31fbdd6001AknF34LixS69B7\",\"sessionID\":\"ses_d5ce0b45dffe0LiQD6tzAiJY1Y\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798033100128,\"sessionID\":\"ses_d5ce0b45dffe0LiQD6tzAiJY1Y\",\"part\":{\"id\":\"prt_2a31fcbdb001t75uixVvAJnlxd\",\"messageID\":\"msg_2a31fbdd6001AknF34LixS69B7\",\"sessionID\":\"ses_d5ce0b45dffe0LiQD6tzAiJY1Y\",\"type\":\"text\",\"text\":\"Resolved `.github/pipeline-heartbeat.json`: kept the batch branch pipeline list and added the incoming `real-roll-rehearsal.yml` entry. JSON parses (34 pipelines), no conflict markers remain, and `git diff --check` passes.\",\"time\":{\"start\":1798033099739,\"end\":1798033100083}}}\n{\"type\":\"step_finish\",\"timestamp\":1798033100129,\"sessionID\":\"ses_d5ce0b45dffe0LiQD6tzAiJY1Y\",\"part\":{\"id\":\"prt_2a31fcd37001sMXSvBTWqTRCq0\",\"reason\":\"stop\",\"messageID\":\"msg_2a31fbdd6001AknF34LixS69B7\",\"sessionID\":\"ses_d5ce0b45dffe0LiQD6tzAiJY1Y\",\"type\":\"step-finish\",\"tokens\":{\"total\":35905,\"input\":498,\"output\":55,\"reasoning\":24,\"cache\":{\"write\":0,\"read\":35328}},\"cost\":0.000228084}}\n"
       },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T13:33:09Z",
-      "last_reason": "conflict_agent_exit",
+      "forbidden_paths": [
+        ".github/pipeline-heartbeat.json"
+      ],
+      "last_failure_at": "2026-12-23T13:38:20Z",
+      "last_reason": "conflict_forbidden_paths",
       "pr_number": 4547,
       "timed_out": false,
       "timeout_seconds": 900.0
@@ -272,6 +274,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T13:34:20Z",
+  "updated_at": "2026-12-23T13:38:20Z",
   "version": 1
 }
