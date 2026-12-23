@@ -5,6 +5,7 @@ adr: []
 code:
   - backend/src/farna/api/routes/auth.py
   - backend/src/farna/api/routes/sso.py
+  - backend/src/farna/auth/login_lockout.py
   - frontend/src/views/LoginView.vue
   - frontend/src/views/AcceptInviteView.vue
   - frontend/src/views/ForceChangePasswordView.vue
@@ -15,6 +16,8 @@ unit-tests:
   - backend/tests/unit/auth/test_login_endpoint.py
   - backend/tests/unit/api/test_auth_rate_limiter.py
   - backend/tests/unit/rate_limiter/test_auth_rate_limiter.py
+  - backend/tests/unit/auth/test_login_lockout.py
+  - backend/tests/unit/api/test_login_lockout_route.py
 bdd:
   - backend/tests/bdd/features/auth/login.feature
   - backend/tests/bdd/features/auth/jwt_security.feature
@@ -125,6 +128,32 @@ clients.
       allows a recovered run to rotate); a rotated or revoked key leaves every
       historical run binding snapshot untouched
       <!-- behaviour: auth-16 | tests: backend/tests/unit/auth/test_api_key.py::test_rotate_api_key_revokes_previous_named_key_and_mints_replacement, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_revoked_key, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_revoked_owner_state, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_when_any_linked_key_is_revoked, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_allows_rotation_after_teardown_revocation, backend/tests/unit/auth/test_api_key.py::test_async_run_token_mint_denial_fails_closed_on_read_error, backend/tests/integration/test_key_lifecycle_snapshot.py::test_key_rotation_revokes_previous_key_immediately, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_key_cannot_mint_broker_token_and_historical_snapshot_is_unchanged, backend/tests/integration/test_key_lifecycle_snapshot.py::test_teardown_revoked_run_key_allows_recovery_rotation -->
+
+## Brute-force protection (FAR-3496)
+
+Password login has two independent failed-login dimensions. The per-IP
+dimension (`AuthRateLimitMiddleware`, Redis) applies exponential backoff to
+auth POST/PUT/PATCH requests. The per-account dimension
+(`backend/src/farna/auth/login_lockout.py`, table `login_lockouts`, migration
+`0390_login_lockouts`) is durable in PostgreSQL: each attempt is counted
+atomically under a row lock before password verification, and after
+`FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS` failed attempts (default 5) inside
+`FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS` (default 900s), further attempts
+answer `429` with `Retry-After` for a cool-down of
+`FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS` (default 900s), doubling per repeat
+lockout up to `FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS` (default 3600s).
+The key is a SHA-256 hash of the normalised email address, so an existing and a
+non-existing address receive the same response (no enumeration leak); a
+successful login resets the counter and strike, and the cool-down expires on
+its own. Live break-glass accounts are exempt from the per-account dimension
+(still subject to the per-IP backoff) so emergency recovery is not blocked.
+Each lockout trigger emits a `login_account_locked` audit event under the
+account's organisation (the earliest active membership) or the system org when
+no account resolves with an active membership, with the email hash, strike
+count and cool-down (never the raw email). Proven by
+`backend/tests/unit/auth/test_login_lockout.py`,
+`backend/tests/unit/api/test_login_lockout_route.py` and
+`backend/tests/integration/test_login_lockout_persistence.py`.
 
 ## Token-claim contract (FAR-3097)
 
