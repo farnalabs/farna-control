@@ -19282,6 +19282,8 @@ export interface components {
             status: "healthy" | "unhealthy" | "not_applicable";
             /** Detail */
             detail?: string | null;
+            /** Reason Code */
+            reason_code?: ("invalid_credentials" | "rate_limited" | "model_not_found" | "unreachable" | "timeout" | "unknown") | null;
             /** Checked At */
             checked_at?: string | null;
         };

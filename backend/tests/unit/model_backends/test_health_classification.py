@@ -1,0 +1,50 @@
+"""Unit tests for the bounded model-backend health failure classifier.
+
+The onboarding model step branches on the stable ``reason_code``; these tests
+pin every classification class plus the safe fallback so a wording change in a
+provider error cannot silently collapse to the wrong recovery copy.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from farna.model_backends.health import classify_health_failure
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        ("401 Incorrect API key provided", "invalid_credentials"),
+        ('{"error": {"code": "invalid_api_key"}}', "invalid_credentials"),
+        ("Error code: 403 - forbidden", "invalid_credentials"),
+        ("429 rate limit exceeded", "rate_limited"),
+        ("rate_limit_exceeded: too many requests", "rate_limited"),
+        ("404 model not found", "model_not_found"),
+        ("The model `gpt-5` does not exist", "model_not_found"),
+        ("Health check timed out", "timeout"),
+        ("All connection attempts failed", "unreachable"),
+        ("Connection refused", "unreachable"),
+        ("boom", "unknown"),
+    ],
+    ids=[
+        "401-detail",
+        "invalid-api-key-json",
+        "403-forbidden",
+        "429-rate-limit",
+        "rate-limit-exceeded",
+        "404-model-not-found",
+        "model-does-not-exist",
+        "timed-out",
+        "all-connections-failed",
+        "connection-refused",
+        "unknown-detail",
+    ],
+)
+def test_classify_health_failure_maps_detail_to_reason_code(detail: str, expected: str) -> None:
+    assert classify_health_failure(detail) == expected
+
+
+def test_classify_health_failure_treats_missing_detail_as_unknown() -> None:
+    assert classify_health_failure(None) == "unknown"
+    assert classify_health_failure("") == "unknown"

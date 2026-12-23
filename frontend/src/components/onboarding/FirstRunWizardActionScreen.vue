@@ -15,7 +15,7 @@
       </li>
     </ul>
 
-    <section class="space-y-2" aria-labelledby="first-run-wizard-model-heading">
+    <section v-if="!modelStepEnabled" class="space-y-2" aria-labelledby="first-run-wizard-model-heading">
       <h3 id="first-run-wizard-model-heading" class="text-sm font-semibold">{{ $t('components.onboarding.FirstRunWizard.model_heading') }}</h3>
       <p v-if="presetsError" class="text-sm text-destructive" data-testid="first-run-wizard-presets-error">
         {{ $t('components.onboarding.FirstRunWizard.presets_error') }}
@@ -47,6 +47,13 @@
       />
       <p v-if="formError" class="text-sm text-destructive" data-testid="first-run-wizard-model-error">{{ formError }}</p>
     </section>
+    <OnboardingModelStep
+      v-else
+      ref="modelStepRef"
+      @update:ready="modelStepReady = $event"
+      @update:saving="modelStepSaving = $event"
+      @update:error="modelStepError = $event"
+    />
 
     <div class="space-y-1">
       <label for="first-run-wizard-spec-input" class="block text-sm font-medium">{{ $t('components.onboarding.FirstRunWizard.spec_label') }}</label>
@@ -147,19 +154,23 @@ import { useI18n } from 'vue-i18n'
 import { api, type components } from '@/lib/api/client'
 import { formatApiError } from '@/lib/api/formatError'
 import ModelBackendFormFields from '../model-backends/ModelBackendFormFields.vue'
+import OnboardingModelStep from './OnboardingModelStep.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Notice from '../shared/Notice.vue'
 import Input from '../ui/Input.vue'
 import Textarea from '../ui/Textarea.vue'
 import Button from '../ui/Button.vue'
-import { useModelBackendForm, type ProviderOption } from '../../composables/useModelBackendForm'
+import { useModelBackendForm, type ModelBackendItem, type ProviderOption } from '../../composables/useModelBackendForm'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   modelBackendConfigured: boolean
   runnerReadiness: components['schemas']['RunnerReadiness'] | null
   dismissing: boolean
   dismissError: string | null
-}>()
+  modelStepEnabled?: boolean
+}>(), {
+  modelStepEnabled: false,
+})
 
 const emit = defineEmits<{
   (e: 'run', payload: { modelBackendName: string | null }): void
@@ -179,6 +190,13 @@ const { t } = useI18n()
 const createdLocally = ref(false)
 const configured = computed(() => props.modelBackendConfigured || createdLocally.value)
 const collapsed = ref(props.modelBackendConfigured)
+const modelStepRef = ref<{ prepare: () => Promise<ModelBackendItem | null> } | null>(null)
+const modelStepReady = ref(false)
+const modelStepSaving = ref(false)
+const modelStepError = ref<string | null>(null)
+const modelStepAvailable = computed(() => props.modelStepEnabled)
+const effectiveSaving = computed(() => saving.value || modelStepSaving.value)
+const effectiveError = computed(() => formError.value ?? modelStepError.value)
 
 const presetProviderChoices = ref<ProviderOption[]>([])
 
@@ -224,8 +242,8 @@ watch(collapsed, (value) => {
   if (!value && !mode.value) openAddForm()
 })
 
-watch(saving, (value) => emit('update:saving', value), { immediate: true })
-watch(formError, (value) => emit('update:error', value), { immediate: true })
+watch(effectiveSaving, (value) => emit('update:saving', value), { immediate: true })
+watch(effectiveError, (value) => emit('update:error', value), { immediate: true })
 
 const modelStateText = computed(() =>
   configured.value
@@ -270,9 +288,10 @@ watch(repositoryPath, () => {
 })
 
 const canRun = computed(() => {
-  if (saving.value || props.dismissing) return false
+  if (saving.value || modelStepSaving.value || props.dismissing) return false
   if (probeLoading.value || probeDeclined.value) return false
   if (!spec.value.trim()) return false
+  if (modelStepAvailable.value) return modelStepReady.value
   return configured.value || canSubmitCreate.value
 })
 
@@ -325,6 +344,13 @@ async function handleRun(): Promise<void> {
   if (repositoryPath.value.trim() && probeResult.value?.outcome !== 'pass') {
     const result = await checkRepository()
     if (result?.outcome !== 'pass') return
+  }
+  if (modelStepAvailable.value) {
+    if (!modelStepReady.value) return
+    const backend = await modelStepRef.value?.prepare()
+    if (!backend) return
+    emit('run', { modelBackendName: backend.display_name || backend.name })
+    return
   }
   if (configured.value) {
     // An already-configured org may have several backends; the wizard has not

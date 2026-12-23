@@ -12,12 +12,15 @@ code:
   - backend/src/farna/core/mcp/scope_validator.py
   - backend/src/farna/core/team_visibility.py
   - backend/src/farna/model_backends/base.py
+  - backend/src/farna/model_backends/health.py
   - backend/src/farna/model_backends/openai
   - backend/src/farna/model_backends/anthropic
   - backend/src/farna/db/models/model_backend.py
 unit-tests:
   - backend/tests/unit/model_backend_hub/test_hub.py
   - backend/tests/unit/model_backends/test_base.py
+  - backend/tests/unit/model_backends/test_health_classification.py
+  - backend/tests/unit/api/test_model_backend_health_check_classification.py
   - backend/tests/unit/model_backends/test_openai.py
   - backend/tests/unit/model_backends/test_anthropic.py
   - backend/tests/unit/model_backends/test_shared.py
@@ -57,6 +60,13 @@ selecting a healthy configured fallback or rotating across the org's healthy bac
 and provider adapters under `backend/src/farna/model_backends/*` implement the
 `ModelBackendBase` contract with per-provider configuration (most wrap a
 LangChain `BaseChatModel` internally).
+
+The bounded health-check route (`POST /api/v1/model-backends/{backend_id}/health-check`,
+reusing `HEALTH_CHECK_TIMEOUT`) returns a stable `reason_code` on an unhealthy result
+(`invalid_credentials`, `rate_limited`, `model_not_found`, `unreachable`, `timeout`,
+`unknown`) classified from the redacted detail by `classify_health_failure` in
+`backend/src/farna/model_backends/health.py`; healthy and `not_applicable` results
+carry no `reason_code`.
 
 ## Behaviors
 

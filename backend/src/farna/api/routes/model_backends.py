@@ -89,6 +89,7 @@ from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.model_backends.base import HEALTH_CHECK_TIMEOUT
+from farna.model_backends.health import HealthReasonCode, classify_health_failure
 from farna.settings import Settings, get_settings
 from farna.util import sanitise_log_value as _sanitise_log_value
 
@@ -630,6 +631,9 @@ class ModelBackendListResponse(BaseModel):
 class ModelBackendHealthCheckResponse(BaseModel):
     status: Literal["healthy", "unhealthy", "not_applicable"]
     detail: str | None = None
+    # A stable classification of an unhealthy result so the onboarding model
+    # step can show specific, recoverable copy instead of parsing provider text.
+    reason_code: HealthReasonCode | None = None
     checked_at: datetime | None = None
 
 
@@ -1980,6 +1984,9 @@ async def recheck_model_backend_health_endpoint(
     The stored credential is decrypted and re-pinged against the provider; the
     result is persisted in a short transaction after the read transaction
     commits, so the network call never holds a DB connection or row lock.
+    The check is bounded by ``HEALTH_CHECK_TIMEOUT``; an unhealthy result also
+    carries a stable ``reason_code`` classified from the sanitized detail so
+    onboarding can show specific recovery copy.
     """
     base_url: str | None = None
     try:
@@ -2041,7 +2048,8 @@ async def recheck_model_backend_health_endpoint(
             detail="An unexpected error occurred while re-checking model backend health.",
         ) from None
     label = {"ok": "healthy", "unhealthy": "unhealthy", "not_applicable": "not_applicable"}[status_]
-    return ModelBackendHealthCheckResponse(status=label, detail=detail, checked_at=datetime.now(UTC))
+    reason_code = classify_health_failure(detail) if label == "unhealthy" else None
+    return ModelBackendHealthCheckResponse(status=label, detail=detail, reason_code=reason_code, checked_at=datetime.now(UTC))
 
 
 @router.delete(

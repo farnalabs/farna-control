@@ -56,6 +56,7 @@
         :runner-readiness="runnerReadiness"
         :dismissing="store.dismissing"
         :dismiss-error="store.error"
+        :model-step-enabled="props.modelStepEnabled"
         @run="handleRun"
         @dismiss="handleDismiss"
         @update:saving="formSaving = $event"
@@ -128,6 +129,12 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'goal-continue', goal: FirstRunGoal): void
 }>()
+
+const props = withDefaults(defineProps<{
+  modelStepEnabled?: boolean
+}>(), {
+  modelStepEnabled: false,
+})
 
 const dialogId = useId()
 const { t } = useI18n()

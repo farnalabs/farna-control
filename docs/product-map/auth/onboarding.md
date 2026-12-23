@@ -4,9 +4,13 @@ prd: N/A
 adr: []
 code:
   - backend/src/farna/api/routes/onboarding.py
+  - frontend/src/components/onboarding/OnboardingModelStep.vue
 unit-tests:
   - backend/tests/unit/api/test_onboarding.py
   - backend/tests/unit/api/test_onboarding_first_run.py
+  - backend/tests/unit/api/test_model_backend_health_check_classification.py
+  - frontend/src/__tests__/components/OnboardingModelStep.spec.ts
+  - frontend/src/__tests__/components/FirstRunWizardActionScreen.modelStep.spec.ts
 bdd:
   - backend/tests/bdd/features/onboarding/sdlc_onboarding.feature
 depends-on:
@@ -86,6 +90,22 @@ contract: `POST /api/v1/onboarding/seed-examples` and
       outside the wizard contract) creates a starter pipeline for the org and
       returns its id and name
       <!-- behaviour: onboarding-10 | tests: backend/tests/unit/api/test_onboarding.py::test_create_starter_pipeline -->
+
+## Onboarding model step
+
+The reusable model step (`frontend/src/components/onboarding/OnboardingModelStep.vue`)
+reuses an active model backend silently with a compact summary and Change control,
+shows the shared model-backend form only when no suitable backend exists (or after
+Change), lists configured models with provider and model identity, and runs the
+bounded `POST /api/v1/model-backends/{id}/health-check` before reporting the step
+ready. Unhealthy results carry a `reason_code` (`invalid_credentials`, `rate_limited`,
+`model_not_found`, `unreachable`, `timeout`, `unknown`; classified in
+`backend/src/farna/model_backends/health.py`) and show specific recovery copy with
+Retry and Choose another actions; `not_applicable` is shown truthfully as unverified.
+The step is wired into `FirstRunWizardActionScreen` behind the explicit
+`modelStepEnabled` prop (default false, threaded from `FirstRunWizardModal`), leaving
+the existing first-run flow unchanged by default. Credentials stay out of emitted
+events, URLs, logs and persisted onboarding state.
 
 ## Known Gaps
 
