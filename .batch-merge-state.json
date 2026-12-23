@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
-  "batch_head_sha": "62a01f5fb61ea2f698cce845f35de165ab2729b9",
+  "batch_head_sha": "7eaa5527ca8a8ad248d81acc96b304ad1fdd27f2",
   "batch_id": "1798046126-0fcfd832",
   "branch": "batch/1798046126-0fcfd832",
   "checkpointed_at": "2026-12-23T17:15:38Z",
@@ -427,7 +427,62 @@
       "message": "could not AST-scan row-lock sites: backend/src/farna/_types.py: SyntaxError: invalid syntax (_types.py, line 13); backend/src/farna/api/db_error_handling.py: SyntaxError: expected '(' (db_error_handling.py, line 400); backend/src/farna/api/mcp_server.py: SyntaxError: expected '(' (mcp_server.py, line 2491); backend/src/farna/api/routes/agents.py: SyntaxError: expected '(' (agents.py, line 608); backend/src/farna/api/routes/runs.py: SyntaxError: expected '(' (runs.py, line 247); backend/src/farna/auth/dependencies.py: SyntaxError: expected '(' (dependencies.py, line 83); backend/src/farna/core/events/event_bus.py: SyntaxError: invalid syntax (event_bus.py, line 17); backend/src/farna/core/library_service/__init__.py: SyntaxError: expected '(' (__init__.py, line 127); backend/src/farna/core/license.py: SyntaxError: expected '(' (license.py, line 726); backend/src/farna/core/pipeline_engine/retry_compensation.py: SyntaxError: expected '(' (retry_compensation.py, line 515)"
     }
   ],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 0,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "preflight:lock_inventory",
+      "group_total": 2,
+      "partial": false,
+      "sha": "7eaa5527ca8a8ad248d81acc96b304ad1fdd27f2"
+    }
+  ],
+  "repair_commit": "7eaa5527ca8a8ad248d81acc96b304ad1fdd27f2",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "lock_inventory"
+        ],
+        "key": "preflight:lock_inventory",
+        "kind": "preflight",
+        "paths": [
+          "backend/src/farna/_types.py",
+          "backend/src/farna/api/db_error_handling.py",
+          "backend/src/farna/api/mcp_server.py",
+          "backend/src/farna/api/routes/agents.py",
+          "backend/src/farna/api/routes/runs.py",
+          "backend/src/farna/auth/dependencies.py",
+          "backend/src/farna/core/events/event_bus.py",
+          "backend/src/farna/core/library_service/__init__.py",
+          "backend/src/farna/core/license.py",
+          "backend/src/farna/core/pipeline_engine/retry_compensation.py",
+          "backend/src/farna/core/team_visibility.py",
+          "backend/src/farna/db/crud/_gate_advisory_lock.py",
+          "backend/src/farna/db/crud/base.py",
+          "backend/src/farna/db/soft_delete.py"
+        ]
+      },
+      {
+        "jobs": [
+          "migration_heads"
+        ],
+        "key": "preflight:migration_heads",
+        "kind": "preflight",
+        "paths": [
+          "backend/src/farna/db/migrations/versions/0390_login_lockouts.py",
+          "backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "preflight:lock_inventory"
+    ],
+    "run_id": 0
+  },
   "run_id": null,
-  "updated_at": "2026-12-23T17:43:48Z",
+  "updated_at": "2026-12-23T17:50:57Z",
   "version": 1
 }
