@@ -444,13 +444,13 @@ def _validate_generic_agent(
     if is_executable and not description:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(f"Generic agent '{name}' has no description. User-defined executable agents must include a description so that pipeline authors can understand the agent's purpose."),
+            detail=(f"Generic agent '{name}' has no description. User-defined executable Agent definitions must include a description so that pipeline authors can understand the Agent definition's purpose."),
         )
 
     if not is_executable and not description:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(f"Non-executable agent '{name}' has no description. Template and blueprint agents must include a description that documents the intended use of the agent."),
+            detail=(f"Non-executable agent '{name}' has no description. Template and blueprint Agent definitions must include a description that documents the intended use of the Agent definition."),
         )
 
     if is_executable and not checks:

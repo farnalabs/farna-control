@@ -350,7 +350,7 @@ describe('ParameterSchemasView — delete schema', () => {
     const confirmBtn = wrapper.findAll('button').find((b) => b.text() === 'Delete')
     await confirmBtn!.trigger('click')
     await flush()
-    expect(wrapper.text()).toContain('Cannot delete: schema is referenced by agents or parameter sets.')
+    expect(wrapper.text()).toContain('Cannot delete: schema is referenced by Agent definitions or parameter sets.')
   })
 
   it('other delete failures surface the formatted error', async () => {

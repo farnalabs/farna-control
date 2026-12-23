@@ -23,6 +23,7 @@ unit-tests:
   - frontend/src/__tests__/AgentCatalogueView.spec.ts
   - frontend/src/__tests__/AgentEditorView.spec.ts
   - frontend/tests/e2e/agent-catalogue.spec.ts
+  - frontend/tests/e2e/journeys/agent-catalogue-journey.spec.ts
 bdd: []
 depends-on:
   - feat-pipelines
@@ -62,7 +63,7 @@ existing-agent node to the pipeline graph through the shared graph write path.
 - [x] AGT-03: adding a catalogue agent to a pipeline maps to the existing Agent
       entity and agent node, and interface copy keeps catalogue Agents distinct
       from the existing Agent definition on every surface.
-      <!-- behaviour: agents-catalogue-03 | tests: backend/tests/unit/api/test_agent_catalogue_roundtrip.py::test_add_to_pipeline_creates_existing_agent_entity_and_agent_node, frontend/tests/e2e/agent-catalogue.spec.ts::adds a catalogue bundle to a pipeline and shows the existing Agent node, backend/tests/architecture/test_agents_catalogue_copy.py::test_agents_label_is_used_only_for_the_catalogue -->
+      <!-- behaviour: agents-catalogue-03 | tests: backend/tests/unit/api/test_agent_catalogue_roundtrip.py::test_add_to_pipeline_creates_existing_agent_entity_and_agent_node, frontend/tests/e2e/agent-catalogue.spec.ts::adds a catalogue bundle to a pipeline and shows the existing Agent node, frontend/tests/e2e/journeys/agent-catalogue-journey.spec.ts::adds a catalogue bundle to a created pipeline and persists the Agent node, backend/tests/architecture/test_agents_catalogue_copy.py::test_agents_label_is_used_only_for_the_catalogue -->
 - [x] The catalogue API fails loudly on an unknown bundle (404) and delegates
       pipeline graph-write failures through the shared finaliser (503 for a busy
       snapshot lock, 422 for a rejected content write, 404 when the pipeline row
@@ -92,4 +93,6 @@ existing-agent node to the pipeline graph through the shared graph write path.
   creates the existing Agent entity and appends an agent node through the shared
   graph write and snapshot path. Covered by backend unit/route/real-SQLite
   round-trip tests, the copy/terminology architecture test, Vitest interface
-  tests and a Playwright e2e add-to-pipeline flow.
+  tests, a mocked-transport Playwright UI flow and a real-stack Playwright
+  journey that adds a bundle through the UI and verifies the persisted Agent
+  node through the graph API.
