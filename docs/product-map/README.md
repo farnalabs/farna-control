@@ -261,7 +261,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-determination** - Read-only SDLC determination scan, evidence-backed proposal review, and a recorded review decision that never activates a pipeline - routes: `/determination`
 
 ### Monitor
-- **feat-observability** - Error dashboard and observability exports (Error Forwarders and Browser Monitoring deferred from the MVP nav – hidden via unreleased; see FAR-547 / FAR-543) - routes: `/settings/observability`, `/admin/errors`, `/admin/errors/:id`
+- **feat-observability** - Error dashboard and observability exports (Error Forwarders deferred from the MVP nav – hidden via unreleased; see FAR-547; Browser Monitoring is re-enabled for instance administrators – see FAR-543) - routes: `/settings/observability`, `/settings/monitoring`, `/admin/errors`, `/admin/errors/:id`
 - **feat-notifications** - Notifications, email delivery, and notification logs - routes: `/notifications`, `/settings/email`, `/admin/notification-delivery`, `/settings/notifications`
 - **feat-costs** - Cost tracking, spend limits, cost controls, and cost components - routes: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`, `/admin/costs/components`
 - **feat-hitl** - Human-in-the-loop approval gates and review - routes: `/settings/hitl-review`
