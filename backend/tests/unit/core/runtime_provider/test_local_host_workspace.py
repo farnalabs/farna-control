@@ -33,7 +33,7 @@ def _spec(**overrides: object) -> WorkspaceSpec:
         "timeout_seconds": 30,
     }
     fields.update(overrides)
-    return WorkspaceSpec(**fields)  # type: ignore[arg-type]
+    return WorkspaceSpec(**fields)  # type: ignore[arg-type]  # loose override bundle in test helper
 
 
 async def test_host_folder_is_used_as_workspace_and_never_deleted(provider: LocalRuntimeProvider, tmp_path: Path) -> None:

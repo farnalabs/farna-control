@@ -31,8 +31,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import uuid
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, cast
 
 from farna.core.workspace_errors import PendingWorkspaceSelection
@@ -151,6 +153,36 @@ async def emit_workspace_mount_audit(
         _log.warning("runner_dispatch.workspace_mount_audit_failed", exc_info=True)
 
 
+_DOCKER_RUNNER_UID = 1001
+_DOCKER_RUNNER_GID = 1001
+
+
+def _docker_runner_can_access(folder: SelectedWorkspaceFolder) -> bool:
+    """Check the host folder is accessible to Docker's workspace user (1001).
+
+    Only enforced on Linux for a path visible to this process (a daemon-mapped
+    Compose path is owned/initialised by ``workspace-init`` and Docker Desktop
+    on macOS/Windows virtualises ownership, so the host bits are unreliable
+    there). The Docker provider runs every workspace container as 1001:1001;
+    an owner-only native default folder (0700) would otherwise pass dispatch
+    and fail later with an opaque container EACCES.
+    """
+    if sys.platform != "linux" or folder.docker_host_mapped:
+        return True
+    try:
+        status = Path(folder.path).stat()
+    except OSError:
+        return False
+    required = 0o5 if folder.read_only else 0o7
+    if status.st_uid == _DOCKER_RUNNER_UID:
+        actual = (status.st_mode >> 6) & 0o7
+    elif status.st_gid == _DOCKER_RUNNER_GID:
+        actual = (status.st_mode >> 3) & 0o7
+    else:
+        actual = status.st_mode & 0o7
+    return (actual & required) == required
+
+
 async def _docker_host_path_for_selected(
     selected: SelectedWorkspaceFolder,
     org_uuid: uuid.UUID,
@@ -265,4 +297,10 @@ async def resolve_selected_workspace(
         )
     if provider_type == "runner_docker":
         selected = await _docker_host_path_for_selected(selected, org_uuid)
+        if not await asyncio.to_thread(_docker_runner_can_access, selected):
+            raise WorkspaceSelectionRefusedError(
+                "workspace_folder_not_accessible_to_runner",
+                f"Allowlisted workspace folder '{selected.name}' is not accessible to the Docker runner user (uid/gid 1001). Grant uid/gid 1001 read/write access (for example chgrp 1001 and chmod 0770) or select a folder it can access.",
+                folder_id=selected.id,
+            )
     return selected

@@ -552,6 +552,7 @@ async def resolve_sandbox_dispatch_route(
     if is_air_gap_mode_enabled() and not provider_type_is_air_gap_capable(provider_type):
         raise AirGapSubstrateRefusedError(provider_type)
     validate_persistence_for_provider(profile)
+    _reject_workspace_selection_for_unsupported_provider(profile, provider_type)
     if provider_type == "e2b":
         hub, provider = await _build_dispatch_hub_provider(profile)
         return RunnerDispatchRoute(
@@ -722,6 +723,30 @@ def validate_e2b_dispatch_timeout(sandbox_timeout: Any, *, max_timeout_seconds: 
         raise SandboxDispatchTimeoutValidationError(f"sandbox_agent timeout_seconds={timeout_value} exceeds the {cap_name} cap (loud validation, effective cap <= {cap}) — adjust the node configuration instead of relying on a silent clamp.")
 
 
+def _reject_workspace_selection_for_unsupported_provider(profile: Any, provider_type: str) -> None:
+    """Refuse a workspace selection on a provider that cannot mount it.
+
+    Only ``local`` and ``runner_docker`` implement host workspace folders. A
+    profile on any other provider (E2B, Kubernetes) carrying
+    ``workspace_folder_id`` or ``workspace_path`` must fail closed rather than
+    silently ignoring the selection (which would run in an ephemeral workspace
+    with no mount and no audit record).
+    """
+    if provider_type in ("local", "runner_docker"):
+        return
+    cfg = getattr(profile, "config_json", None)
+    if not isinstance(cfg, dict):
+        return
+    raw_id = cfg.get("workspace_folder_id")
+    has_selection = "workspace_path" in cfg or (raw_id is not None and raw_id != "")
+    if not has_selection:
+        return
+    raise WorkspaceFolderRefusedError(
+        "workspace_selection_unsupported",
+        f"Environment profile provider '{provider_type}' does not support host workspace selection. Use a local or runner_docker profile, or clear config_json.workspace_folder_id / workspace_path.",
+    )
+
+
 def _parse_uuid(value: Any) -> uuid.UUID | None:
     if value is None:
         return None
@@ -739,32 +764,16 @@ async def _emit_workspace_mount_audit(
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
 ) -> None:
-    """Record one workspace mount/refusal decision (best effort, loud log)."""
-    try:
-        from farna.core.audit_logger.background import append_background_audit_event
+    """Record one workspace mount/refusal decision (delegates to the shared helper)."""
+    from farna.core.workspace_selection import emit_workspace_mount_audit
 
-        if session_factory is not None:
-            factory: Any = session_factory
-        else:
-            from farna.db.session import AsyncSessionLocal
-
-            factory = AsyncSessionLocal
-        await append_background_audit_event(
-            factory,
-            org_id=org_uuid,
-            event_type=event_type,
-            resource_type="runner_workspace_folder",
-            resource_id=resource_id,
-            actor_source="runner_dispatch",
-            payload_json=payload,
-            log_key="runner_dispatch.workspace_audit_failed",
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        # The mount decision itself still fails closed in the caller; an audit
-        # failure must not replace the typed refusal (best-effort with a log).
-        _log.warning("runner_dispatch.workspace_mount_audit_failed", exc_info=True)
+    await emit_workspace_mount_audit(
+        session_factory,
+        org_uuid,
+        event_type=event_type,
+        resource_id=resource_id,
+        payload=payload,
+    )
 
 
 async def _resolve_workspace_folder_for_dispatch(

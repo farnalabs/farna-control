@@ -20,7 +20,7 @@ def _base_config(**kwargs: object) -> dict[str, object]:
         ["A=1"],
         "workspace-net",
         {"label": "value"},
-        **kwargs,  # type: ignore[arg-type]
+        **kwargs,  # type: ignore[arg-type]  # loose override bundle in test helper
     )
 
 
@@ -116,8 +116,8 @@ async def test_create_workspace_forwards_bind_mount_workdir_and_read_only_flag(t
 
     client = SimpleNamespace(containers=_FakeContainers())
     provider = DockerRuntimeProvider(docker_host="unix:///var/run/docker.sock")
-    provider._get_client = AsyncMock(return_value=client)  # type: ignore[method-assign]
-    provider._ensure_image_best_effort = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    provider._get_client = AsyncMock(return_value=client)  # type: ignore[method-assign]  # fake Docker client in test
+    provider._ensure_image_best_effort = AsyncMock(return_value=None)  # type: ignore[method-assign]  # skip image ensure in test
     spec = WorkspaceSpec(
         environment_profile_id=uuid.uuid4(),
         organisation_id=uuid.uuid4(),

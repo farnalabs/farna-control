@@ -86,6 +86,11 @@ config_json:
   `workspace_folder_id_invalid`).
 - A raw `config_json.workspace_path` is refused (`workspace_path_not_allowed`):
   a profile may never name an arbitrary host path.
+- Host workspace selection is supported only on `local` and `runner_docker`
+  profiles. A profile on any other provider (E2B, Kubernetes) that carries
+  `workspace_folder_id` or `workspace_path` is refused at dispatch with
+  `workspace_selection_unsupported` rather than silently running in an
+  ephemeral workspace with no mount or audit record.
 - No selection keeps the provider's default ephemeral workspace.
 
 ### Mount model and read-only support
@@ -111,13 +116,25 @@ config_json:
 
 ### Platform notes
 
+- **Linux native installs**: the native default is created owner-only (`0700`)
+  for the local OS-sandboxed runner. If the Docker runner is enabled on the same
+  host, grant uid/gid `1001:1001` the required access to the selected folder
+  (for example `chgrp 1001 <folder>` and `chmod 0770 <folder>`, or select a
+  folder already accessible to that uid); dispatch refuses a visible folder
+  whose mode does not grant the Docker runner user the required bits with
+  `workspace_folder_not_accessible_to_runner`. Native installs do not set
+  `FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`; the Docker runner uses the same
+  canonical path because the app and daemon share the host filesystem.
 - **Docker Desktop (macOS/Windows)**: the selected folder must be inside the
   Docker Desktop file-sharing allowlist. The provider normalises host paths to
-  forward-slash form for the bind spec. The bind source is the host path the
-  Docker daemon sees; inside Compose, allowlist the host path rather than the
-  container mount path.
-- **WSL2 engine**: use the Linux-visible path (`/mnt/c/...`), which is the
-  path the Docker daemon sees.
+  forward-slash form for the bind spec. In Compose, the host path is mounted
+  into the app at `/var/lib/farna/workspace` and passed as
+  `FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`; the management API validates paths
+  inside the app container, so a custom folder must be mounted into the app (or
+  use the seeded default, which is translated automatically). A host-only
+  unmounted path is refused by the app path validator.
+- **WSL2 engine**: use the Linux-visible path (`/mnt/c/...`) for a custom
+  mounted folder, which is the path the Docker daemon sees.
 - **SELinux hosts**: bind mounts use plain `rw`/`ro`; on an enforcing SELinux
   host the folder may need an appropriate context/relabel outside Farna Control.
 

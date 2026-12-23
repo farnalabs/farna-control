@@ -59,6 +59,8 @@ async def engine() -> AsyncGenerator[AsyncEngine, None]:
 def allowed_folder(tmp_path: Path) -> Path:
     folder = tmp_path / "allowed-folder"
     folder.mkdir()
+    # Model a folder the Docker runner user (1001:1001) can read/write.
+    folder.chmod(0o777)
     return folder
 
 
@@ -398,7 +400,7 @@ async def test_audit_helper_swallows_errors_with_warning(monkeypatch: pytest.Mon
 async def test_non_dict_profile_config_is_treated_as_no_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     audit = _RecordingAudit()
     monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", audit)
-    profile = _profile(["not", "a", "dict"])  # type: ignore[arg-type]
+    profile = _profile(["not", "a", "dict"])  # type: ignore[arg-type]  # malformed config_json under test
     selected = await _resolve_workspace_folder_for_dispatch(profile, org_id=str(_ORG), session_factory=None, run_id="run-1", node_id="node-1")
     assert selected is None
     assert not audit.events
@@ -904,6 +906,7 @@ async def test_default_docker_selection_without_host_mapping_keeps_container_pat
     org = uuid.UUID("00000000-0000-0000-0000-0000000000bd")
     container_dir = tmp_path / "native-default"
     container_dir.mkdir()
+    container_dir.chmod(0o777)
     monkeypatch.setenv(LOCAL_WORKSPACE_DIR_ENV, str(container_dir))
     monkeypatch.delenv(LOCAL_WORKSPACE_HOST_DIR_ENV, raising=False)
     async with maker() as session, session.begin():
@@ -931,6 +934,7 @@ async def test_default_docker_selection_with_equal_host_path_keeps_unmapped(
     org = uuid.UUID("00000000-0000-0000-0000-0000000000be")
     container_dir = tmp_path / "same-path"
     container_dir.mkdir()
+    container_dir.chmod(0o777)
     monkeypatch.setenv(LOCAL_WORKSPACE_DIR_ENV, str(container_dir))
     monkeypatch.setenv(LOCAL_WORKSPACE_HOST_DIR_ENV, str(container_dir.resolve()))
     async with maker() as session, session.begin():
@@ -1022,3 +1026,61 @@ async def test_read_only_folder_is_refused_for_local_provider(
             provider_type="local",
         )
     assert excinfo.value.code == "workspace_read_only_unsupported"
+
+
+@pytest.mark.parametrize("provider_type", ["e2b", "kubernetes"])
+async def test_workspace_selection_is_refused_on_unsupported_providers(
+    provider_type: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = _profile({"workspace_folder_id": str(_ALLOWED_ID)})
+    profile.provider_type = provider_type
+    monkeypatch.setattr(runner_dispatch, "load_environment_profile", AsyncMock(return_value=profile))
+    monkeypatch.setattr(runner_dispatch, "_assert_team_scope_backstop", AsyncMock(return_value=None))
+
+    with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
+        await runner_dispatch.resolve_sandbox_dispatch_route(None, str(_ORG), str(profile.id))
+
+    assert excinfo.value.code == "workspace_selection_unsupported"
+
+
+async def test_workspace_path_on_unsupported_provider_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = _profile({"workspace_path": "/srv/raw"})
+    profile.provider_type = "e2b"
+    monkeypatch.setattr(runner_dispatch, "load_environment_profile", AsyncMock(return_value=profile))
+    monkeypatch.setattr(runner_dispatch, "_assert_team_scope_backstop", AsyncMock(return_value=None))
+
+    with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
+        await runner_dispatch.resolve_sandbox_dispatch_route(None, str(_ORG), str(profile.id))
+
+    assert excinfo.value.code == "workspace_selection_unsupported"
+
+
+@pytest.mark.skipif(__import__("sys").platform != "linux", reason="Linux-only Docker uid permission check")
+async def test_docker_selection_refuses_folder_inaccessible_to_runner_uid(
+    maker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
+    locked_dir = tmp_path / "owner-only"
+    locked_dir.mkdir()
+    locked_dir.chmod(0o000)
+    monkeypatch.setenv(LOCAL_WORKSPACE_DIR_ENV, str(locked_dir))
+    monkeypatch.delenv(LOCAL_WORKSPACE_HOST_DIR_ENV, raising=False)
+    async with maker() as session, session.begin():
+        session.add(Organisation(id=org, name="Locked Org", slug="runner-workspace-locked", settings_json={}))
+    async with maker() as session, session.begin():
+        await set_rls_org(session, org)
+        seeded = await list_runner_workspace_folders(session, org)
+    try:
+        with pytest.raises(WorkspaceSelectionRefusedError) as excinfo:
+            await resolve_selected_workspace(
+                profile_config={"workspace_folder_id": str(seeded[0].id)},
+                org_id=str(org),
+                session_factory=maker,
+                provider_type="runner_docker",
+            )
+        assert excinfo.value.code == "workspace_folder_not_accessible_to_runner"
+    finally:
+        locked_dir.chmod(0o700)

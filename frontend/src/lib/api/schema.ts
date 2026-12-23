@@ -5737,7 +5737,9 @@ export interface paths {
         };
         /**
          * Get Runner Workspace Capability
-         * @description Runner readiness + default workspace path for onboarding/capability checks.
+         * @description Runner readiness, default-folder existence and mount support for onboarding.
+         *
+         *     Non-sensitive only: never returns an absolute host path.
          */
         get: operations["get_runner_workspace_capability_api_v1_runners_workspaces_capability_get"];
         put?: never;
