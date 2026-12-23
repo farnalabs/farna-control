@@ -20,10 +20,11 @@ PUT and PATCH, and filterable with the text operators. It is the create
 idempotency key, consistently for Users and Groups: a POST carrying an
 ``externalId`` that matches a live resource resolves to that resource — HTTP
 200 unchanged, no duplicate row and no success audit event (no state changed).
-A POST whose ``externalId`` matches a tombstoned membership revives THAT
-membership in place (clearing the tombstone and updating identity fields while
-preserving its role) and answers 201, so the deactivated row is never replaced
-by a duplicate insert. A POST with a new ``externalId`` creates a distinct
+A POST whose ``externalId`` matches a SCIM-deleted membership revives THAT
+membership in place (clearing both lifecycle markers and updating identity
+fields while preserving its role) and answers 201, so the deleted row is never
+replaced by a duplicate insert; a matching deactivated (visible) membership
+returns 200 unchanged. A POST with a new ``externalId`` creates a distinct
 resource (201); a POST without one behaves as before.
 
 FAR-3228 / FAR-3549: lifecycle truth and pagination
@@ -58,7 +59,8 @@ and SCIM deletion (``scim_deleted_at``) are distinct states:
 Pagination follows RFC 7644: ``startIndex`` is 1-based, ``count`` is capped at
 100, the filter and exclusions are applied before paging, ``itemsPerPage`` is
 the number actually returned in this page, and ``totalResults`` is the true
-count of matching live resources. Groups list pagination obeys the same rules.
+count of matching visible resources. Groups list pagination obeys the same
+rules.
 """
 
 import logging
@@ -358,7 +360,8 @@ async def _assert_user_create_allowed(
 
     A break-glass collision must neither re-activate nor disclose the account:
     it gets the same 409 an ordinary existing account gets, with no mutation.
-    A live (non-deactivated) membership in this org is also a 409. Both use the
+    A visible membership (live or deactivated ``active=false``, i.e. not
+    SCIM-deleted) in this org is also a 409. Both use the
     identical message (:func:`_user_create_collision_error`), so the response
     never reveals which kind of collision occurred. Read-only: no row is
     written here.

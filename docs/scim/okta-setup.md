@@ -193,8 +193,9 @@ Deactivate (`PATCH /scim/v2/Users/{id}`):
 }
 ```
 
-Expected: `200`; a following `GET` shows `active` false, and the user is
-excluded from active reads.
+Expected: `200`; a following `GET` returns `200` with `active` false and the
+user stays in `GET /Users`; an `active eq true` filter excludes the user while
+`active eq false` matches it.
 
 Reactivate the same way with `"value": true`. Expected: `200`; a following
 `GET` shows `active` true. A revival never lifts an operator-level ban.

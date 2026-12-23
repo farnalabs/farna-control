@@ -29,7 +29,7 @@ already has RLS and grants). The backfill touches only rows with a non-null
 ``deactivated_at`` and is idempotent within an upgrade (``WHERE
 scim_deleted_at IS NULL``). A downgrade drops the column and loses the
 distinction, so a later re-upgrade stamps every deactivated row as
-SCIM-deleted - matching the downgraded pre-0390 conflated semantics.
+SCIM-deleted - matching the downgraded pre-0391 conflated semantics.
 
 Downgrade
 ---------

@@ -881,21 +881,26 @@ Authentication and plan gates are SCIM errors: missing or invalid token `401`;
 
 `externalId` is persisted per organisation on the org membership (Users) and the
 team (Groups), echoed when present, omitted when null, writable through POST, PUT
-and PATCH, and filterable. A POST carrying an existing live `externalId` returns
-`200` with the existing resource; a POST whose `externalId` matches a tombstoned
-user membership revives that membership and returns `201`; a new `externalId`
-creates a distinct resource (`201`). A duplicate live `userName` or `displayName`
-is `409` with `scimType: uniqueness`.
+and PATCH, and filterable. A POST carrying an existing visible `externalId`
+returns `200` with the existing resource unchanged; a POST whose `externalId`
+matches a SCIM-deleted user membership revives that membership (clearing both
+lifecycle markers) and returns `201`; a new `externalId` creates a distinct
+resource (`201`). A duplicate visible `userName` or `displayName` is `409` with
+`scimType: uniqueness`.
 
-A SCIM User resource exists for the organisation only while its org membership
-is live. `DELETE /scim/v2/Users/{id}` tombstones the membership (`204`); a repeat
-DELETE is an idempotent `204`; `PATCH` or `PUT` with `active=false` deprovisions
-the same way. A tombstoned user returns `404` (`noTarget`) on GET and is excluded
-from lists and filters; `active=true` revives it. Deactivation and reactivation
-are membership-scoped: they never write the account-global `accounts.active` flag
-and never lift an operator ban. Break-glass accounts are excluded from SCIM
-reads and lists (`404`) and cannot be modified. `DELETE /scim/v2/Groups/{id}`
-removes the group (team).
+A SCIM User resource is the org membership. Deactivation (`PATCH` or `PUT` with
+`active=false`) sets `deactivated_at` only: the resource stays readable with
+`active=false` (`GET` `200`, listed, matching `active eq false`) and is not
+deleted. `DELETE /scim/v2/Users/{id}` sets both `deactivated_at` and
+`scim_deleted_at` and returns `204`; a repeat DELETE on the still-deactivated
+membership is an idempotent `204`, and a SCIM-deleted user returns `404`
+(`noTarget`) on GET and is excluded from lists and filters. `active=true`
+reactivates a deactivated membership; a POST with the same `externalId` or
+`userName` revives a SCIM-deleted one. The rendered `active` is the
+account-global `accounts.active` flag AND a live membership: deactivation,
+deletion and reactivation never write `accounts.active` and never lift an
+operator ban. Break-glass accounts are excluded from SCIM reads and lists (`404`)
+and cannot be modified. `DELETE /scim/v2/Groups/{id}` removes the group (team).
 
 Filters accept `eq`, `ne`, `co`, `sw`, `ew` and `pr` combined with `and`, `or`,
 `not` and parentheses, case-insensitively. Filterable User attributes are

@@ -127,6 +127,9 @@ _USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
             func.coalesce(OrgMembership.scim_display_name, Account.display_name),
         ),
         "emails.value": _Attribute("emails.value", _KIND_TEXT, Account.email),
+        # The column binding is unused for ``active``: ``_active_predicate``
+        # evaluates the effective lifecycle predicate (global flag AND not
+        # deactivated AND not SCIM-deleted), not a single membership column.
         "active": _Attribute("active", _KIND_ACTIVE, OrgMembership.deactivated_at),
         "externalid": _Attribute("externalId", _KIND_TEXT, OrgMembership.scim_external_id),
         "id": _Attribute("id", _KIND_UUID, Account.id),
