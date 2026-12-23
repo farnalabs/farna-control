@@ -18,23 +18,6 @@ MXC's process backends share the host kernel: this is an OS *process* sandbox,
 **not a VM boundary**. Docker and E2B remain the recommended default tiers for
 untrusted agent code.
 
-Concurrency is capped by an ``asyncio.Semaphore`` (default 2) configured via
-the runtime-config override, else ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``, else
-Settings (resolved in that order by
-:func:`resolve_max_local_concurrency`). The semaphore is shared by every
-:class:`LocalRuntimeProvider` instance on the same event loop: each dispatch
-resolves its own provider (a fresh hub, per-provision disposal), so a
-per-instance semaphore would bound a single dispatch only instead of the
-process. Production workers run one event loop, so the bound is process-wide
-per configured limit; the registry is keyed by (event loop, configured limit)
-so independent test loops never share a primitive. A changed limit gets a fresh
-semaphore for new executions while executions already holding the old semaphore
-finish under the old bound, so old and new limits can overlap briefly during a
-change.
-The command timeout starts once a slot is acquired (queue wait is not counted),
-and a queued acquire is abort-aware: aborting a queued command returns promptly
-without running it and without consuming a slot.
-
 File-I/O primitives are overridden to operate on the workspace directory
 **directly** (the trusted backend writes the prompt before the grant and reads
 ``output.json`` after the run), mapping the container-shaped ``/home/user/...``
@@ -86,21 +69,12 @@ _log = logging.getLogger(__name__)
 _DEFAULT_CMD_TIMEOUT = 300
 #: Bound on how long destroy_workspace waits for active commands to stop.
 _DESTROY_WAIT_TIMEOUT = 30.0
-#: Prefix of the host temp directory a LocalRuntimeProvider workspace lives in.
 WORKSPACE_DIR_PREFIX = "modulo-workspace-"
 
 #: Workspace-metadata keys a caller may use to tune the local sandbox.
 _METADATA_READONLY_PATHS = "farna.sandbox.readonly_paths"
 _METADATA_EXTRA_ENV_PREFIX = "farna.sandbox.env."
 
-#: Concurrency bounds, one per (event loop, configured limit). Each dispatch
-#: builds a fresh LocalRuntimeProvider (its own hub, released at dispatch end),
-#: so the bound must outlive any single instance to cap the process. Keyed by
-#: event loop so independent loops (tests) never share an asyncio primitive;
-#: keyed by the limit so a changed limit gets a fresh bound - executions
-#: already holding the old semaphore finish under the old bound, so old and new
-#: limits can overlap briefly during a change. Weak on the loop so a closed
-#: loop's entry is collected.
 _PROCESS_CONCURRENCY_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]] = weakref.WeakKeyDictionary()
 
 
@@ -189,33 +163,33 @@ async def _acquire_semaphore_or_abort(
     if abort_event.is_set():
         return False
     held = False
+    keep = False
+    succeeded = False
 
     async def _acquire() -> None:
         nonlocal held
         await semaphore.acquire()
-        # Set only once a slot is actually held, so the unwind path can never
-        # release a slot this call did not obtain.
         held = True
 
     acquire_task: asyncio.Task[None] = asyncio.create_task(_acquire())
     abort_task: asyncio.Task[bool] = asyncio.create_task(abort_event.wait())
-    keep = False
     try:
-        await asyncio.wait(
-            {acquire_task, abort_task},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        keep = held and not abort_event.is_set()
-    finally:
-        abort_task.cancel()
-        if not acquire_task.done():
-            acquire_task.cancel()
         try:
-            await asyncio.gather(acquire_task, abort_task, return_exceptions=True)
+            await asyncio.wait(
+                {acquire_task, abort_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            keep = held and not abort_event.is_set()
         finally:
-            if held and not keep:
-                semaphore.release()
-    return keep
+            abort_task.cancel()
+            if not acquire_task.done():
+                acquire_task.cancel()
+        await asyncio.gather(acquire_task, abort_task, return_exceptions=True)
+        succeeded = keep
+        return keep
+    finally:
+        if held and not succeeded:
+            semaphore.release()
 
 
 @dataclass(frozen=True)

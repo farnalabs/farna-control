@@ -71,9 +71,6 @@ _log = logging.getLogger(__name__)
 #: Env var naming an explicit executor path (highest-priority resolution step).
 MXC_EXECUTOR_ENV = "FARNA_CONTROL_MXC_EXECUTOR"
 
-#: Prefix of the temp dir and container id the executor discovery probe uses.
-#: The native matrix excludes this prefix from its execution evidence: probes
-#: are not node executions.
 MXC_PROBE_CONTAINER_PREFIX = "farna-control-mxc-probe-"
 
 #: The ONE shared stdlib-only contract module: the pure

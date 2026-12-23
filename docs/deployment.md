@@ -614,7 +614,7 @@ the capacity count and the orphan reconciler across engines that cannot see each
 other. Do not attempt to scale the runner by adding engines. On a native install
 the launcher discovers a LOCAL Docker endpoint at boot (unix socket, loopback
 TCP, named pipe or a local Docker context) and sets `FARNA_CONTROL_DOCKER_HOST`
-for the API and both SAQ children, so the seeded Bundled Runner (Docker) profile
+for the API and every SAQ child, so the seeded Bundled Runner (Docker) profile
 is dispatchable without operator configuration; a REMOTE endpoint is never
 auto-established and still requires explicit configuration with TLS.
 

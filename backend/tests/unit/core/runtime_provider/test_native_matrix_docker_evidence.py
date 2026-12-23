@@ -57,7 +57,6 @@ class _NeverSubscriber:
 
 class _FakeEvents:
     def __init__(self) -> None:
-        # JSON stream already open: start() need not poll.
         self.json_stream: object | None = object()
         self.subscriber = _NeverSubscriber()
         self.stopped = False

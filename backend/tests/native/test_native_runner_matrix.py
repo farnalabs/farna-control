@@ -86,7 +86,13 @@ from sqlalchemy.pool import NullPool
 
 from farna.db.crud.run import ERROR_CODE_ORG_CAPACITY_LIMITED
 from farna.settings import effective_local_concurrency
-from tests.docker._two_worker_harness import claim_counts, wait_for_completed_attempts
+from tests.docker._two_worker_harness import (
+    claim_counts,
+    marker_bearing_run_ids,
+    run_diagnostics,
+    seed_stale_terminal_marker,
+    wait_for_completed_attempts,
+)
 from tests.native._native_matrix import (
     DockerEngineObserver,
     MxcProcessObserver,
@@ -96,14 +102,11 @@ from tests.native._native_matrix import (
     child_pids_of,
     container_absent,
     launcher_status,
-    marker_bearing_run_ids,
     read_proc_cmdline,
     read_proc_environ,
     run_claimed_by,
-    run_diagnostics,
     sample_markers_until_terminal,
     script_node,
-    seed_stale_terminal_marker,
     wait_until_live_markers_reach,
     wait_until_markers_cleared,
     wait_until_runs_parked,
@@ -120,11 +123,6 @@ if _seed_config is None:
         allow_module_level=True,
     )
 
-#: Script hold time: wide enough that the cap-sized admission batch holds the
-#: cap long enough for the test to observe the live markers, trigger the
-#: remaining runs while the cap is held, and wait them into the sustained
-#: parked state (pending + org_capacity_limited), without relying on trigger
-#: latency. The parked state itself persists for the re-dispatch TTL (~300s).
 _HOLD_SECONDS = 30
 
 
@@ -210,7 +208,6 @@ async def _trigger_runs(api: NativeMatrixApi, plan: list[tuple[str, str]]) -> li
         return uuid.UUID(await api.trigger_run(pipeline_id, matrix_token=token)), token
 
     tasks = [asyncio.create_task(_one(pipeline_id, token)) for pipeline_id, token in plan]
-    # Let every task reach the barrier before releasing them together.
     for _ in range(10):
         await asyncio.sleep(0)
     release.set()
@@ -350,11 +347,6 @@ async def _assert_default_two_worker_split(matrix_config: NativeMatrixConfig) ->
     return worker_pids, limits
 
 
-# ---------------------------------------------------------------------------
-# Preconditions: the native install's bundled executor and Docker path
-# ---------------------------------------------------------------------------
-
-
 async def test_native_bundle_provides_bundled_executor_and_docker_path(
     matrix_config: NativeMatrixConfig,
     api: NativeMatrixApi,
@@ -367,13 +359,6 @@ async def test_native_bundle_provides_bundled_executor_and_docker_path(
     assert status.get("engine_configured") is True, f"Runners status reports no Docker engine configured: {status}"
     assert status.get("local_runner_proven") is True, f"Runners status does not report the local sandbox proven: {status}"
     assert status.get("execution_path") == "local_sandboxed", f"Runners status execution_path is {status.get('execution_path')!r}"
-    # No structured status field distinguishes "the launcher established
-    # FARNA_CONTROL_DOCKER_HOST" from "a local socket happens to answer" —
-    # engine_configured is true from the socket alone. The launcher log line
-    # is the only direct signal of the boot-time establishment step, so it is
-    # asserted here; Matrix B then proves the established endpoint reached the
-    # runtime hub (the seeded Bundled Runner profile dispatches a real
-    # container with DOCKER_HOST scrubbed from the environment).
     launcher_log = matrix_config.launcher_log_text()
     assert "Bundled Runner using" in launcher_log, "the launcher log carries no Docker endpoint discovery line"
     assert "FARNA_CONTROL_DOCKER_HOST" in launcher_log, "the launcher log does not name the established FARNA_CONTROL_DOCKER_HOST"
@@ -394,11 +379,6 @@ async def test_native_bundle_provides_bundled_executor_and_docker_path(
             "seeded_image_ref": image_ref,
         },
     )
-
-
-# ---------------------------------------------------------------------------
-# Matrix A: two local MXC profiles under one org cap of 2
-# ---------------------------------------------------------------------------
 
 
 async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
@@ -433,9 +413,6 @@ async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
         )
         overflow_triggered = await _trigger_runs(api, overflow_plan)
         overflow_run_ids = tuple(run_id for run_id, _token in overflow_triggered)
-        # Deterministic: wait for each overflow run's SUSTAINED product-record
-        # park state (pending + org_capacity_limited, held for the ~300s
-        # re-dispatch TTL), not a sampled pending window.
         parked_errors = await wait_until_runs_parked(
             matrix_engine,
             overflow_run_ids,
@@ -481,55 +458,28 @@ async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
         },
     )
 
-    # 1. All four runs completed.
     incomplete = {str(run_id): status for run_id, status in statuses.items() if status != "complete"}
     assert len(statuses) == 4, f"expected 4 runs, saw {len(statuses)}\n{diagnostics}"
     assert not incomplete, f"runs did not all complete: {incomplete}\n{diagnostics}"
 
-    # 2. The org cap bound the live dispatch-marker population (SAMPLED at
-    #    ~0.2s, not a zero-tolerance claim): reached 2, never observed above 2.
     assert observation.samples > 0, "the live dispatch-marker sampler never sampled"
     assert observation.peak <= cap, f"live dispatch markers peaked at {observation.peak}, above the org cap of {cap} (runs at peak: {sorted(str(rid) for rid in observation.peak_run_ids)})\n{diagnostics}"
     assert observation.peak == cap, f"live dispatch markers only reached {observation.peak} of the cap of {cap}\n{diagnostics}"
-    # The admission batch was observed holding the cap before the overflow
-    # batch was triggered (product-record live markers, a sustained state).
     assert len(cap_held_markers) == cap, f"the admission batch held {len(cap_held_markers)} live marker(s), expected the cap of {cap}: {cap_held_markers}"
 
-    # 3. The REAL bundled executor followed the same bound: never more than the
-    #    cap of 2 executions overlapped, and no single worker parent overlapped
-    #    more than its effective per-worker semaphore of 1. Process evidence
-    #    from /proc, not a mock. The exact host-total reach of 2 (both workers
-    #    busy at once) is proved deterministically in the cap-absent scenario:
-    #    here the two admission runs may both land on either worker, in which
-    #    case that worker's per-worker semaphore of 1 serialises them, so an
-    #    exact-peak assertion would be a scheduling race.
     assert observer.samples > 0, "the MXC process observer never sampled"
     assert observer.peak_concurrent <= cap, f"{observer.peak_concurrent} bundled MXC executions overlapped, above the cap of {cap} (containers: {sorted(observer.peak_container_ids)})"
     assert observer.peak_concurrent >= 1, "the bundled MXC executor never ran during the cap=2 scenario"
     assert max(observer.per_parent_peak.values(), default=0) <= 1, f"one SAQ runs worker overlapped more than one bundled MXC execution at once (per-worker semaphore is 1): {observer.per_parent_peak}"
     assert observer.executor_paths_seen == {str(matrix_config.bundled_executor.resolve())}, f"executions did not all resolve the bundled executor under <install_root>/mxc: {sorted(observer.executor_paths_seen)}"
 
-    # 4. Each of the four runs executed exactly once, in its own workspace.
     assert len(observer.executions) == 4, f"expected 4 real MXC executions (one per run), observed {len(observer.executions)} (containers: {sorted(observer.executions)})"
     assert len(workspaces) == 4, f"expected 4 distinct MXC workspaces, observed {len(workspaces)}: {sorted(workspaces)}"
     assert set(containers_by_workspace.values()) == {1}, f"a workspace ran more than one execution: {dict(containers_by_workspace)}"
 
-    # 5. Both local MXC profiles were used, with two workspaces each.
     assert set(containers_by_profile) == {profile_a, profile_b}, f"both local MXC profiles must be used; observed profile ids {sorted(str(key) for key in containers_by_profile)} vs expected {sorted([profile_a, profile_b])}"
     assert sorted(containers_by_profile.values()) == [2, 2], f"expected two executions per profile, observed {dict(containers_by_profile)}"
 
-    # 6. The cap was genuinely binding. These are DETERMINISTIC assertions on
-    #    the product's own records (not samples):
-    #    - the overflow runs were waited into the sustained parked state
-    #      (pending with error_code='org_capacity_limited', held for the
-    #      ~300s re-dispatch TTL);
-    #    - after completion, the parked set is exactly the re-claimed set:
-    #      every parked run carries claim_count >= 2, and the admission batch
-    #      carries claim_count == 1 (never parked or re-claimed);
-    #    - every run recorded exactly ONE execution attempt -- the completed
-    #      one -- so a denied claim opened no execution attempt (no run started
-    #      while the cap was full: the attempt row is opened only after the
-    #      claim-time capacity check passes).
     parked_run_ids = set(parked_errors)
     reclaimed_run_ids = {run_id for run_id, count in claims.items() if count > 1}
     assert parked_run_ids == set(overflow_run_ids), f"the parked runs {sorted(str(rid) for rid in parked_run_ids)} differ from the runs triggered into the held cap {sorted(str(rid) for rid in overflow_run_ids)}\n{diagnostics}"
@@ -543,30 +493,19 @@ async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
     assert {row.run_id for row in completed_attempts} == set(run_ids), f"runs without a completed attempt: {sorted(str(rid) for rid in set(run_ids) - {row.run_id for row in completed_attempts})}"
     assert set(completed_per_run.values()) == {1}, f"a run recorded more than one completed attempt: { {str(key): value for key, value in completed_per_run.items()} }"
 
-    # 7. Each run's own node output proves its in-workspace execution ran once.
     for run_id, token in triggered:
         await _assert_node_output(api, run_id, node_id, token)
 
-    # 8. No dispatch marker leaked at terminal (population read regardless of status).
     assert not markers_after_terminal, f"a dispatch marker survived the terminal transition: {sorted(str(rid) for rid in markers_after_terminal)}\n{diagnostics}"
 
-    # 9. The shipped reconciliation sweep clears a real candidate. Seed a
-    #    deliberately-stale terminal marker and wait for the installed
-    #    dispatcher_reconcile cron (saq-system) to clear it.
     stale_run = run_ids[-1]
-    await seed_stale_terminal_marker(matrix_engine, stale_run, provider="local")
+    await seed_stale_terminal_marker(matrix_engine, stale_run, written_at_iso=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - 3600)))
     markers_before_sweep = await marker_bearing_run_ids(matrix_engine, run_ids)
     assert stale_run in markers_before_sweep, f"the seeded stale marker was not visible on terminal run {stale_run}"
     sweep_seconds = await wait_until_markers_cleared(matrix_engine, run_ids, deadline_seconds=180.0)
     markers_after_sweep = await marker_bearing_run_ids(matrix_engine, run_ids)
     assert not markers_after_sweep, f"a dispatch marker survived the shipped reconcile sweep: {sorted(str(rid) for rid in markers_after_sweep)}"
     _log_evidence("A cap=2 reconcile", {"sweep_seconds": round(sweep_seconds, 1), "markers_after_sweep": len(markers_after_sweep)})
-
-
-# ---------------------------------------------------------------------------
-# Matrix A (cap absent): no org gate; the native two-worker split bounds real
-# execution at the default host total of 2 (1 per worker)
-# ---------------------------------------------------------------------------
 
 
 async def test_matrix_a_without_org_cap_local_semaphore_bounds(
@@ -583,11 +522,6 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
     assert contract.get("is_default") is True, f"the absent-key default must report is_default=true: {contract}"
     raw_default = os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "").strip()
     assert raw_default in ("", "2"), f"FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is {raw_default!r}; this scenario proves the documented default of 2"
-    # The deployment-wide default total is 2. The native launcher starts TWO
-    # runs workers by default (SAQ_RUNS_WORKER_COUNT unset -> Settings 2), and
-    # each splits the total to an effective per-worker semaphore of 1, so the
-    # host total is the sum across the two workers: 2. Assert the topology and
-    # the split from product records/status and each worker's own env first.
     worker_pids, worker_limits = await _assert_default_two_worker_split(matrix_config)
     expected_host_concurrency = sum(worker_limits.values())
     assert expected_host_concurrency == 2, f"expected the two-worker host local-concurrency total to be 2, got {expected_host_concurrency}"
@@ -641,24 +575,13 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
     assert len(statuses) == 5, f"expected 5 runs, saw {len(statuses)}\n{diagnostics}"
     assert not incomplete, f"runs did not all complete: {incomplete}\n{diagnostics}"
 
-    # No org cap: every run's dispatch marker is live at once - the gate is OFF.
-    # Five runs exceed the absent-key default of 4, so a flag-on default cap
-    # would park one; peak 5 proves the gate is genuinely absent here.
     assert observation.peak == 5, f"with no org cap the live dispatch-marker population should reach 5, saw {observation.peak}\n{diagnostics}"
 
-    # The matrix pins SAQ_WORKER_CONCURRENCY=3, so the two workers offer 6 SAQ
-    # job slots (>= 5) and NO single worker can hold all five runs (max 3
-    # each): by pigeonhole BOTH workers hold work, which makes the two-worker
-    # host peak below deterministic instead of a scheduling race.
     assert len(worker_identities) == 2, f"the five runs must have been claimed by the two distinct runs workers; claimed_by={ {str(k): v for k, v in claimed_by.items()} }"
     assert all(claimed_by.get(run_id) for run_id in run_ids), f"a run carries no claimed_by worker identity: { {str(k): v for k, v in claimed_by.items()} }"
     claim_pids = {identity.rsplit(":", 1)[-1] for identity in worker_identities}
     assert claim_pids == {str(pid) for pid in worker_pids.values()}, f"runs.claimed_by identities {sorted(worker_identities)} do not name the launcher's two runs-worker pids {sorted(worker_pids.values())}"
 
-    # Each worker's effective semaphore is 1 (from the split asserted above).
-    # Real process evidence from /proc: at most one bundled executor process
-    # per worker parent overlapped, the host peak reached 2 (the sum across the
-    # two workers), and the peak sample carried the two distinct worker pids.
     assert observer.samples > 0, "the MXC process observer never sampled"
     assert observer.peak_concurrent <= expected_host_concurrency, f"real MXC executions peaked at {observer.peak_concurrent}, above the two-worker host total {expected_host_concurrency}"
     assert observer.peak_concurrent == expected_host_concurrency, f"real MXC executions only reached {observer.peak_concurrent} of the two-worker host total {expected_host_concurrency}\n{diagnostics}"
@@ -669,18 +592,11 @@ async def test_matrix_a_without_org_cap_local_semaphore_bounds(
     assert len(observer.executions) == 5, f"expected 5 real MXC executions, observed {len(observer.executions)}"
     assert len(workspaces) == 5, f"expected 5 distinct MXC workspaces, observed {len(workspaces)}"
     assert not [row for row in resets if row.error_code == "capacity.org"], f"an uncapped org recorded a capacity denial: {resets}"
-    # Deterministic, from product records: no run was re-claimed (claim_count
-    # stays 1 for every run), so no run was ever parked and re-dispatched.
     assert all(count == 1 for count in claims.values()), f"an uncapped org re-claimed a run: { {str(key): value for key, value in claims.items()} }"
     assert not markers_after_terminal, f"a dispatch marker survived the terminal transition: {sorted(str(rid) for rid in markers_after_terminal)}"
 
     for run_id, token in triggered:
         await _assert_node_output(api, run_id, node_id, token)
-
-
-# ---------------------------------------------------------------------------
-# Matrix B: Docker runner on the native install
-# ---------------------------------------------------------------------------
 
 
 async def test_matrix_b_docker_runner_executes_in_container_and_tears_down(
@@ -813,9 +729,6 @@ async def test_matrix_b_mixed_local_and_docker_under_org_cap(
     assert _intervals_overlap(local_interval, docker_interval), f"the local MXC execution and the Docker container did not overlap: local={local_interval} docker={docker_interval}"
     assert not markers_after_terminal, f"a dispatch marker survived the terminal transition: {sorted(str(rid) for rid in markers_after_terminal)}"
     assert not [row for row in attempts if row.terminal_reason == "reset"], f"a run in the cap=2 mixed pair was capacity-denied at dispatch: {attempts}"
-    # Deterministic from product records: a cap-sized pair at cap 2 cannot
-    # all-park (each admission snapshot excludes its own row and counts at
-    # most 1 other < 2), so every run was claimed exactly once.
     assert all(count == 1 for count in claims.values()), f"a run in the cap=2 mixed pair was re-claimed/re-parked: { {str(k): v for k, v in claims.items()} }"
     await _assert_node_output(api, local_run_id, local_node, local_token)
     await _assert_node_output(api, docker_run_id, docker_node, docker_token)
@@ -844,12 +757,6 @@ async def test_matrix_b_cross_provider_cap_binds_at_one(
     try:
         await mxc_observer.start()
         await docker_observer.start()
-        # Staged trigger schedule at cap 1: the local run is the admission
-        # batch (a single run at cap 1 cannot self-demote: its snapshot
-        # excludes its own row and counts 0 others < 1). Once its live marker
-        # is observed holding the cap, the Docker run is triggered into the
-        # held cap, demoted to pending (org_capacity_limited) and waited for on
-        # that sustained product-record state.
         local_triggered = await _trigger_runs(api, [(local_pipeline, local_token)])
         local_run_id = local_triggered[0][0]
         cap_held_markers = await wait_until_live_markers_reach(
@@ -908,9 +815,6 @@ async def test_matrix_b_cross_provider_cap_binds_at_one(
     assert observation.peak <= cap, f"live dispatch markers peaked at {observation.peak}, above the shared org cap of {cap} across both providers\n{diagnostics}"
     assert observation.peak == cap, f"live dispatch markers only reached {observation.peak} of the cap of {cap}\n{diagnostics}"
     assert len(cap_held_markers) == cap, f"the local run held {len(cap_held_markers)} live marker(s), expected the cap of {cap}"
-    # Deterministic, from product records: the Docker run triggered while the
-    # local run held the cap was waited into the sustained parked state and is
-    # exactly the re-claimed run; the local admission run was claimed once.
     assert parked_run_ids == {docker_run_id}, f"the parked runs {sorted(str(rid) for rid in parked_run_ids)} are not exactly the Docker run triggered into the held cap ({docker_run_id})\n{diagnostics}"
     assert set(parked_errors.values()) == {ERROR_CODE_ORG_CAPACITY_LIMITED}, f"parked runs did not carry {ERROR_CODE_ORG_CAPACITY_LIMITED}: { {str(key): value for key, value in parked_errors.items()} }"
     assert reclaimed_run_ids == parked_run_ids, f"the parked runs {sorted(str(rid) for rid in parked_run_ids)} differ from the re-claimed runs {sorted(str(rid) for rid in reclaimed_run_ids)}; claims={ {str(key): value for key, value in claims.items()} }\n{diagnostics}"

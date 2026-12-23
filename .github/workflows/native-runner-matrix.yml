@@ -71,6 +71,7 @@ on:
       - "scripts/install.sh"
       - ".github/scripts/native_runner_matrix_dispatch_guard.py"
       - "backend/tests/native/**"
+      - "backend/tests/docker/_two_worker_harness.py"
       # Product inputs the native matrix proof exercises.
       - "backend/src/farna/core/runtime_provider/local.py"
       - "backend/src/farna/core/runtime_provider/__init__.py"

@@ -84,7 +84,6 @@ def test_with_timeout_prefers_timeout_then_gtimeout(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(shutil.which("python3") is None, reason="python3 is required for the fallback wrapper")
 def test_with_timeout_python_fallback_times_out_and_kills_the_child(tmp_path: Path) -> None:
-    # A restricted PATH with python3 but no timeout/gtimeout: the macOS shape.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     python = shutil.which("python3")

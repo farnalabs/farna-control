@@ -129,6 +129,7 @@ DATA_DIR="${HOME}/.local/share/farna-control/data"
 STARTED=0
 ADMIN_EMAIL="matrix-admin@farna.test"
 ADMIN_PASSWORD="$(openssl rand -hex 16)"
+PREEXISTING_RUN_CONTAINERS="$(ns_list_labelled_containers)"
 
 cleanup() {
   local rc=$?
@@ -141,7 +142,7 @@ cleanup() {
   else
     # Remove any workspace container carrying the run label so a failure does
     # not leak containers; the workflow inventory fails if any still remain.
-    ns_remove_labelled_containers || true
+    ns_remove_labelled_containers "${PREEXISTING_RUN_CONTAINERS}" || true
     # The generated workdir holds config.env (SECRET_KEY/FERNET_KEY/
     # DATABASE_ADMIN_URL) and the admin database, so it must not be left behind.
     if ! ns_cleanup_workdir "${WORKDIR}"; then

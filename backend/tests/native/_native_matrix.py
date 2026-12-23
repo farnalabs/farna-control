@@ -24,17 +24,11 @@ from tests.docker._two_worker_harness import (
     run_diagnostics,
 )
 
-#: ``runs`` statuses that mean the run will make no further progress.
 TERMINAL_STATUSES = frozenset({"complete", "failed", "cancelled", "rejected", "superseded"})
 
 
 class NativeMatrixError(AssertionError):
     """A bounded wait expired or an observed fact contradicted the contract."""
-
-
-# ---------------------------------------------------------------------------
-# Install facts
-# ---------------------------------------------------------------------------
 
 
 def read_composed_env(data_dir: Path) -> dict[str, str]:
@@ -207,11 +201,6 @@ def child_pids_of(pid: int) -> list[int]:
     return [int(token) for token in raw.split() if token.isdigit()]
 
 
-# ---------------------------------------------------------------------------
-# API client (public REST surface of the installed app)
-# ---------------------------------------------------------------------------
-
-
 def _require_ok(response: httpx.Response, what: str) -> Any:
     if response.status_code >= 400:
         raise NativeMatrixError(f"{what} failed: HTTP {response.status_code}: {response.text[:1500]}")
@@ -221,10 +210,6 @@ def _require_ok(response: httpx.Response, what: str) -> Any:
 class NativeMatrixApi:
     """Minimal client for the installed app's public API."""
 
-    #: Re-authenticate well inside the access token's lifetime. The matrix runs
-    #: for many minutes (a capacity park waits the ~300s re-dispatch TTL), so a
-    #: single login can expire mid-test and turn a legitimate API call into
-    #: HTTP 401 (observed: the token expired at ~900s during the cap=1 test).
     _TOKEN_REFRESH_SECONDS = 300.0
 
     def __init__(self, config: NativeMatrixConfig) -> None:
@@ -234,10 +219,6 @@ class NativeMatrixApi:
             timeout=httpx.Timeout(120.0, connect=15.0),
             trust_env=False,
         )
-        #: ``None`` means no login has happened yet, so the first API call
-        #: always authenticates regardless of host uptime (``time.monotonic``
-        #: starts near 0 on a freshly booted host, which a 0.0 sentinel would
-        #: misread as a token issued inside the refresh window).
         self._token_issued_at: float | None = None
 
     async def close(self) -> None:
@@ -352,11 +333,6 @@ def script_node(node_id: str, *, hold_seconds: int) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Postgres read-back against the installed database
-# ---------------------------------------------------------------------------
-
-
 async def live_marker_entries(
     engine: Any,
     run_ids: tuple[uuid.UUID, ...],
@@ -432,33 +408,6 @@ async def run_claimed_by(engine: Any, run_ids: tuple[uuid.UUID, ...]) -> dict[uu
     async with engine.connect() as conn:
         rows = (await conn.execute(stmt)).all()
     return {row[0]: row[1] for row in rows}
-
-
-async def seed_stale_terminal_marker(engine: Any, run_id: uuid.UUID, *, provider: str) -> str:
-    """Stamp a deliberately stale non-fence marker on a terminal run.
-
-    Built with the shipped marker vocabulary so the sweep's classification is
-    exercised against a real candidate row.
-    """
-    from sqlalchemy import text
-
-    from farna.core.runner_capacity import build_dispatch_marker
-
-    written_at = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - 3600))
-    marker = build_dispatch_marker("far-3494-stale-proof", provider)
-    # build_dispatch_marker stamps written_at=now; rewrite it to an hour ago.
-    parsed = json.loads(marker)
-    parsed["written_at"] = written_at
-    marker = json.dumps(parsed)
-    async with engine.connect() as conn, conn.begin():
-        result = await conn.execute(
-            text("UPDATE runs SET sandbox_dispatch_state = :marker WHERE id = :rid AND status <> 'running'"),
-            {"marker": marker, "rid": str(run_id)},
-        )
-        affected = result.rowcount
-    if affected != 1:
-        raise NativeMatrixError(f"could not seed a stale marker on terminal run {run_id}: {affected} rows updated")
-    return marker
 
 
 async def wait_until_markers_cleared(
@@ -585,11 +534,6 @@ async def sample_markers_until_terminal(
     raise NativeMatrixError(f"runs did not all finish within {deadline_seconds:.0f}s while sampling live dispatch markers\n" + await run_diagnostics(engine, run_ids))
 
 
-# ---------------------------------------------------------------------------
-# Real MXC executor process evidence (/proc)
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class MxcExecution:
     """One real bundled-executor process observed via /proc."""
@@ -635,10 +579,7 @@ class MxcProcessObserver:
         self.executor_paths_seen: set[str] = set()
         self.peak_concurrent = 0
         self.peak_container_ids: frozenset[str] = frozenset()
-        #: Parent process ids of the executions alive at the peak sample.
         self.peak_parent_pids: frozenset[int] = frozenset()
-        #: Highest concurrent executor count observed under each parent pid
-        #: (the SAQ runs worker that spawned it).
         self.per_parent_peak: dict[int, int] = {}
         self.samples = 0
 
@@ -754,11 +695,6 @@ class MxcProcessObserver:
         return None
 
 
-# ---------------------------------------------------------------------------
-# Real Docker engine evidence (event stream + container list)
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True)
 class DockerEventRecord:
     action: str
@@ -838,16 +774,10 @@ class DockerEngineObserver:
             )
 
     async def _sample_containers(self) -> None:
-        # A failed list is a real engine/transport error: let it propagate out
-        # of the sampler task so stop() re-raises it and a liveness assertion
-        # can never pass on an empty sample fabricated from an error.
         filters = json.dumps({"label": [RUN_LABEL_KEY]})
         while not self._stopped:
             containers = await self._docker.containers.list(filters=filters)
             now = time.time()
-            # Same label/identity parse the product's workspace-orphan reconciler
-            # uses (current + legacy run-id keys), so a container the observer
-            # counts is one the reconciler would recognise.
             live = frozenset(entry.run_id for container in containers for entry in (_DockerWorkspaceSource._parse_container(container, now),) if entry is not None)
             self.samples.append(live)
             await asyncio.sleep(self._poll_seconds)

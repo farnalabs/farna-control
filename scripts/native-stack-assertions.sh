@@ -356,19 +356,37 @@ ns_cleanup_workdir() {
   NS_CLAIMED_WORKDIR=""
 }
 
-ns_remove_labelled_containers() {
-  # Remove workspace containers still carrying the run label (leftovers after
-  # a failure). Returns non-zero when any remain. Safe when docker is absent.
+ns_list_labelled_containers() {
   command -v docker >/dev/null 2>&1 || return 0
-  local ids=""
-  ids="$(ns_with_timeout 30 docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}" 2>/dev/null || true)"
-  if [[ -n "${ids}" ]]; then
-    # docker container ids are whitespace-separated hex ids
-    # shellcheck disable=SC2086
-    ns_with_timeout 60 docker rm -f ${ids} >/dev/null 2>&1 || true
-    ids="$(ns_with_timeout 30 docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}" 2>/dev/null || true)"
-  fi
-  [[ -z "${ids}" ]]
+  ns_with_timeout 30 docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}" 2>/dev/null || true
+}
+
+ns_remove_labelled_containers() {
+  # Usage: ns_remove_labelled_containers [<baseline-ids>]
+  # Removes workspace containers labelled for this run that were NOT present in
+  # the caller's pre-run baseline, so another deployment sharing the Docker
+  # engine keeps its workspaces. Returns non-zero when any non-baseline
+  # labelled container remains. Safe when docker is absent.
+  command -v docker >/dev/null 2>&1 || return 0
+  local baseline="${1:-}"
+  local id=""
+  local all_ids=""
+  local remaining_ids=""
+  all_ids="$(ns_list_labelled_containers)"
+  for id in ${all_ids}; do
+    case $'\n'"${baseline}"$'\n' in
+      *$'\n'"${id}"$'\n'*) continue ;;
+    esac
+    ns_with_timeout 60 docker rm -f "${id}" >/dev/null 2>&1 || true
+  done
+  remaining_ids="$(ns_list_labelled_containers)"
+  for id in ${remaining_ids}; do
+    case $'\n'"${baseline}"$'\n' in
+      *$'\n'"${id}"$'\n'*) continue ;;
+    esac
+    return 1
+  done
+  return 0
 }
 
 ns_install_bundle() {

@@ -49,10 +49,6 @@ MAX_TEST_FILES = 300
 # --timeout=300 (testcontainer startup + migrations exceed the default 120).
 SUITE_TIMEOUTS: dict[str, int] = {"integration": 300}
 
-# The native runner matrix drives a REAL installed native bundle (bundled
-# MXC executor, bundled Postgres/Redis, local Docker engine); it skips at
-# module level without that install and the dedicated native-runner-matrix.yml
-# workflow runs it against a freshly built bundle.
 _NATIVE_SUITE_DEFERRED_REASON = "needs a native bundle install (real MXC executor + local Docker engine); run by native-runner-matrix.yml"
 
 # Suites the bounded pre-push profile must not run, with the reason printed for

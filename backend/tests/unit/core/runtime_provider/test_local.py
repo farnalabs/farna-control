@@ -16,6 +16,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path as FsPath
+from typing import Any
 
 import pytest
 from anyio import Path
@@ -304,16 +305,12 @@ class TestExec:
 
     async def test_concurrency_semaphore_blocks(self, spec: WorkspaceSpec) -> None:
         blocking = _BlockingSandbox()
-        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]  # test double implements the sandbox protocol partially
         ref = await provider.create_workspace(spec)
 
         first = asyncio.create_task(provider.exec_command(ref, ["first"]))
         await blocking.started.wait()
         second = asyncio.create_task(provider.exec_command(ref, ["second"]))
-        # Yield event-loop turns until the second task reaches its first
-        # suspension point (the semaphore wait). No wall-clock sleep: if the
-        # semaphore were not shared/bounding, the second task would enter
-        # blocking.run and increment calls during these turns.
         for _ in range(20):
             await asyncio.sleep(0)
         assert blocking.calls == 1
@@ -334,8 +331,8 @@ class TestExec:
         """
 
         blocking = _BlockingSandbox()
-        first_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]
-        second_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]
+        first_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]  # test double implements the sandbox protocol partially
+        second_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]  # test double implements the sandbox protocol partially
         first_ref = await first_provider.create_workspace(spec)
         second_ref = await second_provider.create_workspace(spec)
         first = asyncio.create_task(first_provider.exec_command(first_ref, ["first"]))
@@ -350,10 +347,6 @@ class TestExec:
 
             second = asyncio.create_task(_run_second())
             await asyncio.wait_for(second_started.wait(), timeout=5.0)
-            # Let the second task reach its first suspension point inside
-            # exec_command. If the semaphore were NOT shared, it would acquire
-            # its own instance's semaphore immediately, enter blocking.run and
-            # bump calls to 2 during these event-loop turns.
             for _ in range(20):
                 await asyncio.sleep(0)
             assert blocking.calls == 1
@@ -382,7 +375,7 @@ class TestExec:
         import farna.core.runtime_provider.local as local_mod
 
         sandbox = _FirstCallBlockingSandbox()
-        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=sandbox)  # type: ignore[arg-type]
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=sandbox)  # type: ignore[arg-type]  # test double implements the sandbox protocol partially
         ref = await provider.create_workspace(spec)
         first_process = None
         queued_process = None
@@ -408,7 +401,6 @@ class TestExec:
             first_chunks = [chunk async for chunk in first_process.chunks]
             assert first_process.exit_code == 0, f"the first command failed: {first_process.error}"
             _ = first_chunks
-            # The aborted wait leaked no slot: a third command runs now.
             third_process = await provider.exec_command_stream(ref, ["third"], cmd_timeout=30)
             third_chunks = [chunk async for chunk in third_process.chunks]
             assert third_process.exit_code == 0, f"the slot leaked after the aborted wait: {third_process.error}"
@@ -429,7 +421,6 @@ class TestExec:
         assert await local_mod._acquire_semaphore_or_abort(semaphore, None) is True
         semaphore.release()
 
-        # An unset abort event on a free semaphore acquires normally.
         pending_abort = asyncio.Event()
         assert await local_mod._acquire_semaphore_or_abort(semaphore, pending_abort) is True
         assert semaphore.locked()
@@ -438,7 +429,6 @@ class TestExec:
         pre_set_abort = asyncio.Event()
         pre_set_abort.set()
         assert await local_mod._acquire_semaphore_or_abort(semaphore, pre_set_abort) is False
-        # The refused pre-set abort consumed no slot.
         assert await local_mod._acquire_semaphore_or_abort(semaphore, None) is True
         semaphore.release()
 
@@ -456,6 +446,26 @@ class TestExec:
         racing = _AbortRacingSemaphore(1)
         assert await local_mod._acquire_semaphore_or_abort(racing, abort) is False
         assert not racing.locked(), "an acquire that completed with the abort set leaked its slot"
+
+    async def test_acquire_semaphore_or_abort_releases_slot_when_cancelled_during_cleanup(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import farna.core.runtime_provider.local as local_mod
+
+        semaphore = asyncio.Semaphore(1)
+        abort = asyncio.Event()
+        entered_gather = asyncio.Event()
+
+        async def _blocking_gather(*_args: Any, **_kwargs: Any) -> Any:
+            entered_gather.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(local_mod.asyncio, "gather", _blocking_gather)
+        task = asyncio.create_task(local_mod._acquire_semaphore_or_abort(semaphore, abort))
+        await asyncio.wait_for(entered_gather.wait(), timeout=5.0)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert task.cancelled()
+        assert not semaphore.locked(), "cancellation during cleanup leaked the acquired slot"
 
     async def test_acquire_semaphore_or_abort_cancelled_while_queued_consumes_no_slot(self) -> None:
         import farna.core.runtime_provider.local as local_mod
@@ -863,9 +873,6 @@ class TestCoverageEdgePaths:
     async def test_destroy_workspace_refuses_when_active_command_never_terminates(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec, monkeypatch: pytest.MonkeyPatch) -> None:
         import farna.core.runtime_provider.local as local_mod
 
-        # 0.2s: ~13x the Windows event loop's ~15.6ms timer granularity. A
-        # 0.01s wait_for expired even for an event that was already set, and
-        # 0.05s (3x) is too close to the granularity under load.
         monkeypatch.setattr(local_mod, "_DESTROY_WAIT_TIMEOUT", 0.2)
         ref = await provider.create_workspace(spec)
         workspace_dir = provider._workspaces[ref]

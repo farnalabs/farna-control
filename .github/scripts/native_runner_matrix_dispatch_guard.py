@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import sys
 
-#: The only ref the signing-key-bearing bundle job may run from.
 MAIN_REF = "refs/heads/main"
 
 
