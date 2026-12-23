@@ -84,6 +84,11 @@ outcome as Farna Control recorded it: `run_id`, `run_number`, `organisation_id`,
 `work_intact`, `total_cost_usd`, `total_tokens`, and **`run_classification`** — the
 delivery determination (`value`, `reason`, `delivered_pr_urls`,
 `delivery_confidence` and the provenance fields written at terminalization).
+It also carries `not_proven` — the first-class list of what the run did not
+cover or verify: every persisted seam-coverage statement whose state is not
+`enforced` (with its recorded reason), an explicit unrecorded-coverage entry
+when a legacy row has no seam coverage, and every reported or unavailable
+per-field provenance fact; the list is explicit `[]` when nothing is reported.
 When the run has a minted binding snapshot, the record also carries
 `binding_snapshot` — the frozen per-slot adapter identity, capabilities and
 deltas, model identity with per-field provenance and frozen binding

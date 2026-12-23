@@ -23,9 +23,13 @@ code:
   - backend/src/farna/core/pipeline_engine/executor.py
   - frontend/src/components/runs/RunAttemptHistory.vue
   - backend/src/farna/core/line_diff.py
+  - backend/src/farna/core/run_not_proven.py
+  - backend/src/farna/core/evidence_pack/run_record.py
   - backend/src/farna/core/cost_controller
   - frontend/src/utils/runUtils.ts
   - frontend/src/lib/api/runs.ts
+  - frontend/src/components/runs/RunNotProven.vue
+  - frontend/src/views/RunDetailView.vue
 unit-tests:
   - backend/tests/unit/api/test_runs_endpoint.py
   - backend/tests/unit/api/test_runs_rerun_endpoint.py
@@ -48,6 +52,9 @@ unit-tests:
   - frontend/src/__tests__/RunAttemptHistory.spec.ts
   - backend/tests/unit/api/test_run_start_team_gate.py
   - backend/tests/unit/mcp/test_trigger_pipeline_team_gate.py
+  - backend/tests/unit/core/test_run_not_proven.py
+  - backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py
+  - frontend/src/__tests__/RunDetailNotProven.spec.ts
 bdd:
   - backend/tests/bdd/features/errors
   - backend/tests/bdd/features/pipelines/run_lifecycle.feature
@@ -483,6 +490,8 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
 - _Output Diff (`/runs/diff`, `POST /runs/diff`, `core/line_diff.py`) deferred from the
   MVP nav (hidden via `visibility: unreleased`). Behavior detail removed for the
   MVP cut – restore from git history when re-enabling. See FAR-542._
+- [x] A run summary and its compliance evidence export carry a first-class NOT PROVEN field listing what the run did not cover or verify: every persisted seam-coverage statement whose state is not enforced (with its recorded reason), a legacy row with no recorded seam coverage as an explicit unrecorded-coverage entry rather than full coverage, and every reported or unavailable per-field provenance fact; the list is deterministic and explicit `[]` when nothing is reported, is additive on `RunResponse` and the signed `run-record.json`, and run detail renders the items with an explicit empty state (`backend/src/farna/core/run_not_proven.py`, `backend/src/farna/core/evidence_pack/run_record.py`, `backend/src/farna/api/routes/runs.py`, `frontend/src/components/runs/RunNotProven.vue`, `frontend/src/views/RunDetailView.vue`; `test_run_not_proven.py`, `test_runs_endpoint.py`, `test_run_record_extra_file.py`, `RunDetailNotProven.spec.ts`)
+      <!-- behaviour: runs-30 | tests: backend/tests/unit/core/test_run_not_proven.py::test_compose_not_proven_is_empty_when_all_seams_enforced_and_provenance_verified, backend/tests/unit/core/test_run_not_proven.py::test_build_run_not_proven_reads_persisted_coverage_and_provenance, backend/tests/unit/api/test_runs_endpoint.py::test_run_detail_not_proven_lists_uncovered_items_and_keeps_existing_fields, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_signed_record_carries_not_proven_and_keeps_existing_fields, frontend/src/__tests__/RunDetailNotProven.spec.ts::renders every not proven item the run did not cover or verify, frontend/src/__tests__/RunDetailNotProven.spec.ts::renders an explicit empty state when there is nothing to report -->
 
 ## Known Gaps
 

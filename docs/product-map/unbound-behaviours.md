@@ -579,7 +579,11 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
+<<<<<<< HEAD
 Node: 479  Feature: 152  Module (weak): 227
+=======
+Node: 478  Feature: 152  Module (weak): 227
+>>>>>>> 7d050ebfe (feat(FAR-2812): add NOT PROVEN field to run summary and evidence export)
 
 ### Weak (module-only) bindings
 
