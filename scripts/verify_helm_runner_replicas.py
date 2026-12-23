@@ -33,6 +33,9 @@ from helm_runner_replicas_driver import (
     FOREIGN_MACHINE_ID,
     ORPHAN_AGE_SECONDS,
     ORPHAN_EVIDENCE_PREFIX,
+    TLS_CA_FILE,
+    TLS_CERT_FILE,
+    TLS_KEY_FILE,
     EvidenceError,
     validate_crash_evidence,
     validate_evidence,
@@ -60,6 +63,7 @@ DOCKER_TLS_SERVER_SECRET = "docker-tls-server"
 DOCKER_TLS_MOUNT_PATH = "/etc/docker/certs"
 DOCKER_TLS_PORT = 2376
 TLS_CERT_DAYS = "2"
+RSA_KEY_SIZE = "rsa:2048"
 WORKER_NODES = 2
 DB_NAME = "farna_proof"
 DB_USER = "farna_proof"
@@ -315,7 +319,7 @@ def render_tls_extensions(hostname: str, namespace: str, *, usage: str) -> str:
 
 def tls_cert_commands(cert_dir: Path) -> list[list[str]]:
     ca_key = cert_dir / "ca-key.pem"
-    ca_cert = cert_dir / "ca.pem"
+    ca_cert = cert_dir / TLS_CA_FILE
     server_key = cert_dir / "server-key.pem"
     server_csr = cert_dir / "server.csr"
     server_cert = cert_dir / "server-cert.pem"
@@ -330,7 +334,7 @@ def tls_cert_commands(cert_dir: Path) -> list[list[str]]:
             "req",
             "-x509",
             "-newkey",
-            "rsa:2048",
+            RSA_KEY_SIZE,
             "-nodes",
             "-keyout",
             str(ca_key),
@@ -353,7 +357,7 @@ def tls_cert_commands(cert_dir: Path) -> list[list[str]]:
             "req",
             "-new",
             "-newkey",
-            "rsa:2048",
+            RSA_KEY_SIZE,
             "-nodes",
             "-keyout",
             str(server_key),
@@ -386,7 +390,7 @@ def tls_cert_commands(cert_dir: Path) -> list[list[str]]:
             "req",
             "-new",
             "-newkey",
-            "rsa:2048",
+            RSA_KEY_SIZE,
             "-nodes",
             "-keyout",
             str(client_key),
@@ -430,7 +434,7 @@ def generate_docker_tls_certs(cert_dir: Path) -> dict[str, Path]:
             stderr = proc.stderr.decode("utf-8", errors="replace")[-2000:]
             raise HarnessError(f"openssl certificate generation failed with exit {proc.returncode}: {stderr}")
     return {
-        "ca": cert_dir / "ca.pem",
+        "ca": cert_dir / TLS_CA_FILE,
         "server_cert": cert_dir / "server-cert.pem",
         "server_key": cert_dir / "server-key.pem",
         "client_cert": cert_dir / "client-cert.pem",
@@ -438,12 +442,7 @@ def generate_docker_tls_certs(cert_dir: Path) -> dict[str, Path]:
     }
 
 
-def validate_tls_pod_spec(component: str, pod: dict[str, Any]) -> dict[str, Any]:
-    spec = pod.get("spec") or {}
-    containers = spec.get("containers") or []
-    if not containers:
-        raise HarnessError(f"{component} pod has no containers")
-    container = next((item for item in containers if (item.get("name") == component)), containers[0])
+def _tls_env_values(component: str, container: dict[str, Any]) -> dict[str, str]:
     env_entries = container.get("env") or []
     env = {str(entry.get("name")): str(entry.get("value", "")) for entry in env_entries}
     if env.get("DOCKER_TLS_VERIFY") != "1":
@@ -453,12 +452,20 @@ def validate_tls_pod_spec(component: str, pod: dict[str, Any]) -> dict[str, Any]
     insecure = env.get("FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT", "").strip()
     if insecure and insecure not in ("0", "false", "False"):
         raise HarnessError(f"{component} pod set FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT={insecure!r}")
+    return env
+
+
+def _tls_mount(component: str, container: dict[str, Any]) -> dict[str, Any]:
     mounts = {str(mount.get("name")): mount for mount in (container.get("volumeMounts") or [])}
     tls_mount = mounts.get("docker-tls")
     if tls_mount is None:
         raise HarnessError(f"{component} pod has no docker-tls volumeMount")
     if tls_mount.get("mountPath") != DOCKER_TLS_MOUNT_PATH or tls_mount.get("readOnly") is not True:
         raise HarnessError(f"{component} pod docker-tls mount contract is wrong: {tls_mount!r}")
+    return tls_mount
+
+
+def _tls_secret(component: str, spec: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
     volumes = {str(volume.get("name")): volume for volume in (spec.get("volumes") or [])}
     tls_volume = volumes.get("docker-tls")
     if tls_volume is None or not isinstance(tls_volume.get("secret"), dict):
@@ -467,9 +474,21 @@ def validate_tls_pod_spec(component: str, pod: dict[str, Any]) -> dict[str, Any]
     if secret.get("secretName") != DOCKER_TLS_SECRET:
         raise HarnessError(f"{component} pod docker-tls secret was {secret.get('secretName')!r}, expected {DOCKER_TLS_SECRET!r}")
     items = {str(item.get("key")): str(item.get("path")) for item in (secret.get("items") or [])}
-    expected_items = {"ca.pem": "ca.pem", "cert.pem": "cert.pem", "key.pem": "key.pem"}
+    expected_items = {TLS_CA_FILE: TLS_CA_FILE, TLS_CERT_FILE: TLS_CERT_FILE, TLS_KEY_FILE: TLS_KEY_FILE}
     if items != expected_items:
         raise HarnessError(f"{component} pod docker-tls secret items were {items!r}, expected {expected_items!r}")
+    return secret, items
+
+
+def validate_tls_pod_spec(component: str, pod: dict[str, Any]) -> dict[str, Any]:
+    spec = pod.get("spec") or {}
+    containers = spec.get("containers") or []
+    if not containers:
+        raise HarnessError(f"{component} pod has no containers")
+    container = next((item for item in containers if (item.get("name") == component)), containers[0])
+    env = _tls_env_values(component, container)
+    tls_mount = _tls_mount(component, container)
+    secret, items = _tls_secret(component, spec)
     metadata = pod.get("metadata") or {}
     return {
         "component": component,
@@ -1381,133 +1400,189 @@ def _write_evidence(evidence_dir: Path, matrix: dict[str, Any], harness: RunnerR
     (evidence_dir / "report.txt").write_text(harness._redact("\n".join(lines)) + "\n", encoding="utf-8")
 
 
+def _run_tls_suite(
+    harness: RunnerReplicaHarness,
+    backend_pod: str,
+    runner_pods: list[str],
+    system_pod: str,
+    evidence: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any], None]:
+    tls_workloads = harness.tls_workload_evidence(backend_pod, runner_pods, system_pod)
+    orphan_recovery = harness.run_orphan_recovery(runner_pods[0], backend_pod, str(evidence["expected_machine_id"]))
+    return tls_workloads, orphan_recovery, None
+
+
+def _run_crash_suite(
+    harness: RunnerReplicaHarness,
+    backend_pod: str,
+    runner_pods: list[str],
+    evidence: dict[str, Any],
+    crash_cleanup_ids: list[str],
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    crash_begin = harness.crash_begin(backend_pod)
+    crash_cleanup_ids.append(str(crash_begin["crash_workspace_container_id"]))
+    killed_pod = str(crash_begin["crash_worker_hostname"])
+    harness.kill_runner_pod(killed_pod, expected_runner_pods=runner_pods)
+    crash_terminal = harness.crash_terminalize(backend_pod, crash_begin)
+    crash_cleanup_ids.append(str(crash_terminal["crash_foreign_container_id"]))
+    surviving_runner = next(pod for pod in runner_pods if pod != killed_pod)
+    orphan_recovery = harness.run_orphan_recovery(surviving_runner, backend_pod, str(evidence["expected_machine_id"]))
+    crash_context = {**crash_begin, **crash_terminal, "crash_pod_deleted": True, "crash_killed_pod": killed_pod}
+    crash_observed = harness.crash_observe(backend_pod, crash_context)
+    crash_evidence = {**crash_context, **crash_observed}
+    validate_crash_evidence(crash_evidence)
+    return [], orphan_recovery, crash_evidence
+
+
+def _run_proof_phases(
+    harness: RunnerReplicaHarness,
+    temp_dir: Path,
+    *,
+    tls_mode: bool,
+    crash_cleanup_ids: list[str],
+    matrix: dict[str, Any],
+) -> None:
+    image_tag = f"proof-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+    db_password = _prefixed_uuid("proof-db-")
+    secret_key = uuid.uuid4().hex + uuid.uuid4().hex
+    fernet_key = _fernet_key()
+    saq_password = uuid.uuid4().hex
+    admin_password = _prefixed_uuid("Proof-")
+    harness._redactions.update({db_password, secret_key, fernet_key, saq_password, admin_password})
+    harness.create_cluster()
+    backend_repo, frontend_repo = harness.prepare_images(image_tag)
+    dind_manifest = temp_dir / "dind.yaml"
+    deps_manifest = temp_dir / "deps.yaml"
+    bash_archive = temp_dir / "bash52.tar"
+    harness.apply_dependencies(
+        db_password=db_password,
+        dind_manifest=dind_manifest,
+        deps_manifest=deps_manifest,
+        bash_archive=bash_archive,
+        tls_mode=tls_mode,
+        cert_dir=temp_dir / "certs" if tls_mode else None,
+    )
+    values_path = temp_dir / "values.yaml"
+    values_path.write_text(
+        render_chart_values(
+            namespace=APP_NAMESPACE,
+            backend_repository=backend_repo,
+            backend_tag=image_tag,
+            frontend_repository=frontend_repo,
+            frontend_tag=image_tag,
+            db_password=db_password,
+            secret_key=secret_key,
+            fernet_key=fernet_key,
+            saq_password=saq_password,
+            admin_users=f"admin@proof.test:{admin_password}",
+            docker_host=DOCKER_TLS_ENDPOINT if tls_mode else DOCKER_HOST_ENDPOINT,
+            docker_tls=tls_mode,
+        ),
+        encoding="utf-8",
+    )
+    harness.install_chart(values_path)
+    cluster_nodes = harness.cluster_node_names()
+    if len(cluster_nodes) != WORKER_NODES + 1:
+        raise HarnessError(f"expected {WORKER_NODES + 1} kind nodes, found {cluster_nodes}")
+    runner_placements = harness.runner_pods()
+    system_placements = harness.system_pods()
+    backend_pod = harness.backend_pod()
+    evidence = harness.run_driver(backend_pod, tls_mode=tls_mode)
+    runner_pods = [pod["name"] for pod in runner_placements]
+    if tls_mode:
+        tls_workloads, orphan_recovery, crash_evidence = _run_tls_suite(harness, backend_pod, runner_pods, system_placements[0]["name"], evidence)
+    else:
+        tls_workloads, orphan_recovery, crash_evidence = _run_crash_suite(harness, backend_pod, runner_pods, evidence, crash_cleanup_ids)
+    matrix.update(
+        {
+            "runner_pods": runner_pods,
+            "runner_pod_nodes": {pod["name"]: pod["node"] for pod in runner_placements},
+            "runner_nodes_distinct": len({pod["node"] for pod in runner_placements}) == 2,
+            "system_pods": system_placements,
+            "cluster_nodes": cluster_nodes,
+            "runner_replica_count": len(runner_pods),
+            "endpoint_mode": "tls" if tls_mode else "socket_proxy",
+            "orphan_recovery": orphan_recovery,
+            "backend_image": f"{backend_repo}:{image_tag}",
+            "frontend_image": f"{frontend_repo}:{image_tag}",
+            "evidence": evidence,
+            "passed": True,
+        }
+    )
+    if tls_workloads:
+        matrix["tls_workload_delivery"] = tls_workloads
+    if crash_evidence is not None:
+        matrix["crash_recovery"] = crash_evidence
+
+
+def _write_failure_diagnostics(harness: RunnerReplicaHarness, evidence_dir: Path) -> None:
+    if not harness.cluster_owned:
+        return
+    try:
+        (evidence_dir / "diagnostics.txt").write_text(harness.collect_diagnostics(), encoding="utf-8")
+    except OSError as diag_exc:
+        print(f"could not write diagnostics: {diag_exc}", file=sys.stderr)
+
+
+def _finalize_run(
+    harness: RunnerReplicaHarness,
+    matrix: dict[str, Any],
+    evidence_dir: Path,
+    *,
+    temp_dir: Path,
+    crash_cleanup_ids: list[str],
+    started: float,
+) -> None:
+    if crash_cleanup_ids:
+        harness.cleanup_injected_direct(crash_cleanup_ids)
+    teardown_status = "not-created"
+    try:
+        teardown_status = harness.teardown()
+    except Exception as exc:
+        matrix["passed"] = False
+        teardown_error = harness._redact(f"teardown failed: {type(exc).__name__}: {exc}")
+        existing_error = matrix.get("error")
+        matrix["error"] = f"{existing_error}; {teardown_error}" if existing_error else teardown_error
+        teardown_status = "failed"
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+    matrix["teardown"] = teardown_status
+    matrix["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    matrix["phases"] = harness.phases
+    matrix["host"] = f"{platform.node()} ({platform.platform()})"
+    _write_evidence(evidence_dir, matrix, harness)
+    print((evidence_dir / "report.txt").read_text(encoding="utf-8"), flush=True)
+    if matrix.get("error"):
+        print(f"helm runner replica proof failed: {harness._redact(str(matrix['error']))}", file=sys.stderr)
+
+
 def _run(args: argparse.Namespace) -> int:
     cluster = resolve_cluster_name(args.cluster_name)
     preflight_cluster_name(cluster)
     evidence_dir = args.evidence_dir.resolve()
     evidence_dir.mkdir(parents=True, exist_ok=True)
-    tls_mode = getattr(args, "mode", "socket-proxy") == "tls"
+    mode = getattr(args, "mode", "socket-proxy")
+    tls_mode = mode == "tls"
     harness = RunnerReplicaHarness(cluster=cluster, context=f"kind-{cluster}", timeout=args.timeout, keep=args.keep)
     started = time.monotonic()
-    matrix: dict[str, Any] = {"shape": "helm-runner-replicas", "mode": getattr(args, "mode", "socket-proxy"), "cluster": cluster, "chart": str(CHART_DIR)}
+    matrix: dict[str, Any] = {"shape": "helm-runner-replicas", "mode": mode, "cluster": cluster, "chart": str(CHART_DIR)}
     temp_dir = Path(tempfile.mkdtemp(prefix="helm-runner-replicas-values-"))
     crash_cleanup_ids: list[str] = []
     try:
-        image_tag = f"proof-{os.getpid()}-{uuid.uuid4().hex[:6]}"
-        db_password = _prefixed_uuid("proof-db-")
-        secret_key = uuid.uuid4().hex + uuid.uuid4().hex
-        fernet_key = _fernet_key()
-        saq_password = uuid.uuid4().hex
-        admin_password = _prefixed_uuid("Proof-")
-        harness._redactions.update({db_password, secret_key, fernet_key, saq_password, admin_password})
-        harness.create_cluster()
-        backend_repo, frontend_repo = harness.prepare_images(image_tag)
-        dind_manifest = temp_dir / "dind.yaml"
-        deps_manifest = temp_dir / "deps.yaml"
-        bash_archive = temp_dir / "bash52.tar"
-        harness.apply_dependencies(
-            db_password=db_password,
-            dind_manifest=dind_manifest,
-            deps_manifest=deps_manifest,
-            bash_archive=bash_archive,
-            tls_mode=tls_mode,
-            cert_dir=temp_dir / "certs" if tls_mode else None,
-        )
-        values_path = temp_dir / "values.yaml"
-        values_path.write_text(
-            render_chart_values(
-                namespace=APP_NAMESPACE,
-                backend_repository=backend_repo,
-                backend_tag=image_tag,
-                frontend_repository=frontend_repo,
-                frontend_tag=image_tag,
-                db_password=db_password,
-                secret_key=secret_key,
-                fernet_key=fernet_key,
-                saq_password=saq_password,
-                admin_users=f"admin@proof.test:{admin_password}",
-                docker_host=DOCKER_TLS_ENDPOINT if tls_mode else DOCKER_HOST_ENDPOINT,
-                docker_tls=tls_mode,
-            ),
-            encoding="utf-8",
-        )
-        harness.install_chart(values_path)
-        cluster_nodes = harness.cluster_node_names()
-        if len(cluster_nodes) != WORKER_NODES + 1:
-            raise HarnessError(f"expected {WORKER_NODES + 1} kind nodes, found {cluster_nodes}")
-        runner_placements = harness.runner_pods()
-        system_placements = harness.system_pods()
-        backend_pod = harness.backend_pod()
-        evidence = harness.run_driver(backend_pod, tls_mode=tls_mode)
-        runner_pods = [pod["name"] for pod in runner_placements]
-        tls_workloads: list[dict[str, Any]] = []
-        crash_evidence: dict[str, Any] | None = None
-        if tls_mode:
-            tls_workloads = harness.tls_workload_evidence(backend_pod, runner_pods, system_placements[0]["name"])
-            orphan_recovery = harness.run_orphan_recovery(runner_pods[0], backend_pod, str(evidence["expected_machine_id"]))
-        else:
-            crash_begin = harness.crash_begin(backend_pod)
-            crash_cleanup_ids.append(str(crash_begin["crash_workspace_container_id"]))
-            killed_pod = str(crash_begin["crash_worker_hostname"])
-            harness.kill_runner_pod(killed_pod, expected_runner_pods=runner_pods)
-            crash_terminal = harness.crash_terminalize(backend_pod, crash_begin)
-            crash_cleanup_ids.append(str(crash_terminal["crash_foreign_container_id"]))
-            surviving_runner = next(pod for pod in runner_pods if pod != killed_pod)
-            orphan_recovery = harness.run_orphan_recovery(surviving_runner, backend_pod, str(evidence["expected_machine_id"]))
-            crash_context = {**crash_begin, **crash_terminal, "crash_pod_deleted": True, "crash_killed_pod": killed_pod}
-            crash_observed = harness.crash_observe(backend_pod, crash_context)
-            crash_evidence = {**crash_context, **crash_observed}
-            validate_crash_evidence(crash_evidence)
-        matrix.update(
-            {
-                "runner_pods": runner_pods,
-                "runner_pod_nodes": {pod["name"]: pod["node"] for pod in runner_placements},
-                "runner_nodes_distinct": len({pod["node"] for pod in runner_placements}) == 2,
-                "system_pods": system_placements,
-                "cluster_nodes": cluster_nodes,
-                "runner_replica_count": len(runner_pods),
-                "endpoint_mode": "tls" if tls_mode else "socket_proxy",
-                "orphan_recovery": orphan_recovery,
-                "backend_image": f"{backend_repo}:{image_tag}",
-                "frontend_image": f"{frontend_repo}:{image_tag}",
-                "evidence": evidence,
-                "passed": True,
-            }
-        )
-        if tls_workloads:
-            matrix["tls_workload_delivery"] = tls_workloads
-        if crash_evidence is not None:
-            matrix["crash_recovery"] = crash_evidence
+        _run_proof_phases(harness, temp_dir, tls_mode=tls_mode, crash_cleanup_ids=crash_cleanup_ids, matrix=matrix)
     except (HarnessError, EvidenceError, subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
         matrix["passed"] = False
         matrix["error"] = harness._redact(f"{type(exc).__name__}: {exc}")
-        if harness.cluster_owned:
-            try:
-                (evidence_dir / "diagnostics.txt").write_text(harness.collect_diagnostics(), encoding="utf-8")
-            except OSError as diag_exc:
-                print(f"could not write diagnostics: {diag_exc}", file=sys.stderr)
+        _write_failure_diagnostics(harness, evidence_dir)
     finally:
-        if crash_cleanup_ids:
-            harness.cleanup_injected_direct(crash_cleanup_ids)
-        teardown_status = "not-created"
-        try:
-            teardown_status = harness.teardown()
-        except Exception as exc:
-            matrix["passed"] = False
-            teardown_error = harness._redact(f"teardown failed: {type(exc).__name__}: {exc}")
-            existing_error = matrix.get("error")
-            matrix["error"] = f"{existing_error}; {teardown_error}" if existing_error else teardown_error
-            teardown_status = "failed"
-        finally:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-        matrix["teardown"] = teardown_status
-        matrix["elapsed_seconds"] = round(time.monotonic() - started, 3)
-        matrix["phases"] = harness.phases
-        matrix["host"] = f"{platform.node()} ({platform.platform()})"
-        _write_evidence(evidence_dir, matrix, harness)
-        print((evidence_dir / "report.txt").read_text(encoding="utf-8"), flush=True)
-        if matrix.get("error"):
-            print(f"helm runner replica proof failed: {harness._redact(str(matrix['error']))}", file=sys.stderr)
+        _finalize_run(
+            harness,
+            matrix,
+            evidence_dir,
+            temp_dir=temp_dir,
+            crash_cleanup_ids=crash_cleanup_ids,
+            started=started,
+        )
     return 0 if matrix.get("passed") else 1
 
 

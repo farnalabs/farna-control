@@ -45,6 +45,9 @@ CRASH_ORG_CAP = 1
 CRASH_NODE_TIMEOUT_SECONDS = 300
 CRASH_SCRIPT_COMMAND = "sleep 180; printf '%s' '{\"status\":\"completed\"}' > /home/user/output.json"
 TLS_ENDPOINT_MODE = "mtls"
+TLS_CA_FILE = "ca.pem"
+TLS_CERT_FILE = "cert.pem"
+TLS_KEY_FILE = "key.pem"
 
 
 class EvidenceError(AssertionError):
@@ -140,7 +143,7 @@ def validate_tls_evidence(evidence: dict[str, Any]) -> None:
     _require(bool(tls.get("cert_path")), "TLS evidence is missing DOCKER_CERT_PATH")
     cert_files = tls.get("cert_files")
     _require(isinstance(cert_files, dict), f"TLS cert_files is not an object: {cert_files!r}")
-    _require(all(cert_files.get(name) is True for name in ("ca.pem", "cert.pem", "key.pem")), f"chart-mounted TLS client files were not all present: {cert_files!r}")
+    _require(all(cert_files.get(name) is True for name in (TLS_CA_FILE, TLS_CERT_FILE, TLS_KEY_FILE)), f"chart-mounted TLS client files were not all present: {cert_files!r}")
     _require(tls.get("insecure_endpoint_escape_hatch_set") is False, "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT was set on the TLS proof path")
 
 
@@ -782,11 +785,11 @@ async def _tls_request_status(url: str, *, ssl_context: ssl.SSLContext | None, p
 async def probe_tls_endpoint(docker_host: str, cert_path: str) -> dict[str, Any]:
     host, port = _tcp_endpoint(docker_host)
     cert_dir = Path(cert_path)
-    cert_files = {name: (cert_dir / name).is_file() for name in ("ca.pem", "cert.pem", "key.pem")}
+    cert_files = {name: (cert_dir / name).is_file() for name in (TLS_CA_FILE, TLS_CERT_FILE, TLS_KEY_FILE)}
     if not all(cert_files.values()):
         raise EvidenceError(f"chart-mounted TLS client files are incomplete in {cert_path}: {cert_files}")
-    verified_ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH, cafile=str(cert_dir / "ca.pem"))
-    verified_ctx.load_cert_chain(certfile=str(cert_dir / "cert.pem"), keyfile=str(cert_dir / "key.pem"))
+    verified_ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH, cafile=str(cert_dir / TLS_CA_FILE))
+    verified_ctx.load_cert_chain(certfile=str(cert_dir / TLS_CERT_FILE), keyfile=str(cert_dir / TLS_KEY_FILE))
     https_url = f"https://{host}:{port}/version"
     verified_status, verified_reason = await _tls_request_status(https_url, ssl_context=verified_ctx, plain_http=False)
     if verified_status != 200:
@@ -802,12 +805,13 @@ async def probe_tls_endpoint(docker_host: str, cert_path: str) -> dict[str, Any]
     if not verified_version:
         raise EvidenceError("verified TLS Docker /version returned no Version field")
 
-    no_client_ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH, cafile=str(cert_dir / "ca.pem"))
+    no_client_ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH, cafile=str(cert_dir / TLS_CA_FILE))
     no_client_status, no_client_reason = await _tls_request_status(https_url, ssl_context=no_client_ctx, plain_http=False)
     untrusted_ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
-    untrusted_ctx.load_cert_chain(certfile=str(cert_dir / "cert.pem"), keyfile=str(cert_dir / "key.pem"))
+    untrusted_ctx.load_cert_chain(certfile=str(cert_dir / TLS_CERT_FILE), keyfile=str(cert_dir / TLS_KEY_FILE))
     untrusted_status, untrusted_reason = await _tls_request_status(https_url, ssl_context=untrusted_ctx, plain_http=False)
-    cleartext_status, cleartext_reason = await _tls_request_status(f"http://{host}:{port}/version", ssl_context=None, plain_http=True)
+    cleartext_url = f"http://{host}:{port}/version"  # NOSONAR python:S5332: deliberate cleartext probe against the TLS-only proof endpoint to prove it rejects HTTP with status 400
+    cleartext_status, cleartext_reason = await _tls_request_status(cleartext_url, ssl_context=None, plain_http=True)
     return {
         "endpoint_mode": TLS_ENDPOINT_MODE,
         "docker_host": docker_host,
@@ -958,6 +962,29 @@ def _epoch_from_iso(value: Any) -> float | None:
         return None
 
 
+async def _wait_for_reconciler_sweep(
+    redis_client: Any,
+    evidence: dict[str, Any],
+    *,
+    stats_key: str,
+    confirmed_key: str,
+    not_before_epoch: float,
+    deadline_seconds: float,
+) -> None:
+    stats_deadline = time.monotonic() + min(30.0, deadline_seconds)
+    while True:
+        stats = await _read_reconciler_stats(redis_client)
+        if stats is not None:
+            evidence[stats_key] = stats
+            last_epoch = _epoch_from_iso(stats.get("last_run_at"))
+            if last_epoch is not None and last_epoch >= not_before_epoch - 1.0 and int(stats.get("orphans_destroyed") or 0) >= 1:
+                evidence[confirmed_key] = True
+                return
+        if time.monotonic() >= stats_deadline:
+            return
+        await asyncio.sleep(1.0)
+
+
 async def observe_and_cleanup_orphans(
     docker: Any,
     redis_client: Any,
@@ -987,18 +1014,14 @@ async def observe_and_cleanup_orphans(
             if time.monotonic() >= deadline:
                 break
             await asyncio.sleep(2.0)
-        stats_deadline = time.monotonic() + min(30.0, deadline_seconds)
-        while True:
-            stats = await _read_reconciler_stats(redis_client)
-            if stats is not None:
-                evidence["reconciler_stats"] = stats
-                last_epoch = _epoch_from_iso(stats.get("last_run_at"))
-                if last_epoch is not None and last_epoch >= not_before_epoch - 1.0 and int(stats.get("orphans_destroyed") or 0) >= 1:
-                    evidence["reconciler_stats_after_injection"] = True
-                    break
-            if time.monotonic() >= stats_deadline:
-                break
-            await asyncio.sleep(1.0)
+        await _wait_for_reconciler_sweep(
+            redis_client,
+            evidence,
+            stats_key="reconciler_stats",
+            confirmed_key="reconciler_stats_after_injection",
+            not_before_epoch=not_before_epoch,
+            deadline_seconds=deadline_seconds,
+        )
         evidence["foreign_survived"] = await container_exists(docker, foreign_id)
     finally:
         cleanup = await cleanup_injected_containers(
@@ -1035,6 +1058,31 @@ async def wait_for_crash_workspace(
     raise EvidenceError(f"crash run {run_id} did not create a workspace container within {deadline_seconds:.0f}s")
 
 
+def _decode_worker_hostname(raw: Any) -> str:
+    if not raw:
+        return ""
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    metadata = payload.get("metadata")
+    if not isinstance(metadata, dict):
+        return ""
+    hostname = metadata.get("hostname")
+    return str(hostname) if hostname else ""
+
+
+async def _job_worker_id(queue: Any, run_id: str) -> str:
+    job = await queue.job(f"run:{run_id}")
+    if job is None:
+        return ""
+    worker_id = getattr(job, "worker_id", None)
+    return str(worker_id) if worker_id else ""
+
+
 async def resolve_job_worker_hostname(redis_client: Any, run_id: str, *, deadline_seconds: float = 45.0) -> tuple[str, str]:
     from saq.queue.redis import RedisQueue
 
@@ -1043,21 +1091,12 @@ async def resolve_job_worker_hostname(redis_client: Any, run_id: str, *, deadlin
     worker_id = ""
     hostname = ""
     while time.monotonic() < deadline:
-        job = await queue.job(f"run:{run_id}")
-        if job is not None and getattr(job, "worker_id", None):
-            worker_id = str(job.worker_id)
+        current_worker_id = await _job_worker_id(queue, run_id)
+        if current_worker_id:
+            worker_id = current_worker_id
             raw = await redis_client.get(f"saq:{RUNS_QUEUE}:worker_info:{worker_id}")
-            if raw:
-                text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
-                try:
-                    payload = json.loads(text)
-                except ValueError:
-                    payload = None
-                if isinstance(payload, dict):
-                    metadata = payload.get("metadata")
-                    if isinstance(metadata, dict) and metadata.get("hostname"):
-                        hostname = str(metadata["hostname"])
-            if worker_id and hostname:
+            hostname = _decode_worker_hostname(raw)
+            if hostname:
                 return worker_id, hostname
         await asyncio.sleep(0.5)
     raise EvidenceError(f"could not resolve the job worker hostname for crash run {run_id}: worker_id={worker_id!r} hostname={hostname!r}")
@@ -1227,18 +1266,14 @@ async def crash_observe(payload: dict[str, Any]) -> dict[str, Any]:
             if time.monotonic() >= deadline:
                 break
             await asyncio.sleep(2.0)
-        stats_deadline = time.monotonic() + min(30.0, deadline_seconds)
-        while True:
-            stats = await _read_reconciler_stats(redis_client)
-            if stats is not None:
-                evidence["crash_reconciler_stats"] = stats
-                last_epoch = _epoch_from_iso(stats.get("last_run_at"))
-                if last_epoch is not None and last_epoch >= terminalized_at_epoch - 1.0 and int(stats.get("orphans_destroyed") or 0) >= 1:
-                    evidence["crash_reconciler_stats_after_terminalize"] = True
-                    break
-            if time.monotonic() >= stats_deadline:
-                break
-            await asyncio.sleep(1.0)
+        await _wait_for_reconciler_sweep(
+            redis_client,
+            evidence,
+            stats_key="crash_reconciler_stats",
+            confirmed_key="crash_reconciler_stats_after_terminalize",
+            not_before_epoch=terminalized_at_epoch,
+            deadline_seconds=deadline_seconds,
+        )
         evidence["crash_foreign_survived"] = await container_exists(docker, foreign_id)
     finally:
         cleanup = await cleanup_injected_containers(
