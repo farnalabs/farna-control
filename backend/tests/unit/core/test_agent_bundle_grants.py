@@ -210,7 +210,7 @@ class TestControlUrl:
             "ipv4-mapped-loopback",
         ],
     )
-    @pytest.mark.parametrize("provider", ["e2b", "kubernetes", None])
+    @pytest.mark.parametrize("provider", ["e2b", "kubernetes", None], ids=["e2b", "kubernetes", "default-e2b"])
     def test_container_providers_refuse_every_local_or_unspecified_form(
         self,
         host: str,
@@ -232,6 +232,7 @@ class TestControlUrl:
             "0.0.0.0",  # noqa: S104 - host input under test, not a bind address
             "::",
         ],
+        ids=["short-ipv4", "decimal-ipv4", "hex-ipv4", "localhost-fqdn", "ipv4-unspecified", "ipv6-unspecified"],
     )
     def test_docker_rewrites_every_local_or_unspecified_form(
         self,
@@ -792,6 +793,20 @@ class TestHostClassificationHelpers:
             "127.1.16777216",
             "127.0.0.4294967296",
             "fe80::1",
+        ],
+        ids=[
+            "empty",
+            "too-many-parts",
+            "empty-part",
+            "non-numeric",
+            "final-octet-overflow",
+            "first-octet-overflow",
+            "single-decimal-overflow",
+            "negative",
+            "four-parts-with-trailing-dot-value",
+            "two-part-overflow",
+            "four-part-last-overflow",
+            "ipv6",
         ],
     )
     def test_parse_legacy_ipv4_host_rejects_invalid(self, host: str) -> None:

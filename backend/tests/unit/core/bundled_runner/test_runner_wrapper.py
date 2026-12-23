@@ -171,7 +171,7 @@ def test_manifest_rejects_missing_fields(tmp_path: Path) -> None:
         "ipv4-mapped-loopback",
     ],
 )
-@pytest.mark.parametrize("provider", ["e2b", "kubernetes"])
+@pytest.mark.parametrize("provider", ["e2b", "kubernetes"], ids=["e2b", "kubernetes"])
 def test_loopback_variants_are_rejected_for_container_providers(
     host: str,
     provider: str,
