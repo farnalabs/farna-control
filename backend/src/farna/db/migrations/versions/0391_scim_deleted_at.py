@@ -25,7 +25,7 @@ Downgrade
 Drops the column, restoring the pre-0391 shape.
 
 Revision ID: 0391_scim_deleted_at
-Revises: 0390_login_lockouts
+Revises: 0394_login_lockouts
 Create Date: 2026-12-22
 """
 
@@ -35,7 +35,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0391_scim_deleted_at"
-down_revision: str | None = "0390_login_lockouts"
+down_revision: str | None = "0394_login_lockouts"
 branch_labels = None
 depends_on = None
 

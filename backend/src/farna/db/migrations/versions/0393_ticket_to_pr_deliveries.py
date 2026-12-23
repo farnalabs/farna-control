@@ -5,7 +5,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0393_ticket_to_pr_deliveries"
-down_revision: str | None = "0392_node_environment_profile_pins"
+down_revision: str | None = "0392_agent_catalogue_source"
 branch_labels = None
 depends_on = None
 

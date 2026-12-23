@@ -24,7 +24,7 @@ def _load_migration() -> ModuleType:
 def test_migration_revision_and_down_revision_continue_the_single_head() -> None:
     module = _load_migration()
     assert module.revision == "0393_ticket_to_pr_deliveries"
-    assert module.down_revision == "0392_node_environment_profile_pins"
+    assert module.down_revision == "0392_agent_catalogue_source"
 
 
 def test_model_columns_match_the_migration_table_columns() -> None:
