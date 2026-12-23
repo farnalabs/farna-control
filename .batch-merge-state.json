@@ -368,15 +368,15 @@
   "repair_retries": {
     "51282775093::job:Validation: backend unit (shard 1/6)": {
       "agent_returncode": 1,
-      "attempts": 1,
+      "attempts": 2,
       "checkpointed": false,
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Wed, 23 Dec 2026 08:58:53 GMT\",\"fly-request-id\":\"01MAH1ZWVWT00GR38EKDY1WJ6F-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"d3ef1568-0e4e-464b-8096-7db532c6cd0e\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/3f440c9c-ca88-46fd-9c3c-994d5d992bd7/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
+        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Wed, 23 Dec 2026 09:02:22 GMT\",\"fly-request-id\":\"01MAH268YCTBPP88EHJFH89X15-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"8a826bbc-5f16-4b2a-9c52-83c3a791e0e2\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/44af6d33-65d2-4690-af3f-b12be705aced/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
       },
       "forbidden_paths": [],
       "group_key": "job:Validation: backend unit (shard 1/6)",
-      "last_failure_at": "2026-12-23T08:58:55Z",
+      "last_failure_at": "2026-12-23T09:02:23Z",
       "last_reason": "repair_failed_agent_exit",
       "run_id": 51282775093,
       "timed_out": false,
@@ -384,7 +384,7 @@
     }
   },
   "run_id": 51282775093,
-  "updated_at": "2026-12-23T08:58:57Z",
+  "updated_at": "2026-12-23T09:02:23Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4661,
   "version": 1
