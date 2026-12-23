@@ -66,7 +66,7 @@ _SENSITIVE_ASSIGNMENT_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?i)(?P<key>[\"']?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}[\"']?)\s*[:=]\s*(?P<value>\"[^\"]*\"|'[^']*'|\S+)",
 )
 _BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?i)\bBearer\s+([^\s\"'}]+)")
-_UNICODE_ESCAPE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|U([0-9a-fA-F]{8}))")
+_UNICODE_ESCAPE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|U([0-9a-fA-F]{8})|([\"'\\]))")
 _PLACEHOLDER_CONNECTION_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?i)[a-z][a-z0-9+.\-]*://[^\s:/@]*:(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]+\}|\{\{[^}]+\}\})@",
 )
@@ -323,8 +323,14 @@ def _iter_sensitive_assignments(text: str) -> Iterator[tuple[str, re.Match[str]]
 
 def _decode_unicode_escapes(text: str) -> str:
     def _replace(match: re.Match[str]) -> str:
+        simple = match.group(4)
+        if simple is not None:
+            return simple
         hex_value = match.group(1) or match.group(2) or match.group(3)
-        return chr(int(hex_value, 16))
+        codepoint = int(hex_value, 16)
+        if codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+            return match.group(0)
+        return chr(codepoint)
 
     return _UNICODE_ESCAPE_PATTERN.sub(_replace, text)
 
