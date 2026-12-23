@@ -403,8 +403,6 @@ ignore_imports =
     # The deprecated local_docker adapter (ADR 044) delegates to the canonical
     # Docker provider; it stays inside the package and is out of D2 scope.
     farna.core.runtime_provider.local_docker -> farna.core.runtime_provider.docker
-    # FAR-3494: the Docker provider reuses the local provider's workspace
-    # directory prefix so both tiers stamp one shared workspace naming scheme.
     farna.core.runtime_provider.docker -> farna.core.runtime_provider.local
 
 [importlinter:contract:shared-utility-is-protected]

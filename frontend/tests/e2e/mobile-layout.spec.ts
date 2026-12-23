@@ -97,7 +97,7 @@ const DEACTIVATED_ROUTES: Record<string, string> = {
   // GET /api/v1/auth/permissions falls through to setupLocalMockApi's
   // catch-all ({}), so the router's permission gate denies the route there ---
   '/settings/license': 'required_permissions [org.license.manage] unsatisfied on the local mock; FAR-2104 moved it out of the SYSTEM group, so the staging org admin reaches it and every check runs there',
-  '/settings/monitoring': 'system_admin_only — SYSTEM sidebar group; e2e identities have no is_system_admin claim; backend gate require_system_permission("system.config.manage")',
+  '/settings/monitoring': 'system_admin_only — SYSTEM sidebar group',
   // --- feature_flag: assistant (FAR-2993): the assistant is HARD_DISABLED for
   // Alpha scope — no plan, licence or org feature_overrides entry can enable it
   // (backend HARD_DISABLED_FLAGS), so enforceRouteFeatureFlag bounces these
