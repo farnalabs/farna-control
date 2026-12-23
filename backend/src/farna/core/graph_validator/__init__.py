@@ -2083,8 +2083,6 @@ class GraphValidator:
         # Parameter schema / set validation.
         await self._check_parameter_references(snapshot.graph_json, session, result)
 
-        # Optional onboarding job policy declaration: a pipeline
-        # config with no declaration behaves exactly as before.
         self._check_onboarding_job_policy(getattr(snapshot, "config_json", None), result)
 
         # FAR-3248: reject fields the runtime compiler rejects. Runs last (and
@@ -2097,7 +2095,6 @@ class GraphValidator:
 
     @staticmethod
     def _check_onboarding_job_policy(pipeline_config: dict[str, Any] | None, result: ValidationResult) -> None:
-        """Validate an optional onboarding job declaration; absent means no-op."""
         from collections.abc import Mapping
 
         from farna.core.onboarding_jobs import (
