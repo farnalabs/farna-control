@@ -2,12 +2,35 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import type { components } from '../lib/api/schema'
 import { usePlanStore } from '../stores/planStore'
 import { api } from '../lib/api/client'
 
+type CostReportResponse = components['schemas']['CostReportResponse']
+type AnomalyResponse = components['schemas']['AnomalyResponse']
+type CostReportData = Omit<CostReportResponse, 'has_more'> & { has_more?: boolean }
+type PagedAnomalyEnvelope = { items: AnomalyResponse[]; total: number }
+type FeatureFlagsData = {
+  license: { tier: string; has_license_key: boolean; is_valid: boolean }
+  flags: Array<{
+    name: string
+    description: string
+    tier: string
+    currently_active: boolean
+    depends_on: string | null
+  }>
+  would_activate: string[]
+}
+type MockData = CostReportData | AnomalyResponse[] | PagedAnomalyEnvelope | FeatureFlagsData | null
+type MockError = { status: number; message: string }
+type MockResponse = { data: MockData; error: MockError | undefined }
+
+const mockGet = vi.hoisted(() => vi.fn<(path: string) => Promise<MockResponse>>())
+const mockPost = vi.hoisted(() => vi.fn<(path: string) => Promise<MockResponse>>())
+
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn().mockImplementation((path: string) => {
+    GET: mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -46,7 +69,7 @@ vi.mock('../lib/api/client', () => ({
       return Promise.resolve({ data: null, error: undefined })
     }),
     PUT: vi.fn().mockResolvedValue({ data: null, error: undefined }),
-    POST: vi.fn().mockImplementation((path: string) => {
+    POST: mockPost.mockImplementation((path: string) => {
       if (path.startsWith('/api/v1/admin/costs/anomalies/dismiss/')) {
         return Promise.resolve({ data: null, error: undefined })
       }
@@ -151,7 +174,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('renders summary cards from org_total/org_run_count when items is empty', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -186,7 +209,7 @@ describe('AdminCostBreakdownView', () => {
   it('renders the successful-run count and cost per successful run from the costs response', async () => {
     // FAR-2824: the costs response is the single source. $400 total spend, 15
     // total runs, 13 successful runs → cost per successful run = 400 / 13 ≈ 30.77.
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -235,7 +258,7 @@ describe('AdminCostBreakdownView', () => {
     // The report returns the successful count from the SAME facts window as
     // Total Runs, so the two tiles and the cost-per-successful-run figure must
     // all agree - there is no second source left to straddle a month boundary.
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -278,7 +301,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('shows a dash and No successful runs when the costs response reports zero successes', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -323,7 +346,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('shows a dash when the costs response omits org_successful_run_count (graceful degradation)', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -367,7 +390,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('issues no analytics request for the summary tiles (FAR-2824)', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -406,14 +429,14 @@ describe('AdminCostBreakdownView', () => {
     expect(wrapper.find('[data-testid="cost-successful-runs-count"]').text()).toContain('4')
 
     // The removed fallback used to hit this endpoint; it must never be queried.
-    const analyticsCalls = (api.GET as any).mock.calls.filter(
-      (args: unknown[]) => args[0] === '/api/v1/analytics/query',
+    const analyticsCalls = mockGet.mock.calls.filter(
+      ([path]) => path === '/api/v1/analytics/query',
     )
     expect(analyticsCalls).toHaveLength(0)
   })
 
   it('shows an error alert when the anomalies request fails', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -450,7 +473,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('renders the anomaly list and omits the plus sign for a non-positive percent_above', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -494,7 +517,7 @@ describe('AdminCostBreakdownView', () => {
 
   it('degrades to an empty list instead of throwing when anomalies arrive in a paged envelope', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: { period: 'month', group_by: 'team', items: [] },
@@ -540,7 +563,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('renders the anomalies when the payload is a bare array', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: { period: 'month', group_by: 'team', items: [] },
@@ -579,7 +602,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('renders the empty states when there are no team rows and no anomalies', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: { period: 'month', group_by: 'team', items: [] },
@@ -609,7 +632,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('renders refused/clamped annotations and falls back to 0 for a zero-run team', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -650,7 +673,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('sources the successful count from the costs response even when org_total is absent', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -692,7 +715,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('shows an error alert when the anomalies request throws', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: { period: 'month', group_by: 'team', items: [] },
@@ -723,7 +746,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('shows an error alert when dismissing an anomaly fails', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: { period: 'month', group_by: 'team', items: [] },
@@ -740,7 +763,7 @@ describe('AdminCostBreakdownView', () => {
       }
       return Promise.resolve({ data: null, error: undefined })
     })
-    ;(api.POST as any).mockRejectedValueOnce(new Error('dismiss failed'))
+    mockPost.mockRejectedValueOnce(new Error('dismiss failed'))
 
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -826,7 +849,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('requests the team grouping and discloses spend with no team attribution', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -884,7 +907,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('omits the unattributed line when the reporting amounts are absent or unparseable', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -923,7 +946,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('shows neither disclosure line when unassigned spend is a genuine zero', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
@@ -960,7 +983,7 @@ describe('AdminCostBreakdownView', () => {
   })
 
   it('discloses unassigned spend even when there are no team rows', async () => {
-    ;(api.GET as any).mockImplementation((path: string) => {
+    mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {
         return Promise.resolve({
           data: {
