@@ -107,6 +107,8 @@ class SandboxRateLimitedError(SandboxNodeFailedError):
     retryable ``sandbox.rate_limited`` code.
     """
 
+    error_code: str = "sandbox.rate_limited"
+
 
 _FULL_MODE_DEFAULT_MAX_BYTES = 5_000_000
 

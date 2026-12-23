@@ -226,7 +226,7 @@ class TestBlockedPartialSummaryWrittenAtCreate:
         )
         status, error_code = await _load_run_status(db_engine, run_id)
         assert status == "check_failed"
-        assert error_code == "check_blocked"
+        assert error_code == "check.blocked"
         summary = await _load_summary(db_engine, run_id)
         assert summary is not None
         assert summary["blocked"] is True
@@ -755,7 +755,7 @@ class TestExecutorTerminalVerdictPublish:
         # The committed terminal status is untouched by the publish.
         status, error_code = await _load_run_status(db_engine, run_id)
         assert status == "check_failed"
-        assert error_code == "check_blocked"
+        assert error_code == "check.blocked"
 
     async def test_non_blocked_run_does_not_publish(
         self,

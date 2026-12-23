@@ -141,7 +141,7 @@ class TestAfterProcess:
 
         assert mark_session.execute.await_count == 1
         stmt, params = mark_session.execute.await_args.args
-        assert "task_failure" in str(stmt)
+        assert "harness.worker_failed" in str(stmt)
         # FAR-583: the guard is the FULL terminal vocabulary + the explicit
         # 'unknown' exclusion (an unknown run is never transitioned here).
         assert "status <> 'unknown'" in str(stmt)
@@ -278,7 +278,7 @@ class TestAfterProcess:
             await saq_hooks.after_process(ctx)
 
         stmt, params = mark_session.execute.await_args.args
-        assert "task_failure" in str(stmt)
+        assert "harness.worker_failed" in str(stmt)
         assert params["detail"] == "boom"
 
     @pytest.mark.asyncio

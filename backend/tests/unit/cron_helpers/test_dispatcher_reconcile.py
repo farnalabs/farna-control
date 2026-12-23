@@ -2172,7 +2172,7 @@ class TestTerminalizerSyntheticErrorDetail:
         session = _MockSession([])
         await ch._terminalize_mid_graph_wedges(session, ORG, max_age_minutes=135)
         _stmt, params = session.executed[-1]
-        assert params["code"] == "no_progress"
+        assert params["code"] == "run.no_progress"
         assert params["code"] != "executor_superseded"
 
     @pytest.mark.asyncio
@@ -2868,7 +2868,7 @@ class TestTerminalizeExpiredHitlReviews:
         assert "status='cancelled'" in sql
         assert "error_code=:code" in sql
         assert params["code"] == ch._HITL_REVIEW_EXPIRED_ERROR_CODE
-        assert ch._HITL_REVIEW_EXPIRED_ERROR_CODE == "hitl_review_expired"
+        assert ch._HITL_REVIEW_EXPIRED_ERROR_CODE == "hitl.review_expired"
         assert params["detail"] == ch._HITL_REVIEW_EXPIRED_ERROR_DETAIL
 
     @pytest.mark.asyncio
@@ -2930,7 +2930,7 @@ class TestTerminalizeExpiredHitlReviews:
         a deadline, not a new status or vocabulary."""
         _returned, session = await self._run()
         _stmt, params = session.executed[-1]
-        assert params["code"] == "hitl_review_expired"
+        assert params["code"] == "hitl.review_expired"
         assert params["reason"] == "hitl_review_expired"
         assert params["actor"] == "system"
         # FAR-746 batch cap still bound (never None/uncapped).
@@ -3104,7 +3104,7 @@ class TestTerminalizeHitlReviewMissing:
         sql = str(stmt)
         assert "status='cancelled'" in sql
         assert params["code"] == ch._HITL_REVIEW_MISSING_ERROR_CODE
-        assert ch._HITL_REVIEW_MISSING_ERROR_CODE == "hitl_review_missing"
+        assert ch._HITL_REVIEW_MISSING_ERROR_CODE == "hitl.review_missing"
         assert ch._HITL_REVIEW_MISSING_ERROR_CODE != ch._HITL_REVIEW_EXPIRED_ERROR_CODE
         assert params["detail"] == ch._HITL_REVIEW_MISSING_ERROR_DETAIL
 
@@ -3905,7 +3905,7 @@ class TestAgeGateTerminalTriage:
         assert kwargs["run_id"] == run_id
         assert kwargs["organisation_id"] == ORG
         # The truthful age-gate code rides the marker — never the supersede code.
-        assert kwargs["error_code"] == "no_progress"
+        assert kwargs["error_code"] == "run.no_progress"
         # The reason is the gate's OWN observation, not an "executor lost"
         # cause inferred from the attempt counter.
         assert kwargs["reason"] == ch._TERMINAL_TRIAGE_REASON_AGE_BOUND
