@@ -10,9 +10,10 @@ Idempotency is keyed by ``(organisation, ticket_ref, repository)``: the first
 delivery durably claims one ``ticket_to_pr_deliveries`` row in its own committed
 transaction before any external write and creates one branch and one pull
 request; a repeated trigger for the same ticket finds the existing row and
-records a ``deduplicated`` outcome without performing another external write. A
-claim left ``pending`` by a partial failure refuses a duplicate write rather
-than creating a second branch or pull request.
+records a ``deduplicated`` outcome without performing another external write.
+Each external-write step records its progress in the delivery row, so a partial
+failure leaves a visible pending claim instead of causing a duplicate branch or
+pull request on a later trigger.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from farna.core.ticket_to_pr.evidence import (
     DEDUPE_OUTCOME_CREATED,
     DEDUPE_OUTCOME_DEDUPLICATED,
     DEDUPE_OUTCOME_EVIDENCE_KEY,
+    DEDUPE_OUTCOME_PENDING,
     PULL_REQUEST_EVIDENCE_KEY,
     TICKET_LINKAGE_EVIDENCE_KEY,
     build_dedupe_outcome_evidence,
@@ -104,6 +106,7 @@ class TicketToPrOutcome:
     ticket_ref: str
     repository: str
     branch_name: str
+    branch_ref: str | None
     pull_request_url: str | None
     pull_request_number: int | None
     deduplicated: bool
@@ -213,6 +216,25 @@ async def _load_delivery(
     return result.scalar_one_or_none()
 
 
+async def _load_pending_delivery(
+    session: AsyncSession,
+    *,
+    organisation_id: uuid.UUID,
+    delivery_id: uuid.UUID,
+) -> TicketToPrDelivery:
+    delivery = await session.get(TicketToPrDelivery, delivery_id)
+    if delivery is None or delivery.organisation_id != organisation_id:
+        raise TicketToPrError(
+            f"ticket-to-PR delivery {delivery_id} does not exist for organisation {organisation_id}",
+            error_code="ticket_to_pr.delivery_not_found",
+        )
+    if delivery.status != DELIVERY_STATUS_PENDING:
+        raise TicketToPrIncompleteDeliveryError(
+            f"ticket-to-PR delivery {delivery_id} is {delivery.status!r}, expected pending",
+        )
+    return delivery
+
+
 async def _append_run_evidence(
     session: AsyncSession,
     *,
@@ -247,14 +269,11 @@ async def _deduplicated_outcome(
     ticket_ref: str,
     repository: str,
 ) -> TicketToPrOutcome:
-    if existing.status != DELIVERY_STATUS_COMPLETED:
-        raise TicketToPrIncompleteDeliveryError(
-            f"ticket-to-PR delivery {existing.id} for {ticket_ref!r} in {repository!r} is {existing.status!r}; refusing a duplicate write",
-        )
     linkage = dict(existing.ticket_linkage_evidence or {})
     pull_request = dict(existing.pull_request_evidence or {})
+    outcome = DEDUPE_OUTCOME_PENDING if existing.status == DELIVERY_STATUS_PENDING else DEDUPE_OUTCOME_DEDUPLICATED
     dedupe = build_dedupe_outcome_evidence(
-        outcome=DEDUPE_OUTCOME_DEDUPLICATED,
+        outcome=outcome,
         ticket_ref=ticket_ref,
         repository=repository,
         branch_name=existing.branch_name,
@@ -275,10 +294,11 @@ async def _deduplicated_outcome(
         ticket_ref=ticket_ref,
         repository=repository,
         branch_name=existing.branch_name,
+        branch_ref=existing.branch_ref,
         pull_request_url=existing.pull_request_url,
         pull_request_number=existing.pull_request_number,
         deduplicated=True,
-        dedupe_outcome=DEDUPE_OUTCOME_DEDUPLICATED,
+        dedupe_outcome=outcome,
         policy_decision_ids=tuple(str(value) for value in existing.policy_decision_ids or ()),
         ticket_linkage_evidence=linkage,
         pull_request_evidence=pull_request,
@@ -342,6 +362,54 @@ async def _claim_delivery(
     return delivery, True
 
 
+async def _mark_branch_created(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    delivery_id: uuid.UUID,
+    branch_ref: str | None,
+) -> None:
+    async with session_factory() as session, session.begin():
+        await set_rls_org(session, organisation_id)
+        delivery = await _load_pending_delivery(session, organisation_id=organisation_id, delivery_id=delivery_id)
+        delivery.branch_created = True
+        delivery.branch_ref = branch_ref
+        await session.flush()
+
+
+async def _mark_pull_request_created(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    delivery_id: uuid.UUID,
+    pull_request_url: str,
+    pull_request_number: int | None,
+    pull_request_evidence: Mapping[str, Any],
+) -> None:
+    async with session_factory() as session, session.begin():
+        await set_rls_org(session, organisation_id)
+        delivery = await _load_pending_delivery(session, organisation_id=organisation_id, delivery_id=delivery_id)
+        delivery.pull_request_url = pull_request_url
+        delivery.pull_request_number = pull_request_number
+        delivery.pull_request_evidence = dict(pull_request_evidence)
+        await session.flush()
+
+
+async def _mark_ticket_linked(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    delivery_id: uuid.UUID,
+    ticket_linkage_evidence: Mapping[str, Any],
+) -> None:
+    async with session_factory() as session, session.begin():
+        await set_rls_org(session, organisation_id)
+        delivery = await _load_pending_delivery(session, organisation_id=organisation_id, delivery_id=delivery_id)
+        delivery.ticket_linked = True
+        delivery.ticket_linkage_evidence = dict(ticket_linkage_evidence)
+        await session.flush()
+
+
 async def _finalise_delivery(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -358,16 +426,7 @@ async def _finalise_delivery(
     async with session_factory() as session, session.begin():
         await set_rls_org(session, organisation_id)
         run = await _load_run(session, organisation_id=organisation_id, run_id=run_id)
-        delivery = await session.get(TicketToPrDelivery, delivery_id)
-        if delivery is None or delivery.organisation_id != organisation_id:
-            raise TicketToPrError(
-                f"ticket-to-PR delivery {delivery_id} does not exist for organisation {organisation_id}",
-                error_code="ticket_to_pr.delivery_not_found",
-            )
-        if delivery.status != DELIVERY_STATUS_PENDING:
-            raise TicketToPrIncompleteDeliveryError(
-                f"ticket-to-PR delivery {delivery_id} is {delivery.status!r}, expected pending",
-            )
+        delivery = await _load_pending_delivery(session, organisation_id=organisation_id, delivery_id=delivery_id)
         delivery.status = DELIVERY_STATUS_COMPLETED
         delivery.pull_request_url = pull_request_url
         delivery.pull_request_number = pull_request_number
@@ -385,6 +444,243 @@ async def _finalise_delivery(
         await session.flush()
 
 
+@dataclass(frozen=True, slots=True)
+class _ClaimState:
+    delivery_id: uuid.UUID
+    ticket_ref: str
+    ticket_kind: str
+    branch_name: str
+    decision_ids: tuple[str, ...]
+    first_run_id: uuid.UUID | None
+    branch_created: bool = False
+    branch_ref: str | None = None
+    pull_request_url: str | None = None
+    pull_request_number: int | None = None
+    pull_request_evidence: Mapping[str, Any] | None = None
+    ticket_linked: bool = False
+    ticket_linkage_evidence: Mapping[str, Any] | None = None
+
+
+async def _claim_or_dedupe(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    run_id: uuid.UUID,
+    repository: str,
+    gate: TicketToPrPolicyGate,
+    allow_resume: bool,
+) -> tuple[TicketToPrOutcome | None, _ClaimState | None, PolicyWriteRefusedError | None]:
+    async with session_factory() as session, session.begin():
+        await set_rls_org(session, organisation_id)
+        run = await _load_run(session, organisation_id=organisation_id, run_id=run_id)
+        ticket_kind, ticket_ref = _ticket_ref_from_run(run)
+        branch_name = branch_name_for_ticket(ticket_ref)
+        existing = await _load_delivery(
+            session,
+            organisation_id=organisation_id,
+            ticket_ref=ticket_ref,
+            repository=repository,
+        )
+        if existing is not None:
+            if allow_resume and existing.status == DELIVERY_STATUS_PENDING and existing.branch_created:
+                return None, _resume_state(existing, ticket_kind, ticket_ref), None
+            return (
+                await _deduplicated_outcome(
+                    session,
+                    run=run,
+                    existing=existing,
+                    ticket_ref=ticket_ref,
+                    repository=repository,
+                ),
+                None,
+                None,
+            )
+
+        authorization_error: PolicyWriteRefusedError | None = None
+        authorizations: tuple[WritePolicyAuthorization, ...] = ()
+        try:
+            authorizations = await _authorize_writes(
+                session,
+                gate=gate,
+                organisation_id=organisation_id,
+                subject=f"run:{run.id}",
+            )
+        except PolicyWriteRefusedError as exc:
+            authorization_error = exc
+        if authorization_error is None:
+            delivery, claimed = await _claim_delivery(
+                session,
+                run=run,
+                ticket_ref=ticket_ref,
+                repository=repository,
+                branch_name=branch_name,
+            )
+            if not claimed:
+                return (
+                    await _deduplicated_outcome(
+                        session,
+                        run=run,
+                        existing=delivery,
+                        ticket_ref=ticket_ref,
+                        repository=repository,
+                    ),
+                    None,
+                    None,
+                )
+            decision_ids = tuple(str(auth.decision_id) for auth in authorizations)
+            state = _ClaimState(
+                delivery_id=delivery.id,
+                ticket_ref=ticket_ref,
+                ticket_kind=ticket_kind,
+                branch_name=branch_name,
+                decision_ids=decision_ids,
+                first_run_id=run.id,
+            )
+            return None, state, None
+    return None, None, authorization_error
+
+
+def _resume_state(existing: TicketToPrDelivery, ticket_kind: str, ticket_ref: str) -> _ClaimState:
+    return _ClaimState(
+        delivery_id=existing.id,
+        ticket_ref=ticket_ref,
+        ticket_kind=ticket_kind,
+        branch_name=existing.branch_name,
+        decision_ids=tuple(str(value) for value in existing.policy_decision_ids or ()),
+        first_run_id=existing.first_run_id,
+        branch_created=True,
+        branch_ref=existing.branch_ref,
+        pull_request_url=existing.pull_request_url,
+        pull_request_number=existing.pull_request_number,
+        pull_request_evidence=dict(existing.pull_request_evidence or {}),
+        ticket_linked=existing.ticket_linked,
+        ticket_linkage_evidence=dict(existing.ticket_linkage_evidence or {}),
+    )
+
+
+async def _complete_delivery(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    organisation_id: uuid.UUID,
+    run_id: uuid.UUID,
+    state: _ClaimState,
+    tracker: TrackerPort,
+    source_host: SourceHostPort,
+    repository: str,
+    base_branch: str,
+) -> TicketToPrOutcome:
+    ticket: Mapping[str, Any] | None = None
+    if not state.branch_created:
+        ticket = await tracker.read_ticket(state.ticket_ref)
+        branch_response = await source_host.create_branch(repository, state.branch_name, from_ref=base_branch)
+        branch_ref = _first_text(branch_response, ("ref",))
+        await _mark_branch_created(
+            session_factory,
+            organisation_id=organisation_id,
+            delivery_id=state.delivery_id,
+            branch_ref=branch_ref,
+        )
+    else:
+        branch_response = _stored_branch_response(state.branch_ref)
+
+    if state.pull_request_url is None:
+        if ticket is None:
+            ticket = await tracker.read_ticket(state.ticket_ref)
+        pull_request_response = await source_host.create_pull_request(
+            repository,
+            _pull_request_title(state.ticket_ref, ticket),
+            head=state.branch_name,
+            base=base_branch,
+        )
+        pull_request_url = _first_text(pull_request_response, ("html_url", "url"))
+        if pull_request_url is None:
+            raise TicketToPrEvidenceError(
+                f"source host pull-request response for {state.ticket_ref!r} omitted the pull request URL",
+                error_code="ticket_to_pr.pull_request_url_missing",
+            )
+        pull_request_number = _pull_request_number(pull_request_response)
+        pull_request_evidence = build_pull_request_evidence(
+            repository=repository,
+            branch_name=state.branch_name,
+            branch=branch_response,
+            pull_request=pull_request_response,
+        )
+        await _mark_pull_request_created(
+            session_factory,
+            organisation_id=organisation_id,
+            delivery_id=state.delivery_id,
+            pull_request_url=pull_request_url,
+            pull_request_number=pull_request_number,
+            pull_request_evidence=pull_request_evidence,
+        )
+    else:
+        pull_request_url = state.pull_request_url
+        pull_request_number = state.pull_request_number
+        pull_request_evidence = dict(state.pull_request_evidence or {})
+
+    if not state.ticket_linked:
+        if ticket is None:
+            ticket = await tracker.read_ticket(state.ticket_ref)
+        link_response = await tracker.link_ticket(state.ticket_ref, pull_request_url)
+        ticket_linkage = build_ticket_linkage_evidence(
+            kind=state.ticket_kind,
+            ticket_ref=state.ticket_ref,
+            ticket=ticket,
+            link=link_response,
+        )
+        await _mark_ticket_linked(
+            session_factory,
+            organisation_id=organisation_id,
+            delivery_id=state.delivery_id,
+            ticket_linkage_evidence=ticket_linkage,
+        )
+    else:
+        ticket_linkage = dict(state.ticket_linkage_evidence or {})
+
+    dedupe = build_dedupe_outcome_evidence(
+        outcome=DEDUPE_OUTCOME_CREATED,
+        ticket_ref=state.ticket_ref,
+        repository=repository,
+        branch_name=state.branch_name,
+        delivery_id=str(state.delivery_id),
+        first_run_id=str(state.first_run_id) if state.first_run_id is not None else None,
+        pull_request_url=pull_request_url,
+    )
+    await _finalise_delivery(
+        session_factory,
+        organisation_id=organisation_id,
+        run_id=run_id,
+        delivery_id=state.delivery_id,
+        ticket_linkage=ticket_linkage,
+        pull_request_evidence=pull_request_evidence,
+        dedupe=dedupe,
+        pull_request_url=pull_request_url,
+        pull_request_number=pull_request_number,
+        decision_ids=state.decision_ids,
+    )
+    return TicketToPrOutcome(
+        delivery_id=state.delivery_id,
+        ticket_ref=state.ticket_ref,
+        repository=repository,
+        branch_name=state.branch_name,
+        branch_ref=state.branch_ref if state.branch_created else _first_text(branch_response, ("ref",)),
+        pull_request_url=pull_request_url,
+        pull_request_number=pull_request_number,
+        deduplicated=False,
+        dedupe_outcome=DEDUPE_OUTCOME_CREATED,
+        policy_decision_ids=state.decision_ids,
+        ticket_linkage_evidence=ticket_linkage,
+        pull_request_evidence=pull_request_evidence,
+        dedupe_outcome_evidence=dedupe,
+    )
+
+
+def _stored_branch_response(branch_ref: str | None) -> dict[str, Any]:
+    if branch_ref is None:
+        return {}
+    return {"ref": branch_ref}
+
+
 async def execute_governed_ticket_to_pr(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -400,138 +696,41 @@ async def execute_governed_ticket_to_pr(
 
     Policy decisions for every write action are evaluated, recorded and enforced
     in the claim transaction before any external write happens. The pending
-    delivery claim is committed before the external writes, so a repeated
-    trigger cannot create a second branch or pull request. A repeat for the same
-    ticket and repository returns the existing completed delivery with a
-    recorded deduplicated outcome and performs no external write.
+    delivery claim is committed before the external writes and each completed
+    write step is recorded, so a repeated trigger cannot create a second branch
+    or pull request. A repeated trigger finds the completed delivery and records
+    a deduplicated outcome; a partial pending delivery records a pending
+    outcome and refuses duplicate writes. When a caller supplies an explicit
+    *policy_gate*, a pending delivery whose branch already exists resumes the
+    remaining unrecorded write steps under the original recorded policy
+    decisions instead of duplicating the branch.
     """
     repository_value = _normalise_repository(repository)
     gate = policy_gate if policy_gate is not None else TicketToPrPolicyGate.default()
 
-    branch_name: str
-    ticket_kind: str
-    ticket_ref: str
-    delivery_id = uuid.UUID(int=0)
-    decision_ids: tuple[str, ...] = ()
-    authorization_error: PolicyWriteRefusedError | None = None
-    deduped: TicketToPrOutcome | None = None
-
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, organisation_id)
-        run = await _load_run(session, organisation_id=organisation_id, run_id=run_id)
-        ticket_kind, ticket_ref = _ticket_ref_from_run(run)
-        branch_name = branch_name_for_ticket(ticket_ref)
-        existing = await _load_delivery(
-            session,
-            organisation_id=organisation_id,
-            ticket_ref=ticket_ref,
-            repository=repository_value,
-        )
-        if existing is not None:
-            deduped = await _deduplicated_outcome(
-                session,
-                run=run,
-                existing=existing,
-                ticket_ref=ticket_ref,
-                repository=repository_value,
-            )
-        else:
-            try:
-                authorizations = await _authorize_writes(
-                    session,
-                    gate=gate,
-                    organisation_id=organisation_id,
-                    subject=f"run:{run.id}",
-                )
-            except PolicyWriteRefusedError as exc:
-                authorization_error = exc
-            else:
-                decision_ids = tuple(str(auth.decision_id) for auth in authorizations)
-                delivery, claimed = await _claim_delivery(
-                    session,
-                    run=run,
-                    ticket_ref=ticket_ref,
-                    repository=repository_value,
-                    branch_name=branch_name,
-                )
-                delivery_id = delivery.id
-                if not claimed:
-                    deduped = await _deduplicated_outcome(
-                        session,
-                        run=run,
-                        existing=delivery,
-                        ticket_ref=ticket_ref,
-                        repository=repository_value,
-                    )
-
+    deduped, state, authorization_error = await _claim_or_dedupe(
+        session_factory,
+        organisation_id=organisation_id,
+        run_id=run_id,
+        repository=repository_value,
+        gate=gate,
+        allow_resume=policy_gate is not None,
+    )
     if deduped is not None:
         return deduped
     if authorization_error is not None:
         raise authorization_error
-
-    ticket = await tracker.read_ticket(ticket_ref)
-    branch_response = await source_host.create_branch(repository_value, branch_name, from_ref=base_branch)
-    pull_request_response = await source_host.create_pull_request(
-        repository_value,
-        _pull_request_title(ticket_ref, ticket),
-        head=branch_name,
-        base=base_branch,
-    )
-    pull_request_url = _first_text(pull_request_response, ("html_url", "url"))
-    if pull_request_url is None:
-        raise TicketToPrEvidenceError(
-            f"source host pull-request response for {ticket_ref!r} omitted the pull request URL",
-            error_code="ticket_to_pr.pull_request_url_missing",
-        )
-    link_response = await tracker.link_ticket(ticket_ref, pull_request_url)
-    pull_request_number = _pull_request_number(pull_request_response)
-
-    ticket_linkage = build_ticket_linkage_evidence(
-        kind=ticket_kind,
-        ticket_ref=ticket_ref,
-        ticket=ticket,
-        link=link_response,
-    )
-    pull_request_evidence = build_pull_request_evidence(
-        repository=repository_value,
-        branch_name=branch_name,
-        branch=branch_response,
-        pull_request=pull_request_response,
-    )
-    dedupe = build_dedupe_outcome_evidence(
-        outcome=DEDUPE_OUTCOME_CREATED,
-        ticket_ref=ticket_ref,
-        repository=repository_value,
-        branch_name=branch_name,
-        delivery_id=str(delivery_id),
-        first_run_id=str(run_id),
-        pull_request_url=pull_request_url,
-    )
-    await _finalise_delivery(
+    if state is None:
+        raise TicketToPrError("ticket-to-PR claim produced no state", error_code="ticket_to_pr.claim_state_missing")
+    return await _complete_delivery(
         session_factory,
         organisation_id=organisation_id,
         run_id=run_id,
-        delivery_id=delivery_id,
-        ticket_linkage=ticket_linkage,
-        pull_request_evidence=pull_request_evidence,
-        dedupe=dedupe,
-        pull_request_url=pull_request_url,
-        pull_request_number=pull_request_number,
-        decision_ids=decision_ids,
-    )
-    return TicketToPrOutcome(
-        delivery_id=delivery_id,
-        ticket_ref=ticket_ref,
+        state=state,
+        tracker=tracker,
+        source_host=source_host,
         repository=repository_value,
-        branch_name=branch_name,
-        pull_request_url=pull_request_url,
-        pull_request_number=pull_request_number,
-        deduplicated=False,
-        dedupe_outcome=DEDUPE_OUTCOME_CREATED,
-        policy_decision_ids=decision_ids,
-        ticket_linkage_evidence=ticket_linkage,
-        pull_request_evidence=pull_request_evidence,
-        dedupe_outcome_evidence=dedupe,
+        base_branch=base_branch,
     )
 
 

@@ -134,9 +134,12 @@ and the thin enforcement point verifies the outcome against the exact baked
 bundle version and digest. Only an allowing decision authorises the write; a
 deny or a missing matching rule refuses before any branch, pull request or
 tracker linkage write executes. The pending delivery claim is committed in its
-own transaction before the external writes, so a partial failure leaves a
-pending claim that refuses a duplicate write instead of creating another branch
-or pull request. A successful delivery records ticket linkage and pull-request
+own transaction before the external writes and records each completed branch,
+pull-request and linkage step, so a partial failure leaves a visible pending
+claim that refuses a duplicate write instead of creating another branch or pull
+request; an explicit policy gate resumes the remaining unrecorded steps without
+repeating a completed branch or pull request. A successful delivery records
+ticket linkage and pull-request
 evidence as per-field provenance records in the append-only evidence store (keys
 `ticket_to_pr_ticket_linkage`, `ticket_to_pr_pull_request_evidence` and
 `ticket_to_pr_dedupe_outcome` under the `run` producer's `ticket_to_pr_`

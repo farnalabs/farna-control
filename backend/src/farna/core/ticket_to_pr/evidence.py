@@ -24,6 +24,7 @@ METHOD_DEDUPE_LOOKUP: Final[str] = "ticket_to_pr.dedupe_lookup"
 
 DEDUPE_OUTCOME_CREATED: Final[str] = "created"
 DEDUPE_OUTCOME_DEDUPLICATED: Final[str] = "deduplicated"
+DEDUPE_OUTCOME_PENDING: Final[str] = "pending"
 
 _REASON_TICKET_IDENTIFIER = "tracker ticket read omitted the ticket identifier"
 _REASON_TICKET_TITLE = "tracker ticket read omitted the ticket title"
@@ -183,6 +184,7 @@ __all__ = [
     "DEDUPE_OUTCOME_CREATED",
     "DEDUPE_OUTCOME_DEDUPLICATED",
     "DEDUPE_OUTCOME_EVIDENCE_KEY",
+    "DEDUPE_OUTCOME_PENDING",
     "METHOD_BRANCH_NAME",
     "METHOD_DEDUPE_LOOKUP",
     "PULL_REQUEST_EVIDENCE_KEY",

@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -55,8 +56,11 @@ class TicketToPrDelivery(OrgScoped):
     repository: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=DELIVERY_STATUS_PENDING, server_default=DELIVERY_STATUS_PENDING)
     branch_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    branch_created: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    branch_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
     pull_request_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     pull_request_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ticket_linked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     first_run_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(),
         ForeignKey("runs.id", ondelete="SET NULL", name="fk_ticket_to_pr_deliveries_first_run_id"),

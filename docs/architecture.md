@@ -1413,8 +1413,11 @@ records and enforces an allowing decision for `source_host.branch.create`,
 `source_host.pull_request.create` and `tracker.ticket.link`. A deny or a
 missing matching rule raises `PolicyWriteRefusedError` before any branch, pull
 request or tracker write executes. The pending delivery claim is committed in
-its own transaction before the external writes, so a partial failure keeps a
-pending claim that refuses a duplicate write. On success the loop records ticket
+its own transaction before the external writes and records each completed
+branch, pull-request and linkage step, so a partial failure keeps a visible
+pending claim that refuses a duplicate write; an explicit policy gate resumes
+the remaining unrecorded steps without repeating a completed write. On success
+the loop records ticket
 linkage and pull-request evidence as per-field provenance records (observed
 provider fields, a derived branch name with a named method, unavailable fields
 with a reason) in the append-only evidence store under the run producer's

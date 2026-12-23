@@ -21,10 +21,10 @@ from farna.composition_root.tracker import build_tracker_adapter
 from farna.core.connector_hub import ConnectorHub
 from farna.core.secrets_backend import create_secrets_backend
 from farna.core.ticket_to_pr.config import TicketToPrTriggerConfig, parse_ticket_to_pr_trigger_config
+from farna.core.ticket_to_pr.policy import TicketToPrPolicyGate
 from farna.core.ticket_to_pr.service import TicketToPrInputError, TicketToPrOutcome, execute_governed_ticket_to_pr
-from farna.db.background import background_session
+from farna.db.background import apply_background_grant, background_session
 from farna.db.models.connector_instance import ConnectorInstance
-from farna.db.rls import set_rls_org
 from farna.settings import get_settings
 
 _EXPECTED_TRACKER_CONNECTOR_TYPE = "linear"
@@ -51,7 +51,7 @@ async def _load_connector_rows(
         config.source_host_connector_instance_id,
     ]
     async with session_factory() as session, session.begin():
-        await set_rls_org(session, organisation_id)
+        await apply_background_grant(session, organisation_id)
         rows = (
             (
                 await session.execute(
@@ -134,6 +134,7 @@ async def execute_ticket_to_pr_trigger_delivery(
                 source_host=source_host_adapter,
                 repository=config.repository,
                 base_branch=config.base_branch,
+                policy_gate=TicketToPrPolicyGate.default(),
             )
 
 
