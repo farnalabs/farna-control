@@ -32,10 +32,6 @@ EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES: frozenset[str] = frozenset(
     },
 )
 
-#: The default-route execution-environment provider for a pipeline/run with no
-#: bound environment profile (the pre-FAR-1558 legacy E2B route). Mint pins
-#: this concrete adapter in the run snapshot's execution-environment slot and
-#: dispatch resolves the same default provider through the hub.
 DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER = "e2b"
 
 _OPTIONAL_CAPABILITY_METHODS: tuple[tuple[str, str], ...] = (

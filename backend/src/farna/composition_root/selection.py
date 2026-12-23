@@ -29,9 +29,6 @@ EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT = SlotRequirement(
 
 REQUIRED_INSTALLATION_SLOTS: tuple[SlotRequirement, ...] = (EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,)
 
-#: ``DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER`` is re-exported from the neutral
-#: capability leaf (``farna.execution_environment_capabilities``) so mint and
-#: selection share one source for the profile-less default provider.
 __all__ = [
     "DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER",
     "EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT",

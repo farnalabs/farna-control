@@ -696,11 +696,6 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
             "runner_binding_backends": frozen_binding_backends,
         }
         if slot == Port.EXECUTION_ENVIRONMENT.value:
-            # A bound environment profile pins its declared provider; a
-            # profile-less run resolves the legacy default route through the
-            # hub's registered default provider (see
-            # composition_root.selection), so the snapshot pins that same
-            # default adapter rather than an unbound slot with no capabilities.
             provider_type = frozen_profile.provider_type.strip().lower() if frozen_profile is not None else DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER
             provider_type = provider_type or "unknown"
             provider_cls = runtime_provider_class_for_type(provider_type)

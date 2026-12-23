@@ -31,9 +31,6 @@ from farna.ports import (
     UnboundSlotError,
 )
 
-#: The full execution-environment required capability set. The alias keeps the
-#: historical public name while single-sourcing the requirement from the
-#: execution-environment capability manifest.
 SANDBOX_TEST_REQUIRED_CAPABILITIES: frozenset[str] = EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
 
 

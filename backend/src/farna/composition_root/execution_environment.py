@@ -46,7 +46,7 @@ def execution_environment_capability_manifest(
     provider: RuntimeProvider,
     *,
     adapter_version: str = "1",
-    adapter_digest: str,
+    adapter_digest: str = "",
 ) -> CapabilityManifest:
     """Build the closed capability manifest for the bound execution-environment adapter."""
     adapter = build_execution_environment_adapter(

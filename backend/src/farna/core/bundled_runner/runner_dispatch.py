@@ -85,7 +85,7 @@ from farna.core.runtime_provider import (
 )
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.core.workspace_labels import EGRESS_POSTURE, NODE_ID, ORG_ID, RUN_ID, stamp
-from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, BindingDecision, UnboundSlotError
+from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, SLOT_EXECUTION_ENVIRONMENT, BindingDecision, UnboundSlotError
 from farna.settings import MAX_NODE_TIMEOUT_SECONDS
 from farna.util import validate_workspace_network
 from farna.util.sandbox_render import TemplateRenderError, render_template
@@ -149,14 +149,14 @@ class SandboxCapabilityRefusedError(SandboxDispatchUnboundError):
     created; ``code`` matches the capability-binding refusal code.
     """
 
-    code = "missing_required_capability"
+    code = REFUSAL_MISSING_REQUIRED_CAPABILITY
 
     def __init__(
         self,
         *,
         adapter_identity: str,
         missing_capabilities: tuple[str, ...],
-        port: str = "execution_environment",
+        port: str = SLOT_EXECUTION_ENVIRONMENT,
     ) -> None:
         self.port = port
         self.adapter_identity = adapter_identity
@@ -419,12 +419,7 @@ def _dispatch_capability_refusal(decision: BindingDecision, *, adapter_identity:
 
 
 def _require_dispatch_provider_capabilities(provider: Any) -> None:
-    """Fail closed when the bound provider lacks a required execution capability.
-
-    Uses the composition root's adapter-free structural manifest/probe decision
-    with the full execution-environment required capability set, before any
-    workspace or job is created.
-    """
+    """Fail closed when the bound provider lacks a required execution capability."""
     from farna.composition_root.binding_validation import require_execution_environment_binding
     from farna.ports import BindingRefusedError
 
