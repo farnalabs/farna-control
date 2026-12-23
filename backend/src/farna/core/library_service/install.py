@@ -1658,6 +1658,12 @@ def _agent_bundle_entry(
         "checks": content.get("checks"),
         "retry_policy": content.get("retry_policy"),
         "token_budget": content.get("token_budget"),
+        "kind": content.get("kind", "inline_llm"),
+        "agent_version_id": content.get("agent_version_id"),
+        "agent_version": content.get("agent_version"),
+        "agent_version_source": content.get("agent_version_source", pin.source),
+        "snippet_refs": list(content.get("snippet_refs") or []),
+        "snippets": list(content.get("snippets") or []),
     }
     for slug_key, id_key in (("input_schema", "input_schema_id"), ("output_schema", "output_schema_id")):
         slug_ref = content.get(slug_key)

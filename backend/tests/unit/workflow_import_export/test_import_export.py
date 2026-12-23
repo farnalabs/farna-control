@@ -913,6 +913,35 @@ def _export_session(fakes: dict[str, Any]) -> AsyncMock:
     return session
 
 
+def test_agent_export_dict_includes_pinned_version_and_snippets() -> None:
+    agent = SimpleNamespace(
+        id=uuid.uuid4(),
+        name="Harness agent",
+        description="desc",
+        input_schema_id=None,
+        input_schema_version=None,
+        output_schema_id=None,
+        output_schema_version=None,
+        prompt_template="prompt",
+        model_backend_id=None,
+        connector_type_refs=[],
+        checks=[],
+        retry_policy={},
+        token_budget=None,
+    )
+    version = SimpleNamespace(id=uuid.uuid4(), kind="harness", version_no=3, source="library")
+    ref = SimpleNamespace(snippet_version_id=uuid.uuid4(), mode="include", target_key="review", ordinal=0)
+    exported = mod._agent_export_dict(
+        agent,
+        (version, [ref], [{"id": "snippet", "slug": "review", "kind": "role", "version": 2, "body": "Review\\n", "body_sha256": "a" * 64, "config_json": {}}]),
+    )
+    assert exported["kind"] == "harness"
+    assert exported["agent_version"] == 3
+    assert exported["agent_version_source"] == "library"
+    assert exported["snippet_refs"][0]["target_key"] == "review"
+    assert exported["snippets"][0]["version"] == 2
+
+
 async def test_export_pipeline_bundle_not_found() -> None:
     session = AsyncMock()
     result = MagicMock()

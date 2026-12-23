@@ -55,11 +55,13 @@ from farna.db.crud.schema import create_schema, create_schema_version
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
+from farna.db.models.agent_version import AgentVersion, AgentVersionSnippet
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.schema import Schema, SchemaVersion
+from farna.db.models.snippet import Snippet, SnippetVersion
 from farna.db.models.team import Team
 from farna.db.models.trigger import Trigger
 from farna.util import sanitise_log_value as _sanitise_log_value
@@ -680,7 +682,7 @@ async def _build_agents_list(
         return agents_list
     agent_result = await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))
     for a in agent_result.scalars():
-        agents_list.append(_agent_export_dict(a))
+        agents_list.append(_agent_export_dict(a, await _current_agent_version(session, a)))
         if a.input_schema_id:
             schema_ids.add(a.input_schema_id)
         if a.output_schema_id:
@@ -694,9 +696,75 @@ async def _build_agents_list(
     return agents_list
 
 
-def _agent_export_dict(a: Agent) -> dict[str, Any]:
+async def _current_agent_version(
+    session: AsyncSession,
+    agent: Agent,
+) -> tuple[AgentVersion, list[AgentVersionSnippet], list[dict[str, Any]]] | None:
+    """Load the current published version and portable snippet definitions."""
+    current_version_id = getattr(agent, "current_version_id", None)
+    if current_version_id is None:
+        return None
+    version = (
+        await session.execute(
+            select(AgentVersion).where(
+                AgentVersion.id == current_version_id,
+                AgentVersion.agent_id == agent.id,
+                AgentVersion.organisation_id == agent.organisation_id,
+                AgentVersion.status.in_(("published", "archived")),
+            )
+        )
+    ).scalar_one_or_none()
+    if version is None:
+        return None
+    refs = list(
+        (
+            await session.execute(
+                select(AgentVersionSnippet)
+                .where(
+                    AgentVersionSnippet.agent_version_id == version.id,
+                    AgentVersionSnippet.organisation_id == agent.organisation_id,
+                    AgentVersionSnippet.mode != "remove",
+                )
+                .order_by(AgentVersionSnippet.ordinal, AgentVersionSnippet.id)
+            )
+        ).scalars()
+    )
+    snippet_ids = {row.snippet_version_id for row in refs}
+    snippet_rows = (
+        (
+            await session.execute(
+                select(SnippetVersion, Snippet)
+                .join(Snippet, Snippet.id == SnippetVersion.snippet_id)
+                .where(
+                    SnippetVersion.id.in_(snippet_ids),
+                    SnippetVersion.organisation_id == agent.organisation_id,
+                    Snippet.organisation_id == agent.organisation_id,
+                    Snippet.deleted_at.is_(None),
+                )
+            )
+        ).all()
+        if snippet_ids
+        else []
+    )
+    snippets = [
+        {
+            "id": str(snippet.id),
+            "slug": snippet.slug,
+            "kind": snippet.kind,
+            "version": snippet_version.version_no,
+            "body": snippet_version.body,
+            "body_sha256": snippet_version.body_sha256,
+            "config_json": dict(snippet_version.config_json or {}),
+        }
+        for snippet_version, snippet in snippet_rows
+    ]
+    return version, refs, snippets
+
+
+def _agent_export_dict(a: Agent, version_data: tuple[AgentVersion, list[AgentVersionSnippet], list[dict[str, Any]]] | None = None) -> dict[str, Any]:
     """Serialise one agent row into the bundle's agents-section shape."""
-    return {
+    version, refs, snippets = version_data or (None, [], [])
+    payload = {
         "id": str(a.id),
         "name": a.name,
         "description": a.description,
@@ -711,6 +779,26 @@ def _agent_export_dict(a: Agent) -> dict[str, Any]:
         "retry_policy": dict(a.retry_policy or {}),
         "token_budget": a.token_budget,
     }
+    if version is not None:
+        payload.update(
+            {
+                "kind": version.kind,
+                "agent_version_id": str(version.id),
+                "agent_version": version.version_no,
+                "agent_version_source": version.source,
+                "snippet_refs": [
+                    {
+                        "snippet_version_id": str(ref.snippet_version_id),
+                        "mode": ref.mode,
+                        "target_key": ref.target_key,
+                        "ordinal": ref.ordinal,
+                    }
+                    for ref in refs
+                ],
+                "snippets": snippets,
+            }
+        )
+    return payload
 
 
 async def _agent_runner_bindings(
@@ -909,6 +997,8 @@ async def _build_v2_agents_list(
     agent_result = await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))
     agents = list(agent_result.scalars())
     for a in agents:
+        version_data = await _current_agent_version(session, a)
+        version, refs, snippets = version_data or (None, [], [])
         agent_entry: dict[str, Any] = {
             "id": str(a.id),
             "name": a.name,
@@ -922,6 +1012,12 @@ async def _build_v2_agents_list(
             "checks": list(a.checks or []),
             "retry_policy": dict(a.retry_policy or {}),
             "token_budget": a.token_budget,
+            "kind": getattr(a, "kind", "inline_llm") if version is None else version.kind,
+            "agent_version_id": None if version is None else str(version.id),
+            "agent_version": None if version is None else version.version_no,
+            "agent_version_source": None if version is None else version.source,
+            "snippet_refs": [{"snippet_version_id": str(ref.snippet_version_id), "mode": ref.mode, "target_key": ref.target_key, "ordinal": ref.ordinal} for ref in refs],
+            "snippets": snippets,
         }
         agents_list.append(agent_entry)
         if a.input_schema_id:
@@ -2126,6 +2222,10 @@ async def _materialize_agents(
         existing_agent_names.add(aname)
 
         agent_args = _base_agent_args(ctx, aname, ad)
+        kind = ad.get("kind", "inline_llm")
+        if kind not in ("inline_llm", "harness"):
+            raise ValueError(f"Agent '{aname}' declares unsupported kind {kind!r}")
+        agent_args["kind"] = kind
         try:
             validate_agent_git_content_values(prompt_template=agent_args.get("prompt_template"))
         except GitContentRefError as exc:
@@ -2221,6 +2321,7 @@ def _base_agent_args(
         "retry_policy": ad.get("retry_policy"),
         "token_budget": ad.get("token_budget"),
         "agent_commands": resolved_commands,
+        "kind": ad.get("kind", "inline_llm"),
     }
 
 

@@ -72,6 +72,7 @@ from farna.db.models.mcp_server import McpServer
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.schema import SchemaVersion
 from farna.db.models.secret import Secret
+from farna.db.models.snippet import Snippet, SnippetVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.runner_binding_constraints import BindingValidationError, validate_target_env_var
 from farna.settings import get_settings
@@ -1514,6 +1515,25 @@ async def export_agent_version_service(
     except AgentBundleError as exc:
         raise AgentConflictError(f"Stored agent bundle failed verification: {exc.code}") from None
     files = [{"path": item["path"], "content": item["content"]} for item in bundle["files"]]
+    children = await children_for_version(session, org_id=org_id, version_id=version.id)
+    snippet_ids = {row.snippet_version_id for row in children.snippets if row.mode != "remove"}
+    snippet_versions = (
+        (
+            await session.execute(
+                select(SnippetVersion, Snippet)
+                .join(Snippet, Snippet.id == SnippetVersion.snippet_id)
+                .where(
+                    SnippetVersion.id.in_(snippet_ids),
+                    SnippetVersion.organisation_id == org_id,
+                    Snippet.organisation_id == org_id,
+                    Snippet.deleted_at.is_(None),
+                )
+            )
+        ).all()
+        if snippet_ids
+        else []
+    )
+    snippets = [_export_snippet_version(snippet_version, snippet) for snippet_version, snippet in snippet_versions]
     result = {
         "agent_id": str(agent.id),
         "agent_version_id": str(version.id),
@@ -1521,6 +1541,12 @@ async def export_agent_version_service(
         "format": "farna",
         "bundle_digest": version.bundle_digest,
         "files": files,
+        "provenance": {
+            "source": version.source,
+            "agent_version": {"id": str(version.id), "version": version.version_no},
+            "snippets": [{"id": item["id"], "version": item["version"]} for item in snippets],
+        },
+        "snippets": snippets,
     }
     await _append_agent_exported_event(
         org_id=org_id,
@@ -1533,6 +1559,22 @@ async def export_agent_version_service(
 
 def _mask_secret_reference(value: str | None) -> str | None:
     return _MASK if value is not None else None
+
+
+def _export_snippet_version(
+    version: SnippetVersion,
+    snippet: Snippet,
+) -> dict[str, Any]:
+    """Project one immutable snippet version into a portable bundle reference."""
+    return {
+        "id": str(snippet.id),
+        "slug": snippet.slug,
+        "kind": snippet.kind,
+        "version": version.version_no,
+        "body": version.body,
+        "body_sha256": version.body_sha256,
+        "config_json": dict(version.config_json or {}),
+    }
 
 
 def _mask_resolved_json_dict(resolved: dict[str, Any]) -> dict[str, Any]:
