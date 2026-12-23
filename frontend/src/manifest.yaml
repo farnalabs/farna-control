@@ -587,7 +587,6 @@ routes:
         sidebar_group: system
         sidebar_order: 20
         type: form_page
-        visibility: unreleased
         deprecated: false
 
         <<: *admin
