@@ -105,6 +105,23 @@ After the rollout the boot seed creates the **Bundled Runner (Docker)** profile
 once the configured endpoint passes the TLS gate. Bind it to a pipeline, then
 trigger the run.
 
+For a remote TLS endpoint, create an operator-managed Secret containing `ca.pem`,
+`cert.pem` and `key.pem`, then enable the chart mount. The chart does not generate
+or store certificate material:
+
+```yaml
+docker:
+  tls:
+    enabled: true
+    existingSecret: farna-control-docker-client
+```
+
+The chart mounts that Secret read-only at `/etc/docker/certs` into `backend`,
+`saq-runner` and `saq-system`, and sets `DOCKER_TLS_VERIFY=1` and
+`DOCKER_CERT_PATH=/etc/docker/certs` in all three workloads. The default is
+`docker.tls.enabled: false`; the TLS endpoint path is not live-proven by the
+kind replica proof because that proof has no real remote TLS Docker engine.
+
 #### Running multiple `saq-runner` replicas
 
 `saqRunner.replicaCount` stays **1** by default because the chart ships no

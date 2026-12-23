@@ -267,6 +267,58 @@ def test_chart_values_request_two_antiaffine_runners_and_filtered_proxy_endpoint
     assert values["migration"]["image"]["repository"] == "farna-helm-runner-proof/backend"
 
 
+def test_chart_values_keep_tls_disabled_by_default() -> None:
+    rendered = render_chart_values(
+        namespace=APP_NAMESPACE,
+        backend_repository="example/backend",
+        backend_tag="proof",
+        frontend_repository="example/frontend",
+        frontend_tag="proof",
+        db_password="db-password",
+        secret_key="s" * 40,
+        fernet_key="f" * 44,
+        saq_password="saq-password",
+        admin_users="admin@proof.test:proof-password",
+    )
+    values = yaml.safe_load(rendered)
+    assert values.get("docker", {}).get("tls", {}).get("enabled", False) is False
+
+
+def test_chart_tls_values_render_mount_and_certificate_environment_for_each_docker_workload() -> None:
+    chart = REPO_ROOT / "deploy" / "helm" / "farna-control"
+    command = [
+        "helm",
+        "template",
+        "farna-control",
+        str(chart),
+        "--set",
+        "postgres.host=db",
+        "--set",
+        "postgres.password=p",
+        "--set",
+        "backend.env.SECRET_KEY=" + "s" * 40,
+        "--set",
+        "backend.env.FERNET_KEY=" + "f" * 40,
+        "--set",
+        "backend.admin.users=admin@example.com:password",
+        "--set",
+        "backend.env.SAQ_AUTH_USERNAME=user",
+        "--set",
+        "backend.env.SAQ_AUTH_PASSWORD=pass",
+        "--set",
+        "docker.tls.enabled=true",
+        "--set",
+        "docker.tls.existingSecret=docker-client",
+    ]
+    result = subprocess.run(command, capture_output=True, check=False, timeout=60)  # noqa: S603 - fixed Helm argv against the checked-in chart
+    assert result.returncode == 0
+    rendered = result.stdout.decode("utf-8")
+    assert rendered.count("DOCKER_TLS_VERIFY") == 3
+    assert rendered.count("DOCKER_CERT_PATH") == 3
+    assert rendered.count("secretName: docker-client") == 3
+    assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in rendered
+
+
 def test_chart_values_support_non_default_ports() -> None:
     rendered = render_chart_values(
         namespace="alpha",

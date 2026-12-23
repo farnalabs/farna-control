@@ -588,16 +588,21 @@ least 1, so a total below the worker count yields one per worker — lower
 
 **What is not yet proved (deferred).**
 
-- Runner workers on **separate machines**. The proofs above are two worker
-  processes, and two Helm runner pods on two distinct nodes of one kind host,
-  sharing one Docker endpoint; one queue consumed across hosts is not
-  exercised.
+- Runner workers on **separate physical machines**. The proofs above are two
+  worker processes, and two Helm runner pods on two distinct nodes of one kind
+  host, sharing one Docker endpoint; one queue consumed across separate hosts is
+  not exercised. The current proof environment has no second Docker host or
+  independently reachable machine to run this topology.
 - A real TLS remote Docker endpoint inside the Helm two-replica kind topology.
-  This proof covers the filtered socket-proxy topology instead; the remote
-  endpoint TLS gate is covered by the product unit tests.
+  The chart now supports an operator-managed certificate Secret through
+  `docker.tls.enabled` and `docker.tls.existingSecret`; the kind proof covers the
+  filtered socket-proxy topology instead because no real TLS-protected remote
+  Docker engine is available in the proof environment. The product TLS gate is
+  covered by unit tests.
 - Reclamation of a workspace a runner pod abandons by crashing mid-run. The
   reconciler reclamation path is proved with an injected orphan container, not
-  a crash-induced leak.
+  a crash-induced leak. The proof environment does not provide a safe,
+  repeatable controlled runner crash with a real remote workspace engine.
 
 Two runner processes against one Docker endpoint are therefore *observed correct
 end to end*, not merely correct by construction. A replica count spanning
