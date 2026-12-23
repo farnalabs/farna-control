@@ -3382,9 +3382,11 @@ def complete_pending_restore(data_dir: Path, *, bin_dir: Path | None = None) -> 
             for step in db_steps:
                 _run_restore_protocol_step(step, data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, app_url=app_url, marker=marker)
                 _mark_restore_step(data_dir, step)
-    if "data_dir_adoption" in remaining:
-        _run_restore_protocol_step("data_dir_adoption", data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, app_url=app_url, marker=marker)
-        _mark_restore_step(data_dir, "data_dir_adoption")
+    # Adoption is the LAST post-commit step, and a validated marker's pending
+    # steps are always a suffix of POST_COMMIT_STEPS: an incomplete marker
+    # therefore always still has it pending (a completed one returned above).
+    _run_restore_protocol_step("data_dir_adoption", data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, app_url=app_url, marker=marker)
+    _mark_restore_step(data_dir, "data_dir_adoption")
     click.echo(f"Completed the pending restore from {backup_dir}.")
     return True
 

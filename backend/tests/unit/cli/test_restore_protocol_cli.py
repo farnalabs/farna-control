@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 from unittest.mock import MagicMock, patch
 
 import click
@@ -151,8 +151,9 @@ def _resume_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, archive_key:
     order: list[str] = []
     monkeypatch.setattr(backup_mod, "_read_and_validate_manifest", lambda _d: {"schema_versions": [], "fernet_key_hash": backup_mod._fernet_key_hash(archive_key)})
     monkeypatch.setattr(backup_mod, "_target_is_bundled_cluster", lambda *_a, **_k: False)
+    monkeypatch.setattr(backup_mod, "_restore_commit_recorded", lambda *_a, **_k: True)
     monkeypatch.setattr(backup_mod, "_restore_checkpoint_json_exports", lambda *_a, **_k: order.append("checkpoint_reinsertion"))
-    monkeypatch.setattr(backup_mod, "_re_encrypt_credentials_sync", lambda *_a, **_k: (order.append("credential_reencryption"), {})[1])
+    monkeypatch.setattr(backup_mod, "_re_encrypt_credentials_sync", lambda *_a, **_k: (order.append("credential_reencryption"), {"connector_instances": 1})[1])
     monkeypatch.setattr(backup_mod, "_ensure_restore_posture", lambda *_a, **_k: order.append("posture_rerun"))
     monkeypatch.setattr(backup_mod, "_adopt_launcher_files", lambda *_a, **_k: order.append("data_dir_adoption") or [])
     monkeypatch.setattr(backup_mod, "_resolve_fernet_key", lambda _d: _FERNET_KEY)
@@ -278,6 +279,262 @@ def test_restore_requires_previous_fernet_key_before_the_replay(tmp_path: Path, 
 
     psql.assert_not_called()
     assert not (data_dir / restore_protocol.RESTORE_MARKER_FILENAME).exists()
+
+
+class _FakeCursor:
+    def __init__(self, fetched: list[object]) -> None:
+        self.fetched = list(fetched)
+        self.executed: list[tuple[str, tuple[Any, ...]]] = []
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        self.executed.append((sql, params))
+
+    def fetchone(self) -> object:
+        return self.fetched.pop(0) if self.fetched else None
+
+
+class _FakeConn:
+    def __init__(self, cursor: _FakeCursor) -> None:
+        self._cursor = cursor
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def cursor(self) -> _FakeCursor:
+        return self._cursor
+
+    def commit(self) -> None:
+        return None
+
+
+def _fake_connect(monkeypatch: pytest.MonkeyPatch, cursor: _FakeCursor) -> None:
+    monkeypatch.setattr(backup_mod, "_connect", lambda *_a, **_k: _FakeConn(cursor))
+
+
+def test_run_psql_with_marker_id_appends_the_commit_sentinel(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(backup_mod.shutil, "which", lambda _name: "psql")
+    seen: list[list[str]] = []
+    monkeypatch.setattr(backup_mod.subprocess, "run", lambda cmd, **_k: (seen.append(list(cmd)), type("R", (), {"returncode": 0, "stderr": b""})())[1])
+    dump = tmp_path / "dump.sql"
+    dump.write_bytes(_DUMP)
+
+    backup_mod._run_psql("postgresql://user:pw@localhost/db", dump, commit_marker_id="e" * 32)
+
+    cmd = seen[0]
+    assert cmd.count("-c") == 2
+    reset_index = cmd.index("-c")
+    dump_index = cmd.index("-f")
+    sentinel_sql = cmd[cmd.index("-c", reset_index + 1) + 1]
+    assert reset_index < dump_index < cmd.index("-c", reset_index + 1)
+    assert restore_protocol.RESTORE_COMMIT_SENTINEL_TABLE in sentinel_sql
+    assert "'" + "e" * 32 + "'" in sentinel_sql
+    with pytest.raises(restore_protocol.RestoreProtocolError, match="invalid restore marker id"):
+        backup_mod._run_psql("postgresql://user:pw@localhost/db", dump, commit_marker_id="bad")
+
+
+def test_restore_commit_recorded_checks_the_sentinel_table_and_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    cursor = _FakeCursor([(False,)])
+    _fake_connect(monkeypatch, cursor)
+    assert backup_mod._restore_commit_recorded("postgresql://x", _MARKER_ID) is False
+
+    cursor = _FakeCursor([(True,), None])
+    _fake_connect(monkeypatch, cursor)
+    assert backup_mod._restore_commit_recorded("postgresql://x", _MARKER_ID) is False
+
+    cursor = _FakeCursor([(True,), (1,)])
+    _fake_connect(monkeypatch, cursor)
+    assert backup_mod._restore_commit_recorded("postgresql://x", _MARKER_ID) is True
+    assert "SELECT 1 FROM" in cursor.executed[1][0]
+    assert cursor.executed[1][1] == (_MARKER_ID,)
+
+    with pytest.raises(restore_protocol.RestoreProtocolError, match="invalid restore marker id"):
+        backup_mod._restore_commit_recorded("postgresql://x", "nope")
+
+
+def test_restore_commit_recorded_requires_psycopg(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(backup_mod, "psycopg", None)
+    with pytest.raises(RuntimeError, match="psycopg library is not available"):
+        backup_mod._restore_commit_recorded("postgresql://x", _MARKER_ID)
+
+
+def test_drop_restore_commit_sentinel_is_idempotent_and_psycopg_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    cursor = _FakeCursor([])
+    _fake_connect(monkeypatch, cursor)
+    backup_mod._drop_restore_commit_sentinel("postgresql://x")
+    assert "DROP TABLE IF EXISTS" in cursor.executed[0][0]
+    assert restore_protocol.RESTORE_COMMIT_SENTINEL_TABLE in cursor.executed[0][0]
+
+    monkeypatch.setattr(backup_mod, "psycopg", None)
+    backup_mod._drop_restore_commit_sentinel("postgresql://x")  # no-op, no raise
+
+
+def test_ensure_restore_posture_drops_the_sentinel_before_bootstrapping(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    drops: list[str] = []
+    monkeypatch.setattr(backup_mod, "_drop_restore_commit_sentinel", lambda url: drops.append(url))
+    import farna.db.bootstrap_role as bootstrap_role
+
+    bootstrap = AsyncMock()
+    monkeypatch.setattr(bootstrap_role, "bootstrap_roles", bootstrap)
+
+    backup_mod._ensure_restore_posture("postgresql://owner@localhost/db", "postgresql://app@localhost/db")
+
+    assert drops == ["postgresql://owner@localhost/db"]
+    bootstrap.assert_awaited_once()
+
+
+def test_protocol_marker_write_failures_surface_as_click_exceptions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = _archive(tmp_path)
+    data_dir = tmp_path / "data"
+    options = _options(archive, data_dir)
+    monkeypatch.setattr(
+        restore_protocol,
+        "begin_restore",
+        lambda *_a, **_k: (_ for _ in ()).throw(restore_protocol.RestoreProtocolError("bad marker")),
+    )
+    with pytest.raises(click.ClickException, match="bad marker"):
+        backup_mod._begin_restore_protocol(
+            options,
+            {"fernet_key_hash": backup_mod._fernet_key_hash(_FERNET_KEY)},
+            raw_url="postgresql://x",
+            app_url="postgresql://y",
+            keys=backup_mod._RestoreKeys(fernet_key=_FERNET_KEY),
+        )
+
+    monkeypatch.setattr(
+        restore_protocol,
+        "mark_replay_committed",
+        lambda *_a, **_k: (_ for _ in ()).throw(restore_protocol.RestoreProtocolError("no commit")),
+    )
+    with pytest.raises(click.ClickException, match="no commit"):
+        backup_mod._mark_restore_committed(data_dir)
+
+    monkeypatch.setattr(
+        restore_protocol,
+        "mark_post_commit_step_completed",
+        lambda *_a, **_k: (_ for _ in ()).throw(restore_protocol.RestoreProtocolError("out of order")),
+    )
+    with pytest.raises(click.ClickException, match="out of order"):
+        backup_mod._mark_restore_step(data_dir, "posture_rerun")
+
+
+def test_resume_reencryption_refuses_when_previous_key_was_not_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _resume_env(tmp_path, monkeypatch, archive_key="archive-key")
+    data_dir = tmp_path / "data"
+    restore_protocol.begin_restore(
+        data_dir,
+        backup_dir=tmp_path / "archive",
+        marker_id=_MARKER_ID,
+        previous_fernet_key=None,
+        db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
+        reencryption_required=False,
+        target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
+    )
+    restore_protocol.mark_replay_committed(data_dir)
+    with pytest.raises(click.ClickException, match="previous FERNET_KEY was not recorded"):
+        backup_mod.complete_pending_restore(data_dir)
+
+
+def test_complete_pending_restore_uses_the_bundled_window_and_adoption_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+
+    order = _resume_env(tmp_path, monkeypatch, archive_key=_FERNET_KEY)
+    data_dir = _pending_marker(tmp_path, completed=list(restore_protocol.POST_COMMIT_STEPS[:3]), previous_key=None)
+    monkeypatch.setattr(backup_mod, "_target_is_bundled_cluster", lambda *_a, **_k: True)
+
+    @contextlib.contextmanager
+    def _window(_data_dir: Path, _raw_url: str, *, bin_dir: Path | None = None) -> Any:
+        order.append("window")
+        yield
+
+    monkeypatch.setattr(backup_mod, "_bundled_cluster_for_restore", _window)
+
+    assert backup_mod.complete_pending_restore(data_dir) is True
+    assert order == ["data_dir_adoption"], "only the pending adoption step runs; no DB window is needed"
+
+    # Adoption pending AND database steps pending -> the bundled window opens.
+    order.clear()
+    data_dir2 = tmp_path / "second"
+    restore_protocol.begin_restore(
+        data_dir2,
+        backup_dir=tmp_path / "archive",
+        marker_id=_MARKER_ID,
+        previous_fernet_key=None,
+        db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
+        reencryption_required=False,
+        target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
+    )
+    restore_protocol.mark_replay_committed(data_dir2)
+    assert backup_mod.complete_pending_restore(data_dir2) is True
+    assert order[0] == "window"
+
+
+def test_re_encrypt_sync_skips_a_row_absent_from_the_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cursor = _FakeCursor([None])
+    _fake_connect(monkeypatch, cursor)
+    creds = {"connector_instances": [{"id": "30000000-0000-0000-0000-000000000003", "credentials_ciphertext": "cafe"}]}
+
+    counts = backup_mod._re_encrypt_credentials_sync(
+        "postgresql://x",
+        creds,
+        "ZmDfcTF7_60GrrY167zsiPd67pEvs0ouEkuFwJtqE1g=",
+        "ZmDfcTF7_60GrrY167zsiPd67pEvs0ouEkuFwJtqE1g=",
+    )
+
+    assert counts == {"connector_instances": 0}
+    assert len(cursor.executed) == 1, "only the SELECT runs for a missing row"
+
+
+def test_adopt_launcher_files_echoes_the_adopted_names(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / "state.json").write_text("{}", encoding="utf-8")
+    (archive / "secrets.json").write_text("{}", encoding="utf-8")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+
+    adopted = backup_mod._adopt_launcher_files(archive, data_dir, {})
+
+    assert adopted == ["state.json", "secrets.json"]
+    assert "Adopted launcher artefacts into" in capsys.readouterr().out
+
+
+def test_complete_pending_restore_wraps_a_commit_marker_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _resume_env(tmp_path, monkeypatch, archive_key=_FERNET_KEY)
+    data_dir = _pending_marker(tmp_path, completed=[], previous_key=None)
+    monkeypatch.setattr(
+        restore_protocol,
+        "mark_replay_committed",
+        lambda *_a, **_k: (_ for _ in ()).throw(restore_protocol.RestoreProtocolError("cannot commit marker")),
+    )
+
+    # A replaying marker whose replay committed (sentinel recorded) tries to
+    # move to post_commit first; a marker-write failure surfaces as ClickException.
+    restore_protocol.discard_restore_marker(data_dir)
+    restore_protocol.begin_restore(
+        data_dir,
+        backup_dir=tmp_path / "archive",
+        marker_id=_MARKER_ID,
+        previous_fernet_key=None,
+        db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
+        reencryption_required=False,
+        target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
+    )
+    with pytest.raises(click.ClickException, match="cannot commit marker"):
+        backup_mod.complete_pending_restore(data_dir)
 
 
 def test_cli_restore_still_reports_missing_previous_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

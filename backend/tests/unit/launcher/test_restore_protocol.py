@@ -4,12 +4,40 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from farna.launcher import restore
 
 _MARKER_ID = "a" * 32
+
+
+def _valid_payload(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "schema_version": restore.RESTORE_MARKER_SCHEMA_VERSION,
+        "phase": restore.RESTORE_PHASE_REPLAYING,
+        "marker_id": _MARKER_ID,
+        "backup_dir": str(tmp_path / "archive"),
+        "started_at": 1.0,
+        "committed_at": None,
+        "completed_at": None,
+        "steps_completed": [],
+        "reencryption_required": False,
+        "target_fernet_key_hash": "h",
+        "previous_fernet_key": None,
+        "db_url": "postgresql://x/y",
+        "app_url": "postgresql://a/b",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _write_raw(tmp_path: Path, payload: object) -> Path:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / restore.RESTORE_MARKER_FILENAME).write_text(json.dumps(payload), encoding="utf-8")
+    return data_dir
 
 
 def _begin(tmp_path: Path, *, previous_key: str | None = "old-key") -> Path:
@@ -106,6 +134,130 @@ def test_replay_commit_sentinel_is_validated_and_contains_the_marker_id() -> Non
         restore.restore_commit_sentinel_sql("not-safe")
 
 
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"schema_version": 2}, "unsupported schema_version"),
+        ({"schema_version": True}, "unsupported schema_version"),
+        ({"marker_id": "short"}, "invalid marker_id"),
+        ({"backup_dir": ""}, "has no backup_dir"),
+        ({"started_at": "soon"}, "non-numeric started_at"),
+        ({"started_at": True}, "non-numeric started_at"),
+        ({"reencryption_required": "yes"}, "non-boolean reencryption_required"),
+        ({"target_fernet_key_hash": 7}, "non-string target_fernet_key_hash"),
+        ({"phase": "bogus"}, "invalid phase"),
+        ({"steps_completed": "checkpoint_reinsertion"}, "not a list of step names"),
+        ({"steps_completed": [1]}, "not a list of step names"),
+        ({"steps_completed": ["posture_rerun"]}, "not a leading prefix"),
+        ({"committed_at": 1.0}, "a replaying marker cannot carry commit state"),
+        ({"completed_at": 1.0}, "a replaying marker cannot carry commit state"),
+        ({"committed_at": "later"}, "committed_at is not a number"),
+        ({"completed_at": "later"}, "completed_at is not a number"),
+        ({"db_url": 5}, "non-string db_url"),
+        ({"db_url": ""}, "an incomplete restore needs db_url"),
+        ({"app_url": ""}, "an incomplete restore needs app_url"),
+    ],
+)
+def test_invalid_restore_markers_fail_closed(tmp_path: Path, overrides: dict[str, Any], match: str) -> None:
+    data_dir = _write_raw(tmp_path, _valid_payload(tmp_path, **overrides))
+    with pytest.raises(restore.RestoreProtocolError, match=match):
+        restore.load_restore_marker(data_dir)
+
+
+def test_invalid_phase_shapes_fail_closed(tmp_path: Path) -> None:
+    post_without_commit = _write_raw(tmp_path / "a", _valid_payload(tmp_path / "a", phase=restore.RESTORE_PHASE_POST_COMMIT))
+    with pytest.raises(restore.RestoreProtocolError, match="a post-commit marker needs committed_at"):
+        restore.load_restore_marker(post_without_commit)
+    post_done = _write_raw(
+        tmp_path / "b",
+        _valid_payload(tmp_path / "b", phase=restore.RESTORE_PHASE_POST_COMMIT, committed_at=1.0, steps_completed=list(restore.POST_COMMIT_STEPS)),
+    )
+    with pytest.raises(restore.RestoreProtocolError, match="at least one pending step"):
+        restore.load_restore_marker(post_done)
+    complete_no_time = _write_raw(
+        tmp_path / "c",
+        _valid_payload(tmp_path / "c", phase=restore.RESTORE_PHASE_COMPLETED, committed_at=1.0, steps_completed=list(restore.POST_COMMIT_STEPS)),
+    )
+    with pytest.raises(restore.RestoreProtocolError, match="a completed marker needs"):
+        restore.load_restore_marker(complete_no_time)
+
+
+def test_incomplete_restore_with_pending_reencryption_needs_the_previous_key(tmp_path: Path) -> None:
+    data_dir = _write_raw(
+        tmp_path,
+        _valid_payload(tmp_path, phase=restore.RESTORE_PHASE_POST_COMMIT, committed_at=1.0, reencryption_required=True, previous_fernet_key=None),
+    )
+    with pytest.raises(restore.RestoreProtocolError, match="previous FERNET_KEY is missing"):
+        restore.load_restore_marker(data_dir)
+
+
+def test_non_object_and_unreadable_markers_fail_closed(tmp_path: Path) -> None:
+    data_dir = _write_raw(tmp_path, ["not", "an", "object"])
+    with pytest.raises(restore.RestoreProtocolError, match="is not a JSON object"):
+        restore.load_restore_marker(data_dir)
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / restore.RESTORE_MARKER_FILENAME).mkdir()
+    with pytest.raises(restore.RestoreProtocolError, match="is unreadable"):
+        restore.load_restore_marker(broken)
+
+
+def test_load_restore_marker_returns_none_when_absent(tmp_path: Path) -> None:
+    assert restore.load_restore_marker(tmp_path / "missing") is None
+
+
+def test_restore_is_pending_branches(tmp_path: Path) -> None:
+    assert restore.restore_is_pending(tmp_path / "missing") is False
+    non_object = _write_raw(tmp_path / "a", ["list"])
+    assert restore.restore_is_pending(non_object) is True
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / restore.RESTORE_MARKER_FILENAME).write_text("{", encoding="utf-8")
+    assert restore.restore_is_pending(broken) is True
+    unreadable = tmp_path / "dir"
+    unreadable.mkdir()
+    (unreadable / restore.RESTORE_MARKER_FILENAME).mkdir()
+    assert restore.restore_is_pending(unreadable) is True
+
+
+def test_begin_restore_requires_the_previous_key_for_reencryption(tmp_path: Path) -> None:
+    with pytest.raises(restore.RestoreProtocolError, match="without the previous FERNET_KEY"):
+        restore.begin_restore(
+            tmp_path,
+            backup_dir=tmp_path,
+            marker_id=_MARKER_ID,
+            previous_fernet_key=None,
+            db_url="postgresql://x/y",
+            app_url="postgresql://a/b",
+            reencryption_required=True,
+            target_fernet_key_hash="h",
+        )
+
+
+def test_mark_replay_committed_is_idempotent(tmp_path: Path) -> None:
+    _begin(tmp_path)
+    restore.mark_replay_committed(tmp_path, committed_at=2.0)
+    before = (tmp_path / restore.RESTORE_MARKER_FILENAME).read_bytes()
+    restore.mark_replay_committed(tmp_path, committed_at=99.0)
+    assert (tmp_path / restore.RESTORE_MARKER_FILENAME).read_bytes() == before
+
+
+def test_mark_post_commit_step_rejects_a_step_after_completion(tmp_path: Path) -> None:
+    _begin(tmp_path, previous_key=None)
+    restore.mark_replay_committed(tmp_path)
+    for step in restore.POST_COMMIT_STEPS:
+        restore.mark_post_commit_step_completed(tmp_path, step)
+    with pytest.raises(restore.RestoreProtocolError, match="already complete"):
+        restore.mark_post_commit_step_completed(tmp_path, "bogus")
+
+
+def test_discard_restore_marker_reports_whether_removed(tmp_path: Path) -> None:
+    assert restore.discard_restore_marker(tmp_path) is False
+    _begin(tmp_path)
+    assert restore.discard_restore_marker(tmp_path) is True
+    assert restore.load_restore_marker(tmp_path) is None
+
+
 def test_pending_restore_is_completed_before_secrets_and_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """D4: the next ``start`` completes a pending restore before loading state."""
     from farna.launcher.entry import run_start
@@ -115,6 +267,9 @@ def test_pending_restore_is_completed_before_secrets_and_state(monkeypatch: pyte
     _install_boot_mocks(monkeypatch, order)
     data_dir = tmp_path / "data"
     data_dir.mkdir()
+    from farna.launcher.entry import _complete_pending_restore_before_boot
+
+    assert _complete_pending_restore_before_boot(data_dir, tmp_path) is False, "no marker: nothing to complete"
     restore.begin_restore(
         data_dir,
         backup_dir=tmp_path / "archive",
@@ -194,7 +349,38 @@ def test_status_cli_prints_the_restore_readout(monkeypatch: pytest.MonkeyPatch) 
     assert "restore: completed from /backups/pre-upgrade (credentials re-encrypted)" in completed.output
     assert "MIXED KEY" not in completed.output
 
+    payload["restore"] = {
+        "state": restore.RESTORE_PHASE_POST_COMMIT,
+        "steps_completed": [],
+        "steps_pending": "not-a-list",
+        "mixed_key_pending": False,
+    }
+    odd = CliRunner().invoke(cli, ["status"])
+    assert odd.exit_code == 0, odd.output
+    assert "pending=not-a-list" in odd.output
+
     payload["restore"] = {"state": "corrupt", "problem": "bad json"}
     corrupt = CliRunner().invoke(cli, ["status"])
     assert corrupt.exit_code == 0, corrupt.output
     assert "restore: marker unreadable (bad json)" in corrupt.output
+
+
+def test_a_pending_restore_that_turns_out_rolled_back_lets_the_boot_continue(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from farna.launcher.entry import _complete_pending_restore_before_boot
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    restore.begin_restore(
+        data_dir,
+        backup_dir=tmp_path / "archive",
+        marker_id=_MARKER_ID,
+        previous_fernet_key=None,
+        db_url="postgresql://x/y",
+        app_url="postgresql://a/b",
+        reencryption_required=False,
+        target_fernet_key_hash="h",
+    )
+    import farna.cli.backup as backup_mod
+
+    monkeypatch.setattr(backup_mod, "complete_pending_restore", lambda *_a, **_k: False)
+    assert _complete_pending_restore_before_boot(data_dir, tmp_path) is False
