@@ -58,6 +58,7 @@ function backend(over: Partial<ModelBackendItem> = {}): ModelBackendItem {
     provider: 'openai',
     model_id: 'gpt-4o',
     has_credentials: true,
+    status: 'active',
     default_params: {},
     visibility: 'org',
     tier: 'native',

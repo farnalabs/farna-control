@@ -40,6 +40,7 @@ function backend(over: Record<string, unknown> = {}) {
     provider: 'openai',
     model_id: 'gpt-4o',
     has_credentials: true,
+    status: 'active',
     base_url: null,
     default_params: {},
     visibility: 'org',
@@ -539,5 +540,14 @@ describe('OnboardingModelStep', () => {
     await settle()
 
     expect(wrapper.emitted('ready')?.at(-1)).toEqual([{ backendId: 'backend-1', backendName: 'fallback-name' }])
+  })
+
+  it('does not reuse a disabled backend and shows the add form instead', async () => {
+    mockApi({ backends: [backend({ status: 'disabled' })] })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
+    expect(postMock).not.toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', expect.anything())
   })
 })

@@ -37,6 +37,7 @@ const existingBackend = {
   provider: 'openai',
   model_id: 'gpt-4o',
   has_credentials: true,
+  status: 'active',
   base_url: null,
   default_params: {},
   visibility: 'org',

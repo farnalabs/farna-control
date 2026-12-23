@@ -50,6 +50,7 @@ async def test_health_check_uses_anthropic_headers():
         base_url=ANTHROPIC_BASE_URL,
         api_key=None,
         extra_headers={"x-api-key": "sk-ant-test", "anthropic-version": "2023-06-01"},
+        model_id="claude-haiku-4-5",
     )
 
 

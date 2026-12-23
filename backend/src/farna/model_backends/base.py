@@ -122,16 +122,47 @@ def _proxy_via(headers: httpx.Headers) -> str | None:
     return str(forwarded_for) if forwarded_for else None
 
 
+def _model_ids_from_models_response(response: httpx.Response) -> set[str] | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    items: list[Any] | None = None
+    for key in ("data", "models"):
+        candidate = body.get(key)
+        if isinstance(candidate, list):
+            items = candidate
+            break
+    if items is None:
+        return None
+    model_ids: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        for field in ("id", "name", "model"):
+            value = item.get(field)
+            if isinstance(value, str) and value:
+                model_ids.add(value)
+                model_ids.add(value.removeprefix("models/"))
+                break
+    return model_ids
+
+
 async def openai_compatible_health_check(
     base_url: str,
     api_key: str | None,
     extra_headers: dict[str, str] | None = None,
+    model_id: str | None = None,
 ) -> HealthResult:
     """Try GET {base_url}/models to verify reachability + credentials.
 
     For Bearer-auth endpoints, pass *api_key*. For providers that use
     custom auth headers (x-api-key, x-goog-api-key, api-key), pass the
-    key via *extra_headers* and set *api_key* to None.
+    key via *extra_headers* and set *api_key* to None. When *model_id* is
+    supplied and the provider returns a model list, the configured model
+    must appear in it.
 
     PINNED TRANSPORT (FAR-512): the probe uses a pinned-IP client so the
     validated address is pinned onto the connection (never re-resolved at
@@ -150,6 +181,18 @@ async def openai_compatible_health_check(
             server_time = _parse_server_time(response.headers)
             proxy_via = _proxy_via(response.headers)
             if response.is_success:
+                if model_id:
+                    model_ids = _model_ids_from_models_response(response)
+                    requested = model_id.removeprefix("models/")
+                    normalized = {value.removeprefix("models/") for value in model_ids or set()}
+                    if model_ids is not None and requested not in normalized:
+                        return HealthResult(
+                            ok=False,
+                            detail=f"Configured model '{model_id}' was not found in the provider's model list",
+                            status_code=404,
+                            server_time=server_time,
+                            proxy_via=proxy_via,
+                        )
                 return HealthResult(
                     ok=True,
                     status_code=response.status_code,

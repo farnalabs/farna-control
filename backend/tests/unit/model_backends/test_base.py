@@ -145,6 +145,56 @@ class TestOpenAICompatibleHealthCheck:
         assert result.detail == "invalid base url"
         assert result.status_code is None
 
+    async def test_configured_model_present_in_model_list_is_healthy(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": [{"id": "gpt-4o"}, {"id": "gpt-4o-mini"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+
+    async def test_configured_model_absent_from_model_list_is_unhealthy(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": [{"id": "gpt-4o-mini"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is False
+        assert result.status_code == 404
+        assert "gpt-4o" in result.detail
+
+    async def test_models_list_with_prefixed_names_matches_configured_model(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"models": [{"name": "models/gemini-2.0-flash"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key=None,
+                model_id="gemini-2.0-flash",
+            )
+        assert result.ok is True
+
+    async def test_unrecognised_models_response_still_accepts_reachability(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, text="not json")
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+
     async def test_trailing_slash_is_stripped_from_url(self):
         requested_urls = []
 

@@ -19349,6 +19349,8 @@ export interface components {
             model_id: string;
             /** Has Credentials */
             has_credentials: boolean;
+            /** Status */
+            status: string;
             /** Base Url */
             base_url?: string | null;
             /** Default Params */
