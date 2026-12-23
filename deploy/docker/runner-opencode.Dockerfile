@@ -100,8 +100,10 @@ RUN curl --proto '=https' --tlsv1.2 -fsSL https://nodejs.org/dist/v${NODE_VERSIO
      && ACTUAL_INTEGRITY="sha512-$(openssl dgst -sha512 -binary /tmp/farna-bootstrapper.tgz | openssl base64 -A)" \
      && test "$ACTUAL_INTEGRITY" = "$BOOTSTRAPPER_INTEGRITY" \
 
-    && tar -xzf /tmp/farna-bootstrapper.tgz -C /opt/farna-bootstrapper --strip-components=1 \
-    && ln -s /opt/farna-bootstrapper/dist/cli/main.js /usr/local/bin/farna-bootstrapper \
+     && tar -xzf /tmp/farna-bootstrapper.tgz -C /opt/farna-bootstrapper --strip-components=1 \
+     && chmod 0755 /opt/farna-bootstrapper/dist/cli/main.js \
+     && ln -s /opt/farna-bootstrapper/dist/cli/main.js /usr/local/bin/farna-bootstrapper \
+
     && node --version | grep -Fx "v${NODE_VERSION}" \
      && farna-bootstrapper --version >/dev/null \
      && rm /tmp/farna-bootstrapper.tgz \
