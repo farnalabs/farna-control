@@ -19,7 +19,7 @@ Nullable with no server default, so ``ADD COLUMN`` is metadata-only on Postgres
 
 Downgrade
 ---------
-Drops ``catalogue_source``, restoring the exact pre-0391 shape. **DATA LOSS**
+Drops ``catalogue_source``, restoring the exact pre-0392 shape. **DATA LOSS**
 for every catalogue provenance recorded after this migration.
 
 Revision ID: 0392_agent_catalogue_source
