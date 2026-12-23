@@ -6,9 +6,11 @@ code:
   - backend/src/farna/core/agent_catalogue.py
   - backend/src/farna/api/routes/agent_catalogue.py
   - backend/src/farna/api/routes/agents.py
+  - backend/src/farna/api/main.py
   - backend/src/farna/db/models/agent.py
   - backend/src/farna/db/migrations/versions/0391_agent_catalogue_source.py
   - frontend/src/views/AgentCatalogueView.vue
+  - frontend/src/composables/useAgentCatalogue.ts
   - frontend/src/views/AgentEditorView.vue
   - frontend/src/config/navigation.ts
   - frontend/src/router/index.ts

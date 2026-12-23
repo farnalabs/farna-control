@@ -42,7 +42,6 @@ from farna.core.pipeline_engine.git_content import GitContentRefError
 from farna.db.crud.hitl_review_guard import GuardrailBindingStripDenied, HitlReviewWeakeningDenied
 from farna.db.rls import set_rls_org, set_rls_user_context
 
-_CODE_AGENT_CATALOGUE_LIST = "agent_catalogue.list_bundles_endpoint"
 _CODE_AGENT_CATALOGUE_COPY = "agent_catalogue.copy_bundle_endpoint"
 _CODE_AGENT_CATALOGUE_ADD = "agent_catalogue.add_to_pipeline_endpoint"
 

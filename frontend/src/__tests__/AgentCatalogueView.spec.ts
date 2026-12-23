@@ -420,6 +420,42 @@ describe('AgentCatalogueView', () => {
     expect(postMock).not.toHaveBeenCalled()
   })
 
+  it('loads pipeline options beyond the first page', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      id: `pipe-${index + 1}`,
+      name: `Pipeline ${index + 1}`,
+      archived_at: null,
+    }))
+    const secondPage = { id: 'pipe-101', name: 'Pipeline 101', archived_at: null }
+    getMock.mockImplementation((url: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (url === '/api/v1/agents/catalogue') {
+        return Promise.resolve({ items: [RUNTIME_BUNDLE, PERSONA_BUNDLE], total: 2 })
+      }
+      if (url === '/api/v1/agents') {
+        return Promise.resolve({ items: [], total: 0, page: 1, page_size: 100 })
+      }
+      if (url === '/api/v1/pipelines') {
+        const page = options?.params?.query?.page ?? 1
+        return Promise.resolve(
+          page === 1
+            ? { items: firstPage, total: 101, page: 1, page_size: 100 }
+            : { items: [secondPage], total: 101, page: 2, page_size: 100 },
+        )
+      }
+      return Promise.resolve({ items: [], total: 0 })
+    })
+    const wrapper = mountView()
+    await settle()
+
+    await wrapper.findAll('[data-testid="agent-catalogue-add-button"]')[0].trigger('click')
+    await settle()
+
+    const calls = getMock.mock.calls.filter(([url]) => url === '/api/v1/pipelines')
+    expect(calls).toHaveLength(2)
+    expect(calls[1][1]).toEqual({ params: { query: { page: 2, page_size: 100, include_archived: false } } })
+    expect(wrapper.find('[data-testid="agent-catalogue-pipeline-option-pipe-101"]').exists()).toBe(true)
+  })
+
   it('reports add-to-pipeline failures from a response error, a rejected request and a missing payload', async () => {
     const wrapper = mountView()
     await settle()

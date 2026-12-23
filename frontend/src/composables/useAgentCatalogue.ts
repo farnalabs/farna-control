@@ -138,17 +138,33 @@ export function useAgentCatalogue() {
     pipelinesLoading.value = true
     pipelinesError.value = null
     try {
-      const { data, error: err } = await api.GET('/api/v1/pipelines', {
-        params: { query: { page: 1, page_size: 100, include_archived: false } },
-      })
-      if (err) {
-        pipelinesError.value = formatApiError(err)
-        return
-      }
-      const list = (data as PipelineListResponse | undefined)?.items ?? []
-      pipelines.value = list
-        .filter((pipeline) => !pipeline.archived_at)
-        .map((pipeline) => ({ id: pipeline.id, name: pipeline.name, archived_at: pipeline.archived_at ?? null }))
+      const found: Array<{ id: string; name: string; archived_at?: string | null }> = []
+      let page = 1
+      let fetched = 0
+      let total = 0
+      do {
+        const { data, error: err } = await api.GET('/api/v1/pipelines', {
+          params: { query: { page, page_size: 100, include_archived: false } },
+        })
+        if (err) {
+          pipelinesError.value = formatApiError(err)
+          return
+        }
+        const response = data as PipelineListResponse | undefined
+        const items = response?.items ?? []
+        total = response?.total ?? 0
+        fetched += items.length
+        found.push(
+          ...items.map((pipeline) => ({
+            id: pipeline.id,
+            name: pipeline.name,
+            archived_at: pipeline.archived_at ?? null,
+          })),
+        )
+        page += 1
+        if (items.length === 0) break
+      } while (fetched < total)
+      pipelines.value = found.filter((pipeline) => !pipeline.archived_at)
     } catch (e) {
       pipelinesError.value = formatApiError(e)
     } finally {

@@ -27,6 +27,7 @@ from farna.core.agent_catalogue import bundle_digest, get_agent_catalogue_bundle
 from farna.db.crud.agent import create_agent
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
+from farna.db.models.audit_event import AuditEvent
 from farna.db.models.base import Base
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.pipeline import Pipeline
@@ -261,6 +262,14 @@ async def test_copy_edit_diverges_and_keeps_exact_source_provenance(
         row = (await session.execute(select(Agent).where(Agent.id == uuid.UUID(agent_id)))).scalar_one()
         assert row.catalogue_source == source
         assert row.prompt_template == "Edited copy prompt"
+        events = (await session.execute(select(AuditEvent).where(AuditEvent.event_type == "agent_created"))).scalars().all()
+        assert len(events) == 1
+        assert events[0].payload_json == {
+            "source": "agents_catalogue",
+            "bundle_identifier": identifier,
+            "bundle_version": bundle.version,
+            "bundle_digest": expected_digest,
+        }
 
 
 @pytest.mark.asyncio
@@ -305,6 +314,21 @@ async def test_add_to_pipeline_creates_existing_agent_entity_and_agent_node(
         pipeline = (await session.execute(select(Pipeline).where(Pipeline.id == _PIPELINE_ID))).scalar_one()
         persisted_ids = {str(n["id"]) for n in pipeline.graph_nodes_json}
         assert body["node_id"] in persisted_ids
+        events = (await session.execute(select(AuditEvent))).scalars().all()
+        by_type = {event.event_type: event for event in events}
+        assert by_type["agent_created"].payload_json == {
+            "source": "agents_catalogue",
+            "bundle_identifier": identifier,
+            "bundle_version": bundle.version,
+            "bundle_digest": expected_digest,
+        }
+        assert by_type["pipeline_catalogue_agent_added"].payload_json == {
+            "node_id": body["node_id"],
+            "agent_id": body["agent"]["id"],
+            "bundle_identifier": identifier,
+            "bundle_version": bundle.version,
+            "bundle_digest": expected_digest,
+        }
 
 
 @pytest.mark.asyncio
