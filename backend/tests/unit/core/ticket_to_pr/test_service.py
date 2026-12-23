@@ -1590,7 +1590,7 @@ async def test_renew_lease_retries_after_a_session_failure(
         return service_factory()
 
     result = await service._renew_lease(
-        flaky_factory,  # type: ignore[arg-type]
+        flaky_factory,  # type: ignore[arg-type]  # deliberately raising factory double for the retry path
         organisation_id=_ORG,
         delivery_id=uuid.uuid4(),
         lease_token="lease",

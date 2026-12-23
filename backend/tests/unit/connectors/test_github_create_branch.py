@@ -16,29 +16,63 @@ _BASE = "https://api.github.com"
 
 
 @respx.mock
-async def test_create_branch_creates_ref_from_resolved_commit() -> None:
+async def test_create_branch_creates_an_empty_commit_then_ref_from_it() -> None:
     connector = GitHubConnector(token=TOKEN)
     respx.get(f"{_BASE}/repos/owner/repo/commits/main").mock(return_value=httpx.Response(200, json={"sha": "base-sha"}))
+    base_commit_route = respx.get(f"{_BASE}/repos/owner/repo/git/commits/base-sha").mock(
+        return_value=httpx.Response(200, json={"sha": "base-sha", "tree": {"sha": "tree-sha"}}),
+    )
+    commit_route = respx.post(f"{_BASE}/repos/owner/repo/git/commits").mock(
+        return_value=httpx.Response(201, json={"sha": "commit-sha", "tree": {"sha": "tree-sha"}, "parents": ["base-sha"]}),
+    )
     create_route = respx.post(f"{_BASE}/repos/owner/repo/git/refs").mock(
-        return_value=httpx.Response(201, json={"ref": "refs/heads/feature/test", "object": {"sha": "base-sha"}}),
+        return_value=httpx.Response(201, json={"ref": "refs/heads/feature/test", "object": {"sha": "commit-sha"}}),
     )
     result = await connector.create_branch("owner/repo", "feature/test")
     assert result["ref"] == "refs/heads/feature/test"
+    assert len(base_commit_route.calls) == 1
+    assert len(commit_route.calls) == 1
+    assert json.loads(commit_route.calls[0].request.content) == {
+        "message": "Initialize feature/test for governed ticket-to-PR delivery",
+        "tree": "tree-sha",
+        "parents": ["base-sha"],
+    }
     assert len(create_route.calls) == 1
-    request = create_route.calls[0].request
-    assert json.loads(request.content) == {"ref": "refs/heads/feature/test", "sha": "base-sha"}
+    assert json.loads(create_route.calls[0].request.content) == {"ref": "refs/heads/feature/test", "sha": "commit-sha"}
 
 
 @respx.mock
 async def test_create_branch_uses_main_when_from_ref_is_blank() -> None:
     connector = GitHubConnector(token=TOKEN)
     resolve_route = respx.get(f"{_BASE}/repos/owner/repo/commits/main").mock(return_value=httpx.Response(200, json={"sha": "main-sha"}))
+    respx.get(f"{_BASE}/repos/owner/repo/git/commits/main-sha").mock(
+        return_value=httpx.Response(200, json={"sha": "main-sha", "tree": {"sha": "tree-sha"}}),
+    )
+    respx.post(f"{_BASE}/repos/owner/repo/git/commits").mock(
+        return_value=httpx.Response(201, json={"sha": "commit-sha", "tree": {"sha": "tree-sha"}}),
+    )
     respx.post(f"{_BASE}/repos/owner/repo/git/refs").mock(
-        return_value=httpx.Response(201, json={"ref": "refs/heads/refs/heads/feature/test", "object": {"sha": "main-sha"}}),
+        return_value=httpx.Response(201, json={"ref": "refs/heads/refs/heads/feature/test", "object": {"sha": "commit-sha"}}),
     )
     result = await connector.create_branch("owner/repo", "feature/test", from_ref=" ")
-    assert result["object"]["sha"] == "main-sha"
+    assert result["object"]["sha"] == "commit-sha"
     assert len(resolve_route.calls) == 1
+
+
+@respx.mock
+async def test_create_branch_refuses_when_base_commit_tree_or_commit_sha_is_missing() -> None:
+    connector = GitHubConnector(token=TOKEN)
+    respx.get(f"{_BASE}/repos/owner/repo/commits/main").mock(return_value=httpx.Response(200, json={"sha": "base-sha"}))
+    respx.get(f"{_BASE}/repos/owner/repo/git/commits/base-sha").mock(return_value=httpx.Response(200, json={"sha": "base-sha"}))
+    with pytest.raises(ValueError, match="base commit tree"):
+        await connector.create_branch("owner/repo", "feature/test")
+
+    respx.get(f"{_BASE}/repos/owner/repo/git/commits/base-sha").mock(
+        return_value=httpx.Response(200, json={"sha": "base-sha", "tree": {"sha": "tree-sha"}}),
+    )
+    respx.post(f"{_BASE}/repos/owner/repo/git/commits").mock(return_value=httpx.Response(201, json={"tree": {"sha": "tree-sha"}}))
+    with pytest.raises(ValueError, match="no commit SHA"):
+        await connector.create_branch("owner/repo", "feature/test")
 
 
 async def test_create_branch_rejects_blank_branch_name() -> None:
@@ -150,8 +184,14 @@ async def test_create_branch_accepts_a_commit_sha_ref_and_rejects_blank_resoluti
     connector = GitHubConnector(token=TOKEN)
     sha = "a" * 40
     respx.get(f"{_BASE}/repos/owner/repo/commits/{sha}").mock(return_value=httpx.Response(200, json={"sha": sha}))
+    respx.get(f"{_BASE}/repos/owner/repo/git/commits/{sha}").mock(
+        return_value=httpx.Response(200, json={"sha": sha, "tree": {"sha": "tree-sha"}}),
+    )
+    respx.post(f"{_BASE}/repos/owner/repo/git/commits").mock(
+        return_value=httpx.Response(201, json={"sha": "commit-sha", "tree": {"sha": "tree-sha"}}),
+    )
     respx.post(f"{_BASE}/repos/owner/repo/git/refs").mock(
-        return_value=httpx.Response(201, json={"ref": "refs/heads/feature/test", "object": {"sha": sha}}),
+        return_value=httpx.Response(201, json={"ref": "refs/heads/feature/test", "object": {"sha": "commit-sha"}}),
     )
     result = await connector.create_branch("owner/repo", "feature/test", from_ref=sha)
     assert result["ref"] == "refs/heads/feature/test"

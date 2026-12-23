@@ -78,9 +78,10 @@ reference wire fixtures: hand-authored request and response shapes derived from
 the connector implementation and the provider API contract, with provenance that
 records `recorded_from_live_provider: false` and `live_parity_claimed: false`.
 They cover every required tracker operation (`read_ticket`, `write_ticket_status`,
-`write_ticket_comment`, `link_ticket`) and every required or optional source-host
-capability operation (`read_repository`, `read_repository_file`,
-`read_pull_request`, `create_pull_request`, `create_branch`, `create_commit`,
+`write_ticket_comment`, `link_ticket`, `find_ticket_link`) and every required or
+optional source-host capability operation (`read_repository`,
+`read_repository_file`, `read_pull_request`, `find_pull_request`,
+`create_pull_request`, `create_branch`, `read_branch`, `create_commit`,
 `write_repository_file`), replay through the real connectors under the
 versioned conformance kit, and assert the request method, path, body shape and
 adapter response. They are not recorded live provider captures and claim no live
@@ -142,7 +143,13 @@ original base branch. Before each external write the loop records
 a durable per-step intent on the delivery row (branch, pull request or ticket
 link), and each completed step is recorded in its own transaction, so a partial
 failure leaves a visible pending claim that refuses a duplicate write instead of
-creating another branch or pull request. An explicit policy gate resumes a
+creating another branch or pull request. Creating the branch seeds an initial
+empty commit above the base commit (the `source_host.branch.create` write action
+covers the branch and that initial commit) so the branch differs from its base
+before the pull request is opened. Tracker `ticket_to_pr` connector references
+are team-gated at trigger save time against the pipeline owner team and
+re-checked against the run's pipeline owner team before credentials are
+decrypted. An explicit policy gate resumes a
 pending delivery only after re-verifying the recorded policy decisions: each
 recorded decision id must exist in the organisation with an allowing outcome
 covering all three write actions, and the supplied gate is evaluated freshly
@@ -161,9 +168,13 @@ namespace) and in one `ticket_to_pr_deliveries` row, with observed provider
 fields, the derived branch name and unavailable reasons for omitted provider
 response fields; classes are never collapsed. The unique
 `(organisation, ticket_ref, repository)` delivery key makes the loop idempotent:
-a repeated trigger for the same ticket returns the existing delivery, records a
-`deduplicated` outcome on the repeating run and performs no second branch,
-pull-request or tracker linkage write. The end-to-end proof run uses the real
+a repeated trigger for a completed ticket returns the existing delivery,
+records a `deduplicated` outcome on the repeating run and performs no second
+branch, pull-request or tracker linkage write. A trigger on a pending delivery
+without a resuming explicit gate records a `pending` outcome (`deduplicated`
+true) and performs no write, while a trigger with an explicit gate resumes the
+remaining steps under the verified policy gate and lease, returning
+`deduplicated` false with a `created` outcome when it completes. The end-to-end proof run uses the real
 tracker-intake route and background delivery, real Postgres, the real
 composition-root tracker and source-host adapters and the real policy decision
 and enforcement points with in-process provider HTTP wire fixtures; no live
@@ -181,7 +192,7 @@ provider parity is claimed.
       <!-- behaviour: tracker-source-host-bindings-04 | tests: backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py::test_bound_snapshot_records_named_beta_tracker_and_source_host_adapters, backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py::test_absent_optional_tracker_capability_records_named_displayed_delta, backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py::test_declared_optional_capability_not_observed_by_probe_records_not_observed_delta, backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py::test_fault_injected_absent_optional_source_host_capability_records_and_displays_delta, backend/tests/unit/db/test_run_binding_snapshot.py::test_mint_persists_optional_source_host_capability_delta, backend/tests/unit/api/test_run_capability_deltas_surface.py::test_capability_deltas_helper_reads_snapshot_rows_for_display, backend/tests/unit/api/test_run_capability_deltas_surface.py::test_build_run_response_carries_capability_deltas_display_rows, backend/tests/unit/api/test_runs_endpoint.py::test_run_response_exposes_binding_capability_deltas, backend/tests/unit/test_version_manifest.py::test_generated_block_renders_beta_proof_bindings_and_capability_delta, frontend/src/__tests__/RunDetailCapabilityDeltas.spec.ts::renders every recorded delta field with its label, frontend/src/__tests__/RunDetailCapabilityDeltas.spec.ts::renders required and unknown requirement labels distinctly, frontend/src/__tests__/RunDetailCapabilityDeltas.spec.ts::renders no section when the run exposes no capability deltas -->
 - [x] The governed ticket-to-PR loop records ticket linkage and pull-request evidence with per-field provenance on the run created by the real tracker-intake path, and every write passes an allowing control-plane policy decision and enforcement check before execution; a write without an allowing policy decision is refused before any external write, and a resumed pending delivery must verify existing allowing decisions and pass a fresh gate evaluation before any write
       <!-- behaviour: tracker-source-host-bindings-05 | tests: backend/tests/unit/core/ticket_to_pr/test_policy.py::test_authorize_records_an_allowing_decision_and_enforces_it, backend/tests/unit/core/ticket_to_pr/test_policy.py::test_authorize_refuses_write_when_no_rule_matches, backend/tests/unit/core/ticket_to_pr/test_evidence.py::test_ticket_linkage_evidence_observes_provider_fields_without_collapsing_classes, backend/tests/unit/core/ticket_to_pr/test_evidence.py::test_pull_request_evidence_records_derived_branch_and_observed_provider_fields, backend/tests/unit/core/ticket_to_pr/test_evidence.py::test_ticket_linkage_evidence_records_unavailable_with_reason_for_missing_fields, backend/tests/unit/core/ticket_to_pr/test_service.py::test_execute_records_linkage_pr_evidence_and_policy_decisions, backend/tests/unit/core/ticket_to_pr/test_service.py::test_execute_refuses_write_without_an_allowing_policy_decision, backend/tests/unit/core/ticket_to_pr/test_service.py::test_resume_refuses_a_fabricated_policy_decision_id_before_any_write, backend/tests/unit/core/ticket_to_pr/test_service.py::test_resume_refuses_a_missing_policy_decision_record_before_any_write, backend/tests/unit/core/ticket_to_pr/test_service.py::test_resume_refuses_recorded_decisions_that_do_not_cover_every_write_action, backend/tests/unit/core/ticket_to_pr/test_service.py::test_resume_refuses_when_the_explicit_gate_denies_valid_recorded_decisions, backend/tests/unit/api/test_ticket_to_pr_delivery_service.py::test_execute_trigger_delivery_resolves_connectors_and_runs_governed_loop, backend/tests/unit/api/test_tracker_to_pr_delivery_route.py::test_finish_tracker_intake_schedules_ticket_to_pr_when_configured, backend/tests/integration/test_ticket_to_pr_governed_loop.py::test_governed_ticket_to_pr_proof_run_records_evidence_with_provenance, backend/tests/integration/test_ticket_to_pr_governed_loop.py::test_write_without_an_allowing_policy_decision_is_refused_before_any_write, backend/tests/integration/test_ticket_to_pr_governed_loop.py::test_resume_refuses_fabricated_and_denied_policy_decisions_on_real_postgres -->
-- [x] A repeated trigger for the same ticket produces one branch and one pull request and records the dedupe outcome without another external write; a concurrent trigger cannot execute a second write and a failed completion marker is reconciled by lookup without duplicating the branch, pull request or ticket link
+- [x] A repeated trigger for a completed ticket produces one branch and one pull request and records the deduplicated outcome without another external write; a trigger on a pending delivery records a pending outcome without a write unless an explicit verified gate resumes the remaining steps; a concurrent trigger cannot execute a second write and a failed completion marker is reconciled by lookup without duplicating the branch, pull request or ticket link
       <!-- behaviour: tracker-source-host-bindings-06 | tests: backend/tests/unit/core/ticket_to_pr/test_service.py::test_repeated_execution_deduplicates_to_one_delivery_and_records_outcome, backend/tests/unit/core/ticket_to_pr/test_service.py::test_pending_existing_delivery_without_branch_records_pending_outcome, backend/tests/unit/core/ticket_to_pr/test_service.py::test_concurrent_claim_conflict_returns_the_competing_delivery, backend/tests/unit/core/ticket_to_pr/test_service.py::test_branch_marker_failure_is_reconciled_by_lookup_without_a_second_branch, backend/tests/unit/core/ticket_to_pr/test_service.py::test_pull_request_marker_failure_is_reconciled_by_lookup_without_a_second_pull_request, backend/tests/unit/core/ticket_to_pr/test_service.py::test_ticket_link_marker_failure_is_reconciled_by_lookup_without_a_second_comment, backend/tests/unit/core/ticket_to_pr/test_service.py::test_concurrent_trigger_returns_pending_and_performs_no_second_write, backend/tests/integration/test_ticket_to_pr_governed_loop.py::test_repeated_trigger_for_same_ticket_produces_one_branch_and_one_pull_request, backend/tests/integration/test_ticket_to_pr_governed_loop.py::test_ticket_to_pr_delivery_lookup_is_tenant_isolated_on_real_postgres -->
 
 ## Known Gaps

@@ -19,10 +19,13 @@ from farna.api.services.ticket_to_pr_delivery import (
 from farna.core.ticket_to_pr.service import TicketToPrInputError
 from farna.db.models.base import Base
 from farna.db.models.connector_instance import ConnectorInstance
+from farna.db.models.pipeline import Pipeline
+from farna.db.models.run import Run
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _RUN = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
+_PIPELINE = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
 
 
 class _FakeHub:
@@ -70,11 +73,42 @@ class _AsyncRecorder:
 async def connector_factory() -> AsyncGenerator[async_sessionmaker[AsyncSession], None]:
     engine: AsyncEngine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
-        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=[ConnectorInstance.__table__]))
+        await conn.run_sync(
+            lambda sync_conn: Base.metadata.create_all(
+                sync_conn,
+                tables=[ConnectorInstance.__table__, Pipeline.__table__, Run.__table__],
+            ),
+        )
         await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
     maker = async_sessionmaker(engine, expire_on_commit=False)
     yield maker
     await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+async def _seed_pipeline_run(connector_factory: async_sessionmaker[AsyncSession]) -> None:
+    async with connector_factory() as session, session.begin():
+        session.add(
+            Pipeline(
+                id=_PIPELINE,
+                organisation_id=_ORG,
+                name="ticket-to-pr-pipeline",
+                account_id=_ACCOUNT,
+                owner_team_id=None,
+            ),
+        )
+        session.add(
+            Run(
+                id=_RUN,
+                organisation_id=_ORG,
+                pipeline_id=_PIPELINE,
+                snapshot_id=uuid.uuid4(),
+                trigger_type="webhook",
+                run_number=1,
+                input_hash="a" * 64,
+                langgraph_thread_id="ticket-to-pr-thread",
+            ),
+        )
 
 
 async def _seed_connector(
@@ -84,6 +118,8 @@ async def _seed_connector(
     connector_id: uuid.UUID | None = None,
     status: str = "active",
     allowed_operations: list[str] | None = None,
+    visibility: str = "org",
+    owner_team_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     row_id = connector_id if connector_id is not None else uuid.uuid4()
     async with factory() as session, session.begin():
@@ -98,6 +134,8 @@ async def _seed_connector(
                 config_json={},
                 allowed_operations=[] if allowed_operations is None else allowed_operations,
                 status=status,
+                visibility=visibility,
+                owner_team_id=owner_team_id,
             ),
         )
     return row_id
@@ -271,3 +309,27 @@ async def test_execute_trigger_delivery_rejects_malformed_config_before_database
             raw_config={"repository": "acme/repo"},
         )
     assert excinfo.value.error_code == "ticket_to_pr.trigger_config_invalid"
+
+
+async def test_execute_trigger_delivery_refuses_a_team_private_connector_outside_the_pipeline_team(
+    connector_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_delivery_dependencies(monkeypatch)
+    _FakeHub.last = None
+    tracker_id = await _seed_connector(
+        connector_factory,
+        connector_type_id="linear",
+        visibility="team",
+        owner_team_id=uuid.uuid4(),
+    )
+    source_id = await _seed_connector(connector_factory, connector_type_id="github")
+    with pytest.raises(TicketToPrBindingError) as excinfo:
+        await execute_ticket_to_pr_trigger_delivery(
+            engine=connector_factory.kw["bind"],
+            organisation_id=_ORG,
+            run_id=_RUN,
+            raw_config=_config(tracker_id, source_id),
+        )
+    assert "team-private" in str(excinfo.value)
+    assert _FakeHub.last is None

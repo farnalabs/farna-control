@@ -69,6 +69,8 @@ _BRANCH = "farna/ticket/far-3388"
 _TICKET_REF = "FAR-3388"
 _PR_URL = "https://github.com/acme/repo/pull/17"
 _BASE_SHA = "a" * 40
+_TREE_SHA = "b" * 40
+_COMMIT_SHA = "c" * 40
 _LINEAR_TOKEN = "lin_api_ticket_to_pr_integration_token"
 _GITHUB_TOKEN = "ghp_" + "g" * 36
 
@@ -210,6 +212,7 @@ class _ProviderWire:
     issue_queries: int
     comment_mutations: int
     branch_ref_creates: int
+    branch_commit_creates: int
     pull_request_creates: int
 
 
@@ -260,10 +263,19 @@ def _provider_wire() -> Generator[_ProviderWire, None, None]:
         mock.get(f"https://api.github.com/repos/{_REPO}/commits/main").mock(
             return_value=httpx.Response(200, json={"sha": _BASE_SHA}),
         )
+        mock.get(f"https://api.github.com/repos/{_REPO}/git/commits/{_BASE_SHA}").mock(
+            return_value=httpx.Response(200, json={"sha": _BASE_SHA, "tree": {"sha": _TREE_SHA}, "parents": []}),
+        )
+        commit_route = mock.post(f"https://api.github.com/repos/{_REPO}/git/commits").mock(
+            return_value=httpx.Response(
+                201,
+                json={"sha": _COMMIT_SHA, "tree": {"sha": _TREE_SHA}, "parents": [_BASE_SHA]},
+            ),
+        )
         branch_route = mock.post(f"https://api.github.com/repos/{_REPO}/git/refs").mock(
             return_value=httpx.Response(
                 201,
-                json={"ref": f"refs/heads/{_BRANCH}", "object": {"sha": _BASE_SHA}},
+                json={"ref": f"refs/heads/{_BRANCH}", "object": {"sha": _COMMIT_SHA}},
             ),
         )
         pull_route = mock.post(f"https://api.github.com/repos/{_REPO}/pulls").mock(
@@ -282,6 +294,7 @@ def _provider_wire() -> Generator[_ProviderWire, None, None]:
             issue_queries=counters["issue_queries"],
             comment_mutations=counters["comment_mutations"],
             branch_ref_creates=branch_route.call_count,
+            branch_commit_creates=commit_route.call_count,
             pull_request_creates=pull_route.call_count,
         )
         try:
@@ -290,6 +303,7 @@ def _provider_wire() -> Generator[_ProviderWire, None, None]:
             wire.issue_queries = counters["issue_queries"]
             wire.comment_mutations = counters["comment_mutations"]
             wire.branch_ref_creates = branch_route.call_count
+            wire.branch_commit_creates = commit_route.call_count
             wire.pull_request_creates = pull_route.call_count
 
 
@@ -441,6 +455,7 @@ async def test_governed_ticket_to_pr_proof_run_records_evidence_with_provenance(
         assert payload["status"] == "accepted"
         run_id = uuid.UUID(str(payload["run_id"]))
         assert wire.branch_ref_creates == 1
+        assert wire.branch_commit_creates == 1
         assert wire.pull_request_creates == 1
         assert wire.comment_mutations == 1
         assert wire.issue_queries == 2

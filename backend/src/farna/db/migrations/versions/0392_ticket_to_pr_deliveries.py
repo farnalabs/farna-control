@@ -5,7 +5,8 @@ Adds ``ticket_to_pr_deliveries``: one row per
 pull request the governed ticket-to-PR loop created, the per-field provenance
 evidence for the ticket linkage and pull request, the policy decisions that
 authorised the writes, the durable per-step write intents and the delivery
-lease, and the dedupe outcome. The unique constraint on
+lease. The per-trigger dedupe outcome is derived and recorded in the run
+evidence store, not on this row. The unique constraint on
 ``(organisation_id, ticket_ref, repository)`` is the idempotency backstop for a
 repeated trigger for the same ticket; the per-step intent flags let a resume
 reconcile a write whose completion marker was not recorded before retrying.

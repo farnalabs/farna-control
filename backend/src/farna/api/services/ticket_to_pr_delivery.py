@@ -21,11 +21,14 @@ from farna.composition_root.source_host import build_source_host_adapter
 from farna.composition_root.tracker import build_tracker_adapter
 from farna.core.connector_hub import ConnectorHub
 from farna.core.secrets_backend import create_secrets_backend
+from farna.core.team_visibility import connector_team_mismatch
 from farna.core.ticket_to_pr.config import TicketToPrTriggerConfig, parse_ticket_to_pr_trigger_config
 from farna.core.ticket_to_pr.policy import TicketToPrPolicyGate
 from farna.core.ticket_to_pr.service import TicketToPrInputError, TicketToPrOutcome, execute_governed_ticket_to_pr
 from farna.db.background import background_session
 from farna.db.models.connector_instance import ConnectorInstance
+from farna.db.models.pipeline import Pipeline
+from farna.db.models.run import Run
 from farna.settings import get_settings
 
 _EXPECTED_TRACKER_CONNECTOR_TYPE = "linear"
@@ -45,6 +48,7 @@ async def _load_connector_rows(
     session_factory: async_sessionmaker[Any],
     *,
     organisation_id: uuid.UUID,
+    run_id: uuid.UUID,
     config: TicketToPrTriggerConfig,
 ) -> list[ConnectorInstance]:
     connector_ids = [
@@ -65,6 +69,28 @@ async def _load_connector_rows(
             .scalars()
             .all()
         )
+        pipeline_row = (
+            await session.execute(
+                select(Pipeline.id, Pipeline.owner_team_id)
+                .join(Run, Run.pipeline_id == Pipeline.id)
+                .where(
+                    Run.id == run_id,
+                    Run.organisation_id == organisation_id,
+                    Pipeline.organisation_id == organisation_id,
+                ),
+            )
+        ).one_or_none()
+    if pipeline_row is None:
+        raise TicketToPrInputError(
+            f"ticket_to_pr run {run_id} has no resolvable pipeline in organisation {organisation_id}",
+            error_code="ticket_to_pr.pipeline_unavailable",
+        )
+    pipeline_owner_team_id = pipeline_row.owner_team_id
+    for row in rows:
+        if connector_team_mismatch(row.visibility, row.owner_team_id, pipeline_owner_team_id):
+            raise TicketToPrBindingError(
+                f"ticket_to_pr connector {row.id} is team-private (owner team {row.owner_team_id}) and is not usable by pipeline owner team {pipeline_owner_team_id}",
+            )
     by_id = {row.id: row for row in rows}
     tracker_row = by_id.get(config.tracker_connector_instance_id)
     source_host_row = by_id.get(config.source_host_connector_instance_id)
@@ -99,7 +125,12 @@ async def execute_ticket_to_pr_trigger_delivery(
     """Run the governed ticket-to-PR loop for a tracker-created run."""
     config = parse_ticket_to_pr_trigger_config(raw_config)
     factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
-    rows = await _load_connector_rows(factory, organisation_id=organisation_id, config=config)
+    rows = await _load_connector_rows(
+        factory,
+        organisation_id=organisation_id,
+        run_id=run_id,
+        config=config,
+    )
     tracker_row, source_host_row = rows
     async with AsyncExitStack() as stack:
         async with background_session(organisation_id, engine=engine) as secret_session:

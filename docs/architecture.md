@@ -1421,6 +1421,9 @@ original base branch. Before each external write the
 loop records a durable per-step intent on the delivery row (branch, pull request
 or ticket link), and each completed step is recorded in its own transaction, so
 a partial failure keeps a visible pending claim that refuses a duplicate write.
+Creating the branch seeds an initial empty commit above the base commit (the
+`source_host.branch.create` write action covers the branch and that initial
+commit) so the branch differs from its base before the pull request is opened.
 An explicit policy gate resumes a pending delivery only after re-verifying the
 recorded policy decisions: each recorded decision id must exist in the
 organisation with an allowing outcome that covers all three write actions, and
@@ -1439,9 +1442,12 @@ with a reason) in the append-only evidence store under the run producer's
 RLS enabled and forced, with the composite `(organisation_id, created_at)`
 index). The delivery's unique
 `(organisation, ticket_ref, repository)` key makes the loop idempotent: a
-repeated trigger for the same ticket returns the existing delivery and records
-a `deduplicated` outcome without a second branch, pull-request or linkage
-write. The end-to-end proof run drives the real tracker-intake route and
+repeated trigger for a completed ticket returns the existing delivery and
+records a `deduplicated` outcome without a second branch, pull-request or
+linkage write. A trigger on a pending delivery without a resuming explicit gate
+records a `pending` outcome (`deduplicated` true) without a write, while a
+trigger with an explicit gate resumes the remaining steps under the verified
+policy gate and lease. The end-to-end proof run drives the real tracker-intake route and
 background delivery, real Postgres, the real composition-root adapters and the
 real policy decision and enforcement points with in-process provider HTTP wire
 fixtures; it does not claim live provider parity.

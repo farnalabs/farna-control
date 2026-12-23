@@ -7,7 +7,7 @@ import json
 import random
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, NoReturn, cast
 from urllib.parse import quote
 
@@ -1231,15 +1231,41 @@ class GitHubConnector(ConnectorBase):
 
     @redacting
     async def create_branch(self, owner_repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
-        """Create a branch ref pointing at the commit resolved from *from_ref*."""
+        """Create a branch ref with an initial empty commit above the resolved *from_ref*.
+
+        A GitHub pull request cannot be opened for a branch that points at the
+        same commit as its base, so the new branch is seeded with a commit that
+        reuses the base tree (an empty commit) before the ref is created.
+        """
         validated_repo = _validate_owner_repo(owner_repo, "branch")
         branch_name = _validate_branch_ref(branch, "branch creation")
         source_ref = from_ref.strip() if isinstance(from_ref, str) and from_ref.strip() else "main"
         base_sha = await self._resolve_commit_sha(validated_repo, source_ref, "branch")
+        base_commit = self._parse_json_object(
+            await self._call_api("GET", f"/repos/{validated_repo}/git/commits/{base_sha}"),
+        )
+        tree = base_commit.get("tree")
+        tree_sha = tree.get("sha") if isinstance(tree, Mapping) else None
+        if not isinstance(tree_sha, str) or not tree_sha:
+            raise ValueError("GitHub branch creation could not resolve the base commit tree")
+        commit = self._parse_json_object(
+            await self._call_api(
+                "POST",
+                f"/repos/{validated_repo}/git/commits",
+                json={
+                    "message": f"Initialize {branch_name} for governed ticket-to-PR delivery",
+                    "tree": tree_sha,
+                    "parents": [base_sha],
+                },
+            ),
+        )
+        commit_sha = commit.get("sha")
+        if not isinstance(commit_sha, str) or not commit_sha:
+            raise ValueError("GitHub empty commit creation returned no commit SHA")
         response = await self._call_api(
             "POST",
             f"/repos/{validated_repo}/git/refs",
-            json={"ref": self._ref_to_git_ref(branch_name), "sha": base_sha},
+            json={"ref": self._ref_to_git_ref(branch_name), "sha": commit_sha},
         )
         return self._parse_json_object(response)
 

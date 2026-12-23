@@ -162,13 +162,16 @@ def test_reference_wire_fixtures_declare_synthetic_provenance_and_cover_required
         "write_ticket_status",
         "write_ticket_comment",
         "link_ticket",
+        "find_ticket_link",
     }
     assert {record["operation"] for record in source_records} == {
         "read_repository",
         "read_repository_file",
         "read_pull_request",
+        "find_pull_request",
         "create_pull_request",
         "create_branch",
+        "read_branch",
         "create_commit",
         "write_repository_file",
     }
@@ -182,13 +185,16 @@ def test_reference_wire_fixtures_declare_synthetic_provenance_and_cover_required
         "write_ticket_status": CAPABILITY_TICKET_WRITE,
         "write_ticket_comment": CAPABILITY_TICKET_WRITE,
         "link_ticket": CAPABILITY_TICKET_LINK,
+        "find_ticket_link": CAPABILITY_TICKET_LINK,
     }
     source_capabilities = {
         "read_repository": CAPABILITY_REPO_READ,
         "read_repository_file": CAPABILITY_REPO_READ,
         "read_pull_request": CAPABILITY_PULL_REQUEST_READ,
+        "find_pull_request": CAPABILITY_PULL_REQUEST_READ,
         "create_pull_request": CAPABILITY_PULL_REQUEST_CREATE,
         "create_branch": CAPABILITY_BRANCH_CREATE,
+        "read_branch": CAPABILITY_BRANCH_CREATE,
         "create_commit": CAPABILITY_COMMIT_CREATE,
         "write_repository_file": CAPABILITY_REPO_WRITE,
     }

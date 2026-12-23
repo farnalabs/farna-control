@@ -62,7 +62,7 @@ def test_baked_ticket_to_pr_bundle_round_trips_with_matching_digest() -> None:
 
 def test_gate_requires_an_authored_bundle() -> None:
     with pytest.raises(TypeError):
-        TicketToPrPolicyGate(object())  # type: ignore[arg-type]
+        TicketToPrPolicyGate(object())  # type: ignore[arg-type]  # deliberately invalid argument to exercise the runtime guard
 
 
 async def test_authorize_records_an_allowing_decision_and_enforces_it(policy_session: AsyncSession) -> None:
