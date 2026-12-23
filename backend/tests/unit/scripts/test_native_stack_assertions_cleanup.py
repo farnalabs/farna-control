@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -120,6 +121,48 @@ def test_with_timeout_fails_closed_when_no_mechanism_exists(tmp_path: Path) -> N
     assert "rc=127" in result.stdout, result.stdout
     assert "ERROR" in result.stderr
     assert "no timeout mechanism" in result.stderr
+
+
+def _fake_users_cli(tmp_path: Path, *, exact_exit: int | None = None) -> Path:
+    """Write a fake ``farna-control`` CLI for the pty password driver tests."""
+    fake_cli = tmp_path / "fake-cli"
+    if exact_exit is not None:
+        fake_cli.write_text(f"#!/bin/sh\nexit {exact_exit}\n", encoding="utf-8")
+        fake_cli.chmod(0o755)
+        return fake_cli
+    impl = tmp_path / "fake_users_add.py"
+    impl.write_text(
+        "import sys\nimport click\nargs = sys.argv[1:]\nemail = args[2]\npassword = click.prompt('Password', hide_input=True, confirmation_prompt=True)\nif password != 'Str0ng!Passw0rd':\n    print('unexpected password', file=sys.stderr)\n    raise SystemExit(4)\nprint(f'created {email} admin')\n",
+        encoding="utf-8",
+    )
+    fake_cli.write_text(
+        f'#!/bin/sh\nexec "{sys.executable}" "{impl}" "$@"\n',
+        encoding="utf-8",
+    )
+    fake_cli.chmod(0o755)
+    return fake_cli
+
+
+@pytest.mark.skipif(shutil.which("python3") is None, reason="python3 is required for the pty password driver")
+def test_users_add_with_password_answers_the_hidden_double_prompt(tmp_path: Path) -> None:
+    _fake_users_cli(tmp_path)
+    result = _run(
+        tmp_path,
+        'ns_users_add_with_password "$2/fake-cli" "admin@example.test" "Str0ng!Passw0rd" 30 > "$2/out"\n',
+    )
+    assert result.returncode == 0, result.stderr
+    assert "created admin@example.test admin" in (tmp_path / "out").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(shutil.which("python3") is None, reason="python3 is required for the pty password driver")
+def test_users_add_with_password_propagates_the_cli_exit_code(tmp_path: Path) -> None:
+    _fake_users_cli(tmp_path, exact_exit=7)
+    result = _run(
+        tmp_path,
+        'rc=0\nns_users_add_with_password "$2/fake-cli" "admin@example.test" "Str0ng!Passw0rd" 30 > "$2/out" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+    )
+    assert result.returncode == 0, result.stderr
+    assert "rc=7" in result.stdout, result.stdout
 
 
 def test_cleanup_refuses_an_unclaimed_existing_directory(tmp_path: Path) -> None:

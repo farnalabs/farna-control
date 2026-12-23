@@ -124,6 +124,101 @@ PY
   return 127
 }
 
+ns_users_add_with_password() {
+  # Usage: ns_users_add_with_password <cli> <email> <password> <seconds>
+  # Creates the first admin without putting the password on argv or in an
+  # environment variable: the CLI's hidden double prompt (click getpass, which
+  # FLUSHES buffered type-ahead) is driven through a real pty, answering only
+  # after each prompt has been printed. The password arrives on this function's
+  # stdin pipe and stays in memory. Exit code is the CLI's own.
+  local cli="$1"
+  local email="$2"
+  local password="$3"
+  local seconds="$4"
+  local driver=""
+  local output=""
+  local rc=0
+  driver=$(cat <<'PY'
+import os
+import pty
+import select
+import subprocess
+import sys
+import time
+
+cli, email, seconds_text = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    seconds = float(seconds_text)
+except ValueError:
+    print("ns_users_add_with_password: invalid timeout", file=sys.stderr)
+    sys.exit(2)
+lines = sys.stdin.read().splitlines()
+if len(lines) < 2:
+    print("ns_users_add_with_password: expected password and confirmation on stdin", file=sys.stderr)
+    sys.exit(2)
+password, confirmation = lines[0], lines[1]
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    [cli, "users", "add", email, "--admin"],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    close_fds=True,
+    start_new_session=True,
+)
+os.close(slave)
+buffer = b""
+sent = 0
+deadline = time.monotonic() + max(1.0, seconds - 5.0)
+returncode = 1
+try:
+    while True:
+        if time.monotonic() > deadline:
+            proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            print("ns_users_add_with_password: timed out waiting for the CLI prompts", file=sys.stderr)
+            sys.exit(124)
+        ready, _, _ = select.select([master], [], [], 0.2)
+        if ready:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                chunk = b""
+            if chunk:
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+                buffer += chunk
+                lowered = buffer.lower()
+                if sent == 0 and b"password:" in lowered:
+                    os.write(master, (password + "\n").encode())
+                    sent = 1
+                elif sent == 1 and (b"repeat" in lowered or lowered.count(b"password:") >= 2):
+                    os.write(master, (confirmation + "\n").encode())
+                    sent = 2
+            elif proc.poll() is not None:
+                break
+        elif proc.poll() is not None:
+            break
+    returncode = proc.wait(timeout=5)
+finally:
+    os.close(master)
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+sys.exit(returncode)
+PY
+)
+  output="$(printf '%s\n%s\n' "${password}" "${password}" | ns_with_timeout "${seconds}" python3 -c "${driver}" "${cli}" "${email}" "${seconds}" 2>&1)" || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    printf '%s\n' "${output}" >&2
+    return "${rc}"
+  fi
+  return 0
+}
+
 # The CLI's own detached handshake waits up to 300s
 # (backend/src/farna/launcher/entry.py _DETACH_HANDSHAKE_TIMEOUT_SECONDS = 300.0)
 # and a first boot runs initdb + every migration before signalling readiness.

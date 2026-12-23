@@ -185,7 +185,8 @@ async def launcher_status(config: NativeMatrixConfig) -> dict[str, Any]:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30.0)
     except TimeoutError as exc:
         proc.kill()
-        await proc.communicate()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), timeout=5.0)
         raise NativeMatrixError(f"'farna-control status --json' did not answer within 30s: {cli}") from exc
     if proc.returncode != 0:
         raise NativeMatrixError(f"'farna-control status --json' exited {proc.returncode}: {stderr.decode('utf-8', errors='replace')[:1000]}")

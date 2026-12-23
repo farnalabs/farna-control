@@ -186,12 +186,10 @@ log "stack ready api=${BASE} data_dir=${DATA_DIR} install_root=${INSTALL_ROOT}"
 
 # --- 3. seed an admin --------------------------------------------------------
 log "step 3: farna-control users add"
-# The generated password is never passed on argv: it is fed twice through a pty
-# to the CLI's hidden confirmation prompt by script(1).
-# shellcheck disable=SC2016 # expanded by script's child sh, not this shell
-printf '%s\n%s\n' "${ADMIN_PASSWORD}" "${ADMIN_PASSWORD}" | \
-  ns_with_timeout 60 env NS_CLI="${CLI}" NS_EMAIL="${ADMIN_EMAIL}" \
-  script -q -e -c '"$NS_CLI" users add "$NS_EMAIL" --admin' /dev/null >/dev/null || fail "users add failed"
+# The generated password is never passed on argv: a pty driver answers the
+# CLI's hidden confirmation prompt only after each prompt is printed (getpass
+# flushes type-ahead, so pre-buffered pty input would be discarded).
+ns_users_add_with_password "${CLI}" "${ADMIN_EMAIL}" "${ADMIN_PASSWORD}" 90 || fail "users add failed"
 
 # --- 4. run the matrix suite against the installed app -----------------------
 log "step 4: native runner matrix suite"
