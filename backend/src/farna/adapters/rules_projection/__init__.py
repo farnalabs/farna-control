@@ -162,6 +162,8 @@ def _is_sensitive_key_window(key: str) -> bool:
         return True
     if "_" not in normalized:
         return is_sensitive_key(normalized) or bool(set(_key_words(key)) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS)
+    if " " in key:
+        return False
     parts = set(_key_words(key))
     if parts & _SENSITIVE_ASSIGNMENT_KEY_TOKENS:
         return True
