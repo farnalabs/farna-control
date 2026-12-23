@@ -1056,6 +1056,81 @@ async def test_workspace_path_on_unsupported_provider_is_refused(monkeypatch: py
     assert excinfo.value.code == "workspace_selection_unsupported"
 
 
+def test_unsupported_provider_without_selection_does_not_refuse() -> None:
+    assert runner_dispatch._reject_workspace_selection_for_unsupported_provider(_profile(["not", "a", "dict"]), "e2b") is None
+    assert runner_dispatch._reject_workspace_selection_for_unsupported_provider(_profile({}), "kubernetes") is None
+
+
+async def test_local_route_refusal_without_org_context_skips_audit(
+    maker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = _profile({"workspace_path": "/srv/raw"})
+    profile.provider_type = "local"
+    provider = LocalRuntimeProvider(max_concurrency=2, sandbox=make_fake_sandbox(tmp_path))
+    route = runner_dispatch.RunnerDispatchRoute(provider_type="local", profile=profile, provider=provider)
+    monkeypatch.setattr(runner_dispatch, "load_environment_profile", AsyncMock(return_value=profile))
+    monkeypatch.setattr(runner_dispatch, "_assert_team_scope_backstop", AsyncMock(return_value=None))
+    monkeypatch.setattr(runner_dispatch, "_resolve_local_dispatch_route", AsyncMock(return_value=route))
+    audit_events: list[dict[str, Any]] = []
+
+    async def _capture(*_args: Any, **kwargs: Any) -> None:
+        audit_events.append(kwargs)
+
+    monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", _capture)
+    resolved = await runner_dispatch.resolve_sandbox_dispatch_route(maker, "not-a-uuid", str(profile.id))
+    spec = WorkspaceSpec(
+        environment_profile_id=profile.id,
+        organisation_id=_ORG,
+        run_id=uuid.uuid4(),
+        workspace_metadata={RUN_ID: "run-no-org", NODE_ID: "node-no-org"},
+    )
+    with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
+        await resolved.provider.create_workspace(spec)
+    assert excinfo.value.code == "workspace_path_not_allowed"
+    assert not audit_events
+
+
+async def test_local_route_mount_without_org_context_skips_audit(
+    maker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = uuid.UUID("00000000-0000-0000-0000-0000000000c2")
+    folder = tmp_path / "no-org-folder"
+    folder.mkdir()
+    async with maker() as session, session.begin():
+        session.add(Organisation(id=org, name="No Org Ctx", slug="runner-workspace-no-org", settings_json={}))
+    async with maker() as session, session.begin():
+        await set_rls_org(session, org)
+        added = await add_runner_workspace_folder(session, org, path=str(folder), name="No-ctx")
+    profile = _profile({"workspace_folder_id": str(added.id)})
+    profile.provider_type = "local"
+    provider = LocalRuntimeProvider(max_concurrency=2, sandbox=make_fake_sandbox(tmp_path))
+    route = runner_dispatch.RunnerDispatchRoute(provider_type="local", profile=profile, provider=provider)
+    monkeypatch.setattr(runner_dispatch, "load_environment_profile", AsyncMock(return_value=profile))
+    monkeypatch.setattr(runner_dispatch, "_assert_team_scope_backstop", AsyncMock(return_value=None))
+    monkeypatch.setattr(runner_dispatch, "_resolve_local_dispatch_route", AsyncMock(return_value=route))
+    audit_events: list[dict[str, Any]] = []
+
+    async def _capture(*_args: Any, **kwargs: Any) -> None:
+        audit_events.append(kwargs)
+
+    monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", _capture)
+    resolved = await runner_dispatch.resolve_sandbox_dispatch_route(maker, None, str(profile.id))
+    spec = WorkspaceSpec(
+        environment_profile_id=profile.id,
+        organisation_id=org,
+        run_id=uuid.uuid4(),
+        workspace_metadata={RUN_ID: "run-no-org-mount", NODE_ID: "node-no-org-mount"},
+    )
+    ref = await resolved.provider.create_workspace(spec)
+    await resolved.provider.destroy_workspace(ref)
+    assert not audit_events
+    assert folder.is_dir()
+
+
 @pytest.mark.skipif(__import__("sys").platform != "linux", reason="Linux-only Docker uid permission check")
 async def test_docker_selection_refuses_folder_inaccessible_to_runner_uid(
     maker: async_sessionmaker[AsyncSession],

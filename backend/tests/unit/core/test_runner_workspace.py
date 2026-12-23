@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
+import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from farna.core.workspace_paths import (
     DEFAULT_WORKSPACE_SUBPATH,
+    SelectedWorkspaceFolder,
     WorkspacePathValidationError,
     default_workspace_host_path,
     default_workspace_path,
@@ -19,6 +23,7 @@ from farna.core.workspace_paths import (
     validate_host_workspace_path,
     validate_path_within_root,
 )
+from farna.core.workspace_selection import _docker_runner_can_access
 from farna.launcher.env_contract import LOCAL_WORKSPACE_DIR_ENV, LOCAL_WORKSPACE_HOST_DIR_ENV
 
 
@@ -323,3 +328,58 @@ class TestDockerHostPathMapping:
         with pytest.raises(WorkspacePathValidationError) as excinfo:
             default_workspace_host_path()
         assert excinfo.value.code == "workspace_path_not_absolute"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Docker uid access check is Linux-only")
+class TestDockerRunnerFolderAccess:
+    @staticmethod
+    def _folder(read_only: bool = False) -> SelectedWorkspaceFolder:
+        return SelectedWorkspaceFolder(
+            id=uuid.uuid4(),
+            name="Folder",
+            path="/srv/folder",
+            read_only=read_only,
+        )
+
+    @staticmethod
+    def _stat(monkeypatch: pytest.MonkeyPatch, *, uid: int, gid: int, mode: int) -> None:
+        monkeypatch.setattr(Path, "stat", lambda self: SimpleNamespace(st_uid=uid, st_gid=gid, st_mode=mode))
+
+    def test_owner_uid_1001_can_access(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._stat(monkeypatch, uid=1001, gid=0, mode=0o0700)
+        assert _docker_runner_can_access(self._folder()) is True
+
+    def test_group_gid_1001_can_access(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._stat(monkeypatch, uid=0, gid=1001, mode=0o0770)
+        assert _docker_runner_can_access(self._folder()) is True
+
+    def test_other_bits_can_access(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._stat(monkeypatch, uid=0, gid=0, mode=0o0007)
+        assert _docker_runner_can_access(self._folder()) is True
+
+    def test_missing_permission_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._stat(monkeypatch, uid=1000, gid=1000, mode=0o0700)
+        assert _docker_runner_can_access(self._folder()) is False
+
+    def test_read_only_only_requires_read_and_execute(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._stat(monkeypatch, uid=1000, gid=1000, mode=0o0005)
+        assert _docker_runner_can_access(self._folder(read_only=True)) is True
+
+    def test_mapped_path_is_assumed_accessible(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        mapped = SelectedWorkspaceFolder(
+            id=uuid.uuid4(),
+            name="Mapped",
+            path="/var/lib/farna/workspace",
+            read_only=False,
+            docker_host_path="/host/workspace",
+            docker_host_mapped=True,
+        )
+        assert _docker_runner_can_access(mapped) is True
+
+    def test_stat_error_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def _boom(self: Path) -> object:
+            del self
+            raise OSError("stat failed")
+
+        monkeypatch.setattr(Path, "stat", _boom)
+        assert _docker_runner_can_access(self._folder()) is False
