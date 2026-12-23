@@ -1,29 +1,12 @@
 {
   "attempt": 0,
   "base_sha": "2eb6394f7d9efdb00ee5a1a9a27770228b34f868",
-  "batch_head_sha": "2eb6394f7d9efdb00ee5a1a9a27770228b34f868",
+  "batch_head_sha": "13104f61a634d8695f217cdd3fc2f0a9940b3459",
   "batch_id": "1798067009-5d5ecf97",
   "branch": "batch/1798067009-5d5ecf97",
   "checkpointed_at": "2026-12-23T23:03:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798067009-5d5ecf97::4659": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "batch_id": "1798067009-5d5ecf97",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "illing.\\n \\n-Node: 479  Feature: 152  Module (weak): 227\\n+Node: 482  Feature: 152  Module (weak): 227\\n \\n ### Weak (module-only) bindings\\n \\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-conflict-owthdv82/repo && MB=7ac5b435a152421ce5b63706e8447d42e3e0b1b8 && echo '=== HEAD diff of file ===' && git diff $MB HEAD -- docs/product-map/unbound-behaviours.md backend/tests/architecture/behaviour_bindings_baseline.json && echo '=== PR diff of file ===' && git diff $MB f27cf59b7618acc2be388598e71c43c32074c704 -- docs/product-map/unbound-behaviours.md backend/tests/architecture/behaviour_bindings_baseline.json\",\"time\":{\"start\":1798067236687,\"end\":1798067236716}},\"id\":\"prt_2a528ac7a001HsTKvzzRyna24B\",\"sessionID\":\"ses_d5ad7d266ffeiFug5TwD75yI3D\",\"messageID\":\"msg_2a528a559001ryLRq14sAIF6wN\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798067236758,\"sessionID\":\"ses_d5ad7d266ffeiFug5TwD75yI3D\",\"part\":{\"id\":\"prt_2a528af84001qVcejvsfT9EkeY\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2a528a559001ryLRq14sAIF6wN\",\"sessionID\":\"ses_d5ad7d266ffeiFug5TwD75yI3D\",\"type\":\"step-finish\",\"tokens\":{\"total\":29770,\"input\":2145,\"output\":185,\"reasoning\":48,\"cache\":{\"write\":0,\"read\":27392}},\"cost\":0.000543726}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T23:07:17Z",
-      "last_reason": "conflict_unresolved",
-      "pr_number": 4659,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "f78fda8b-0265-45e4-878a-08eccb0a9921",
   "created_at": "2026-12-23T23:03:29Z",
   "dispatched_at": null,
@@ -137,12 +120,7 @@
       "title": "feat(FAR-2812): add NOT PROVEN to run summaries and evidence"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3371-agents-catalogue",
       "head_sha": "f27cf59b7618acc2be388598e71c43c32074c704",
@@ -158,7 +136,13 @@
       ],
       "number": 4659,
       "title": "feat(FAR-3371): build Agents catalogue with copy-to-edit provenance"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-547-error-forwarders",
       "head_sha": "dff67bfc433f5d032e3c0495223e57ce325c5236",
@@ -251,6 +235,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T23:08:20Z",
+  "updated_at": "2026-12-23T23:13:09Z",
   "version": 1
 }
