@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import pytest
 
+import farna.adapters.rules_projection as rules_projection
 from farna.adapters.rules_projection import (
     CompiledRuleArtefact,
     DriftState,
@@ -523,6 +524,21 @@ def test_malformed_yaml_error_does_not_echo_a_sensitive_value() -> None:
     assert error.__cause__ is None
 
 
+def test_yaml_named_escape_bearer_in_frontmatter_is_refused() -> None:
+    adapter = _adapter()
+    source = {
+        ".farna/resources/rules/named-escape.md": '---\nkind: rule\nid: named-escape\ndisplayName: "Bearer\\tabcdef1234567890"\n---\n\nSafe body.\n',
+    }
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.compile_rules(source)
+    assert "abcdef1234567890" not in str(exc_info.value)
+
+
+def test_normalisation_pass_limit_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rules_projection, "_ESCAPE_DECODE_PASS_LIMIT", 1)
+    assert rules_projection._normalise_escaped_text(r"\\u0067hp_") == r"\u0067hp_"
+
+
 def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
     adapter = _adapter()
     source = {
@@ -552,6 +568,8 @@ def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
         ("passwords: [mysecretword]", "mysecretword"),
         ("tokens: [123456789]", "123456789"),
         ("tokens: [abcdEFGH]", "abcdEFGH"),
+        ("passwords: [sk_live_a1B2c3D4e5F6g7H8i9J0]", "sk_live_a1B2c3D4e5F6g7H8i9J0"),
+        ("tokens: [abc/def]", "abc/def"),
         ("tokens: abc%20def", "abc%20def"),
         ("tokens: mysecret&#32;word", "mysecret&#32;word"),
         ("passwords&#58; mysecretword", "mysecretword"),
@@ -576,6 +594,8 @@ def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
         "passwords-flow-plain",
         "tokens-flow-digits",
         "tokens-flow-mixed",
+        "passwords-flow-secret-shape",
+        "tokens-flow-symbol",
         "tokens-encoded-space",
         "tokens-html-encoded-space",
         "passwords-html-entity",
@@ -608,7 +628,7 @@ def test_benign_plural_sensitive_assignments_remain_projectable() -> None:
     dash_comment_source = _rule_source_with_body("tokens:  # none yet\n---\n", rule_id="plural-dash-comment")
     assert ".farna-rules/plural-dash-comment.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(dash_comment_source)).files]
     flow_identifiers_source = _rule_source_with_body(
-        "keys: [SENTRY_DSN]\nsecrets: [GITHUB_TOKEN, NPM_TOKEN]\nkeywords: [security-guides]\n",
+        "keys: [SENTRY_DSN, <placeholder>]\nsecrets: [GITHUB_TOKEN, NPM_TOKEN]\nkeywords: [security-guides]\n",
         rule_id="plural-flow-identifiers",
     )
     assert ".farna-rules/plural-flow-identifiers.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(flow_identifiers_source)).files]
