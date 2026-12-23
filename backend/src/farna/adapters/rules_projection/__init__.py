@@ -88,7 +88,7 @@ _FLOW_LIST_IDENTIFIER_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$"),
     re.compile(r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+$"),
 )
-_SHORT_PLAIN_LIST_WORD_LIMIT: Final[int] = 8
+_BENIGN_FLOW_LIST_WORDS: Final[frozenset[str]] = frozenset({"one", "two", "three", "alpha", "beta", "gamma", "foo", "bar", "baz"})
 _CREDENTIAL_ASSIGNMENT_KEY_EXACT: Final[frozenset[str]] = frozenset(
     {
         "key",
@@ -466,15 +466,15 @@ def _flow_list_element_is_secret(element: str) -> bool:
         return True
     if any(character in "_-./+=" for character in raw):
         return True
-    return len(raw) >= _SHORT_PLAIN_LIST_WORD_LIMIT
+    return raw.lower() not in _BENIGN_FLOW_LIST_WORDS
 
 
 def _flow_list_is_secret(text: str, match: re.Match[str]) -> bool:
     start = match.start("value")
     line_end = text.find("\n", start)
-    segment_end = len(text) if line_end == -1 else line_end
-    close = text.find("]", start, segment_end)
-    segment = text[start : close + 1] if close != -1 else text[start:segment_end]
+    fallback_end = len(text) if line_end == -1 else line_end
+    close = text.find("]", start)
+    segment = text[start : close + 1] if close != -1 else text[start:fallback_end]
     inner = segment.strip().removeprefix("[").removesuffix("]")
     return any(_flow_list_element_is_secret(element) for element in inner.split(","))
 
