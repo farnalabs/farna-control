@@ -7,25 +7,6 @@
   "checkpointed_at": "2026-12-23T21:45:44Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798062332-0038b167::4658": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1798062332-0038b167",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "step_start\",\"timestamp\":1798063012815,\"sessionID\":\"ses_d5b184675ffe7ICYPhWJSdDsXc\",\"part\":{\"id\":\"prt_2a4e83bc9001rB8y5XgIV57WzA\",\"messageID\":\"msg_2a4e833db0016v8t5avpSYoAcs\",\"sessionID\":\"ses_d5b184675ffe7ICYPhWJSdDsXc\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798063021243,\"sessionID\":\"ses_d5b184675ffe7ICYPhWJSdDsXc\",\"part\":{\"id\":\"prt_2a4e85b00001yfTE0BOjKgVj8i\",\"messageID\":\"msg_2a4e833db0016v8t5avpSYoAcs\",\"sessionID\":\"ses_d5b184675ffe7ICYPhWJSdDsXc\",\"type\":\"text\",\"text\":\"Cannot resolve safely: `backend/tests/architecture/behaviour_bindings_baseline.json` is conflicted but explicitly forbidden from edit (and the previous attempt was rejected for touching it). I left all conflict markers untouched so the orchestrator can abort this PR merge.\",\"time\":{\"start\":1798063020800,\"end\":1798063021175}}}\n{\"type\":\"step_finish\",\"timestamp\":1798063021243,\"sessionID\":\"ses_d5b184675ffe7ICYPhWJSdDsXc\",\"part\":{\"id\":\"prt_2a4e85c7c001k812ORDts2GYEK\",\"reason\":\"stop\",\"messageID\":\"msg_2a4e833db0016v8t5avpSYoAcs\",\"sessionID\":\"ses_d5b184675ffe7ICYPhWJSdDsXc\",\"type\":\"step-finish\",\"tokens\":{\"total\":42955,\"input\":4213,\"output\":57,\"reasoning\":1053,\"cache\":{\"write\":0,\"read\":37632}},\"cost\":0.001410846}}\n"
-      },
-      "forbidden_paths": [
-        "backend/tests/architecture/behaviour_bindings_baseline.json"
-      ],
-      "last_failure_at": "2026-12-23T21:57:01Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4658,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "460ad6c9-b2c7-4962-9b4a-17bfc2ab576e",
   "created_at": "2026-12-23T21:45:33Z",
   "dispatched_at": null,
@@ -155,6 +136,21 @@
       "number": 4675,
       "reason": "batch size limit reached",
       "title": "feat(FAR-3550): honour SCIM attributes and excludedAttributes projection"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "ompleted group)\\n798ef364a fix: repair batch 1798055967-c6a51862 validation attempt 1 group 1/3 job:Validation: backend unit (shard 1/6) (completed group)\\nAGENTS.md\\nCHANGELOG.md\\nCLAUDE.md\\nCODE_OF_CONDUCT.md\\nCONTRIBUTING.md\\nLICENSE\\nREADME.md\\nSECURITY.md\\nbackend\\nconfigs\\ncontract-goldens\\ndeploy\\ndocker-compose.dev.yml\\ndocker-compose.local.yml\\ndocker-compose.yml\\ndocs\\nfly.toml\\nfrontend\\npackaging\\nplugins\\nrelease\\nrenovate.json\\nruff.toml\\nscripts\\nsonar-issue-baseline.json\\nsonar-project.properties\\ntests\\ntools\\nzizmor.yml\\n\",\"exit\":0,\"truncated\":false},\"title\":\"git status && git log --oneline -3 && ls\",\"time\":{\"start\":1798063331142,\"end\":1798063334484}},\"id\":\"prt_2a4ed17320011ZDMxMmiVKHGuH\",\"sessionID\":\"ses_d5b1302c3ffeXOVc759WjrCgzT\",\"messageID\":\"msg_2a4ed0749001W2gtvRymk0fJaz\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798063334533,\"sessionID\":\"ses_d5b1302c3ffeXOVc759WjrCgzT\",\"part\":{\"id\":\"prt_2a4ed2459001vOq7CSIEmZBX5q\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2a4ed0749001W2gtvRymk0fJaz\",\"sessionID\":\"ses_d5b1302c3ffeXOVc759WjrCgzT\",\"type\":\"step-finish\",\"tokens\":{\"total\":24181,\"input\":22175,\"output\":199,\"reasoning\":15,\"cache\":{\"write\":0,\"read\":1792}},\"cost\":0.003460026}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "head_sha": "5c9cf151e092e923ba3aa0f152a066f74a43ee89",
+      "number": 4658,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
     }
   ],
   "included": [],
@@ -163,19 +159,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "dist/far-3383-rules-projection",
-      "head_sha": "5c9cf151e092e923ba3aa0f152a066f74a43ee89",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: none",
-        "area: backend",
-        "area: docs"
-      ],
-      "number": 4658,
-      "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
-    },
     {
       "head_ref": "dist/far-3371-agents-catalogue",
       "head_sha": "9057c2110708b447f778168281b2f539c261bcaa",
@@ -264,6 +247,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T21:58:19Z",
+  "updated_at": "2026-12-23T22:02:16Z",
   "version": 1
 }
