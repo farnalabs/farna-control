@@ -103,6 +103,16 @@ class RequeueGateFacts:
     transport_retry_available: bool | None = None
 
 
+def _agent_bundle_error_code(exc: BaseException) -> str | None:
+    """Return the canonical code for a typed agent-bundle/bootstrap failure."""
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.pipeline_engine.error_codes import map_bootstrap_error_code
+
+    if isinstance(exc, AgentBundleGrantError):
+        return map_bootstrap_error_code(getattr(exc, "code", None))
+    return None
+
+
 def _attempt_reset_error_code(exc: Exception, provider_code: str | None) -> str:
     """The code an attempt RESET records for the failure that caused it (FAR-3052).
 
@@ -125,6 +135,9 @@ def _attempt_reset_error_code(exc: Exception, provider_code: str | None) -> str:
     if isinstance(exc, SandboxNodeFailedError):
         resolved: str = _ref("sandbox_failure_error_code")(exc)
         return resolved
+    bootstrap_code = _agent_bundle_error_code(exc)
+    if bootstrap_code is not None:
+        return bootstrap_code
     return type(exc).__name__
 
 
@@ -600,7 +613,12 @@ class RunExecuteMixin(_ExecutorHost):
                 error_code = "configuration_error"
                 error_detail = "Pipeline configuration is invalid (checkpointer unavailable)."
             else:
-                raise
+                bootstrap_code = _agent_bundle_error_code(exc)
+                if bootstrap_code is None:
+                    raise
+                error_detail = _ref("_enrich_failure_detail")(_ref("_failure_reason")(exc), exc)
+                final_status = "failed"
+                error_code = bootstrap_code
         except asyncio.CancelledError:
             raise
         except SandboxCapacityExceededError:
@@ -811,6 +829,9 @@ class RunExecuteMixin(_ExecutorHost):
 
         if isinstance(exc, EnvironmentProfilePinMismatchError):
             error_code = exc.error_code
+            retry_policy_eligible = False
+        elif (bootstrap_code := _agent_bundle_error_code(exc)) is not None:
+            error_code = bootstrap_code
             retry_policy_eligible = False
         _provider_refusal = _ref("non_retryable_provider_code")(str(exc)) or _ref("non_retryable_provider_code")(error_detail)
         if _provider_refusal is not None:

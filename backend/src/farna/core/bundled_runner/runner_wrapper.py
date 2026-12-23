@@ -1,22 +1,41 @@
+#!/usr/bin/env python3
 """Runner-side bootstrap wrapper for Farna Agent bundles.
 
 The wrapper is the only process that handles the per-attempt bundle grant. It
-runs the bootstrapper with the fetch-only environment, removes those variables,
-and then starts the harness with an explicit allowlist. Bootstrap failures write
-a typed envelope for the engine and never manufacture ``output.json``.
+materialises the isolated-fetch staged bundle into a run-scoped ``.farna``
+source, runs the pinned bootstrapper to generate the harness profile, strips
+the fetch-only environment, and then starts the harness with only runtime
+environment variables. Bootstrap failures write a typed envelope for the
+engine and never manufacture ``output.json``.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 ERROR_FILE = "/home/user/.farna/bootstrap-error.json"
+RUNNER_MANIFEST_PATH = "/home/user/.farna/runner-manifest.json"
+RUNNER_COMMAND_PATH = "/home/user/.farna/harness-command.sh"
+PROVENANCE_FILE = "bootstrap-provenance.json"
+
+MAX_BUNDLE_BYTES = 2 * 1024 * 1024
+MAX_BUNDLE_FILES = 512
+MAX_FILE_BYTES = 512 * 1024
+MAX_PATH_LENGTH = 512
+MIN_BOOTSTRAPPER_VERSION = (0, 5, 1)
+SUPPORTED_TARGETS = ("opencodev1",)
+WRAPPER_EXIT_CODE = 78
+
 FETCH_ONLY_ENV = frozenset(
     {
         "FARNA_CONTROL_AGENT_BUNDLE_TOKEN",
@@ -24,6 +43,22 @@ FETCH_ONLY_ENV = frozenset(
         "FARNA_CONTROL_AGENT_BUNDLE_VERSION_ID",
         "FARNA_CONTROL_AGENT_BUNDLE_DIGEST",
         "FARNA_CONTROL_AGENT_BUNDLE_PATH",
+        "FARNA_BOOTSTRAP_ERROR_PATH",
+    }
+)
+BOOTSTRAPPER_ENV_ALLOWLIST = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "LANG_ALL",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
     }
 )
 REQUIRED_MANIFEST_FIELDS = (
@@ -36,6 +71,36 @@ REQUIRED_MANIFEST_FIELDS = (
     "prompt_path",
     "source",
 )
+_BUNDLE_KEYS = frozenset({"schemaVersion", "agentId", "agentVersionId", "harness", "personaId", "modelId", "files"})
+_BUNDLE_FILE_KEYS = frozenset({"path", "content"})
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_PERSONA_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_BOOTSTRAPPER_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_BOOTSTRAPPER_CODE_RE = re.compile(r"\b(F\d{3}_[A-Z0-9_]+)\b")
+_TOKEN_RE = re.compile(r"abg_[A-Za-z0-9_-]{20,}")
+_SECRET_REFERENCE_RE = re.compile(r"(?i)(?:secretref://|\{\{\s*secrets\.|\"(?:secretref|secretrefs|secret_ref|secret_refs|vaultkey|vaultkeys|vault_key|vault_keys)\"\s*:)")
+_SECRET_YAML_REFERENCE_RE = re.compile(r"(?im)^[ \t]*(?:secretref|secretrefs|secret_ref|secret_refs|vaultkey|vaultkeys|vault_key|vault_keys)[ \t]*:")
+_RESOURCE_SINGLE_FILE_KINDS = frozenset({"rules", "permissions", "mcp", "commands", "hooks", "guidance"})
+_BOOTSTRAPPER_ERROR_CODES = {
+    "F001_INVALID_CONFIG": "bootstrap.compile_failed",
+    "F002_SECRET_LITERAL": "agent_bundle.invalid",
+    "F003_PATH_UNSAFE": "bootstrap.path_collision",
+    "F005_CONFLICT": "bootstrap.compile_failed",
+    "F007_DRIFT": "bootstrap.path_collision",
+    "F008_DECLARED_NOT_EMITTED": "bootstrap.compile_failed",
+    "F009_RENDER_FAILED": "bootstrap.compile_failed",
+    "F010_RENDERER_MISMATCH": "bootstrap.compile_failed",
+    "F011_PERMISSION_UNMAPPED": "bootstrap.compile_failed",
+    "F012_WRITE_FAILED": "bootstrap.compile_failed",
+    "F013_SOURCE_CONFIG": "bootstrap.source_invalid",
+    "F014_SOURCE_AUTH_FAILED": "agent_bundle.auth_failed",
+    "F015_SOURCE_UNREACHABLE": "agent_bundle.unreachable",
+    "F016_SOURCE_DIGEST_MISMATCH": "bootstrap.digest_mismatch",
+    "F017_SOURCE_INVALID_BUNDLE": "agent_bundle.invalid",
+    "F018_SOURCE_TOO_LARGE": "agent_bundle.too_large",
+    "F019_SOURCE_PATH_UNSAFE": "agent_bundle.invalid",
+    "F020_SOURCE_UNSUPPORTED_SCHEMA": "agent_bundle.invalid",
+}
 
 
 @dataclass(frozen=True)
@@ -62,6 +127,9 @@ class RunnerManifest:
         digest = payload["expected_bundle_digest"]
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             raise WrapperError("bootstrap.manifest_invalid", "expected_bundle_digest must be lowercase SHA-256")
+        source = _text(payload["source"], "source")
+        if source not in {"local", "farna-control"}:
+            raise WrapperError("bootstrap.source_invalid", f"unsupported source {source!r}")
         return cls(
             schema_version=1,
             agent_version_id=_text(payload["agent_version_id"], "agent_version_id"),
@@ -70,7 +138,7 @@ class RunnerManifest:
             persona=_text(payload["persona"], "persona"),
             model=_text(payload["model"], "model"),
             prompt_path=_text(payload["prompt_path"], "prompt_path"),
-            source=_text(payload["source"], "source"),
+            source=source,
         )
 
 
@@ -81,16 +149,64 @@ class WrapperError(RuntimeError):
         super().__init__(f"{code}: {detail}")
 
 
+def build_manifest_payload(
+    *,
+    agent_version_id: str,
+    expected_bundle_digest: str,
+    harness: str,
+    persona: str,
+    model: str,
+    prompt_path: str,
+    source: str,
+) -> dict[str, Any]:
+    """Build the canonical bootstrap-manifest object written by the runner."""
+    return {
+        "schema_version": 1,
+        "agent_version_id": str(agent_version_id),
+        "expected_bundle_digest": str(expected_bundle_digest),
+        "harness": str(harness),
+        "persona": str(persona),
+        "model": str(model),
+        "prompt_path": str(prompt_path),
+        "source": str(source),
+    }
+
+
+def runner_wrapper_command(manifest_path: str = RUNNER_MANIFEST_PATH, command_path: str = RUNNER_COMMAND_PATH) -> str:
+    """The shell command that invokes the installed wrapper contract."""
+    return f"/usr/local/bin/farna-runner-wrapper --manifest {manifest_path} --command-file {command_path}"
+
+
 def _text(value: Any, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise WrapperError("bootstrap.manifest_invalid", f"{field} must be a non-empty string")
     return value
 
 
+def _redact(text: str) -> str:
+    redacted = _TOKEN_RE.sub("[redacted]", text)
+    token = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_TOKEN")
+    if token:
+        redacted = redacted.replace(token, "[redacted]")
+    return redacted
+
+
 def _write_error(error: WrapperError) -> None:
     path = Path(os.environ.get("FARNA_BOOTSTRAP_ERROR_PATH", ERROR_FILE))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"schema_version": 1, "stage": "bootstrap", "error_code": error.code, "detail": error.detail}, sort_keys=True) + "\n", encoding="utf-8")
+    payload = {"schema_version": 1, "stage": "bootstrap", "error_code": error.code, "detail": _redact(error.detail)[:1000]}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError as exc:
+        sys.stderr.write(f"farna-runner-wrapper: could not write error file ({type(exc).__name__})\n")
+    sys.stderr.write(f"farna-runner-wrapper: {error.code}\n")
+
+
+def _bootstrapper_env() -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if key in BOOTSTRAPPER_ENV_ALLOWLIST}
+    env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    env.setdefault("HOME", "/home/user")
+    return env
 
 
 def _runtime_env(*, fetch: bool) -> dict[str, str]:
@@ -103,37 +219,289 @@ def _runtime_env(*, fetch: bool) -> dict[str, str]:
     return env
 
 
-def _run_bootstrapper(manifest: RunnerManifest, profile_dir: Path) -> None:
-    if manifest.source == "local":
-        source_args: list[str] = ["--source", "local"]
-    elif manifest.source == "farna-control":
-        if not os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_TOKEN"):
-            raise WrapperError("bootstrap.token_missing", "bundle token is required for remote source")
-        if not os.environ.get("FARNA_CONTROL_URL"):
-            raise WrapperError("bootstrap.control_url_missing", "control URL is required for remote source")
-        source_args = [
-            "--source",
-            "farna-control",
-            "--agent-version-id",
-            manifest.agent_version_id,
-            "--expect-digest",
-            manifest.expected_bundle_digest,
-        ]
-    else:
-        raise WrapperError("bootstrap.source_invalid", f"unsupported source {manifest.source!r}")
-    command = ["farna-bootstrapper", "generate", *source_args, "--persona", manifest.persona, "--strict"]
-    profile_dir.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(  # noqa: S603
-        command,
-        cwd=profile_dir,
-        env=_runtime_env(fetch=True),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def _probe_bootstrapper() -> tuple[str | None, str | None]:
+    """Return ``(path, version)`` or ``(None, None)`` when absent."""
+    path = shutil.which("farna-bootstrapper")
+    if not path:
+        return None, None
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed binary resolved from PATH
+            [path, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+            env=_bootstrapper_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None, None
     if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "bootstrapper exited without diagnostics").strip()[-500:]
-        raise WrapperError("bootstrap.bootstrapper_failed", detail)
+        return None, None
+    match = _BOOTSTRAPPER_VERSION_RE.search((result.stdout or "") + (result.stderr or ""))
+    return path, match.group(0) if match else None
+
+
+def _parse_version(version: str) -> tuple[int, int, int]:
+    parts = [int(part) for part in version.split(".")[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    return parts[0], parts[1], parts[2]
+
+
+def _require_bootstrapper() -> tuple[str, str]:
+    path, version = _probe_bootstrapper()
+    if path is None:
+        raise WrapperError("bootstrap.runtime_missing", "farna-bootstrapper is not installed in the runner image")
+    if version is None:
+        raise WrapperError("bootstrap.version_incompatible", "farna-bootstrapper did not report a parseable version")
+    if _parse_version(version) < MIN_BOOTSTRAPPER_VERSION:
+        minimum = ".".join(str(part) for part in MIN_BOOTSTRAPPER_VERSION)
+        raise WrapperError("bootstrap.version_incompatible", f"farna-bootstrapper {version} is older than required {minimum}")
+    return path, version
+
+
+def _strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result or key == "__proto__":
+            raise ValueError("duplicate or forbidden JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value: str) -> Any:
+    raise ValueError(f"invalid JSON constant {value}")
+
+
+def _utf16_key(value: str) -> bytes:
+    return value.encode("utf-16-be")
+
+
+def _validate_bundle_path(path: Any) -> str:
+    if not isinstance(path, str) or not path or len(path) > MAX_PATH_LENGTH:
+        raise WrapperError("agent_bundle.invalid", "bundle file path must be a bounded non-empty relative path")
+    if "\\" in path or path.startswith("/") or re.match(r"^[A-Za-z]:", path):
+        raise WrapperError("agent_bundle.invalid", "bundle file path must be a relative POSIX path")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in path):
+        raise WrapperError("agent_bundle.invalid", "bundle file path contains a control character")
+    if path.startswith("\ufeff"):
+        raise WrapperError("agent_bundle.invalid", "bundle file path contains a BOM")
+    segments = path.split("/")
+    if any(segment in {"", ".", ".."} or segment.startswith(".") for segment in segments):
+        raise WrapperError("agent_bundle.invalid", "bundle file path contains an unsafe segment")
+    if path == "config.jsonc":
+        return path
+    if len(segments) == 2 and segments[0] == "personas" and path.endswith(".yaml"):
+        return path
+    if segments[0] == "resources" and len(segments) >= 3:
+        kind = segments[1]
+        leaf_count = len(segments) - 2
+        if kind == "skills":
+            return path
+        if kind in _RESOURCE_SINGLE_FILE_KINDS and leaf_count == 1:
+            return path
+    raise WrapperError("agent_bundle.invalid", "bundle file path is outside the supported .farna source layout")
+
+
+def _validate_bundle_content(content: Any) -> str:
+    if not isinstance(content, str):
+        raise WrapperError("agent_bundle.invalid", "bundle file content must be a string")
+    if "\x00" in content:
+        raise WrapperError("agent_bundle.invalid", "bundle file content contains a NUL character")
+    if content.startswith("\ufeff"):
+        raise WrapperError("agent_bundle.invalid", "bundle file content starts with a BOM")
+    try:
+        encoded = content.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise WrapperError("agent_bundle.invalid", "bundle file content must be valid UTF-8") from exc
+    if len(encoded) > MAX_FILE_BYTES:
+        raise WrapperError("agent_bundle.too_large", "bundle file content exceeds the size cap")
+    if _SECRET_REFERENCE_RE.search(content) or _SECRET_YAML_REFERENCE_RE.search(content):
+        raise WrapperError("agent_bundle.invalid", "bundle file content contains a secret reference")
+    return content
+
+
+def _verify_and_parse_bundle(raw: bytes, manifest: RunnerManifest) -> dict[str, Any]:
+    if len(raw) > MAX_BUNDLE_BYTES:
+        raise WrapperError("agent_bundle.too_large", "bundle response exceeds the size cap")
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != manifest.expected_bundle_digest:
+        raise WrapperError("bootstrap.digest_mismatch", "raw bundle bytes did not match the pinned digest")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise WrapperError("agent_bundle.invalid", "bundle response is not valid UTF-8") from exc
+    if text.startswith("\ufeff"):
+        raise WrapperError("agent_bundle.invalid", "bundle response must not start with a BOM")
+    try:
+        payload = json.loads(text, object_pairs_hook=_strict_object, parse_constant=_reject_constant)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise WrapperError("agent_bundle.invalid", "bundle response is not strict JSON") from exc
+    if not isinstance(payload, dict) or set(payload.keys()) != _BUNDLE_KEYS:
+        raise WrapperError("agent_bundle.invalid", "bundle must contain exactly the schema fields")
+    if payload.get("schemaVersion") != 1:
+        raise WrapperError("agent_bundle.invalid", "unsupported bundle schemaVersion")
+    for field in ("agentId", "agentVersionId"):
+        if not isinstance(payload.get(field), str) or not _SAFE_ID_RE.fullmatch(payload[field]):
+            raise WrapperError("agent_bundle.invalid", f"bundle {field} must be a safe identifier")
+    harness = payload.get("harness")
+    if harness not in SUPPORTED_TARGETS:
+        raise WrapperError("agent_bundle.invalid", "bundle harness must be a supported target")
+    persona = payload.get("personaId")
+    if not isinstance(persona, str) or not _PERSONA_ID_RE.fullmatch(persona) or len(persona) > 64:
+        raise WrapperError("agent_bundle.invalid", "bundle personaId must be a lower-case kebab-case identifier")
+    model_id = payload.get("modelId")
+    if not isinstance(model_id, str) or not model_id or len(model_id) > 256:
+        raise WrapperError("agent_bundle.invalid", "bundle modelId must be 1..256 characters")
+    files = payload.get("files")
+    if not isinstance(files, list) or not files:
+        raise WrapperError("agent_bundle.invalid", "bundle files must be a non-empty array")
+    if len(files) > MAX_BUNDLE_FILES:
+        raise WrapperError("agent_bundle.too_large", "bundle carries too many files")
+    previous = ""
+    seen: set[str] = set()
+    for entry in files:
+        if not isinstance(entry, dict) or set(entry.keys()) != _BUNDLE_FILE_KEYS:
+            raise WrapperError("agent_bundle.invalid", "bundle file entries must contain exactly path and content")
+        path = _validate_bundle_path(entry["path"])
+        _validate_bundle_content(entry["content"])
+        if previous and _utf16_key(previous) >= _utf16_key(path):
+            raise WrapperError("agent_bundle.invalid", "bundle files must be sorted by path with no duplicates")
+        if path.lower() in seen:
+            raise WrapperError("agent_bundle.invalid", "bundle contains a case-colliding path")
+        previous = path
+        seen.add(path.lower())
+    if str(payload["agentVersionId"]) != manifest.agent_version_id:
+        raise WrapperError("bootstrap.manifest_invalid", "bundle agentVersionId does not match the manifest")
+    if str(harness) != manifest.harness:
+        raise WrapperError("bootstrap.manifest_invalid", "bundle harness does not match the manifest")
+    if str(persona) != manifest.persona:
+        raise WrapperError("bootstrap.manifest_invalid", "bundle personaId does not match the manifest")
+    if str(model_id) != manifest.model:
+        raise WrapperError("bootstrap.manifest_invalid", "bundle modelId does not match the manifest")
+    return payload
+
+
+def _materialise_bundle(payload: dict[str, Any], output_dir: Path) -> None:
+    source_root = output_dir / ".farna"
+    output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if source_root.exists():
+        raise WrapperError("bootstrap.path_collision", ".farna source directory already exists in the run-scoped profile")
+    source_root.mkdir(mode=0o700)
+    for entry in payload["files"]:
+        target = source_root.joinpath(*str(entry["path"]).split("/"))
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if target.exists() or target.is_symlink():
+            raise WrapperError("bootstrap.path_collision", f"bundle path collision: {entry['path']}")
+        with target.open("x", encoding="utf-8", newline="") as handle:
+            handle.write(str(entry["content"]))
+        target.chmod(0o644)
+
+
+def _materialise_local_source(output_dir: Path) -> None:
+    source = Path.cwd() / ".farna"
+    if source.is_symlink() or not source.is_dir():
+        raise WrapperError("bootstrap.source_invalid", "local source requires a real .farna directory in the workspace")
+    if output_dir != Path.cwd():
+        raise WrapperError("bootstrap.path_collision", "local source generates into the workspace root")
+    for path in source.rglob("*"):
+        if path.is_symlink():
+            raise WrapperError("bootstrap.source_invalid", "local source must not contain symbolic links")
+
+
+def _bootstrapper_error_code(stderr: str, stdout: str) -> str:
+    match = _BOOTSTRAPPER_CODE_RE.search(stderr or "") or _BOOTSTRAPPER_CODE_RE.search(stdout or "")
+    if match:
+        return _BOOTSTRAPPER_ERROR_CODES.get(match.group(1), "bootstrap.compile_failed")
+    return "bootstrap.bootstrapper_failed"
+
+
+def _run_bootstrapper(manifest: RunnerManifest, output_dir: Path, bootstrapper_path: str) -> None:
+    command = [
+        bootstrapper_path,
+        "generate",
+        "--source",
+        "local",
+        "--persona",
+        manifest.persona,
+    ]
+    try:
+        result = subprocess.run(  # noqa: S603 - resolved bootstrapper binary, fixed argv
+            command,
+            cwd=output_dir,
+            env=_bootstrapper_env(),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=180,
+        )
+    except FileNotFoundError as exc:
+        raise WrapperError("bootstrap.runtime_missing", "farna-bootstrapper could not be started") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise WrapperError("bootstrap.bootstrapper_failed", "bootstrapper generate timed out") from exc
+    if result.returncode != 0:
+        detail = _redact((result.stderr or result.stdout or "bootstrapper exited without diagnostics").strip())[-500:]
+        raise WrapperError(_bootstrapper_error_code(result.stderr or "", result.stdout or ""), detail)
+
+
+def _prepare_remote_source(manifest: RunnerManifest, output_dir: Path) -> None:
+    bundle_path = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_PATH")
+    if not bundle_path:
+        raise WrapperError("agent_bundle.invalid", "staged bundle path is missing for remote source")
+    try:
+        raw = Path(bundle_path).read_bytes()
+    except OSError as exc:
+        raise WrapperError("agent_bundle.invalid", "staged bundle file could not be read") from exc
+    payload = _verify_and_parse_bundle(raw, manifest)
+    _materialise_bundle(payload, output_dir)
+
+
+def _write_provenance(
+    *,
+    manifest: RunnerManifest,
+    output_dir: Path,
+    bootstrapper_version: str,
+    outcome: str,
+    harness_exit_code: int | None,
+) -> None:
+    lock_path = output_dir / ".farna" / "lock.json"
+    lock_digest: str | None = None
+    if lock_path.is_file():
+        lock_digest = hashlib.sha256(lock_path.read_bytes()).hexdigest()
+    payload = {
+        "schema_version": 1,
+        "agent_version_id": manifest.agent_version_id,
+        "bundle_digest": manifest.expected_bundle_digest,
+        "source": manifest.source,
+        "bootstrapper_version": bootstrapper_version,
+        "harness": manifest.harness,
+        "persona": manifest.persona,
+        "model": manifest.model,
+        "profile_dir": str(output_dir),
+        "generated_lock_sha256": lock_digest,
+        "outcome": outcome,
+        "harness_exit_code": harness_exit_code,
+    }
+    try:
+        (output_dir / PROVENANCE_FILE).write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError:
+        return
+
+
+def _harness_env(output_dir: Path, manifest: RunnerManifest) -> dict[str, str]:
+    env = _runtime_env(fetch=False)
+    env["FARNA_BOOTSTRAP_PROFILE"] = str(output_dir)
+    env["FARNA_AGENT_PERSONA"] = manifest.persona
+    env["FARNA_AGENT_MODEL"] = manifest.model
+    env["FARNA_AGENT_PROMPT_PATH"] = manifest.prompt_path
+    if manifest.harness in {"opencode", "opencodev1"}:
+        config_path = output_dir / "opencode.jsonc"
+        config_dir = output_dir / ".opencode"
+        if config_path.is_file():
+            env["OPENCODE_CONFIG"] = str(config_path)
+        if config_dir.is_dir():
+            env["OPENCODE_CONFIG_DIR"] = str(config_dir)
+    return env
 
 
 def run(manifest_path: Path, command_path: Path) -> int:
@@ -143,30 +511,77 @@ def run(manifest_path: Path, command_path: Path) -> int:
     command = command_path.read_text(encoding="utf-8")
     if not command.strip():
         raise WrapperError("bootstrap.command_missing", "harness command file is empty")
-    profile_dir = manifest_path.parent / "profile"
-    _run_bootstrapper(manifest, profile_dir)
-    harness_env = _runtime_env(fetch=False)
-    harness_env["FARNA_BOOTSTRAP_PROFILE"] = str(profile_dir)
-    harness_env["FARNA_AGENT_PERSONA"] = manifest.persona
-    harness_env["FARNA_AGENT_MODEL"] = manifest.model
-    harness_env["FARNA_AGENT_PROMPT_PATH"] = manifest.prompt_path
-    return subprocess.run(["bash", "-lc", command], env=harness_env, check=False).returncode  # noqa: S603, S607
+    bootstrapper_path, bootstrapper_version = _require_bootstrapper()
+    if manifest.source == "farna-control":
+        output_dir = manifest_path.parent / "profile"
+        _prepare_remote_source(manifest, output_dir)
+    else:
+        output_dir = Path.cwd()
+        _materialise_local_source(output_dir)
+    _run_bootstrapper(manifest, output_dir, bootstrapper_path)
+    harness_env = _harness_env(output_dir, manifest)
+    result = subprocess.run(["bash", "-lc", command], env=harness_env, check=False)  # noqa: S603, S607
+    _write_provenance(
+        manifest=manifest,
+        output_dir=output_dir,
+        bootstrapper_version=bootstrapper_version,
+        outcome="ok",
+        harness_exit_code=result.returncode,
+    )
+    return result.returncode
+
+
+def preflight_report() -> tuple[dict[str, Any], int]:
+    path, version = _probe_bootstrapper()
+    compatible = False
+    if path is not None and version is not None:
+        compatible = _parse_version(version) >= MIN_BOOTSTRAPPER_VERSION
+    report = {
+        "schema_version": 1,
+        "wrapper_present": True,
+        "bootstrapper_present": path is not None,
+        "bootstrapper_path": path,
+        "bootstrapper_version": version,
+        "min_bootstrapper_version": ".".join(str(part) for part in MIN_BOOTSTRAPPER_VERSION),
+        "bootstrapper_compatible": compatible,
+        "supported_targets": list(SUPPORTED_TARGETS),
+        "control_url_configured": bool(os.environ.get("FARNA_CONTROL_URL")),
+    }
+    if path is None:
+        return report, WRAPPER_EXIT_CODE
+    if not compatible:
+        return report, WRAPPER_EXIT_CODE
+    return report, 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Farna runner bootstrap wrapper")
-    parser.add_argument("--manifest", required=True)
-    parser.add_argument("--command-file", required=True)
+    parser.add_argument("--manifest")
+    parser.add_argument("--command-file")
+    parser.add_argument("--preflight", action="store_true", help="Report runner runtime preflight diagnostics as JSON")
     args = parser.parse_args(argv)
+    if args.preflight:
+        report, code = preflight_report()
+        if code != 0:
+            _write_error(
+                WrapperError(
+                    "bootstrap.runtime_missing" if report["bootstrapper_present"] is False else "bootstrap.version_incompatible",
+                    "runner runtime preflight failed",
+                )
+            )
+        sys.stdout.write(json.dumps(report, sort_keys=True) + "\n")
+        return code
+    if not args.manifest or not args.command_file:
+        parser.error("--manifest and --command-file are required unless --preflight is used")
     try:
         return run(Path(args.manifest), Path(args.command_file))
     except WrapperError as exc:
         _write_error(exc)
-        return 78
+        return WRAPPER_EXIT_CODE
     except (OSError, json.JSONDecodeError) as exc:
         error = WrapperError("bootstrap.wrapper_failed", type(exc).__name__)
         _write_error(error)
-        return 78
+        return WRAPPER_EXIT_CODE
 
 
 if __name__ == "__main__":

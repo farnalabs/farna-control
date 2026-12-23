@@ -6906,6 +6906,16 @@ async def test_open_event_store_falls_back_to_zero_on_seed_failure(
     assert any("pipeline.event_store_seed_failed" in record.message for record in caplog.records)
 
 
+async def test_resume_stream_maps_agent_bundle_error_to_canonical_error_code() -> None:
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+
+    error = AgentBundleGrantError("agent_bundle_digest_mismatch", "bundle bytes differed")
+    status, code, detail, _token_usage = await _run_resume_stream_raising(error)
+    assert status == "failed"
+    assert code == "agent_bundle.digest_mismatch"
+    assert "bundle bytes differed" in (detail or "")
+
+
 async def test_resume_stream_maps_environment_profile_pin_mismatch_to_canonical_error_code() -> None:
     """FAR-3512 review round 2: resume persists the canonical pin-mismatch code."""
     from unittest.mock import AsyncMock

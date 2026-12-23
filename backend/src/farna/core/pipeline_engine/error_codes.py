@@ -562,6 +562,90 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="critical",
         guidance="Runner bundle bytes did not match the pinned digest.",
     ),
+    "bootstrap.control_url_invalid": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bundle-fetch control URL is invalid.",
+    ),
+    "bootstrap.runtime_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner image lacks the wrapper, bootstrapper or Node runtime.",
+    ),
+    "bootstrap.version_incompatible": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrapper version is incompatible with the pinned agent contract.",
+    ),
+    "bootstrap.compile_failed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Pinned runner bootstrapper failed to compile the agent bundle.",
+    ),
+    "bootstrap.check_failed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrapper check failed against the generated profile.",
+    ),
+    "bootstrap.path_collision": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Generated runner profile collided with an existing path.",
+    ),
+    "bootstrap.source_invalid": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrap source mode or local source is invalid.",
+    ),
+    "bootstrap.command_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner harness command file is missing or empty.",
+    ),
+    "bootstrap.wrapper_failed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrap wrapper failed without a typed stage error.",
+    ),
+    "agent_bundle.unreachable": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=True,
+        alert_severity="warning",
+        guidance="Agent bundle fetch was unreachable or timed out.",
+    ),
+    "agent_bundle.auth_failed": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Agent bundle fetch authentication or grant validation failed.",
+    ),
+    "agent_bundle.invalid": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Agent bundle response or manifest identity is invalid.",
+    ),
+    "agent_bundle.too_large": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Agent bundle exceeded the bounded size or file-count cap.",
+    ),
+    "agent_bundle.digest_mismatch": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="Agent bundle bytes did not match the pinned digest.",
+    ),
     _CODE_SANDBOX_RATE_LIMITED: ErrorCodeSpec(
         error_class="sandbox",
         retryable=True,
@@ -1172,6 +1256,33 @@ LEGACY_ALIASES: dict[str, str] = {
     "NodeCancelledError": "harness.sdk_task_cancelled",
     "SandboxNodeFailedError": _CODE_SANDBOX_NO_OUTPUT_JSON,
     "AgentBundleGrantError": "bootstrap.bootstrapper_failed",
+    "agent_bundle_digest_mismatch": "agent_bundle.digest_mismatch",
+    "agent_bundle_bootstrap_failed": "bootstrap.bootstrapper_failed",
+    "agent_bundle_bootstrap_timeout": "agent_bundle.unreachable",
+    "agent_bundle_control_url_unreachable": "agent_bundle.unreachable",
+    "agent_bundle_control_url_missing": "bootstrap.control_url_missing",
+    "agent_bundle_control_url_invalid": "bootstrap.control_url_invalid",
+    "agent_bundle_grant_context_missing": "agent_bundle.auth_failed",
+    "agent_bundle_grant_mint_failed": "agent_bundle.auth_failed",
+    "agent_bundle_pin_missing": "agent_bundle.auth_failed",
+    "agent_bundle_pin_mismatch": "agent_bundle.auth_failed",
+    "agent_bundle_version_not_published": "agent_bundle.auth_failed",
+    "agent_bundle_run_missing": "agent_bundle.auth_failed",
+    "agent_bundle_run_terminal": "agent_bundle.auth_failed",
+    "agent_bundle_attempt_inactive": "agent_bundle.auth_failed",
+    "agent_bundle_attempt_invalid": "agent_bundle.auth_failed",
+    "agent_bundle_run_budget_exhausted": "agent_bundle.auth_failed",
+    "agent_bundle_text_missing": "agent_bundle.invalid",
+    "agent_bundle_run_budget_missing": "agent_bundle.invalid",
+    "agent_bundle_run_start_missing": "agent_bundle.invalid",
+    "agent_bundle_run_invalid": "agent_bundle.invalid",
+    "agent_bundle_org_invalid": "agent_bundle.invalid",
+    "agent_bundle_node_invalid": "agent_bundle.invalid",
+    "agent_bundle_version_invalid": "agent_bundle.invalid",
+    "agent_bundle_unreachable": "agent_bundle.unreachable",
+    "agent_bundle_auth_failed": "agent_bundle.auth_failed",
+    "agent_bundle_invalid": "agent_bundle.invalid",
+    "agent_bundle_too_large": "agent_bundle.too_large",
     # FAR-296 Phase 4a: E2B concurrent-sandbox rate limits (429 / resource
     # exhausted) are transient. The executor's generic catch publishes the raw
     # exception class name (``SandboxRateLimitedError`` — our retryable wrapper,
@@ -1426,6 +1537,32 @@ def map_legacy_code(code: str | None) -> str:
         return code
     _emit_unmapped_code_signal(code)
     return _CODE_HARNESS_UNKNOWN
+
+
+def map_bootstrap_error_code(code: str | None) -> str:
+    """Map a typed bootstrap/agent-bundle exception code to a registered canonical code.
+
+    Instance-level codes (``AgentBundleGrantError.code`` / wrapper envelopes)
+    are raw strings, not exception class names, so the legacy alias table alone
+    cannot resolve them. Every known code maps to a declared code — never to
+    ``harness.unknown`` — and unknown bootstrap-domain codes fail closed to the
+    generic bootstrap failure code.
+    """
+    if not code:
+        return "bootstrap.bootstrapper_failed"
+    if code in ERROR_CODE_REGISTRY:
+        return code
+    if code in LEGACY_ALIASES:
+        return LEGACY_ALIASES[code]
+    if code == "digest_mismatch":
+        return "bootstrap.digest_mismatch"
+    if code == "missing_config":
+        return "bootstrap.control_url_missing"
+    if code.startswith("bootstrap."):
+        return "bootstrap.bootstrapper_failed"
+    if code.startswith("agent_bundle_"):
+        return LEGACY_ALIASES.get(code, "bootstrap.bootstrapper_failed")
+    return "bootstrap.bootstrapper_failed"
 
 
 def class_for(code: str | None) -> str:

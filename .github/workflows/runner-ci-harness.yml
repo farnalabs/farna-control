@@ -218,7 +218,7 @@ jobs:
             echo "::warning::unrecognised caller event '${EVENT_NAME}' - running Bundled Runner harness unconditionally (fail open)"
             exit 0
           fi
-          PATHS="backend/src/farna/core/runtime_provider/ backend/src/farna/core/bundled_runner/ backend/src/farna/core/pipeline_engine/executor.py backend/src/farna/core/pipeline_engine/node_runner.py backend/src/farna/core/cron_helpers.py backend/src/farna/core/runner_capacity.py deploy/compose/ backend/tests/docker/test_air_gap_acceptance.py backend/tests/docker/test_air_gap_llm_mode.py backend/tests/docker/test_bundled_runner_harness.py backend/tests/docker/test_runners_strip_e2e.py backend/tests/docker/test_runner_bundled.py backend/tests/docker/test_runner_workspace_network.py backend/tests/docker/test_watchdog_container.py backend/tests/docker/test_two_runners_capacity_e2e.py backend/tests/docker/_two_worker_harness.py backend/tests/docker/_backend_stack.py .github/workflows/runner-ci-harness.yml"
+          PATHS="backend/src/farna/core/runtime_provider/ backend/src/farna/core/bundled_runner/ backend/src/farna/core/agent_bundle_grants.py backend/src/farna/core/agent_bundle.py backend/src/farna/core/pipeline_engine/executor.py backend/src/farna/core/pipeline_engine/node_runner.py backend/src/farna/core/cron_helpers.py backend/src/farna/core/runner_capacity.py deploy/compose/ deploy/docker/ scripts/smoke_runner_wrapper_image.sh scripts/smoke_runner_fixture_server.py backend/tests/unit/core/fixtures/agent_bundles/ backend/tests/docker/test_air_gap_acceptance.py backend/tests/docker/test_air_gap_llm_mode.py backend/tests/docker/test_bundled_runner_harness.py backend/tests/docker/test_runners_strip_e2e.py backend/tests/docker/test_runner_bundled.py backend/tests/docker/test_runner_workspace_network.py backend/tests/docker/test_watchdog_container.py backend/tests/docker/test_two_runners_capacity_e2e.py backend/tests/docker/_two_worker_harness.py backend/tests/docker/_backend_stack.py .github/workflows/runner-ci-harness.yml"
           # The two-worker capacity proof's OWN inputs (its test module, its
           # harness, and the shared backend-stack helper it imports). A change to
           # any of them runs the proof even when the caller did not opt in via
@@ -366,6 +366,39 @@ jobs:
         working-directory: .
         run: |
           docker compose -f deploy/compose/runner-ci.yml --profile runner-ci down -v --remove-orphans
+
+  image-smoke:
+    # FAR-3522 / PRD 5.4: build the shipped runner-opencode image and run the
+    # pinned-runtime smoke contract inside it (local-source generate/check,
+    # loopback remote-source generate, digest tamper, auth refusal, wrapper
+    # token isolation, missing-runtime fail-closed, no token in logs). Rides the
+    # harness path filter so it runs on the composed merge train / weekly
+    # backstop, not on every unrelated train.
+    name: Bundled Runner image build + pinned runtime smoke
+    needs: harness
+    if: ${{ !cancelled() && needs.harness.outputs.changed == 'true' }}
+    runs-on: ubicloud-standard-2
+    # Wall-clock budget: image build downloads the pinned Node tarball, opencode
+    # npm package and farna-bootstrapper tarball; smoke itself is a few seconds
+    # of Node CLI work. 20 minutes leaves a wide margin for cold registry/npm.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the runner image
+        working-directory: .
+        run: |
+          docker build --file deploy/docker/runner-opencode.Dockerfile --tag farna-runner-image-smoke .
+      - name: Run the pinned-runtime smoke contract inside the image
+        working-directory: .
+        run: |
+          docker run --rm --entrypoint bash \
+            --volume "$PWD/scripts:/smoke:ro" \
+            --volume "$PWD/backend/tests/unit/core/fixtures/agent_bundles:/fixtures:ro" \
+            farna-runner-image-smoke /smoke/smoke_runner_wrapper_image.sh
 
   two-worker-capacity:
     # FAR-3278: the two-worker capacity proof. Two REAL

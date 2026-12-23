@@ -145,6 +145,30 @@ _NEVER_RETRYABLE_PIN_MISMATCH_CODES: frozenset[str] = frozenset(
     }
 )
 
+# FAR-3522: bundle/bootstrap failures are fail-closed before harness execution;
+# retrying a digest mismatch, auth refusal or invalid bundle cannot succeed.
+_NEVER_RETRYABLE_BOOTSTRAP_CODES: frozenset[str] = frozenset(
+    {
+        "agent_bundle.auth_failed",
+        "agent_bundle.digest_mismatch",
+        "agent_bundle.invalid",
+        "agent_bundle.too_large",
+        "bootstrap.digest_mismatch",
+        "bootstrap.manifest_invalid",
+        "bootstrap.token_missing",
+        "bootstrap.control_url_missing",
+        "bootstrap.control_url_invalid",
+        "bootstrap.runtime_missing",
+        "bootstrap.version_incompatible",
+        "bootstrap.compile_failed",
+        "bootstrap.check_failed",
+        "bootstrap.path_collision",
+        "bootstrap.source_invalid",
+        "bootstrap.command_missing",
+        "bootstrap.wrapper_failed",
+    }
+)
+
 # ---------------------------------------------------------------------------
 # FAR-1800 / FAR-2006 / FAR-3247: provider REFUSAL faults are non-retryable by
 # nature — the provider account is out of funds (HTTP 402), the key is refused
@@ -283,6 +307,8 @@ def _failure_event_matches(
     # FAR-3512: an environment-profile pin mismatch is deterministic config
     # drift, never retryable by a failure policy.
     if mapped in _NEVER_RETRYABLE_PIN_MISMATCH_CODES or code in _NEVER_RETRYABLE_PIN_MISMATCH_CODES:
+        return False
+    if mapped in _NEVER_RETRYABLE_BOOTSTRAP_CODES or code in _NEVER_RETRYABLE_BOOTSTRAP_CODES:
         return False
     # FAR-2006 / FAR-3247: a provider credential / funding / disabled-model
     # refusal is permanent. A ``failure`` policy must never re-dispatch it —

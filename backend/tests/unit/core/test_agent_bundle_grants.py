@@ -27,8 +27,11 @@ from farna.core.agent_bundle_grants import (
     AgentBundleBootstrap,
     AgentBundleGrantError,
     IssuedAgentBundleGrant,
+    _bootstrap_error_path,
     _kill_bootstrap_process,
+    _read_bootstrap_error,
     _revoke_live_grants_in_session,
+    _typed_bootstrap_error,
     active_dispatch_attempt_key,
     bundle_token_prefix,
     compute_agent_bundle_grant_ttl_seconds,
@@ -461,8 +464,10 @@ def test_bootstrap_fetch_script_writes_verified_bundle_without_token_leak(tmp_pa
     digest = hashlib.sha256(body).hexdigest()
     server, port = _serve_bundle(body)
     target = tmp_path / "nested" / "agent-bundle.json"
+    error_path = tmp_path / "errors" / "bootstrap-error.json"
     env = {
         "PATH": os.environ.get("PATH", ""),
+        "FARNA_BOOTSTRAP_ERROR_PATH": str(error_path),
         CONTROL_URL_ENV: f"http://127.0.0.1:{port}",
         AGENT_BUNDLE_TOKEN_ENV: "good-token",
         AGENT_BUNDLE_VERSION_ENV: "v1",
@@ -487,23 +492,29 @@ def test_bootstrap_fetch_script_writes_verified_bundle_without_token_leak(tmp_pa
     finally:
         server.shutdown()
         server.server_close()
-    assert mismatch.returncode == 2
+    assert mismatch.returncode == 78
     assert "digest_mismatch" in mismatch.stderr
     assert "good-token" not in mismatch.stderr
     assert not (tmp_path / "wrong.json").exists()
+    mismatch_error = json.loads(error_path.read_text(encoding="utf-8"))
+    assert mismatch_error["error_code"] == "agent_bundle.digest_mismatch"
 
-    missing = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env={"PATH": os.environ.get("PATH", "")}, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script
-    assert missing.returncode == 2
+    missing_env = {k: v for k, v in env.items() if k not in {CONTROL_URL_ENV, AGENT_BUNDLE_TOKEN_ENV, AGENT_BUNDLE_VERSION_ENV, AGENT_BUNDLE_DIGEST_ENV}}
+    missing_env["FARNA_BOOTSTRAP_ERROR_PATH"] = str(tmp_path / "missing-error.json")
+    missing = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env=missing_env, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script
+    assert missing.returncode == 78
     assert "missing_config" in missing.stderr
+    assert json.loads((tmp_path / "missing-error.json").read_text(encoding="utf-8"))["error_code"] == "bootstrap.control_url_missing"
 
     server, port = _serve_bundle(body, status=500)
-    env = {**env, CONTROL_URL_ENV: f"http://127.0.0.1:{port}", AGENT_BUNDLE_DIGEST_ENV: digest, AGENT_BUNDLE_PATH_ENV: str(tmp_path / "badstatus.json")}
+    env = {**env, "FARNA_BOOTSTRAP_ERROR_PATH": str(tmp_path / "bad-error.json"), CONTROL_URL_ENV: f"http://127.0.0.1:{port}", AGENT_BUNDLE_DIGEST_ENV: digest, AGENT_BUNDLE_PATH_ENV: str(tmp_path / "badstatus.json")}
     try:
         bad_status = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env=env, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script and local fixture server
     finally:
         server.shutdown()
         server.server_close()
-    assert bad_status.returncode == 2
+    assert bad_status.returncode == 78
+    assert json.loads((tmp_path / "bad-error.json").read_text(encoding="utf-8"))["error_code"] == "agent_bundle.unreachable"
     assert not (tmp_path / "badstatus.json").exists()
 
 
@@ -600,3 +611,37 @@ class TestDispatchMarkerTeardown:
 
         with pytest.raises(asyncio.CancelledError):
             await _kill_bootstrap_process(_CancellingKill())
+
+
+class TestTypedBootstrapErrorParsing:
+    async def test_read_bootstrap_error_returns_dict_or_none(self) -> None:
+        class _Provider:
+            def __init__(self, stdout: object) -> None:
+                self._stdout = stdout
+
+            async def exec_command(self, *_args: object, **_kwargs: object):
+                return SimpleNamespace(stdout=self._stdout)
+
+        assert await _read_bootstrap_error(_Provider('{"error_code": "agent_bundle.invalid"}'), "sbx", "/x") == {"error_code": "agent_bundle.invalid"}
+        assert await _read_bootstrap_error(_Provider("[]"), "sbx", "/x") is None
+        assert await _read_bootstrap_error(_Provider("not-json"), "sbx", "/x") is None
+        assert await _read_bootstrap_error(object(), "sbx", "/x") is None
+
+    def test_bootstrap_error_path_prefers_env_and_falls_back_to_bundle_sibling(self) -> None:
+        bootstrap = _bootstrap()
+        assert _bootstrap_error_path(bootstrap).endswith("bootstrap-error.json")
+
+        with_env = AgentBundleBootstrap(
+            grant=bootstrap.grant,
+            fetch_env={"FARNA_BOOTSTRAP_ERROR_PATH": "/tmp/custom-error.json"},
+            bundle_path="/tmp/nested/bundle.json",
+        )
+        assert _bootstrap_error_path(with_env) == "/tmp/custom-error.json"
+
+    def test_typed_bootstrap_error_maps_raw_codes_and_fallbacks(self) -> None:
+        assert _typed_bootstrap_error(None, "exit 3: detail").code == "agent_bundle_bootstrap_failed"
+        assert _typed_bootstrap_error({"error_code": "digest_mismatch", "detail": "d"}, "x").code == "agent_bundle.digest_mismatch"
+        assert _typed_bootstrap_error({"error_code": "missing_config"}, "x").code == "bootstrap.control_url_missing"
+        assert "x" in str(_typed_bootstrap_error({"error_code": "bootstrap.token_missing"}, "x"))
+        assert "bad" in str(_typed_bootstrap_error({"error_code": "agent_bundle.invalid", "detail": "bad"}, "x"))
+        assert _typed_bootstrap_error({"error_code": "token_missing"}, "x").code == "token_missing"
