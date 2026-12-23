@@ -172,7 +172,7 @@ The chart does NOT deploy Postgres by default. Farna Control requires **two dist
 | Role | Purpose | Used by |
 |------|---------|---------|
 | `farna_control_app` | Restricted runtime role — DML only, no superuser, no BYPASSRLS | `DATABASE_URL` (backend, SAQ workers) |
-| `modulo` | Admin/superuser role — migrations, role bootstrap, DDL | `DATABASE_ADMIN_URL` (entrypoint only) |
+| `modulo` | Admin/superuser role — migrations, role bootstrap, DDL, pre-upgrade snapshot | `DATABASE_ADMIN_URL` (entrypoint and migration Job) |
 
 The `farna_control_app` role is **created automatically** by `bootstrap_role` on startup — the operator only needs to provision the admin role with sufficient privileges (superuser or CREATEROLE + CREATEDB). A third role, `farna_control_system` (LOGIN, BYPASSRLS — see `postgres.systemUsername`), is created by the same bootstrap with the shared password; the chart wires it into `FARNA_CONTROL_SYSTEM_DATABASE_URL`, without which the `dispatcher_reconcile` system cron refuses to run and backend readiness becomes 503 after the post-start warm-up grace.
 
@@ -614,11 +614,310 @@ ordering a guarantee rather than a hope. A fresh install migrates through the
 | `migration.statementTimeoutSeconds` | `1500` | Per-statement bound (`-c statement_timeout`). Must stay below `migration.activeDeadlineSeconds` (`1800`) so Postgres fails a runaway statement with a legible timeout before Kubernetes kills the Job. |
 | `migration.backoffLimit` | `2` | Job retries for a transient connection failure at start. |
 | `migration.hookDeletePolicy` | `before-hook-creation,hook-succeeded,hook-failed` | Helm hook delete policy for the Job. The default deletes it on success (`hook-succeeded`) and on failure (`hook-failed`) so a fresh-install plaintext Job spec — which carries the DB URL because the release Secret does not exist yet at pre-install — never lingers for a reader who can `get jobs` but not `get secrets`; the kind lifecycle test overrides it to keep the completed Job for its ordering check. |
+| `migration.snapshot.enabled` | `true` | Run the shared FAR-2667 pre-upgrade snapshot helper in the migration Job before Alembic. The Job uses `DATABASE_ADMIN_URL`, skips pristine/already-at-head databases, and fails before migration when the disk guard cannot fit the dump. Set false only when an external migration owner provides its own recovery point. |
+| `migration.snapshot.existingClaim` | `""` | Operator-managed PVC to mount for snapshots. Use this for GitOps, clusters without a default StorageClass, or an operator-managed claim. The claim must be writable by uid/fsGroup 1000. Empty uses the chart-created `<fullname>-snapshots` claim, mounted on install and upgrade. |
+| `migration.snapshot.size` | `10Gi` | Requested size for the chart-created snapshot PVC. Size it for `max(2 GiB, 1.25 x pg_database_size)` plus the retained snapshots. The Job refuses before migrating if free space is insufficient. |
+| `migration.snapshot.storageClass` | `""` | StorageClass for the chart-created claim; empty uses the cluster default. |
+| `migration.snapshot.accessModes` | `[ReadWriteOnce]` | Access modes for the chart-created claim. The migration Job is the only writer. |
+| `migration.snapshot.mountPath` | `/backups` | Mount path used as `FARNA_CONTROL_SNAPSHOT_DIR` inside the migration Job. |
 
-Costs and limits: a failed migration fails the hook, so the release aborts
-before any pod is rolled — the safe failure. The chart still takes **no
-pre-upgrade data snapshot** (FAR-2675); a failed migration on the Helm path has
-no built-in restore point.
+Costs and limits: a failed migration or failed snapshot fails the hook, so the
+release aborts before any pod is rolled. The snapshot is written by the single
+migration Job, not by backend or worker pods, and it uses the database owner
+connection (`DATABASE_ADMIN_URL`) rather than the NOBYPASSRLS application role.
+The disk guard requires at least `max(2 GiB, 1.25 x pg_database_size)` free plus
+the bytes of retained snapshots; retention keeps the two newest verified dumps
+plus the newest dump of the database's current schema (at most three). Size the
+claim for those retained snapshots plus restore headroom: `farna-control
+restore` needs about 2x the dump size free on the measured filesystem and writes
+one pre-restore safety dump, so a claim sized only to the snapshot guard can be
+too small to restore from. `storageClass` and `accessModes` are immutable after
+the claim is created, and increasing `size` needs a StorageClass that allows
+expansion; to change any of them, create a replacement claim and set
+`migration.snapshot.existingClaim`.
+The PVC
+is separate from Postgres and has `helm.sh/resource-policy: keep`, so it survives
+`helm rollback` and `helm uninstall` until an operator deletes it. The chart
+creates that claim as a pre-install / pre-upgrade hook at weight -20 only while
+it does not exist (lookup-gated), so it is available to the migration Job on
+every install and upgrade, including a fresh install and the first upgrade of a
+release installed before this chart version; once it exists, Helm manages it as
+an ordinary resource and never recreates it. The Job mounts the claim on install
+too: a pristine fresh install takes no dump (the helper skips it), while an
+install against an already-populated database still gets a pre-migration
+snapshot. Set `existingClaim` to use an operator-managed claim (for example
+with GitOps). See [Recovering from a failed migration
+(Kubernetes)](#recovering-from-a-failed-migration-kubernetes).
+
+### Recovering from a failed migration (Kubernetes)
+
+Kubernetes is controller-managed, so recovery is not a single-node restore. The
+migration Job's snapshot is the recovery point; `helm rollback` is only the code
+half of the recovery.
+
+**What the snapshot is and where it lives.**
+
+- The migration Job takes it before `alembic upgrade heads` on every install
+  and upgrade, only when a migration is pending and the database is not
+  pristine. It runs as the owner role (`DATABASE_ADMIN_URL`), never the
+  NOBYPASSRLS application role.
+- It is written to the snapshot PVC (`<fullname>-snapshots`, or
+  `migration.snapshot.existingClaim`) at `migration.snapshot.mountPath`
+  (`/backups`). This is a separate PVC from the database, so restoring does not
+  depend on the database volume. The Job log prints the verified path while it
+  runs, e.g.
+  `Pre-upgrade snapshot verified: /backups/pre-upgrade-dump-0.4.10-20261222-101500`;
+  the default `migration.hookDeletePolicy` deletes the Job on both success and
+  failure, so list the claim with the recovery pod in step 1 below (or run with
+  `--set migration.hookDeletePolicy=before-hook-creation` to keep the Job).
+- Each snapshot directory contains `database.sql`, `manifest.json` and
+  `backup-info.json`. Retention keeps the two newest verified snapshots plus the
+  newest snapshot of the database's current schema (at most three).
+- If the claim lacks room, the Job fails at the disk guard **before** Alembic
+  runs and prints the refusal; the database stays at its previous revision. The
+  default `migration.hookDeletePolicy` deletes the failed Job and its log, so to
+  read the refusal run the upgrade with
+  `--set migration.hookDeletePolicy=before-hook-creation` (on an upgrade the Job
+  reads its URLs from the Secret, so the retained spec carries no plaintext
+  password). Free space (delete old snapshots from the claim), expand the claim
+  where the StorageClass allows it, or create a larger claim and set
+  `migration.snapshot.existingClaim`, then retry the upgrade.
+
+**What `helm rollback` does and does not do.**
+
+- It restores the release's Kubernetes objects (Deployments, ConfigMaps, and so
+  on) to the target revision and starts those pods.
+- It does **not** restore database data or schema, and it does **not** run the
+  pre-upgrade migration Job (that hook is `pre-install,pre-upgrade` only). The
+  database stays at whatever revision it reached; an ADR-072 previous image
+  boots, skips the migration it does not own and serves the newer schema, so
+  rolling back alone is not a data recovery.
+- It does not delete the snapshot PVC (`helm.sh/resource-policy: keep`).
+
+**Order: stop writers, restore the snapshot, roll back (or scale up), verify.**
+
+In the commands below, `<fullname>` is the chart's fullname: `<release>` when
+the release name contains `farna-control` (for example a release named
+`farna-control`), otherwise `<release>-farna-control`; with `fullnameOverride`
+or `nameOverride` set, read it from the rendered chart (`helm get manifest`).
+`<mount-path>` is `migration.snapshot.mountPath` (default `/backups`).
+`<restore-image>` is the failed release's migration image (`migration.image`,
+which is the backend image by default). Add the release's `imagePullSecrets`
+entry to both recovery pods when the registry is private.
+
+1. **Find the snapshot and the target revision.** The migration Job log prints
+   the verified path while it runs, but the default `migration.hookDeletePolicy`
+   includes `hook-failed`, so Helm deletes a failed Job and its log. List the
+   snapshot claim instead (the directory is named
+   `pre-upgrade-dump-<version>-<timestamp>`):
+
+   ```bash
+   kubectl -n <namespace> apply -f - <<'YAML'
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: farna-snapshot-list
+   spec:
+     restartPolicy: Never
+     automountServiceAccountToken: false
+     imagePullSecrets:
+       - name: <your-image-pull-secret>  # omit when the backend image is public
+     securityContext:
+       runAsNonRoot: true
+       runAsUser: 1000
+       runAsGroup: 1000
+       fsGroup: 1000
+       seccompProfile:
+         type: RuntimeDefault
+     containers:
+       - name: list
+         image: <restore-image>
+         command: ["sh", "-c", "ls -1 <mount-path>/pre-upgrade-dump-*"]
+         securityContext:
+           allowPrivilegeEscalation: false
+           readOnlyRootFilesystem: true
+           capabilities:
+             drop: ["ALL"]
+         volumeMounts:
+           - name: snapshots
+             mountPath: <mount-path>
+             readOnly: true
+           - name: tmp
+             mountPath: /tmp
+     volumes:
+       - name: snapshots
+         persistentVolumeClaim:
+           claimName: <fullname>-snapshots
+       - name: tmp
+         emptyDir: {}
+   YAML
+   kubectl -n <namespace> wait --for=jsonpath='{.status.phase}'=Succeeded pod/farna-snapshot-list --timeout=5m
+   kubectl -n <namespace> logs farna-snapshot-list
+   kubectl -n <namespace> delete pod farna-snapshot-list
+   ```
+
+   If the claim name is `migration.snapshot.existingClaim`, mount that claim
+   instead. Find the last healthy revision with `helm history <release> -n <namespace>`.
+
+2. **Stop every writer.** A restore drops and recreates the `public` schema, so
+   no pod may be writing while it runs. Record the current replica counts, then
+   scale the release's workloads to zero:
+
+   ```bash
+   kubectl -n <namespace> get deploy -l app.kubernetes.io/instance=<release> \
+     -o custom-columns=NAME:.metadata.name,REPLICAS:.spec.replicas
+   kubectl -n <namespace> scale deploy \
+     -l app.kubernetes.io/instance=<release> --replicas=0
+   kubectl -n <namespace> delete pod \
+     -l app.kubernetes.io/component=migrate --ignore-not-found
+   kubectl -n <namespace> get pods -l app.kubernetes.io/instance=<release>
+   ```
+
+   Confirm the application pods are gone before restoring; delete any retained
+   failed migration Job pod (after reading its log) so it cannot hold the
+   snapshot claim.
+
+3. **Restore the snapshot into the Postgres service.** Run the release image
+   as a one-off pod that mounts the snapshot claim read-write and reads only
+   the Secret keys it needs (never put the owner password in a command line). This is the same `farna-control restore` command the compose
+   path runs:
+
+   ```bash
+   kubectl -n <namespace> apply -f - <<'YAML'
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: farna-snapshot-restore
+   spec:
+     restartPolicy: Never
+     automountServiceAccountToken: false
+     imagePullSecrets:
+       - name: <your-image-pull-secret>  # omit when the backend image is public
+     securityContext:
+       runAsNonRoot: true
+       runAsUser: 1000
+       runAsGroup: 1000
+       fsGroup: 1000
+       seccompProfile:
+         type: RuntimeDefault
+     containers:
+       - name: restore
+         image: <restore-image>
+         command:
+           - farna-control
+           - restore
+           - <mount-path>/pre-upgrade-dump-<version>-<timestamp>
+           - --yes
+           - --verify-target-schema
+           - --safety-dump-dir
+           - <mount-path>
+         env:
+           - name: FARNA_CONTROL_DB
+             value: "postgres"
+           - name: DATABASE_ADMIN_URL
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: DATABASE_ADMIN_URL
+           - name: DATABASE_URL
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: DATABASE_URL
+           - name: SECRET_KEY
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: SECRET_KEY
+           - name: FERNET_KEY
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: FERNET_KEY
+         securityContext:
+           allowPrivilegeEscalation: false
+           readOnlyRootFilesystem: true
+           capabilities:
+             drop: ["ALL"]
+         volumeMounts:
+           - name: snapshots
+             mountPath: <mount-path>
+           - name: tmp
+             mountPath: /tmp
+     volumes:
+       - name: snapshots
+         persistentVolumeClaim:
+           claimName: <fullname>-snapshots
+       - name: tmp
+         emptyDir: {}
+   YAML
+   kubectl -n <namespace> wait --for=jsonpath='{.status.phase}'=Succeeded pod/farna-snapshot-restore --timeout=15m
+   kubectl -n <namespace> logs farna-snapshot-restore
+   kubectl -n <namespace> delete pod farna-snapshot-restore
+   ```
+
+   The pod takes only the Secret keys `farna-control restore` needs: the two
+   database URLs plus `SECRET_KEY` and `FERNET_KEY` for the settings loader and
+   credential check. It never mounts the whole application Secret.
+   `--verify-target-schema` accepts a target the failed upgrade migrated past
+   the snapshot, but the restore pod must run the image of the release that took
+   the snapshot (the failed upgrade's migration image), because its migration
+   tree must recognise the newer target revision. The restore writes its
+   pre-restore safety dump into `<mount-path>` (a `pre-restore-dump-*`
+   directory); delete that directory after a successful restore. Its disk
+   pre-flight requires about 2x the dump size free on the measured filesystem
+   (the snapshot claim when the database's own filesystem is not visible from
+   the pod), so size the claim for that headroom plus the retained snapshots and
+   the safety dump; pass `--target-fs` only when a path on the database volume
+   is mounted in the pod. The restore leaves the application stopped. If the
+   claim name is `migration.snapshot.existingClaim`, mount that claim instead.
+
+4. **Return to the previous release.** Roll the release back to the revision
+   that owns the restored schema (or scale the still-current release back up if
+   the upgrade never created a new revision):
+
+   ```bash
+   helm rollback <release> <previous-revision> -n <namespace> --wait --timeout 15m
+   ```
+
+   Rollback restores the previous Deployment specs, but it does not touch the
+   restored database and does not undo a manual scale-to-zero (the replica count
+   is identical in both revisions, so Helm's three-way merge leaves the live
+   zero in place). Scale each Deployment back to the counts recorded in step 2:
+
+   ```bash
+   kubectl -n <namespace> scale deploy <deployment> --replicas=<recorded-count>
+   ```
+
+   If the release was not replaced, scale the existing workloads back up the
+   same way instead of rolling back.
+
+5. **Verify.** Confirm the schema is the snapshot's revision, the pods are
+   Ready, and the API reports the previous version and healthy readiness:
+
+   ```bash
+   kubectl -n <namespace> exec deploy/<fullname>-backend -- \
+     python -c 'import os, psycopg; c=psycopg.connect(os.environ["DATABASE_ADMIN_URL"].replace("postgresql+asyncpg://","postgresql://")); print(c.execute("select version_num from alembic_version").fetchall())'
+   kubectl -n <namespace> rollout status deploy/<fullname>-backend --timeout=10m
+   kubectl -n <namespace> port-forward svc/<fullname>-backend 8000:8000 &
+   curl -s http://127.0.0.1:8000/healthz/ready | python -m json.tool
+   curl -s http://127.0.0.1:8000/api/v1/deployment | python -m json.tool
+   ```
+
+   Expected: the `alembic_version` row matches the snapshot's
+   `schema_heads`, and `/healthz/ready` reports `ok` (or `degraded` with
+   `schema_alignment` while an older pod serves a newer schema) and the
+   intended `version`.
+
+**Limits.** The snapshot PVC survives `helm rollback` and `helm uninstall`, but
+it lives in the cluster: deleting the namespace or losing the cluster loses it.
+Keep off-cluster backups (`farna-control backup`) as well. If
+`migration.snapshot.enabled` is false, or the Job failed before taking a
+snapshot, restore from that out-of-band backup instead. The kind rehearsal
+`scripts/helm-snapshot-rehearsal.sh` proves the snapshot-before-migration and
+restore chain against a real Postgres pod; it does not prove a specific
+StorageClass, an external managed database, or a full two-replica application
+rollback (see Validation Status).
 
 ### Rollout and drain
 
@@ -905,14 +1204,27 @@ kubectl delete namespace farna-control  # If namespace.create=true
   pod became Ready and readiness, sign-in, model backends, runs, upgrade and
   rollback were unproven. Fixed by FAR-2777; re-validated by the 2026-11-26 run
   above.
-- [ ] **Kubernetes recovery is NOT validated (FAR-2675).** The chart takes **no**
-  pre-upgrade database snapshot (`FARNA_CONTROL_SNAPSHOT_DIR` is unset and no
-  snapshot step exists on the Helm path), so after a failed migration there is
-  nothing to restore and `helm rollback` reverts Kubernetes objects only; it does
-  not restore data. (The chart DOES ship a pre-upgrade **migration** hook — the
-  FAR-3132 Job — but that migrates, it does not snapshot.) Recovery on Kubernetes
-  has not been proven by the 2026-09-23 run or by the 2026-11-26 run. FAR-2675 is
-  open.
+- [x] **Kubernetes pre-upgrade snapshot wiring (FAR-2675):** the migration Job
+  runs the shared snapshot helper as the database owner before Alembic, with a
+  separate retained PVC, disk guard and bounded retention. The Job skips
+  snapshotting on an ahead database, a pristine database or when no migration is
+  pending; the workloads never snapshot. The chart README documents the
+  controller-managed restore order and the limits of an in-cluster recovery
+  point.
+- [x] **Kubernetes restore rehearsal (kind, 2026-12-22):** `scripts/helm-snapshot-rehearsal.sh`
+  on a kind cluster with a real Postgres 16 fixture and the backend image:
+  the migration Job log showed `Pre-upgrade snapshot verified:
+  <snapshot-path>` before `=== Migration Job: alembic upgrade heads ===`; the
+  snapshot manifest recorded
+  the pre-migration schema `0388_detection_only_outputs`; the upgrade reached
+  `0389_policy_decisions`; and a one-off `farna-control restore` pod returned
+  the schema to `0388_detection_only_outputs` and preserved the seeded
+  pre-upgrade marker row. The
+  rehearsal runs in the `helm-lifecycle` workflow after the chart lifecycle
+  test; the disk guard is proven by the unit tests because kind's local-path
+  StorageClass does not enforce PVC capacity.
+- [ ] **Kubernetes restore limits:** full application rollback with an external
+  managed Postgres and every supported CSI/StorageClass remains unvalidated.
 - [x] **Chart lifecycle in kind (FAR-3132, FAR-3338):** `scripts/helm-lifecycle-test.sh`
   installs, upgrades, rolls back and drains a 2-node kind cluster. Observed
   FAR-3338 run (2026-12-20): fresh install 19 s (pre-install migration Job
@@ -975,7 +1287,13 @@ kubectl delete namespace farna-control  # If namespace.create=true
   is enabled with the `kubernetes-asyncio` SDK — and seeds none on a default
   fresh install; see
   [First Run: Configure an Execution Engine](#first-run-configure-an-execution-engine).
-- **FAR-2675:** pre-upgrade snapshot for the Helm path (documented as a limitation
-  in Validation Status; not implemented)
+- **Kubernetes restore rehearsal:** the chart lifecycle test proves Helm PVC
+  persistence and Job wiring with a stub migration; the dedicated kind snapshot
+  rehearsal proves a real Postgres dump is written before a migration and can be
+  restored by a controller-managed one-off pod. It does not cover managed
+  Postgres, every CSI driver, or a full production application rollback.
+- **FAR-2675:** delivered; use the `migration.snapshot.*` values and the recovery
+  procedure above. Keep off-cluster backups because the snapshot PVC is still
+  cluster-local.
 - CI `helm lint` job (requires `workflow`-scoped token)
 - Redis persistence (PVC) for embedded mode

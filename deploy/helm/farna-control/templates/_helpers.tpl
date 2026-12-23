@@ -67,6 +67,20 @@ Namespace name.
 {{- end }}
 
 {{/*
+Pre-upgrade snapshot PersistentVolumeClaim name (FAR-2675).
+An operator-supplied migration.snapshot.existingClaim wins; otherwise the
+chart-created <fullname>-snapshots claim is used. Truncated to 63 chars because
+the suffix is appended after fullname has already been truncated.
+*/}}
+{{- define "farna-control.snapshotClaimName" -}}
+{{- if .Values.migration.snapshot.existingClaim -}}
+{{- .Values.migration.snapshot.existingClaim -}}
+{{- else -}}
+{{- printf "%s-snapshots" (include "farna-control.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Resolve a container image reference to a single string. A digest (immutable)
 takes precedence over a tag when both are set. An empty tag falls back to the
 chart's appVersion (the released image tag), so the chart version and the image
