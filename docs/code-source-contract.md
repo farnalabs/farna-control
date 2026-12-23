@@ -81,4 +81,5 @@ can read files and perform writes with the connector's stored credentials, so
 it requires `connector.update` (operator). Both use the tenant RLS boundary,
 credential decryption and connector ACL. Upstream failures are mapped to typed
 provider-neutral errors: `not_found`, `no_access`, `rate_limited`,
-`missing_scope`, `unsupported_capability` and a generic `provider_error`.
+`missing_scope`, `unsupported_capability`, `validation_failed` and a generic
+`provider_error`.

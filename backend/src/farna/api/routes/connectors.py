@@ -994,12 +994,6 @@ async def _run_code_source_operation(
     settings: Settings,
     operation: Callable[[ConnectorHub], Any],
 ) -> Any:
-    """Load one connector through the hub and run a code-source operation.
-
-    Uses the same tenant, decryption and ACL boundary as the health route.
-    Typed code-source failures are mapped to distinct HTTP statuses so the
-    onboarding UI can branch on them.
-    """
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
@@ -1045,6 +1039,12 @@ async def _run_code_source_operation(
             raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=f"{exc.error_code}: {exc}") from None
         except HTTPException:
             raise
+        except IntegrityError:
+            raise
+        except ProgrammingError:
+            raise
+        except SQLAlchemyError:
+            raise
         except CodeSourceProviderError as exc:
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"{exc.error_code}: {exc}") from None
         except CodeSourceError as exc:
@@ -1069,6 +1069,7 @@ def _code_source_list_response(result: Any) -> CodeSourceListResponse:
 
 
 @router.get("/{connector_id}/code-source")
+@handle_db_errors("connectors.code_source_descriptor_endpoint")
 async def connector_code_source_descriptor_endpoint(
     connector_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
@@ -1091,6 +1092,7 @@ async def connector_code_source_descriptor_endpoint(
 
 
 @router.get("/{connector_id}/code-source/repositories")
+@handle_db_errors("connectors.code_source_repositories_endpoint")
 async def connector_code_source_repositories_endpoint(
     connector_id: uuid.UUID,
     limit: int = Query(50, ge=1, le=100),
@@ -1112,6 +1114,7 @@ async def connector_code_source_repositories_endpoint(
 
 
 @router.get("/{connector_id}/code-source/branches")
+@handle_db_errors("connectors.code_source_branches_endpoint")
 async def connector_code_source_branches_endpoint(
     connector_id: uuid.UUID,
     repository: str = Query(..., min_length=1),
@@ -1134,6 +1137,7 @@ async def connector_code_source_branches_endpoint(
 
 
 @router.get("/{connector_id}/code-source/pull-requests")
+@handle_db_errors("connectors.code_source_pull_requests_endpoint")
 async def connector_code_source_pull_requests_endpoint(
     connector_id: uuid.UUID,
     repository: str = Query(..., min_length=1),
@@ -1161,6 +1165,7 @@ async def connector_code_source_pull_requests_endpoint(
         Depends(audited("connector_code_source_operated", "connector", principal_dep=get_current_tenant_user)),
     ],
 )
+@handle_db_errors("connectors.code_source_operation_endpoint")
 async def connector_code_source_operation_endpoint(
     connector_id: uuid.UUID,
     payload: CodeSourceOperationRequest,

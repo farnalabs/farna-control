@@ -396,10 +396,11 @@ async def test_bitbucket_operations_and_bounded_listing() -> None:
     assert resolved["commit_sha"] == "bb-sha"
 
     respx.get(f"{_BB}/repositories/team/repo").mock(
-        return_value=httpx.Response(200, json={"uuid": "{1}", "name": "repo", "default_branch": "main"}),
+        return_value=httpx.Response(200, json={"uuid": "{1}", "name": "repo", "mainbranch": {"name": "main"}}),
     )
     repo = await adapter.get_repository()
     assert repo["name"] == "repo"
+    assert repo["default_branch"] == "main"
 
     respx.get(f"{_BB}/repositories/team/repo/src/main/README.md").mock(return_value=httpx.Response(200, text="# Hello"))
     read = await adapter.read_file("README.md", ref="main")
@@ -489,6 +490,7 @@ async def test_azure_repos_operations_and_bounded_listing() -> None:
     )
     repo = await adapter.get_repository()
     assert repo["name"] == "myrepo"
+    assert repo["default_branch"] == "main"
 
     respx.get(
         f"{_AZ}/myproject/_apis/git/repositories/myrepo/items",

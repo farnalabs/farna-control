@@ -166,6 +166,10 @@ class CodeSourceProviderError(CodeSourceError):
     error_code = "provider_error"
 
 
+class CodeSourceValidationError(CodeSourceError):
+    error_code = "validation_failed"
+
+
 @dataclass(frozen=True)
 class CodeSource:
     """A provider-neutral source location supplied during onboarding."""
@@ -291,7 +295,7 @@ def map_provider_error(provider: CodeSourceProvider, exc: Exception) -> CodeSour
     if status == 401:
         return CodeSourceAccessDeniedError(f"{provider.value} authentication failed")
     if status == 403:
-        if "scope" in text or "permission" in text:
+        if "scope" in text:
             return CodeSourceMissingScopeError(f"{provider.value} token is missing required scope")
         return CodeSourceAccessDeniedError(f"{provider.value} access denied")
     if status == 429:
@@ -306,6 +310,8 @@ def map_provider_error(provider: CodeSourceProvider, exc: Exception) -> CodeSour
         return CodeSourceNotFoundError(f"{provider.value} resource not found")
     if "permission denied" in text:
         return CodeSourceAccessDeniedError(f"{provider.value} access denied")
+    if isinstance(exc, ValueError) and not any(marker in text for marker in ("api", "http", "timeout", "connection", "network", "failed", "upstream")):
+        return CodeSourceValidationError(str(exc)[:200])
     return CodeSourceProviderError(f"{provider.value} request failed ({type(exc).__name__})")
 
 
@@ -507,8 +513,6 @@ class CodeSourceAdapter:
                     "actions": [{"action": "create", "path": path, "content": content}],
                 },
             )
-        if self.provider is CodeSourceProvider.LOCAL:
-            return await self._write("push_branch", "file", {"path": path, "content": content})
         filters = self._repository_filters(repository, owner)
         data: dict[str, Any] = {**filters, "path": path, "content": content, "message": message, "branch": branch, "ref": branch}
         return await self._write("push_branch", "file", data)
@@ -560,11 +564,14 @@ def _single_record(provider: CodeSourceProvider, records: list[dict[str, Any]], 
 def _normalise_item(provider: CodeSourceProvider, kind: str, record: Mapping[str, Any]) -> dict[str, Any]:
     if kind == "repositories":
         name = _first(record, "full_name", "path_with_namespace", "name_with_namespace", "name", "slug")
+        default_branch = _first(record, "default_branch", "defaultBranch") or _deep_get(record, "mainbranch", "name")
+        if isinstance(default_branch, str) and default_branch.startswith("refs/heads/"):
+            default_branch = default_branch.removeprefix("refs/heads/")
         return {
             "id": _scalar(_first(record, "id", "uuid", "numId", "repo_id", "name")),
             "name": _scalar(name),
             "url": _scalar(_first(record, "html_url", "web_url", "clone_url", "remoteUrl", "link") or _nested(record.get("links"), "html", "href")),
-            "default_branch": _scalar(_first(record, "default_branch", "defaultBranch")),
+            "default_branch": _scalar(default_branch),
         }
     if kind == "branches":
         commit = record.get("commit")
@@ -594,7 +601,7 @@ def _normalise_item(provider: CodeSourceProvider, kind: str, record: Mapping[str
             "state": _scalar(record.get("state", record.get("status"))),
             "source_branch": _scalar(source_branch),
             "target_branch": _scalar(target_branch),
-            "url": _scalar(_first(record, "html_url", "web_url", "url")),
+            "url": _scalar(_first(record, "html_url", "web_url", "url") or _nested(record.get("links"), "html", "href")),
         }
     return dict(record)
 

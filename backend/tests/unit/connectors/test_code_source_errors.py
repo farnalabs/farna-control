@@ -24,6 +24,7 @@ from farna.connectors.code_source import (
     CodeSourceProvider,
     CodeSourceProviderError,
     CodeSourceRateLimitError,
+    CodeSourceValidationError,
     map_provider_error,
 )
 from farna.connectors.github import GitHubAuthError, GitHubNotFoundError, GitHubRateLimitError
@@ -78,6 +79,12 @@ def _status_error(status_code: int, body: str = "") -> httpx.HTTPStatusError:
 def test_map_provider_error_returns_typed_error(exc: Exception, expected_type: type[Exception]) -> None:
     mapped = map_provider_error(CodeSourceProvider.GITHUB, exc)
     assert isinstance(mapped, expected_type)
+
+
+def test_map_provider_error_keeps_connector_input_validation_as_client_error() -> None:
+    mapped = map_provider_error(CodeSourceProvider.GITHUB, ValueError("GitHub branch creation requires a non-empty 'branch' name"))
+    assert isinstance(mapped, CodeSourceValidationError)
+    assert mapped.error_code == "validation_failed"
 
 
 def test_map_provider_error_returns_existing_code_source_error_unchanged() -> None:
@@ -167,4 +174,15 @@ async def test_adapter_create_branch_maps_provider_error() -> None:
         repository="repo",
     )
     with pytest.raises(CodeSourceNotFoundError):
+        await adapter.create_branch("feature")
+
+
+async def test_adapter_maps_connector_validation_error() -> None:
+    adapter = CodeSourceAdapter(
+        _FailingConnector(ValueError("GitHub branch creation requires a non-empty 'branch' name")),
+        CodeSourceProvider.GITHUB,
+        owner="owner",
+        repository="repo",
+    )
+    with pytest.raises(CodeSourceValidationError):
         await adapter.create_branch("feature")

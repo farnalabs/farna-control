@@ -2858,6 +2858,19 @@ def test_code_source_route_missing_connector_returns_404(client: TestClient) -> 
     assert resp.status_code == 404
 
 
+def test_code_source_route_maps_db_error_to_503(client: TestClient) -> None:
+    secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub()
+    with (
+        secret_patch,
+        hub_patch,
+        rls_patch,
+        user_patch,
+        patch("farna.api.routes.connectors.get_connector_instance", side_effect=SQLAlchemyError("db down")),
+    ):
+        resp = client.get(f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/repositories")
+    assert resp.status_code == 503
+
+
 def test_code_source_operation_endpoint_dispatches_payload(client: TestClient) -> None:
     secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub()
     with (

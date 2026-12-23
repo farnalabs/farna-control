@@ -50,7 +50,6 @@ _API_VERSION = "2022-11-28"
 
 
 def _cursor_page(cursor: str | None) -> int | None:
-    """Resolve a numeric or Link-header URL cursor to a 1-based page number."""
     if not cursor:
         return None
     if cursor.isdigit():
