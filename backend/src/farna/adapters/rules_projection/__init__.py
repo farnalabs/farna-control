@@ -21,7 +21,7 @@ import html
 import json
 import re
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final
 from urllib.parse import unquote
@@ -79,7 +79,7 @@ _UNICODE_ESCAPE_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 _ESCAPE_DECODE_PASS_LIMIT: Final[int] = 32
 _PLACEHOLDER_CONNECTION_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?i)[a-z][a-z0-9+.\-]*://[^\s:/@]*:(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]+\}|\{\{[^}]+\}\})@",
+    r"(?i)[a-z][a-z0-9+.\-]*://[^\s:/@]*:(?:\$[a-z_][a-z0-9_]*|\$\{[^}]+\}|\{\{[^}]+\}\})@",
 )
 _PLACEHOLDER_BEARER_VALUES: Final[frozenset[str]] = frozenset({"token", "redacted", "tombstone"})
 _PROSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keys", "credentials", "secrets", "tokens", "passwords"})
@@ -1099,7 +1099,13 @@ class RulesProjectionAdapter:
             source_digests=source_digests,
             documents=documents,
         )
-        return replace(artefact, digest=compiled_artefact_digest(artefact))
+        return CompiledRuleArtefact(
+            stack_tuple=artefact.stack_tuple,
+            source_digest=artefact.source_digest,
+            digest=compiled_artefact_digest(artefact),
+            source_digests=artefact.source_digests,
+            documents=artefact.documents,
+        )
 
     def pin_compiled_digest(self, artefact: CompiledRuleArtefact | Mapping[str, Any]) -> PinnedRuleDigest:
         """Pin the canonical digest of a compiled rule artefact."""
