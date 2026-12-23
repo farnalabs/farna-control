@@ -1,29 +1,12 @@
 {
   "attempt": 0,
   "base_sha": "7ac5b435a152421ce5b63706e8447d42e3e0b1b8",
-  "batch_head_sha": "d6619159ee6c9fc48bb839804836b1e5f30c405a",
+  "batch_head_sha": "46655893458e25d50ad1974594405ee4fdab5d0f",
   "batch_id": "1798062332-0038b167",
   "branch": "batch/1798062332-0038b167",
   "checkpointed_at": "2026-12-23T21:45:44Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798062332-0038b167::4667": {
-      "agent_returncode": 124,
-      "attempts": 1,
-      "batch_id": "1798062332-0038b167",
-      "diagnostics": {
-        "agent_stderr": "agent timed out after 900s",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T22:24:55Z",
-      "last_reason": "conflict_agent_timeout",
-      "pr_number": 4667,
-      "timed_out": true,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "3503fca8-0db6-427b-8507-590415695fad",
   "created_at": "2026-12-23T21:45:33Z",
   "dispatched_at": null,
@@ -207,13 +190,7 @@
       ],
       "number": 4666,
       "title": "ci(FAR-3209): trigger the migration gate on packaged classifier changes"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-547-error-forwarders",
       "head_sha": "dd647d035b0aa0d67b726b8944a384c47640bb6c",
@@ -226,7 +203,13 @@
       ],
       "number": 4667,
       "title": "feat(FAR-547): re-enable the Error Forwarders settings route"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-550-rate-limits",
       "head_sha": "2c27a8611f56d273c222ecf6091b56f51b23c6eb",
@@ -265,6 +248,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T22:26:18Z",
+  "updated_at": "2026-12-23T22:29:53Z",
   "version": 1
 }
