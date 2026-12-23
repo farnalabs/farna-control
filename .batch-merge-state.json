@@ -267,8 +267,18 @@
     "max_batch_size": 8
   },
   "pending_prs": [],
-  "phase": "conflict_pending",
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "backend/src/farna/db/migrations/versions/0389_node_environment_profile_pins.py",
+        "backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py"
+      ],
+      "job": "migration_heads",
+      "message": "multiple Alembic migration heads detected: 0389_node_environment_profile_pins (backend/src/farna/db/migrations/versions/0389_node_environment_profile_pins.py), 0391_scim_deleted_at (backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py); reconcile down_revision so exactly one head remains"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-23T20:36:46Z",
+  "updated_at": "2026-12-23T20:37:29Z",
   "version": 1
 }
