@@ -59,6 +59,18 @@ _CREDENTIAL_SHAPES = [
     "Bearer abcdef1234567890",
 ]
 
+# Encoded variants of the same credential shapes: escaped slashes, markdown
+# punctuation escapes and single/double-escaped backslash sequences.
+_ENCODED_CREDENTIAL_SHAPES = [
+    (r"https:\/\/user:supersecretpassword@example.invalid/repo", "supersecretpassword"),
+    (r"https:\\/\\/user:supersecretpassword@example.invalid/repo", "supersecretpassword"),
+    (r"ghp\_" + "A" * 36, "ghp_" + "A" * 36),
+    (r"ghp\\_" + "A" * 36, "ghp_" + "A" * 36),
+    (r"sk\_live\_" + "a1B2c3D4e5F6g7H8i9J0", "sk_live_" + "a1B2c3D4e5F6g7H8i9J0"),
+    (r"\\u0067hp_" + "A" * 36, "ghp_" + "A" * 36),
+    (r"\\\\u0067hp_" + "A" * 36, "ghp_" + "A" * 36),
+]
+
 _ENFORCEMENT_IMAGE_REF = "ghcr.io/farnalabs/farna-control-runner@sha256:" + "a" * 64
 
 
@@ -366,6 +378,56 @@ def test_credential_seeded_rule_source_is_refused_and_never_projected(credential
         adapter.compile_rules(source, stack_tuple="typescript-pnpm-vitest")
 
 
+@pytest.mark.parametrize(
+    ("encoded", "secret"),
+    _ENCODED_CREDENTIAL_SHAPES,
+    ids=["escaped-slashes", "double-escaped-slashes", "markdown-underscore", "double-escaped-underscore", "escaped-live-key", "unicode-escape", "double-unicode-escape"],
+)
+def test_encoded_credential_forms_are_refused_and_never_projected(encoded: str, secret: str) -> None:
+    adapter = _adapter()
+    source = _rule_source_with_body(f"Use {encoded} when calling the service.")
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.compile_rules(source)
+    error = exc_info.value
+    assert error.error_code == "rules_projection.credential_detected"
+    assert error.paths == (".farna/resources/rules/leak.md",)
+    assert encoded not in str(error)
+    assert secret not in str(error)
+    rendered_traceback = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+    assert encoded not in rendered_traceback
+    assert secret not in rendered_traceback
+
+
+@pytest.mark.parametrize(
+    ("encoded", "secret"),
+    _ENCODED_CREDENTIAL_SHAPES,
+    ids=["escaped-slashes", "double-escaped-slashes", "markdown-underscore", "double-escaped-underscore", "escaped-live-key", "unicode-escape", "double-unicode-escape"],
+)
+def test_encoded_credential_in_rule_source_path_is_masked_in_error(encoded: str, secret: str) -> None:
+    adapter = _adapter()
+    path = f".farna/resources/rules/{encoded}.md"
+    source = clean_reference_source()
+    source[path] = "---\nkind: rule\nid: safe-encoded\ndisplayName: Safe encoded\n---\n\nSafe body.\n"
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.compile_rules(source)
+    error = exc_info.value
+    assert encoded not in str(error)
+    assert secret not in str(error)
+    assert all(encoded not in offending and secret not in offending for offending in error.paths)
+
+
+@pytest.mark.parametrize(
+    ("encoded", "secret"),
+    _ENCODED_CREDENTIAL_SHAPES,
+    ids=["escaped-slashes", "double-escaped-slashes", "markdown-underscore", "double-escaped-underscore", "escaped-live-key", "unicode-escape", "double-unicode-escape"],
+)
+def test_encoded_credential_stack_tuple_probe_is_masked(encoded: str, secret: str) -> None:
+    probe = build_rules_projection_adapter(stack_tuple=encoded).probe()
+    assert probe.succeeded is False
+    assert encoded not in probe.detail
+    assert secret not in probe.detail
+
+
 def test_sensitive_assignment_in_rule_source_path_is_masked_in_error() -> None:
     adapter = _adapter()
     path = ".farna/resources/rules/api_key=secretword.md"
@@ -454,6 +516,59 @@ def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
         ".farna/resources/rules/plural.md": '---\nkind: rule\nid: plural\ndisplayName: Plural\nkeys: [one, two]\ncredentials: none\ntokens: [alpha, beta]\npasswords: "two words"\nsecrets: null\n---\n\nSafe body.\n',
     }
     assert "plural" in {document.document_id for document in adapter.compile_rules(source).documents}
+
+
+@pytest.mark.parametrize(
+    ("assignment", "secret"),
+    [
+        ("passwords: mysecretword", "mysecretword"),
+        ("passwords: mysecretword # keep out of source", "mysecretword"),
+        ('passwords: "mysecretword"', "mysecretword"),
+        ("tokens: abcdEFGH", "abcdEFGH"),
+        ("api_keys: mysecretword", "mysecretword"),
+        ("secrets: hunter", "hunter"),
+        ("passwords:\n  mysecret", "mysecret"),
+        ("api_keys:\n  abcdEFGH", "abcdEFGH"),
+        ("secrets:\n  hunter", "hunter"),
+    ],
+    ids=[
+        "passwords-inline",
+        "passwords-inline-comment",
+        "passwords-quoted",
+        "tokens-inline",
+        "api-keys-inline",
+        "secrets-inline",
+        "passwords-block",
+        "api-keys-block",
+        "secrets-block",
+    ],
+)
+def test_plural_sensitive_assignments_with_plain_letter_secrets_are_refused(assignment: str, secret: str) -> None:
+    adapter = _adapter()
+    body_source = _rule_source_with_body(assignment, rule_id="plural-secret")
+    with pytest.raises(RulesProjectionCredentialError) as body_info:
+        adapter.compile_rules(body_source)
+    assert secret not in str(body_info.value)
+    frontmatter_source = {
+        ".farna/resources/rules/pluralfront.md": f"---\nkind: rule\nid: pluralfront\ndisplayName: Pluralfront\n{assignment}\n---\n\nSafe body.\n",
+    }
+    with pytest.raises(RulesProjectionCredentialError) as front_info:
+        adapter.compile_rules(frontmatter_source)
+    assert secret not in str(front_info.value)
+
+
+def test_benign_plural_sensitive_assignments_remain_projectable() -> None:
+    adapter = _adapter()
+    benign_source = _rule_source_with_body(
+        'keys: [one, two]\ncredentials: none\ntokens: [alpha, beta]\npasswords: "two words"\nsecrets: null\n',
+        rule_id="plural-benign",
+    )
+    assert ".farna-rules/plural-benign.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(benign_source)).files]
+    prose_source = _rule_source_with_body(
+        "Credentials: decrypted values never enter state. Permission keys: name a key carefully.\npasswords: <placeholder>\ntokens: $GITHUB_TOKEN\n",
+        rule_id="plural-prose",
+    )
+    assert ".farna-rules/plural-prose.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(prose_source)).files]
 
 
 def test_credential_shaped_rule_source_path_is_refused_without_leaking_it() -> None:
