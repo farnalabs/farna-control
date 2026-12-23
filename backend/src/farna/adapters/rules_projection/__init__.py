@@ -65,7 +65,7 @@ _FRONTMATTER_DELIMITER: Final[str] = "---"
 _GUIDANCE_LOAD_VALUES: Final[frozenset[str]] = frozenset({"always", "scoped"})
 _SAFE_DOCUMENT_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SENSITIVE_ASSIGNMENT_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?i)(?P<key>[\"']?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}[\"']?)"
+    r"(?i)(?<![A-Za-z0-9_.\-])(?P<key>[\"']?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}[\"']?)"
     r"[ \t]*[:=][ \t]*(?:#[^\n]*(?=\r?\n|$))?"
     r"(?:(?:\r?\n(?:[ \t]*(?:\r?\n|#[^\n]*\r?\n))*[ \t]+))?"
     r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s#]\S*)",
@@ -89,6 +89,26 @@ _FLOW_LIST_IDENTIFIER_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+$"),
 )
 _BENIGN_FLOW_LIST_WORDS: Final[frozenset[str]] = frozenset({"one", "two", "three", "alpha", "beta", "gamma", "foo", "bar", "baz"})
+_SENSITIVE_ASSIGNMENT_KEY_TOKENS: Final[frozenset[str]] = frozenset(
+    {
+        "token",
+        "tokens",
+        "secret",
+        "secrets",
+        "api_key",
+        "apikey",
+        "password",
+        "passwords",
+        "passwd",
+        "key",
+        "keys",
+        "credential",
+        "credentials",
+        "encryption",
+        "signing",
+        "private",
+    },
+)
 _CREDENTIAL_ASSIGNMENT_KEY_EXACT: Final[frozenset[str]] = frozenset(
     {
         "key",
@@ -135,7 +155,10 @@ def _is_sensitive_key_window(key: str) -> bool:
         return True
     if "_" not in normalized:
         return is_sensitive_key(normalized)
-    return False
+    parts = set(normalized.split("_"))
+    if parts & _SENSITIVE_ASSIGNMENT_KEY_TOKENS:
+        return True
+    return {"database", "url"} <= parts
 
 
 def _is_sensitive_assignment_key(key: str) -> bool:
@@ -148,7 +171,9 @@ def _is_plural_sensitive_key(normalized_key: str) -> bool:
 
 
 def _is_strict_plural_sensitive_key(normalized_key: str) -> bool:
-    return normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS or normalized_key.endswith(_PLURAL_SENSITIVE_KEY_SUFFIXES)
+    if normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS or normalized_key.endswith(_PLURAL_SENSITIVE_KEY_SUFFIXES):
+        return True
+    return normalized_key.endswith("s") and bool(set(normalized_key.split("_")) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS)
 
 
 _SAFE_RULE_TARGET_PREFIX: Final[str] = ".farna-rules/"
@@ -352,10 +377,6 @@ def _normalise_escaped_text(text: str) -> str:
             return match.group(0)
         return chr(codepoint)
 
-    # Repeatedly normalise until stable so double-escaped forms such as
-    # ``\\u0067`` collapse to the escaped sequence and then to its character,
-    # and percent-encoded or HTML-entity-encoded forms resolve too. Each pass
-    # only replaces escapes, so the cap keeps pathological nesting bounded.
     current = text
     for _ in range(_ESCAPE_DECODE_PASS_LIMIT):
         candidate = _UNICODE_ESCAPE_PATTERN.sub(_replace, current)

@@ -60,8 +60,6 @@ _CREDENTIAL_SHAPES = [
     "Bearer abcdef1234567890",
 ]
 
-# Encoded variants of the same credential shapes: escaped slashes, markdown
-# punctuation escapes and single/double-escaped backslash sequences.
 _ENCODED_CREDENTIAL_SHAPES = [
     (r"https:\/\/user:supersecretpassword@example.invalid/repo", "supersecretpassword"),
     (r"https:\\/\\/user:supersecretpassword@example.invalid/repo", "supersecretpassword"),
@@ -629,7 +627,7 @@ def test_plural_sensitive_assignments_with_plain_letter_secrets_are_refused(assi
 def test_benign_plural_sensitive_assignments_remain_projectable() -> None:
     adapter = _adapter()
     benign_source = _rule_source_with_body(
-        'keys: [one, two]\ncredentials: none\ntokens: [alpha, beta]\npasswords: "two words"\nsecrets: null\ncredentials: false\nkeywords: security\n',
+        'keys: [one, two]\ncredentials: none\ntokens: [alpha, beta]\npasswords: "two words"\nsecrets: null\ncredentials: false\nkeywords: security\nmonkey_patch: patched\n',
         rule_id="plural-benign",
     )
     assert ".farna-rules/plural-benign.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(benign_source)).files]
@@ -647,6 +645,43 @@ def test_benign_plural_sensitive_assignments_remain_projectable() -> None:
         rule_id="plural-prose",
     )
     assert ".farna-rules/plural-prose.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(prose_source)).files]
+
+
+@pytest.mark.parametrize(
+    ("assignment", "secret"),
+    [
+        ("token_value: Passw0rd123!", "Passw0rd123!"),
+        ("api_key_value: MyRealApiKey123", "MyRealApiKey123"),
+        ("client_secret_value: topsecretvalue", "topsecretvalue"),
+        ("db_password_enc: encpassword123", "encpassword123"),
+        ("token_values: mysecretword", "mysecretword"),
+        ("database_url_primary: huntertwo", "huntertwo"),
+    ],
+    ids=["token-value", "api-key-value", "client-secret-value", "db-password-enc", "token-values-plain", "database-url-compound"],
+)
+def test_compound_underscore_sensitive_key_assignments_are_refused(assignment: str, secret: str) -> None:
+    adapter = _adapter()
+    body_source = _rule_source_with_body(assignment, rule_id="compound-secret")
+    with pytest.raises(RulesProjectionCredentialError) as body_info:
+        adapter.compile_rules(body_source)
+    assert secret not in str(body_info.value)
+    frontmatter_source = {
+        ".farna/resources/rules/compoundfront.md": f"---\nkind: rule\nid: compoundfront\ndisplayName: Compoundfront\n{assignment}\n---\n\nSafe body.\n",
+    }
+    with pytest.raises(RulesProjectionCredentialError) as front_info:
+        adapter.compile_rules(frontmatter_source)
+    assert secret not in str(front_info.value)
+
+
+def test_compound_sensitive_assignment_path_is_masked_in_error() -> None:
+    adapter = _adapter()
+    path = ".farna/resources/rules/token_value=Passw0rd123!.md"
+    source = clean_reference_source()
+    source[path] = "---\nkind: rule\nid: compound-path\ndisplayName: Compound path\n---\n\nSafe body.\n"
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.compile_rules(source)
+    assert "Passw0rd123!" not in str(exc_info.value)
+    assert all("Passw0rd123!" not in offending for offending in exc_info.value.paths)
 
 
 def test_credential_shaped_rule_source_path_is_refused_without_leaking_it() -> None:
