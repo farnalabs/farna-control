@@ -1230,6 +1230,7 @@ LEGACY_ALIASES: dict[str, str] = {
     # "Unknown error" just as its parent did before FAR-1558. Shares the parent's
     # canonical code so analytics sorts it with the dispatch-time refusal.
     "AirGapSubstrateRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    "SandboxCapabilityRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
     # FAR-2977: the air-gap probe refusal is a ``RuntimeProviderError`` subclass
     # raised by node_runner's probe entrypoints (log tail, file read/write/stat/
     # list) when a retained sandbox's E2B route would contact the vendor. Same

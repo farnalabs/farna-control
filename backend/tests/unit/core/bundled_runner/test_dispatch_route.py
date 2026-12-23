@@ -403,7 +403,16 @@ async def test_build_dispatch_hub_provider_splits_local_concurrency_across_runs_
     monkeypatch.setattr(
         selection,
         "select_execution_environment_provider",
-        lambda profile, *, hub, unbound_error_types: SimpleNamespace(provider_type="local"),
+        lambda profile, *, hub, unbound_error_types: SimpleNamespace(
+            provider_type="local",
+            create_workspace=AsyncMock(),
+            exec_command=AsyncMock(),
+            destroy_workspace=AsyncMock(),
+            read_file=AsyncMock(),
+            write_file=AsyncMock(),
+            list_files=AsyncMock(),
+            get_info=AsyncMock(),
+        ),
     )
     monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
     monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)

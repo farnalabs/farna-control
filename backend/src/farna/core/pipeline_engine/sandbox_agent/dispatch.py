@@ -111,6 +111,13 @@ async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session
     no bound profile resolves the default route, and a bound team-private
     profile with no pipeline id fails CLOSED at the backstop (owner team
     unknown) rather than dispatching unjudged.
+
+    Before any route is resolved the frozen execution-environment slot's pinned
+    capabilities are checked against the required set regardless of whether a
+    profile is bound (a profile-less snapshot pins the default provider
+    adapter), so a snapshot missing a required capability raises
+    :class:`SandboxCapabilityRefusedError` before any provider is selected or
+    workspace/job is created.
     """
     from farna.binding_snapshot import (
         ensure_run_binding_snapshot,
@@ -121,9 +128,11 @@ async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session
         snapshot_by_slot,
     )
     from farna.core.bundled_runner.runner_dispatch import (
+        SandboxCapabilityRefusedError,
         SandboxDispatchUnboundError,
         resolve_sandbox_dispatch_route,
     )
+    from farna.execution_environment_capabilities import missing_required_capabilities
 
     ctx = get_conformance_ctx()
     environment_profile_id = ctx[2] if ctx is not None and len(ctx) > 2 else None
@@ -149,12 +158,19 @@ async def _resolve_sandbox_dispatch_route_for_run(state: dict[str, Any], session
         slot = snapshot_by_slot(snapshots).get("execution_environment")
         if slot is None:
             raise SandboxDispatchUnboundError("Run binding snapshot is missing the execution_environment slot; refusing to dispatch without the frozen binding.")
+        frozen_profile = frozen_environment_profile(slot)
+        missing_required = missing_required_capabilities(slot.resolved_capabilities)
+        if missing_required:
+            raise SandboxCapabilityRefusedError(
+                adapter_identity=slot.adapter_identifier,
+                missing_capabilities=missing_required,
+            )
         return await resolve_sandbox_dispatch_route(
             session_factory,
             org_id_raw,
             environment_profile_id,
             pipeline_id=pipeline_id,
-            frozen_profile=frozen_environment_profile(slot),
+            frozen_profile=frozen_profile,
         )
     return await resolve_sandbox_dispatch_route(
         session_factory,
