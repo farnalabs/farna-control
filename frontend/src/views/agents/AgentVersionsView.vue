@@ -103,7 +103,14 @@ const nextCursor = ref<string | null>(null)
 const hasMore = ref(false)
 const publishing = ref<string | null>(null)
 const actionError = ref<string | null>(null)
-const notice = ref<string | null>(null)
+function noticeFromQuery(): string | null {
+  const published = route.query.published
+  if (typeof published !== 'string' || !published) return null
+  const rawDigest = route.query.digest
+  const digest = typeof rawDigest === 'string' && rawDigest ? rawDigest : t('common.not_available')
+  return t('views.AgentVersionsView.published_notice', { version: published, digest })
+}
+const notice = ref<string | null>(noticeFromQuery())
 const permissionsReady = computed(() => planStore.permissionsSource !== 'none')
 const canPublish = computed(() => planStore.userPermissions.includes('agent.publish'))
 

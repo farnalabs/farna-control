@@ -640,7 +640,18 @@ function resetForm(): void {
   form.is_executable = true
   originalSchemas.input_schema_id = null
   originalSchemas.output_schema_id = null
+  createdId.value = null
+  draftVersionId.value = null
 }
+
+function clearSourceSelection(): void {
+  resetForm()
+  parentVersionId.value = ''
+  basedOnParentNo.value = null
+  startFromLibraryId.value = null
+}
+
+const MAX_SLUG_LENGTH = 64
 
 function slugify(value: string): string {
   return value
@@ -648,6 +659,8 @@ function slugify(value: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
+    .slice(0, MAX_SLUG_LENGTH)
+    .replace(/-+$/, '')
 }
 
 function normalizedSlug(): string | null {
@@ -693,7 +706,10 @@ function applyVersionConfig(version: AgentVersionResponse): void {
 function applySourceVersion(): void {
   const agent = selectedAgent.value
   const version = publishedSourceVersions.value.find((item) => item.id === selectedAgentVersionId.value)
-  if (!agent || !version) return
+  if (!agent || !version) {
+    clearSourceSelection()
+    return
+  }
   form.name = t('views.AgentEditorView.copy_name', { name: agent.name })
   form.description = agent.description ?? ''
   form.slug = ''
@@ -710,7 +726,10 @@ function applySourceVersion(): void {
 
 function applySourceExample(): void {
   const example = sourceExamples.value.find((item) => item.id === selectedExampleId.value)
-  if (!example) return
+  if (!example) {
+    clearSourceSelection()
+    return
+  }
   const content = (example.content_json ?? {}) as Record<string, unknown>
   form.name = example.name
   form.description = example.description ?? ''
@@ -912,12 +931,15 @@ const fieldErrors = computed(() => {
     }
   }
   const derivedSlug = normalizedSlug()
-  const slugError = derivedSlug !== null && SLUG_RE.test(derivedSlug) ? '' : t('views.AgentEditorView.slug_invalid')
+  const slugError =
+    derivedSlug === null || (derivedSlug.length <= MAX_SLUG_LENGTH && SLUG_RE.test(derivedSlug))
+      ? ''
+      : t('views.AgentEditorView.slug_invalid')
   const publishOnly = publishAttempted.value && form.kind === 'harness'
   return {
     name: form.name.trim() ? '' : t('views.AgentEditorView.name_required'),
     description: form.description.trim() ? '' : t('views.AgentEditorView.description_required'),
-    slug: publishOnly ? slugError : '',
+    slug: slugError,
     prompt_template: form.prompt_template.trim() ? '' : t('views.AgentEditorView.prompt_template_required'),
     model_backend_id: form.model_backend_id ? '' : t('views.AgentEditorView.model_backend_required'),
     input_schema_id:
@@ -1161,7 +1183,15 @@ async function publishCurrent(): Promise<void> {
       digest: data.bundle_digest || data.resolved_digest || t('common.not_available'),
     })
     if (isCreate.value) {
-      await router.replace({ name: 'agent-versions', params: { id }, query: {} })
+      const digest = data.bundle_digest || data.resolved_digest || ''
+      await router.replace({
+        name: 'agent-versions',
+        params: { id },
+        query: {
+          published: String(data.version_no),
+          ...(digest ? { digest } : {}),
+        },
+      })
       return
     }
     publishedNotice.value = notice

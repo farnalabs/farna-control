@@ -7,10 +7,10 @@ vi.mock('../lib/api/client', () => ({
   api: { GET: apiGET, POST: apiPOST },
   getAccessToken: vi.fn().mockReturnValue('token'),
 }))
-const { push } = vi.hoisted(() => ({ push: vi.fn() }))
+const { push, routeQuery } = vi.hoisted(() => ({ push: vi.fn(), routeQuery: {} as Record<string, string> }))
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push }),
-  useRoute: () => ({ params: { id: 'agent-1' }, query: {} }),
+  useRoute: () => ({ params: { id: 'agent-1' }, query: routeQuery }),
 }))
 
 import AgentsListView from '../views/agents/AgentsListView.vue'
@@ -32,6 +32,7 @@ function mountWithPinia(component: object) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  for (const key of Object.keys(routeQuery)) delete routeQuery[key]
   permissions = ['agent.list', 'agent.create', 'agent.update', 'agent.publish']
   agents = [
     {
@@ -186,6 +187,23 @@ describe('agent management views', () => {
     expect(wrapper.find('[data-testid="agent-versions-notice"]').text()).toContain('Published version 1')
     expect(wrapper.find('[data-testid="agent-versions-notice"]').text()).toContain('sha256:newdigest')
     wrapper.unmount()
+  })
+
+  it('announces the publish notice carried from the create route query', async () => {
+    routeQuery.published = '4'
+    routeQuery.digest = 'sha256:fromquery'
+    const withDigest = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    expect(withDigest.find('[data-testid="agent-versions-notice"]').text()).toContain('Published version 4')
+    expect(withDigest.find('[data-testid="agent-versions-notice"]').text()).toContain('sha256:fromquery')
+    withDigest.unmount()
+
+    delete routeQuery.digest
+    const withoutDigest = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    expect(withoutDigest.find('[data-testid="agent-versions-notice"]').text()).toContain('Published version 4')
+    expect(withoutDigest.find('[data-testid="agent-versions-notice"]').text()).toContain('Not available')
+    withoutDigest.unmount()
   })
 
   it('surfaces a publish validation error without showing a success notice', async () => {
