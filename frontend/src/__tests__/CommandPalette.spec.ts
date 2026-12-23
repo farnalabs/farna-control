@@ -12,6 +12,10 @@ import { api } from '../lib/api/client'
 import { setDemoSession } from '../lib/api/auth'
 import { usePlanStore } from '../stores/planStore'
 import { useFeatureVisibilityStore } from '../stores/featureVisibility'
+import enUS from '../locales/en-US.js'
+
+const NEW_AGENT_LABEL = (enUS as { components: { CommandPalette: { new_agent: string } } }).components
+  .CommandPalette.new_agent
 
 // The palette gates its results with the nav visibility context, which reads
 // the decoded access token. Mock that one seam so the system-admin gate and the
@@ -180,8 +184,9 @@ describe('CommandPalette', () => {
     authState.permissions = ['agent.create']
     await openPalette()
 
+    expect(NEW_AGENT_LABEL).toBe('New Agent')
     const labels = resultLabels()
-    const create = resultOptions()[labels.indexOf('New Agent')]
+    const create = resultOptions()[labels.indexOf(NEW_AGENT_LABEL)]
     expect(create, 'a caller with agent.create should see the New Agent entry').toBeDefined()
 
     const push = useRouter().push as unknown as ReturnType<typeof vi.fn>
@@ -197,7 +202,7 @@ describe('CommandPalette', () => {
 
     // The /agents/new route requires agent.create, so the palette must not
     // offer a link the router guard would bounce.
-    expect(resultLabels()).not.toContain('New Agent')
+    expect(resultLabels()).not.toContain(NEW_AGENT_LABEL)
   })
 
   it('offers Agents and Snippets entries to a caller with their list permissions and navigates to them', async () => {

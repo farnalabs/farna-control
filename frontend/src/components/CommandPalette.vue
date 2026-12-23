@@ -155,7 +155,7 @@ const paletteExtras: SearchItem[] = [
   // editor's empty-picker link (which disappears once the org has agents). The
   // route carries `agent.create`; gate the palette entry with the same
   // permission so the palette never offers a link the router would bounce.
-  { label: 'New Agent', path: '/agents/new', icon: 'Bot', section: t('components.SidebarNav.group_configuration'), requiredPermissions: ['agent.create'] },
+  { label: t('components.CommandPalette.new_agent'), path: '/agents/new', icon: 'Bot', section: t('components.SidebarNav.group_configuration'), requiredPermissions: ['agent.create'] },
   { label: t('components.SidebarNav.item_agents'), path: '/agents', icon: 'Bot', section: t('components.SidebarNav.group_configuration'), requiredPermissions: ['agent.list'] },
   { label: t('components.SidebarNav.item_snippets'), path: '/agents/snippets', icon: 'FileText', section: t('components.SidebarNav.group_configuration'), requiredPermissions: ['snippet.list'] },
 ]

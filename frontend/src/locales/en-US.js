@@ -6340,6 +6340,7 @@ export default {
       "label": "Command palette",
       "search_placeholder": "Search pages...",
       "no_results": "No results found",
+      "new_agent": "New Agent",
       "edit_agent": "Edit {name}",
       "section_pages": "Pages",
       "reason_feature_instance": "Disabled",
