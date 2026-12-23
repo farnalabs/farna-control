@@ -328,7 +328,7 @@ class TestRealPostgresResumeClaim:
     async def test_node_started_run_without_checkpoint_is_refused_and_stays_terminal(self, seeded_engine: AsyncEngine) -> None:
         """M1 (real seam): no root checkpoint -> fail closed with
         ``GuardrailOverrideNoCheckpointError``; the run is left the terminal
-        ``check_failed``/``check_blocked`` block it was — re-calling the override
+        ``check_failed``/``check.blocked`` block it was — re-calling the override
         returns the same 409 (the checkpoint never appears), so the
         remediation is a NEW run — and it is never handed to a re-executing resume."""
         maker = _session_maker(seeded_engine)
@@ -352,5 +352,5 @@ class TestRealPostgresResumeClaim:
         async with maker() as session:
             refused = (await session.execute(sa.select(Run).where(Run.id == run_id))).scalar_one()
             assert refused.status == "check_failed"
-            assert refused.error_code == "check_blocked"
+            assert refused.error_code == "check.blocked"
             assert refused.is_replay is False

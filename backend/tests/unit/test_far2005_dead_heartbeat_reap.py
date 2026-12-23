@@ -134,7 +134,7 @@ class TestDeadHeartbeatReapPredicate:
         assert [row.id for row in reaped] == [dead.id.hex]
         await db_session.refresh(dead)
         assert dead.status == "failed"
-        assert dead.error_code == "heartbeat_stale"
+        assert dead.error_code == "harness.heartbeat_stale"
         assert dead.completed_at is not None
         assert dead.dispatched_at is None
         assert dead.dispatcher is None

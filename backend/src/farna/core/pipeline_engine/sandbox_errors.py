@@ -20,7 +20,13 @@ class SandboxNodeFailedError(Exception):
     can resolve which node failed without re-deriving it from the message.
     Omitting ``node_id`` (e.g. ``SandboxNodeFailedError("msg")`` in tests)
     disables guard B — the transient retry proceeds exactly as before.
+
+    ``error_code`` is the canonical dotted code carried by this exception
+    family; subclasses override it and the write boundary maps it through the
+    registry so a raw class name never becomes the stored code.
     """
+
+    error_code: str = "sandbox.no_output_json"
 
     def __init__(self, message: str = "", *, node_id: str | None = None) -> None:
         super().__init__(message)
@@ -43,6 +49,8 @@ class SandboxCapacityExceededError(SandboxNodeFailedError):
     class name). ``node_id`` from the SandboxNodeFailedError carrier remains
     accepted and defaults to ``None``.
     """
+
+    error_code: str = "capacity.org"
 
     def __init__(
         self,
@@ -75,3 +83,5 @@ class SandboxTierRefusedError(SandboxNodeFailedError):
 
     Maps to ``sandbox.tier_refused`` via the executor's LEGACY_ALIASES.
     """
+
+    error_code: str = "sandbox.tier_refused"
