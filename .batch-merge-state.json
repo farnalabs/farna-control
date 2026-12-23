@@ -7,117 +7,6 @@
   "checkpointed_at": "2026-12-23T17:15:38Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798046126-0fcfd832::4583": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1798046126-0fcfd832",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "_2a3fae98c001oXgHtPu28dNorG\",\"sessionID\":\"ses_d5c0640aaffeR0liqrNmhjC8SJ\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798047464257,\"sessionID\":\"ses_d5c0640aaffeR0liqrNmhjC8SJ\",\"part\":{\"id\":\"prt_2a3faf86e0014azkEIRPmwTY88\",\"messageID\":\"msg_2a3fae98c001oXgHtPu28dNorG\",\"sessionID\":\"ses_d5c0640aaffeR0liqrNmhjC8SJ\",\"type\":\"text\",\"text\":\"Resolved `backend/src/farna/core/housekeeping.py`: unused-profile scan now uses `collect_environment_profile_references` (pipeline graphs, composite templates, snapshots) while retaining both seeded runner exemptions (Docker provider and seeded `Kubernetes Runner` name).\\n\\nQuick gates on changed file: `git diff --check` pass, `py_compile` pass, `ruff check` and `ruff format --check` pass, no conflict markers remain.\",\"time\":{\"start\":1798047463534,\"end\":1798047464191}}}\n{\"type\":\"step_finish\",\"timestamp\":1798047464257,\"sessionID\":\"ses_d5c0640aaffeR0liqrNmhjC8SJ\",\"part\":{\"id\":\"prt_2a3fafb04001ILXSds4XMktyxH\",\"reason\":\"stop\",\"messageID\":\"msg_2a3fae98c001oXgHtPu28dNorG\",\"sessionID\":\"ses_d5c0640aaffeR0liqrNmhjC8SJ\",\"type\":\"step-finish\",\"tokens\":{\"total\":45348,\"input\":733,\"output\":97,\"reasoning\":230,\"cache\":{\"write\":0,\"read\":44288}},\"cost\":0.000439014}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T17:37:45Z",
-      "last_reason": "conflict_failed_quick_gate",
-      "pr_number": 4583,
-      "quick_gate": {
-        "changed_paths": [
-          "backend/pyproject.toml",
-          "backend/src/farna/api/mcp_tools/library.py",
-          "backend/src/farna/api/mcp_tools/pipelines.py",
-          "backend/src/farna/api/mcp_tools/runs.py",
-          "backend/src/farna/api/routes/composite_templates.py",
-          "backend/src/farna/api/routes/environment_profiles.py",
-          "backend/src/farna/api/routes/library.py",
-          "backend/src/farna/api/routes/pipelines.py",
-          "backend/src/farna/api/routes/runs.py",
-          "backend/src/farna/api/routes/slack.py",
-          "backend/src/farna/api/routes/templates.py",
-          "backend/src/farna/api/routes/triggers.py",
-          "backend/src/farna/api/routes/webhooks.py",
-          "backend/src/farna/api/services/run_application.py",
-          "backend/src/farna/cli/apply/executor.py",
-          "backend/src/farna/cli/apply/models.py",
-          "backend/src/farna/cli/apply/pipeline_apply.py",
-          "backend/src/farna/core/bundled_runner/runner_dispatch.py",
-          "backend/src/farna/core/composite_engine/expander.py",
-          "backend/src/farna/core/cron_helpers.py",
-          "backend/src/farna/core/environment_profile_pinning.py",
-          "backend/src/farna/core/feature_flags.py",
-          "backend/src/farna/core/graph_validator/__init__.py",
-          "backend/src/farna/core/guardrails/conformance.py",
-          "backend/src/farna/core/housekeeping.py",
-          "backend/src/farna/core/library_service/install.py",
-          "backend/src/farna/core/pipeline_engine/error_codes.py",
-          "backend/src/farna/core/pipeline_engine/executor_parts/run_execute.py",
-          "backend/src/farna/core/pipeline_engine/executor_parts/streaming.py",
-          "backend/src/farna/core/pipeline_engine/graph_cache.py",
-          "backend/src/farna/core/pipeline_engine/retry_policy.py",
-          "backend/src/farna/core/runner_bindings.py",
-          "backend/src/farna/core/workflow_import_export/__init__.py",
-          "backend/src/farna/db/crud/environment_profile.py",
-          "backend/src/farna/db/crud/pipeline.py",
-          "backend/src/farna/db/crud/pipeline_snapshot.py",
-          "backend/src/farna/db/crud/pipeline_snapshot_versioning.py",
-          "backend/src/farna/db/migrations/versions/0389_node_environment_profile_pins.py",
-          "backend/src/farna/db/models/pipeline_snapshot.py",
-          "backend/src/farna/util/uuid.py",
-          "backend/tests/integration/test_contract_roundtrip.py",
-          "backend/tests/integration/test_environment_profile_node_binding_pg.py",
-          "backend/tests/unit/api/test_environment_profiles_routes.py",
-          "backend/tests/unit/api/test_mcp_bundle_install_tools.py",
-          "backend/tests/unit/api/test_node_conversion_save_enforcement.py",
-          "backend/tests/unit/api/test_pipeline_environment_profile_binding.py",
-          "backend/tests/unit/api/test_pipelines_endpoint.py",
-          "backend/tests/unit/api/test_pipelines_routes_coverage.py",
-          "backend/tests/unit/api/test_run_application_mint.py",
-          "backend/tests/unit/api/test_runs_endpoint.py"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 247\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
-            "name": "python_syntax",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_check",
-            "status": "passed"
-          },
-          {
-            "name": "ruff_format",
-            "status": "passed"
-          },
-          {
-            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
-            "name": "frontend_eslint",
-            "status": "skipped"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 247\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
-            "name": "python_syntax"
-          }
-        ],
-        "ok": false,
-        "skipped": [
-          "frontend_eslint"
-        ],
-        "warnings": [
-          {
-            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
-            "name": "eslint_unavailable"
-          }
-        ]
-      },
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "e3f2b817-68d6-47a1-86a4-c4cc4141a4d8",
   "created_at": "2026-12-23T17:15:26Z",
   "dispatched_at": null,
@@ -289,6 +178,112 @@
       "number": 4671,
       "reason": "batch size limit reached",
       "title": "test(FAR-3175) [partial]: type SchemaEditorView.spec.ts"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "s_d5c0139d9fferN2o4aOlTiTxlJ\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798047772167,\"sessionID\":\"ses_d5c0139d9fferN2o4aOlTiTxlJ\",\"part\":{\"id\":\"prt_2a3ffab43001z86HkOhdF16tT5\",\"messageID\":\"msg_2a3ff9ea1001JxGkGOsQ9Gzgu9\",\"sessionID\":\"ses_d5c0139d9fferN2o4aOlTiTxlJ\",\"type\":\"text\",\"text\":\"Resolved `backend/src/farna/core/housekeeping.py` conflict: the unused-profile scan now uses `collect_environment_profile_references` (pipeline graphs, composite templates, snapshots) while preserving both seeded runner exemptions (Docker provider and seeded `Kubernetes Runner` name).\\n\\nQuick gates on the changed file: `git diff --check` pass, `py_compile` pass, `ruff check` and `ruff format --check` pass (via `uvx ruff@0.15.18`), no conflict markers remain.\",\"time\":{\"start\":1798047771459,\"end\":1798047772098}}}\n{\"type\":\"step_finish\",\"timestamp\":1798047772167,\"sessionID\":\"ses_d5c0139d9fferN2o4aOlTiTxlJ\",\"part\":{\"id\":\"prt_2a3ffadc8001LDdpfMxq0s8v1D\",\"reason\":\"stop\",\"messageID\":\"msg_2a3ff9ea1001JxGkGOsQ9Gzgu9\",\"sessionID\":\"ses_d5c0139d9fferN2o4aOlTiTxlJ\",\"type\":\"step-finish\",\"tokens\":{\"total\":34862,\"input\":309,\"output\":114,\"reasoning\":135,\"cache\":{\"write\":0,\"read\":34304}},\"cost\":0.000298662}}\n",
+      "conflict_failure_reason": "conflict_failed_quick_gate",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
+      "number": 4583,
+      "quick_gate": {
+        "changed_paths": [
+          "backend/pyproject.toml",
+          "backend/src/farna/api/mcp_tools/library.py",
+          "backend/src/farna/api/mcp_tools/pipelines.py",
+          "backend/src/farna/api/mcp_tools/runs.py",
+          "backend/src/farna/api/routes/composite_templates.py",
+          "backend/src/farna/api/routes/environment_profiles.py",
+          "backend/src/farna/api/routes/library.py",
+          "backend/src/farna/api/routes/pipelines.py",
+          "backend/src/farna/api/routes/runs.py",
+          "backend/src/farna/api/routes/slack.py",
+          "backend/src/farna/api/routes/templates.py",
+          "backend/src/farna/api/routes/triggers.py",
+          "backend/src/farna/api/routes/webhooks.py",
+          "backend/src/farna/api/services/run_application.py",
+          "backend/src/farna/cli/apply/executor.py",
+          "backend/src/farna/cli/apply/models.py",
+          "backend/src/farna/cli/apply/pipeline_apply.py",
+          "backend/src/farna/core/bundled_runner/runner_dispatch.py",
+          "backend/src/farna/core/composite_engine/expander.py",
+          "backend/src/farna/core/cron_helpers.py",
+          "backend/src/farna/core/environment_profile_pinning.py",
+          "backend/src/farna/core/feature_flags.py",
+          "backend/src/farna/core/graph_validator/__init__.py",
+          "backend/src/farna/core/guardrails/conformance.py",
+          "backend/src/farna/core/housekeeping.py",
+          "backend/src/farna/core/library_service/install.py",
+          "backend/src/farna/core/pipeline_engine/error_codes.py",
+          "backend/src/farna/core/pipeline_engine/executor_parts/run_execute.py",
+          "backend/src/farna/core/pipeline_engine/executor_parts/streaming.py",
+          "backend/src/farna/core/pipeline_engine/graph_cache.py",
+          "backend/src/farna/core/pipeline_engine/retry_policy.py",
+          "backend/src/farna/core/runner_bindings.py",
+          "backend/src/farna/core/workflow_import_export/__init__.py",
+          "backend/src/farna/db/crud/environment_profile.py",
+          "backend/src/farna/db/crud/pipeline.py",
+          "backend/src/farna/db/crud/pipeline_snapshot.py",
+          "backend/src/farna/db/crud/pipeline_snapshot_versioning.py",
+          "backend/src/farna/db/migrations/versions/0389_node_environment_profile_pins.py",
+          "backend/src/farna/db/models/pipeline_snapshot.py",
+          "backend/src/farna/util/uuid.py",
+          "backend/tests/integration/test_contract_roundtrip.py",
+          "backend/tests/integration/test_environment_profile_node_binding_pg.py",
+          "backend/tests/unit/api/test_environment_profiles_routes.py",
+          "backend/tests/unit/api/test_mcp_bundle_install_tools.py",
+          "backend/tests/unit/api/test_node_conversion_save_enforcement.py",
+          "backend/tests/unit/api/test_pipeline_environment_profile_binding.py",
+          "backend/tests/unit/api/test_pipelines_endpoint.py",
+          "backend/tests/unit/api/test_pipelines_routes_coverage.py",
+          "backend/tests/unit/api/test_run_application_mint.py",
+          "backend/tests/unit/api/test_runs_endpoint.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 247\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
+            "name": "python_syntax",
+            "status": "failed"
+          },
+          {
+            "name": "ruff_check",
+            "status": "passed"
+          },
+          {
+            "name": "ruff_format",
+            "status": "passed"
+          },
+          {
+            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
+            "name": "frontend_eslint",
+            "status": "skipped"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 247\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
+            "name": "python_syntax"
+          }
+        ],
+        "ok": false,
+        "skipped": [
+          "frontend_eslint"
+        ],
+        "warnings": [
+          {
+            "detail": "frontend/node_modules not present; ESLint skipped (never installed)",
+            "name": "eslint_unavailable"
+          }
+        ]
+      },
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
     }
   ],
   "included": [
@@ -359,23 +354,6 @@
   },
   "pending_prs": [
     {
-      "head_ref": "dist/far-3512-node-runner-binding",
-      "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "cant-autofix",
-        "changelog: feature",
-        "db: migrations",
-        "risk: high",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4583,
-      "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
-    },
-    {
       "head_ref": "deliver/far-2343-multi-arch-images",
       "head_sha": "6c15863228c62ce53c05373dde9985072ff3c981",
       "labels": [
@@ -421,6 +399,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T17:38:19Z",
+  "updated_at": "2026-12-23T17:42:53Z",
   "version": 1
 }
