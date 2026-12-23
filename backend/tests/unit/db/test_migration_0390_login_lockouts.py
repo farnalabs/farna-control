@@ -22,7 +22,7 @@ def test_login_lockout_migration_keeps_a_single_linear_head() -> None:
 def test_login_lockout_migration_declares_its_identity_and_parent() -> None:
     source = (_VERSIONS_DIR / "0390_login_lockouts.py").read_text(encoding="utf-8")
     assert 'revision: str = "0390_login_lockouts"' in source
-    assert 'down_revision: str | None = "0389_policy_decisions"' in source
+    assert 'down_revision: str | None = "0390_org_api_keys_revocation_reason"' in source
 
 
 def test_login_lockout_migration_creates_the_table_and_grants_the_app_roles() -> None:
